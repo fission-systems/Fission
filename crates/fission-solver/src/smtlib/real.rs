@@ -167,7 +167,7 @@ impl Big {
         (Big(quotient).trim(), rem)
     }
 
-    fn to_u128(&self) -> u128 {
+    pub(super) fn to_u128(&self) -> u128 {
         debug_assert!(self.0.len() <= 2);
         self.0
             .iter()

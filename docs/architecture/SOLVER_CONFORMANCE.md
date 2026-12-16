@@ -619,10 +619,12 @@ Booleans per constant tied by the order of the constants. That is exactly the
 constraint a real number has against finitely many constants, so a verdict
 that depends on an unspecified value is exact in both directions.
 
-Refused with a message, never approximated: a free Real constant, a function
-over Real, a term over two different `fp.to_real` terms, a product of two
-non-constant Reals, division by a non-constant or by zero, `to_fp` of a Real
-that depends on `fp.to_real`, `get-value` of a Real. Mixed Int/Real is not read.
+Refused with a message, never approximated: a function over Real, a term over
+two different `fp.to_real` terms, a free `Int`/`Real` variable combined with
+`fp.to_real` in one term, a product of two non-constant Reals, division by a
+non-constant or by zero, `to_fp` of a Real that depends on `fp.to_real`,
+`get-value` of a Real that depends on `fp.to_real`. Free `Int` and `Real`
+variables are read (see "`Int` and free `Real`" below).
 
 Independent checks: an exact host comparison of binary16 values against
 twelve bounds in all five relations (`a_finite_float_compares_with_a_real_exactly`,
@@ -632,6 +634,61 @@ unspecified classes against z3 (`real_formulas_agree_with_z3`, ignored); the
 consistency of the unspecified value per class, and four negative controls
 (no order axioms, the strict bound rounded the wrong way, one unspecified
 value for every class, `=` ignoring representability).
+
+## `Int` and free `Real`: linear arithmetic
+
+`(declare-const x Int)`, `(declare-const r Real)` (and `declare-fun` with no
+arguments) declare arithmetic variables; terms are linear polynomials over
+them: `+ - *` (one side constant) `/` (constant nonzero divisor), `div` and
+`mod` by a constant Int (SMT-LIB's: the remainder is never negative),
+`abs`, `to_real`, `to_int`, `is_int`, `ite`, and `< <= > >= = distinct` in
+chains, over any mix of `Int` and `Real`. `define-fun` takes them as
+parameters and results; `get-model` prints `5`, `(- 5)`, `2.0`,
+`(/ 1.0 3.0)` as z3 does; `get-value` evaluates a term (including `div`,
+`ite`, `to_int`) in the model; push/pop scope the variables and their atoms;
+unsat cores and `check-sat-assuming` work over them.
+
+How it is decided (`src/arith.rs`): every comparison is an atom, a one-bit
+variable; the SAT core solves the Boolean abstraction; an exact simplex (Bland's
+rule, strict bounds as `c + d*delta`, conflicts as the bounds of the blocked
+row) checks the atoms' truth values over the arithmetic variables. A conflict
+is a clause of just the atoms that clash and a fractional `Int` is a
+branch-and-bound split; both are theorems and are asserted into the solver.
+Over integers an atom is scaled to coprime integer coefficients and rounded;
+equalities with a `Real` variable or with an integer unit coefficient are
+solved away (so `x < y < x+1` with `y = to_int y`-style equalities reads as
+integer atoms again) and a gcd that does not divide the constant is a
+conflict. `Sat` is returned only after the assignment, with a concrete delta
+for the strict bounds, is substituted into every atom with exact rationals.
+
+Numbers are reduced `i128` fractions. What does not fit, a search that does
+not end in 4,000 rounds, and what the reader cannot make linear are never
+guessed: an overflow or a round limit answers `unknown` (with
+`(get-info :reason-unknown)` naming it), the rest are read errors: a product of
+two non-constant terms, a division by a non-constant term or by zero, `div` or
+`mod` by a non-constant or of a Real, a function over `Int`/`Real`, and a free
+variable inside a term with `fp.to_real`. Numerals have no sort of their own
+(`5` and `5.0` are one constant that takes the sort it meets), which accepts a
+few ill-sorted scripts and rejects none z3 accepts.
+
+Independent checks: 3,000 random scripts each of QF_LIA (div, mod, abs, ite),
+QF_LRA (to_int, is_int, `/`) and mixed Int/Real agree with z3 on the verdict
+(about 9,000 verdicts; one `unknown` each in the Int and Real runs, none in the mixed one), and
+every `sat` model, printed and pinned into the script, is accepted by z3
+(`integer_formulas_agree_with_z3`, `real_formulas_agree_with_z3`,
+`mixed_formulas_agree_with_z3`, ignored, `FISSION_Z3`). Named tests pin
+strictness, tightening, three triangles with no integer point (only branching
+decides them), `div`/`mod` signs, push/pop, `get-value` of terms with helper
+variables, cores, and the refusals. Negative controls (each fails a named
+test): strict read as non-strict, no branching, no equality substitution, the
+conflict clause with the wrong polarity, a zero delta.
+
+Known weakness: no cutting planes and no theory propagation; a conflict is found
+only at a complete Boolean assignment. Pigeonhole-shaped integer problems
+(`distinct` over `n` integers in a range of `n-1` values) take 0.15 s at `n = 6`
+and answer `unknown` at `n = 7` (z3: under 0.1 s), and an unbounded system
+whose integer infeasibility needs a cut instead of a split (no bound ever
+closes the search) answers `unknown` when the round budget ends.
 
 ## Assertions, unsat cores and proofs
 
@@ -679,9 +736,10 @@ verdict; "Unknown" is a budget answer). Ordered by how much of z3's input a
 gap covers, not by effort.
 
 **Sorts and theories that are absent**
-- `Int` (and mixed Int/Real, `to_int`, `is_int`, `bv2nat`, `int2bv`), free
-  `Real` variables, and with them linear/nonlinear arithmetic (QF_LIA, QF_LRA,
-  QF_NRA). Reals exist only as constants and linear in one `fp.to_real`.
+- Non-linear arithmetic (QF_NIA, QF_NRA), `bv2nat`/`int2bv`, and `Int`/`Real`
+  mixed with `fp.to_real` in one term. (Linear `Int` and `Real`, QF_LIA and
+  QF_LRA, are read; see "`Int` and free `Real`".) No cutting planes or theory
+  propagation, so some integer problems answer `unknown` where z3 decides them.
 - Quantifiers (`forall`, `exists`), datatypes (`declare-datatypes`), strings,
   sequences and regular expressions.
 - Arrays are bitvector-to-bitvector only: no array of `Bool`, `FloatingPoint`,
@@ -690,7 +748,7 @@ gap covers, not by effort.
 - Bitvectors are at most 512 bits wide (z3: any width).
 - Floating-point sorts are `Float16/32/64/128` and x87 `(_ FloatingPoint 15 64)`
   only (z3: any `eb >= 2`, `sb >= 2`, for example `(_ FloatingPoint 3 5)`).
-- `declare-sort` with parameters; `declare-fun` over `Real`.
+- `declare-sort` with parameters; `declare-fun` over `Int` or `Real`.
 
 **Commands**
 - Not read: `get-assignment`, `get-option`, `simplify`, `eval`,
@@ -702,14 +760,16 @@ gap covers, not by effort.
 - `:named` is bound only at the top of an `assert`; a name inside a larger term
   is read as the plain term. The unsat core is irreducible but costs one solve
   per named assertion and is not the one z3 finds.
-- Models print constants only: arrays and functions are a comment line, and
-  `get-value` of an array or of a Real is an error. Options such as `:timeout`,
+- Models print constants (including `Int`/`Real` variables) only: arrays and
+  functions are a comment line, and `get-value` of an array or of a Real that
+  depends on `fp.to_real` is an error. Options such as `:timeout`,
   `:random-seed` and tactic parameters are accepted and ignored.
 
 **What is refused inside the supported fragment**
 - Reals: a sum of two different `fp.to_real` terms, a product of two
   non-constant Reals, division by a non-constant or zero, `to_fp` of a Real that
-  depends on `fp.to_real`, constants over 4096 bits.
+  depends on `fp.to_real`, constants over 4096 bits (over 120 bits in linear
+  arithmetic with free variables, whose numbers are `i128` fractions).
 - Bounds that answer `Unknown`: 2M AIG nodes per lowering (a free binary128
   `fp.rem` is 1.9M, nearly all of it; free binary128 `fp.div`, `fp.fma` and
   `fp.rem` fit but take 15 s, 28 s and 20 s unoptimized, `fp.sqrt` 2 s), 64 applications of functions over arrays, 32

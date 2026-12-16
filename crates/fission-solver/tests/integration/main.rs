@@ -14,6 +14,7 @@
 //! when one is not, so a test cannot be silently left out.
 
 mod affine_lowering_equivalence;
+mod arith;
 mod array_sort_contract;
 mod assertion_store_consistency;
 mod bit_width_contract;

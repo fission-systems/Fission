@@ -293,7 +293,12 @@ fn reals_flow_through_let_and_define_fun() {
         Unsat
     );
     assert!(refused(&format!("{x}{defs}(declare-fun f (Real) Bool)")).contains("Real"));
-    assert!(refused(&format!("{x}(declare-fun f () Real)")).contains("Real"));
+    // A free Real is an arithmetic variable now (see `arith`); a function
+    // over one is still refused.
+    assert!(refused(&format!(
+        "{x}(declare-fun g () Real)(declare-fun f (Int) Real)"
+    ))
+    .contains("Int or Real"));
 }
 
 #[test]
@@ -317,8 +322,8 @@ fn what_cannot_be_decided_exactly_is_refused() {
             "division by zero",
         ),
         (
-            "(declare-const r Real)(assert (< r 1.0))".to_string(),
-            "Real",
+            format!("{decl}(declare-const r Real)(assert (< (+ r (fp.to_real x)) 1.0))"),
+            "fp.to_real",
         ),
         (
             format!("{decl}(assert (fp.eq ((_ to_fp 8 24) RNE (fp.to_real y)) x))"),

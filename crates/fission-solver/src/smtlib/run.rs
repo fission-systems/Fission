@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use super::read::{parse_incremental_script, Check, ReadError, Step, ValueSort, ValueTerm};
+use crate::arith::{self, ArithModel, ArithProblem, Q};
 use crate::ast::{Sort, SymExpr};
 use crate::{SatResult, Solver};
 
@@ -55,20 +56,25 @@ pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
                 for assertion in &check.assertions {
                     solver.assert(assertion.clone());
                 }
+                // What reading the `get-value` terms added to the arithmetic.
+                let mut problem = check.arith.clone();
                 let mut values = BTreeMap::new();
                 for &(step_at, term) in slots.get(index).map(Vec::as_slice).unwrap_or_default() {
                     let Step::GetValue(terms) = &script.steps[step_at] else {
                         continue;
                     };
+                    merge_extra(&mut problem, &mut solver, &terms[term].extra);
+                    if terms[term].poly.is_some() {
+                        continue;
+                    }
                     let expr = &terms[term].expr;
                     let width = width_of_expr(expr);
                     let var = SymExpr::new_var(&format!("get-value!{step_at}!{term}"), width);
                     solver.assert(SymExpr::Eq(Box::new(var.clone()), Box::new(expr.clone())));
                     values.insert((step_at, term), (solver.register_node(var), width));
                 }
-                let verdict = solver
-                    .check_sat_with_oracle(None, &check.assumptions)
-                    .unwrap_or(SatResult::Unknown);
+                let outcome = arith::check_sat(&mut solver, &problem, &check.assumptions);
+                let verdict = outcome.result;
                 out.push(
                     match verdict {
                         SatResult::Sat => "sat",
@@ -84,6 +90,8 @@ pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
                     declared,
                     values,
                     names: BTreeMap::new(),
+                    arith: outcome.model,
+                    reason: outcome.reason,
                 });
             }
             Step::Invalidate => last = None,
@@ -153,6 +161,28 @@ struct Last {
     /// The number of each element of an uninterpreted sort, by first
     /// appearance: (sort, value bytes) -> k.
     names: BTreeMap<(u32, Vec<u8>), usize>,
+    /// The values of the `Int` and `Real` variables.
+    arith: Option<ArithModel>,
+    /// Why the arithmetic made the answer `unknown`.
+    reason: Option<String>,
+}
+
+/// Add what a `get-value` term needed (variables, atoms, axioms) to the
+/// check's arithmetic problem and the solver.
+fn merge_extra(problem: &mut ArithProblem, solver: &mut Solver, extra: &super::read::ArithExtra) {
+    let end = extra.vars_start + extra.vars.len();
+    if end > problem.vars.len() {
+        let have = problem.vars.len().saturating_sub(extra.vars_start);
+        problem.vars.extend(extra.vars[have..].iter().cloned());
+    }
+    for atom in &extra.atoms {
+        if !problem.atoms.iter().any(|known| known.var == atom.var) {
+            problem.atoms.push(atom.clone());
+        }
+    }
+    for axiom in &extra.axioms {
+        solver.assert(axiom.clone());
+    }
 }
 
 /// The answer of `check` with some of its assertions, or assumptions, left out.
@@ -177,9 +207,7 @@ fn solve_without(
         .filter(|(index, _)| !skip_assumptions.contains(index))
         .map(|(_, assumption)| assumption.clone())
         .collect();
-    solver
-        .check_sat_with_oracle(None, &assumptions)
-        .unwrap_or(SatResult::Unknown)
+    arith::check_sat(&mut solver, &check.arith, &assumptions).result
 }
 
 /// An irreducible subset of the named assertions (`named`) or of the
@@ -226,7 +254,11 @@ fn get_info(key: &str, last: Option<&Last>) -> String {
         ":reason-unknown" => {
             let reason = last
                 .filter(|last| last.verdict == SatResult::Unknown)
-                .and_then(|last| last.solver.last_unknown().map(|r| format!("{r:?}")))
+                .and_then(|last| {
+                    last.reason
+                        .clone()
+                        .or_else(|| last.solver.last_unknown().map(|r| format!("{r:?}")))
+                })
                 .unwrap_or_default();
             format!("(:reason-unknown {})", quoted(&reason))
         }
@@ -265,6 +297,8 @@ fn sort_name(sort: &ValueSort) -> String {
         ValueSort::Float { eb: 15, sb: 113 } => "Float128".to_owned(),
         ValueSort::Float { eb, sb } => format!("(_ FloatingPoint {eb} {sb})"),
         ValueSort::RoundingMode => "RoundingMode".to_owned(),
+        ValueSort::Int => "Int".to_owned(),
+        ValueSort::Real => "Real".to_owned(),
         ValueSort::Uninterpreted { name, .. } => name.clone(),
     }
 }
@@ -315,6 +349,7 @@ fn format_value(sort: &ValueSort, bytes: &[u8], last: &mut Last) -> String {
                 format!("(fp #b{} #b{exponent} #b{fraction})", u8::from(negative))
             }
         }
+        ValueSort::Int | ValueSort::Real => unreachable!("printed by format_number"),
         ValueSort::Uninterpreted { name, id } => {
             let key = (*id, bytes.to_vec());
             let next = last.names.len();
@@ -347,11 +382,29 @@ fn get_model(last: &mut Last, checks: &[Check]) -> String {
             Some(bytes) => format_value(sort, &bytes, last),
             None => "; no value".to_owned(),
         };
-        lines.push(format!(
-            "  (define-fun {name} () {} {value})",
-            sort_name(sort)
+        lines.push((
+            name.clone(),
+            format!("  (define-fun {name} () {} {value})", sort_name(sort)),
         ));
     }
+    if let Some(model) = &last.arith {
+        for (index, var) in check.arith.vars.iter().enumerate() {
+            if var.name.starts_with("arith!") {
+                continue;
+            }
+            let value = model.values.get(index).copied().unwrap_or(Q::ZERO);
+            let (sort, text) = if var.int {
+                ("Int", format_number(value, false))
+            } else {
+                ("Real", format_number(value, true))
+            };
+            lines.push((
+                var.name.clone(),
+                format!("  (define-fun {} () {sort} {text})", var.name),
+            ));
+        }
+    }
+    lines.sort_by(|a, b| a.0.cmp(&b.0));
     let hidden: Vec<&str> = check
         .declarations
         .keys()
@@ -360,7 +413,7 @@ fn get_model(last: &mut Last, checks: &[Check]) -> String {
         .map(String::as_str)
         .collect();
     let mut text = String::from("(\n");
-    for line in lines {
+    for (_, line) in lines {
         text.push_str(&line);
         text.push('\n');
     }
@@ -374,9 +427,39 @@ fn get_model(last: &mut Last, checks: &[Check]) -> String {
     text
 }
 
+/// An `Int` as `5` / `(- 5)`; a `Real` as `2.0`, `(/ 1.0 3.0)`, `(- 2.0)`.
+fn format_number(value: Q, real: bool) -> String {
+    let magnitude = value.numerator().unsigned_abs();
+    let den = value.denominator();
+    let positive = if !real {
+        magnitude.to_string()
+    } else if den == 1 {
+        format!("{magnitude}.0")
+    } else {
+        format!("(/ {magnitude}.0 {den}.0)")
+    };
+    if value.is_negative() {
+        format!("(- {positive})")
+    } else {
+        positive
+    }
+}
+
 fn get_value(last: &mut Last, at: usize, terms: &[ValueTerm]) -> String {
     let mut pairs = Vec::new();
     for (index, term) in terms.iter().enumerate() {
+        if let Some(poly) = &term.poly {
+            let value = last
+                .arith
+                .as_ref()
+                .and_then(|model| poly.eval(&model.values).ok());
+            let Some(value) = value else {
+                return "(error \"the value of this term is not available\")".to_owned();
+            };
+            let text = format_number(value, term.sort == ValueSort::Real);
+            pairs.push(format!("({} {text})", term.text));
+            continue;
+        }
         let bytes = last
             .values
             .get(&(at, index))

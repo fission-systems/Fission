@@ -36,8 +36,10 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
-use super::real::Rational;
+use super::real::{Big, Rational};
+use crate::arith::{ArithProblem, ArithVar, Atom, Poly};
 
+mod arith_terms;
 mod real_terms;
 use crate::ast::{FpConversion, FpOperation, FpRounding, SymExpr};
 use crate::theory::array::{ground_extensionality, GroundArrayEquality};
@@ -63,6 +65,10 @@ pub struct Script {
     pub assertions: Vec<SymExpr>,
     /// How many `check-sat` commands the script holds.
     pub check_sats: usize,
+    /// The `Int` and `Real` variables and the comparison atoms over them
+    /// (see [`crate::arith`]); decide the script with
+    /// [`crate::arith::check_sat`] when it is not empty.
+    pub arith: ArithProblem,
 }
 
 impl Script {
@@ -110,6 +116,7 @@ pub fn parse_script(text: &str) -> Result<Script, ReadError> {
     let mut assertions = std::mem::take(&mut reader.script.assertions);
     reader.complete(&mut assertions, &[])?;
     reader.script.assertions = assertions;
+    reader.script.arith = reader.arith_problem();
     Ok(reader.script)
 }
 
@@ -131,6 +138,8 @@ pub enum ValueSort {
         name: String,
         id: u32,
     },
+    Int,
+    Real,
 }
 
 /// A term of `get-value`: how it was written, the bitvector expression that
@@ -138,9 +147,25 @@ pub enum ValueSort {
 #[derive(Debug, Clone)]
 pub struct ValueTerm {
     pub text: String,
-    /// Always bitvector-sorted (an FP term is bit-cast).
+    /// Always bitvector-sorted (an FP term is bit-cast); a constant for an
+    /// `Int` or `Real` term, whose value is [`ValueTerm::poly`].
     pub expr: SymExpr,
     pub sort: ValueSort,
+    /// The polynomial an `Int` or `Real` term has, evaluated in the model.
+    pub poly: Option<Poly>,
+    /// Arithmetic variables, atoms and axioms reading the term made.
+    pub extra: ArithExtra,
+}
+
+/// What reading a `get-value` term added to the arithmetic problem: the
+/// check it follows must include them to know the term's value.
+#[derive(Debug, Clone, Default)]
+pub struct ArithExtra {
+    /// Index of the first of `vars` in the problem's variables.
+    pub vars_start: usize,
+    pub vars: Vec<ArithVar>,
+    pub atoms: Vec<Atom>,
+    pub axioms: Vec<SymExpr>,
 }
 
 /// One output-producing step of an incremental script, in script order.
@@ -199,6 +224,8 @@ pub struct Check {
     pub named: Vec<(String, usize)>,
     /// The text of each assumption, for `get-unsat-assumptions`.
     pub assumption_texts: Vec<String>,
+    /// The arithmetic variables and atoms in scope at the check.
+    pub arith: ArithProblem,
 }
 
 /// An incremental script read back: its `check-sat` commands, each with the
@@ -337,6 +364,7 @@ impl Reader {
             }
         }
         self.unspecified.borrow().axioms(assertions);
+        assertions.extend(self.arith_axioms.borrow().iter().cloned());
         // `fp.to_ieee_bv` of a NaN is one NaN pattern for the sort, any
         // (sign and payload free): an unspecified value that is a NaN.
         for (&w, nan) in self.ieee_nans.borrow().iter() {
@@ -528,7 +556,9 @@ fn scalar_result(sort: TermSort, select: SymExpr) -> Term {
             f: Box::new(FpRounding::Rne.expr()),
         }),
         TermSort::Array(..) => unreachable!("an array result is made by the caller"),
-        TermSort::Real => unreachable!("no function or symbol has the sort Real"),
+        TermSort::Real | TermSort::Int => {
+            unreachable!("no function or symbol has the sort Int or Real")
+        }
     }
 }
 
@@ -651,6 +681,9 @@ enum Term {
     Opaque(SymExpr, OpaqueSort),
     /// A Real: a constant or linear in one `fp.to_real` (see `real_terms`).
     Real(RealTerm),
+    /// A linear term over free `Int` and `Real` variables, and whether it is
+    /// Real (see `arith_terms`).
+    Arith(Poly, bool),
 }
 
 /// A sort declared with `declare-sort`: the bit width that stands for it.
@@ -699,8 +732,10 @@ enum TermSort {
     Fp(u32),
     Array(u32, u32),
     Opaque(OpaqueSort),
-    /// Only a term has it: no symbol, function argument or result does.
+    /// A term, a declared constant or a `define-fun` parameter or result;
+    /// not a function argument or result.
     Real,
+    Int,
 }
 
 impl TermSort {
@@ -712,6 +747,13 @@ impl TermSort {
             Term::Array(_, d, r) => Self::Array(*d, *r),
             Term::Opaque(_, sort) => Self::Opaque(*sort),
             Term::Real(_) => Self::Real,
+            Term::Arith(_, real) => {
+                if *real {
+                    Self::Real
+                } else {
+                    Self::Int
+                }
+            }
             Term::Bv(_, width) => Self::Bv(*width),
             Term::Extended { inner_width, k, .. } => Self::Bv(inner_width + k),
         }
@@ -745,7 +787,7 @@ impl TermSort {
             }
             // Only a function parameter gets here, to check a body once: any
             // constant will do.
-            Self::Real => (
+            Self::Real | Self::Int => (
                 SymExpr::Const { val: 0, size: 1 },
                 Term::Real(RealTerm::constant(Rational::one())),
             ),
@@ -889,7 +931,16 @@ struct Reader {
     /// The float widths `fp.to_ieee_bv` was applied to: the pattern it gives
     /// a NaN is one unspecified NaN pattern per sort.
     ieee_nans: RefCell<BTreeMap<u32, SymExpr>>,
+    /// The `Int` / `Real` variables (declared, and introduced for `div`,
+    /// `ite`, ...), the comparison atoms over them, and the definitions of
+    /// the introduced variables.
+    arith_vars: RefCell<Vec<ArithVar>>,
+    arith_atoms: RefCell<Vec<Atom>>,
+    arith_axioms: RefCell<Vec<SymExpr>>,
+    arith_index: RefCell<std::collections::HashMap<ArithKey, usize>>,
 }
+
+type ArithKey = (Vec<(u32, crate::arith::Q)>, crate::arith::Q, bool);
 
 /// An assertion the script made.
 #[derive(Clone)]
@@ -916,6 +967,9 @@ struct Frame {
     applications: usize,
     general_applications: usize,
     undo: usize,
+    arith_vars: usize,
+    arith_atoms: usize,
+    arith_axioms: usize,
 }
 
 /// A name a scope introduced.
@@ -1252,7 +1306,7 @@ impl Reader {
                 let result = self.sort(sort)?;
                 if params.is_empty() {
                     let term = self.term(body)?;
-                    if TermSort::of(&term) != result {
+                    if !arith_terms::sort_accepts(&term, result) {
                         return error(*at, "define-fun result sort mismatch");
                     }
                     self.symbols.borrow_mut().insert(name.to_owned(), term);
@@ -1300,7 +1354,7 @@ impl Reader {
                     self.array_equalities
                         .borrow_mut()
                         .truncate(array_checkpoint);
-                    if TermSort::of(&term?) != result {
+                    if !arith_terms::sort_accepts(&term?, result) {
                         return error(*at, "define-fun result sort mismatch");
                     }
                     self.functions.insert(
@@ -1483,7 +1537,37 @@ impl Reader {
                     let frame = self.frame();
                     let read = self.term(term);
                     self.restore_records(&frame);
+                    let extra = ArithExtra {
+                        vars_start: frame.arith_vars,
+                        vars: self.arith_vars.borrow()[frame.arith_vars..].to_vec(),
+                        atoms: self.arith_atoms.borrow()[frame.arith_atoms..].to_vec(),
+                        axioms: self.arith_axioms.borrow()[frame.arith_axioms..].to_vec(),
+                    };
+                    let mut poly = None;
                     let (expr, sort) = match read? {
+                        Term::Arith(value, real) => {
+                            poly = Some(value);
+                            (
+                                SymExpr::Const { val: 0, size: 1 },
+                                if real {
+                                    ValueSort::Real
+                                } else {
+                                    ValueSort::Int
+                                },
+                            )
+                        }
+                        Term::Real(value) if value.as_constant().is_some() => {
+                            let (value, _) =
+                                self.arith_operand(&Term::Real(value), term.offset())?;
+                            poly = Some(value);
+                            // A numeral without a point is an Int.
+                            let sort = if term.text().bytes().all(|b| b.is_ascii_digit()) {
+                                ValueSort::Int
+                            } else {
+                                ValueSort::Real
+                            };
+                            (SymExpr::Const { val: 0, size: 1 }, sort)
+                        }
                         Term::Bool(expr) => (expr, ValueSort::Bool),
                         Term::Rm(expr) => (expr, ValueSort::RoundingMode),
                         Term::Fp(expr, width) => (bitcast(expr, false), fp_value_sort(width)),
@@ -1509,6 +1593,8 @@ impl Reader {
                         text: term.text(),
                         expr,
                         sort,
+                        poly,
+                        extra,
                     });
                 }
                 self.steps.push(Step::GetValue(values));
@@ -1604,7 +1690,7 @@ impl Reader {
                 name: self.opaque_names[sort.id as usize].clone(),
                 id: sort.id,
             },
-            TermSort::Array(..) | TermSort::Real => return None,
+            TermSort::Array(..) | TermSort::Real | TermSort::Int => return None,
         })
     }
 
@@ -1653,6 +1739,9 @@ impl Reader {
             applications: self.applications.borrow().len(),
             general_applications: self.general_applications.borrow().len(),
             undo: self.undo.len(),
+            arith_vars: self.arith_vars.borrow().len(),
+            arith_atoms: self.arith_atoms.borrow().len(),
+            arith_axioms: self.arith_axioms.borrow().len(),
         }
     }
 
@@ -1678,6 +1767,12 @@ impl Reader {
             .truncate(frame.rounding_symbols);
         self.script.opaque_symbols.truncate(frame.opaque_symbols);
         self.restore_records(frame);
+        self.arith_vars.borrow_mut().truncate(frame.arith_vars);
+        self.arith_atoms.borrow_mut().truncate(frame.arith_atoms);
+        self.arith_axioms.borrow_mut().truncate(frame.arith_axioms);
+        self.arith_index
+            .borrow_mut()
+            .retain(|_, index| *index < frame.arith_atoms);
         while self.undo.len() > frame.undo {
             match self.undo.pop().expect("longer than the frame") {
                 Undo::Sort(name) => {
@@ -1736,6 +1831,7 @@ impl Reader {
                 .filter_map(|(index, asserted)| Some((asserted.as_ref()?.name.clone()?, index)))
                 .collect(),
             assumption_texts,
+            arith: self.arith_problem(),
         });
         self.steps.push(Step::Check(self.checks.len() - 1));
         Ok(())
@@ -1768,7 +1864,7 @@ impl Reader {
             TermSort::Rm => 3,
             TermSort::Bv(w) | TermSort::Fp(w) => w,
             TermSort::Opaque(sort) => sort.width,
-            TermSort::Array(..) | TermSort::Real => 0,
+            TermSort::Array(..) | TermSort::Real | TermSort::Int => 0,
         };
         // The array theory's equality machinery works on 1..=64-bit arrays.
         let array_ok = |sort: TermSort, at: usize| match sort {
@@ -1783,8 +1879,11 @@ impl Reader {
         let mut general = false;
         for param in params {
             let sort = self.sort(param)?;
-            if sort == TermSort::Real {
-                return error(param.offset(), "a function over Real is not supported");
+            if matches!(sort, TermSort::Real | TermSort::Int) {
+                return error(
+                    param.offset(),
+                    "a function over Int or Real is not supported",
+                );
             }
             array_ok(sort, param.offset())?;
             general |= matches!(sort, TermSort::Array(..));
@@ -1798,8 +1897,11 @@ impl Reader {
             );
         }
         let result = self.sort(sort)?;
-        if result == TermSort::Real {
-            return error(sort.offset(), "a function returning Real is not supported");
+        if matches!(result, TermSort::Real | TermSort::Int) {
+            return error(
+                sort.offset(),
+                "a function returning Int or Real is not supported",
+            );
         }
         array_ok(result, sort.offset())?;
         general |= matches!(result, TermSort::Array(..));
@@ -1841,7 +1943,7 @@ impl Reader {
         let mut parts: Vec<Arg> = Vec::new();
         for (sort, arg) in function.params.iter().zip(args) {
             let term = self.term(arg)?;
-            if TermSort::of(&term) != *sort {
+            if !arith_terms::sort_accepts(&term, *sort) {
                 return error(arg.offset(), "function argument sort mismatch");
             }
             let part = match term {
@@ -1961,11 +2063,14 @@ impl Reader {
         }
         let sort_at = sort.offset();
         let sort = self.sort(sort)?;
-        if sort == TermSort::Real {
-            return error(
-                sort_at,
-                "a free Real constant is not supported (only fp.to_real terms and constants are)",
-            );
+        if matches!(sort, TermSort::Real | TermSort::Int) {
+            let real = sort == TermSort::Real;
+            let index = self.new_arith_var(name.to_string(), !real, sort_at)?;
+            self.symbols
+                .borrow_mut()
+                .insert(name.to_string(), Term::Arith(Poly::var(index), real));
+            self.remember(Undo::Symbol(name.to_string()));
+            return Ok(());
         }
         let (var, term) = sort.variable(name);
         match sort {
@@ -2106,6 +2211,7 @@ impl Reader {
                 _ if env.contains_key(name) => Ok(env[name]),
                 "Bool" => Ok(TermSort::Bool),
                 "Real" => Ok(TermSort::Real),
+                "Int" => Ok(TermSort::Int),
                 "RoundingMode" => Ok(TermSort::Rm),
                 "Float16" => Ok(TermSort::Fp(16)),
                 "Float32" => Ok(TermSort::Fp(32)),
@@ -2157,13 +2263,13 @@ impl Reader {
         let mut bindings = BTreeMap::new();
         for ((name, sort), arg) in function.params.iter().zip(args) {
             let value = self.term(arg)?;
-            if TermSort::of(&value) != *sort {
+            if !arith_terms::sort_accepts(&value, *sort) {
                 return error(arg.offset(), "function argument sort mismatch");
             }
             bindings.insert(name.clone(), value);
         }
         let result = self.function_body(bindings, &function.body)?;
-        if TermSort::of(&result) != function.result {
+        if !arith_terms::sort_accepts(&result, function.result) {
             return error(at, "function result sort mismatch");
         }
         Ok(result)
@@ -2229,7 +2335,7 @@ impl Reader {
             | Term::Opaque(a, _)
             | Term::Array(a, ..)
             | Term::Extended { inner: a, .. } => a,
-            Term::Real(_) => return Ok(result),
+            Term::Real(_) | Term::Arith(..) => return Ok(result),
         };
         let mut count = 0;
         expr.visit_preorder(&mut |_| count += 1);
@@ -2292,7 +2398,7 @@ impl Reader {
             | Term::Rm(a)
             | Term::Opaque(a, _)
             | Term::Extended { inner: a, .. } => a,
-            Term::Real(_) => return Ok(term.clone()),
+            Term::Real(_) | Term::Arith(..) => return Ok(term.clone()),
         };
         let mut count = 0usize;
         expr.visit_preorder(&mut |_| count += 1);
@@ -2411,6 +2517,9 @@ impl Reader {
             "distinct" => self.relation(args, at, true),
             "+" | "-" | "*" | "/" => self.real_arithmetic(op, args, at),
             "<" | "<=" | ">" | ">=" => self.real_order(op, args, at),
+            "div" | "mod" | "abs" | "to_real" | "to_int" | "is_int" => {
+                self.arith_function(op, args, at)
+            }
             "bvadd" => unsigned(Add),
             "bvsub" => unsigned(Sub),
             "bvmul" => unsigned(Mul),
@@ -2752,6 +2861,8 @@ impl Reader {
             (Term::Opaque(a, sort), Term::Opaque(b, other)) if sort == other => {
                 Ok(Term::Bool(SymExpr::Eq(Box::new(a), Box::new(b))))
             }
+            (a @ Term::Arith(..), b @ (Term::Arith(..) | Term::Real(_)))
+            | (a @ Term::Real(_), b @ Term::Arith(..)) => self.arith_equal(&a, &b, at),
             (Term::Real(a), Term::Real(b)) => {
                 Ok(Term::Bool(self.real_relation(Rel::Eq, &a, &b, at)?))
             }
@@ -2788,7 +2899,8 @@ impl Reader {
             return Ok(Term::Bv(cond, 1));
         }
         let t_offset = t.offset();
-        match self.term(t)? {
+        let t_term = self.term(t)?;
+        match t_term {
             t @ (Term::Bv(..) | Term::Extended { .. }) => {
                 let (t, f, width) = align(t, self.term(f)?, t_offset)?;
                 Ok(Term::Bv(
@@ -2859,8 +2971,18 @@ impl Reader {
                     f: Box::new(f),
                 }))
             }
+            Term::Arith(..) => {
+                let f = self.term(f)?;
+                self.arith_ite(cond, &t_term, &f, at)
+            }
             Term::Real(t) => {
-                let f = self.real(f)?;
+                let f_term = self.term(f)?;
+                if matches!(f_term, Term::Arith(..)) {
+                    return self.arith_ite(cond, &Term::Real(t), &f_term, at);
+                }
+                let Term::Real(f) = f_term else {
+                    return error(f.offset(), "expected a Real term");
+                };
                 let joined = RealTerm::Ite(cond, Box::new(t), Box::new(f));
                 joined
                     .checked()
@@ -3665,7 +3787,7 @@ mod tests {
     #[test]
     fn what_is_outside_the_fragment_is_refused() {
         let cases = [
-            ("(declare-const x Int)", "unsupported sort"),
+            ("(declare-const x String)", "unsupported sort"),
             ("(declare-sort U 1)", "with parameters is not supported"),
             (
                 "(declare-const x (_ BitVec 8))(assert (= x (_ bv1 4)))",

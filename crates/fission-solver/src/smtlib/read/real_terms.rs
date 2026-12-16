@@ -427,13 +427,6 @@ impl Reader {
         })
     }
 
-    pub(super) fn real(&self, sexp: &Sexp) -> Result<RealTerm, ReadError> {
-        match self.term(sexp)? {
-            Term::Real(real) => Ok(real),
-            _ => error(sexp.offset(), "expected a Real term"),
-        }
-    }
-
     /// `+`, `-`, `*` and `/` over Reals.
     pub(super) fn real_arithmetic(
         &self,
@@ -445,7 +438,17 @@ impl Reader {
             offset: at,
             message,
         };
-        let mut terms = args.iter().map(|arg| self.real(arg));
+        let read = args
+            .iter()
+            .map(|arg| self.term(arg))
+            .collect::<Result<Vec<_>, _>>()?;
+        if read.iter().any(|term| matches!(term, Term::Arith(..))) {
+            return self.arith_arithmetic(op, &read, at);
+        }
+        let mut terms = read.into_iter().zip(args).map(|(term, arg)| match term {
+            Term::Real(real) => Ok(real),
+            _ => error(arg.offset(), "expected a Real term"),
+        });
         let Some(first) = terms.next() else {
             return error(at, format!("{op} takes arguments"));
         };
@@ -483,9 +486,20 @@ impl Reader {
             ">" => Rel::Gt,
             _ => Rel::Ge,
         };
-        let terms = args
+        let read = args
             .iter()
-            .map(|arg| self.real(arg))
+            .map(|arg| self.term(arg))
+            .collect::<Result<Vec<_>, _>>()?;
+        if read.iter().any(|term| matches!(term, Term::Arith(..))) {
+            return self.arith_order(op, &read, at);
+        }
+        let terms = read
+            .into_iter()
+            .zip(args)
+            .map(|(term, arg)| match term {
+                Term::Real(real) => Ok(real),
+                _ => error(arg.offset(), "expected a Real term"),
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let mut result: Option<SymExpr> = None;
         for pair in terms.windows(2) {
