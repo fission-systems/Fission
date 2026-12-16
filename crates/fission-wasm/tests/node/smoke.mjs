@@ -3,7 +3,7 @@
 //
 //   node crates/fission-wasm/tests/node/smoke.mjs <fission_wasm.wasm> <fixture.elf> [go.elf]
 //
-// Runs the sequences `tests/contract.rs` runs natively: load, info, list,
+// Runs the sequences `tests/integration.rs` runs natively: load, info, list,
 // disasm, decomp, verify, then an emulator session that calls sum_bytes(buf, 5)
 // with a breakpoint, a single step, a reverse step and register/memory
 // reads, then the project (`db.*`) and patch ops. Also logs every

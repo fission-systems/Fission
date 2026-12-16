@@ -910,14 +910,60 @@ fn a_loop_inside_an_instruction_is_not_control_flow() {
     assert!(matches!(jne.flow_kind, DecodedFlowKind::ConditionalJump));
 }
 
+/// FNINIT (Intel SDM Vol. 1 8.1.2, Vol. 2 FINIT/FNINIT): control word
+/// 0x037f, status word 0 (so TOP = 0), every tag empty (0xffff), and the
+/// data registers keep their contents. The spec restores TOP = 0 by rotating
+/// the logical `ST0`..`ST7` view (`fsettop`), a loop over labels inside the
+/// instruction: so the lift writes the 10-byte data registers only by moving
+/// one into another, never with a new value, and every branch in it is
+/// internal. What the rotation does at run time is checked by execution in
+/// `x87_finit_resets_metadata_without_discarding_physical_data`.
 #[test]
 fn generated_runtime_lifts_fninit_without_compatibility_emitter() {
     require_packaged_ghidra_sla!();
     let compiled = compile_x86_64_frontend().expect("compile frontend");
     let bytes = [0xdb, 0xe3];
     let ops = assert_spec_derived_lift(&compiled, &bytes, 0x1400_25c0);
-    assert!(ops.iter().all(|op| op.opcode == PcodeOpcode::Copy));
-    assert_eq!(ops.len(), 10);
+    let const_copy = |value: u64, size: u32| {
+        ops.iter().any(|op| {
+            op.opcode == PcodeOpcode::Copy
+                && op
+                    .output
+                    .as_ref()
+                    .is_some_and(|o| !o.is_constant && o.size == size)
+                && op.inputs[0].is_constant
+                && (op.inputs[0].constant_val as u64) & 0xffff == value
+        })
+    };
+    assert!(const_copy(0x037f, 2), "control word: {ops:#?}");
+    assert!(const_copy(0xffff, 2), "tag word: {ops:#?}");
+    assert!(const_copy(0, 2), "status word: {ops:#?}");
+    // The data registers: moved, not written.
+    let data_writes: Vec<_> = ops
+        .iter()
+        .filter(|op| op.output.as_ref().is_some_and(|o| o.size == 10))
+        .collect();
+    assert!(!data_writes.is_empty(), "the TOP rotation moves registers");
+    for op in &data_writes {
+        assert_eq!(op.opcode, PcodeOpcode::Copy, "{op:?}");
+        assert!(
+            !op.inputs[0].is_constant && op.inputs[0].size == 10,
+            "a data register gets another one's value: {op:?}"
+        );
+    }
+    // The rotation loop is there, and it stays inside the instruction.
+    let branches: Vec<_> = ops
+        .iter()
+        .filter(|op| matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch))
+        .collect();
+    assert!(
+        branches.iter().any(|op| op.opcode == PcodeOpcode::CBranch),
+        "{ops:#?}"
+    );
+    assert!(
+        branches.iter().all(|op| op.inputs[0].is_constant),
+        "every branch is p-code relative: {branches:?}"
+    );
 }
 
 #[test]

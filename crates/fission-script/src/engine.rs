@@ -30,6 +30,12 @@ pub struct ScriptOptions {
     /// touches. It is also the difference between a script that inspects a
     /// file and one that runs it.
     pub machine: bool,
+    /// Record the machine's execution, a snapshot every this many
+    /// instructions, so the script can `machine.seek(step)` and
+    /// `machine.back_step()`. `0` records nothing and those calls fail.
+    /// Only meaningful with `machine`; it costs memory in proportion to the
+    /// writes the program makes.
+    pub record_interval: u64,
 }
 
 pub fn run_script(
@@ -83,7 +89,10 @@ pub fn run_script_on_machine(
         script_source,
         script_path_display,
         limits,
-        ScriptOptions { machine: true },
+        ScriptOptions {
+            machine: true,
+            ..ScriptOptions::default()
+        },
         Some(machine),
     )
 }
@@ -178,7 +187,11 @@ fn run_script_inner(
     #[cfg(feature = "emulator")]
     let machine = match (existing, options.machine) {
         (Some(machine), _) => Some(machine),
-        (None, true) => match crate::api::machine::MachineHost::launch(&binary.path, binary) {
+        (None, true) => match crate::api::machine::MachineHost::launch_recording(
+            &binary.path,
+            binary,
+            options.record_interval,
+        ) {
             Ok(machine) => Some(machine),
             Err(message) => {
                 let mut res = ScriptRunResult::error_runtime(

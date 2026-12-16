@@ -1001,6 +1001,17 @@ impl<'a> Executor<'a> {
         }
     }
 
+    /// A user op the compiler spec declares a no-op, with no output.
+    fn is_noop_userop(&self, op: &PcodeOp) -> bool {
+        op.output.is_none()
+            && op
+                .inputs
+                .first()
+                .filter(|index| index.is_constant)
+                .and_then(|index| u32::try_from(index.offset).ok())
+                .is_some_and(|index| self.abi.noop_userops.contains(&index))
+    }
+
     fn unsupported<T>(&self, op: &PcodeOp, reason: impl Into<String>) -> Step<T> {
         Err(SummaryError::Unsupported {
             address: op.address,
@@ -1243,6 +1254,7 @@ impl<'a> Executor<'a> {
                 PcodeOpcode::CallInd => {
                     return self.unsupported(op, "an indirect call (its target is computed)");
                 }
+                PcodeOpcode::CallOther if self.is_noop_userop(op) => op_index += 1,
                 PcodeOpcode::CallOther => {
                     return self.unsupported(
                         op,

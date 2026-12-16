@@ -54,9 +54,16 @@ impl Wbcq<EmulatorOracle> {
             .with_context(|| format!("failed to read {}", path.display()))?;
         let pcode = fission_decompiler::disasm::raw_pcode_function(&binary, boundary.entry)
             .map_err(|error| anyhow::anyhow!("lifting {:#x}: {error}", boundary.entry))?;
+        let abi = AbiModel::for_binary(&binary)?;
+        // A C++ landing pad is entered by the unwinder, by an edge the P-code
+        // does not show; the register-state proof would miss it.
+        let pcode = if binary.eh_lsda.contains_key(&boundary.entry) {
+            pcode
+        } else {
+            abi.fold_abi_proven_branches(&pcode).unwrap_or(pcode)
+        };
         let foundation = PcodeFoundation::new(boundary.entry, pcode)
             .map_err(|error| anyhow::anyhow!("invalid P-code: {error}"))?;
-        let abi = AbiModel::for_binary(&binary)?;
         let calls = CallFacts::for_function(&binary, boundary.entry, foundation.pcode().as_raw());
         let sections = binary
             .sections
