@@ -2000,9 +2000,22 @@ fn div_mod_signed_division_holds() {
     run_some("arith/div_mod.rs", "(signed /)");
 }
 
+// The signed remainder queries grow with the width (a few seconds each past
+// w=48), so the widths are split across three tests to keep each well under
+// the nextest timeout on a loaded runner.
 #[test]
-fn div_mod_signed_remainder_holds() {
-    run_some("arith/div_mod.rs", "(signed %)");
+fn div_mod_signed_remainder_holds_up_to_w40() {
+    run_widths("arith/div_mod.rs", "(signed %)", 1..=40);
+}
+
+#[test]
+fn div_mod_signed_remainder_holds_w41_to_w56() {
+    run_widths("arith/div_mod.rs", "(signed %)", 41..=56);
+}
+
+#[test]
+fn div_mod_signed_remainder_holds_w57_to_w64() {
+    run_widths("arith/div_mod.rs", "(signed %)", 57..=64);
 }
 
 #[test]
@@ -2021,6 +2034,12 @@ fn run_cases(file: &str) {
 
 /// The cases of `file` whose rule name contains `only`.
 fn run_some(file: &str, only: &str) {
+    run_widths(file, only, 1..=u32::MAX);
+}
+
+/// The cases of `file` whose rule name contains `only`, at the widths in
+/// `limit` only.
+fn run_widths(file: &str, only: &str, limit: std::ops::RangeInclusive<u32>) {
     let started = Instant::now();
     let mut failures = Vec::new();
     let mut total = Tally::default();
@@ -2036,7 +2055,7 @@ fn run_some(file: &str, only: &str) {
         let mut tally = Tally::default();
         let mut first_cex: Option<String> = None;
         let case_started = Instant::now();
-        for w in case.widths.clone() {
+        for w in case.widths.clone().filter(|w| limit.contains(w)) {
             for inst in (case.instances)(w) {
                 let Some(rhs) = (case.apply)(&inst) else {
                     tally.not_fired += 1;
