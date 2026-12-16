@@ -1551,8 +1551,8 @@ mod tests {
         let imported = manifest
             .entries
             .iter()
-            .find(|entry| entry.processor == "4004" && entry.entry_id == "4004")
-            .expect("imported 4004 manifest entry");
+            .find(|entry| entry.processor == "A29K" && entry.entry_id == "a29k_be")
+            .expect("imported A29K manifest entry");
         assert_eq!(imported.runtime_status, "registered_compile_only");
     }
 

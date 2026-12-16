@@ -597,6 +597,11 @@ fn interactive_native_attach_replies_and_detaches_on_eof() {
     target_command.arg("30");
     // Yama's restricted ptrace policy allows the test CLI to attach to this
     // child without changing the host policy.
+    // SAFETY: `pre_exec` runs its closure in the forked child before `exec`, where only async-
+    // signal-safe calls are allowed. The closure calls `prctl` (a system call; the declaration
+    // matches Linux's `int prctl(int, ...)` and passes four `unsigned long` arguments) and
+    // `io::Error::last_os_error`, which reads errno and does not allocate. It captures nothing from
+    // the parent.
     unsafe {
         target_command.pre_exec(|| {
             // The enclosing `unsafe` block covers this call as well.

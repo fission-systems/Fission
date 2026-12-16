@@ -11,7 +11,7 @@
 //!
 //! Isolation: no production crate depends on this one, and nothing here
 //! touches decompiler output. Fixtures and the evaluation harness live in
-//! `testdata/` and `examples/`; see `docs/proposals/` for the P1 report.
+//! `fixtures/` and `examples/`; see `docs/proposals/` for the P1 report.
 
 #![forbid(unsafe_code)]
 
