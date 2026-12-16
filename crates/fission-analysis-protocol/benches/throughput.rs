@@ -135,6 +135,7 @@ fn main() {
                 callee_addr: 0x401000 + ((i * 7) % 96) * 0x40,
                 call_site: 0x401010 + (i % 96) * 0x40,
                 is_indirect: i % 9 == 0,
+                kind: Default::default(),
             })
             .collect(),
         total_call_sites: 192,
