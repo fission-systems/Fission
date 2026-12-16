@@ -1778,11 +1778,13 @@ impl<'a> PyEmitter<'a> {
                 },
             ),
         };
-        let mut text = format!(
-            "{}.to_bytes({width}, \"{}\")",
-            unsigned.at(prec::ATOM),
-            self.byte_order()
-        );
+        // `0.to_bytes` is a SyntaxError: a number takes parentheses.
+        let receiver = if unsigned.literal.is_some() {
+            format!("({})", unsigned.text)
+        } else {
+            unsigned.at(prec::ATOM)
+        };
+        let mut text = format!("{receiver}.to_bytes({width}, \"{}\")", self.byte_order());
         if size < width {
             text.push_str(&format!("[0:{size}]"));
         } else if size > width {

@@ -1594,6 +1594,18 @@ fn aggregate_and_scalar_conversions_go_through_bytes() {
 }
 
 #[test]
+fn a_constant_copied_into_an_aggregate_is_parenthesized() {
+    let code = py_locals(
+        vec![("s", agg(8))],
+        vec![assign("s", cast(agg(8), c32(0))), ret(c32(0))],
+    );
+    assert!(
+        code.contains("    s = (0).to_bytes(4, \"little\") + bytes(4)\n"),
+        "{code}"
+    );
+}
+
+#[test]
 fn x87_constants_print_like_the_c_print() {
     let code = py_f(vec![assign("t", HirExpr::Const(1, float(80))), ret(c32(0))]);
     assert!(code.contains("    t = 1.0\n"), "{code}");
