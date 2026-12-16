@@ -953,7 +953,9 @@ alternating between samples). A direct `jmp` out of the function is a tail
 call and is stubbed the same way, then returns. A call statically proven not
 to return ends both runs there; stores made before it are still compared. A
 callee's own effects -- an out-parameter it would have written -- are absent
-on both sides. Globals are the ones the pseudocode declares, read and written
+on both sides. What a stub rewrites follows the arguments the printed call
+passes, on both sides: an argument register the call does not use is not
+offered to it. Globals are the ones the pseudocode declares, read and written
 at their declared width in the program image. Writable zero-initialized image
 memory (`.bss`, up to 256 KiB) starts as zeros in even-numbered runs and as
 the run's synthetic bytes in odd-numbered ones: a program has usually written
@@ -2327,18 +2329,21 @@ server: one JSON-RPC 2.0 message per line on stdin and stdout, protocol revision
 
 Every `binary` argument is a path. Addresses are hex virtual addresses (`0x401230`).
 `--json` is always appended, so the last column is the command line a call becomes.
+Every tool declares an `outputSchema`. When the command prints its JSON envelope,
+the result carries that envelope as `structuredContent` next to the text content,
+and `isError` is set when the envelope's `ok` is false.
 
 | Tool | Arguments | Runs | Guards |
 |---|---|---|---|
-| `info` | `binary` | `info <binary> --json` | read-only |
+| `info` | `binary`, optional `detections`, `identity`, or one of `imports` / `exports` | `info <binary> --json` | read-only; `imports`/`exports` cannot be combined with `detections`/`identity` |
 | `list_functions` | `binary` | `list <binary> --json` | read-only |
-| `decompile` | `binary`, one of `address` / `name`, optional `timeout_ms` | `decomp <binary> --addr/--name ... --json` | read-only |
+| `decompile` | `binary`, one of `address` / `name`, optional `timeout_ms`, `lang` (`c` / `go` / `rust`) | `decomp <binary> --addr/--name ... --json` | read-only |
 | `xrefs` | `binary`, `to` and/or `function` | `xrefs <binary> --to/--function ... --json` | read-only |
 | `verify` | `binary`, `address`, optional `tier`, `runs`, `seed` | `verify <binary> --addr ... --json` | read-only; ground truth runs in the emulator |
 | `disassemble` | `binary`, `address`, optional `function`, `count` | `disasm` | `count` at most 2000 |
 | `read_bytes` | `binary`, `address`, optional `count` | `hex` | `count` at most 65536 |
 | `strings` | `binary`, optional `min_len`, `contains`, `sections`, `xrefs`, `context` | `strings` | `min_len` defaults to 8; the command has no result limit |
-| `search` | `binary`, one of `bytes` / `text` / `value`, optional `value_size`, `sections`, `limit`, `xrefs` | `search` | `limit` at most 10000 |
+| `search` | `binary`, exactly one of `bytes` / `text` / `value` / `crypto`, optional `value_size`, `sections`, `limit`, `xrefs` | `search` | `limit` at most 10000 |
 | `whatis` | `binary`, `address` | `whatis` | read-only |
 | `types` | `binary`, optional `source`, `name` | `types` | read-only |
 | `callgraph` | `binary`, optional `function` | `callgraph` | read-only |
