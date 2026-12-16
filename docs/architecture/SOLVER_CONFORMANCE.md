@@ -683,9 +683,9 @@ variables, cores, and the refusals. Negative controls (each fails a named
 test): strict read as non-strict, no branching, no equality substitution, the
 conflict clause with the wrong polarity, a zero delta.
 
-### Arithmetic inside the search, Omega equations and cuts
+### Arithmetic inside the search, Omega equations, cuts and propagation
 
-Three things make the integer reasoning complete enough for what the
+Four things make the integer reasoning complete enough for what the
 differential finds. (1) The simplex is also a `Theory` of the SAT core
 (`ArithHook`): at every propagation fixpoint it decides the atoms assigned so
 far, and a clashing set comes back as a conflict clause that conflict analysis
@@ -702,27 +702,45 @@ at a bound) and a Gomory mixed-integer cut is taken from the row whose
 fractional part is nearest one half; its reasons are the bounds the row used,
 and it is a lemma (reasons imply the cut) over a new atom. A cut whose
 coefficients exceed 10^6 is not used (the cuts built on it would overflow 128
-bits); every third fractional round branches regardless.
+bits); every third fractional round branches regardless. (4) Theory
+propagation (`ArithHook::propagate_bounds`) iterates interval bounds on the
+arithmetic variables over the assigned atom constraints to a fixpoint
+(`MAX_BOUND_ROUNDS`), using the same infinitesimal `δ` for strict bounds as
+the simplex; each bound records the atom assignments that imply it, and an
+unassigned atom is propagated true or false with those assignments as its
+reason clause when its maximum or minimum over the intervals meets its bound.
+`Theory::propagate` returns such clauses, and `Sat::attach_propagation` puts
+the implied literal at index 0 (where conflict analysis expects a reason
+literal), watches it with the highest-level reason, and enqueues it.
+Propagation is optional at every step: a conflict or lemma from `check` wins,
+and an overflow or a non-unit clause is skipped rather than guessed.
 
 Measured: `distinct` over `n` integers in `n-1` values answers `unsat` at
 `n = 7` in 0.74 s (it was `unknown`) and at `n = 8` in 10 s (z3: 1.2 s; z3 does
-not finish `n = 9` in a minute either). Of 200 random 3-variable systems with two
-integer equations, 11 never ended before and none now; 5 unbounded
-inequality-only systems that drifted along a ray and ended `unknown` now answer
-in under 0.06 s. 1,900 random integer systems with equations and inequalities
-(coefficients up to 12, 2 to 6 variables, `integer_systems_agree_with_z3`,
-ignored, `FISSION_Z3`) agree with z3 on every verdict with no `unknown`, and each
-`sat` model pinned into z3 is accepted. Negative controls (each fails a named
-test): the arithmetic hook removed fails `pigeonholes_over_integers_are_refuted`
-(`unknown` for 7 in 6); cuts removed makes `unbounded_regions_are_closed_by_cuts`
-never end; the Omega step removed makes
-`equations_without_a_unit_coefficient_are_solved_exactly` never end.
+not finish `n = 9` in a minute either). In a same-machine control run, enabling
+theory propagation left those pigeonhole times within noise. Of 200 random
+3-variable systems with two integer equations, 11 never ended before and none
+now; 5 unbounded inequality-only systems that drifted along a ray and ended
+`unknown` now answer in under 0.06 s. 1,900 random integer systems with
+equations and inequalities (coefficients up to 12, 2 to 6 variables,
+`integer_systems_agree_with_z3`, ignored, `FISSION_Z3`) agree with z3 on every
+verdict with no `unknown`, and each `sat` model pinned into z3 is accepted.
+Negative controls (each fails a named test): the arithmetic hook removed fails
+`pigeonholes_over_integers_are_refuted` (`unknown` for 7 in 6); cuts removed
+makes `unbounded_regions_are_closed_by_cuts` never end; the Omega step removed
+makes `equations_without_a_unit_coefficient_are_solved_exactly` never end;
+disabling `propagate_bounds` fails
+`arithmetic_hook_propagates_strict_bound_implications` and
+`arithmetic_hook_propagates_bounds_through_a_chain`; ignoring
+`Theory::propagate` in the SAT loop fails
+`theory_propagation_enqueues_the_implied_literal` and
+`theory_propagation_conflicts_with_a_forced_opposite`.
 
-Known weaknesses: no theory propagation (an atom implied by the bounds already
-assigned is still decided by the SAT core, not propagated), no cut for a
-variable-free (`Real`) row mixed with integers (the row is skipped, and the
-split is taken), and pigeonhole shapes beyond `n = 8` are exponential, as they
-are for z3.
+Known weaknesses: propagation is interval bounds over the assigned constraints,
+not simplex-tableau bounds, so a relation that tightens neither variable's
+interval is only propagated once one does; no cut for a variable-free (`Real`)
+row mixed with integers (the row is skipped, and the split is taken); and
+pigeonhole shapes beyond `n = 8` are exponential, as they are for z3.
 
 ## Array index and element sorts
 
@@ -797,9 +815,10 @@ gap covers, not by effort.
 **Sorts and theories that are absent**
 - Non-linear arithmetic (QF_NIA, QF_NRA), `bv2nat`/`int2bv`, and `Int`/`Real`
   mixed with `fp.to_real` in one term. (Linear `Int` and `Real`, QF_LIA and
-  QF_LRA, are read; see "`Int` and free `Real`".) No theory propagation, so
-  pigeonhole-shaped integer problems beyond `n = 8` answer `unknown` where z3
-  also takes minutes.
+  QF_LRA, are read; see "`Int` and free `Real`".) Theory propagation is
+  interval bounds over the assigned constraints only, and pigeonhole-shaped
+  integer problems beyond `n = 8` still take exponential time where z3 also
+  takes minutes.
 - Quantifiers (`forall`, `exists`), datatypes (`declare-datatypes`), strings,
   sequences and regular expressions.
 - Arrays index and hold `Bool`, `BitVec` and `FloatingPoint` (not x87); no

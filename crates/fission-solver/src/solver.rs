@@ -1908,4 +1908,12 @@ impl crate::theory::Theory for CombinedTheory<'_> {
             lemmas => lemmas,
         }
     }
+
+    fn propagate(&mut self, assignments: &[Lit]) -> Vec<Vec<Lit>> {
+        let array = self.array.propagate(assignments);
+        if !array.is_empty() {
+            return array;
+        }
+        self.arith.propagate(assignments)
+    }
 }

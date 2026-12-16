@@ -784,6 +784,19 @@ impl VarOrder {
 }
 
 /// A Conflict-Driven Clause Learning (CDCL) SAT Solver core.
+/// What happened to a theory propagation clause at the current assignment.
+enum AttachPropagation {
+    /// Installed and its implied literal enqueued.
+    Applied,
+    /// Its implied literal is already true; nothing to do.
+    AlreadyTrue,
+    /// It is not unit under the current assignment (or cannot serve as a
+    /// propagation reason); leave it for the theory to propose again.
+    NotUnit,
+    /// Every literal was false; the installed clause index is a conflict.
+    Conflict(usize),
+}
+
 pub struct SatSolver {
     /// The formula clauses (original + learned)
     pub clauses: Vec<Clause>,
@@ -1060,6 +1073,72 @@ impl SatSolver {
             self.record_proof_step(DratStep::Add(vec![]));
         }
         accepted
+    }
+
+    /// Install a theory implication clause `[implied, reasons...]` that is
+    /// unit under the current assignment and enqueue `implied` with the
+    /// clause as its reason. `implied` goes at index 0, which conflict
+    /// analysis expects of a reason clause.
+    fn attach_propagation(&mut self, clause: &[Lit]) -> AttachPropagation {
+        let Some(&implied) = clause.first() else {
+            return AttachPropagation::NotUnit;
+        };
+        if matches!(self.value_lit(implied), LBool::True) {
+            return AttachPropagation::AlreadyTrue;
+        }
+        let reasons_false = clause[1..]
+            .iter()
+            .all(|&lit| matches!(self.value_lit(lit), LBool::False));
+        if !reasons_false {
+            return AttachPropagation::NotUnit;
+        }
+        if matches!(self.value_lit(implied), LBool::False) {
+            // Every literal is false: it is a conflict of the current state.
+            return match self.attach_conflict(clause) {
+                Some(index) => AttachPropagation::Conflict(index),
+                None => AttachPropagation::NotUnit,
+            };
+        }
+        let mut reasons: Vec<Lit> = Vec::with_capacity(clause.len().saturating_sub(1));
+        for &lit in &clause[1..] {
+            if lit == implied || lit == implied.not() || reasons.contains(&lit) {
+                if lit == implied.not() {
+                    // A tautology implies nothing.
+                    return AttachPropagation::NotUnit;
+                }
+                continue;
+            }
+            reasons.push(lit);
+        }
+        if reasons.is_empty() {
+            return AttachPropagation::NotUnit;
+        }
+        for var in std::iter::once(implied.var()).chain(reasons.iter().map(|lit| lit.var())) {
+            self.ensure_var(var);
+        }
+        // Watch the implied literal and the highest-level reason: the two
+        // most likely to be unassigned again first after a backtrack.
+        reasons.sort_by_key(|&lit| std::cmp::Reverse(self.vardata[lit.var() as usize].level));
+        let second = reasons[0];
+        let mut lits = Vec::with_capacity(reasons.len() + 1);
+        lits.push(implied);
+        lits.extend(reasons);
+        let index = self.clauses.len();
+        self.clauses.push(Clause(lits));
+        self.clause_meta.push(None);
+        self.watches[implied.not().index()].push(Watcher {
+            clause_idx: index,
+            blocker: second,
+        });
+        self.watches[second.not().index()].push(Watcher {
+            clause_idx: index,
+            blocker: implied,
+        });
+        if self.enqueue(implied, Some(index)) {
+            AttachPropagation::Applied
+        } else {
+            AttachPropagation::NotUnit
+        }
     }
 
     /// Install a theory lemma that the current assignment falsifies, and
@@ -1679,6 +1758,22 @@ impl SatSolver {
                             if !self.restore_assumptions(assumptions) {
                                 return Some(false);
                             }
+                            continue;
+                        }
+                    }
+                    if confl_opt.is_none() {
+                        let mut applied = false;
+                        for clause in th.propagate(&assignments) {
+                            match self.attach_propagation(&clause) {
+                                AttachPropagation::Applied => applied = true,
+                                AttachPropagation::AlreadyTrue | AttachPropagation::NotUnit => {}
+                                AttachPropagation::Conflict(index) => {
+                                    confl_opt = Some(index);
+                                    break;
+                                }
+                            }
+                        }
+                        if applied && confl_opt.is_none() {
                             continue;
                         }
                     }

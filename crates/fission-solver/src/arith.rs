@@ -423,6 +423,8 @@ const MAX_OMEGA_STEPS: usize = 200;
 const MAX_CUT_NUMBER: i128 = 1_000_000;
 /// The most pivots one simplex call may make.
 const MAX_PIVOTS: usize = 200_000;
+/// Rounds of interval bound propagation inside the arithmetic hook.
+const MAX_BOUND_ROUNDS: usize = 64;
 
 /// A bound with the strict part kept symbolic: `c + d·δ` for an infinitesimal
 /// `δ > 0`.
@@ -1468,7 +1470,24 @@ pub(crate) struct ArithHook {
     by_var: HashMap<u32, usize>,
     /// The atoms' truth values at the last check, and the answer then.
     last: Vec<Option<bool>>,
-    last_answer: Option<Vec<Vec<Lit>>>,
+    last_answer: HookAnswer,
+}
+
+/// What the arithmetic theory has to say about one partial assignment: a
+/// conflict clause, or the atoms the assigned ones already imply.
+#[derive(Clone, Default)]
+struct HookAnswer {
+    conflict: Option<Vec<Lit>>,
+    /// Propagation clauses `[implied, reason_1, ...]` over SAT literals.
+    propagations: Vec<Vec<Lit>>,
+}
+
+/// An interval bound on one arithmetic variable, and the atom assignments
+/// that imply it.
+#[derive(Clone)]
+struct PropagatedBound {
+    value: Dq,
+    reasons: Vec<Reason>,
 }
 
 impl ArithHook {
@@ -1484,14 +1503,25 @@ impl ArithHook {
             lits,
             by_var,
             last: vec![None; atoms.len()],
-            last_answer: None,
+            last_answer: HookAnswer::default(),
         }
     }
-}
 
-impl crate::theory::Theory for ArithHook {
-    fn check(&mut self, assignments: &[Lit]) -> crate::theory::TheoryStatus {
-        use crate::theory::TheoryStatus;
+    fn conflict_clause(&self, reasons: &[Reason]) -> Vec<Lit> {
+        reasons
+            .iter()
+            .map(|&(index, truth)| {
+                let own = self.lits[index].expect("a mapped atom has a literal");
+                if truth {
+                    own.not()
+                } else {
+                    own
+                }
+            })
+            .collect()
+    }
+
+    fn answer(&mut self, assignments: &[Lit]) -> HookAnswer {
         let mut truths: Vec<Option<bool>> = vec![None; self.atoms.len()];
         for &lit in assignments {
             if let Some(&index) = self.by_var.get(&lit.var()) {
@@ -1501,44 +1531,254 @@ impl crate::theory::Theory for ArithHook {
             }
         }
         if truths == self.last {
-            return match &self.last_answer {
-                Some(lemmas) => TheoryStatus::Lemmas(lemmas.clone()),
-                None => TheoryStatus::Satisfied,
-            };
+            return self.last_answer.clone();
         }
+        let computed = self.compute(&truths);
+        if let Some(answer) = computed {
+            self.last = truths;
+            self.last_answer = answer.clone();
+            answer
+        } else {
+            // The caller meets the same overflow and reports it.
+            HookAnswer::default()
+        }
+    }
+
+    fn compute(&self, truths: &[Option<bool>]) -> Option<HookAnswer> {
         let mut constraints = Vec::new();
         let mut origins = Vec::new();
         for (index, truth) in truths.iter().enumerate() {
             let Some(truth) = *truth else { continue };
-            match constraint(&self.atoms[index], constraints.len(), truth) {
-                Ok(c) => {
-                    constraints.push(c);
-                    origins.push((index, truth));
+            let c = constraint(&self.atoms[index], constraints.len(), truth).ok()?;
+            constraints.push(c);
+            origins.push((index, truth));
+        }
+        match solve_theory(&self.vars, &constraints, &origins, false).ok()? {
+            Theory::Conflict(reasons) => {
+                return Some(HookAnswer {
+                    conflict: Some(self.conflict_clause(&reasons)),
+                    propagations: Vec::new(),
+                })
+            }
+            Theory::Sat { .. } => {}
+        }
+        let propagations = if constraints.is_empty() {
+            Vec::new()
+        } else {
+            // An overflow here is only a missed propagation: the outer
+            // check meets and reports the same numbers from its own solve.
+            self.propagate_bounds(&constraints, &origins, truths)
+                .unwrap_or_default()
+        };
+        Some(HookAnswer {
+            conflict: None,
+            propagations,
+        })
+    }
+
+    /// Bounds on the arithmetic variables implied by the assigned atom
+    /// constraints, iterated to a fixpoint, and the truth values of
+    /// unassigned atoms those bounds force.
+    ///
+    /// Strict inequalities are bounds in an infinitesimal `δ > 0`, as in the
+    /// simplex (`x < c` is `x ≤ c - δ`), so their propagation stays exact.
+    /// Every bound carries the atom assignments it came from, which become
+    /// the reason clause of each propagated literal.
+    fn propagate_bounds(
+        &self,
+        constraints: &[Constraint],
+        origins: &[Reason],
+        truths: &[Option<bool>],
+    ) -> R<Vec<Vec<Lit>>> {
+        let variables = self.vars.len();
+        let mut lower: Vec<Option<PropagatedBound>> = vec![None; variables];
+        let mut upper: Vec<Option<PropagatedBound>> = vec![None; variables];
+        let mut bounds: Vec<(Dq, Vec<(u32, Q)>)> = Vec::with_capacity(constraints.len());
+        for constraint in constraints {
+            let limit = Dq {
+                c: constraint.constant.neg()?,
+                d: if constraint.strict {
+                    Q::int(-1)
+                } else {
+                    Q::ZERO
+                },
+            };
+            let terms = constraint
+                .terms
+                .iter()
+                .filter(|(var, coeff)| (*var as usize) < variables && !coeff.is_zero())
+                .map(|&(var, coeff)| (var, coeff))
+                .collect();
+            bounds.push((limit, terms));
+        }
+        for _ in 0..MAX_BOUND_ROUNDS {
+            let lower_snapshot = lower.clone();
+            let upper_snapshot = upper.clone();
+            let mut changed = false;
+            for (ci, constraint) in constraints.iter().enumerate() {
+                let (limit, terms) = &bounds[ci];
+                let origin = origins[constraint.reason];
+                for &(target, target_coeff) in terms {
+                    let mut rest_min = Dq::ZERO;
+                    let mut reasons = vec![origin];
+                    let mut usable = true;
+                    for &(var, coeff) in terms {
+                        if var == target {
+                            continue;
+                        }
+                        let bound = if coeff.is_negative() {
+                            upper_snapshot.get(var as usize).and_then(Option::as_ref)
+                        } else {
+                            lower_snapshot.get(var as usize).and_then(Option::as_ref)
+                        };
+                        let Some(bound) = bound else {
+                            usable = false;
+                            break;
+                        };
+                        rest_min = rest_min.add(bound.value.scale(coeff)?)?;
+                        reasons.extend_from_slice(&bound.reasons);
+                    }
+                    if !usable {
+                        continue;
+                    }
+                    let rhs = limit.sub(rest_min)?;
+                    let value = rhs.scale(target_coeff.recip()?)?;
+                    reasons.sort_unstable();
+                    reasons.dedup();
+                    let candidate = PropagatedBound { value, reasons };
+                    let slot = if target_coeff.is_negative() {
+                        &mut lower[target as usize]
+                    } else {
+                        &mut upper[target as usize]
+                    };
+                    let tighter = match slot {
+                        Some(existing) if target_coeff.is_negative() => {
+                            candidate.value > existing.value
+                        }
+                        Some(existing) => candidate.value < existing.value,
+                        None => true,
+                    };
+                    if tighter {
+                        *slot = Some(candidate);
+                        changed = true;
+                    }
                 }
-                // The caller meets the same overflow and reports it.
-                Err(Overflow) => return TheoryStatus::Satisfied,
+            }
+            if !changed {
+                break;
             }
         }
-        let answer = match solve_theory(&self.vars, &constraints, &origins, false) {
-            Ok(Theory::Conflict(reasons)) => Some(vec![reasons
-                .iter()
-                .map(|&(index, truth)| {
-                    let own = self.lits[index].expect("a mapped atom has a literal");
-                    if truth {
-                        own.not()
-                    } else {
-                        own
+        let to_clause = |implied: Lit, reasons: &[Reason]| -> Option<Vec<Lit>> {
+            if reasons.is_empty() {
+                return None;
+            }
+            let mut clause = vec![implied];
+            let mut seen: Vec<Lit> = Vec::new();
+            for &(index, truth) in reasons {
+                let own = self.lits[index].expect("a mapped atom has a literal");
+                let lit = if truth { own.not() } else { own };
+                if lit == implied || lit == implied.not() || seen.contains(&lit) {
+                    if lit == implied.not() {
+                        return None;
                     }
-                })
-                .collect::<Vec<Lit>>()]),
-            _ => None,
+                    continue;
+                }
+                seen.push(lit);
+                clause.push(lit);
+            }
+            (clause.len() > 1).then_some(clause)
         };
-        self.last = truths;
-        self.last_answer = answer.clone();
-        match answer {
-            Some(lemmas) => TheoryStatus::Lemmas(lemmas),
+        let mut propagations = Vec::new();
+        for (index, truth) in truths.iter().enumerate() {
+            if truth.is_some() {
+                continue;
+            }
+            let Some(own) = self.lits[index] else {
+                continue;
+            };
+            let atom = &self.atoms[index];
+            let mut max = Dq {
+                c: atom.constant,
+                d: Q::ZERO,
+            };
+            let mut min = max;
+            let mut max_reasons = Vec::new();
+            let mut min_reasons = Vec::new();
+            let mut max_valid = true;
+            let mut min_valid = true;
+            for &(var, coeff) in &atom.terms {
+                let var = var as usize;
+                if var >= variables || coeff.is_zero() {
+                    max_valid = false;
+                    min_valid = false;
+                    continue;
+                }
+                if coeff.is_negative() {
+                    if let Some(bound) = &lower[var] {
+                        max = max.add(bound.value.scale(coeff)?)?;
+                        merge_reasons(&mut max_reasons, &bound.reasons);
+                    } else {
+                        max_valid = false;
+                    }
+                    if let Some(bound) = &upper[var] {
+                        min = min.add(bound.value.scale(coeff)?)?;
+                        merge_reasons(&mut min_reasons, &bound.reasons);
+                    } else {
+                        min_valid = false;
+                    }
+                } else {
+                    if let Some(bound) = &upper[var] {
+                        max = max.add(bound.value.scale(coeff)?)?;
+                        merge_reasons(&mut max_reasons, &bound.reasons);
+                    } else {
+                        max_valid = false;
+                    }
+                    if let Some(bound) = &lower[var] {
+                        min = min.add(bound.value.scale(coeff)?)?;
+                        merge_reasons(&mut min_reasons, &bound.reasons);
+                    } else {
+                        min_valid = false;
+                    }
+                }
+            }
+            let true_bound = Dq {
+                c: Q::ZERO,
+                d: if atom.strict { Q::int(-1) } else { Q::ZERO },
+            };
+            let false_bound = Dq {
+                c: Q::ZERO,
+                d: if atom.strict { Q::ZERO } else { Q::int(1) },
+            };
+            if max_valid && max <= true_bound {
+                if let Some(clause) = to_clause(own, &max_reasons) {
+                    propagations.push(clause);
+                }
+            } else if min_valid && min >= false_bound {
+                if let Some(clause) = to_clause(own.not(), &min_reasons) {
+                    propagations.push(clause);
+                }
+            }
+        }
+        Ok(propagations)
+    }
+}
+
+impl crate::theory::Theory for ArithHook {
+    fn check(&mut self, assignments: &[Lit]) -> crate::theory::TheoryStatus {
+        use crate::theory::TheoryStatus;
+        let answer = self.answer(assignments);
+        match answer.conflict {
+            Some(clause) => TheoryStatus::Lemmas(vec![clause]),
             None => TheoryStatus::Satisfied,
         }
+    }
+
+    fn propagate(&mut self, assignments: &[Lit]) -> Vec<Vec<Lit>> {
+        let answer = self.answer(assignments);
+        if answer.conflict.is_some() {
+            return Vec::new();
+        }
+        answer.propagations
     }
 }
 
@@ -1902,5 +2142,85 @@ mod tests {
             ],
         );
         assert!(matches!(theory, Relaxed::Conflict(_)));
+    }
+
+    fn hook_atom(terms: Vec<(u32, Q)>, constant: Q, strict: bool, integral: bool) -> Atom {
+        Atom {
+            var: SymExpr::new_var("atom", 1),
+            terms,
+            constant,
+            strict,
+            integral,
+        }
+    }
+
+    #[test]
+    fn arithmetic_hook_propagates_strict_bound_implications() {
+        use crate::theory::Theory;
+        let vars = vec![ArithVar {
+            name: "x".into(),
+            int: false,
+        }];
+        let atoms = vec![
+            // x < 0
+            hook_atom(vec![(0, Q::ONE)], Q::ZERO, true, false),
+            // x < 1
+            hook_atom(vec![(0, Q::ONE)], Q::int(-1), true, false),
+            // -x ≤ 0  (x ≥ 0)
+            hook_atom(vec![(0, Q::int(-1))], Q::ZERO, false, false),
+        ];
+        let lits = (1..=3).map(|var| Some(Lit::new(var, false))).collect();
+        let mut hook = ArithHook::new(&vars, &atoms, lits);
+        let assignments = [Lit::new(1, false)];
+        assert!(matches!(
+            hook.check(&assignments),
+            crate::theory::TheoryStatus::Satisfied
+        ));
+        assert_eq!(
+            hook.propagate(&assignments),
+            vec![
+                vec![Lit::new(2, false), Lit::new(1, true)],
+                vec![Lit::new(3, true), Lit::new(1, true)],
+            ]
+        );
+        assert!(hook.propagate(&[]).is_empty());
+    }
+
+    #[test]
+    fn arithmetic_hook_propagates_bounds_through_a_chain() {
+        use crate::theory::Theory;
+        let vars = ["x", "y", "z"]
+            .map(|name| ArithVar {
+                name: name.into(),
+                int: true,
+            })
+            .to_vec();
+        let atoms = vec![
+            // x ≤ 5, y ≤ 5, z ≤ 5
+            hook_atom(vec![(0, Q::ONE)], Q::int(-5), false, true),
+            hook_atom(vec![(1, Q::ONE)], Q::int(-5), false, true),
+            hook_atom(vec![(2, Q::ONE)], Q::int(-5), false, true),
+            // x - y ≤ -1, y - z ≤ -1
+            hook_atom(vec![(0, Q::ONE), (1, Q::int(-1))], Q::ONE, false, true),
+            hook_atom(vec![(1, Q::ONE), (2, Q::int(-1))], Q::ONE, false, true),
+            // x ≤ 3 (unassigned): from z ≤ 5, y ≤ z - 1 ≤ 4, x ≤ y - 1 ≤ 3
+            hook_atom(vec![(0, Q::ONE)], Q::int(-3), false, true),
+        ];
+        let lits = (1..=6).map(|var| Some(Lit::new(var, false))).collect();
+        let mut hook = ArithHook::new(&vars, &atoms, lits);
+        let assignments: Vec<Lit> = (1..=5).map(|var| Lit::new(var, false)).collect();
+        assert!(matches!(
+            hook.check(&assignments),
+            crate::theory::TheoryStatus::Satisfied
+        ));
+        assert_eq!(
+            hook.propagate(&assignments),
+            vec![vec![
+                Lit::new(6, false),
+                Lit::new(3, true),
+                Lit::new(4, true),
+                Lit::new(5, true),
+            ]]
+        );
     }
 }
