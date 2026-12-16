@@ -4299,6 +4299,10 @@ as structured JSON diagnostics.</p>
 <h4 id="-ghidra-compat"><code>--ghidra-compat</code><a class="headerlink" href="#-ghidra-compat" title="Permanent link">&para;</a></h4>
 <p>Requests a more Ghidra-compatible output mode.</p>
 <p>Use this when you want output closer to current benchmark and comparison surfaces.</p>
+<h4 id="-no-stats-alias-brief"><code>--no-stats</code> (alias <code>--brief</code>)<a class="headerlink" href="#-no-stats-alias-brief" title="Permanent link">&para;</a></h4>
+<p>Omits the <code>preview_build_stats</code> and <code>preview_hint_stats</code> telemetry objects from
+JSON rows. Useful for scripts and agent calls that only need <code>code</code> and the
+recovered variables/mappings. Conflicts with <code>--benchmark</code>.</p>
 <h4 id="-benchmark"><code>--benchmark</code><a class="headerlink" href="#-benchmark" title="Permanent link">&para;</a></h4>
 <p>Adds timing metadata in JSON output.</p>
 <p>This is useful for benchmark/reporting workflows, but it does not turn <code>decomp</code> into the corpus benchmark runner.</p>
