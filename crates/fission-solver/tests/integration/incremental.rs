@@ -307,7 +307,7 @@ fn what_is_refused_is_refused_with_a_reason() {
     assert!(parse_incremental_script("(check-sat 1)").is_err());
     assert!(parse_incremental_script("(check-sat)(exit)(check-sat)").is_err());
     // the commands that produce other output are not read
-    assert!(refused("(get-assertions)").starts_with("unsupported command"));
+    assert!(refused("(get-assignment)").starts_with("unsupported command"));
 }
 
 #[test]

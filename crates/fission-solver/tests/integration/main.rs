@@ -51,6 +51,7 @@ mod theory_lemma_regressions;
 mod uninterpreted_array_functions;
 mod uninterpreted_functions;
 mod uninterpreted_sorts;
+mod unsat_cores;
 mod validation_budget_follows_lowering_budget;
 mod validation_reference_model;
 mod wide_bitvectors;

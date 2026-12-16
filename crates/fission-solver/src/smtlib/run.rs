@@ -12,7 +12,7 @@
 //! and `get-value` of an array is an error response. The elements of a
 //! `declare-sort` sort are named `S!val!k` in order of first appearance.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use super::read::{parse_incremental_script, Check, ReadError, Step, ValueSort, ValueTerm};
 use crate::ast::{Sort, SymExpr};
@@ -97,6 +97,46 @@ pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
                 Some(last) if last.verdict == SatResult::Sat => get_value(last, at, terms),
                 _ => not_available(),
             }),
+            Step::GetAssertions(texts) => out.push(if texts.is_empty() {
+                "()".to_owned()
+            } else {
+                format!("(\n  {}\n)", texts.join("\n  "))
+            }),
+            Step::GetUnsatCore { enabled } => out.push(match last.as_ref() {
+                _ if !enabled => {
+                    "(error \"unsat core generation is not enabled; set :produce-unsat-cores true\")"
+                        .to_owned()
+                }
+                Some(last) if last.verdict == SatResult::Unsat => {
+                    let check = &script.checks[last.check];
+                    let kept = reduce(check, true);
+                    let names: Vec<&str> = kept
+                        .iter()
+                        .map(|&i| check.named[i].0.as_str())
+                        .collect();
+                    format!("({})", names.join(" "))
+                }
+                _ => "(error \"unsat core is not available\")".to_owned(),
+            }),
+            Step::GetUnsatAssumptions { enabled } => out.push(match last.as_ref() {
+                _ if !enabled => {
+                    "(error \"unsat assumptions generation is not enabled; set :produce-unsat-assumptions true\")"
+                        .to_owned()
+                }
+                Some(last) if last.verdict == SatResult::Unsat => {
+                    let check = &script.checks[last.check];
+                    let kept = reduce(check, false);
+                    let texts: Vec<&str> = kept
+                        .iter()
+                        .map(|&i| check.assumption_texts[i].as_str())
+                        .collect();
+                    format!("({})", texts.join(" "))
+                }
+                _ => "(error \"unsat assumptions are not available\")".to_owned(),
+            }),
+            Step::GetProof => {
+                out.push("(error \"proofs are not produced by this solver\")".to_owned())
+            }
         }
     }
     Ok(out)
@@ -113,6 +153,62 @@ struct Last {
     /// The number of each element of an uninterpreted sort, by first
     /// appearance: (sort, value bytes) -> k.
     names: BTreeMap<(u32, Vec<u8>), usize>,
+}
+
+/// The answer of `check` with some of its assertions, or assumptions, left out.
+fn solve_without(
+    check: &Check,
+    skip_assertions: &HashSet<usize>,
+    skip_assumptions: &HashSet<usize>,
+) -> SatResult {
+    let mut solver = Solver::new();
+    for var in check.declarations.values() {
+        solver.register_node(var.clone());
+    }
+    for (index, assertion) in check.assertions.iter().enumerate() {
+        if !skip_assertions.contains(&index) {
+            solver.assert(assertion.clone());
+        }
+    }
+    let assumptions: Vec<SymExpr> = check
+        .assumptions
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !skip_assumptions.contains(index))
+        .map(|(_, assumption)| assumption.clone())
+        .collect();
+    solver
+        .check_sat_with_oracle(None, &assumptions)
+        .unwrap_or(SatResult::Unknown)
+}
+
+/// An irreducible subset of the named assertions (`named`) or of the
+/// assumptions, with which the check is still `unsat`: each candidate is
+/// dropped in turn and stays dropped if the rest is still `unsat`. An
+/// `unknown` keeps the candidate, so the result is always a valid core. The
+/// unnamed assertions always stay.
+fn reduce(check: &Check, named: bool) -> Vec<usize> {
+    let count = if named {
+        check.named.len()
+    } else {
+        check.assumptions.len()
+    };
+    let mut dropped = HashSet::new();
+    let mut kept = Vec::new();
+    for candidate in 0..count {
+        dropped.insert(candidate);
+        let verdict = if named {
+            let skip: HashSet<usize> = dropped.iter().map(|&i| check.named[i].1).collect();
+            solve_without(check, &skip, &HashSet::new())
+        } else {
+            solve_without(check, &HashSet::new(), &dropped)
+        };
+        if verdict != SatResult::Unsat {
+            dropped.remove(&candidate);
+            kept.push(candidate);
+        }
+    }
+    kept
 }
 
 fn not_available() -> String {

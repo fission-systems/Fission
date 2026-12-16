@@ -632,3 +632,23 @@ unspecified classes against z3 (`real_formulas_agree_with_z3`, ignored); the
 consistency of the unspecified value per class, and four negative controls
 (no order axioms, the strict bound rounded the wrong way, one unspecified
 value for every class, `=` ignoring representability).
+
+## Assertions, unsat cores and proofs
+
+`get-assertions` prints the asserted terms in force, as written, one per
+line in a list (`()` when empty); it follows `push`/`pop` and
+`reset-assertions`. `(! t :named n)` in an `assert` names the term (a symbol
+for it afterwards, scoped like a declaration). `get-unsat-core` needs
+`(set-option :produce-unsat-cores true)` and an `unsat` last check; its answer
+is an irreducible subset of the named assertions: each is dropped in turn and
+stays dropped when the rest is still `unsat`, so every member is necessary
+given the others and the unnamed assertions (z3's core is any such subset;
+ours is the one this order finds). `get-unsat-assumptions` is the same over
+the literals of `check-sat-assuming`. Anything else (option off, last check
+`sat`/`unknown`, assertions changed since) answers an `(error "...")` line,
+as does `get-proof`.
+
+Independent check: 139 random named-assertion scripts over three 4-bit
+variables; z3 agrees each is `unsat`, that the core with the unnamed
+assertions is `unsat`, and that each member left out makes it `sat`
+(`cores_are_unsat_and_irreducible_according_to_z3`, ignored).

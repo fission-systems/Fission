@@ -154,6 +154,18 @@ pub enum Step {
     GetInfo(String),
     GetModel,
     GetValue(Vec<ValueTerm>),
+    /// `(get-assertions)`: the asserted terms in force, as written.
+    GetAssertions(Vec<String>),
+    /// `(get-unsat-core)`; whether `:produce-unsat-cores` was set.
+    GetUnsatCore {
+        enabled: bool,
+    },
+    /// `(get-unsat-assumptions)`; whether `:produce-unsat-assumptions` was set.
+    GetUnsatAssumptions {
+        enabled: bool,
+    },
+    /// `(get-proof)`: answered with an error, said plainly.
+    GetProof,
     /// A command that changes the assertion stack (`assert`, `push`, `pop`,
     /// `reset`, `reset-assertions`): the model of the last check is gone.
     Invalidate,
@@ -182,6 +194,11 @@ pub struct Check {
     pub opaque_widths: Vec<u32>,
     /// The functions declared and in scope.
     pub functions: Vec<String>,
+    /// The named assertions (`(assert (! t :named n))`): the name and the
+    /// index of the assertion in [`Check::assertions`].
+    pub named: Vec<(String, usize)>,
+    /// The text of each assumption, for `get-unsat-assumptions`.
+    pub assumption_texts: Vec<String>,
 }
 
 /// An incremental script read back: its `check-sat` commands, each with the
@@ -831,9 +848,12 @@ struct Reader {
     symbol_sorts: BTreeMap<String, ValueSort>,
     /// The name each `declare-sort` sort was declared with.
     opaque_names: Vec<String>,
-    /// Whether each assertion is a range a declaration makes of its symbol
-    /// (kept by `reset-assertions`) rather than one the script asserted.
-    structural: Vec<bool>,
+    /// `None` for an assertion that is a range a declaration makes of its
+    /// symbol (kept by `reset-assertions`), the text and name of one the
+    /// script asserted otherwise.
+    asserted: Vec<Option<Asserted>>,
+    produce_unsat_cores: bool,
+    produce_unsat_assumptions: bool,
     /// The first reading: widths are provisional, nothing is generated.
     counting: bool,
     /// Per sort: declared constants, and the distinct applications of
@@ -842,6 +862,13 @@ struct Reader {
     opaque_applications: RefCell<Vec<std::collections::HashSet<(String, Vec<SymExpr>)>>>,
     /// What `fp.to_real` of an infinity or a NaN is compared with.
     unspecified: RefCell<Unspecified>,
+}
+
+/// An assertion the script made.
+#[derive(Clone)]
+struct Asserted {
+    text: String,
+    name: Option<String>,
 }
 
 /// The widest bitvector standing for an uninterpreted sort: 2^20 terms.
@@ -1121,6 +1148,12 @@ impl Reader {
                 {
                     return error(*at, "global declarations are not supported");
                 }
+                let on = items[2].atom() == Some("true");
+                match items[1].atom() {
+                    Some(":produce-unsat-cores") => self.produce_unsat_cores = on,
+                    Some(":produce-unsat-assumptions") => self.produce_unsat_assumptions = on,
+                    _ => {}
+                }
             }
             "exit" => {
                 if items.len() != 1 {
@@ -1278,7 +1311,16 @@ impl Reader {
                 };
                 match self.term(body)? {
                     Term::Bool(expr) => {
-                        self.add_assertion(expr, false);
+                        // `(! t :named n)`: n names the term, in the scope
+                        // of the assertion, and `get-unsat-core` reports it.
+                        let name = self.named_by(body, expr.clone())?;
+                        self.add_assertion(
+                            expr,
+                            Some(Asserted {
+                                text: body.text(),
+                                name,
+                            }),
+                        );
                         self.invalidate();
                     }
                     _ => return error(body.offset(), "an assertion must be Bool"),
@@ -1293,7 +1335,7 @@ impl Reader {
                         return error(*at, "only one non-incremental check-sat is supported");
                     }
                 } else {
-                    self.check(Vec::new())?;
+                    self.check(Vec::new(), Vec::new())?;
                 }
                 self.script.check_sats += 1;
             }
@@ -1311,7 +1353,8 @@ impl Reader {
                         _ => return error(literal.offset(), "an assumption must be Bool"),
                     }
                 }
-                let result = self.check(assumptions);
+                let texts = literals.iter().map(Sexp::text).collect();
+                let result = self.check(assumptions, texts);
                 self.restore_records(&frame);
                 result?;
                 self.script.check_sats += 1;
@@ -1359,6 +1402,40 @@ impl Reader {
                     }
                     _ => return error(key.offset(), "get-info takes a keyword"),
                 }
+            }
+            "get-assertions" if self.incremental => {
+                if items.len() != 1 {
+                    return error(*at, "get-assertions takes no arguments");
+                }
+                let texts = self
+                    .asserted
+                    .iter()
+                    .flatten()
+                    .map(|asserted| asserted.text.clone())
+                    .collect();
+                self.steps.push(Step::GetAssertions(texts));
+            }
+            "get-unsat-core" if self.incremental => {
+                if items.len() != 1 {
+                    return error(*at, "get-unsat-core takes no arguments");
+                }
+                self.steps.push(Step::GetUnsatCore {
+                    enabled: self.produce_unsat_cores,
+                });
+            }
+            "get-unsat-assumptions" if self.incremental => {
+                if items.len() != 1 {
+                    return error(*at, "get-unsat-assumptions takes no arguments");
+                }
+                self.steps.push(Step::GetUnsatAssumptions {
+                    enabled: self.produce_unsat_assumptions,
+                });
+            }
+            "get-proof" if self.incremental => {
+                if items.len() != 1 {
+                    return error(*at, "get-proof takes no arguments");
+                }
+                self.steps.push(Step::GetProof);
             }
             "get-model" if self.incremental => {
                 if items.len() != 1 {
@@ -1416,7 +1493,10 @@ impl Reader {
                 // As z3 does: every assertion goes, at every level, while
                 // the declarations, the definitions and the scopes stay (and
                 // so the range constraints that declarations carry).
-                let keep = std::mem::take(&mut self.structural);
+                let keep: Vec<bool> = std::mem::take(&mut self.asserted)
+                    .iter()
+                    .map(Option::is_none)
+                    .collect();
                 for frame in &mut self.frames {
                     frame.assertions = keep[..frame.assertions].iter().filter(|k| **k).count();
                 }
@@ -1425,7 +1505,7 @@ impl Reader {
                     index += 1;
                     keep[index - 1]
                 });
-                self.structural = vec![true; self.script.assertions.len()];
+                self.asserted = vec![None; self.script.assertions.len()];
                 self.invalidate();
             }
             "reset" if self.incremental => {
@@ -1446,9 +1526,44 @@ impl Reader {
         }
     }
 
-    fn add_assertion(&mut self, expr: SymExpr, structural: bool) {
+    fn add_assertion(&mut self, expr: SymExpr, asserted: Option<Asserted>) {
         self.script.assertions.push(expr);
-        self.structural.push(structural);
+        self.asserted.push(asserted);
+    }
+
+    /// The name `(! t :named n)` gives a term, now bound as a symbol for it.
+    fn named_by(&mut self, body: &Sexp, expr: SymExpr) -> Result<Option<String>, ReadError> {
+        let Sexp::List(items, _) = body else {
+            return Ok(None);
+        };
+        let [head, _, attributes @ ..] = items.as_slice() else {
+            return Ok(None);
+        };
+        if !is_atom(head, "!") {
+            return Ok(None);
+        }
+        let mut name = None;
+        for pair in attributes.chunks(2) {
+            if let [key, value] = pair {
+                if is_atom(key, ":named") {
+                    let Some(text) = value.atom() else {
+                        return error(value.offset(), "a name must be a symbol");
+                    };
+                    name = Some((text.to_owned(), value.offset()));
+                }
+            }
+        }
+        let Some((name, at)) = name else {
+            return Ok(None);
+        };
+        if self.name_taken(&name) || self.script.declarations.contains_key(&name) {
+            return error(at, format!("{name} is declared twice"));
+        }
+        self.symbols
+            .borrow_mut()
+            .insert(name.clone(), Term::Bool(expr));
+        self.remember(Undo::Symbol(name.clone()));
+        Ok(Some(name))
     }
 
     /// The model-printing sort of a declared constant.
@@ -1529,7 +1644,7 @@ impl Reader {
     /// Undo everything since `frame`: assertions, records and names.
     fn restore(&mut self, frame: &Frame) {
         self.script.assertions.truncate(frame.assertions);
-        self.structural.truncate(frame.assertions);
+        self.asserted.truncate(frame.assertions);
         self.script.bool_symbols.truncate(frame.bool_symbols);
         self.script
             .rounding_symbols
@@ -1567,7 +1682,11 @@ impl Reader {
     }
 
     /// Record the problem a check asks about.
-    fn check(&mut self, assumptions: Vec<SymExpr>) -> Result<(), ReadError> {
+    fn check(
+        &mut self,
+        assumptions: Vec<SymExpr>,
+        assumption_texts: Vec<String>,
+    ) -> Result<(), ReadError> {
         if self.counting {
             return Ok(());
         }
@@ -1583,6 +1702,13 @@ impl Reader {
             sorts: self.symbol_sorts.clone(),
             opaque_widths: self.opaque_widths.clone(),
             functions: self.uninterpreted.keys().cloned().collect(),
+            named: self
+                .asserted
+                .iter()
+                .enumerate()
+                .filter_map(|(index, asserted)| Some((asserted.as_ref()?.name.clone()?, index)))
+                .collect(),
+            assumption_texts,
         });
         self.steps.push(Step::Check(self.checks.len() - 1));
         Ok(())
@@ -1825,7 +1951,7 @@ impl Reader {
                 self.script.rounding_symbols.push(name.to_string());
                 self.add_assertion(
                     SymExpr::Ule(Box::new(var.clone()), Box::new(FpRounding::Rtz.expr())),
-                    true,
+                    None,
                 );
             }
             // An x87 variable ranges over the values of SMT-LIB's sort, which
@@ -1836,7 +1962,7 @@ impl Reader {
                 let canonical = x87_canonical(bitcast(var.clone(), false));
                 self.add_assertion(
                     SymExpr::Eq(Box::new(bitcast(var.clone(), false)), Box::new(canonical)),
-                    true,
+                    None,
                 );
             }
             _ => {}
