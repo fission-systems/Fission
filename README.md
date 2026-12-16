@@ -323,10 +323,24 @@ for installation options, the full API and examples.
 
 ## Supported formats
 
-ELF, PE and Mach-O, plus raw images (firmware, shellcode) with `--language`
-and `--base`. ELF x86-64, x86-32 and ARM32 and PE x64 and x86 are tested;
-AArch64 is also in the FreshBench corpus. Other architectures that Sleigh
-describes load and decompile on a best-effort basis. The measured matrix is in [`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13).
+Fission loads ELF, PE and Mach-O binaries, plus raw images (firmware,
+shellcode) with `--language` and `--base`. The measured matrix and its method
+are in [`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13).
+
+| Container / architecture | Status |
+|---|---|
+| ELF x86-64, x86-32, ARM32/Thumb | Tested; in the FreshBench corpus |
+| PE x64, x86 | Tested |
+| ELF AArch64 | In the FreshBench corpus |
+| ELF MIPS32 (BE/LE), PPC32, PPC64 LE, RISC-V 64 | Best-effort (measured) |
+| PE ARM64 | Best-effort (measured) |
+| Mach-O x86-64, arm64 | Best-effort (measured) |
+| Other architectures described by Sleigh | Best-effort load and decompile |
+| Raw images (`--language`, `--base`) | Firmware and shellcode |
+
+Best-effort means the architecture loads and decompiles in the measured probe;
+it is not a correctness promise. Correctness and emulator evidence is tracked
+separately in [`docs/EVALUATION.md`](docs/EVALUATION.md).
 
 ## How it works and how it is measured
 

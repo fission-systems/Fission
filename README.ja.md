@@ -308,13 +308,25 @@ SDK は CLI の出力を解析せず、Fission の Rust ライブラリを直接
 
 ## 対応フォーマット
 
-ELF、PE、Mach-O、および `--language` と `--base` で読む raw イメージ
-(ファームウェア、シェルコード)。ELF x86-64・x86-32・ARM32 と PE x64・x86 は
-テスト済みで、AArch64 も FreshBench のコーパスに含まれます。Sleigh が記述する
-その他のアーキテクチャはベストエフォートで
-読み込み・逆コンパイルできます。計測したサポート表は
+Fission は ELF、PE、Mach-O バイナリと、`--language`・`--base` で読む raw イメージ
+(ファームウェア、シェルコード)を読み込みます。計測したサポート表と方法は
 [`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13)
 にあります。
+
+| コンテナ / アーキテクチャ | 状態 |
+|---|---|
+| ELF x86-64, x86-32, ARM32/Thumb | テスト済み・FreshBench コーパス対象 |
+| PE x64, x86 | テスト済み |
+| ELF AArch64 | FreshBench コーパス対象 |
+| ELF MIPS32 (BE/LE), PPC32, PPC64 LE, RISC-V 64 | ベストエフォート (計測済み) |
+| PE ARM64 | ベストエフォート (計測済み) |
+| Mach-O x86-64, arm64 | ベストエフォート (計測済み) |
+| Sleigh が記述するその他のアーキテクチャ | ベストエフォートで読み込み・逆コンパイル |
+| raw イメージ (`--language`, `--base`) | ファームウェアおよびシェルコード |
+
+ベストエフォートは、計測プローブで読み込みと逆コンパイルができたという意味で、
+正しさを保証するものではありません。正しさとエミュレータの根拠は
+[`docs/EVALUATION.md`](docs/EVALUATION.md)に別途まとめています。
 
 ## 仕組みと計測
 

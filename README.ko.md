@@ -305,11 +305,25 @@ SDK는 CLI 출력을 파싱하지 않고 Fission의 Rust 라이브러리를 직�
 
 ## 지원 형식
 
-ELF, PE, Mach-O, 그리고 `--language`와 `--base`로 읽는 raw 이미지(펌웨어,
-셸코드). ELF x86-64·x86-32·ARM32와 PE x64·x86은 테스트된 조합이고, AArch64도
-FreshBench 코퍼스에 포함됩니다. Sleigh가 기술하는 그 밖의 아키텍처는 best-effort로 로드·디컴파일됩니다. 측정한 지원
-매트릭스는 [`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13)에
+Fission은 ELF, PE, Mach-O 바이너리와 `--language`·`--base`로 읽는 raw 이미지
+(펌웨어, 셸코드)를 로드합니다. 측정한 지원 매트릭스와 방법은
+[`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13)에
 있습니다.
+
+| 컨테이너 / 아키텍처 | 상태 |
+|---|---|
+| ELF x86-64, x86-32, ARM32/Thumb | 테스트됨, FreshBench 코퍼스 포함 |
+| PE x64, x86 | 테스트됨 |
+| ELF AArch64 | FreshBench 코퍼스 포함 |
+| ELF MIPS32 (BE/LE), PPC32, PPC64 LE, RISC-V 64 | Best-effort (측정됨) |
+| PE ARM64 | Best-effort (측정됨) |
+| Mach-O x86-64, arm64 | Best-effort (측정됨) |
+| Sleigh가 기술하는 그 밖의 아키텍처 | Best-effort 로드·디컴파일 |
+| Raw 이미지 (`--language`, `--base`) | 펌웨어 및 셸코드 |
+
+Best-effort는 측정 probe에서 아키텍처가 로드되고 디컴파일된다는 뜻이며 정확성을
+보증하지는 않습니다. 정확성과 에뮬레이터 근거는
+[`docs/EVALUATION.md`](docs/EVALUATION.md)에 별도로 정리되어 있습니다.
 
 ## 동작 방식과 측정
 

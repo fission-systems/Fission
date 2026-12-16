@@ -289,10 +289,23 @@ SDK 直接调用 Fission 的 Rust 库，而不是解析 CLI 输出。安装选�
 
 ## 支持的格式
 
-ELF、PE、Mach-O,以及通过 `--language` 和 `--base` 读取的原始映像(固件、
-shellcode)。ELF x86-64、x86-32、ARM32 以及 PE x64、x86 经过测试;AArch64 也在 FreshBench
-语料库中。Sleigh 描述的其他架构以尽力而为(best-effort)的方式加载和反编译。实测的支持矩阵见
+Fission 可加载 ELF、PE、Mach-O 二进制,以及通过 `--language` 和 `--base` 读取的原始映像
+(固件、shellcode)。实测的支持矩阵及方法见
 [`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13)。
+
+| 容器 / 架构 | 状态 |
+|---|---|
+| ELF x86-64、x86-32、ARM32/Thumb | 已测试;包含于 FreshBench 语料库 |
+| PE x64、x86 | 已测试 |
+| ELF AArch64 | 包含于 FreshBench 语料库 |
+| ELF MIPS32 (BE/LE)、PPC32、PPC64 LE、RISC-V 64 | 尽力而为(已实测) |
+| PE ARM64 | 尽力而为(已实测) |
+| Mach-O x86-64、arm64 | 尽力而为(已实测) |
+| Sleigh 描述的其他架构 | 尽力而为地加载和反编译 |
+| 原始映像 (`--language`, `--base`) | 固件和 shellcode |
+
+“尽力而为”仅表示在实测探针中能够加载和反编译,并不保证正确性。正确性与模拟器证据
+单独记录在 [`docs/EVALUATION.md`](docs/EVALUATION.md)中。
 
 ## 工作原理与评测
 
