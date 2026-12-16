@@ -22,8 +22,8 @@ use serde_json::{Map, Value};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-const A64: &str = "crates/fission-sleigh/testdata/a64_csel_select.so";
-const GROUND_TRUTH: &str = "crates/fission-dir/testdata/ground_truth_fixture.elf";
+const A64: &str = "crates/fission-sleigh/fixtures/a64_csel_select.so";
+const GROUND_TRUTH: &str = "crates/fission-dir/fixtures/ground_truth_fixture.elf";
 const CONCOLIC: &str = "crates/fission-emulator/testdata/x64_concolic_branch_sys.elf";
 const WIN_EXE: &str = "crates/fission-emulator/testdata/win_x64_write.exe";
 const PDB_EXE: &str = "crates/fission-loader/fixtures/x64_pdb_struct_test.exe";
@@ -36,7 +36,7 @@ const FID_STRIPPED: &str = "crates/fission-decompiler/fixtures/fid_program_strip
 const LIST_IMPORTS: &str = "crates/fission-script/examples/list_imports.rhai";
 const DWARF5: &str = "crates/fission-loader/fixtures/x64_dwarf5_strx.elf";
 const INDIRECT: &str = "crates/fission-emulator/testdata/indirect_dispatch_x64.elf";
-const SWITCH: &str = "crates/fission-sleigh/testdata/x64_pie_relative_switch.elf";
+const SWITCH: &str = "crates/fission-sleigh/fixtures/x64_pie_relative_switch.elf";
 
 /// The commands this file covers: every contract command whose schema has
 /// no check of its own elsewhere.

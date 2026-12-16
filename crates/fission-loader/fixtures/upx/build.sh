@@ -27,4 +27,4 @@ for original in elf64_static elf32_static pe64.exe pe32.exe; do
 done
 
 # LZMA decoder test vectors (needs a Python with the stdlib `lzma` module).
-python3 gen_lzma_vectors.py ../../../src/loader/packers/upx/lzma_vectors.rs
+python3 gen_lzma_vectors.py ../../src/loader/packers/upx/lzma_vectors.rs

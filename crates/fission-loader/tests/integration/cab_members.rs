@@ -1,5 +1,5 @@
 //! Cabinet members: stored and MSZIP folders. Oracle for the bytes is the
-//! original file (`tests/fixtures/cab/README.md`); `cabextract` agrees.
+//! original file (`fixtures/cab/README.md`); `cabextract` agrees.
 
 use fission_loader::loader::containers::{
     ContainerFormat, detect_container,
@@ -10,7 +10,7 @@ use std::path::Path;
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
+            .join("fixtures")
             .join(name),
     )
     .expect("read fixture")
