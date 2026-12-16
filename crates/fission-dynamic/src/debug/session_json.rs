@@ -152,6 +152,94 @@ pub fn backtrace_payload(backend: &dyn ExecutionBackend) -> FissionResult<Value>
     Ok(backtrace_json(&frames, backend.backtrace_dropped(), binary))
 }
 
+fn hex_string(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What `output` answers: both streams as lossy text for reading and as hex
+/// for exactness (binary output survives the round trip), with byte counts.
+pub fn output_json(stdout: &[u8], stderr: &[u8]) -> Value {
+    let stream = |bytes: &[u8]| {
+        json!({
+            "text": String::from_utf8_lossy(bytes),
+            "hex": hex_string(bytes),
+            "bytes": bytes.len(),
+        })
+    };
+    json!({ "action": "output", "stdout": stream(stdout), "stderr": stream(stderr) })
+}
+
+/// [`output_json`] for whatever the backend is running.
+pub fn output_payload(backend: &dyn ExecutionBackend) -> FissionResult<Value> {
+    let (stdout, stderr) = backend.output()?;
+    Ok(output_json(&stdout, &stderr))
+}
+
+/// `r`/`w`/`x` or `-`, in that order, from a mapping's protection bits.
+fn perms_string(prot: u8) -> String {
+    use fission_emulator::pcode::page_map::prot as p;
+    [(p::READ, 'r'), (p::WRITE, 'w'), (p::EXEC, 'x')]
+        .iter()
+        .map(|&(bit, c)| if prot & bit != 0 { c } else { '-' })
+        .collect()
+}
+
+/// What `maps` answers: the mappings, sorted by start.
+pub fn maps_json(maps: &[fission_emulator::pcode::page_map::GuestMapping]) -> Value {
+    let mut sorted = maps.to_vec();
+    sorted.sort_by_key(|m| m.start);
+    let listed: Vec<Value> = sorted
+        .iter()
+        .map(|m| {
+            json!({
+                "start": format!("0x{:x}", m.start),
+                "end": format!("0x{:x}", m.end),
+                "perms": perms_string(m.prot),
+                "anon": m.anon,
+            })
+        })
+        .collect();
+    json!({ "action": "maps", "mappings": listed })
+}
+
+/// [`maps_json`] for whatever the backend is running.
+pub fn maps_payload(backend: &dyn ExecutionBackend) -> FissionResult<Value> {
+    Ok(maps_json(&backend.maps()?))
+}
+
+/// What `read --partial` answers: the bytes as hex with `??` for each
+/// unmapped byte, and the unmapped `[start, end)` ranges.
+pub fn partial_read_json(
+    address: u64,
+    size: usize,
+    bytes: &[u8],
+    unmapped: &[(u64, u64)],
+) -> Value {
+    let hex: String = bytes
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let at = address.saturating_add(i as u64);
+            if unmapped.iter().any(|&(s, e)| s <= at && at < e) {
+                "??".to_string()
+            } else {
+                format!("{b:02x}")
+            }
+        })
+        .collect();
+    let ranges: Vec<Value> = unmapped
+        .iter()
+        .map(|&(s, e)| json!([format!("0x{s:x}"), format!("0x{e:x}")]))
+        .collect();
+    json!({
+        "action": "read",
+        "address": format!("0x{address:x}"),
+        "size": size,
+        "bytes": hex,
+        "unmapped": ranges,
+    })
+}
+
 /// Every event the backend has queued, oldest first.
 pub fn drain_events(backend: &mut dyn ExecutionBackend) -> Vec<Value> {
     let mut out = Vec::new();

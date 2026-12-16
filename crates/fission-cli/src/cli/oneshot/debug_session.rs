@@ -21,6 +21,10 @@ use fission_dynamic::debug::traits::ExecutionBackend;
 use fission_dynamic::debug::types as debug_types_alias;
 use fission_dynamic::debug::types::{DebugStatus, MemoryBpKind};
 
+/// The most bytes one session `read` answers (1 MiB): the reply is hex, so
+/// it is twice that in JSON. A memory view reads a screenful at a time.
+const MAX_READ_BYTES: usize = 1 << 20;
+
 /// Split a command line on whitespace, honouring double quotes.
 ///
 /// Enough for this vocabulary: the only argument that can carry a space is a
@@ -189,6 +193,8 @@ fn execute(
         DebugCommand::Backtrace(_) => {
             fission_dynamic::debug::session_json::backtrace_payload(backend)?
         }
+        DebugCommand::Output(_) => fission_dynamic::debug::session_json::output_payload(backend)?,
+        DebugCommand::Maps(_) => fission_dynamic::debug::session_json::maps_payload(backend)?,
         DebugCommand::ReverseContinue(_) => {
             let outcome = backend.reverse_continue()?;
             fission_dynamic::debug::session_json::reverse_continue_json(
@@ -213,6 +219,18 @@ fn execute(
             json!({ "action": "set_reg", "name": a.name, "value": format!("0x{:x}", a.value) })
         }
         DebugCommand::Read(a) => {
+            if a.size > MAX_READ_BYTES {
+                bail!(
+                    "a read is at most {MAX_READ_BYTES} bytes ({} asked); read in pieces",
+                    a.size
+                );
+            }
+            if a.partial {
+                let (bytes, unmapped) = backend.read_memory_masked(a.addr, a.size)?;
+                return Ok(fission_dynamic::debug::session_json::partial_read_json(
+                    a.addr, a.size, &bytes, &unmapped,
+                ));
+            }
             let bytes = backend.read_memory(a.addr, a.size)?;
             json!({
                 "action": "read",

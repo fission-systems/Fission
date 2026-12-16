@@ -1235,3 +1235,115 @@ fn debug_session_backtrace_on_compress() {
         "{report:#}"
     );
 }
+
+#[test]
+fn session_output_reports_stdout_and_stderr() {
+    let (ok, report) = emulated_session(
+        &dyn_puts_fixture(),
+        &[],
+        &["continue".to_string(), "output".to_string()],
+    );
+    assert!(ok, "{report:#}");
+    let out = &report["results"][1];
+    assert_eq!(out["status"], "ok", "{report:#}");
+    assert_eq!(out["action"], "output");
+    let bytes = out["stdout"]["bytes"].as_u64().expect("byte count");
+    assert!(bytes > 0, "{report:#}");
+    assert_eq!(
+        out["stdout"]["hex"].as_str().unwrap().len() as u64,
+        bytes * 2
+    );
+    assert_eq!(out["stderr"]["bytes"], 0);
+
+    // The stdin fixture echoes its input: the bytes come back exactly.
+    let input = scratch_file("out-echo.bin", b"wxyz");
+    let (ok, report) = emulated_session(
+        &stdin_fixture(),
+        &["--stdin", input.to_str().unwrap()],
+        &["continue".to_string(), "output".to_string()],
+    );
+    assert!(ok, "{report:#}");
+    assert_eq!(report["results"][1]["stdout"]["text"], "wxyz", "{report:#}");
+    assert_eq!(report["results"][1]["stdout"]["hex"], "7778797a");
+}
+
+#[test]
+fn session_maps_lists_the_machine_layout() {
+    let (ok, report) = emulated_session(&dyn_puts_fixture(), &[], &["maps".to_string()]);
+    assert!(ok, "{report:#}");
+    let maps = &report["results"][0];
+    assert_eq!(maps["action"], "maps", "{report:#}");
+    let listed = maps["mappings"].as_array().expect("mappings");
+    assert!(listed.len() >= 2, "{report:#}");
+    assert!(listed.iter().any(|m| m["perms"] == "r-x"), "{report:#}");
+}
+
+#[test]
+fn session_read_partial_names_the_unmapped_tail() {
+    let (ok, report) = emulated_session(
+        &dyn_puts_fixture(),
+        &[],
+        &["maps".to_string(), "regs".to_string()],
+    );
+    assert!(ok, "{report:#}");
+    let listed = report["results"][0]["mappings"]
+        .as_array()
+        .expect("mappings");
+    let top = hex(listed.last().expect("a mapping")["end"].as_str().unwrap());
+    let sp = hex(report["results"][1]["registers"]["rsp"].as_str().unwrap());
+
+    let (ok, report) = emulated_session(
+        &dyn_puts_fixture(),
+        &[],
+        &[
+            format!("read 0x{:x} -s 12 --partial", top - 4),
+            format!("read 0x{sp:x} -s 16 --partial"),
+            format!("read 0x{sp:x} -s 16"),
+        ],
+    );
+    assert!(ok, "{report:#}");
+    let cut = &report["results"][0];
+    assert_eq!(cut["status"], "ok", "{report:#}");
+    assert_eq!(cut["size"], 12);
+    let bytes = cut["bytes"].as_str().expect("hex");
+    assert!(bytes.ends_with("????????????????"), "{bytes}");
+    assert!(!bytes[..8].contains('?'), "{bytes}");
+    assert_eq!(
+        cut["unmapped"],
+        serde_json::json!([[format!("0x{top:x}"), format!("0x{:x}", top + 8)]])
+    );
+    // A range that is all mapped reads the same either way.
+    let whole = &report["results"][1];
+    assert_eq!(whole["bytes"], report["results"][2]["bytes"], "{report:#}");
+    assert_eq!(whole["unmapped"], serde_json::json!([]));
+}
+
+#[test]
+fn session_read_size_is_capped() {
+    let (ok, report) = emulated_session(
+        &dyn_puts_fixture(),
+        &[],
+        &["read 0x400000 -s 100000000".to_string()],
+    );
+    assert!(!ok || report["results"][0]["status"] != "ok", "{report:#}");
+    assert!(
+        report["results"][0]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("at most")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn the_one_shot_output_and_maps_are_refused_by_name() {
+    for command in ["output", "maps"] {
+        let output = cli()
+            .args(["debug", "--emulator", command])
+            .output()
+            .expect("run the CLI");
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(command), "{stderr}");
+        assert!(stderr.contains("session"), "{stderr}");
+    }
+}

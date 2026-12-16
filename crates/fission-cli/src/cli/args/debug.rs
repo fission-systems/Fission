@@ -113,6 +113,10 @@ pub enum DebugCommand {
     BackStep,
     /// The calls the stopped program is inside, innermost first (an emulator session only)
     Backtrace(DebugJsonArgs),
+    /// What the program wrote to stdout and stderr up to the current step (an emulator session only)
+    Output(DebugJsonArgs),
+    /// The emulated machine's memory mappings (an emulator session only)
+    Maps(DebugJsonArgs),
     /// Run backwards to the last write to a watched range (a recording emulator session only)
     ReverseContinue(DebugJsonArgs),
     /// Move to an execution step, backwards or forwards (a recording emulator session only)
@@ -487,6 +491,9 @@ pub struct DebugReadArgs {
     /// Number of bytes to read
     #[arg(short, long, default_value_t = 32)]
     pub size: usize,
+    /// Read what is mapped and name the unmapped ranges instead of failing (an emulator session only)
+    #[arg(long)]
+    pub partial: bool,
     /// Output in JSON format
     #[arg(short, long)]
     pub json: bool,

@@ -2580,6 +2580,14 @@ impl Emulator {
         let _ = self.guest_write(2, bytes);
     }
 
+    /// Everything the guest has written to its standard output so far.
+    pub fn guest_stdout_bytes(&self) -> Vec<u8> {
+        self.vfs
+            .file_size(1)
+            .and_then(|len| self.vfs.peek(1, 0, len).ok())
+            .unwrap_or_default()
+    }
+
     /// Everything the guest has written to its standard error so far.
     pub fn guest_stderr_bytes(&self) -> Vec<u8> {
         self.vfs
