@@ -29,6 +29,12 @@ per-ISA copies of a decompiler rule.
   reads before writing), `infer_entry_fp_reads` (floating-point argument
   registers), and `summarize_callee_stack_frame` / `call_stack_alignment`
   (stack facts a callee's body proves to its callers).
+- **`cpool` tag tables.** `cpool_tags` / `cpool_tag` say what each tag of the
+  JVM and Dalvik `cpool(ref, token, TAG)` operation asks (an index into which
+  `fission_loader` pool space and entry kinds, a `newarray` type code, or no
+  token). The tables are hand-written and checked against the `@define
+  CPOOL_*` macros and every `cpool(...)` call of the spec source by tests
+  (ADR 0030).
 - `test_maps`: helpers that populate the register map and cspec from the
   checked-in specs. Public because `fission-pcode`'s tests use them; no
   production code should.
