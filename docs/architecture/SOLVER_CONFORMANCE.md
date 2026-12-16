@@ -385,3 +385,30 @@ constant-divisor operands, and (ignored, 4.7M nodes) a fully symbolic binary128
 query under a raised budget. extended80 is not read by the SMT-LIB reader yet
 (`(_ FloatingPoint 15 64)` is an unsupported format there), so its circuit is
 checked through the AIG only.
+
+## Uninterpreted functions
+
+`(declare-fun f (S1 .. Sn) R)` over Bool, BitVec, FloatingPoint and
+RoundingMode (arguments only) is read; `f` applies like any function symbol,
+including inside `define-fun` bodies and `ite` arms.
+
+Two encodings, chosen per function by width. When the concatenated arguments
+and the result are each at most 64 bits, `f` is one array variable (listed in
+`Script::declarations`) and an application is a read at the concatenated
+arguments, so congruence is the array theory's read consistency, generated
+on demand. Wider functions (an 80-bit argument list, a binary128 result)
+use Ackermann's reduction: every application is a fresh variable and each
+pair of applications of one function gets `args != args' or result = result'`
+up front, within a 200,000-node budget (an error past it, not a silent
+omission). FP arguments enter the index with every NaN as one pattern: SMT-LIB's
+`=` equates all NaNs and keeps `+0` and `-0` apart, and so must the function.
+
+Independent checks: 800 random scripts compared with z3 (`random_uf_scripts_agree_with_z3`,
+ignored; 401 sat, 399 unsat; half over 3-bit vectors and half over 40-bit
+ones whose binary function takes the pairwise path), the classic
+`f^3 x = x, f^5 x = x => f x = x`, and query-level tests for several
+arguments, mixed sorts, FP arguments and results, RoundingMode arguments, and
+that the placeholder applications of a `define-fun` leave no axioms behind.
+Not covered: `declare-sort` (an uninterpreted sort has no finite model, so a
+bit-vector stand-in would make `Unsat` unsound), array-sorted arguments and
+results, a RoundingMode result.

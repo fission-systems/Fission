@@ -12,6 +12,9 @@
 //! Sort aliases (nullary or parametric, `(define-sort Vec (X) (Array (_ BitVec 8) X))`)
 //! and nonrecursive, typed function definitions are accepted.
 //! Ground BV-array equality is reduced to bounded read and witness axioms.
+//! `declare-fun` with arguments declares an uninterpreted function: an array
+//! variable when its sorts fit the array theory, pairwise congruence axioms
+//! when they do not.
 //!
 //! The printer encodes a one-bit result as `(ite C #b1 #b0)` and a condition
 //! as `(= T #b1)`; both read back as the one-bit [`SymExpr`] they came from,
@@ -78,6 +81,10 @@ impl std::fmt::Display for ReadError {
 
 impl std::error::Error for ReadError {}
 
+/// Upper bound on the tree nodes of the congruence axioms generated eagerly
+/// for FP conversions and for functions without a table.
+const MAX_CONGRUENCE_TREE_NODES: usize = 200_000;
+
 /// Read a script in the supported fragment.
 pub fn parse_script(text: &str) -> Result<Script, ReadError> {
     let forms = parse_sexprs(text)?;
@@ -91,7 +98,6 @@ pub fn parse_script(text: &str) -> Result<Script, ReadError> {
     // The number of conversions alone does not bound the quadratic cloning
     // cost: each operand can be an expanded function or let expression.
     // Charge an upper bound on each generated axiom before cloning it.
-    const MAX_CONGRUENCE_TREE_NODES: usize = 200_000;
     let tree_size = |expr: &SymExpr| {
         let mut count = 0usize;
         expr.visit_preorder(&mut |_| count = count.saturating_add(1));
@@ -126,6 +132,38 @@ pub fn parse_script(text: &str) -> Result<Script, ReadError> {
                     Box::new(SymExpr::Eq(Box::new(out.clone()), Box::new(out2.clone()))),
                 ));
             }
+        }
+    }
+    // Functions without a table: every pair of applications of one function.
+    let applications = reader.applications.into_inner();
+    let mut generated_nodes = 0usize;
+    let size = |expr: &SymExpr| {
+        let mut count = 0usize;
+        expr.visit_preorder(&mut |_| count = count.saturating_add(1));
+        count
+    };
+    for (i, (name, index, value)) in applications.iter().enumerate() {
+        for (other, other_index, other_value) in &applications[..i] {
+            if name != other {
+                continue;
+            }
+            generated_nodes = generated_nodes
+                .saturating_add(size(index))
+                .saturating_add(size(other_index))
+                .saturating_add(16);
+            if generated_nodes > MAX_CONGRUENCE_TREE_NODES {
+                return error(0, "function congruence tree budget exceeded");
+            }
+            reader.script.assertions.push(SymExpr::Or(
+                Box::new(SymExpr::Neq(
+                    Box::new(index.clone()),
+                    Box::new(other_index.clone()),
+                )),
+                Box::new(SymExpr::Eq(
+                    Box::new(value.clone()),
+                    Box::new(other_value.clone()),
+                )),
+            ));
         }
     }
     let axioms = ground_extensionality(
@@ -346,6 +384,24 @@ impl TermSort {
     }
 }
 
+/// A function declared with `declare-fun` and arguments.
+///
+/// When its arguments and result fit the array theory (at most 64 bits each,
+/// the arguments concatenated) it is one array variable indexed by the
+/// arguments, so applications agree whenever their arguments do: the array
+/// theory's read consistency is functional congruence, generated lazily.
+/// Otherwise each application is a fresh variable and every pair of
+/// applications gets the congruence axiom eagerly (Ackermann's reduction),
+/// within a size budget. FP arguments enter the index with every NaN as one
+/// pattern, because SMT-LIB's `=` on FP equates all NaNs.
+struct Uninterpreted {
+    /// The table, when the array theory can hold it.
+    array: Option<SymExpr>,
+    params: Vec<TermSort>,
+    result: TermSort,
+    range: u32,
+}
+
 struct Function {
     params: Vec<(String, TermSort)>,
     result: TermSort,
@@ -393,6 +449,9 @@ struct Reader {
     sort_depth: Cell<usize>,
     sort_expansions: Cell<usize>,
     functions: BTreeMap<String, Function>,
+    uninterpreted: BTreeMap<String, Uninterpreted>,
+    /// Applications of the functions without a table: name, index, result.
+    applications: RefCell<Vec<(String, SymExpr, SymExpr)>>,
     function_depth: Cell<usize>,
     function_expansion_steps: Cell<usize>,
     expanded: Cell<usize>,
@@ -625,7 +684,7 @@ impl Reader {
                 let Some(name) = name.atom() else {
                     return error(*at, "expected a symbol");
                 };
-                if self.symbols.borrow().contains_key(name) || self.functions.contains_key(name) {
+                if self.name_taken(name) {
                     return error(*at, "duplicate symbol");
                 }
                 let result = self.sort(sort)?;
@@ -665,8 +724,12 @@ impl Reader {
                     // are not part of the query; discard their congruence records.
                     let checkpoint = self.conversions.borrow().len();
                     let array_checkpoint = self.array_equalities.borrow().len();
+                    let application_checkpoint = self.applications.borrow().len();
                     let term = self.function_body(placeholders, body);
                     self.conversions.borrow_mut().truncate(checkpoint);
+                    self.applications
+                        .borrow_mut()
+                        .truncate(application_checkpoint);
                     self.array_equalities
                         .borrow_mut()
                         .truncate(array_checkpoint);
@@ -693,10 +756,13 @@ impl Reader {
                 let [_, name, args, sort] = items.as_slice() else {
                     return error(*at, "declare-fun takes a name, arguments and a sort");
                 };
-                if !matches!(args, Sexp::List(args, _) if args.is_empty()) {
-                    return error(args.offset(), "declare-fun with arguments is not supported");
+                match args {
+                    Sexp::List(params, _) if params.is_empty() => self.declare(name, sort)?,
+                    Sexp::List(params, _) => self.declare_function(name, params, sort)?,
+                    Sexp::Atom(..) => {
+                        return error(args.offset(), "expected an argument sort list")
+                    }
                 }
-                self.declare(name, sort)?;
             }
             "assert" => {
                 let [_, body] = items.as_slice() else {
@@ -718,6 +784,153 @@ impl Reader {
         Ok(())
     }
 
+    fn name_taken(&self, name: &str) -> bool {
+        self.symbols.borrow().contains_key(name)
+            || self.functions.contains_key(name)
+            || self.uninterpreted.contains_key(name)
+    }
+
+    /// `(declare-fun f (S1 .. Sn) R)`: the scalar sorts (Bool, BitVec, FP,
+    /// RoundingMode as an argument) whose concatenated width is a bitvector.
+    /// The function is recorded as the array variable `f`, so a consumer
+    /// that registers every declaration sees it.
+    fn declare_function(
+        &mut self,
+        name: &Sexp,
+        params: &[Sexp],
+        sort: &Sexp,
+    ) -> Result<(), ReadError> {
+        let Some(name) = name.atom() else {
+            return error(name.offset(), "expected a symbol");
+        };
+        if self.name_taken(name) || self.script.declarations.contains_key(name) {
+            return error(sort.offset(), format!("{name} is declared twice"));
+        }
+        let scalar_width = |sort: TermSort, at: usize| match sort {
+            TermSort::Bool => Ok(1),
+            TermSort::Rm => Ok(3),
+            TermSort::Bv(w) | TermSort::Fp(w) => Ok(w),
+            TermSort::Array(..) => {
+                error(at, "an array sort cannot be a function argument or result")
+            }
+        };
+        let mut sorts = Vec::new();
+        let mut domain = 0u32;
+        for param in params {
+            let sort = self.sort(param)?;
+            domain = domain.saturating_add(scalar_width(sort, param.offset())?);
+            sorts.push(sort);
+        }
+        if domain > crate::ast::MAX_BITVECTOR_WIDTH {
+            return error(
+                sort.offset(),
+                "the arguments of a function are wider than 512 bits together",
+            );
+        }
+        let result = self.sort(sort)?;
+        if matches!(result, TermSort::Rm) {
+            return error(sort.offset(), "a function cannot return a RoundingMode");
+        }
+        let range = scalar_width(result, sort.offset())?;
+        let array = (domain <= 64 && range <= 64).then(|| {
+            let array = SymExpr::new_array_var(name, domain, range);
+            self.script
+                .declarations
+                .insert(name.to_string(), array.clone());
+            array
+        });
+        self.uninterpreted.insert(
+            name.to_string(),
+            Uninterpreted {
+                array,
+                params: sorts,
+                result,
+                range,
+            },
+        );
+        Ok(())
+    }
+
+    fn uninterpreted_call(
+        &self,
+        name: &str,
+        function: &Uninterpreted,
+        args: &[Sexp],
+        at: usize,
+    ) -> Result<Term, ReadError> {
+        if function.params.len() != args.len() {
+            return error(at, "function argument count mismatch");
+        }
+        let mut index: Option<SymExpr> = None;
+        for (sort, arg) in function.params.iter().zip(args) {
+            let term = self.term(arg)?;
+            if TermSort::of(&term) != *sort {
+                return error(arg.offset(), "function argument sort mismatch");
+            }
+            let part = match term {
+                Term::Bool(e) | Term::Rm(e) => e,
+                Term::Fp(e, w) => {
+                    // One pattern for every NaN, so `a = b` implies `f(a) = f(b)`.
+                    let quiet_nan = {
+                        let exp_bits = if w == 16 {
+                            5
+                        } else if w == 32 {
+                            8
+                        } else if w == 64 {
+                            11
+                        } else {
+                            15
+                        };
+                        let fraction = w - 1 - exp_bits;
+                        let head = SymExpr::Concat(
+                            Box::new(SymExpr::new_const(0, 1)),
+                            Box::new(SymExpr::new_const((1 << exp_bits) - 1, exp_bits)),
+                        );
+                        let tail = SymExpr::Concat(
+                            Box::new(SymExpr::new_const(1, 1)),
+                            Box::new(SymExpr::new_const(0, fraction - 1)),
+                        );
+                        SymExpr::Concat(Box::new(head), Box::new(tail))
+                    };
+                    SymExpr::Ite {
+                        cond: Box::new(SymExpr::FIsNan(Box::new(e.clone()))),
+                        t: Box::new(quiet_nan),
+                        f: Box::new(bitcast(e, false)),
+                    }
+                }
+                other => match other.into_bv() {
+                    Some((e, _)) => e,
+                    None => return error(arg.offset(), "unsupported function argument"),
+                },
+            };
+            index = Some(match index {
+                None => part,
+                Some(rest) => SymExpr::Concat(Box::new(rest), Box::new(part)),
+            });
+        }
+        debug_assert!(index.is_some());
+        let index = index.expect("a function with arguments");
+        let select = match &function.array {
+            Some(array) => SymExpr::ArraySelect {
+                array: Box::new(array.clone()),
+                index: Box::new(index),
+            },
+            None => {
+                let mut applications = self.applications.borrow_mut();
+                let value =
+                    SymExpr::new_var(&format!("{name}!{}", applications.len()), function.range);
+                applications.push((name.to_owned(), index, value.clone()));
+                value
+            }
+        };
+        Ok(match function.result {
+            TermSort::Bool => Term::Bool(select),
+            TermSort::Bv(w) => Term::Bv(select, w),
+            TermSort::Fp(w) => Term::Fp(bitcast(select, true), w),
+            TermSort::Rm | TermSort::Array(..) => unreachable!("rejected at declaration"),
+        })
+    }
+
     fn declare(&mut self, name: &Sexp, sort: &Sexp) -> Result<(), ReadError> {
         let Some(name) = name.atom() else {
             return error(name.offset(), "expected a symbol");
@@ -725,7 +938,7 @@ impl Reader {
         if self.script.declarations.contains_key(name) {
             return error(sort.offset(), format!("{name} is declared twice"));
         }
-        if self.symbols.borrow().contains_key(name) || self.functions.contains_key(name) {
+        if self.name_taken(name) {
             return error(sort.offset(), "duplicate symbol");
         }
         let sort = self.sort(sort)?;
@@ -1327,6 +1540,9 @@ impl Reader {
                     .any(|scope| scope.contains_key(other))
                 {
                     return error(at, "local binding is not a function");
+                }
+                if let Some(function) = self.uninterpreted.get(other) {
+                    return self.uninterpreted_call(other, function, args, at);
                 }
                 match self.functions.get(other) {
                     Some(function) => self.call(function, args, at),
@@ -2341,7 +2557,7 @@ mod tests {
     fn what_is_outside_the_fragment_is_refused() {
         let cases = [
             ("(declare-const x Int)", "unsupported sort"),
-            ("(declare-fun f ((_ BitVec 8)) (_ BitVec 8))", "arguments"),
+            ("(declare-sort U 0)", "unsupported command declare-sort"),
             (
                 "(declare-const x (_ BitVec 8))(assert (= x (_ bv1 4)))",
                 "operands of 8 and 4",
