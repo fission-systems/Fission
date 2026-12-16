@@ -542,12 +542,16 @@ pub(super) fn frame_pointer_holds_frame_with_namer(
     options: &MlilPreviewOptions,
     namer: &RegisterNamer,
 ) -> bool {
-    if !options.calling_convention.call_pushes_return_address() {
+    let loongarch = matches!(
+        options.calling_convention,
+        CallingConvention::LoongArch32 | CallingConvention::LoongArch64
+    );
+    if !options.calling_convention.call_pushes_return_address() && !loongarch {
         return true;
     }
     let named = |vn: &Varnode| register_name(namer, vn);
     let is_frame_pointer = |vn: &Varnode| {
-        named(vn).is_some_and(|name| matches!(name.as_str(), "rbp" | "ebp" | "bp" | "bpl"))
+        named(vn).is_some_and(|name| matches!(name.as_str(), "rbp" | "ebp" | "bp" | "bpl" | "fp"))
     };
     let is_bare_stack_pointer = |vn: &Varnode| is_stack_pointer(named(vn).as_deref());
     // A value the stack pointer gives the frame pointer: the pointer itself,
@@ -567,7 +571,38 @@ pub(super) fn frame_pointer_holds_frame_with_namer(
                     && op.inputs.get(1).is_some_and(|amount| amount.is_constant)
             }
             PcodeOpcode::Load => {
-                op.inputs.get(1).is_some_and(is_bare_stack_pointer)
+                let stack_derived_pointer = |ptr: &Varnode| {
+                    if is_bare_stack_pointer(ptr) {
+                        return loongarch;
+                    }
+                    if is_register_varnode(ptr) {
+                        return false;
+                    }
+                    (0..op_idx)
+                        .rev()
+                        .take_while(|&earlier| block.ops[earlier].address == op.address)
+                        .find(|&earlier| {
+                            block.ops[earlier].output.as_ref().is_some_and(|output| {
+                                output.space_id == ptr.space_id
+                                    && output.offset == ptr.offset
+                                    && output.size == ptr.size
+                            })
+                        })
+                        .is_some_and(|definition| {
+                            let def = &block.ops[definition];
+                            matches!(
+                                def.opcode,
+                                PcodeOpcode::IntAdd
+                                    | PcodeOpcode::IntSub
+                                    | PcodeOpcode::PtrAdd
+                                    | PcodeOpcode::PtrSub
+                            ) && def.inputs.first().is_some_and(is_bare_stack_pointer)
+                                && def.inputs.get(1).is_some_and(|amount| amount.is_constant)
+                        })
+                };
+                let pointer = op.inputs.get(1);
+                let loongarch_restore = loongarch && pointer.is_some_and(stack_derived_pointer);
+                let x86_pop = pointer.is_some_and(is_bare_stack_pointer)
                     && block.ops.iter().any(|other| {
                         other.address == op.address
                             && other.opcode == PcodeOpcode::IntAdd
@@ -577,7 +612,8 @@ pub(super) fn frame_pointer_holds_frame_with_namer(
                                 .inputs
                                 .get(1)
                                 .is_some_and(|amount| amount.is_constant && amount.constant_val > 0)
-                    })
+                    });
+                loongarch_restore || x86_pop
             }
             _ => false,
         }
@@ -3701,5 +3737,38 @@ mod tests {
             other.calling_convention = CallingConvention::AArch64;
             assert!(frame_pointer_holds_frame(&func, &other), "{shape}");
         }
+    }
+
+    #[test]
+    fn loongarch_fp_overwritten_from_a_register_is_not_a_frame_base() {
+        let mut options = MlilPreviewOptions {
+            pe_x64_only: false,
+            is_64bit: false,
+            is_big_endian: false,
+            pointer_size: 4,
+            format: "ELF32".to_string(),
+            calling_convention: CallingConvention::LoongArch32,
+            ..Default::default()
+        };
+        apply_preview_cspec(&mut options);
+        let fp = reg(0x158, 4);
+        let a0 = reg(0x110, 4);
+        let sp = reg(0x10c, 4);
+        let func = function(
+            vec![vec![op(0, PcodeOpcode::Copy, Some(fp.clone()), vec![a0])]],
+            &[vec![]],
+        );
+        assert!(
+            !frame_pointer_holds_frame(&func, &options),
+            "LoongArch fp overwritten with a non-stack value must not be a frame base"
+        );
+        let frame_func = function(
+            vec![vec![
+                op(0, PcodeOpcode::Copy, Some(fp.clone()), vec![sp.clone()]),
+                op(1, PcodeOpcode::Load, Some(fp.clone()), vec![imm(3, 4), sp]),
+            ]],
+            &[vec![]],
+        );
+        assert!(frame_pointer_holds_frame(&frame_func, &options));
     }
 }

@@ -1661,12 +1661,12 @@ impl<'a> PreviewBuilder<'a> {
                 },
                 CallingConvention::LoongArch32 => match ptr.offset {
                     0x10c => Some((StackBase::Rsp, 0)),
-                    0x158 => Some((StackBase::Rbp, 0)),
+                    0x158 if self.frame_pointer_holds_frame => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::LoongArch64 => match ptr.offset {
                     0x118 => Some((StackBase::Rsp, 0)),
-                    0x1b0 => Some((StackBase::Rbp, 0)),
+                    0x1b0 if self.frame_pointer_holds_frame => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::Mips32 => match ptr.offset {
