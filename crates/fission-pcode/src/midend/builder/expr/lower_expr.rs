@@ -1129,6 +1129,37 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         if def_site.is_none() {
+            // ELFv2 PowerPC64 global entry points receive their own address in
+            // r12 and derive the TOC pointer from it (`addis r2,r12,ha`), so an
+            // otherwise unread r12 is the function entry constant, not an
+            // uninitialized local.
+            if self.options.calling_convention == CallingConvention::PowerPc64
+                && is_register_space_id(vn.space_id)
+                && vn.size == 8
+                && let Some(reg) = self.sla_hw_name(vn.offset, vn.size)
+            {
+                if !self.options.is_big_endian
+                    && reg.eq_ignore_ascii_case("r12")
+                    && let Some(entry) = self.pcode.blocks.first().map(|block| block.start_address)
+                {
+                    return Ok(PreHirExpr::Const(
+                        entry as i64,
+                        type_from_size(vn.size, false),
+                    ));
+                }
+                if self.options.is_big_endian
+                    && reg.eq_ignore_ascii_case("r2")
+                    && let Some(&toc) = self.options.global_names.iter().find_map(|(addr, name)| {
+                        (name == &fission_midend_core::ir::sanitize_c_identifier(".TOC."))
+                            .then_some(addr)
+                    })
+                {
+                    return Ok(PreHirExpr::Const(
+                        toc as i64,
+                        type_from_size(vn.size, false),
+                    ));
+                }
+            }
             if !merged_read
                 && !self.register_alias_written_before_site(vn)
                 && let Some(param) = self.register_param(vn)

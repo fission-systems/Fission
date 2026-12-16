@@ -8825,3 +8825,56 @@ fn a_store_through_the_return_register_does_not_drop_the_return_value() {
         "every path returns the destination; none is bare:\n{code}"
     );
 }
+
+#[test]
+fn ppc64_entry_registers_resolve_toc_setup_operands() {
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::PowerPc64;
+    options.is_64bit = true;
+    options.pointer_size = 8;
+    options.pe_x64_only = false;
+    options.format = "ELF64".to_string();
+    options.sections = vec![(0x1400_1000, 0x1400_2000)];
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+
+    let r12 = register(0x60, 8);
+    let pcode = pcode_function(vec![block_at(
+        0x1400_1000,
+        0,
+        vec![op(0, PcodeOpcode::Return, None, vec![constant(0)])],
+    )]);
+    options.is_big_endian = false;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    });
+    let expr = builder
+        .lower_varnode(&r12, &mut HashSet::default())
+        .expect("lower r12");
+    assert_eq!(
+        expr,
+        PreHirExpr::Const(0x1400_1000, type_from_size(8, false)),
+        "ELFv2 global entry r12 is the function address"
+    );
+
+    // ELFv1 reads its TOC base directly from r2; the sanitized `.TOC.`
+    // global symbol carries that address.
+    let toc_name = fission_midend_core::ir::sanitize_c_identifier(".TOC.");
+    options.is_big_endian = true;
+    options.global_names.insert(0x1400_3456, toc_name);
+    let r2 = register(0x10, 8);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    });
+    let expr = builder
+        .lower_varnode(&r2, &mut HashSet::default())
+        .expect("lower r2");
+    assert_eq!(
+        expr,
+        PreHirExpr::Const(0x1400_3456, type_from_size(8, false)),
+        "ELFv1 r2 is the .TOC. address"
+    );
+}

@@ -528,7 +528,7 @@ impl CallingConvention for PpcElfCc {
     }
     fn killed_by_call(&self) -> &[&'static str] {
         &[
-            "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+            "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "CTR",
         ]
     }
     fn arg_regs(&self) -> &[&'static str] {
@@ -542,6 +542,45 @@ impl CallingConvention for PpcElfCc {
     }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         0x08 + n as u64 * 4
+    }
+}
+
+/// PowerPC 64-bit ELF ABI (both endiannesses): integer args r3-r10, return
+/// in r3 (one register, no pair), link in LR. The caller reserves the ABI
+/// parameter-save/frame-header area above the entry stack pointer: 0x60 bytes
+/// on ELFv2 (little-endian) and 0x70 on ELFv1 (big-endian).
+pub struct Ppc64ElfCc {
+    big_endian: bool,
+}
+
+impl Ppc64ElfCc {
+    pub fn big_endian() -> Self {
+        Self { big_endian: true }
+    }
+
+    pub fn little_endian() -> Self {
+        Self { big_endian: false }
+    }
+}
+
+impl CallingConvention for Ppc64ElfCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "CTR",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r3"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("lr")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        let base = if self.big_endian { 0x70 } else { 0x60 };
+        base + n as u64 * 8
     }
 }
 
@@ -4123,6 +4162,20 @@ mod wide_return_tests {
     /// A 32-bit target whose convention gave no pair would let a verifier skip
     /// the second return register without saying so; every one that exists
     /// today names its pair.
+    #[test]
+    fn ppc64_elf_cc_uses_64bit_parameter_area_and_has_no_return_pair() {
+        let be = Ppc64ElfCc::big_endian();
+        let le = Ppc64ElfCc::little_endian();
+        assert_eq!(be.wide_return_regs(Endianness::Big), None);
+        assert_eq!(le.wide_return_regs(Endianness::Little), None);
+        assert_eq!(be.stack_arg_offset(0), 0x70);
+        assert_eq!(be.stack_arg_offset(1), 0x78);
+        assert_eq!(le.stack_arg_offset(0), 0x60);
+        assert_eq!(le.stack_arg_offset(1), 0x68);
+        assert!(be.killed_by_call().contains(&"CTR"));
+        assert!(!be.killed_by_call().contains(&"r2"));
+    }
+
     #[test]
     fn every_32_bit_arch_names_its_pair() {
         use crate::arch::ArchInfo;

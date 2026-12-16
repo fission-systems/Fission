@@ -2244,20 +2244,32 @@ fn build_preview_callee_summaries(
     target_name: &str,
     type_context: &mut NirTypeContext,
 ) -> Option<PreviewCalleeFacts> {
-    let function = binary.function_at_exact(target_addr)?;
+    let (function, decode_addr) = match binary.function_at_exact(target_addr) {
+        Some(function) => (function, target_addr),
+        None => {
+            // A PPC64 ELFv1 call branches to the `.opd` descriptor address;
+            // decode and summarize the code symbol it names.
+            let symbol = binary.global_symbols.get(&target_addr)?;
+            let function = binary
+                .functions
+                .iter()
+                .find(|candidate| !candidate.is_import && candidate.name == *symbol)?;
+            (function, function.address)
+        }
+    };
     if function.is_import {
         return None;
     }
-    let max_bytes = direct_callee_max_bytes(binary, target_addr)?;
+    let max_bytes = direct_callee_max_bytes(binary, decode_addr)?;
     let instruction_limit = direct_callee_instruction_limit(max_bytes);
-    let next_function = binary.function_after(target_addr).map(|func| func.address);
-    let decoded = decode_direct_callee_cached(binary, target_addr, target_name)?;
+    let next_function = binary.function_after(decode_addr).map(|func| func.address);
+    let decoded = decode_direct_callee_cached(binary, decode_addr, target_name)?;
     // The decode above is a pure function of the binary and the address, so it
     // is repeated work too -- but it is also what tells us which inner callees
     // the key needs, so it happens before the lookup rather than after it.
     let cache_key = (
         binary.hash.clone(),
-        target_addr,
+        decode_addr,
         callee_context_key(&decoded.pcode, type_context),
     );
     let mode = if rayon::current_thread_index().is_some() {
@@ -2279,7 +2291,7 @@ fn build_preview_callee_summaries(
         let summary = fission_core::work_budget::with_work_scope(meter.clone(), || {
             build_preview_callee_summaries_uncached(
                 binary,
-                target_addr,
+                decode_addr,
                 target_name,
                 type_context,
                 function,

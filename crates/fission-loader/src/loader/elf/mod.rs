@@ -403,6 +403,7 @@ impl ElfLoader {
                         &ppc64_function_descriptors,
                         &external_slots,
                         endian,
+                        header.machine,
                     );
                 }
             }
@@ -959,6 +960,7 @@ impl ElfLoader {
         function_descriptors: &HashMap<u64, u64>,
         external_slots: &ExternalSlots,
         endian: Endian,
+        machine: u16,
     ) {
         // Resolve the symbol string table from the linked section header
         let strtab = if strtab_shndx < shdrs.len() {
@@ -1075,6 +1077,10 @@ impl ElfLoader {
                 }
                 continue;
             }
+            if machine == EM_PPC64 && name == ".TOC." {
+                out_globals.entry(raw_address).or_insert(name);
+                continue;
+            }
 
             if sym_type != STT_FUNC && !(sym_type == STT_NOTYPE && section_is_exec) {
                 continue;
@@ -1086,6 +1092,30 @@ impl ElfLoader {
                 .get(&raw_address)
                 .copied()
                 .unwrap_or(raw_address);
+
+            // ELFv2 PowerPC64 encodes another entry point in `st_other`
+            // (the local entry skipping the TOC-setup prologue). Interior
+            // calls target that offset, so name it as the same function for
+            // call-target resolution.
+            if let Some(descriptor_address) = function_descriptors.get_key_value(&raw_address)
+                && *descriptor_address.1 == address
+                && descriptor_address.0 != &address
+            {
+                out_globals
+                    .entry(*descriptor_address.0)
+                    .or_insert_with(|| name.clone());
+            }
+            if machine == EM_PPC64 && section_is_exec {
+                let local_entry = ppc64_local_entry_offset(sym.st_other);
+                if local_entry > 0
+                    && (sym.st_size == 0 || local_entry < sym.st_size)
+                    && let Some(local_address) = address.checked_add(local_entry)
+                {
+                    out_globals
+                        .entry(local_address)
+                        .or_insert_with(|| name.clone());
+                }
+            }
 
             let function = FunctionInfo {
                 name,
@@ -1859,6 +1889,18 @@ fn symbol_name_32(
     let sym = Elf32Sym::parse(&reader, offset).ok()?;
     let name = extract_cstring(strtab, sym.st_name as usize);
     (!name.is_empty() && !is_elf_mapping_symbol(&name)).then_some(name)
+}
+
+/// Local entry offset encoded in an ELFv2 PowerPC64 symbol's `st_other`:
+/// code 0 is the global entry only, code 1 is offset 1, codes 2..=6 are
+/// `1 << code` bytes, and code 7 is reserved.
+fn ppc64_local_entry_offset(st_other: u8) -> u64 {
+    match (st_other & 0xe0) >> 5 {
+        0 => 0,
+        1 => 1,
+        code @ 2..=6 => 1u64 << code,
+        _ => 0,
+    }
 }
 
 /// The alias record for a function symbol whose address another symbol
@@ -4665,6 +4707,7 @@ mod tests {
             &HashMap::new(),
             &ExternalSlots::default(),
             Endian::Little,
+            EM_X86_64,
         );
         assert!(
             funcs.iter().any(|f| f.is_import && f.name == "printf"),
@@ -4801,6 +4844,96 @@ mod tests {
         assert_eq!(types.len(), 3);
         assert_eq!(types[1].metadata_address, 0x40_0040);
         assert_eq!(types[2].metadata_address, 0x40_0100);
+    }
+
+    #[test]
+    fn parse_symbols_64_maps_ppc64_elfv2_local_entry_and_toc_symbols() {
+        let mut data = vec![0u8; 160];
+        // Symbol 1 (offset 24): func, st_other=0x60 (local entry +8), .text
+        data[24..28].copy_from_slice(&1u32.to_le_bytes());
+        data[28] = (STB_GLOBAL << 4) | STT_FUNC;
+        data[29] = 0x60;
+        data[30..32].copy_from_slice(&1u16.to_le_bytes());
+        data[32..40].copy_from_slice(&0x1000u64.to_le_bytes());
+        data[40..48].copy_from_slice(&0x20u64.to_le_bytes());
+        // Symbol 2 (offset 48): .TOC. in .got
+        data[48..52].copy_from_slice(&6u32.to_le_bytes());
+        data[52] = STT_NOTYPE;
+        data[54..56].copy_from_slice(&3u16.to_le_bytes());
+        data[56..64].copy_from_slice(&0x3000u64.to_le_bytes());
+        let strtab = b"\0func\0.TOC.\0";
+        data[72..72 + strtab.len()].copy_from_slice(strtab);
+        let shdr = |_name: &str, typ: u32, flags: u64, off: u64, size: u64, link: u32, ent: u64| {
+            Elf64Shdr {
+                sh_name: 0,
+                sh_type: typ,
+                sh_flags: flags,
+                sh_addr: 0,
+                sh_offset: off,
+                sh_size: size,
+                sh_link: link,
+                sh_info: 0,
+                sh_addralign: 8,
+                sh_entsize: ent,
+            }
+        };
+        let shdrs = vec![
+            shdr(".symtab", SHT_SYMTAB, 0, 0, 72, 2, 24),
+            shdr(".text", 1, SHF_ALLOC | SHF_EXECINSTR, 0, 0x20, 0, 0),
+            shdr(".strtab", SHT_STRTAB, 0, 72, strtab.len() as u64, 0, 0),
+            shdr(".got", 1, SHF_ALLOC | SHF_WRITE, 0, 0x100, 0, 0),
+        ];
+        let mut funcs = Vec::new();
+        let mut addrs = HashSet::new();
+        let mut imports = HashSet::new();
+        let mut globals = HashMap::new();
+        let mut global_sizes = HashMap::new();
+        ElfLoader::parse_symbols_64(
+            &data,
+            0,
+            72,
+            24,
+            2,
+            &shdrs,
+            &[0, 0x1000, 0, 0x3000],
+            &[
+                ".symtab".into(),
+                ".text".into(),
+                ".strtab".into(),
+                ".got".into(),
+            ],
+            false,
+            false,
+            &mut funcs,
+            &mut addrs,
+            &mut imports,
+            &mut globals,
+            &mut global_sizes,
+            &mut Vec::new(),
+            &HashMap::new(),
+            &ExternalSlots::default(),
+            Endian::Little,
+            EM_PPC64,
+        );
+        assert!(
+            funcs
+                .iter()
+                .any(|f| f.name == "func" && f.address == 0x1000)
+        );
+        assert_eq!(globals.get(&0x1008).map(String::as_str), Some("func"));
+        assert_eq!(globals.get(&0x3000).map(String::as_str), Some(".TOC."));
+    }
+
+    #[test]
+    fn ppc64_elfv2_local_entry_offsets_follow_st_other_encoding() {
+        assert_eq!(ppc64_local_entry_offset(0x00), 0);
+        assert_eq!(ppc64_local_entry_offset(0x20), 1);
+        assert_eq!(ppc64_local_entry_offset(0x40), 4);
+        assert_eq!(ppc64_local_entry_offset(0x60), 8);
+        assert_eq!(ppc64_local_entry_offset(0x80), 16);
+        assert_eq!(ppc64_local_entry_offset(0xa0), 32);
+        assert_eq!(ppc64_local_entry_offset(0xc0), 64);
+        assert_eq!(ppc64_local_entry_offset(0xe0), 0);
     }
 
     #[test]

@@ -559,7 +559,7 @@ impl ArchInfo {
                 "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25",
                 "r26", "r27", "r28", "r29", "r30", "r31", "LR", "CTR",
             ],
-            cc: Box::new(PpcElfCc),
+            cc: Box::new(Ppc64ElfCc::big_endian()),
         }
     }
 
@@ -590,6 +590,7 @@ impl ArchInfo {
         Self {
             name: "PowerPC:LE:64:default",
             endian: Endianness::Little,
+            cc: Box::new(Ppc64ElfCc::little_endian()),
             ..Self::ppc64()
         }
     }

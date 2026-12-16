@@ -632,6 +632,9 @@ pub struct EmulatorHarness {
     /// The state whose bytes the current run put into `zero_init`, when it
     /// did. See [`EmulatorHarness::begin_run`].
     seeded: Option<crate::initial_state::InitialState>,
+    /// The PowerPC64 TOC base (`.TOC.` symbol), used to seed r2/r12 per the
+    /// ELFv1/ELFv2 entry conventions.
+    ppc64_toc: Option<u64>,
 }
 
 /// The most zero-initialized image bytes one run seeds. Bounds the per-run
@@ -954,6 +957,11 @@ impl EmulatorHarness {
     /// same way.
     pub fn from_binary(binary: LoadedBinary, max_inst: Option<u64>) -> Result<Self> {
         let zero_init = zero_init_ranges(&binary);
+        let ppc64_toc = binary
+            .inner()
+            .global_symbols
+            .iter()
+            .find_map(|(&addr, name)| (name == ".TOC.").then_some(addr));
         let mut state = MachineState::new();
         let mut linux_image = None;
         let mut pe_image = None;
@@ -1040,6 +1048,7 @@ impl EmulatorHarness {
             last_calls_before_unanswered: 0,
             zero_init,
             seeded: None,
+            ppc64_toc,
         })
     }
 
@@ -2282,6 +2291,16 @@ impl EmulatorHarness {
         let stack_args = (args.len().saturating_sub(arg_regs.len())) as u64;
 
         self.emu.pc = address;
+        // ELFv2 PowerPC64 global entry points expect r12 to hold the entry
+        // address so they can materialize the TOC pointer from it.
+        if let Some(toc) = self.ppc64_toc {
+            if self.emu.arch.name.starts_with("PowerPC:") {
+                self.emu.write_register_u64("r2", toc)?;
+                if self.emu.arch.endian == fission_emulator::arch::Endianness::Little {
+                    self.emu.write_register_u64("r12", address)?;
+                }
+            }
+        }
         if let Some(lr) = self.emu.arch.cc.return_addr_reg() {
             // The callee returns to the link plus the ABI's offset
             // (MicroBlaze `rtsd r15, 8`).

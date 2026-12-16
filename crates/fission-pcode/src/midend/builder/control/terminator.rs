@@ -1877,6 +1877,26 @@ impl<'a> PreviewBuilder<'a> {
         if branch_op.opcode != PcodeOpcode::CBranch || branch_op.inputs.len() < 2 {
             return Ok(None);
         }
+        // This shortcut synthesizes only the selected return value. A branch
+        // or return block that also calls/stores does real work before the
+        // selection; collapsing it to `cond ? a : b` drops that work.
+        let has_effect = |ops: &[PcodeOp]| {
+            ops.iter().any(|op| {
+                matches!(
+                    op.opcode,
+                    PcodeOpcode::Store
+                        | PcodeOpcode::Call
+                        | PcodeOpcode::CallInd
+                        | PcodeOpcode::CallOther
+                        | PcodeOpcode::Branch
+                        | PcodeOpcode::BranchInd
+                        | PcodeOpcode::Return
+                )
+            })
+        };
+        if has_effect(&branch_block.ops[..branch_term_idx]) {
+            return Ok(None);
+        }
         let successors = self
             .successors
             .get(branch_block_idx)
@@ -1915,6 +1935,9 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(None);
         };
         if return_block.ops[return_term_idx].opcode != PcodeOpcode::Return {
+            return Ok(None);
+        }
+        if has_effect(&return_block.ops[..return_term_idx]) {
             return Ok(None);
         }
         if self
