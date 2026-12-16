@@ -26,7 +26,7 @@ use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
 use crate::block::{GuestInsn, remap_relative_branches};
 use crate::core::{Emulator, GuestTrap};
-use crate::pcode::eval::{Evaluator, StepResult};
+use crate::pcode::eval::{CpoolContext, Evaluator, StepResult};
 
 /// How a block stopped.
 pub enum InterpExit {
@@ -1084,12 +1084,24 @@ impl Emulator {
                     (c1_offset, c1_size),
                 ]);
             }
+            // Only a `CPOOLREF` reads the pool; the hot path pays nothing.
+            let cpool = if op.opcode == PcodeOpcode::CPoolRef {
+                self.binary
+                    .sleigh_language_id()
+                    .map(|language_id| CpoolContext {
+                        language_id,
+                        records: &self.binary.pool_records,
+                    })
+            } else {
+                None
+            };
             let (step, unimplemented, fp_status) = {
                 let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
                     .with_nan_policy(self.arch.nan_policy)
                     .with_default_nan(self.arch.default_nan)
                     .with_trunc_overflow(self.arch.trunc_overflow)
-                    .with_float_arithmetic(self.arch.float_arithmetic);
+                    .with_float_arithmetic(self.arch.float_arithmetic)
+                    .with_cpool(cpool);
                 evaluator.fp_environment = fp_env;
                 let step = if facts.wide {
                     evaluator.step(op)?

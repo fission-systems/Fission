@@ -48,8 +48,7 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 
 | Path | Purpose |
 |------|---------|
-| [`bench/`](https://github.com/fission-systems/Fission/tree/main/bench) | Emulator throughput comparison against Unicorn and Ghidra's `PcodeEmulator`, with the sources to reproduce it |
-| [`benchmark/`](https://github.com/fission-systems/Fission/tree/main/benchmark) | Corpus configs and patch-validation pool (benchmark: see [`BENCHMARK_FRESHBENCH.md`](BENCHMARK_FRESHBENCH.md)) |
+| [`crates/fission-emulator/benches/differential/`](https://github.com/fission-systems/Fission/tree/main/crates/fission-emulator/benches/differential) | Emulator throughput comparison against Unicorn and Ghidra's `PcodeEmulator`, with the sources to reproduce it |
 | [`docs/`](index.md) | Versioned guides: architecture, CLI, evaluation, changelog, onboarding (this tree); logo and mark artwork in `docs/assets/branding/` (the READMEs link `fission-logo.svg` and `fission-logo-dark.svg`) |
 | [`packaging/nix/`](https://github.com/fission-systems/Fission/tree/main/packaging/nix), `flake.nix` | Nix package (source build), checked by `distribution-smoke.yml`; see [`DISTRIBUTION.md`](DISTRIBUTION.md) |
 | [`packaging/`](https://github.com/fission-systems/Fission/tree/main/packaging) | Container image definition, built from the release archives; the Claude Code plugin (`claude-plugin/`: the `fission-cli` skill and `fission_cli mcp`), listed by `.claude-plugin/marketplace.json` |

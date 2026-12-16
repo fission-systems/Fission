@@ -27,6 +27,7 @@ mod const_space_load;
 mod corpus_dev_sweep;
 mod cortex_m_system_registers;
 mod coverage_fidelity;
+mod cpool_handle;
 mod cpuid_userop;
 mod diag_alloc_meta;
 mod diag_expand_stall;

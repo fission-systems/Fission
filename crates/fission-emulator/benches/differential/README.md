@@ -28,12 +28,12 @@ cargo test --release -p fission-emulator --test throughput_bench -- --ignored --
 cmake -S vendor/unicorn-2.1.4 -B /tmp/uc-build -DCMAKE_BUILD_TYPE=Release \
       -DUNICORN_ARCH=x86 -DBUILD_SHARED_LIBS=OFF
 cmake --build /tmp/uc-build -j
-cc -O2 -Ivendor/unicorn-2.1.4/include bench/unicorn_throughput.c \
+cc -O2 -Ivendor/unicorn-2.1.4/include crates/fission-emulator/benches/differential/unicorn_throughput.c \
    /tmp/uc-build/libunicorn.a -o /tmp/uc_bench -lpthread -lm && /tmp/uc_bench
 
 # Ghidra
 export JAVA_HOME=$(/usr/libexec/java_home -v 21)
-mkdir -p /tmp/gscripts && cp bench/ghidra_ThroughputBench.java /tmp/gscripts/ThroughputBench.java
+mkdir -p /tmp/gscripts && cp crates/fission-emulator/benches/differential/ghidra_ThroughputBench.java /tmp/gscripts/ThroughputBench.java
 vendor/ghidra/ghidra_11.4.2_PUBLIC/support/analyzeHeadless /tmp/gproj bench \
   -scriptPath /tmp/gscripts -preScript ThroughputBench.java -noanalysis
 ```

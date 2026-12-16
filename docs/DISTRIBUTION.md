@@ -188,6 +188,22 @@ credential is stored, and pre-releases are never listed. Glama reads
 `glama.json` and the Claude Code plugin marketplace reads
 `.claude-plugin/marketplace.json`, so both stay in this repository.
 
+## Releases before v0.8.0
+
+Before v0.8.0 the binary looked for its resources in `share/fission/` next to
+itself instead of carrying them. An install on Android cannot discover that
+prefix, so pass `--resource-root <prefix>/share/fission`. A `cargo install`
+from a tag before v0.8.0 also needs that release's `fission-resources.tar.gz`
+unpacked under `~/.cargo/share/fission`:
+
+```bash
+mkdir -p ~/.cargo/share/fission
+curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
+  | tar -xz -C ~/.cargo/share/fission
+```
+
+`cargo binstall` from a pre-v0.8.0 release needs the same resources step.
+
 ## Not built
 
 **PyPI and npm wrappers.** Each archive is about 106 MB, past PyPI's default
