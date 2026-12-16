@@ -22,6 +22,10 @@ on:
         default: "warn"
         description: "Action if no files found: warn, error, or ignore"
 
+# Callers grant job permissions; this caps the token at read for every job here.
+permissions:
+  contents: read
+
 jobs:
   upload:
     runs-on: ubuntu-latest
