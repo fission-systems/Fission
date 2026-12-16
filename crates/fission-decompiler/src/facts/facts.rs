@@ -1416,6 +1416,20 @@ pub fn seed_whole_program_call_arity_facts(binary: &LoadedBinary, fact_store: &m
 /// (address, inner-summaries) pair across callers.
 const CALLEE_SUMMARY_TRANSITIVE_DEPTH: usize = 2;
 
+/// A callee with more direct internal callees than this is not looked through.
+///
+/// Each callee looked through is another raw-HIR build per distinct callee below
+/// it, so the work grows with the fan-out, and a function that calls many others
+/// is rarely one that only hands its argument on. Measured on 2,597 sampled
+/// functions (40 per binary, gcc O0/O2): looking through every callee turned 45
+/// integer-printed pointers into pointers at +18 to +35% CPU; a limit of 8 keeps
+/// 39 of them at +3 to +8%, and a limit of 4 keeps 34.
+const CALLEE_SUMMARY_TRANSITIVE_MAX_CALLEES: usize = 8;
+
+fn callee_fan_out_allows_transitive_summaries(direct_internal_callees: usize) -> bool {
+    direct_internal_callees <= CALLEE_SUMMARY_TRANSITIVE_MAX_CALLEES
+}
+
 /// The context entries `refine_callee_summaries` overwrote while building one
 /// callee's inner summaries, so the caller's context can be put back exactly
 /// as it was once that callee's own summary is done. Without it the inner
@@ -2354,7 +2368,11 @@ fn build_preview_callee_summaries(
     // summary is built; `callee_context_key` hashes them, so the cache keeps
     // callees whose inner summaries differ apart.
     let mut inner_summaries = ContextRestore::default();
-    if depth > 0 {
+    if depth > 0
+        && callee_fan_out_allows_transitive_summaries(
+            collect_direct_internal_callee_targets(&decoded.pcode).len(),
+        )
+    {
         stack.push(target_addr);
         refine_callee_summaries(
             binary,
@@ -5701,6 +5719,20 @@ mod tests {
             })],
             "{mid:?}"
         );
+    }
+
+    #[test]
+    fn a_callee_that_calls_many_functions_is_not_looked_through() {
+        use super::{
+            CALLEE_SUMMARY_TRANSITIVE_MAX_CALLEES, callee_fan_out_allows_transitive_summaries,
+        };
+        assert!(callee_fan_out_allows_transitive_summaries(0));
+        assert!(callee_fan_out_allows_transitive_summaries(
+            CALLEE_SUMMARY_TRANSITIVE_MAX_CALLEES
+        ));
+        assert!(!callee_fan_out_allows_transitive_summaries(
+            CALLEE_SUMMARY_TRANSITIVE_MAX_CALLEES + 1
+        ));
     }
 
     /// The levels below a direct callee are scratch for that callee's preview:
