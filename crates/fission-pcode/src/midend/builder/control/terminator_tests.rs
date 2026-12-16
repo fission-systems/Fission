@@ -2920,7 +2920,7 @@ fn expr_reads_memory(expr: &PreHirExpr) -> bool {
 /// before the store, so the branch must test that snapshot. The terminator is
 /// lowered before the block's statements name it, which used to re-read `[p]`
 /// after the store: the loop tested the decremented value.
-fn post_decrement_branch_cond(use_cmp: bool) -> PreHirExpr {
+fn post_decrement_branch_cond(use_cmp: bool, with_view: bool) -> PreHirExpr {
     let (eax, rax, edx, rdi) = (reg(0, 4), reg(0, 8), reg(0x10, 4), reg(56, 8));
     let (loaded, stored, minus_one) = (uniq(0x100, 4), uniq(0x108, 4), uniq(0x110, 8));
     let (sf, zf, of) = (reg(0x207, 1), reg(0x206, 1), reg(0x20b, 1));
@@ -2983,6 +2983,18 @@ fn post_decrement_branch_cond(use_cmp: bool) -> PreHirExpr {
             vec![Varnode::constant(0, 1)],
         ),
     ];
+    if !with_view {
+        // x86-32: no `rax = zext(eax)`; `lea edx, [eax - 1]` reads eax itself.
+        ops.remove(2);
+        ops[2] = pop(
+            3,
+            0x1003,
+            PcodeOpcode::IntAdd,
+            Some(reg(0x10, 4)),
+            vec![reg(0, 4), Varnode::constant(-1, 4)],
+        );
+        ops.remove(3);
+    }
     let (lhs, rhs) = if use_cmp {
         (eax.clone(), Varnode::constant(0, 4))
     } else {
@@ -3069,7 +3081,7 @@ fn post_decrement_branch_cond(use_cmp: bool) -> PreHirExpr {
 
 #[test]
 fn post_decrement_test_branch_reads_the_snapshot_not_the_rewritten_slot() {
-    let cond = post_decrement_branch_cond(false);
+    let cond = post_decrement_branch_cond(false, true);
     assert!(
         !expr_reads_memory(&cond),
         "the branch re-reads [p] after `mov [p], edx`: {cond:?}"
@@ -3078,7 +3090,7 @@ fn post_decrement_test_branch_reads_the_snapshot_not_the_rewritten_slot() {
 
 #[test]
 fn post_decrement_cmp_branch_reads_the_snapshot_not_the_rewritten_slot() {
-    let cond = post_decrement_branch_cond(true);
+    let cond = post_decrement_branch_cond(true, true);
     assert!(
         !expr_reads_memory(&cond),
         "the branch re-reads [p] after `mov [p], edx`: {cond:?}"
@@ -3187,4 +3199,17 @@ fn compare_operand_overwritten_before_the_branch_is_read_from_the_flags() {
         ),
         "the branch names `rcx` after `mov rcx, rsi`"
     );
+}
+
+/// The x86-32 shape of the same loop (#1976): the copy of the load is the
+/// register's latest write, with no widening view after it.
+#[test]
+fn post_decrement_branch_without_a_view_reads_the_snapshot() {
+    for use_cmp in [false, true] {
+        let cond = post_decrement_branch_cond(use_cmp, false);
+        assert!(
+            !expr_reads_memory(&cond),
+            "the branch re-reads [p] after the store (cmp={use_cmp}): {cond:?}"
+        );
+    }
 }

@@ -940,7 +940,7 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(expr) = self.ssa_emitted_read(vn) {
             return Ok(expr);
         }
-        if let Some(snapshot) = self.snapshot_name_for_viewed_register(vn) {
+        if let Some(snapshot) = self.snapshot_name_for_loaded_register(vn) {
             return Ok(snapshot);
         }
         if let Some(use_site) = self.current_lowering_site
