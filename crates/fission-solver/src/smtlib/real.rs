@@ -90,7 +90,32 @@ impl Big {
         Big(out).trim()
     }
 
-    fn cmp_big(&self, other: &Big) -> Ordering {
+    pub(super) fn add(&self, other: &Big) -> Big {
+        let mut out = Vec::with_capacity(self.0.len().max(other.0.len()) + 1);
+        let mut carry = false;
+        for i in 0..self.0.len().max(other.0.len()) {
+            let (v, c1) = self
+                .0
+                .get(i)
+                .copied()
+                .unwrap_or(0)
+                .overflowing_add(other.0.get(i).copied().unwrap_or(0));
+            let (v, c2) = v.overflowing_add(u64::from(carry));
+            out.push(v);
+            carry = c1 || c2;
+        }
+        out.push(u64::from(carry));
+        Big(out).trim()
+    }
+
+    /// `self - other`, which must not be negative.
+    pub(super) fn sub(&self, other: &Big) -> Big {
+        let mut out = self.clone();
+        out.sub_assign(other);
+        out
+    }
+
+    pub(super) fn cmp_big(&self, other: &Big) -> Ordering {
         self.0
             .len()
             .cmp(&other.0.len())
@@ -192,8 +217,96 @@ impl Rational {
     }
 
     pub(super) fn negated(mut self) -> Self {
-        self.neg = !self.neg;
+        self.neg = !self.neg && !self.num.is_zero();
         self
+    }
+
+    pub(super) fn zero() -> Self {
+        Rational {
+            neg: false,
+            num: Big::from_u64(0),
+            den: Big::from_u64(1),
+        }
+    }
+
+    pub(super) fn one() -> Self {
+        Rational {
+            neg: false,
+            num: Big::from_u64(1),
+            den: Big::from_u64(1),
+        }
+    }
+
+    pub(super) fn is_zero(&self) -> bool {
+        self.num.is_zero()
+    }
+
+    fn checked(self) -> Result<Self, String> {
+        if self.num.bit_len() > MAX_LITERAL_BITS || self.den.bit_len() > MAX_LITERAL_BITS {
+            return Err("real value is too large".into());
+        }
+        Ok(Rational {
+            neg: self.neg && !self.num.is_zero(),
+            ..self
+        })
+    }
+
+    pub(super) fn plus(&self, other: &Rational) -> Result<Self, String> {
+        let a = self.num.mul(&other.den);
+        let b = other.num.mul(&self.den);
+        let den = self.den.mul(&other.den);
+        let (neg, num) = if self.neg == other.neg {
+            (self.neg, a.add(&b))
+        } else if a.cmp_big(&b) != Ordering::Less {
+            (self.neg, a.sub(&b))
+        } else {
+            (other.neg, b.sub(&a))
+        };
+        Rational { neg, num, den }.checked()
+    }
+
+    pub(super) fn times(&self, other: &Rational) -> Result<Self, String> {
+        Rational {
+            neg: self.neg != other.neg,
+            num: self.num.mul(&other.num),
+            den: self.den.mul(&other.den),
+        }
+        .checked()
+    }
+
+    /// The order of the two values.
+    pub(super) fn compare(&self, other: &Rational) -> Ordering {
+        match (self.is_zero(), other.is_zero()) {
+            (true, true) => return Ordering::Equal,
+            (true, false) => {
+                return if other.neg {
+                    Ordering::Greater
+                } else {
+                    Ordering::Less
+                }
+            }
+            (false, true) => {
+                return if self.neg {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                }
+            }
+            _ => {}
+        }
+        if self.neg != other.neg {
+            return if self.neg {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
+        }
+        let magnitude = self.num.mul(&other.den).cmp_big(&other.num.mul(&self.den));
+        if self.neg {
+            magnitude.reverse()
+        } else {
+            magnitude
+        }
     }
 
     /// `self / other`.
@@ -207,7 +320,7 @@ impl Rational {
             return Err("real literal is too large".into());
         }
         Ok(Rational {
-            neg: self.neg != other.neg,
+            neg: self.neg != other.neg && !num.is_zero(),
             num,
             den,
         })
@@ -406,6 +519,59 @@ mod tests {
         );
         // an exact zero has no sign in Real
         assert_eq!(dec("0").negated().round_to_ieee(8, 24, 3), 0);
+    }
+
+    #[test]
+    fn arithmetic_and_order_are_exact() {
+        let r = |n: i64, d: u64| {
+            let value = Rational {
+                neg: n < 0,
+                num: Big::from_u64(n.unsigned_abs()),
+                den: Big::from_u64(d),
+            };
+            value
+        };
+        let values: Vec<(i64, u64)> = vec![
+            (0, 1),
+            (1, 2),
+            (-1, 2),
+            (3, 7),
+            (-5, 3),
+            (1, 1),
+            (-1, 1),
+            (10, 4),
+        ];
+        for &(an, ad) in &values {
+            for &(bn, bd) in &values {
+                let (a, b) = (r(an, ad), r(bn, bd));
+                let (fa, fb) = (an as f64 / ad as f64, bn as f64 / bd as f64);
+                let check = |got: &Rational, want: f64, what: &str| {
+                    let got_f = if got.num.is_zero() {
+                        0.0
+                    } else {
+                        let v = got.num.to_u128() as f64 / got.den.to_u128() as f64;
+                        if got.neg {
+                            -v
+                        } else {
+                            v
+                        }
+                    };
+                    assert!(
+                        (got_f - want).abs() < 1e-12,
+                        "{an}/{ad} {what} {bn}/{bd}: {got_f} vs {want}"
+                    );
+                    assert!(!got.neg || !got.num.is_zero(), "negative zero");
+                };
+                check(&a.plus(&b).unwrap(), fa + fb, "+");
+                check(&a.plus(&b.clone().negated()).unwrap(), fa - fb, "-");
+                check(&a.times(&b).unwrap(), fa * fb, "*");
+                assert_eq!(
+                    a.compare(&b),
+                    fa.partial_cmp(&fb).unwrap(),
+                    "{an}/{ad} vs {bn}/{bd}"
+                );
+            }
+        }
     }
 
     #[test]

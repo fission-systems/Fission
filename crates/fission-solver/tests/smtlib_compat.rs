@@ -59,7 +59,7 @@ fn unsupported_constructs_fail_closed() {
     for text in [
         "(declare-const x (_ FloatingPoint 3 5))",
         "(assert (fp.eq (_ +zero 5 11) (_ +zero 8 24)))",
-        "(assert (= (fp.to_real (_ +zero 5 11)) 0.0))",
+        "(assert (= (fp.to_real (_ +zero 5 11)) (fp.to_real (_ -zero 5 11))))",
         "(check-sat)(assert false)",
         "(declare-const x (_ BitVec 513))",
         "(assert (= ((_ repeat 513) #b1) #b1))",

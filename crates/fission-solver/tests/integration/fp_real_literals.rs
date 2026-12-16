@@ -154,7 +154,7 @@ fn a_literal_is_a_real_literal_only_where_the_grammar_says() {
         ),
         (
             "(declare-const x (_ FloatingPoint 8 24))(assert (fp.eq x 1.5))",
-            "undeclared symbol 1.5",
+            "expected FP term",
         ),
     ] {
         let err = parse_script(text).expect_err(text);

@@ -37,8 +37,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use super::real::Rational;
+
+mod real_terms;
 use crate::ast::{FpConversion, FpOperation, FpRounding, SymExpr};
 use crate::theory::array::{ground_extensionality, GroundArrayEquality};
+use real_terms::{RealTerm, Rel, Unspecified};
 
 /// A script read back: its declarations and assertions in order.
 #[derive(Debug, Clone, Default)]
@@ -316,6 +319,7 @@ impl Reader {
                 }
             }
         }
+        self.unspecified.borrow().axioms(assertions);
         // Functions without a table: every pair of applications of one function.
         let applications = self.applications.borrow();
         let mut generated_nodes = 0usize;
@@ -483,6 +487,7 @@ fn scalar_result(sort: TermSort, select: SymExpr) -> Term {
             f: Box::new(FpRounding::Rne.expr()),
         }),
         TermSort::Array(..) => unreachable!("an array result is made by the caller"),
+        TermSort::Real => unreachable!("no function or symbol has the sort Real"),
     }
 }
 
@@ -603,6 +608,8 @@ enum Term {
     Rm(SymExpr),
     /// An element of a `declare-sort` sort, encoded as a bitvector.
     Opaque(SymExpr, OpaqueSort),
+    /// A Real: a constant or linear in one `fp.to_real` (see `real_terms`).
+    Real(RealTerm),
 }
 
 /// A sort declared with `declare-sort`: the bit width that stands for it.
@@ -651,6 +658,8 @@ enum TermSort {
     Fp(u32),
     Array(u32, u32),
     Opaque(OpaqueSort),
+    /// Only a term has it: no symbol, function argument or result does.
+    Real,
 }
 
 impl TermSort {
@@ -661,6 +670,7 @@ impl TermSort {
             Term::Fp(_, width) => Self::Fp(*width),
             Term::Array(_, d, r) => Self::Array(*d, *r),
             Term::Opaque(_, sort) => Self::Opaque(*sort),
+            Term::Real(_) => Self::Real,
             Term::Bv(_, width) => Self::Bv(*width),
             Term::Extended { inner_width, k, .. } => Self::Bv(inner_width + k),
         }
@@ -692,6 +702,12 @@ impl TermSort {
                 let v = SymExpr::new_var(name, sort.width);
                 (v.clone(), Term::Opaque(v, sort))
             }
+            // Only a function parameter gets here, to check a body once: any
+            // constant will do.
+            Self::Real => (
+                SymExpr::Const { val: 0, size: 1 },
+                Term::Real(RealTerm::constant(Rational::one())),
+            ),
         }
     }
 }
@@ -824,6 +840,8 @@ struct Reader {
     /// functions that return it.
     opaque_constants: RefCell<Vec<usize>>,
     opaque_applications: RefCell<Vec<std::collections::HashSet<(String, Vec<SymExpr>)>>>,
+    /// What `fp.to_real` of an infinity or a NaN is compared with.
+    unspecified: RefCell<Unspecified>,
 }
 
 /// The widest bitvector standing for an uninterpreted sort: 2^20 terms.
@@ -1375,6 +1393,9 @@ impl Reader {
                         Term::Array(..) => {
                             return error(term.offset(), "the value of an array is not supported")
                         }
+                        Term::Real(_) => {
+                            return error(term.offset(), "the value of a Real is not supported")
+                        }
                         other => match other.into_bv() {
                             Some((expr, width)) => (expr, ValueSort::BitVec(width)),
                             None => return error(term.offset(), "a term without a value"),
@@ -1441,7 +1462,7 @@ impl Reader {
                 name: self.opaque_names[sort.id as usize].clone(),
                 id: sort.id,
             },
-            TermSort::Array(..) => return None,
+            TermSort::Array(..) | TermSort::Real => return None,
         })
     }
 
@@ -1594,7 +1615,7 @@ impl Reader {
             TermSort::Rm => 3,
             TermSort::Bv(w) | TermSort::Fp(w) => w,
             TermSort::Opaque(sort) => sort.width,
-            TermSort::Array(..) => 0,
+            TermSort::Array(..) | TermSort::Real => 0,
         };
         // The array theory's equality machinery works on 1..=64-bit arrays.
         let array_ok = |sort: TermSort, at: usize| match sort {
@@ -1609,6 +1630,9 @@ impl Reader {
         let mut general = false;
         for param in params {
             let sort = self.sort(param)?;
+            if sort == TermSort::Real {
+                return error(param.offset(), "a function over Real is not supported");
+            }
             array_ok(sort, param.offset())?;
             general |= matches!(sort, TermSort::Array(..));
             domain = domain.saturating_add(scalar_width(sort));
@@ -1621,6 +1645,9 @@ impl Reader {
             );
         }
         let result = self.sort(sort)?;
+        if result == TermSort::Real {
+            return error(sort.offset(), "a function returning Real is not supported");
+        }
         array_ok(result, sort.offset())?;
         general |= matches!(result, TermSort::Array(..));
         let range = scalar_width(result);
@@ -1779,7 +1806,14 @@ impl Reader {
         if self.name_taken(name) {
             return error(sort.offset(), "duplicate symbol");
         }
+        let sort_at = sort.offset();
         let sort = self.sort(sort)?;
+        if sort == TermSort::Real {
+            return error(
+                sort_at,
+                "a free Real constant is not supported (only fp.to_real terms and constants are)",
+            );
+        }
         let (var, term) = sort.variable(name);
         match sort {
             TermSort::Bool => self.script.bool_symbols.push(name.to_string()),
@@ -1918,6 +1952,7 @@ impl Reader {
             Sexp::Atom(name, at) => match name.as_str() {
                 _ if env.contains_key(name) => Ok(env[name]),
                 "Bool" => Ok(TermSort::Bool),
+                "Real" => Ok(TermSort::Real),
                 "RoundingMode" => Ok(TermSort::Rm),
                 "Float16" => Ok(TermSort::Fp(16)),
                 "Float32" => Ok(TermSort::Fp(32)),
@@ -2041,6 +2076,7 @@ impl Reader {
             | Term::Opaque(a, _)
             | Term::Array(a, ..)
             | Term::Extended { inner: a, .. } => a,
+            Term::Real(_) => return Ok(result),
         };
         let mut count = 0;
         expr.visit_preorder(&mut |_| count += 1);
@@ -2059,6 +2095,14 @@ impl Reader {
                 .unwrap_or(u32::MAX)
                 .saturating_mul(4);
             return literal(digits, 16, width, at);
+        }
+        if text.starts_with(|c: char| c.is_ascii_digit()) {
+            return Rational::from_decimal(text)
+                .map(|value| Term::Real(RealTerm::constant(value)))
+                .map_err(|message| ReadError {
+                    offset: at,
+                    message,
+                });
         }
         match text {
             "true" => return Ok(Term::Bool(SymExpr::Const { val: 1, size: 1 })),
@@ -2095,6 +2139,7 @@ impl Reader {
             | Term::Rm(a)
             | Term::Opaque(a, _)
             | Term::Extended { inner: a, .. } => a,
+            Term::Real(_) => return Ok(term.clone()),
         };
         let mut count = 0usize;
         expr.visit_preorder(&mut |_| count += 1);
@@ -2211,6 +2256,8 @@ impl Reader {
                 result
             }
             "distinct" => self.relation(args, at, true),
+            "+" | "-" | "*" | "/" => self.real_arithmetic(op, args, at),
+            "<" | "<=" | ">" | ">=" => self.real_order(op, args, at),
             "bvadd" => unsigned(Add),
             "bvsub" => unsigned(Sub),
             "bvmul" => unsigned(Mul),
@@ -2319,7 +2366,7 @@ impl Reader {
             | "fp.min" | "fp.max" | "fp.rem" | "fp.roundToIntegral" | "fp.fma" | "fp.eq"
             | "fp.lt" | "fp.leq" | "fp.gt" | "fp.geq" | "fp.isNaN" | "fp.isInfinite"
             | "fp.isZero" | "fp.isNormal" | "fp.isSubnormal" | "fp.isNegative"
-            | "fp.isPositive" => self.fp_application(op, args, at),
+            | "fp.isPositive" | "fp.to_real" => self.fp_application(op, args, at),
             "=" => {
                 if args.len() == 2 {
                     self.equal(args, at)
@@ -2552,6 +2599,9 @@ impl Reader {
             (Term::Opaque(a, sort), Term::Opaque(b, other)) if sort == other => {
                 Ok(Term::Bool(SymExpr::Eq(Box::new(a), Box::new(b))))
             }
+            (Term::Real(a), Term::Real(b)) => {
+                Ok(Term::Bool(self.real_relation(Rel::Eq, &a, &b, at)?))
+            }
             (
                 a @ (Term::Bv(..) | Term::Extended { .. }),
                 b @ (Term::Bv(..) | Term::Extended { .. }),
@@ -2655,6 +2705,17 @@ impl Reader {
                     t: Box::new(t),
                     f: Box::new(f),
                 }))
+            }
+            Term::Real(t) => {
+                let f = self.real(f)?;
+                let joined = RealTerm::Ite(cond, Box::new(t), Box::new(f));
+                joined
+                    .checked()
+                    .map(Term::Real)
+                    .map_err(|message| ReadError {
+                        offset: at,
+                        message,
+                    })
             }
         }
     }
@@ -2765,6 +2826,10 @@ impl Reader {
                 };
                 Ok(Term::Bool(expr))
             }
+            ("fp.to_real", [a]) => {
+                let (a, w) = self.fp(a)?;
+                Ok(Term::Real(RealTerm::of_float(a, w)))
+            }
             (_, [a]) => {
                 let (a, w) = self.fp(a)?;
                 let unsupported = || ReadError {
@@ -2801,33 +2866,6 @@ impl Reader {
         }
     }
 
-    /// A Real constant: a numeral or decimal, `(- r)` or `(/ r r)` over such
-    /// constants. `None` when the term is not one (it is read as any other
-    /// term then); an error when it is one but cannot be used.
-    fn real_literal(&self, sexp: &Sexp) -> Result<Option<Rational>, ReadError> {
-        let at = sexp.offset();
-        let fail = |message: String| ReadError {
-            offset: at,
-            message,
-        };
-        match sexp {
-            Sexp::Atom(text, _) if text.starts_with(|c: char| c.is_ascii_digit()) => {
-                Rational::from_decimal(text).map(Some).map_err(fail)
-            }
-            Sexp::List(items, _) => match items.as_slice() {
-                [head, x] if is_atom(head, "-") => Ok(self.real_literal(x)?.map(Rational::negated)),
-                [head, x, y] if is_atom(head, "/") => {
-                    let (Some(x), Some(y)) = (self.real_literal(x)?, self.real_literal(y)?) else {
-                        return Ok(None);
-                    };
-                    x.divided_by(&y).map(Some).map_err(fail)
-                }
-                _ => Ok(None),
-            },
-            _ => Ok(None),
-        }
-    }
-
     fn indexed(&self, index: &[Sexp], args: &[Sexp], at: usize) -> Result<Term, ReadError> {
         if let [u, n, e, m] = index {
             if is_atom(u, "_") {
@@ -2860,16 +2898,17 @@ impl Reader {
                             }
                             return Ok(Term::Fp(bitcast(a, true), w));
                         }
-                        ("to_fp", [rm, a]) if self.real_literal(a)?.is_some() => {
-                            let real = self.real_literal(a)?.expect("checked above");
-                            let rm = self.rm(rm)?;
-                            let eb = numeral(e, "exponent width")? as u32;
-                            let sb = numeral(m, "significand width")? as u32;
-                            return Ok(Term::Fp(real_to_fp(&real, eb, sb, w, rm, at)?, w));
-                        }
                         ("to_fp" | "to_fp_unsigned", [rm, a]) => {
                             let rm = self.rm(rm)?;
                             let (a, conversion) = match self.term(a)? {
+                                Term::Real(real) if op == "to_fp" => {
+                                    let eb = numeral(e, "exponent width")? as u32;
+                                    let sb = numeral(m, "significand width")? as u32;
+                                    return Ok(Term::Fp(
+                                        self.real_to_float(&real, eb, sb, w, &rm, at)?,
+                                        w,
+                                    ));
+                                }
                                 Term::Fp(a, _) if op == "to_fp" => {
                                     (a, FpConversion::FloatToFloat { width: w })
                                 }

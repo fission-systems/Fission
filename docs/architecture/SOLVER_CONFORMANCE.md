@@ -592,3 +592,43 @@ congruence queries with extensional equality, array-valued results read back,
 and a mode result that must be one of the five. Controls: no congruence axiom,
 an ignored array premise and a raw mode result each fail the tests that need
 them.
+
+## Real terms and `fp.to_real`
+
+A Real is a rational constant, or `coeff * fp.to_real(x) + offset` for one
+float `x`, or an `ite` of two Reals. Numerals and decimals are Reals;
+`+ - * /` (one side of `*` and the divisor of `/` constant), `< <= > >= = distinct`
+and `ite` over them are read, and `define-fun` takes Real parameters and
+results as a macro. Constants fold exactly (no host float; at most 4096-bit
+numerators and denominators).
+
+A comparison `coeff * to_real(x) + offset ~ 0` is `to_real(x) ~' b`,
+`b = -offset / coeff`. For a finite `x` it is a float comparison against `b`
+rounded toward the side the relation needs (`x < b` is `x < RTP(b)`, `x <= b`
+is `x <= RTN(b)`, `x > b` is `x > RTN(b)`, `x >= b` is `x >= RTP(b)`, `x = b` is
+`x = RTN(b)` for a representable `b` and false otherwise), which is exact for
+a `b` of any size, including past the largest finite float and below the
+smallest subnormal. `-0` and `+0` are both the Real 0.
+
+`fp.to_real` of an infinity or a NaN is unspecified in SMT-LIB: it may be any
+Real, as a function of the argument. z3 behaves that way (one value for every
+NaN, a free value otherwise; `(assert (isNaN x))(assert (= (* 3.0 (fp.to_real x)) 1.0))`
+is `sat`). Here `+oo`, `-oo` and NaN of each format have a free Real each; a
+comparison asks about it only as `u < b` and `u <= b` against constants, two
+Booleans per constant tied by the order of the constants. That is exactly the
+constraint a real number has against finitely many constants, so a verdict
+that depends on an unspecified value is exact in both directions.
+
+Refused with a message, never approximated: a free Real constant, a function
+over Real, a term over two different `fp.to_real` terms, a product of two
+non-constant Reals, division by a non-constant or by zero, `to_fp` of a Real
+that depends on `fp.to_real`, `get-value` of a Real. Mixed Int/Real is not read.
+
+Independent checks: an exact host comparison of binary16 values against
+twelve bounds in all five relations (`a_finite_float_compares_with_a_real_exactly`,
+over 10,000 verdicts, including bounds past the largest finite value and
+below the smallest subnormal); 594 verdicts of random two-float scripts with
+unspecified classes against z3 (`real_formulas_agree_with_z3`, ignored); the
+consistency of the unspecified value per class, and four negative controls
+(no order axioms, the strict bound rounded the wrong way, one unspecified
+value for every class, `=` ignoring representability).
