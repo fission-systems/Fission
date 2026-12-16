@@ -384,6 +384,59 @@ impl RuntimeSleighFrontend {
         }
     }
 
+    /// Decode the instruction at `address` starting at byte 0 of
+    /// `instruction_bytes`, while p-code emission may read the wider
+    /// `window_bytes` rooted at `window_base` (CROSSBUILD packet targets and
+    /// delay-slot instructions earlier than the current instruction).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn decode_instruction_and_lift_reading_in_window<'a>(
+        &self,
+        instruction_bytes: &'a [u8],
+        address: u64,
+        window_bytes: &'a [u8],
+        window_base: u64,
+        context_override: Option<PackedContextOverride>,
+        reads: Option<&'a spine::compiled_table::LiftReads>,
+    ) -> Result<(
+        DecodedInstruction,
+        Vec<PcodeOp>,
+        u64,
+        RuntimeExecutionDetails,
+    )> {
+        if instruction_bytes.is_empty() {
+            return Err(RuntimeSleighError::DecodeNoMatch {
+                language: self.entry.entry_id.clone(),
+                address,
+            }
+            .into());
+        }
+        match self.status {
+            RuntimeFrontendStatus::RegisteredCompileOnly => {
+                Err(RuntimeSleighError::UnsupportedGeneratedSemantic {
+                    language: self.entry.entry_id.clone(),
+                    status: self.status,
+                }
+                .into())
+            }
+            RuntimeFrontendStatus::ExecutableCandidate => {
+                let compiled = self.compiled.as_ref().ok_or_else(|| {
+                    anyhow!("missing compiled frontend for {}", self.entry.entry_id)
+                })?;
+                engine::decode_instruction_and_lift_in_window_tracked(
+                    &self.entry,
+                    self.engine,
+                    compiled,
+                    instruction_bytes,
+                    address,
+                    window_bytes,
+                    window_base,
+                    context_override,
+                    reads,
+                )
+            }
+        }
+    }
+
     pub fn decode_and_lift_with_len(
         &self,
         bytes: &[u8],
@@ -670,9 +723,16 @@ impl RuntimeSleighFrontend {
 
             let lifted = match reuse.and_then(|reuse| reuse.get(current, ctx_override, remaining)) {
                 Some(instruction) => Ok(instruction),
-                None => {
-                    self.decode_instruction_with_context_override(remaining, current, ctx_override)
-                }
+                None => self
+                    .decode_instruction_and_lift_reading_in_window(
+                        remaining,
+                        current,
+                        bytes,
+                        address,
+                        ctx_override,
+                        None,
+                    )
+                    .map(|(instruction, _, _, _)| instruction),
             };
             let decoded = match lifted {
                 Ok(instruction) if instruction.length == 0 => Err(DecodeStepError::Fail(anyhow!(

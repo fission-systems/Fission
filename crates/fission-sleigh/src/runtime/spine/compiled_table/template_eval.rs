@@ -1043,19 +1043,9 @@ impl<'c> CompiledTableEmitter<'c> {
                 let saved_exported = std::mem::take(&mut self.exported_build_varnodes);
                 self.emitter.set_emit_context(target_pc, unique_seed);
                 self.crossbuild_depth += 1;
-                let emit_result = (|| -> Result<()> {
-                    let Some(Some(named)) = cross_state.named_templates.get(section) else {
-                        bail!(
-                            "crossbuild: named template section {section} missing at target 0x{target_pc:x}"
-                        );
-                    };
-                    self.with_label_scope(named.num_labels, &named.ops, |this| {
-                        for cop in &named.ops {
-                            this.emit_op_template(&cross_state, cop)?;
-                        }
-                        Ok(())
-                    })
-                })();
+                let saved_sec = self.pcode_build_secnum;
+                let emit_result = self.emit_named_section_tree(&cross_state, section, 0);
+                self.pcode_build_secnum = saved_sec;
                 self.crossbuild_depth -= 1;
                 self.exported_build_varnodes = saved_exported;
                 self.built_operands = saved_built;
@@ -1182,18 +1172,17 @@ impl<'c> CompiledTableEmitter<'c> {
             // Child negative handles name its own BUILD results. Resolve its
             // export before restoring the caller, and publish only that result.
             let child_result = (|| -> Result<Option<Varnode>> {
-                if child.constructor_template.ops.is_empty() {
-                    self.pcode_build_secnum = build_operand_section_index(operand_index)?;
-                    if let Some(Some(named_tpl)) = state.named_templates.get(operand_index) {
-                        self.with_label_scope(named_tpl.num_labels, &named_tpl.ops, |this| {
-                            for named_op in &named_tpl.ops {
-                                this.emit_op_template(child, named_op)?;
-                            }
-                            Ok(())
-                        })?;
-                    }
+                // Ghidra `PcodeBuilder::appendBuild`: the current named section
+                // (`secnum`, -1 for the main template) selects the child
+                // constructor's named template of the same section id, falling
+                // back to its main template when it has none. Hexagon's
+                // `<<COMMIT_COND>>`/`<<FLOW>>` phases and every other sectioned
+                // language rely on this propagation.
+                if self.pcode_build_secnum >= 0 {
+                    let section = usize::try_from(self.pcode_build_secnum)
+                        .map_err(|_| anyhow!("negative p-code build section"))?;
+                    self.emit_named_section_tree(child, section, 0)?;
                 } else {
-                    self.pcode_build_secnum = -1;
                     self.with_label_scope(
                         child.constructor_template.num_labels,
                         &child.constructor_template.ops,
@@ -1224,6 +1213,44 @@ impl<'c> CompiledTableEmitter<'c> {
         })();
         self.pcode_build_secnum = saved_sec;
         result
+    }
+
+    /// Ghidra `SleighBuilder::buildEmpty`: a constructor that has no p-code of
+    /// its own for `section` still propagates that named phase to its subtable
+    /// operands. Wrappers (`:^instruction` phase constructors) have no named
+    /// templates themselves; their nested instruction constructor does.
+    fn emit_named_section_tree(
+        &mut self,
+        state: &RuntimeConstructState,
+        section: usize,
+        depth: usize,
+    ) -> Result<()> {
+        if depth > 64 {
+            bail!("named p-code section {section} recursion limit exceeded");
+        }
+        if let Some(named) = state.named_templates.get(section).and_then(Option::as_ref) {
+            let saved_sec = self.pcode_build_secnum;
+            let saved_built = std::mem::take(&mut self.built_operands);
+            let saved_exported = std::mem::take(&mut self.exported_build_varnodes);
+            self.pcode_build_secnum = i32::try_from(section)
+                .map_err(|_| anyhow!("p-code section {section} exceeds i32"))?;
+            let result = self.with_label_scope(named.num_labels, &named.ops, |this| {
+                for op in &named.ops {
+                    this.emit_op_template(state, op)?;
+                }
+                Ok(())
+            });
+            self.pcode_build_secnum = saved_sec;
+            self.exported_build_varnodes = saved_exported;
+            self.built_operands = saved_built;
+            return result;
+        }
+        for handle in &state.handles {
+            if let Some(child) = handle.subtable_state.as_deref() {
+                self.emit_named_section_tree(child, section, depth + 1)?;
+            }
+        }
+        Ok(())
     }
 
     fn template_varnode_size(
@@ -1965,7 +1992,8 @@ impl RuntimeTemplateExecutor for CompiledTableEmitter<'_> {
 mod tests {
     use super::*;
     use crate::compiler::{
-        CompiledConstructorTemplate, CompiledDisplayTemplate, CompiledLanguageLayout,
+        CompiledConstructTpl, CompiledConstructorTemplate, CompiledDisplayTemplate,
+        CompiledLanguageLayout,
     };
     use crate::runtime::spine::RuntimeMatchTrace;
 
@@ -2043,6 +2071,7 @@ mod tests {
             operands: Vec::new(),
             context_register: Default::default(),
             context_known_mask: Default::default(),
+            context_commit_values: Vec::new(),
             absolute_offset: 0,
             relative_length: 0,
             length: 0,
@@ -2431,6 +2460,142 @@ mod tests {
             temp_space: None,
             temp_offset: None,
         }
+    }
+
+    fn named_section_op(space_name: &str, marker: u64) -> CompiledOpTpl {
+        let ram = CompiledSpaceRef {
+            name: space_name.into(),
+            index: 1,
+            word_size: 1,
+            addr_size: 8,
+        };
+        CompiledOpTpl {
+            sla_raw_pcode_opcode: 0,
+            opcode: CompiledOpTplOpcode::Copy,
+            output: Some(CompiledVarnodeTpl::Varnode {
+                space: CompiledSpaceTpl::SpaceRef(ram),
+                offset: Box::new(CompiledConstTpl::Real { value: 0x10 }),
+                size: Box::new(CompiledConstTpl::Real { value: 4 }),
+            }),
+            inputs: vec![CompiledVarnodeTpl::Varnode {
+                space: CompiledSpaceTpl::Const(Box::new(CompiledConstTpl::Real { value: 0 })),
+                offset: Box::new(CompiledConstTpl::Real { value: marker }),
+                size: Box::new(CompiledConstTpl::Real { value: 4 }),
+            }],
+            label: None,
+        }
+    }
+
+    fn state_with_named_section(
+        main_ops: Vec<CompiledOpTpl>,
+        named_templates: Vec<Option<CompiledConstructTpl>>,
+        handles: Vec<RuntimeHandle>,
+    ) -> RuntimeConstructState {
+        let mut state = minimal_construct_state();
+        let template = std::sync::Arc::new(CompiledConstructorTemplate {
+            handles: Vec::new(),
+            decode_steps: Vec::new(),
+            num_labels: 0,
+            result: None,
+            ops: main_ops,
+            template_source: CompiledTemplateSource::SpecDerived,
+        });
+        state.constructor = crate::runtime::spine::construct::test_constructor_metadata(
+            "test".to_string(),
+            CompiledConstructTplKind::Generic,
+            template,
+            named_templates,
+            Vec::new(),
+            CompiledDisplayTemplate {
+                constructor_hash: 0,
+                pieces: Vec::new(),
+                first_whitespace: None,
+                flowthru_operand_index: None,
+                display: String::new(),
+            }
+            .into(),
+            Vec::new().into(),
+        );
+        state.handles = handles;
+        state
+    }
+
+    #[test]
+    fn build_operand_propagates_active_named_section_and_walks_empty_wrappers() {
+        let spaces = std::collections::BTreeMap::from([
+            (
+                0,
+                CompiledSpaceRef {
+                    name: "const".into(),
+                    index: 0,
+                    word_size: 0,
+                    addr_size: 0,
+                },
+            ),
+            (
+                1,
+                CompiledSpaceRef {
+                    name: "ram".into(),
+                    index: 1,
+                    word_size: 1,
+                    addr_size: 8,
+                },
+            ),
+        ]);
+        let compiled = minimal_frontend_with_spaces(spaces);
+        let child = state_with_named_section(
+            vec![named_section_op("ram", 0x11)],
+            vec![
+                None,
+                Some(CompiledConstructTpl {
+                    constructor_hash: 0,
+                    num_labels: 0,
+                    result: None,
+                    ops: vec![named_section_op("ram", 0x44)],
+                }),
+            ],
+            Vec::new(),
+        );
+        let root =
+            state_with_named_section(Vec::new(), Vec::new(), vec![review_child_handle(child)]);
+        let mut emitter =
+            CompiledTableEmitter::new(&compiled, 0x1000, &[], 0x1000, FlowEmitOptions::default());
+        emitter.pcode_build_secnum = 1;
+        emitter.emit_build_operand(&root, 0).unwrap();
+        let ops = emitter.finish().unwrap();
+        assert_eq!(ops.len(), 1, "ops={ops:?}");
+        assert_eq!(ops[0].inputs[0].offset, 0x44);
+
+        let grandchild = state_with_named_section(
+            Vec::new(),
+            vec![
+                None,
+                Some(CompiledConstructTpl {
+                    constructor_hash: 0,
+                    num_labels: 0,
+                    result: None,
+                    ops: vec![named_section_op("ram", 0x88)],
+                }),
+            ],
+            Vec::new(),
+        );
+        let empty_child = state_with_named_section(
+            Vec::new(),
+            Vec::new(),
+            vec![review_child_handle(grandchild)],
+        );
+        let root = state_with_named_section(
+            Vec::new(),
+            Vec::new(),
+            vec![review_child_handle(empty_child)],
+        );
+        let mut emitter =
+            CompiledTableEmitter::new(&compiled, 0x1000, &[], 0x1000, FlowEmitOptions::default());
+        emitter.pcode_build_secnum = 1;
+        emitter.emit_build_operand(&root, 0).unwrap();
+        let ops = emitter.finish().unwrap();
+        assert_eq!(ops.len(), 1, "ops={ops:?}");
+        assert_eq!(ops[0].inputs[0].offset, 0x88);
     }
 
     #[test]

@@ -1466,6 +1466,7 @@ mod tests {
             exported_handle: None,
             context_register: Default::default(),
             context_known_mask: Default::default(),
+            context_commit_values: Vec::new(),
             absolute_offset: 0,
             relative_length: 0,
             length: 0,

@@ -2657,9 +2657,11 @@ impl RuntimeSleighFrontend {
                 None => {
                     let reads = spine::compiled_table::LiftReads::default();
                     let raw = self
-                        .decode_instruction_and_lift_reading(
+                        .decode_instruction_and_lift_reading_in_window(
                             remaining,
                             current,
+                            bytes,
+                            entry_address,
                             context_override,
                             records.is_some().then_some(&reads),
                         )

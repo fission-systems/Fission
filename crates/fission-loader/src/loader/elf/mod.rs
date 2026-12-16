@@ -19,7 +19,8 @@ mod relocation_patches;
 use relocation_patches::{
     ExternalSlots, apply_u32_relocation_patches, apply_u64_relocation_patches,
     arm_relocation_patches_32, loongarch_relocation_patches_32, loongarch_relocation_patches_64,
-    ppc64_function_descriptor_map_64, riscv_relocation_patches_64, x86_64_relocation_patches_64,
+    ppc64_function_descriptor_map_64, ppc64_linked_function_descriptor_map_64,
+    riscv_relocation_patches_64, x86_64_relocation_patches_64,
 };
 #[cfg(test)]
 use relocation_patches::{
@@ -261,7 +262,7 @@ impl ElfLoader {
         let header = Elf64Header::parse(bytes, &reader)?;
 
         let is_64bit = true;
-        let entry_point = header.entry;
+        let mut entry_point = header.entry;
         let is_relocatable = header.type_ == ET_REL;
 
         let mut sections_info = Vec::new();
@@ -326,17 +327,30 @@ impl ElfLoader {
             } else {
                 ExternalSlots::default()
             };
-            let ppc64_function_descriptors = if is_relocatable && header.machine == EM_PPC64 {
-                ppc64_function_descriptor_map_64(
-                    bytes,
-                    &shdrs,
-                    &section_addresses,
-                    &section_names,
-                    endian,
-                )
+            let ppc64_function_descriptors = if header.machine == EM_PPC64 {
+                if is_relocatable {
+                    ppc64_function_descriptor_map_64(
+                        bytes,
+                        &shdrs,
+                        &section_addresses,
+                        &section_names,
+                        endian,
+                    )
+                } else {
+                    ppc64_linked_function_descriptor_map_64(
+                        bytes,
+                        &shdrs,
+                        &section_addresses,
+                        &section_names,
+                        endian,
+                    )
+                }
             } else {
                 HashMap::new()
             };
+            if let Some(code_address) = ppc64_function_descriptors.get(&entry_point) {
+                entry_point = *code_address;
+            }
 
             for (index, shdr) in shdrs.iter().enumerate() {
                 let virtual_address = section_addresses
@@ -4787,6 +4801,111 @@ mod tests {
         assert_eq!(types.len(), 3);
         assert_eq!(types[1].metadata_address, 0x40_0040);
         assert_eq!(types[2].metadata_address, 0x40_0100);
+    }
+
+    #[test]
+    fn linked_ppc64_be_opd_entry_maps_to_text() {
+        // Minimal linked big-endian ELFv1 PowerPC64 image: a `.opd` descriptor
+        // at 0x1000_0120 points into executable `.text` at 0x1000_0100.
+        let mut elf = vec![0u8; 0x280];
+        let put16 = |buf: &mut [u8], at: usize, v: u16| {
+            buf[at..at + 2].copy_from_slice(&v.to_be_bytes());
+        };
+        let put32 = |buf: &mut [u8], at: usize, v: u32| {
+            buf[at..at + 4].copy_from_slice(&v.to_be_bytes());
+        };
+        let put64 = |buf: &mut [u8], at: usize, v: u64| {
+            buf[at..at + 8].copy_from_slice(&v.to_be_bytes());
+        };
+        elf[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+        elf[4] = 2; // ELFCLASS64
+        elf[5] = 2; // ELFDATA2MSB
+        elf[6] = 1; // EV_CURRENT
+        put16(&mut elf, 16, 2); // ET_EXEC
+        put16(&mut elf, 18, EM_PPC64);
+        put32(&mut elf, 20, 1);
+        put64(&mut elf, 24, 0x1000_0120); // e_entry names the .opd descriptor
+        put64(&mut elf, 32, 0x40); // e_phoff
+        put64(&mut elf, 40, 0x180); // e_shoff
+        put16(&mut elf, 52, 64); // e_ehsize
+        put16(&mut elf, 54, 56); // e_phentsize
+        put16(&mut elf, 56, 1); // e_phnum
+        put16(&mut elf, 58, 64); // e_shentsize
+        put16(&mut elf, 60, 4); // e_shnum
+        put16(&mut elf, 62, 3); // e_shstrndx
+
+        // One PT_LOAD covering the image at 0x1000_0000.
+        let ph = 0x40;
+        put32(&mut elf, ph, PT_LOAD);
+        put32(&mut elf, ph + 4, PF_R | PF_X);
+        put64(&mut elf, ph + 8, 0);
+        put64(&mut elf, ph + 16, 0x1000_0000);
+        put64(&mut elf, ph + 24, 0x1000_0000);
+        let file_len = elf.len() as u64;
+        put64(&mut elf, ph + 32, file_len);
+        put64(&mut elf, ph + 40, file_len);
+        put64(&mut elf, ph + 48, 0x1000);
+
+        // .text code bytes (any non-empty instruction words).
+        elf[0x100..0x110]
+            .copy_from_slice(&[0x7c, 0x08, 0x02, 0xa6, 0x4e, 0x80, 0x00, 0x20].repeat(2));
+        // .opd: {code, TOC, env} for main.
+        put64(&mut elf, 0x120, 0x1000_0100);
+        put64(&mut elf, 0x128, 0x1000_2000);
+        put64(&mut elf, 0x130, 0);
+        // .shstrtab
+        let shstrtab = b"\0.text\0.opd\0.shstrtab\0";
+        elf[0x140..0x140 + shstrtab.len()].copy_from_slice(shstrtab);
+
+        let write_shdr = |buf: &mut [u8],
+                          index: usize,
+                          name: u32,
+                          sh_type: u32,
+                          flags: u64,
+                          addr: u64,
+                          offset: u64,
+                          size: u64| {
+            let at = 0x180 + index * 64;
+            put32(buf, at, name);
+            put32(buf, at + 4, sh_type);
+            put64(buf, at + 8, flags);
+            put64(buf, at + 16, addr);
+            put64(buf, at + 24, offset);
+            put64(buf, at + 32, size);
+            put32(buf, at + 40, 0);
+            put32(buf, at + 44, 0);
+            put64(buf, at + 48, 1);
+            put64(buf, at + 56, 0);
+        };
+        // Section 0 is the mandatory null header.
+        write_shdr(
+            &mut elf,
+            1,
+            1,
+            1,
+            SHF_ALLOC | SHF_EXECINSTR,
+            0x1000_0100,
+            0x100,
+            16,
+        );
+        write_shdr(&mut elf, 2, 7, 1, SHF_ALLOC, 0x1000_0120, 0x120, 24);
+        write_shdr(
+            &mut elf,
+            3,
+            12,
+            SHT_STRTAB,
+            0,
+            0,
+            0x140,
+            shstrtab.len() as u64,
+        );
+
+        let loaded = ElfLoader::parse(DataBuffer::Heap(elf), "linked-ppc64be.elf".to_string())
+            .expect("parse linked ELFv1 PPC64");
+        assert_eq!(
+            loaded.entry_point, 0x1000_0100,
+            "entry descriptor must map to the .text code address"
+        );
     }
 
     #[test]

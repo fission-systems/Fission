@@ -169,6 +169,38 @@ pub(crate) fn decode_instruction_and_lift_tracked<'a>(
     u64,
     RuntimeExecutionDetails,
 )> {
+    decode_instruction_and_lift_in_window_tracked(
+        compiled,
+        bytes,
+        address,
+        bytes,
+        address,
+        context_override,
+        reads,
+    )
+}
+
+/// Decode `instruction_bytes` at `address`, but let crossbuild/delay-slot
+/// p-code emission read a larger contiguous memory window rooted at
+/// `window_base`. Whole-function lifters pass the function bytes from its
+/// entry so an instruction can crossbuild an earlier instruction in the same
+/// packet; the decoder context still starts at byte 0 of `instruction_bytes`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_instruction_and_lift_in_window_tracked<'a>(
+    compiled: &CompiledFrontend,
+    instruction_bytes: &'a [u8],
+    address: u64,
+    window_bytes: &'a [u8],
+    window_base: u64,
+    context_override: Option<PackedContextOverride>,
+    reads: Option<&'a LiftReads>,
+) -> Result<(
+    DecodedInstruction,
+    Vec<PcodeOp>,
+    u64,
+    RuntimeExecutionDetails,
+)> {
+    let bytes = instruction_bytes;
     clear_bind_cache();
     let mut ctx = CompiledInstructionContext::parse(bytes, address)?;
     ctx.track_reads(reads.map(|reads| &reads.end));
@@ -205,8 +237,8 @@ pub(crate) fn decode_instruction_and_lift_tracked<'a>(
     let (ops, mut details) = emit_pcode_for_state_with_bytes_tracked(
         compiled,
         address,
-        bytes,
-        address,
+        window_bytes,
+        window_base,
         &decoded,
         FlowEmitOptions {
             instruction_length: Some(decoded_length),
@@ -694,7 +726,7 @@ fn collect_context_commits(
     current_context: ContextWords,
     results: &mut Vec<ResolvedContextCommit>,
 ) -> Result<()> {
-    for commit in &node.context_commits {
+    for (commit_index, commit) in node.context_commits.iter().enumerate() {
         let target_addr = match commit.target {
             CompiledContextCommitTarget::InstStart => instruction_address,
             CompiledContextCommitTarget::InstNext => instruction_address
@@ -730,8 +762,14 @@ fn collect_context_commits(
                 }
             }
         };
-        // Read final post-decode context bits at (word_index, mask) to get the value to commit.
-        let value = packed_context_word(current_context, commit.word_index)? & commit.mask;
+        // Ghidra ParserContext::addCommit snapshots the committed bits when the
+        // commit is applied, before later context ops in the same constructor
+        // may restore temporary fields. Manual test states without captured
+        // values fall back to the final context bits.
+        let value = match node.context_commit_values.get(commit_index) {
+            Some(value) => *value,
+            None => packed_context_word(current_context, commit.word_index)? & commit.mask,
+        };
         results.push((target_addr, commit.word_index, commit.mask, value));
     }
     for handle in &node.handles {

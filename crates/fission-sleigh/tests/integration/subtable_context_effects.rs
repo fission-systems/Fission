@@ -8,11 +8,9 @@
 //!    (`Uimm32_1627_0013_6`, `EndPacket`, and `immext`), and PA-RISC
 //!    (`ShiftCondNullify`).
 //!
-//! Note on commit timing (from #1589): Fission currently reads `globalset`
-//! commit values from the context after the whole instruction finishes
-//! decoding, rather than at the moment each `globalset` directive is
-//! evaluated as Ghidra does. Any spec sensitive to transient context overwrites
-//! after `globalset` will reflect the post-decode value.
+//! Commit timing follows Ghidra `ParserContext::addCommit`: each `globalset`
+//! snapshots the committed context bits when it is evaluated, before later
+//! context ops in the same constructor restore temporary fields.
 
 use fission_pcode_ir::PcodeOpcode;
 use fission_sleigh::runtime::{PackedContextOverride, RuntimeSleighFrontend};
@@ -305,14 +303,13 @@ fn hexagon_subtable_globalset_propagates_packet_context() {
     // First two packet words:
     //   0x1000: immext(#0x123440)         = [0xd1, 0x48, 0x01, 0x00]
     //   0x1004: r5 = add(r1, ##0x123456)  = [0xc5, 0x42, 0x01, 0xb0]
-    // Note on commit timing (#1589): `hexagon.sinc:1702-1707` sets
+    // `hexagon.sinc:1702-1707` sets
     // `tmpCtx2 = packetOffset; packetOffset = packetOffset + 1;
     // globalset(inst_next, packetOffset); packetOffset = tmpCtx2;` inside a
-    // `replace_current` phase-0 `:^instruction` wrapper, so `packetOffset` is
-    // both dropped by `replace_current` and sensitive to post-decode
-    // commit-value evaluation; slot-2 `.new` (`memw(r2+#0) = r5.new`) is thus
-    // omitted here while verifying subtable `Uimm32_1627_0013_6` and
-    // `EndPacket` `globalset` commits across words 0 and 1.
+    // phase-0 `:^instruction` wrapper. The wrapper must stay in the parse tree
+    // and the commit must capture `packetOffset + 1` at the globalset, not the
+    // restored final context; this test covers the subtable `EndPacket` commits
+    // across words 0 and 1.
     let packet_prefix = [
         0xd1u8, 0x48, 0x01, 0x00, // word 0: immext
         0xc5, 0x42, 0x01, 0xb0, // word 1: add
@@ -370,6 +367,71 @@ fn hexagon_subtable_globalset_propagates_packet_context() {
         has_word2_subtable_commit,
         "Hexagon word 1 EndPacket subtable must commit packetBits at 0x1008; commits={:?}",
         decoded[1].pending_context_commits
+    );
+}
+
+#[test]
+fn hexagon_packet_decodes_conditional_add_and_crossbuild_flow() {
+    let frontend = RuntimeSleighFrontend::new_for_language("hexagon").expect("hexagon runtime");
+
+    // Six words of one Hexagon execute packet (the closed-form sum loop):
+    //   0x200f0 add R1,R0,#-1
+    //   0x200f4 cmp.gt P0,R0,#-1
+    //   0x200f8 mpyu R3R2,R0,R1
+    //   0x200fc lsr R3R2,R3R2,#1
+    //   0x20100 add.if(p0) R0,R0,R2
+    //   0x20104 assign.if(!p0) R0,#0 ; jumpr LR
+    // The last word crossbuilds the packet start at 0x200f0, earlier than its
+    // own decode address; p-code emission needs the packet bytes as its window
+    // and the earlier words' commit snapshot (`packetOffset`/`packetBits`).
+    let packet = [
+        0xe1u8, 0x7f, 0xe0, 0xbf, // 0x200f0
+        0xe0, 0xff, 0x60, 0x75, // 0x200f4
+        0x02, 0xc1, 0x40, 0xe5, // 0x200f8
+        0x22, 0xc1, 0x02, 0x80, // 0x200fc
+        0x00, 0x42, 0x00, 0xfb, // 0x20100
+        0xc0, 0x3f, 0x70, 0x5a, // 0x20104
+    ];
+
+    let decoded = frontend
+        .decode_window(&packet, 0x200f0, 6)
+        .expect("decode Hexagon sum-loop packet");
+    assert_eq!(decoded.len(), 6, "all six packet words must decode");
+    let add_cond = decoded[4].instruction_text().to_ascii_lowercase();
+    assert!(
+        add_cond.contains("add.if"),
+        "expected conditional add at 0x20100, got `{}`",
+        decoded[4].instruction_text()
+    );
+    let tail = decoded[5].instruction_text().to_ascii_lowercase();
+    assert!(
+        tail.contains("assign.if") && tail.contains("jumpr"),
+        "expected duplex tail at 0x20104, got `{}`",
+        decoded[5].instruction_text()
+    );
+
+    let lifted = frontend
+        .lift_raw_pcode_function_with_context_and_memory_context(
+            &packet,
+            0x200f0,
+            fission_sleigh::runtime::DecodeContract::decomp_function(64),
+            &Default::default(),
+            None,
+        )
+        .expect("lift Hexagon sum-loop packet p-code");
+    let ops: Vec<_> = lifted
+        .function
+        .blocks
+        .iter()
+        .flat_map(|block| block.ops.iter())
+        .collect();
+    assert!(
+        ops.iter().any(|op| op.opcode == PcodeOpcode::CBranch),
+        "conditional add packet must emit CBranch p-code; ops={ops:#?}"
+    );
+    assert!(
+        ops.iter().any(|op| op.opcode == PcodeOpcode::Return),
+        "packet tail must emit Return p-code; ops={ops:#?}"
     );
 }
 
