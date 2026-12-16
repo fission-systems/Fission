@@ -115,7 +115,7 @@ fn echo_and_get_info() {
     );
     assert_eq!(out[0], "\"hello, \"\"world\"\"\"");
     assert_eq!(out[1], "(:name \"fission-solver\")");
-    assert_eq!(out[2], "unsupported");
+    assert_eq!(out[2], "(:error-behavior immediate-exit)");
     assert_eq!(out[3], "sat");
     assert_eq!(out[4], "(:reason-unknown \"\")");
     assert_eq!(out[5], "\"\"");

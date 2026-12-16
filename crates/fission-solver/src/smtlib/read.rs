@@ -177,8 +177,20 @@ pub enum Step {
     Echo(String),
     /// `(get-info :keyword)`.
     GetInfo(String),
+    /// `(get-info :keyword)` with a static answer resolved while reading.
+    InfoText(String),
+    /// `(get-option :keyword)`: its current value, or `unsupported`.
+    GetOption(String),
     GetModel,
     GetValue(Vec<ValueTerm>),
+    /// `(eval term)`: evaluate one term in the model of the last check.
+    Eval(Box<ValueTerm>),
+    /// `(simplify term)`: validated; its text is returned unchanged.
+    Simplify(String),
+    /// A model/assignment query made while `:produce-models` is false.
+    ModelUnavailable,
+    /// `(get-assignment)`: the named Boolean terms and their model values.
+    GetAssignment,
     /// `(get-assertions)`: the asserted terms in force, as written.
     GetAssertions(Vec<String>),
     /// `(get-unsat-core)`; whether `:produce-unsat-cores` was set.
@@ -222,6 +234,9 @@ pub struct Check {
     /// The named assertions (`(assert (! t :named n))`): the name and the
     /// index of the assertion in [`Check::assertions`].
     pub named: Vec<(String, usize)>,
+    /// The named Boolean terms in scope and their expressions, for
+    /// `get-assignment`.
+    pub named_bools: Vec<(String, SymExpr)>,
     /// The text of each assumption, for `get-unsat-assumptions`.
     pub assumption_texts: Vec<String>,
     /// The arithmetic variables and atoms in scope at the check.
@@ -936,6 +951,14 @@ enum SortDef {
     Parametric { params: Vec<String>, body: Sexp },
     /// `(declare-sort S 0)`, the n-th of the script.
     Opaque(u32),
+    /// `(declare-sort S n)` with parameters: each ground application
+    /// `(S T1 .. Tn)` is its own uninterpreted sort, interned by its resolved
+    /// arguments to an id in the same tables as the non-parametric sorts.
+    ParametricOpaque {
+        name: String,
+        arity: usize,
+        instances: RefCell<Vec<(Vec<TermSort>, u32)>>,
+    },
 }
 
 /// Sorts a parametric definition may use without defining them.
@@ -985,7 +1008,7 @@ struct Reader {
     /// One entry per open `push`.
     frames: Vec<Frame>,
     /// What each open scope added, to remove again at its `pop`.
-    undo: Vec<Undo>,
+    undo: RefCell<Vec<Undo>>,
     checks: Vec<Check>,
     /// The width of each `declare-sort` sort, in declaration order.
     ///
@@ -1001,14 +1024,18 @@ struct Reader {
     opaque_widths: Vec<u32>,
     steps: Vec<Step>,
     symbol_sorts: BTreeMap<String, ValueSort>,
-    /// The name each `declare-sort` sort was declared with.
-    opaque_names: Vec<String>,
+    /// The printable name of each uninterpreted sort instance: the declared
+    /// name for a non-parametric sort, or `(S T1 .. Tn)` for an instance of a
+    /// parametric one.
+    opaque_names: RefCell<Vec<String>>,
     /// `None` for an assertion that is a range a declaration makes of its
     /// symbol (kept by `reset-assertions`), the text and name of one the
     /// script asserted otherwise.
     asserted: Vec<Option<Asserted>>,
-    produce_unsat_cores: bool,
-    produce_unsat_assumptions: bool,
+    /// Options set with `set-option`, by keyword, with their printed value.
+    options: BTreeMap<String, String>,
+    /// Named Boolean terms in scope, by name, for `get-assignment`.
+    named_bools: RefCell<BTreeMap<String, SymExpr>>,
     /// The first reading: widths are provisional, nothing is generated.
     counting: bool,
     /// Per sort: declared constants, and the distinct applications of
@@ -1311,19 +1338,18 @@ impl Reader {
                 if items.len() != 3 {
                     return error(*at, "set-option requires attribute and value");
                 }
+                let Some(key) = items[1].atom() else {
+                    return error(items[1].offset(), "an option is a keyword");
+                };
+                if !key.starts_with(':') {
+                    return error(items[1].offset(), "an option is a keyword");
+                }
                 // Declarations that outlive a `pop` would change what every
                 // scope below means; this reader has only the default.
-                if items[1].atom() == Some(":global-declarations")
-                    && items[2].atom() != Some("false")
-                {
+                if key == ":global-declarations" && items[2].atom() != Some("false") {
                     return error(*at, "global declarations are not supported");
                 }
-                let on = items[2].atom() == Some("true");
-                match items[1].atom() {
-                    Some(":produce-unsat-cores") => self.produce_unsat_cores = on,
-                    Some(":produce-unsat-assumptions") => self.produce_unsat_assumptions = on,
-                    _ => {}
-                }
+                self.options.insert(key.to_owned(), items[2].text());
             }
             "exit" => {
                 if items.len() != 1 {
@@ -1361,26 +1387,35 @@ impl Reader {
                 let Some(name) = name.atom() else {
                     return error(*at, "expected a sort symbol");
                 };
-                if let Some(arity) = arity {
-                    if numeral(arity, "a sort arity")? != 0 {
-                        return error(
-                            arity.offset(),
-                            "an uninterpreted sort with parameters is not supported",
-                        );
-                    }
-                }
+                let arity = match arity {
+                    Some(arity) => usize::try_from(numeral(arity, "a sort arity")?)
+                        .or_else(|_| error(arity.offset(), "sort arity too large"))?,
+                    None => 0,
+                };
                 if self.sorts.contains_key(name) || BUILTIN_SORT_WORDS.contains(&name) {
                     return error(*at, "duplicate or builtin sort");
                 }
-                let id = self.opaque_constants.borrow().len();
-                self.opaque_constants.borrow_mut().push(0);
-                self.opaque_applications
-                    .borrow_mut()
-                    .push(Default::default());
-                self.opaque_names.push(name.to_owned());
-                self.sorts
-                    .insert(name.to_owned(), SortDef::Opaque(id as u32));
-                self.remember(Undo::Sort(name.to_owned()));
+                if arity > 0 {
+                    self.sorts.insert(
+                        name.to_owned(),
+                        SortDef::ParametricOpaque {
+                            name: name.to_owned(),
+                            arity,
+                            instances: RefCell::new(Vec::new()),
+                        },
+                    );
+                    self.remember(Undo::Sort(name.to_owned()));
+                } else {
+                    let id = self.opaque_constants.borrow().len();
+                    self.opaque_constants.borrow_mut().push(0);
+                    self.opaque_applications
+                        .borrow_mut()
+                        .push(Default::default());
+                    self.opaque_names.borrow_mut().push(name.to_owned());
+                    self.sorts
+                        .insert(name.to_owned(), SortDef::Opaque(id as u32));
+                    self.remember(Undo::Sort(name.to_owned()));
+                }
             }
             "define-fun" => {
                 let [_, name, Sexp::List(params, _), sort, body] = items.as_slice() else {
@@ -1483,7 +1518,7 @@ impl Reader {
                     Term::Bool(expr) => {
                         // `(! t :named n)`: n names the term, in the scope
                         // of the assertion, and `get-unsat-core` reports it.
-                        let name = self.named_by(body, expr.clone())?;
+                        let name = self.named_by(body)?;
                         self.add_assertion(
                             expr,
                             Some(Asserted {
@@ -1568,9 +1603,58 @@ impl Reader {
                 };
                 match key.atom() {
                     Some(key) if key.starts_with(':') => {
-                        self.steps.push(Step::GetInfo(key.to_owned()))
+                        let static_answer = match key {
+                            ":name" | ":version" | ":reason-unknown" => None,
+                            ":authors" => {
+                                Some("(:authors \"fission-solver contributors\")".to_owned())
+                            }
+                            ":error-behavior" => {
+                                Some("(:error-behavior immediate-exit)".to_owned())
+                            }
+                            ":status" => {
+                                let value = self
+                                    .script
+                                    .info
+                                    .iter()
+                                    .rev()
+                                    .find(|(name, _)| name.trim_start_matches(':') == "status")
+                                    .map(|(_, value)| value.clone())
+                                    .unwrap_or_else(|| "unknown".to_owned());
+                                Some(format!("(:status {value})"))
+                            }
+                            ":assertion-stack-levels" => {
+                                Some(format!("(:assertion-stack-levels {})", self.frames.len()))
+                            }
+                            _ => Some("unsupported".to_owned()),
+                        };
+                        match static_answer {
+                            Some(answer) => self.steps.push(Step::InfoText(answer)),
+                            None => self.steps.push(Step::GetInfo(key.to_owned())),
+                        }
                     }
                     _ => return error(key.offset(), "get-info takes a keyword"),
+                }
+            }
+            "get-option" if self.incremental => {
+                let [_, key] = items.as_slice() else {
+                    return error(*at, "get-option takes one keyword");
+                };
+                match key.atom() {
+                    Some(key) if key.starts_with(':') => {
+                        let value = self.option_value(key);
+                        self.steps.push(Step::GetOption(value));
+                    }
+                    _ => return error(key.offset(), "get-option takes a keyword"),
+                }
+            }
+            "get-assignment" if self.incremental => {
+                if items.len() != 1 {
+                    return error(*at, "get-assignment takes no arguments");
+                }
+                if self.option_enabled(":produce-models") {
+                    self.steps.push(Step::GetAssignment);
+                } else {
+                    self.steps.push(Step::ModelUnavailable);
                 }
             }
             "get-assertions" if self.incremental => {
@@ -1590,7 +1674,7 @@ impl Reader {
                     return error(*at, "get-unsat-core takes no arguments");
                 }
                 self.steps.push(Step::GetUnsatCore {
-                    enabled: self.produce_unsat_cores,
+                    enabled: self.option_enabled(":produce-unsat-cores"),
                 });
             }
             "get-unsat-assumptions" if self.incremental => {
@@ -1598,7 +1682,7 @@ impl Reader {
                     return error(*at, "get-unsat-assumptions takes no arguments");
                 }
                 self.steps.push(Step::GetUnsatAssumptions {
-                    enabled: self.produce_unsat_assumptions,
+                    enabled: self.option_enabled(":produce-unsat-assumptions"),
                 });
             }
             "get-proof" if self.incremental => {
@@ -1611,7 +1695,11 @@ impl Reader {
                 if items.len() != 1 {
                     return error(*at, "get-model takes no arguments");
                 }
-                self.steps.push(Step::GetModel);
+                if self.option_enabled(":produce-models") {
+                    self.steps.push(Step::GetModel);
+                } else {
+                    self.steps.push(Step::ModelUnavailable);
+                }
             }
             "get-value" if self.incremental => {
                 let [_, Sexp::List(terms, _)] = items.as_slice() else {
@@ -1622,71 +1710,34 @@ impl Reader {
                 }
                 let mut values = Vec::new();
                 for term in terms {
-                    // The terms leave records of their own, for no check.
-                    let frame = self.frame();
-                    let read = self.term(term);
-                    self.restore_records(&frame);
-                    let extra = ArithExtra {
-                        vars_start: frame.arith_vars,
-                        vars: self.arith_vars.borrow()[frame.arith_vars..].to_vec(),
-                        atoms: self.arith_atoms.borrow()[frame.arith_atoms..].to_vec(),
-                        axioms: self.arith_axioms.borrow()[frame.arith_axioms..].to_vec(),
-                    };
-                    let mut poly = None;
-                    let (expr, sort) = match read? {
-                        Term::Arith(value, real) => {
-                            poly = Some(value);
-                            (
-                                SymExpr::Const { val: 0, size: 1 },
-                                if real {
-                                    ValueSort::Real
-                                } else {
-                                    ValueSort::Int
-                                },
-                            )
-                        }
-                        Term::Real(value) if value.as_constant().is_some() => {
-                            let (value, _) =
-                                self.arith_operand(&Term::Real(value), term.offset())?;
-                            poly = Some(value);
-                            // A numeral without a point is an Int.
-                            let sort = if term.text().bytes().all(|b| b.is_ascii_digit()) {
-                                ValueSort::Int
-                            } else {
-                                ValueSort::Real
-                            };
-                            (SymExpr::Const { val: 0, size: 1 }, sort)
-                        }
-                        Term::Bool(expr) => (expr, ValueSort::Bool),
-                        Term::Rm(expr) => (expr, ValueSort::RoundingMode),
-                        Term::Fp(expr, width) => (bitcast(expr, false), fp_value_sort(width)),
-                        Term::Opaque(expr, sort) => (
-                            expr,
-                            ValueSort::Uninterpreted {
-                                name: self.opaque_names[sort.id as usize].clone(),
-                                id: sort.id,
-                            },
-                        ),
-                        Term::Array(..) => {
-                            return error(term.offset(), "the value of an array is not supported")
-                        }
-                        Term::Real(_) => {
-                            return error(term.offset(), "the value of a Real is not supported")
-                        }
-                        other => match other.into_bv() {
-                            Some((expr, width)) => (expr, ValueSort::BitVec(width)),
-                            None => return error(term.offset(), "a term without a value"),
-                        },
-                    };
-                    values.push(ValueTerm {
-                        text: term.text(),
-                        expr,
-                        sort,
-                        poly,
-                        extra,
-                    });
+                    values.push(self.value_term(term)?);
                 }
-                self.steps.push(Step::GetValue(values));
+                if self.option_enabled(":produce-models") {
+                    self.steps.push(Step::GetValue(values));
+                } else {
+                    self.steps.push(Step::ModelUnavailable);
+                }
+            }
+            "eval" if self.incremental => {
+                let [_, term] = items.as_slice() else {
+                    return error(*at, "eval takes one term");
+                };
+                let value = self.value_term(term)?;
+                if self.option_enabled(":produce-models") {
+                    self.steps.push(Step::Eval(Box::new(value)));
+                } else {
+                    self.steps.push(Step::ModelUnavailable);
+                }
+            }
+            "simplify" if self.incremental => {
+                let [_, term] = items.as_slice() else {
+                    return error(*at, "simplify takes one term");
+                };
+                let frame = self.frame();
+                let read = self.term(term);
+                self.restore_records(&frame);
+                read?;
+                self.steps.push(Step::Simplify(term.text()));
             }
             "reset-assertions" if self.incremental => {
                 if items.len() != 1 {
@@ -1728,13 +1779,69 @@ impl Reader {
         }
     }
 
+    /// The value `(get-option :key)` reports: what was set, the common
+    /// defaults, or `unsupported` for an option this reader does not know.
+    fn option_value(&self, key: &str) -> String {
+        if let Some(value) = self.options.get(key) {
+            return value.clone();
+        }
+        match key {
+            // Models are always available unless the script turns them off.
+            ":produce-models" => "true".to_owned(),
+            ":produce-unsat-cores"
+            | ":produce-unsat-assumptions"
+            | ":produce-assignments"
+            | ":produce-proofs"
+            | ":global-declarations"
+            | ":print-success" => "false".to_owned(),
+            ":verbosity" | ":random-seed" => "0".to_owned(),
+            ":timeout" => "4294967295".to_owned(),
+            _ => "unsupported".to_owned(),
+        }
+    }
+
+    fn option_enabled(&self, key: &str) -> bool {
+        self.option_value(key) == "true"
+    }
+
     fn add_assertion(&mut self, expr: SymExpr, asserted: Option<Asserted>) {
         self.script.assertions.push(expr);
         self.asserted.push(asserted);
     }
 
-    /// The name `(! t :named n)` gives a term, now bound as a symbol for it.
-    fn named_by(&mut self, body: &Sexp, expr: SymExpr) -> Result<Option<String>, ReadError> {
+    /// Bind every `:named` attribute of an annotation `(! t ...)` to the term,
+    /// so later terms can use the name and `get-assignment` can report a
+    /// Boolean term's value. A name is scoped like a declaration.
+    fn bind_named_attributes(&self, attributes: &[Sexp], term: &Term) -> Result<(), ReadError> {
+        let mut names = Vec::new();
+        for pair in attributes.chunks(2) {
+            if let [key, value] = pair {
+                if is_atom(key, ":named") {
+                    let Some(text) = value.atom() else {
+                        return error(value.offset(), "a name must be a symbol");
+                    };
+                    names.push((text.to_owned(), value.offset()));
+                }
+            }
+        }
+        for (name, at) in names {
+            if self.name_taken(&name) || self.script.declarations.contains_key(&name) {
+                return error(at, format!("{name} is declared twice"));
+            }
+            self.symbols.borrow_mut().insert(name.clone(), term.clone());
+            if let Term::Bool(expr) = term {
+                self.named_bools
+                    .borrow_mut()
+                    .insert(name.clone(), expr.clone());
+            }
+            self.remember(Undo::Symbol(name));
+        }
+        Ok(())
+    }
+
+    /// The top-level name of `(assert (! t :named n))`, already bound while
+    /// reading the annotation; `get-unsat-core` reports it.
+    fn named_by(&self, body: &Sexp) -> Result<Option<String>, ReadError> {
         let Sexp::List(items, _) = body else {
             return Ok(None);
         };
@@ -1751,21 +1858,11 @@ impl Reader {
                     let Some(text) = value.atom() else {
                         return error(value.offset(), "a name must be a symbol");
                     };
-                    name = Some((text.to_owned(), value.offset()));
+                    name = Some(text.to_owned());
                 }
             }
         }
-        let Some((name, at)) = name else {
-            return Ok(None);
-        };
-        if self.name_taken(&name) || self.script.declarations.contains_key(&name) {
-            return error(at, format!("{name} is declared twice"));
-        }
-        self.symbols
-            .borrow_mut()
-            .insert(name.clone(), Term::Bool(expr));
-        self.remember(Undo::Symbol(name.clone()));
-        Ok(Some(name))
+        Ok(name)
     }
 
     /// The model-printing sort of a declared constant.
@@ -1776,7 +1873,7 @@ impl Reader {
             TermSort::Bv(w) => ValueSort::BitVec(w),
             TermSort::Fp(w) => fp_value_sort(w),
             TermSort::Opaque(sort) => ValueSort::Uninterpreted {
-                name: self.opaque_names[sort.id as usize].clone(),
+                name: self.opaque_names.borrow()[sort.id as usize].clone(),
                 id: sort.id,
             },
             TermSort::Array(..) | TermSort::Real | TermSort::Int => return None,
@@ -1792,7 +1889,7 @@ impl Reader {
             opaque_widths: std::mem::take(&mut self.opaque_widths),
             steps: std::mem::take(&mut self.steps),
             checks: std::mem::take(&mut self.checks),
-            opaque_names: std::mem::take(&mut self.opaque_names),
+            opaque_names: RefCell::new(self.opaque_names.replace(Vec::new())),
             opaque_constants: std::mem::take(&mut self.opaque_constants),
             opaque_applications: std::mem::take(&mut self.opaque_applications),
             sort_expansions: self.sort_expansions.clone(),
@@ -1827,7 +1924,7 @@ impl Reader {
             array_equalities: self.array_equalities.borrow().len(),
             applications: self.applications.borrow().len(),
             general_applications: self.general_applications.borrow().len(),
-            undo: self.undo.len(),
+            undo: self.undo.borrow().len(),
             arith_vars: self.arith_vars.borrow().len(),
             arith_atoms: self.arith_atoms.borrow().len(),
             arith_axioms: self.arith_axioms.borrow().len(),
@@ -1862,13 +1959,15 @@ impl Reader {
         self.arith_index
             .borrow_mut()
             .retain(|_, index| *index < frame.arith_atoms);
-        while self.undo.len() > frame.undo {
-            match self.undo.pop().expect("longer than the frame") {
+        while self.undo.borrow().len() > frame.undo {
+            let undo = self.undo.borrow_mut().pop().expect("longer than the frame");
+            match undo {
                 Undo::Sort(name) => {
                     self.sorts.remove(&name);
                 }
                 Undo::Symbol(name) => {
                     self.symbols.borrow_mut().remove(&name);
+                    self.named_bools.borrow_mut().remove(&name);
                 }
                 Undo::Function(name) => {
                     self.functions.remove(&name);
@@ -1886,10 +1985,85 @@ impl Reader {
 
     /// Note a name for the innermost scope to remove; nothing to remember at
     /// the base level, where nothing is ever popped.
-    fn remember(&mut self, undo: Undo) {
+    fn remember(&self, undo: Undo) {
         if !self.frames.is_empty() {
-            self.undo.push(undo);
+            self.undo.borrow_mut().push(undo);
         }
+    }
+
+    /// Read a `get-value` or `eval` term: how it prints, its bitvector or
+    /// polynomial expression, its sort, and the arithmetic records reading it
+    /// added (left out of the check itself).
+    fn value_term(&self, term: &Sexp) -> Result<ValueTerm, ReadError> {
+        let frame = self.frame();
+        let read = self.term(term);
+        self.restore_records(&frame);
+        let extra = ArithExtra {
+            vars_start: frame.arith_vars,
+            vars: self.arith_vars.borrow()[frame.arith_vars..].to_vec(),
+            atoms: self.arith_atoms.borrow()[frame.arith_atoms..].to_vec(),
+            axioms: self.arith_axioms.borrow()[frame.arith_axioms..].to_vec(),
+        };
+        let mut poly = None;
+        let (expr, sort) = match read? {
+            Term::Arith(value, real) => {
+                poly = Some(value);
+                (
+                    SymExpr::Const { val: 0, size: 1 },
+                    if real {
+                        ValueSort::Real
+                    } else {
+                        ValueSort::Int
+                    },
+                )
+            }
+            Term::Real(value) if value.as_constant().is_some() => {
+                let (value, real) = self.arith_operand(&Term::Real(value), term.offset())?;
+                poly = Some(value);
+                // A numeral without a point is an Int; a compound is Real
+                // when its value is or its text mentions a decimal.
+                let text = term.text();
+                let sort = if matches!(term, Sexp::Atom(text, _) if text.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    ValueSort::Int
+                } else if matches!(term, Sexp::Atom(..))
+                    || real
+                    || text.contains('.')
+                    || text.contains('/')
+                    || text.contains("to_real")
+                {
+                    ValueSort::Real
+                } else {
+                    ValueSort::Int
+                };
+                (SymExpr::Const { val: 0, size: 1 }, sort)
+            }
+            Term::Bool(expr) => (expr, ValueSort::Bool),
+            Term::Rm(expr) => (expr, ValueSort::RoundingMode),
+            Term::Fp(expr, width) => (bitcast(expr, false), fp_value_sort(width)),
+            Term::Opaque(expr, sort) => (
+                expr,
+                ValueSort::Uninterpreted {
+                    name: self.opaque_names.borrow()[sort.id as usize].clone(),
+                    id: sort.id,
+                },
+            ),
+            Term::Array(..) => {
+                return error(term.offset(), "the value of an array is not supported")
+            }
+            Term::Real(_) => return error(term.offset(), "the value of a Real is not supported"),
+            other => match other.into_bv() {
+                Some((expr, width)) => (expr, ValueSort::BitVec(width)),
+                None => return error(term.offset(), "a term without a value"),
+            },
+        };
+        Ok(ValueTerm {
+            text: term.text(),
+            expr,
+            sort,
+            poly,
+            extra,
+        })
     }
 
     /// Record the problem a check asks about.
@@ -1918,6 +2092,12 @@ impl Reader {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, asserted)| Some((asserted.as_ref()?.name.clone()?, index)))
+                .collect(),
+            named_bools: self
+                .named_bools
+                .borrow()
+                .iter()
+                .map(|(name, expr)| (name.clone(), expr.clone()))
                 .collect(),
             assumption_texts,
             arith: self.arith_problem(),
@@ -2246,38 +2426,100 @@ impl Reader {
                 }
                 [head, args @ ..] if head.atom().is_some_and(|n| self.sorts.contains_key(n)) => {
                     let name = head.atom().unwrap_or_default();
-                    let Some(SortDef::Parametric { params, body }) = self.sorts.get(name) else {
-                        return error(*at, format!("sort {name} takes no arguments"));
-                    };
-                    if params.len() != args.len() {
-                        return error(
-                            *at,
-                            format!(
-                                "sort {name} takes {} arguments, not {}",
-                                params.len(),
-                                args.len()
-                            ),
-                        );
+                    match self.sorts.get(name).expect("checked by the guard") {
+                        SortDef::Parametric { params, body } => {
+                            if params.len() != args.len() {
+                                return error(
+                                    *at,
+                                    format!(
+                                        "sort {name} takes {} arguments, not {}",
+                                        params.len(),
+                                        args.len()
+                                    ),
+                                );
+                            }
+                            // Arguments are resolved before the body is read, so a
+                            // nested use never grows the text being read.
+                            let mut inner = BTreeMap::new();
+                            for (param, arg) in params.iter().zip(args) {
+                                inner.insert(param.clone(), self.sort_in(arg, env)?);
+                            }
+                            let depth = self.sort_depth.get();
+                            if depth >= MAX_SORT_DEPTH {
+                                return error(*at, "sort expansion depth exceeded");
+                            }
+                            let expansions = self.sort_expansions.get() + 1;
+                            if expansions > MAX_SORT_EXPANSIONS {
+                                return error(*at, "sort expansion budget exceeded");
+                            }
+                            self.sort_expansions.set(expansions);
+                            self.sort_depth.set(depth + 1);
+                            let result = self.sort_in(body, &inner);
+                            self.sort_depth.set(depth);
+                            result
+                        }
+                        SortDef::ParametricOpaque {
+                            name: constructor,
+                            arity,
+                            instances,
+                        } => {
+                            if args.len() != *arity {
+                                return error(
+                                    *at,
+                                    format!(
+                                        "sort {name} takes {} arguments, not {}",
+                                        arity,
+                                        args.len()
+                                    ),
+                                );
+                            }
+                            let depth = self.sort_depth.get();
+                            if depth >= MAX_SORT_DEPTH {
+                                return error(*at, "sort nesting depth exceeded");
+                            }
+                            let expansions = self.sort_expansions.get() + 1;
+                            if expansions > MAX_SORT_EXPANSIONS {
+                                return error(*at, "sort expansion budget exceeded");
+                            }
+                            self.sort_expansions.set(expansions);
+                            self.sort_depth.set(depth + 1);
+                            let mut resolved = Vec::with_capacity(args.len());
+                            for arg in args {
+                                resolved.push(self.sort_in(arg, env)?);
+                            }
+                            self.sort_depth.set(depth);
+                            let existing = instances
+                                .borrow()
+                                .iter()
+                                .find(|(known, _)| known == &resolved)
+                                .map(|(_, id)| *id);
+                            let id = match existing {
+                                Some(id) => id,
+                                None => {
+                                    let id = self.opaque_constants.borrow().len() as u32;
+                                    self.opaque_constants.borrow_mut().push(0);
+                                    self.opaque_applications
+                                        .borrow_mut()
+                                        .push(Default::default());
+                                    let display_args: Vec<String> =
+                                        args.iter().map(Sexp::text).collect();
+                                    self.opaque_names.borrow_mut().push(format!(
+                                        "({constructor} {})",
+                                        display_args.join(" ")
+                                    ));
+                                    instances.borrow_mut().push((resolved, id));
+                                    id
+                                }
+                            };
+                            let width = self
+                                .opaque_widths
+                                .get(id as usize)
+                                .copied()
+                                .unwrap_or(COUNTING_OPAQUE_WIDTH);
+                            Ok(TermSort::Opaque(OpaqueSort { id, width }))
+                        }
+                        _ => error(*at, format!("sort {name} takes no arguments")),
                     }
-                    // Arguments are resolved before the body is read, so a
-                    // nested use never grows the text being read.
-                    let mut inner = BTreeMap::new();
-                    for (param, arg) in params.iter().zip(args) {
-                        inner.insert(param.clone(), self.sort_in(arg, env)?);
-                    }
-                    let depth = self.sort_depth.get();
-                    if depth >= MAX_SORT_DEPTH {
-                        return error(*at, "sort expansion depth exceeded");
-                    }
-                    let expansions = self.sort_expansions.get() + 1;
-                    if expansions > MAX_SORT_EXPANSIONS {
-                        return error(*at, "sort expansion budget exceeded");
-                    }
-                    self.sort_expansions.set(expansions);
-                    self.sort_depth.set(depth + 1);
-                    let result = self.sort_in(body, &inner);
-                    self.sort_depth.set(depth);
-                    result
                 }
                 _ => error(*at, "unsupported sort"),
             },
@@ -2303,6 +2545,9 @@ impl Reader {
                     })),
                     Some(SortDef::Parametric { params, .. }) => {
                         error(*at, format!("sort {name} takes {} arguments", params.len()))
+                    }
+                    Some(SortDef::ParametricOpaque { arity, .. }) => {
+                        error(*at, format!("sort {name} takes {arity} arguments"))
                     }
                     None => error(*at, format!("unsupported sort {name}")),
                 },
@@ -2683,7 +2928,9 @@ impl Reader {
                 if args.len() < 2 {
                     return error(at, "annotation requires attributes");
                 }
-                self.term(&args[0])
+                let term = self.term(&args[0])?;
+                self.bind_named_attributes(&args[1..], &term)?;
+                Ok(term)
             }
             "fp" => {
                 let [s, e, m] = args else {
@@ -3865,7 +4112,10 @@ mod tests {
     fn what_is_outside_the_fragment_is_refused() {
         let cases = [
             ("(declare-const x String)", "unsupported sort"),
-            ("(declare-sort U 1)", "with parameters is not supported"),
+            (
+                "(declare-sort U 1)(declare-const x (U))",
+                "takes 1 arguments",
+            ),
             (
                 "(declare-const x (_ BitVec 8))(assert (= x (_ bv1 4)))",
                 "operands of 8 and 4",

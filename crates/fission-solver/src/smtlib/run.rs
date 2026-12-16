@@ -27,6 +27,7 @@ pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
     // variable defined as the term. The model of the check then holds its
     // value, with nothing evaluated afterwards.
     let mut slots: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+    let mut assignment_checks: HashSet<usize> = HashSet::new();
     let mut current = None;
     for (at, step) in script.steps.iter().enumerate() {
         match step {
@@ -37,6 +38,16 @@ pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
                     for term in 0..terms.len() {
                         slots.entry(index).or_default().push((at, term));
                     }
+                }
+            }
+            Step::Eval(_) => {
+                if let Some(index) = current {
+                    slots.entry(index).or_default().push((at, 0));
+                }
+            }
+            Step::GetAssignment => {
+                if let Some(index) = current {
+                    assignment_checks.insert(index);
                 }
             }
             _ => {}
@@ -56,22 +67,33 @@ pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
                 for assertion in &check.assertions {
                     solver.assert(assertion.clone());
                 }
-                // What reading the `get-value` terms added to the arithmetic.
+                // What reading the `get-value` / `eval` terms added to the
+                // arithmetic.
                 let mut problem = check.arith.clone();
                 let mut values = BTreeMap::new();
                 for &(step_at, term) in slots.get(index).map(Vec::as_slice).unwrap_or_default() {
-                    let Step::GetValue(terms) = &script.steps[step_at] else {
-                        continue;
+                    let value_term = match &script.steps[step_at] {
+                        Step::GetValue(terms) => &terms[term],
+                        Step::Eval(term) => term,
+                        _ => continue,
                     };
-                    merge_extra(&mut problem, &mut solver, &terms[term].extra);
-                    if terms[term].poly.is_some() {
+                    merge_extra(&mut problem, &mut solver, &value_term.extra);
+                    if value_term.poly.is_some() {
                         continue;
                     }
-                    let expr = &terms[term].expr;
+                    let expr = &value_term.expr;
                     let width = width_of_expr(expr);
                     let var = SymExpr::new_var(&format!("get-value!{step_at}!{term}"), width);
                     solver.assert(SymExpr::Eq(Box::new(var.clone()), Box::new(expr.clone())));
                     values.insert((step_at, term), (solver.register_node(var), width));
+                }
+                let mut assignments = BTreeMap::new();
+                if assignment_checks.contains(index) {
+                    for (name, expr) in &check.named_bools {
+                        let var = SymExpr::new_var(&format!("get-assignment!{name}"), 1);
+                        solver.assert(SymExpr::Eq(Box::new(var.clone()), Box::new(expr.clone())));
+                        assignments.insert(name.clone(), (solver.register_node(var), 1u32));
+                    }
                 }
                 let outcome = arith::check_sat(&mut solver, &problem, &check.assumptions);
                 let verdict = outcome.result;
@@ -89,6 +111,7 @@ pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
                     check: *index,
                     declared,
                     values,
+                    assignments,
                     names: BTreeMap::new(),
                     arith: outcome.model,
                     reason: outcome.reason,
@@ -97,12 +120,24 @@ pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
             Step::Invalidate => last = None,
             Step::Echo(text) => out.push(text.clone()),
             Step::GetInfo(key) => out.push(get_info(key, last.as_ref())),
+            Step::InfoText(text) => out.push(text.clone()),
+            Step::GetOption(value) => out.push(value.clone()),
+            Step::ModelUnavailable => out.push(not_available()),
             Step::GetModel => out.push(match last.as_mut() {
                 Some(last) if last.verdict == SatResult::Sat => get_model(last, &script.checks),
                 _ => not_available(),
             }),
             Step::GetValue(terms) => out.push(match last.as_mut() {
                 Some(last) if last.verdict == SatResult::Sat => get_value(last, at, terms),
+                _ => not_available(),
+            }),
+            Step::Eval(term) => out.push(match last.as_mut() {
+                Some(last) if last.verdict == SatResult::Sat => eval_value(last, at, term),
+                _ => not_available(),
+            }),
+            Step::Simplify(text) => out.push(text.clone()),
+            Step::GetAssignment => out.push(match last.as_ref() {
+                Some(last) if last.verdict == SatResult::Sat => get_assignment(last),
                 _ => not_available(),
             }),
             Step::GetAssertions(texts) => out.push(if texts.is_empty() {
@@ -156,8 +191,11 @@ struct Last {
     check: usize,
     /// The registered variable of each declared constant.
     declared: BTreeMap<String, crate::ast::SymNodeId>,
-    /// The variable defined as each `get-value` term of the check, and its width.
+    /// The variable defined as each `get-value` / `eval` term of the check,
+    /// and its width.
     values: BTreeMap<(usize, usize), (crate::ast::SymNodeId, u32)>,
+    /// The variable defined as each named Boolean term, for `get-assignment`.
+    assignments: BTreeMap<String, (crate::ast::SymNodeId, u32)>,
     /// The number of each element of an uninterpreted sort, by first
     /// appearance: (sort, value bytes) -> k.
     names: BTreeMap<(u32, Vec<u8>), usize>,
@@ -354,7 +392,13 @@ fn format_value(sort: &ValueSort, bytes: &[u8], last: &mut Last) -> String {
             let key = (*id, bytes.to_vec());
             let next = last.names.len();
             let k = *last.names.entry(key).or_insert(next);
-            format!("{name}!val!{k}")
+            let prefix: String = name
+                .trim_start_matches('(')
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '!' | '~'))
+                .collect();
+            let prefix = if prefix.is_empty() { "val" } else { &prefix };
+            format!("{prefix}!val!{k}")
         }
     }
 }
@@ -445,30 +489,50 @@ fn format_number(value: Q, real: bool) -> String {
     }
 }
 
+fn value_text(last: &mut Last, at: usize, index: usize, term: &ValueTerm) -> Option<String> {
+    if let Some(poly) = &term.poly {
+        let value = if poly.is_constant() {
+            Some(poly.constant)
+        } else {
+            last.arith
+                .as_ref()
+                .and_then(|model| poly.eval(&model.values).ok())
+        }?;
+        return Some(format_number(value, term.sort == ValueSort::Real));
+    }
+    let bytes = last
+        .values
+        .get(&(at, index))
+        .and_then(|(id, width)| value_bytes(&last.solver, *id, *width))?;
+    Some(format_value(&term.sort, &bytes, last))
+}
+
 fn get_value(last: &mut Last, at: usize, terms: &[ValueTerm]) -> String {
     let mut pairs = Vec::new();
     for (index, term) in terms.iter().enumerate() {
-        if let Some(poly) = &term.poly {
-            let value = last
-                .arith
-                .as_ref()
-                .and_then(|model| poly.eval(&model.values).ok());
-            let Some(value) = value else {
-                return "(error \"the value of this term is not available\")".to_owned();
-            };
-            let text = format_number(value, term.sort == ValueSort::Real);
-            pairs.push(format!("({} {text})", term.text));
-            continue;
-        }
-        let bytes = last
-            .values
-            .get(&(at, index))
-            .and_then(|(id, width)| value_bytes(&last.solver, *id, *width));
-        let Some(bytes) = bytes else {
+        let Some(value) = value_text(last, at, index, term) else {
             return "(error \"the value of this term is not available\")".to_owned();
         };
-        let value = format_value(&term.sort, &bytes, last);
         pairs.push(format!("({} {value})", term.text));
     }
     format!("({})", pairs.join("\n "))
+}
+
+fn eval_value(last: &mut Last, at: usize, term: &ValueTerm) -> String {
+    match value_text(last, at, 0, term) {
+        Some(value) => value,
+        None => "(error \"the value of this term is not available\")".to_owned(),
+    }
+}
+
+fn get_assignment(last: &Last) -> String {
+    let mut pairs = Vec::new();
+    for (name, (id, width)) in &last.assignments {
+        let Some(bytes) = value_bytes(&last.solver, *id, *width) else {
+            return "(error \"the assignment is not available\")".to_owned();
+        };
+        let value = if bit(&bytes, 0) { "true" } else { "false" };
+        pairs.push(format!("({name} {value})"));
+    }
+    format!("({})", pairs.join(" "))
 }

@@ -215,7 +215,10 @@ fn sorts_stay_apart() {
 
 #[test]
 fn declarations_are_checked() {
-    assert!(refused("(declare-sort S 1)").contains("with parameters is not supported"));
+    assert!(refused("(declare-sort S 1)(declare-const a S)").contains("takes 1 arguments"));
+    assert!(
+        refused("(declare-sort S 1)(declare-const a (S Bool Bool))").contains("takes 1 arguments")
+    );
     assert!(refused("(declare-sort S 0)(declare-sort S 0)").contains("duplicate or builtin sort"));
     assert!(refused("(declare-sort Bool 0)").contains("duplicate or builtin sort"));
     assert!(
@@ -281,6 +284,81 @@ fn scopes_take_their_sorts_with_them() {
     };
     assert_eq!(solve(&script.checks[0]), Sat);
     assert_eq!(solve(&script.checks[1]), Sat);
+}
+
+#[test]
+fn parametric_sorts_are_interned_by_resolved_arguments() {
+    let decl = "(declare-sort T 1)(declare-const a (T Bool))(declare-const b (T Bool))
+                (declare-const c (T (_ BitVec 4)))";
+    assert_eq!(verdict(&format!("{decl}(assert (= a b))")), Sat);
+    assert_eq!(verdict(&format!("{decl}(assert (distinct a b))")), Sat);
+    assert_eq!(
+        verdict(&format!("{decl}(assert (= a b))(assert (distinct a b))")),
+        Unsat
+    );
+    let message = refused(&format!("{decl}(assert (= a c))"));
+    assert!(message.contains("different sorts"), "{message}");
+    // Congruence holds per instantiation.
+    assert_eq!(
+        verdict(
+            "(declare-sort T 1)(declare-fun f ((T Bool)) (T Bool))
+             (declare-const a (T Bool))(declare-const b (T Bool))
+             (assert (= a b))(assert (distinct (f a) (f b)))"
+        ),
+        Unsat
+    );
+    // Nested and multiple parameters resolve before interning.
+    assert_eq!(
+        verdict(
+            "(declare-sort P 2)(declare-sort Q 1)
+             (declare-const a (P Bool (Q (_ BitVec 3))))
+             (declare-const b (P Bool (Q (_ BitVec 3))))
+             (assert (distinct a b))"
+        ),
+        Sat
+    );
+}
+
+#[test]
+fn parametric_sort_models_print_their_arguments() {
+    let out = fission_solver::smtlib::run_script(
+        "(declare-sort T 1)(declare-const a (T Bool))(check-sat)(get-model)(get-value (a))",
+    )
+    .unwrap();
+    assert_eq!(out[0], "sat");
+    assert!(
+        out[1].contains("(define-fun a () (T Bool) T!val!0)"),
+        "{}",
+        out[1]
+    );
+    assert_eq!(out[2], "((a T!val!0))");
+}
+
+#[test]
+fn parametric_sort_instances_are_scoped() {
+    let script = parse_incremental_script(
+        "(push 1)(declare-sort T 1)(declare-const a (T Bool))
+         (assert (distinct a a))(check-sat)(pop 1)
+         (declare-sort T 1)(declare-const a (T Bool))
+         (assert (= a a))(check-sat)",
+    )
+    .unwrap();
+    let solve = |check: &fission_solver::smtlib::Check| {
+        let mut solver = Solver::new();
+        for var in check.declarations.values() {
+            solver.register_node(var.clone());
+        }
+        for assertion in &check.assertions {
+            solver.assert(assertion.clone());
+        }
+        solver.check_sat().unwrap()
+    };
+    assert_eq!(solve(&script.checks[0]), Unsat);
+    assert_eq!(solve(&script.checks[1]), Sat);
+    assert!(parse_incremental_script(
+        "(push)(declare-sort T 1)(declare-const a (T Bool))(pop)(assert (= a a))"
+    )
+    .is_err());
 }
 
 // ---------------------------------------------------------------------------
@@ -386,6 +464,67 @@ fn random_scripts_read() {
     }
 }
 
+/// A random script over two instantiations of one parametric sort and a
+/// separate nullary sort: constants, functions between the instantiations
+/// and Bool, and equalities/disequalities among their terms.
+fn random_parametric_script(rng: &mut Rng) -> String {
+    let mut out = String::from(
+        "(set-logic ALL)(declare-sort P 1)(declare-sort U 0)
+         (declare-fun f ((P Bool)) (P Bool))
+         (declare-fun k ((P (_ BitVec 2))) (P (_ BitVec 2)))
+         (declare-fun q ((P (_ BitVec 2))) Bool)
+         (declare-fun r (U) (P Bool))\n",
+    );
+    let a_n = 2 + rng.below(3);
+    let b_n = 1 + rng.below(3);
+    for i in 0..a_n {
+        out.push_str(&format!("(declare-const a{i} (P Bool))"));
+    }
+    for i in 0..b_n {
+        out.push_str(&format!("(declare-const b{i} (P (_ BitVec 2)))"));
+    }
+    out.push_str("(declare-const u U)\n");
+    fn a_term(rng: &mut Rng, n: usize, depth: usize) -> String {
+        if depth > 0 && rng.below(3) == 0 {
+            format!("(f {})", a_term(rng, n, depth - 1))
+        } else if depth > 0 && rng.below(8) == 0 {
+            "(r u)".to_owned()
+        } else {
+            format!("a{}", rng.below(n))
+        }
+    }
+    fn b_term(rng: &mut Rng, n: usize, depth: usize) -> String {
+        if depth > 0 && rng.below(2) == 0 {
+            format!("(k {})", b_term(rng, n, depth - 1))
+        } else {
+            format!("b{}", rng.below(n))
+        }
+    }
+    fn atom(rng: &mut Rng, an: usize, bn: usize, depth: usize) -> String {
+        match rng.below(6) {
+            0 | 1 => format!("(= {} {})", a_term(rng, an, depth), a_term(rng, an, depth)),
+            2 => format!(
+                "(distinct {} {} {})",
+                a_term(rng, an, depth),
+                a_term(rng, an, depth),
+                a_term(rng, an, depth)
+            ),
+            3 | 4 => format!("(= {} {})", b_term(rng, bn, depth), b_term(rng, bn, depth)),
+            _ => format!("(q {})", b_term(rng, bn, depth)),
+        }
+    }
+    for _ in 0..(3 + rng.below(6)) {
+        let a = atom(rng, a_n, b_n, 2);
+        if rng.below(3) == 0 {
+            out.push_str(&format!("(assert (not {a}))\n"));
+        } else {
+            out.push_str(&format!("(assert {a})\n"));
+        }
+    }
+    out.push_str("(check-sat)\n");
+    out
+}
+
 #[test]
 #[ignore = "requires Z3 process"]
 fn random_sort_scripts_agree_with_z3() {
@@ -429,4 +568,52 @@ fn random_sort_scripts_agree_with_z3() {
     }
     println!("{sat} sat, {unsat} unsat");
     assert!(sat > 150 && unsat > 150);
+}
+
+#[test]
+#[ignore = "requires Z3 process"]
+fn random_parametric_sort_scripts_agree_with_z3() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let z3 = std::env::var("FISSION_Z3").unwrap_or_else(|_| "z3".into());
+    let mut rng = Rng(0x6a09_e667_f3bc_c909);
+    let (mut sat, mut unsat) = (0, 0);
+    for case in 0..200 {
+        let text = random_parametric_script(&mut rng);
+        let mut child = Command::new(&z3)
+            .args(["-smt2", "-in", "-T:30"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let expected = String::from_utf8(out.stdout).unwrap().trim().to_owned();
+        let script = parse_script(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        let mut solver = Solver::new();
+        for var in script.declarations.values() {
+            solver.register_node(var.clone());
+        }
+        for assertion in &script.assertions {
+            solver.assert(assertion.clone());
+        }
+        let got = match solver.check_sat().unwrap() {
+            Sat => "sat".to_owned(),
+            Unsat => "unsat".to_owned(),
+            other => format!("{other:?}"),
+        };
+        assert_eq!(got, expected, "case {case}:\n{text}");
+        if got == "sat" {
+            sat += 1;
+        } else {
+            unsat += 1;
+        }
+    }
+    println!("parametric sorts: {sat} sat, {unsat} unsat");
+    assert!(sat > 30 && unsat > 30);
 }

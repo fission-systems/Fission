@@ -488,18 +488,18 @@ only; assumptions that persist; `:global-declarations` accepted.
 
 ## Uninterpreted sorts: `declare-sort`
 
-`(declare-sort S 0)` (the arity may be left out; a nonzero arity is an error)
-declares a sort with no structure. An uninterpreted sort has no finite model in
-general, so a fixed bitvector stand-in would make `Unsat` unsound. What makes a
-finite one exact is that the formula is quantifier-free: it is satisfiable iff
-it is satisfiable over a domain with one element per distinct ground term of
-the sort. Given a model, restrict the sort to the values of those terms; a
-function's value at the values of its argument terms is again such a value, and
-at any other argument it is sent to a fixed element, so every term and atom of
-the formula keeps its value. Conversely any bitvector model is a model of the
-sort over its 2^w elements, since nothing bounds the cardinality. A bitvector
-of `ceil(log2(n))` bits (at least one) is therefore exact for `n` distinct
-ground terms.
+`(declare-sort S 0)` (the arity may be left out) declares a sort with no
+structure. An uninterpreted sort has no finite model in general, so a fixed
+bitvector stand-in would make `Unsat` unsound. What makes a finite one exact is
+that the formula is quantifier-free: it is satisfiable iff it is satisfiable
+over a domain with one element per distinct ground term of the sort. Given a
+model, restrict the sort to the values of those terms; a function's value at
+the values of its argument terms is again such a value, and at any other
+argument it is sent to a fixed element, so every term and atom of the formula
+keeps its value. Conversely any bitvector model is a model of the sort over its
+2^w elements, since nothing bounds the cardinality. A bitvector of
+`ceil(log2(n))` bits (at least one) is therefore exact for `n` distinct ground
+terms.
 
 The reader counts `n` rather than guessing: a script with `declare-sort` is
 read twice; the first reading counts, per sort, the declared constants and the
@@ -512,41 +512,73 @@ never compare, and arrays over them are refused. `Script::opaque_symbols` and
 `Check::opaque_symbols` list the declared symbols of such sorts, since their
 bits only name an element. Scopes: a sort declared in a scope goes with it.
 
+A parametric `(declare-sort S n)` interns each ground application
+`(S T1 .. Tn)` by its resolved argument sorts as its own uninterpreted sort id:
+each instance counts its own constants and applications for its width, terms of
+two instances belong to different sorts (equality and `distinct` refuse the
+mismatch), nested applications and sort aliases resolve before interning, and
+instances are scoped with the declaration. A model prints the sort as
+`(S T1 .. Tn)` and its elements as `S!val!k`.
+
 Independent checks: 800 random scripts compared with z3 (570 sat, 230 unsat;
 two sorts, functions between them and to Bool, `ite`, `distinct`, pigeonhole
-constraints), the classic congruence closure queries, forty pairwise distinct
-constants and a chain of five distinct applications from one constant. Controls:
-a width of one bit, a count that omits the applications, and one that omits the
-constants each fail the tests that need that room. Not covered: sorts with
-parameters, arrays indexed or valued by a declared sort.
+constraints), 200 random parametric-sort scripts with two instantiations, a
+nullary sort and nested applications compared with z3
+(`random_parametric_sort_scripts_agree_with_z3`, ignored), the classic
+congruence closure queries, forty pairwise distinct constants and a chain of
+five distinct applications from one constant. Controls: a width of one bit, a
+count that omits the applications, and one that omits the constants each fail
+the tests that need that room; parametric tests pin interning, distinctness of
+instances, nesting, arithmetic-arity errors, model text and pop. Not covered:
+arrays indexed or valued by a declared sort.
 
 ## Output commands and reset: `smtlib::run_script`
 
-`parse_incremental_script` also reads `get-model`, `get-value`, `get-info`,
-`echo`, `reset` and `reset-assertions` and returns the script as ordered
-`Step`s (`Check`, `Echo`, `GetInfo`, `GetModel`, `GetValue`, `Invalidate`).
-`smtlib::run_script` answers them, one response per command, and
-`examples/run_smt2.rs` is the command-line form. `parse_script` (the
-non-incremental reader) still refuses all of them.
+`parse_incremental_script` also reads `get-model`, `get-value`, `eval`,
+`get-assignment`, `get-option`, `simplify`, `get-info`, `echo`, `reset` and
+`reset-assertions` and returns the script as ordered `Step`s (`Check`, `Echo`,
+`GetInfo`, `GetModel`, `GetValue`, `Eval`, `GetAssignment`, `GetOption`,
+`Simplify`, `Invalidate`). `smtlib::run_script` answers them, one response per
+command, and `examples/run_smt2.rs` is the command-line form. `parse_script`
+(the non-incremental reader) still refuses all of them.
 
 Rules, each taken from what z3 does and checked against it:
 
 - A model exists only after `sat`; `assert`, `push`, `pop`, `reset` and
   `reset-assertions` take it away and a declaration does not. Otherwise
-  `(error "model is not available")`.
-- `reset` forgets everything (names, definitions, sorts, scopes, assertions)
-  but not what the script printed or the reader's work budgets.
+  `(error "model is not available")`. `:produce-models false` at
+  `get-model`/`get-value`/`eval`/`get-assignment` also answers that error;
+  setting it true after a check makes the model available again.
+- `reset` forgets everything (names, definitions, sorts, scopes, assertions,
+  options) but not what the script printed or the reader's work budgets.
   `reset-assertions` removes every assertion at every level and keeps
   declarations, definitions and scopes.
-- `get-info` knows `:name`, `:version` and `:reason-unknown`; any other
-  keyword is `unsupported`.
-- A `get-value` term is defined in the check, not evaluated afterwards: the
-  solver reads gates that were created after the search as zero, so the check
-  that precedes the command gets a fresh variable `v = term` per term.
+- `set-option` stores every option's printed value; options survive
+  `push`/`pop` and `reset` clears them. `get-option` returns the stored value,
+  a common default (`:produce-models` true, `:produce-unsat-cores`/
+  `:produce-unsat-assumptions`/`:produce-assignments`/`:produce-proofs`/
+  `:global-declarations`/`:print-success` false, `:verbosity` and
+  `:random-seed` 0, `:timeout` 4294967295), or `unsupported`. Options other
+  than the produce flags are ignored.
+- `get-info` answers `:name`, `:version`, `:reason-unknown`, `:authors`,
+  `:error-behavior` (`immediate-exit`, because the reader stops on a read
+  error), `:status` (the latest `set-info :status` value or `unknown`), and
+  `:assertion-stack-levels` (open scopes); any other keyword is `unsupported`.
+- A `get-value` or `eval` term is defined in the check, not evaluated
+  afterwards: the solver reads gates that were created after the search as
+  zero, so the check that precedes the command gets a fresh variable
+  `v = term` per term. `eval` prints one value rather than a pair, and a
+  constant polynomial needs no arithmetic model.
+- `get-assignment` reports the model value of every named Boolean term in
+  scope, including names attached to subterms inside a larger assertion;
+  `:named` binds a symbol scoped like a declaration, so `pop` takes it back.
+- `simplify` validates its operand and returns its text unchanged: identity
+  is a valid simplification, and z3's normal form is implementation-defined.
 - Values print as `true`/`false`, `#x..` (widths divisible by 4) or `#b..`,
   `(fp #b.. #b.. #b..)` with `(_ NaN e s)`, `(_ +oo e s)` and `(_ +zero e s)`
   for the special values (the x87 integer bit is dropped), the long
-  rounding-mode names, and `S!val!k` for an uninterpreted sort.
+  rounding-mode names, and `S!val!k` for an uninterpreted sort (or an instance
+  `(S T1 .. Tn)` of a parametric sort).
 - Arrays and functions are not printed (`get-model` says which, in a
   comment), and `get-value` of an array is a read error.
 
@@ -556,10 +588,15 @@ model is pinned in the script and z3 must call it satisfiable, and each of 812
 `get-value` results must be the only value z3 allows for its term under the
 pinned model (`models_and_values_are_what_z3_allows`, ignored); eight
 `reset`/`reset-assertions` scripts compared with z3, errors included
-(`reset_commands_agree_with_z3`, ignored). Controls that fail named tests:
-no invalidation by `assert`/`pop`, `reset-assertions` dropping a declaration's
-range, `reset` keeping names, `get-value` reading the wrong term. The
-generator excludes `fp.to_sbv`/`fp.to_ubv`: out of range their value is
+(`reset_commands_agree_with_z3`, ignored); an `eval` and option script compared
+line by line with z3 (`eval_and_option_answers_match_z3`, ignored). Always-run
+tests in `tests/integration/command_gaps.rs` pin options and reset,
+produce-models off/on, `eval` on every value kind and arithmetic helper terms,
+`simplify` validation and identity output, `get-info` context, and
+`get-assignment` scope/empty/unavailable and nested names. Controls that fail
+named tests: no invalidation by `assert`/`pop`, `reset-assertions` dropping a
+declaration's range, `reset` keeping names, `get-value` reading the wrong term.
+The generator excludes `fp.to_sbv`/`fp.to_ubv`: out of range their value is
 unspecified, so a model may differ from z3's without being wrong.
 
 ## Functions over arrays and with a RoundingMode result
@@ -772,7 +809,9 @@ float index without the canonical NaN fails both.
 `get-assertions` prints the asserted terms in force, as written, one per
 line in a list (`()` when empty); it follows `push`/`pop` and
 `reset-assertions`. `(! t :named n)` in an `assert` names the term (a symbol
-for it afterwards, scoped like a declaration). `get-unsat-core` needs
+for it afterwards, scoped like a declaration), including a named subterm inside
+a larger assertion; `get-assignment` reports the model values of all named
+Boolean terms in scope. `get-unsat-core` needs
 `(set-option :produce-unsat-cores true)` and an `unsat` last check; its answer
 is an irreducible subset of the named assertions: each is dropped in turn and
 stays dropped when the rest is still `unsat`, so every member is necessary
@@ -829,22 +868,22 @@ gap covers, not by effort.
 - Bitvectors are at most 512 bits wide (z3: any width).
 - Floating-point sorts are `Float16/32/64/128` and x87 `(_ FloatingPoint 15 64)`
   only (z3: any `eb >= 2`, `sb >= 2`, for example `(_ FloatingPoint 3 5)`).
-- `declare-sort` with parameters; `declare-fun` over `Int` or `Real`.
+- `declare-fun` over `Int` or `Real`.
 
 **Commands**
-- Not read: `get-assignment`, `get-option`, `simplify`, `eval`,
-  `define-fun-rec`, `define-funs-rec`, `declare-datatypes`, `check-sat-using`,
-  the optimization commands (`minimize`, `maximize`, `assert-soft`), and
-  `get-info` keys beyond `:name`, `:version` and `:reason-unknown` (they answer
-  `unsupported`).
+- Not read: `define-fun-rec`, `define-funs-rec`, `declare-datatypes`,
+  `check-sat-using`, the optimization commands (`minimize`, `maximize`,
+  `assert-soft`), and `get-info` keys such as `:parameters`/`:all-statistics`
+  (they answer `unsupported`).
 - `get-proof` always answers an error line; no proof terms are produced.
-- `:named` is bound only at the top of an `assert`; a name inside a larger term
-  is read as the plain term. The unsat core is irreducible but costs one solve
-  per named assertion and is not the one z3 finds.
+- `simplify` validates and returns its term unchanged (no rewrite rules); the
+  unsat core is irreducible but costs one solve per named assertion and is not
+  the one z3 finds.
 - Models print constants (including `Int`/`Real` variables) only: arrays and
   functions are a comment line, and `get-value` of an array or of a Real that
-  depends on `fp.to_real` is an error. Options such as `:timeout`,
-  `:random-seed` and tactic parameters are accepted and ignored.
+  depends on `fp.to_real` is an error. Options are stored and reported by
+  `get-option`, but `:timeout`, `:random-seed` and tactic parameters do not
+  change solving, and `:print-success` emits no `success` lines.
 
 **What is refused inside the supported fragment**
 - Reals: a sum of two different `fp.to_real` terms, a product of two

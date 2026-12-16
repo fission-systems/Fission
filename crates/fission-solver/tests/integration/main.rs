@@ -20,6 +20,7 @@ mod array_element_sorts;
 mod array_sort_contract;
 mod assertion_store_consistency;
 mod bit_width_contract;
+mod command_gaps;
 mod conflict_budget;
 mod constructor_folds;
 mod dag_lowering_bounds;
