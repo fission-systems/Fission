@@ -619,7 +619,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/release
-            image/icon.png
+            docs/assets/branding/icon.png
             LICENSE
           sparse-checkout-cone-mode: false
 
@@ -643,7 +643,7 @@ jobs:
             "$bins/fission-aarch64-apple-darwin/bin/fission_cli" \
             "$bins/fission-x86_64-apple-darwin/bin/fission_cli"
           lipo "$bins/fission_cli-universal" -verify_arch arm64 x86_64
-          sips -Z 512 image/icon.png --out "$bins/icon.png" >/dev/null
+          sips -Z 512 docs/assets/branding/icon.png --out "$bins/icon.png" >/dev/null
           mkdir -p dist
           python3 scripts/release/build_mcpb.py bundle "$tag" \
             --darwin "$bins/fission_cli-universal" \
