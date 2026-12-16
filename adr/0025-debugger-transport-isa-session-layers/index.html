@@ -2480,16 +2480,18 @@ AArch64 natively.</strong></p>
     extraction, on x86-64 Linux, macOS on both arches, and Windows, must be
     byte-identical afterwards. Only the new additive fields may appear.</li>
 <li>Live suites, unchanged and green:<ul>
-<li>Linux <code>linux_debug_launch</code> (premerge, <code>reusable-premerge.yml:48</code>);</li>
-<li>macOS <code>macos_live</code> (<code>scripts/macos/run-live-debugger-tests.sh</code>; manual,
-  since it needs a signed binary);</li>
-<li>Windows <code>windows_live</code> for x64 and WOW64, and fission-cli's
-  <code>compatibility</code> <code>windows_native_*</code> (<code>ci-heavy.yml:95-104</code>);</li>
+<li>Linux <code>compatibility::linux_debug_launch</code> (premerge,
+  <code>reusable-premerge.yml:48</code>);</li>
+<li>macOS <code>compatibility::macos_live</code>
+  (<code>scripts/macos/run-live-debugger-tests.sh</code>; manual, since it needs a
+  signed binary);</li>
+<li>Windows <code>compatibility::windows_live</code> for x64 and WOW64, and
+  fission-cli's <code>compatibility</code> <code>windows_native_*</code> (<code>ci-heavy.yml:95-104</code>);</li>
 <li><code>cargo nextest run -p fission-dynamic --features interactive_runtime</code>.</li>
 </ul>
 </li>
-<li>A new premerge job runs <code>linux_debug_launch</code> on a GitHub <code>ubuntu-24.04-arm</code>
-    runner.</li>
+<li>A new premerge job runs <code>compatibility::linux_debug_launch</code> on a GitHub
+    <code>ubuntu-24.04-arm</code> runner.</li>
 <li>The Android target is compile-checked only. That is stated, not claimed
     as tested.</li>
 <li>A negative control: set one row's <code>pc_advance</code> wrong and watch a live

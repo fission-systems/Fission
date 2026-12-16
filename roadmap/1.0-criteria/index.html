@@ -2169,7 +2169,7 @@ parity across every architecture and file format.</p>
 <li>Windows native: the Win32 debug API, a <strong>default</strong> feature of <code>fission-cli</code>
   since B5 (<code>windows_native_debugger</code>; it compiles nothing on other hosts).
   One 64-bit debugger drives x86-64 processes and 32-bit x86 processes under
-  WOW64. <strong>Measured 2026-12-05</strong> with <code>crates/fission-dynamic/tests/windows_live.rs</code>
+  WOW64. <strong>Measured 2026-12-05</strong> with <code>crates/fission-dynamic/tests/compatibility/windows_live.rs</code>
   on GitHub-hosted <code>windows-2025</code> runners, through <code>remote.yml</code> (the Windows
   dev box was not reachable). The target is a small Rust program the test
   builds for both architectures; its exit code shows what the program saw
@@ -2250,7 +2250,7 @@ parity across every architecture and file format.</p>
   The CLI's <code>debug</code> and capability tests on #1897's head e50ebf880, default
   features: 24/24, one run
   (<a href="https://github.com/fission-systems/Fission/actions/runs/47506533003">47506533003</a>).
-  CI: the pre-merge <code>platform-debugger</code> job runs <code>windows_live</code> and the backend
+  CI: the pre-merge <code>platform-debugger</code> job runs <code>compatibility::windows_live</code> and the backend
   tests on <code>windows-latest</code> for every change to the debugger; <code>ci-heavy</code> runs
   the whole crate nightly on <code>windows-latest</code>. <code>cd.yml</code> fails a release whose
   Windows binary reports no <code>windows_native</code> backend.
