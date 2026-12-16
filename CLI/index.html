@@ -3897,7 +3897,7 @@ execution in the emulator, guided by block-edge coverage. Design: <code>docs/pro
   symbol table needs <code>--addr</code>, not <code>--name</code>.</li>
 <li><code>--snapshot FILE</code> (instead of a binary) fuzzes a <strong>Windows process
   snapshot</strong>: a 32-bit PE process captured just before a parser runs
-  (<code>tools/winsnap/snapimg.c</code> writes the <code>FSNP</code> v1 file; design and
+  (<code>crates/fission-fuzz/fixtures/src/snapimg.c</code> writes the <code>FSNP</code> v1 file; design and
   measurements in
   <code>docs/proposals/2026-12-04-snapshot-fuzzing-closed-source-windows.md</code>).
   Every execution restores the captured pages, binds the input to the file the
