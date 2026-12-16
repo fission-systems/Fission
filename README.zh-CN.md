@@ -384,8 +384,6 @@ cargo fmt --all --check
 如果 Fission 对你有用，可以在 [Patreon](https://www.patreon.com/c/Fissionsystem) 上支持它；无论是否支持，
 所有功能都免费并保持开源。
 
-感谢 [@cingxcong](https://github.com/cingxcong) 贡献 Android arm64(Termux)构建([#1458](https://github.com/fission-systems/Fission/pull/1458))。
-
 ## 许可证
 
 Apache-2.0。参见 [`LICENSE`](LICENSE)、[`NOTICE`](NOTICE) 和

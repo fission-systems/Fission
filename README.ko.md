@@ -403,8 +403,6 @@ cargo fmt --all --check
 Fission이 쓸모 있었다면 [Patreon](https://www.patreon.com/c/Fissionsystem)에서 후원할 수 있습니다. 후원과 관계없이
 모든 기능은 무료이고 오픈 소스로 남습니다.
 
-Android arm64(Termux) 빌드를 기여해 준 [@cingxcong](https://github.com/cingxcong)에게 감사드립니다([#1458](https://github.com/fission-systems/Fission/pull/1458)).
-
 ## 라이선스
 
 Apache-2.0. [`LICENSE`](LICENSE), [`NOTICE`](NOTICE),

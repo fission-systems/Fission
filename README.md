@@ -411,8 +411,6 @@ a confirmed case puts your name in the Hall of Fame.
 If Fission is useful to you, you can support it on [Patreon](https://www.patreon.com/c/Fissionsystem);
 everything stays free and open source either way.
 
-Thanks to [@cingxcong](https://github.com/cingxcong) for the Android arm64 (Termux) build ([#1458](https://github.com/fission-systems/Fission/pull/1458)).
-
 ## License
 
 Apache-2.0. See [`LICENSE`](LICENSE), [`NOTICE`](NOTICE) and
