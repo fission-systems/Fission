@@ -697,6 +697,14 @@ impl OsEnvironment for LinuxEnv {
                         };
                         emu.notify_syscall_complete(event_id, task_id, &outcome);
                     }
+                    Ok(HleResult::Unimplemented(name)) => {
+                        let outcome = crate::observe::CallOutcome::unsupported(
+                            None,
+                            None,
+                            format!("no handler for `{name}`"),
+                        );
+                        emu.notify_syscall_complete(event_id, task_id, &outcome);
+                    }
                 }
             }
 
@@ -713,6 +721,8 @@ impl OsEnvironment for LinuxEnv {
 
         if let Some(proc) = self.simos.procedures.get(func_name) {
             proc.run(emu)
+        } else if emu.strict_hle() {
+            Ok(HleResult::Unimplemented(func_name.to_string()))
         } else {
             tracing::warn!(
                 "Unimplemented libc function or procedure: {}. Returning 0.",

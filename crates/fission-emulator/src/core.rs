@@ -263,6 +263,9 @@ pub struct Emulator {
 
     /// Set by HLE/CallOther when guest requests process exit.
     pub halt_requested: bool,
+    /// Stop at a call to an import no stub answers instead of returning 0
+    /// from it. See [`Self::set_strict_hle`].
+    strict_hle: bool,
     /// Optional allowlist of decoded guest PCs for bounded single-function calls.
     /// When set and non-empty, jumping or returning to a PC outside this set
     /// stops execution before decoding/executing unmodeled memory.
@@ -663,6 +666,7 @@ impl Emulator {
             breakpoints: std::collections::BTreeSet::new(),
             control_reconvergence_cache: std::collections::HashMap::new(),
             halt_requested: false,
+            strict_hle: false,
             allowed_code_pcs: None,
             task_switch_requested: false,
             magic_range,
@@ -1394,6 +1398,62 @@ impl Emulator {
                 fault.addr
             ));
         }
+        self.deliver_fault_signal(fault, message)
+    }
+
+    /// The fault an instruction fetch at the PC takes: the page there is not
+    /// mapped, or not executable. Only for a guest whose OS delivers fault
+    /// signals, with page faults enforced; elsewhere a fetch from an unmapped
+    /// address stays the decode error it was.
+    fn fetch_fault(&self) -> Option<GuestFault> {
+        use crate::pcode::page_map::{AccessKind, PageFault};
+        if !self.state.enforce_page_faults || !self.os.delivers_fault_signals() {
+            return None;
+        }
+        match self
+            .state
+            .page_map
+            .check_access(self.pc, AccessKind::Execute)
+            .err()?
+        {
+            PageFault::NotMapped { .. } => Some(GuestFault {
+                pc: self.pc,
+                addr: self.pc,
+                access: AccessKind::Execute,
+                mapped: false,
+            }),
+            PageFault::Prot { .. } => Some(GuestFault {
+                pc: self.pc,
+                addr: self.pc,
+                access: AccessKind::Execute,
+                mapped: true,
+            }),
+        }
+    }
+
+    /// Deliver a [`Self::fetch_fault`]: `SIGSEGV`, as for a data access. The
+    /// instruction that branched there retired; nothing at the target did,
+    /// so there is nothing to undo and the PC stays on the target, which is
+    /// also `si_addr`.
+    fn deliver_fetch_fault(&mut self, fault: GuestFault) -> Result<bool> {
+        self.metrics.memory_faults = self.metrics.memory_faults.saturating_add(1);
+        self.metrics.stop_pc = fault.pc;
+        let message = format!(
+            "instruction fetch failed at guest PC 0x{:X}: the page is {}",
+            fault.pc,
+            if fault.mapped {
+                "not executable"
+            } else {
+                "not mapped"
+            }
+        );
+        self.deliver_fault_signal(fault, message)
+    }
+
+    /// Give the guest the `SIGSEGV` for `fault` (or, where its OS delivers
+    /// no fault signals, return the fault as an error). The machine is
+    /// already where the fault leaves it.
+    fn deliver_fault_signal(&mut self, fault: GuestFault, message: String) -> Result<bool> {
         self.last_fault = Some(fault);
         if !self.os.delivers_fault_signals() {
             self.metrics.exit_reason = Some("memory_fault".into());
@@ -2120,6 +2180,11 @@ impl Emulator {
                 Ok(HleResult::Halt(code)) => crate::observe::CallOutcome::halted(*code),
                 Ok(HleResult::Schedule) => crate::observe::CallOutcome::blocked(None),
                 Ok(HleResult::Deadlock) => crate::observe::CallOutcome::deadlocked(None),
+                Ok(HleResult::Unimplemented(_)) => crate::observe::CallOutcome::unsupported(
+                    None,
+                    None,
+                    format!("no stub for `{func_name}`; the run stopped before the call"),
+                ),
             };
             self.notify_hle_complete(event_id, task_id, &outcome);
         }
@@ -2369,6 +2434,24 @@ impl Emulator {
             is_call,
             is_return,
         })
+    }
+
+    /// Make a call to an import no stub answers stop the run
+    /// ([`RunOutcome::Unimplemented`]) instead of returning 0 from it.
+    ///
+    /// A debugger turns this on: a value nothing computed, handed to the
+    /// program as if a library had, is a wrong state the user would debug as
+    /// the program's. Off by default, where a run that goes on past the gap
+    /// (and counts it in [`crate::metrics`]'s HLE misses) is the better
+    /// answer. The stop leaves the machine at the import, so resuming
+    /// dispatches it again and stops again.
+    pub fn set_strict_hle(&mut self, on: bool) {
+        self.strict_hle = on;
+    }
+
+    /// Whether [`Self::set_strict_hle`] is on.
+    pub fn strict_hle(&self) -> bool {
+        self.strict_hle
     }
 
     /// Whether guest stdout should also be echoed to the host process.
@@ -3840,6 +3923,9 @@ impl Emulator {
         // Decoding a block to run one of it is wasteful and is the right
         // trade: stepping happens at human speed.
         if self.single_step {
+            if let Some(fault) = self.fetch_fault() {
+                return self.deliver_fetch_fault(fault);
+            }
             let insns = self.collect_translation_block()?;
             return self.run_block_interpreted(&insns[..1]);
         }
@@ -3854,6 +3940,9 @@ impl Emulator {
         if let Some(limit) = self.max_inst {
             let remaining = limit.saturating_sub(self.inst_count);
             if remaining < MAX_TB_INSNS as u64 {
+                if let Some(fault) = self.fetch_fault() {
+                    return self.deliver_fetch_fault(fault);
+                }
                 let insns = self.collect_translation_block().map_err(|e| {
                     self.metrics.decode_errors += 1;
                     self.trace.push(TraceEntry::DecodeError {
@@ -3886,6 +3975,12 @@ impl Emulator {
             return self.run_prepared_interpreted(&block);
         }
 
+        // Checked on a cache miss only: a cached block's page was executable
+        // when it was decoded, and unmapping or reprotecting it drops the
+        // block.
+        if let Some(fault) = self.fetch_fault() {
+            return self.deliver_fetch_fault(fault);
+        }
         let insns = self.collect_translation_block().map_err(|e| {
             self.metrics.decode_errors += 1;
             self.trace.push(TraceEntry::DecodeError {
@@ -4227,6 +4322,17 @@ impl Emulator {
                     HleResult::JumpTo(pc) => {
                         self.pc = pc;
                     }
+                    HleResult::Unimplemented(name) => {
+                        // The PC stays on the import, so a resume dispatches
+                        // it again. The call site is the guest instruction
+                        // that entered it: the call, or the PLT jump the
+                        // call went through.
+                        self.metrics.stop_pc = magic;
+                        break RunOutcome::Unimplemented {
+                            name,
+                            call_site: self.current_instruction_pc(),
+                        };
+                    }
                 }
                 // A stub that leaves a signal deliverable (a raise, a task
                 // switch to a task with one pending) delivers it before any
@@ -4342,7 +4448,7 @@ impl Emulator {
         self.metrics.reg_cache_hits = self.state.reg_cache_hits;
         self.metrics.reg_cache_misses = self.state.reg_cache_misses;
         if self.metrics.exit_reason.is_none() {
-            self.metrics.exit_reason = Some(match outcome {
+            self.metrics.exit_reason = Some(match &outcome {
                 RunOutcome::Halted | RunOutcome::ProcessExited => "halt".into(),
                 RunOutcome::SymGate => "sym_gate".into(),
                 RunOutcome::HitBudget => "max_inst".into(),
@@ -4352,6 +4458,7 @@ impl Emulator {
                 RunOutcome::HitBreakpoint(pc) => format!("breakpoint:0x{pc:x}"),
                 RunOutcome::Stepped => "stepped".into(),
                 RunOutcome::HitWatchpoint(hit) => format!("watchpoint:0x{:x}", hit.address),
+                RunOutcome::Unimplemented { name, .. } => format!("unimplemented:{name}"),
             });
         }
         tracing::info!(
@@ -4468,7 +4575,7 @@ impl InstructionShape {
 /// [`Emulator::run_until_pc`]) stopped -- distinct, reported outcomes so a
 /// caller (e.g. `fission-dir`'s "call one function" driver) never has to
 /// guess or silently coerce a non-`Returned` stop into a pass/fail.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunOutcome {
     /// `stop_pc` (from [`Emulator::run_until_pc`]) was reached.
     Returned,
@@ -4497,6 +4604,12 @@ pub enum RunOutcome {
     /// A watched memory range was accessed. Details in
     /// [`Emulator::last_watch_hit`].
     HitWatchpoint(WatchHit),
+    /// With [`Emulator::set_strict_hle`] on, the program called an import no
+    /// stub answers. The machine is stopped at the import (`pc`), before
+    /// anything ran for it; `call_site` is the guest instruction that
+    /// transferred control there (the call, or the PLT jump it went
+    /// through).
+    Unimplemented { name: String, call_site: u64 },
 }
 
 /// Why [`Emulator::ttd_seek`] declined to restore a step. A seek returns `Ok`

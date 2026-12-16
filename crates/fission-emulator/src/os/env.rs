@@ -17,6 +17,10 @@ pub enum HleResult {
     Halt(u32),
     /// Jump to `pc` without popping a return address (e.g. `__libc_start_main` → main).
     JumpTo(u64),
+    /// No stub answers the named import and strict HLE is on
+    /// ([`Emulator::set_strict_hle`]): the handler changed nothing, and the
+    /// run stops at the import instead of making up a return value.
+    Unimplemented(String),
 }
 
 /// Abstraction over an OS execution environment.

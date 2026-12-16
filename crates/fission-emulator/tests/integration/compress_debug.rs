@@ -43,11 +43,11 @@ fn launch_compress(args: &[&str], stdin: Option<&[u8]>) -> Emulator {
 }
 
 #[test]
-#[ignore = "needs PR A stubs"]
 fn long_name_crashes_with_sigsegv() {
     let name = "A".repeat(1500);
     let mut emu = launch_compress(&[&name], None);
     emu.max_inst = Some(5_000_000);
+    emu.set_strict_hle(true);
     emu.run().unwrap();
     assert_eq!(
         emu.metrics.hle_miss_total(),
@@ -60,11 +60,11 @@ fn long_name_crashes_with_sigsegv() {
 }
 
 #[test]
-#[ignore = "needs PR A stubs"]
 fn name_of_900_exits_1_with_message() {
     let name = "A".repeat(900);
     let mut emu = launch_compress(&[&name], None);
     emu.max_inst = Some(5_000_000);
+    emu.set_strict_hle(true);
     emu.run().unwrap();
     assert_eq!(
         emu.metrics.hle_miss_total(),

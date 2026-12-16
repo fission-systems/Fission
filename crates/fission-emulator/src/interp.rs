@@ -1412,6 +1412,11 @@ impl Emulator {
             }
             HleResult::JumpTo(pc) => self.pc_override = Some(pc),
             HleResult::Continue => {}
+            // Only an import dispatch answers this; a syscall or userop that
+            // did would leave the instruction half-run, so it is an error.
+            HleResult::Unimplemented(name) => {
+                anyhow::bail!("no handler for `{name}` in {userop_name}")
+            }
         }
         Ok(())
     }

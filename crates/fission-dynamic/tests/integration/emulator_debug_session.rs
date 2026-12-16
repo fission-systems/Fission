@@ -230,10 +230,11 @@ fn a_failed_step_over_leaves_no_breakpoint_behind() {
     backend.launch(&fixture(), &[]).expect("launch");
     let pc = walk_to_a_call(&mut backend).address;
 
-    // A direct call whose target nothing maps: `call rel32` to 0x7000_0000_0000.
-    let unmapped: u64 = 0x7000_0000_0000;
-    assert!(backend.read_memory(unmapped, 1).is_err());
-    let rel = (unmapped as i64 - (pc as i64 + 5)) as i32;
+    // A direct call to bytes that do not decode (`push es`, invalid in 64-bit
+    // mode) just past it: the run fails inside the callee. (A callee nothing
+    // maps is no longer a failure: the guest gets SIGSEGV, as on Linux.)
+    let target = pc + 16;
+    let rel = (target as i64 - (pc as i64 + 5)) as i32;
     let mut call = vec![0xE8];
     call.extend_from_slice(&rel.to_le_bytes());
     // The code page is read-only to the guest; this is the test planting an
@@ -245,8 +246,11 @@ fn a_failed_step_over_leaves_no_breakpoint_behind() {
         emu.state
             .write_space(ram, pc, &call)
             .expect("patch the call");
+        emu.state
+            .write_space(ram, target, &[0x06, 0x06])
+            .expect("patch the callee");
         emu.state.enforce_page_faults = enforce;
-        emu.invalidate_translations(pc, call.len());
+        emu.invalidate_translations(pc, 18);
     }
     let shape = backend
         .emulator
@@ -266,7 +270,7 @@ fn a_failed_step_over_leaves_no_breakpoint_behind() {
     let result = backend.step_over();
     assert!(
         result.is_err(),
-        "a call into unmapped memory completed: {result:?}"
+        "a call into undecodable code completed: {result:?}"
     );
     assert!(
         !breakpoints(&backend).contains(&fall_through),
@@ -741,4 +745,73 @@ fn set_registers_atomic_failure_and_ttd_future_invalidation_after_rewind() {
         ttd.get_snapshot(max_recorded).is_none(),
         "stale snapshot at step {max_recorded} survived invalidation"
     );
+}
+
+/// A debug session stops at a call no stub answers, names it, and stops at
+/// it again on the next `continue` instead of making up a return value.
+#[test]
+fn backend_stop_reason_names_unimplemented_call() {
+    use fission_dynamic::debug::session_json::event_json;
+    use fission_dynamic::debug::types::DebugEvent;
+    const MISSING: &str = "no_such_libc_function";
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/testdata/x64_dyn_puts.elf"
+    );
+    let mut backend = EmulatorBackend::new();
+    backend.launch(fixture, &[]).expect("launch");
+    // No stub answers the program's `puts` once it is renamed.
+    let emu = backend.emulator.as_mut().expect("emulator");
+    let slot = emu
+        .binary
+        .inner()
+        .iat_symbols
+        .iter()
+        .find(|(_, name)| name.as_str() == "puts")
+        .map(|(slot, _)| *slot)
+        .expect("puts import");
+    emu.binary
+        .inner_mut()
+        .iat_symbols
+        .insert(slot, MISSING.to_string());
+    drain_events(&mut backend);
+
+    backend.continue_execution().expect("continue");
+    assert_eq!(
+        backend.stop_reason().as_deref(),
+        Some("unimplemented:no_such_libc_function")
+    );
+    let events = drain_events(&mut backend);
+    let call = events
+        .iter()
+        .find(|e| matches!(e, DebugEvent::UnimplementedCall { .. }))
+        .unwrap_or_else(|| panic!("no unimplemented_call event in {events:?}"));
+    let json = event_json(call);
+    assert_eq!(json["event"], "unimplemented_call");
+    assert_eq!(json["name"], MISSING);
+    // The PLT jump the call went through (`objdump -d`: `puts@plt`).
+    assert_eq!(json["address"], "0x1001490");
+
+    backend.continue_execution().expect("continue again");
+    assert_eq!(
+        backend.stop_reason().as_deref(),
+        Some("unimplemented:no_such_libc_function"),
+        "the same call stops again"
+    );
+}
+
+/// A return through an overwritten return address ends the session with
+/// `SIGSEGV`, as the program does natively, not with an emulator error.
+#[test]
+fn backend_stop_reason_is_sigsegv_after_a_fetch_fault() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/testdata/compress_o2_stripped.elf"
+    );
+    let mut backend = EmulatorBackend::new();
+    backend
+        .launch(fixture, &["A".repeat(1500)])
+        .expect("launch");
+    backend.continue_execution().expect("continue");
+    assert_eq!(backend.stop_reason().as_deref(), Some("signal:11"));
 }

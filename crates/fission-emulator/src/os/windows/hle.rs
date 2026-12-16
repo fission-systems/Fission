@@ -1147,6 +1147,9 @@ impl OsEnvironment for WindowsEnv {
                         }
                         None => false,
                     };
+                if !handled && emu.strict_hle() {
+                    return Ok(HleResult::Unimplemented(func_name.to_string()));
+                }
                 if !handled {
                     emu.metrics.note_hle_miss(func_name);
                     if self.stack_cleanup_unknown(emu, func_name) {

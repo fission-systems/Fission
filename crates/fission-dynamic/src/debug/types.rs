@@ -186,6 +186,13 @@ pub enum DebugEvent {
     },
     /// Debug string output from the target process
     OutputString { message: String },
+    /// The program called a library function the emulator has no stub for,
+    /// and the session stopped there rather than make up its result.
+    UnimplementedCall {
+        name: String,
+        /// The guest instruction that transferred control to the import.
+        address: u64,
+    },
 }
 
 /// Hardware breakpoint kind (x86 debug register configuration).
@@ -434,6 +441,7 @@ pub fn stop_reason_for_event(event: &DebugEvent) -> String {
         DebugEvent::SingleStep { .. } => "stepped".into(),
         DebugEvent::Exception { code, .. } => format!("exception:0x{code:08x}"),
         DebugEvent::OutputString { .. } => "output".into(),
+        DebugEvent::UnimplementedCall { name, .. } => format!("unimplemented:{name}"),
     }
 }
 
@@ -645,6 +653,13 @@ mod thread_selection_tests {
                 first_chance: false
             }),
             "exception:0xc0000005"
+        );
+        assert_eq!(
+            stop_reason_for_event(&DebugEvent::UnimplementedCall {
+                name: "fork".into(),
+                address: 0x1000,
+            }),
+            "unimplemented:fork"
         );
     }
 }
