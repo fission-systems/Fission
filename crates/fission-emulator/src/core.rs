@@ -234,6 +234,11 @@ pub struct Emulator {
     /// TTD seek keeps the same address.
     pub(crate) errno_cell: Option<u64>,
 
+    /// Guest address of the block holding the Linux standard-stream `FILE`
+    /// objects, allocated by [`crate::os::linux::LinuxStdio`]. Captured with
+    /// the guest runtime state like `errno_cell`.
+    pub(crate) stdio_block: Option<u64>,
+
     /// Memory ranges the run loop stops on. See [`Self::set_watchpoint`].
     watchpoints: Vec<Watchpoint>,
     /// The access that tripped a watchpoint, waiting for the run loop to see
@@ -650,6 +655,7 @@ impl Emulator {
             exit_code: None,
             scratch: None,
             errno_cell: None,
+            stdio_block: None,
             watchpoints: Vec::new(),
             watch_hit: None,
             current_insn_pc: 0,
@@ -855,6 +861,7 @@ impl Emulator {
         }
 
         self.image_info = Some(info);
+        crate::os::linux::LinuxStdio::bind_data_imports(self)?;
         Ok(())
     }
 

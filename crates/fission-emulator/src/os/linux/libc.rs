@@ -417,7 +417,7 @@ fn read_path_arg(emu: &mut Emulator, arg: usize) -> Result<Option<String>> {
     Ok(Some(name))
 }
 
-fn fail(emu: &mut Emulator, errno: i32) -> Result<HleResult> {
+pub(crate) fn fail(emu: &mut Emulator, errno: i32) -> Result<HleResult> {
     emu.set_errno(errno)?;
     emu.write_return_val(u64::MAX)?;
     Ok(HleResult::Continue)

@@ -4,6 +4,7 @@ pub mod image_info;
 pub mod libc;
 pub mod loader;
 pub mod signal;
+pub mod stdio;
 pub mod syscall;
 pub mod syscall_abi;
 pub mod syscall_conv;
@@ -12,6 +13,7 @@ pub mod task;
 pub use dynlink::{DynlinkInfo, DynlinkMode};
 pub use image_info::{ImageInfo, ProcessArgs};
 pub use signal::{DeliverResult, SigAction, SignalState};
+pub use stdio::LinuxStdio;
 pub use task::{GuestProcessIdentity, GuestProcessLifecycle, LinuxProcessCapabilities};
 
 use crate::core::Emulator;
@@ -85,6 +87,12 @@ impl LinuxEnv {
         simos.register_procedure("strtol", Box::new(libc::Strtol));
         simos.register_procedure("isatty", Box::new(libc::Isatty));
         simos.register_procedure("signal", Box::new(libc::Signal));
+        simos.register_procedure("fprintf", Box::new(stdio::Fprintf));
+        simos.register_procedure("fwrite", Box::new(stdio::Fwrite));
+        simos.register_procedure("putc", Box::new(stdio::Fputc));
+        simos.register_procedure("fputc", Box::new(stdio::Fputc));
+        simos.register_procedure("fflush", Box::new(stdio::Fflush));
+        simos.register_procedure("perror", Box::new(stdio::Perror));
         simos.register_procedure("memcmp", Box::new(libc::Memcmp));
         // Clang lowers `memcmp(...) == 0` to `bcmp`, whose contract is only
         // zero vs non-zero; memcmp's answer satisfies it.
