@@ -1,9 +1,14 @@
 use crate::HashSet;
 use crate::prelude::*;
 
-/// Simplifies floating-point comparison expressions by ignoring redundant NaN checks (RuleIgnoreNan).
-/// - `!__isnan(x) && (x < y)` -> `x < y`
-/// - `__isnan(x) || (x != y)` -> `x != y`
+/// Simplifies floating-point comparison expressions by removing NaN guards
+/// only when the guarded comparison already has the same NaN behavior.
+///
+/// - `!__isnan(x) && (x < y)` -> `x < y` (ordered compares are false on NaN)
+/// - `!__isnan(x) && (x != y)` is left alone (`!=` is true on NaN)
+/// - `__isnan(x) || (x != y)` -> `x != y` (`!=` is unordered-true)
+/// - `__isnan(x) || (x < y)` is left alone (`<` is false on NaN, the guard
+///   makes the whole expression true)
 pub fn apply_ignore_nan_pass(func: &mut PreHirFunction) -> bool {
     let mut changed = false;
     for stmt in &mut func.body {
@@ -58,8 +63,10 @@ fn get_negated_isnan_var(expr: &PreHirExpr) -> Option<&str> {
 /// `PF` has one use in each of the other two, so it inlines, and every
 /// comparison that survives to the emitted C carries its own
 /// `__isnan(a) || __isnan(b)`.  A five-node source range check comes out
-/// holding eleven `||`s.  Ghidra, IDA and Binary Ninja all drop the unordered
-/// case at exactly this point and print the bare comparison; so do we.
+/// holding eleven `||`s.  Dropping the unordered case would change IEEE
+/// behavior (e.g. `isnan(x) || x < 1.0` is true for NaN while `x < 1.0` is
+/// false), so only `!=` -- which is already unordered-true -- may lose its
+/// guard.
 ///
 /// `PF` read on its own is left alone -- that is a real `jp`/`jnp` NaN test,
 /// not this idiom.
@@ -87,22 +94,6 @@ fn strip_casts(expr: &PreHirExpr) -> &PreHirExpr {
     }
 }
 
-fn is_comparison_op(op: PreHirBinaryOp) -> bool {
-    matches!(
-        op,
-        PreHirBinaryOp::Eq
-            | PreHirBinaryOp::Ne
-            | PreHirBinaryOp::Lt
-            | PreHirBinaryOp::Le
-            | PreHirBinaryOp::Gt
-            | PreHirBinaryOp::Ge
-            | PreHirBinaryOp::SLt
-            | PreHirBinaryOp::SLe
-            | PreHirBinaryOp::SGt
-            | PreHirBinaryOp::SGe
-    )
-}
-
 /// Structural match that ignores the width a cast claims and the type a
 /// constant carries.  `nan(0)` and the `0` in `x f> 0` are the same operand
 /// even though the guard reads it as a double and the compare as a float.
@@ -113,10 +104,48 @@ fn same_operand(a: &PreHirExpr, b: &PreHirExpr) -> bool {
     }
 }
 
-/// `(nan(a) || nan(b)) | (a CMP b)` -> `a CMP b`.
+/// Whether evaluating `expr` has no effects and reads no memory a guard
+/// removal could newly evaluate or skip.
+fn is_nan_fold_effect_free(expr: &PreHirExpr) -> bool {
+    match expr {
+        PreHirExpr::Var(_)
+        | PreHirExpr::AddressOfGlobal(_)
+        | PreHirExpr::AddressOfLocal(_)
+        | PreHirExpr::Const(_, _) => true,
+        PreHirExpr::Cast { expr, .. } | PreHirExpr::Unary { expr, .. } => {
+            is_nan_fold_effect_free(expr)
+        }
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            is_nan_fold_effect_free(lhs) && is_nan_fold_effect_free(rhs)
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            is_nan_fold_effect_free(cond)
+                && is_nan_fold_effect_free(then_expr)
+                && is_nan_fold_effect_free(else_expr)
+        }
+        // `__isnan` itself is a pure probe of its operand.
+        PreHirExpr::Call { target, args, .. } if target == "__isnan" => {
+            args.iter().all(is_nan_fold_effect_free)
+        }
+        PreHirExpr::Call { .. }
+        | PreHirExpr::Load { .. }
+        | PreHirExpr::PtrOffset { .. }
+        | PreHirExpr::Index { .. }
+        | PreHirExpr::FieldAccess { .. }
+        | PreHirExpr::AggregateCopy { .. } => false,
+    }
+}
+
+/// `(nan(a) || nan(b)) | (a != b)` -> `a != b`.
 ///
-/// Every operand the guard tests has to appear in the comparison, so a genuine
-/// `isnan(x) || (y < z)` over unrelated values is left alone.
+/// Every operand the guard tests has to appear in the comparison, and only
+/// `!=` is unordered-true, so `isnan(a) || a < b` and friends are left alone:
+/// removing the guard would turn a NaN-true expression into false.
 fn fold_unordered_compare(expr: &PreHirExpr) -> Option<PreHirExpr> {
     let PreHirExpr::Binary {
         op: PreHirBinaryOp::LogicalOr | PreHirBinaryOp::Or,
@@ -133,7 +162,7 @@ fn fold_unordered_compare(expr: &PreHirExpr) -> Option<PreHirExpr> {
             continue;
         }
         let PreHirExpr::Binary {
-            op: cmp_op,
+            op: PreHirBinaryOp::Ne,
             lhs: cmp_lhs,
             rhs: cmp_rhs,
             ..
@@ -141,7 +170,7 @@ fn fold_unordered_compare(expr: &PreHirExpr) -> Option<PreHirExpr> {
         else {
             continue;
         };
-        if !is_comparison_op(*cmp_op) {
+        if !is_nan_fold_effect_free(other) {
             continue;
         }
         let operands = [&**cmp_lhs, &**cmp_rhs];
@@ -155,34 +184,34 @@ fn fold_unordered_compare(expr: &PreHirExpr) -> Option<PreHirExpr> {
     None
 }
 
-fn contains_comparison_involving(expr: &PreHirExpr, var_name: &str) -> bool {
-    match expr {
-        PreHirExpr::Binary { op, lhs, rhs, .. } => {
-            if matches!(
-                op,
-                PreHirBinaryOp::Eq
-                    | PreHirBinaryOp::Ne
-                    | PreHirBinaryOp::Lt
-                    | PreHirBinaryOp::Le
-                    | PreHirBinaryOp::Gt
-                    | PreHirBinaryOp::Ge
-                    | PreHirBinaryOp::SLt
-                    | PreHirBinaryOp::SLe
-                    | PreHirBinaryOp::SGt
-                    | PreHirBinaryOp::SGe
-            ) {
-                if get_var_name(lhs) == Some(var_name) || get_var_name(rhs) == Some(var_name) {
-                    return true;
-                }
-            }
-            if matches!(op, PreHirBinaryOp::LogicalAnd | PreHirBinaryOp::LogicalOr) {
-                return contains_comparison_involving(lhs, var_name)
-                    || contains_comparison_involving(rhs, var_name);
-            }
-        }
-        _ => {}
-    }
-    false
+/// Whether `operand` is a direct comparison involving `var_name` whose result
+/// on NaN matches what removing the guard needs.
+fn operand_is_comparison_involving_var(
+    operand: &PreHirExpr,
+    var_name: &str,
+    accepts: fn(PreHirBinaryOp) -> bool,
+) -> bool {
+    let PreHirExpr::Binary { op, lhs, rhs, .. } = operand else {
+        return false;
+    };
+    accepts(*op) && (get_var_name(lhs) == Some(var_name) || get_var_name(rhs) == Some(var_name))
+}
+
+/// Ordered comparisons are false when either operand is NaN.
+fn ordered_nan_false(op: PreHirBinaryOp) -> bool {
+    matches!(
+        op,
+        PreHirBinaryOp::Eq
+            | PreHirBinaryOp::Lt
+            | PreHirBinaryOp::Le
+            | PreHirBinaryOp::Gt
+            | PreHirBinaryOp::Ge
+    )
+}
+
+/// `!=` is the one C comparison that is true when an operand is NaN.
+fn unordered_nan_true(op: PreHirBinaryOp) -> bool {
+    matches!(op, PreHirBinaryOp::Ne)
 }
 
 fn collect_and_operands(expr: &PreHirExpr, operands: &mut Vec<PreHirExpr>) {
@@ -302,17 +331,31 @@ fn visit_expr(expr: &mut PreHirExpr) -> bool {
             let mut to_remove = HashSet::default();
             for (idx, operand) in operands.iter().enumerate() {
                 if let Some(var_name) = get_negated_isnan_var(operand) {
-                    // Check if any OTHER operand contains a comparison involving var_name
-                    let has_comparison = operands.iter().enumerate().any(|(o_idx, o_operand)| {
-                        o_idx != idx && contains_comparison_involving(o_operand, var_name)
-                    });
-                    if has_comparison {
+                    // `!isnan(x) && (x < y)` is `x < y`: an ordered compare is
+                    // false on NaN, matching the guard. A `!=` compare is
+                    // true on NaN, so that guard must stay.
+                    let has_ordered_comparison =
+                        operands.iter().enumerate().any(|(o_idx, o_operand)| {
+                            o_idx != idx
+                                && operand_is_comparison_involving_var(
+                                    o_operand,
+                                    var_name,
+                                    ordered_nan_false,
+                                )
+                        });
+                    if has_ordered_comparison {
                         to_remove.insert(idx);
                     }
                 }
             }
-
-            if !to_remove.is_empty() {
+            if !to_remove.is_empty()
+                && to_remove.len() < operands.len()
+                && operands
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, _)| !to_remove.contains(idx))
+                    .all(|(_, operand)| is_nan_fold_effect_free(operand))
+            {
                 let mut new_operands = Vec::new();
                 for (idx, operand) in operands.into_iter().enumerate() {
                     if !to_remove.contains(&idx) {
@@ -329,17 +372,31 @@ fn visit_expr(expr: &mut PreHirExpr) -> bool {
             let mut to_remove = HashSet::default();
             for (idx, operand) in operands.iter().enumerate() {
                 if let Some(var_name) = get_isnan_var(operand) {
-                    // Check if any OTHER operand contains a comparison involving var_name
-                    let has_comparison = operands.iter().enumerate().any(|(o_idx, o_operand)| {
-                        o_idx != idx && contains_comparison_involving(o_operand, var_name)
-                    });
-                    if has_comparison {
+                    // `isnan(x) || (x != y)` is `x != y`, because `!=` is
+                    // true on NaN. For `<`, `==`, ... the guard is the only
+                    // operand that is true on NaN, so it must stay.
+                    let has_unordered_true_comparison =
+                        operands.iter().enumerate().any(|(o_idx, o_operand)| {
+                            o_idx != idx
+                                && operand_is_comparison_involving_var(
+                                    o_operand,
+                                    var_name,
+                                    unordered_nan_true,
+                                )
+                        });
+                    if has_unordered_true_comparison {
                         to_remove.insert(idx);
                     }
                 }
             }
-
-            if !to_remove.is_empty() {
+            if !to_remove.is_empty()
+                && to_remove.len() < operands.len()
+                && operands
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, _)| !to_remove.contains(idx))
+                    .all(|(_, operand)| is_nan_fold_effect_free(operand))
+            {
                 let mut new_operands = Vec::new();
                 for (idx, operand) in operands.into_iter().enumerate() {
                     if !to_remove.contains(&idx) {
@@ -447,4 +504,132 @@ fn visit_stmt(stmt: &mut PreHirStmt) -> bool {
         _ => {}
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn f32_ty() -> NirType {
+        NirType::Float { bits: 32 }
+    }
+
+    fn bool_ty() -> NirType {
+        NirType::Bool
+    }
+
+    fn isnan(x: &str) -> PreHirExpr {
+        PreHirExpr::Call {
+            origin: None,
+            target: "__isnan".to_string(),
+            args: vec![PreHirExpr::Var(x.to_string())],
+            ty: bool_ty(),
+        }
+    }
+
+    fn not_isnan(x: &str) -> PreHirExpr {
+        PreHirExpr::Unary {
+            op: PreHirUnaryOp::Not,
+            expr: Box::new(isnan(x)),
+            ty: bool_ty(),
+        }
+    }
+
+    fn cmp(op: PreHirBinaryOp, x: &str) -> PreHirExpr {
+        PreHirExpr::Binary {
+            op,
+            lhs: Box::new(PreHirExpr::Var(x.to_string())),
+            rhs: Box::new(PreHirExpr::Const(1, f32_ty())),
+            ty: bool_ty(),
+        }
+    }
+
+    fn logical(op: PreHirBinaryOp, lhs: PreHirExpr, rhs: PreHirExpr) -> PreHirExpr {
+        PreHirExpr::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+            ty: bool_ty(),
+        }
+    }
+
+    fn run_on(rhs: PreHirExpr) -> (bool, PreHirExpr) {
+        let mut func = PreHirFunction {
+            name: "nan_guard".to_string(),
+            body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
+                lhs: PreHirLValue::Var("res".to_string()),
+                rhs,
+            }],
+            ..Default::default()
+        };
+        let changed = apply_ignore_nan_pass(&mut func);
+        let PreHirStmt::Assign { rhs, .. } = func.body.remove(0) else {
+            unreachable!()
+        };
+        (changed, rhs)
+    }
+
+    #[test]
+    fn keeps_unordered_predicate_for_ordered_comparisons() {
+        // isnan(x) || x < 1.0 is true for NaN; x < 1.0 is false.
+        let guarded = logical(
+            PreHirBinaryOp::LogicalOr,
+            isnan("x"),
+            cmp(PreHirBinaryOp::Lt, "x"),
+        );
+        assert!(fold_unordered_compare(&guarded).is_none());
+        let (changed, after) = run_on(guarded.clone());
+        assert!(!changed);
+        assert_eq!(after, guarded);
+
+        // !isnan(x) && x != 1.0 is false for NaN; x != 1.0 is true.
+        let and_not = logical(
+            PreHirBinaryOp::LogicalAnd,
+            not_isnan("x"),
+            cmp(PreHirBinaryOp::Ne, "x"),
+        );
+        let (changed, after) = run_on(and_not.clone());
+        assert!(!changed);
+        assert_eq!(after, and_not);
+    }
+
+    #[test]
+    fn removes_only_nan_guards_the_comparison_already_preserves() {
+        let ordered = cmp(PreHirBinaryOp::Lt, "x");
+        let (changed, after) = run_on(logical(
+            PreHirBinaryOp::LogicalAnd,
+            not_isnan("x"),
+            ordered.clone(),
+        ));
+        assert!(changed);
+        assert_eq!(after, ordered);
+
+        let unordered = cmp(PreHirBinaryOp::Ne, "x");
+        let (changed, after) = run_on(logical(
+            PreHirBinaryOp::LogicalOr,
+            isnan("x"),
+            unordered.clone(),
+        ));
+        assert!(changed);
+        assert_eq!(after, unordered);
+    }
+
+    #[test]
+    fn keeps_guard_when_removal_would_evaluate_a_side_effecting_operand() {
+        let call = PreHirExpr::Call {
+            origin: None,
+            target: "probe".to_string(),
+            args: vec![],
+            ty: bool_ty(),
+        };
+        let guarded = logical(
+            PreHirBinaryOp::LogicalAnd,
+            logical(PreHirBinaryOp::LogicalAnd, not_isnan("x"), call),
+            cmp(PreHirBinaryOp::Lt, "x"),
+        );
+        let (changed, after) = run_on(guarded.clone());
+        assert!(!changed);
+        assert_eq!(after, guarded);
+    }
 }

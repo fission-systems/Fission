@@ -263,6 +263,12 @@ fn strip_redundant_casts_in_expr_with_context(
 }
 
 pub fn collapse_trivial_pointer_alias_bindings(func: &mut PreHirFunction) -> bool {
+    let declared: HashSet<String> = func
+        .params
+        .iter()
+        .chain(func.locals.iter())
+        .map(|binding| binding.name.clone())
+        .collect();
     let mut aliases = HashMap::<String, PreHirExpr>::default();
     for binding in &func.locals {
         if !matches!(binding.ty, NirType::Ptr(_)) {
@@ -280,6 +286,18 @@ pub fn collapse_trivial_pointer_alias_bindings(func: &mut PreHirFunction) -> boo
         if expr_mentions_var(&replacement, &binding.name)
             || expr_has_side_effects(&replacement)
             || var_is_assigned_in_stmts(&func.body, &binding.name)
+            || pointer_var_is_address_taken(func, &binding.name)
+        {
+            continue;
+        }
+        // `q = p` snapshots the value of `p` at initialization. Substituting
+        // `p` for later uses of `q` is only valid when `p` cannot change after
+        // that snapshot: it is a declared local/formal, never reassigned in
+        // the function body, and its address is not exposed.
+        if let Some(source) = pointer_alias_source_var(&replacement)
+            && (!declared.contains(source)
+                || var_is_assigned_in_stmts(&func.body, source)
+                || pointer_var_is_address_taken(func, source))
         {
             continue;
         }
@@ -292,6 +310,21 @@ pub fn collapse_trivial_pointer_alias_bindings(func: &mut PreHirFunction) -> boo
     if aliases.is_empty() {
         return false;
     }
+
+    // Resolve alias chains (`q = p; p = base`) to their final stable source
+    // before rewriting, so replacement order cannot leave a reference to a
+    // binding that is about to be removed.
+    let alias_names: Vec<String> = aliases.keys().cloned().collect();
+    let mut resolved = HashMap::<String, PreHirExpr>::default();
+    for name in alias_names {
+        if let Some(replacement) = resolve_pointer_alias_replacement(&name, &aliases) {
+            resolved.insert(name, replacement);
+        }
+    }
+    if resolved.is_empty() {
+        return false;
+    }
+    let aliases = resolved;
 
     for (name, replacement) in &aliases {
         for stmt in &mut func.body {
@@ -310,6 +343,145 @@ pub fn collapse_trivial_pointer_alias_bindings(func: &mut PreHirFunction) -> boo
     func.locals
         .retain(|binding| !aliases.contains_key(&binding.name));
     before != func.locals.len()
+}
+
+fn pointer_alias_source_var(replacement: &PreHirExpr) -> Option<&str> {
+    match replacement {
+        PreHirExpr::Var(name) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+fn resolve_pointer_alias_replacement(
+    name: &str,
+    aliases: &HashMap<String, PreHirExpr>,
+) -> Option<PreHirExpr> {
+    let mut seen = HashSet::default();
+    seen.insert(name.to_string());
+    let mut current = aliases.get(name)?.clone();
+    while let PreHirExpr::Var(next) = &current
+        && aliases.contains_key(next)
+    {
+        if !seen.insert(next.clone()) {
+            return None;
+        }
+        current = aliases.get(next)?.clone();
+    }
+    Some(current)
+}
+
+fn pointer_var_is_address_taken(func: &PreHirFunction, name: &str) -> bool {
+    func.body
+        .iter()
+        .any(|stmt| stmt_takes_address_of_var(stmt, name))
+        || func.locals.iter().any(|binding| {
+            binding
+                .initializer
+                .as_ref()
+                .is_some_and(|initializer| expr_takes_address_of_var(initializer, name))
+        })
+        || func.params.iter().any(|binding| {
+            binding
+                .initializer
+                .as_ref()
+                .is_some_and(|initializer| expr_takes_address_of_var(initializer, name))
+        })
+}
+
+fn stmt_takes_address_of_var(stmt: &PreHirStmt, name: &str) -> bool {
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            lvalue_takes_address_of_var(lhs, name) || expr_takes_address_of_var(rhs, name)
+        }
+        PreHirStmt::Expr(expr, _)
+        | PreHirStmt::Return(Some(expr), _)
+        | PreHirStmt::VaStart { va_list: expr, .. } => expr_takes_address_of_var(expr, name),
+        PreHirStmt::Block(body)
+        | PreHirStmt::While { body, .. }
+        | PreHirStmt::DoWhile { body, .. }
+        | PreHirStmt::For { body, .. } => body
+            .iter()
+            .any(|stmt| stmt_takes_address_of_var(stmt, name)),
+        PreHirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_takes_address_of_var(cond, name)
+                || then_body
+                    .iter()
+                    .any(|stmt| stmt_takes_address_of_var(stmt, name))
+                || else_body
+                    .iter()
+                    .any(|stmt| stmt_takes_address_of_var(stmt, name))
+        }
+        PreHirStmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            expr_takes_address_of_var(expr, name)
+                || cases.iter().any(|case| {
+                    case.body
+                        .iter()
+                        .any(|stmt| stmt_takes_address_of_var(stmt, name))
+                })
+                || default
+                    .iter()
+                    .any(|stmt| stmt_takes_address_of_var(stmt, name))
+        }
+        PreHirStmt::Return(None, _)
+        | PreHirStmt::Label(_)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => false,
+    }
+}
+
+fn lvalue_takes_address_of_var(lhs: &PreHirLValue, name: &str) -> bool {
+    match lhs {
+        PreHirLValue::Var(_) => false,
+        PreHirLValue::Deref { ptr, .. } => expr_takes_address_of_var(ptr, name),
+        PreHirLValue::Index { base, index, .. } => {
+            expr_takes_address_of_var(base, name) || expr_takes_address_of_var(index, name)
+        }
+        PreHirLValue::FieldAccess { base, .. } => expr_takes_address_of_var(base, name),
+    }
+}
+
+fn expr_takes_address_of_var(expr: &PreHirExpr, name: &str) -> bool {
+    match expr {
+        PreHirExpr::AddressOfLocal(local) => local == name,
+        PreHirExpr::Var(_) | PreHirExpr::AddressOfGlobal(_) | PreHirExpr::Const(_, _) => false,
+        PreHirExpr::Cast { expr, .. } | PreHirExpr::Unary { expr, .. } => {
+            expr_takes_address_of_var(expr, name)
+        }
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            expr_takes_address_of_var(lhs, name) || expr_takes_address_of_var(rhs, name)
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            expr_takes_address_of_var(cond, name)
+                || expr_takes_address_of_var(then_expr, name)
+                || expr_takes_address_of_var(else_expr, name)
+        }
+        PreHirExpr::Call { args, .. } => {
+            args.iter().any(|arg| expr_takes_address_of_var(arg, name))
+        }
+        PreHirExpr::Load { ptr, .. }
+        | PreHirExpr::PtrOffset { base: ptr, .. }
+        | PreHirExpr::FieldAccess { base: ptr, .. }
+        | PreHirExpr::AggregateCopy { src: ptr, .. } => expr_takes_address_of_var(ptr, name),
+        PreHirExpr::Index { base, index, .. } => {
+            expr_takes_address_of_var(base, name) || expr_takes_address_of_var(index, name)
+        }
+    }
 }
 
 fn should_preserve_slot_alias_binding(func: &PreHirFunction, binding: &PreHirBinding) -> bool {
@@ -1852,5 +2024,107 @@ mod comparison_view_tests {
         assert_eq!(expr, chain);
         assert!(try_strip_outer_cast(&chain, &int(64, false), &types).is_none());
         assert!(try_strip_return_outer_cast(&chain, &int(64, false), &types).is_none());
+    }
+}
+
+#[cfg(test)]
+mod pointer_alias_snapshot_tests {
+    use super::*;
+
+    fn ptr_ty() -> NirType {
+        NirType::Ptr(Box::new(NirType::Int {
+            bits: 8,
+            signed: false,
+        }))
+    }
+
+    fn binding(name: &str, initializer: Option<PreHirExpr>) -> PreHirBinding {
+        PreHirBinding {
+            name: name.to_string(),
+            ty: ptr_ty(),
+            surface_type_name: None,
+            origin: None,
+            initializer,
+        }
+    }
+
+    fn load_use(name: &str) -> PreHirStmt {
+        PreHirStmt::Expr(
+            PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::Var(name.to_string())),
+                ty: NirType::Int {
+                    bits: 8,
+                    signed: false,
+                },
+            },
+            Default::default(),
+        )
+    }
+
+    #[test]
+    fn does_not_alias_a_pointer_whose_source_is_reassigned() {
+        let mut func = PreHirFunction {
+            name: "reassigned_source".to_string(),
+            params: vec![binding("p", None), binding("other", None)],
+            locals: vec![binding("q", Some(PreHirExpr::Var("p".to_string())))],
+            body: vec![
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("p".to_string()),
+                    rhs: PreHirExpr::Var("other".to_string()),
+                },
+                load_use("q"),
+            ],
+            ..Default::default()
+        };
+        assert!(!collapse_trivial_pointer_alias_bindings(&mut func));
+        assert!(func.locals.iter().any(|b| b.name == "q"));
+        assert!(matches!(
+            &func.body[1],
+            PreHirStmt::Expr(PreHirExpr::Load { ptr, .. }, _)
+                if matches!(ptr.as_ref(), PreHirExpr::Var(name) if name == "q")
+        ));
+    }
+
+    #[test]
+    fn aliases_a_stable_pointer_source() {
+        let mut func = PreHirFunction {
+            name: "stable_source".to_string(),
+            params: vec![binding("p", None)],
+            locals: vec![binding("q", Some(PreHirExpr::Var("p".to_string())))],
+            body: vec![load_use("q")],
+            ..Default::default()
+        };
+        assert!(collapse_trivial_pointer_alias_bindings(&mut func));
+        assert!(func.locals.iter().all(|b| b.name != "q"));
+        assert!(matches!(
+            &func.body[0],
+            PreHirStmt::Expr(PreHirExpr::Load { ptr, .. }, _)
+                if matches!(ptr.as_ref(), PreHirExpr::Var(name) if name == "p")
+        ));
+    }
+
+    #[test]
+    fn does_not_alias_a_pointer_whose_source_address_is_taken() {
+        let mut func = PreHirFunction {
+            name: "address_taken_source".to_string(),
+            params: vec![binding("p", None)],
+            locals: vec![binding("q", Some(PreHirExpr::Var("p".to_string())))],
+            body: vec![
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "escape".to_string(),
+                        args: vec![PreHirExpr::AddressOfLocal("p".to_string())],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
+                load_use("q"),
+            ],
+            ..Default::default()
+        };
+        assert!(!collapse_trivial_pointer_alias_bindings(&mut func));
+        assert!(func.locals.iter().any(|b| b.name == "q"));
     }
 }

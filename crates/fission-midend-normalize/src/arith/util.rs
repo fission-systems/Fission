@@ -44,25 +44,27 @@ pub fn is_full_mask_const(expr: &PreHirExpr, ty: &NirType) -> bool {
     full_mask_for_type(ty).is_some_and(|mask| mask == *value)
 }
 
-/// The operand an identity operation (`x + 0`, `x - 0`, `x * 1`) folds to,
-/// read at the operation's own result type.
+/// The operand an identity operation (`x + 0`, `x - 0`, `x * 1`, `x / 1`,
+/// `x << 0`, ...) folds to, read at the operation's own result type.
 ///
-/// The result type is how C reads the value. An operand of the other
-/// signedness at the same width keeps that reading only through a cast:
-/// `(uint)x - 0` typed `int` is a sign test's operand, and folding it to a
-/// bare `(uint)x` turns `x - 0 < 0` into a comparison that never holds.
+/// The result type is how C reads the value. An operand whose known integer
+/// type differs from the operation result in width or signedness keeps that
+/// reading only through a cast: `(uint)x - 0` typed `int` is a sign test's
+/// operand, and folding it to a bare `(uint)x` turns `x - 0 < 0` into a
+/// comparison that never holds; likewise a narrow operand folded into a wider
+/// result would change the extension later operators see.
 pub fn identity_operand(other: &PreHirExpr, ty: &NirType) -> PreHirExpr {
-    match (expr_type(other), ty) {
-        (
-            NirType::Int {
-                bits: other_bits,
-                signed: other_signed,
-            },
-            NirType::Int { bits, signed },
-        ) if other_bits == *bits && other_signed != *signed => PreHirExpr::Cast {
-            ty: ty.clone(),
-            expr: Box::new(other.clone()),
-        },
+    let other_ty = expr_type(other);
+    if other_ty == *ty || matches!(other_ty, NirType::Unknown) || matches!(ty, NirType::Unknown) {
+        return other.clone();
+    }
+    match (&other_ty, ty) {
+        (NirType::Bool | NirType::Int { .. }, NirType::Bool | NirType::Int { .. }) => {
+            PreHirExpr::Cast {
+                ty: ty.clone(),
+                expr: Box::new(other.clone()),
+            }
+        }
         _ => other.clone(),
     }
 }
