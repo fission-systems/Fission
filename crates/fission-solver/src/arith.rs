@@ -26,9 +26,10 @@
 //! would overflow ends the query as `Unknown`.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::ast::{SymExpr, SymNodeId};
+use crate::cnf::Lit;
 use crate::{ModelLookup, SatResult, Solver};
 
 /// An operation needed more than 128 bits.
@@ -415,6 +416,11 @@ pub struct ArithOutcome {
 
 /// The most SAT rounds one query may spend on theory lemmas and splits.
 pub const MAX_ROUNDS: usize = 4000;
+/// The most variables one equation system may introduce while its integer
+/// solutions are parametrised.
+const MAX_OMEGA_STEPS: usize = 200;
+/// The largest coefficient a cut may have, numerator or denominator.
+const MAX_CUT_NUMBER: i128 = 1_000_000;
 /// The most pivots one simplex call may make.
 const MAX_PIVOTS: usize = 200_000;
 
@@ -516,9 +522,24 @@ fn constraint(atom: &Atom, id: usize, truth: bool) -> R<Constraint> {
     })
 }
 
+/// `poly ≤ 0` holds at every integer point where the atoms (and truth values)
+/// in `reasons` hold.
+struct Cut {
+    poly: Poly,
+    reasons: Vec<Reason>,
+}
+
+#[allow(clippy::large_enum_variant)]
 enum Theory {
-    /// The relaxation is satisfiable: a value per variable.
-    Sat(Vec<Q>),
+    /// The relaxation is satisfiable: a value per variable, and, if some
+    /// integer is not integral, a linear form over the variables that must
+    /// be an integer and the fractional value it has here.
+    Sat {
+        values: Vec<Q>,
+        branch: Option<(Poly, Q)>,
+        /// A Gomory cut the point violates, when one was asked for.
+        cut: Option<Cut>,
+    },
     /// These atoms (with these truth values) cannot all hold.
     Conflict(Vec<Reason>),
 }
@@ -724,7 +745,25 @@ impl Simplex {
 }
 
 /// Is the conjunction of the constraints satisfiable over the reals?
+#[cfg(test)]
 fn solve_relaxation(variables: usize, constraints: &[Constraint]) -> R<Relaxed> {
+    Ok(relax(variables, constraints, None)?.0)
+}
+
+/// An inequality `poly ≤ 0` that every integer point satisfying the
+/// constraints (by index) satisfies, and the point at hand does not.
+struct RawCut {
+    poly: Poly,
+    reasons: Vec<usize>,
+}
+
+/// [`solve_relaxation`], and, when `integers` says which variables are
+/// integers, a Gomory cut that the point found violates.
+fn relax(
+    variables: usize,
+    constraints: &[Constraint],
+    integers: Option<&dyn Fn(u32) -> bool>,
+) -> R<(Relaxed, Option<RawCut>)> {
     let mut simplex = Simplex::new(variables);
     let mut slacks: BTreeMap<Vec<(u32, Q)>, usize> = BTreeMap::new();
     for c in constraints {
@@ -777,11 +816,23 @@ fn solve_relaxation(variables: usize, constraints: &[Constraint]) -> R<Relaxed> 
         if let Some(mut reasons) = result {
             reasons.sort_unstable();
             reasons.dedup();
-            return Ok(Relaxed::Conflict(reasons));
+            return Ok((Relaxed::Conflict(reasons), None));
         }
     }
     if let Some(reasons) = simplex.check()? {
-        return Ok(Relaxed::Conflict(reasons));
+        return Ok((Relaxed::Conflict(reasons), None));
+    }
+    if integers.is_some() {
+        // A vertex, for the cut; if that fails the point found stands.
+        let mut vertex = Simplex {
+            value: simplex.value.clone(),
+            lower: simplex.lower.clone(),
+            upper: simplex.upper.clone(),
+            rows: simplex.rows.clone(),
+        };
+        if anchor_free_variables(&mut vertex, variables).is_ok() {
+            simplex = vertex;
+        }
     }
     let delta = simplex.delta()?;
     let mut values = Vec::with_capacity(variables);
@@ -789,7 +840,184 @@ fn solve_relaxation(variables: usize, constraints: &[Constraint]) -> R<Relaxed> 
         let v = simplex.value[x];
         values.push(v.c.add(v.d.mul(delta)?)?);
     }
-    Ok(Relaxed::Sat(values))
+    let cut = match integers {
+        Some(integers) => {
+            // A cut that overflows is no cut: the caller branches instead.
+            gomory_cut(&simplex, variables, integers, &slacks).unwrap_or(None)
+        }
+        None => None,
+    };
+    Ok((Relaxed::Sat(values), cut))
+}
+
+/// Move the point to a vertex: bring each variable with no bound into the
+/// basis, in exchange for a row that has one, which that row's variable then
+/// sits at; then repair the other rows. Afterwards every nonbasic variable
+/// sits at a bound, where it can.
+fn anchor_free_variables(simplex: &mut Simplex, variables: usize) -> R<()> {
+    for _ in 0..4 * variables + 4 {
+        let free = (0..variables).find(|&x| {
+            simplex.rows[x].is_none()
+                && simplex.lower[x].is_none()
+                && simplex.upper[x].is_none()
+                && simplex
+                    .rows
+                    .iter()
+                    .flatten()
+                    .any(|row| row.get(&x).is_some())
+        });
+        let Some(free) = free else {
+            return Ok(());
+        };
+        let leaving = (0..simplex.rows.len()).find(|&basic| {
+            simplex.rows[basic]
+                .as_ref()
+                .is_some_and(|row| row.contains_key(&free))
+                && (simplex.lower[basic].is_some() || simplex.upper[basic].is_some())
+        });
+        let Some(leaving) = leaving else {
+            return Ok(());
+        };
+        let target = simplex.lower[leaving]
+            .or(simplex.upper[leaving])
+            .expect("a bound")
+            .value;
+        simplex.pivot_and_update(leaving, free, target)?;
+        if simplex.check()?.is_some() {
+            // Cannot happen -- the point was feasible -- but a cut is
+            // optional.
+            return Err(Overflow);
+        }
+    }
+    Ok(())
+}
+
+/// A Gomory mixed-integer cut from a row of the final tableau.
+///
+/// A basic integer variable `x` with a fractional value is `β + Σ ā·t` over
+/// the nonbasic variables, each of which sits at a bound and so is that bound
+/// plus (or minus) a non-negative `t`. When every nonbasic variable in the
+/// row is an integer -- a variable of the problem, or a row of integer
+/// variables, scaled to be integral -- and its bound an integer, the `t` are
+/// non-negative integers and `Σ gⱼ·tⱼ ≥ 1` holds at every integer point, where
+/// `gⱼ` come from the fractional parts of the row. The point at hand has every
+/// `t` zero, so it violates the cut. The bounds the row used are its reasons.
+fn gomory_cut(
+    simplex: &Simplex,
+    variables: usize,
+    integers: &dyn Fn(u32) -> bool,
+    slacks: &BTreeMap<Vec<(u32, Q)>, usize>,
+) -> R<Option<RawCut>> {
+    let keys: BTreeMap<usize, &Vec<(u32, Q)>> = slacks.iter().map(|(k, &v)| (v, k)).collect();
+    let mut best: Option<(Q, RawCut)> = None;
+    'rows: for basic in 0..variables {
+        let Some(row) = simplex.rows[basic].as_ref() else {
+            continue;
+        };
+        let value = simplex.value[basic];
+        if !integers(basic as u32) || !value.d.is_zero() || value.c.is_integer() {
+            continue;
+        }
+        let f0 = value.c.sub(Q::int(value.c.floor()))?;
+        let mut poly = Poly::constant(Q::ONE);
+        let mut reasons = Vec::new();
+        for (&j, &a) in row {
+            // x_j (scaled to an integer) and its scale.
+            let (form, scale): (Poly, i128) = if j < variables {
+                if !integers(j as u32) {
+                    continue 'rows;
+                }
+                (Poly::var(j as u32), 1)
+            } else {
+                let Some(key) = keys.get(&j) else {
+                    continue 'rows;
+                };
+                if key.iter().any(|&(v, _)| !integers(v)) {
+                    continue 'rows;
+                }
+                let mut lcm: i128 = 1;
+                for &(_, q) in key.iter() {
+                    let d = q.denominator();
+                    let g = gcd(lcm.unsigned_abs(), d.unsigned_abs()) as i128;
+                    lcm = (lcm / g).checked_mul(d).ok_or(Overflow)?;
+                }
+                let form = Poly {
+                    terms: key.iter().map(|&(v, q)| (v, q)).collect(),
+                    constant: Q::ZERO,
+                };
+                (form.scale(Q::int(lcm))?, lcm)
+            };
+            let at = simplex.value[j];
+            if !at.d.is_zero() {
+                continue 'rows;
+            }
+            let lower = simplex.lower[j].filter(|b| b.value == at);
+            let upper = simplex.upper[j].filter(|b| b.value == at);
+            // t = x - l at a lower bound, u - x at an upper one.
+            let (bound, from_below) = match (lower, upper) {
+                (Some(b), _) => (b, true),
+                (None, Some(b)) => (b, false),
+                (None, None) => continue 'rows,
+            };
+            let scaled_bound = bound.value.c.mul(Q::int(scale))?;
+            if !bound.value.d.is_zero() || !scaled_bound.is_integer() {
+                continue 'rows;
+            }
+            // x_b = … + a·x_j = … + (a/scale)·x_j'.
+            let coefficient = a.div(Q::int(scale))?;
+            // x_b + α·t = β, with α = -ā and ā = ±coefficient.
+            let alpha = if from_below {
+                coefficient.neg()?
+            } else {
+                coefficient
+            };
+            let fraction = alpha.sub(Q::int(alpha.floor()))?;
+            if fraction.is_zero() {
+                reasons.push(bound.reason);
+                continue;
+            }
+            let g = if fraction <= f0 {
+                fraction.div(f0)?
+            } else {
+                Q::ONE.sub(fraction)?.div(Q::ONE.sub(f0)?)?
+            };
+            // t as a form over the variables: x' - l' or u' - x'.
+            let t = if from_below {
+                form.add(&Poly::constant(scaled_bound.neg()?))?
+            } else {
+                form.scale(Q::int(-1))?.add(&Poly::constant(scaled_bound))?
+            };
+            // 1 - Σ g·t ≤ 0
+            poly = poly.add(&t.scale(g.neg()?)?)?;
+            reasons.push(bound.reason);
+        }
+        if poly.is_constant() {
+            continue;
+        }
+        reasons.sort_unstable();
+        reasons.dedup();
+        let closeness = f0.sub(Q::new(1, 2)?)?;
+        let closeness = if closeness.is_negative() {
+            closeness.neg()?
+        } else {
+            closeness
+        };
+        if best.as_ref().is_none_or(|(c, _)| closeness < *c) {
+            best = Some((closeness, RawCut { poly, reasons }));
+        }
+    }
+    Ok(best.map(|(_, cut)| cut))
+}
+
+/// `a - m·⌊a/m + 1/2⌋`: the residue of `a` modulo `m` nearest to zero.
+fn mod_hat(a: i128, m: i128) -> R<i128> {
+    let twice = a
+        .checked_mul(2)
+        .and_then(|t| t.checked_add(m))
+        .ok_or(Overflow)?;
+    let quotient = twice.div_euclid(m.checked_mul(2).ok_or(Overflow)?);
+    a.checked_sub(m.checked_mul(quotient).ok_or(Overflow)?)
+        .ok_or(Overflow)
 }
 
 fn merge_reasons(into: &mut Vec<Reason>, from: &[Reason]) {
@@ -841,8 +1069,16 @@ struct Inequality {
 /// does not divide the constant has no integer solution at all (`4p - 6q =
 /// -1`): a conflict. The atoms each step used travel with every result, so a
 /// conflict names exactly the atoms it needs.
-fn solve_theory(vars: &[ArithVar], constraints: &[Constraint], origins: &[Reason]) -> R<Theory> {
-    let is_int = |v: u32| vars.get(v as usize).is_some_and(|x| x.int);
+fn solve_theory(
+    vars: &[ArithVar],
+    constraints: &[Constraint],
+    origins: &[Reason],
+    cuts: bool,
+) -> R<Theory> {
+    // Variables past `vars` are the integers an equation's solution
+    // introduces (see the elimination below); every one is an integer.
+    let original = vars.len();
+    let is_int = |v: u32| vars.get(v as usize).is_none_or(|x| x.int);
     // 1. Find the equalities: a polynomial bounded above and below by the
     //    same value, both bounds non-strict.
     struct Bounds {
@@ -912,8 +1148,25 @@ fn solve_theory(vars: &[ArithVar], constraints: &[Constraint], origins: &[Reason
         }
     }
     if equations.is_empty() {
-        return match solve_relaxation(vars.len(), constraints)? {
-            Relaxed::Sat(values) => Ok(Theory::Sat(values)),
+        let integers = |v: u32| is_int(v);
+        let (relaxed, cut) = relax(original, constraints, cuts.then_some(&integers))?;
+        return match relaxed {
+            Relaxed::Sat(values) => {
+                let branch = vars
+                    .iter()
+                    .zip(&values)
+                    .position(|(var, value)| var.int && !value.is_integer())
+                    .map(|var| (Poly::var(var as u32), values[var]));
+                let cut = cut.map(|cut| Cut {
+                    poly: cut.poly,
+                    reasons: cut.reasons.iter().map(|&i| origins[i]).collect(),
+                });
+                Ok(Theory::Sat {
+                    values,
+                    branch,
+                    cut,
+                })
+            }
             Relaxed::Conflict(ids) => Ok(Theory::Conflict(
                 ids.into_iter().map(|i| origins[i]).collect(),
             )),
@@ -933,6 +1186,9 @@ fn solve_theory(vars: &[ArithVar], constraints: &[Constraint], origins: &[Reason
     let mut definitions: Vec<(u32, Poly)> = Vec::new();
     let mut residual: Vec<Equation> = Vec::new();
     let mut pending = equations;
+    let mut fresh = 0usize;
+    // Each new integer, as a linear form over the declared variables.
+    let mut fresh_forms: Vec<Poly> = Vec::new();
     while let Some(mut equation) = pending.pop() {
         if equation.poly.is_constant() {
             if !equation.poly.constant.is_zero() {
@@ -975,15 +1231,66 @@ fn solve_theory(vars: &[ArithVar], constraints: &[Constraint], origins: &[Reason
                     })
                     .flatten()
             });
-        let Some(var) = pivot else {
-            residual.push(equation);
-            continue;
+        let (var, definition, rewrite) = match pivot {
+            Some(var) => {
+                let coeff = equation.poly.terms[&var];
+                let mut rest = equation.poly.clone();
+                rest.terms.remove(&var);
+                // coeff·var + rest = 0
+                (var, rest.scale(coeff.recip()?.neg()?)?, false)
+            }
+            None => {
+                // Integers with no coefficient ±1 (and, after the division
+                // above, no common divisor): the Omega test's step. With
+                // `a` the smallest coefficient in magnitude and `m = a + 1`,
+                // `Σ (aᵢ mod̂ m)·xᵢ + (c mod̂ m)` is a multiple `m·σ` of `m`
+                // wherever the equation holds, and the coefficient of `x`
+                // in it is -1: so `x` is defined by the others and a new
+                // integer `σ`, and the equation, rewritten, has smaller
+                // coefficients.
+                if fresh >= MAX_OMEGA_STEPS || equation.poly.terms.is_empty() {
+                    residual.push(equation);
+                    continue;
+                }
+                let (&var, &smallest) = equation
+                    .poly
+                    .terms
+                    .iter()
+                    .min_by_key(|(_, c)| c.numerator().unsigned_abs())
+                    .expect("a non-constant equation has a term");
+                if smallest.is_negative() {
+                    equation.poly = equation.poly.scale(Q::int(-1))?;
+                }
+                let a = equation.poly.terms[&var].numerator();
+                let m = a.checked_add(1).ok_or(Overflow)?;
+                let sigma = (original + fresh) as u32;
+                fresh += 1;
+                let mut definition = Poly {
+                    terms: BTreeMap::new(),
+                    constant: Q::int(mod_hat(equation.poly.constant.numerator(), m)?),
+                };
+                for (&other, coeff) in &equation.poly.terms {
+                    if other != var {
+                        let reduced = mod_hat(coeff.numerator(), m)?;
+                        if reduced != 0 {
+                            definition.terms.insert(other, Q::int(reduced));
+                        }
+                    }
+                }
+                // σ = (Σ … - x) / m, over the declared variables.
+                let mut form = definition.clone();
+                form.terms.insert(var, Q::int(-1));
+                let mut form = form.scale(Q::new(1, m)?)?;
+                for (j, earlier) in fresh_forms.iter().enumerate() {
+                    form = substitute(&form, (original + j) as u32, earlier)?;
+                }
+                fresh_forms.push(form);
+                definition
+                    .terms
+                    .insert(sigma, Q::int(m.checked_neg().ok_or(Overflow)?));
+                (var, definition, true)
+            }
         };
-        let coeff = equation.poly.terms[&var];
-        let mut rest = equation.poly.clone();
-        rest.terms.remove(&var);
-        // coeff·var + rest = 0
-        let definition = rest.scale(coeff.recip()?.neg()?)?;
         for other in &mut pending {
             if other.poly.terms.contains_key(&var) {
                 other.poly = substitute(&other.poly, var, &definition)?;
@@ -1001,6 +1308,13 @@ fn solve_theory(vars: &[ArithVar], constraints: &[Constraint], origins: &[Reason
                 other.poly = substitute(&other.poly, var, &definition)?;
                 merge_reasons(&mut other.deps, &equation.deps);
             }
+        }
+        if rewrite {
+            // The equation itself, over the new variable.
+            pending.push(Equation {
+                poly: substitute(&equation.poly, var, &definition)?,
+                deps: equation.deps.clone(),
+            });
         }
         definitions.push((var, definition));
         // A residual equation may have become solvable.
@@ -1043,7 +1357,9 @@ fn solve_theory(vars: &[ArithVar], constraints: &[Constraint], origins: &[Reason
             }
         }
     }
-    match solve_relaxation(vars.len(), &reduced)? {
+    let integers = |v: u32| is_int(v);
+    let (relaxed, cut) = relax(original + fresh, &reduced, cuts.then_some(&integers))?;
+    match relaxed {
         Relaxed::Conflict(ids) => {
             let mut reasons = Vec::new();
             for id in ids {
@@ -1055,7 +1371,51 @@ fn solve_theory(vars: &[ArithVar], constraints: &[Constraint], origins: &[Reason
             for (var, definition) in definitions.iter().rev() {
                 values[*var as usize] = definition.eval(&values)?;
             }
-            Ok(Theory::Sat(values))
+            // The integers to branch on are the free ones -- the variables
+            // that no equation defined, and the new ones -- since the others
+            // are integral once those are. An integer an equation defined
+            // comes last, as a safeguard.
+            let defined = |var: u32| definitions.iter().any(|(v, _)| *v == var);
+            let candidates = (original..original + fresh)
+                .chain(0..original)
+                .filter(|&v| is_int(v as u32))
+                .map(|v| v as u32);
+            let fractional = |&var: &u32| !values[var as usize].is_integer();
+            let var = candidates
+                .clone()
+                .filter(|&v| !defined(v))
+                .find(fractional)
+                .or_else(|| candidates.filter(|&v| defined(v)).find(fractional));
+            let branch = var.map(|var| {
+                let form = if var as usize >= original {
+                    fresh_forms[var as usize - original].clone()
+                } else {
+                    Poly::var(var)
+                };
+                (form, values[var as usize])
+            });
+            values.truncate(original);
+            // The cut is over the reduced variables; the new integers are
+            // forms of the declared ones.
+            let cut = match cut {
+                Some(cut) => {
+                    let mut poly = cut.poly;
+                    for (j, form) in fresh_forms.iter().enumerate().rev() {
+                        poly = substitute(&poly, (original + j) as u32, form)?;
+                    }
+                    let mut reasons = Vec::new();
+                    for id in cut.reasons {
+                        merge_reasons(&mut reasons, &reduced_deps[id]);
+                    }
+                    Some(Cut { poly, reasons })
+                }
+                None => None,
+            };
+            Ok(Theory::Sat {
+                values,
+                branch,
+                cut,
+            })
         }
     }
 }
@@ -1091,6 +1451,97 @@ fn unknown(reason: &str) -> ArithOutcome {
     }
 }
 
+/// The arithmetic theory inside the SAT search.
+///
+/// Called at every propagation fixpoint with the literals assigned so far, it
+/// decides the atoms assigned to a truth value and answers with the clause
+/// that rules a clashing set out. The search therefore meets an arithmetic
+/// conflict as soon as its atoms are decided, and learns from it, instead of
+/// finding it only once every atom has a value.
+pub(crate) struct ArithHook {
+    vars: Vec<ArithVar>,
+    atoms: Vec<Atom>,
+    /// The SAT literal that is each atom true; `None` for an atom the
+    /// lowering folded to a constant.
+    lits: Vec<Option<Lit>>,
+    /// Atom index by SAT variable.
+    by_var: HashMap<u32, usize>,
+    /// The atoms' truth values at the last check, and the answer then.
+    last: Vec<Option<bool>>,
+    last_answer: Option<Vec<Vec<Lit>>>,
+}
+
+impl ArithHook {
+    pub(crate) fn new(vars: &[ArithVar], atoms: &[Atom], lits: Vec<Option<Lit>>) -> ArithHook {
+        let by_var = lits
+            .iter()
+            .enumerate()
+            .filter_map(|(index, lit)| lit.map(|lit| (lit.var(), index)))
+            .collect();
+        ArithHook {
+            vars: vars.to_vec(),
+            atoms: atoms.to_vec(),
+            lits,
+            by_var,
+            last: vec![None; atoms.len()],
+            last_answer: None,
+        }
+    }
+}
+
+impl crate::theory::Theory for ArithHook {
+    fn check(&mut self, assignments: &[Lit]) -> crate::theory::TheoryStatus {
+        use crate::theory::TheoryStatus;
+        let mut truths: Vec<Option<bool>> = vec![None; self.atoms.len()];
+        for &lit in assignments {
+            if let Some(&index) = self.by_var.get(&lit.var()) {
+                // The atom is true when its own literal is.
+                let own = self.lits[index].expect("a mapped atom has a literal");
+                truths[index] = Some(lit == own);
+            }
+        }
+        if truths == self.last {
+            return match &self.last_answer {
+                Some(lemmas) => TheoryStatus::Lemmas(lemmas.clone()),
+                None => TheoryStatus::Satisfied,
+            };
+        }
+        let mut constraints = Vec::new();
+        let mut origins = Vec::new();
+        for (index, truth) in truths.iter().enumerate() {
+            let Some(truth) = *truth else { continue };
+            match constraint(&self.atoms[index], constraints.len(), truth) {
+                Ok(c) => {
+                    constraints.push(c);
+                    origins.push((index, truth));
+                }
+                // The caller meets the same overflow and reports it.
+                Err(Overflow) => return TheoryStatus::Satisfied,
+            }
+        }
+        let answer = match solve_theory(&self.vars, &constraints, &origins, false) {
+            Ok(Theory::Conflict(reasons)) => Some(vec![reasons
+                .iter()
+                .map(|&(index, truth)| {
+                    let own = self.lits[index].expect("a mapped atom has a literal");
+                    if truth {
+                        own.not()
+                    } else {
+                        own
+                    }
+                })
+                .collect::<Vec<Lit>>()]),
+            _ => None,
+        };
+        self.last = truths;
+        self.last_answer = answer.clone();
+        match answer {
+            Some(lemmas) => TheoryStatus::Lemmas(lemmas),
+            None => TheoryStatus::Satisfied,
+        }
+    }
+}
+
 /// Decide the solver's assertions together with `extra` and the arithmetic
 /// atoms of `problem`.
 ///
@@ -1098,6 +1549,16 @@ fn unknown(reason: &str) -> ArithOutcome {
 /// variables they are; an empty problem is exactly
 /// [`Solver::check_sat_with_oracle`].
 pub fn check_sat(solver: &mut Solver, problem: &ArithProblem, extra: &[SymExpr]) -> ArithOutcome {
+    let outcome = check_sat_rounds(solver, problem, extra);
+    solver.set_arith_hook(None);
+    outcome
+}
+
+fn check_sat_rounds(
+    solver: &mut Solver,
+    problem: &ArithProblem,
+    extra: &[SymExpr],
+) -> ArithOutcome {
     if problem.is_empty() {
         let result = solver
             .check_sat_with_oracle(None, extra)
@@ -1113,7 +1574,17 @@ pub fn check_sat(solver: &mut Solver, problem: &ArithProblem, extra: &[SymExpr])
         .iter()
         .map(|atom| solver.register_node(atom.var.clone()))
         .collect();
+    let mut hooked = 0;
+    let mut fractional_rounds = 0usize;
     for _ in 0..MAX_ROUNDS {
+        if hooked != atoms.len() {
+            let lits = atoms
+                .iter()
+                .map(|atom| solver.literal_of(&atom.var))
+                .collect();
+            solver.set_arith_hook(Some(ArithHook::new(&problem.vars, &atoms, lits)));
+            hooked = atoms.len();
+        }
         let result = solver
             .check_sat_with_oracle(None, extra)
             .unwrap_or(SatResult::Unknown);
@@ -1146,7 +1617,7 @@ pub fn check_sat(solver: &mut Solver, problem: &ArithProblem, extra: &[SymExpr])
                 Err(Overflow) => return unknown("arithmetic exceeds 128-bit rationals"),
             }
         }
-        let theory = match solve_theory(&problem.vars, &constraints, &origins) {
+        let theory = match solve_theory(&problem.vars, &constraints, &origins, true) {
             Ok(theory) => theory,
             Err(Overflow) => return unknown("arithmetic exceeds 128-bit rationals"),
         };
@@ -1160,30 +1631,118 @@ pub fn check_sat(solver: &mut Solver, problem: &ArithProblem, extra: &[SymExpr])
                 // every model, so it is asserted for good.
                 solver.assert(or_all(clause));
             }
-            Theory::Sat(values) => {
-                let fractional = problem
-                    .vars
-                    .iter()
-                    .zip(&values)
-                    .position(|(var, value)| var.int && !value.is_integer());
-                if let Some(var) = fractional {
-                    let floor = values[var].floor();
-                    let build = |sign: i128, constant: i128| -> R<Atom> {
-                        Ok(Atom {
-                            var: SymExpr::new_var("arith!split", 1),
-                            terms: vec![(var as u32, Q::int(sign))],
-                            constant: Q::int(constant),
-                            strict: false,
-                            integral: true,
-                        })
+            Theory::Sat {
+                values,
+                branch,
+                cut,
+            } => {
+                if let Some((form, value)) = branch {
+                    fractional_rounds += 1;
+                    // Cuts first: they carry the search toward the integer
+                    // hull where branching only walks along an unbounded
+                    // region. A cut can fail to make progress, so every third
+                    // round branches regardless.
+                    if fractional_rounds % 3 != 0 {
+                        if let Some(cut) = cut {
+                            let is_int =
+                                |v: u32| problem.vars.get(v as usize).is_some_and(|x| x.int);
+                            let violated = cut
+                                .poly
+                                .eval(&values)
+                                .is_ok_and(|v| !v.is_negative() && !v.is_zero());
+                            let atom = comparison(&cut.poly, false, &is_int);
+                            // A cut with large coefficients is a poor one: the
+                            // numbers of the cuts built on it grow without
+                            // bound, until 128-bit rationals overflow.
+                            let small = |q: &Q| {
+                                q.numerator().unsigned_abs() <= MAX_CUT_NUMBER as u128
+                                    && q.denominator().unsigned_abs() <= MAX_CUT_NUMBER as u128
+                            };
+                            let atom = atom.map(|atom| match atom {
+                                Comparison::Atom {
+                                    terms,
+                                    constant,
+                                    strict,
+                                    integral,
+                                } if terms.iter().all(|(_, q)| small(q)) && small(&constant) => {
+                                    Comparison::Atom {
+                                        terms,
+                                        constant,
+                                        strict,
+                                        integral,
+                                    }
+                                }
+                                _ => Comparison::Constant(false),
+                            });
+                            if let (
+                                true,
+                                Ok(Comparison::Atom {
+                                    terms,
+                                    constant,
+                                    strict,
+                                    integral,
+                                }),
+                            ) = (violated, atom)
+                            {
+                                let atom = Atom {
+                                    var: SymExpr::new_var("arith!cut", 1),
+                                    terms,
+                                    constant,
+                                    strict,
+                                    integral,
+                                };
+                                // The reasons together imply the cut.
+                                let mut clause: Vec<SymExpr> = cut
+                                    .reasons
+                                    .iter()
+                                    .map(|&(index, truth)| literal(&atoms[index].var, !truth))
+                                    .collect();
+                                clause.push(atom.var.clone());
+                                solver.assert(or_all(clause));
+                                ids.push(solver.register_node(atom.var.clone()));
+                                atoms.push(atom);
+                                continue;
+                            }
+                        }
+                    }
+                    let floor = value.floor();
+                    let is_int = |v: u32| problem.vars.get(v as usize).is_some_and(|x| x.int);
+                    let side = |form: &Poly, constant: i128| -> R<Option<Atom>> {
+                        match comparison(
+                            &Poly {
+                                terms: form.terms.clone(),
+                                constant: form.constant.add(Q::int(constant))?,
+                            },
+                            false,
+                            &is_int,
+                        )? {
+                            Comparison::Atom {
+                                terms,
+                                constant,
+                                strict,
+                                integral,
+                            } => Ok(Some(Atom {
+                                var: SymExpr::new_var("arith!split", 1),
+                                terms,
+                                constant,
+                                strict,
+                                integral,
+                            })),
+                            Comparison::Constant(_) => Ok(None),
+                        }
                     };
-                    let (Some(lower), Some(upper)) = (
-                        floor.checked_neg().and_then(|c| build(1, c).ok()),
-                        floor.checked_add(1).and_then(|c| build(-1, c).ok()),
-                    ) else {
+                    let negated = match form.scale(Q::int(-1)) {
+                        Ok(negated) => negated,
+                        Err(Overflow) => return unknown("arithmetic exceeds 128-bit rationals"),
+                    };
+                    let built = floor
+                        .checked_neg()
+                        .zip(floor.checked_add(1))
+                        .map(|(below, above)| (side(&form, below), side(&negated, above)));
+                    // form ≤ ⌊v⌋  ∨  form ≥ ⌊v⌋ + 1
+                    let Some((Ok(Some(lower)), Ok(Some(upper)))) = built else {
                         return unknown("arithmetic exceeds 128-bit rationals");
                     };
-                    // x ≤ ⌊v⌋  ∨  x ≥ ⌊v⌋ + 1
                     solver.assert(SymExpr::Or(
                         Box::new(lower.var.clone()),
                         Box::new(upper.var.clone()),

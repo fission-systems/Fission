@@ -1062,6 +1062,50 @@ impl SatSolver {
         accepted
     }
 
+    /// Install a theory lemma that the current assignment falsifies, and
+    /// return it as the conflict to analyse.
+    ///
+    /// The search is first taken back to the level of the lemma's latest
+    /// literal, where conflict analysis expects its conflict to sit; the two
+    /// latest literals are the ones watched. `None` when the lemma is not a
+    /// conflict of the current assignment (a literal is not false, or it has
+    /// fewer than two distinct literals), so that the caller installs it the
+    /// ordinary way.
+    fn attach_conflict(&mut self, clause: &[Lit]) -> Option<usize> {
+        let mut lits = clause.to_vec();
+        lits.sort_by_key(|l| l.0);
+        lits.dedup();
+        if lits.len() < 2
+            || lits
+                .iter()
+                .any(|l| lits.binary_search_by_key(&-l.0, |m| m.0).is_ok())
+            || lits.iter().any(|&l| {
+                (l.var() as usize) >= self.assigns.len() || self.value_lit(l) != LBool::False
+            })
+        {
+            return None;
+        }
+        lits.sort_by_key(|l| std::cmp::Reverse(self.vardata[l.var() as usize].level));
+        let top = self.vardata[lits[0].var() as usize].level;
+        self.cancel_until(top);
+        let index = self.clauses.len();
+        let (first, second) = (lits[0], lits[1]);
+        self.clauses.push(Clause(lits));
+        self.clause_meta.push(None);
+        self.watches[first.not().index()].push(Watcher {
+            clause_idx: index,
+            blocker: second,
+        });
+        self.watches[second.not().index()].push(Watcher {
+            clause_idx: index,
+            blocker: first,
+        });
+        if top == 0 {
+            self.ok = false;
+        }
+        Some(index)
+    }
+
     fn add_clause_inner(&mut self, mut lits: Vec<Lit>) -> bool {
         for lit in &lits {
             self.ensure_var(lit.var());
@@ -1603,7 +1647,7 @@ impl SatSolver {
         let mut restarts = RestartSchedule::new(self.restart_unit);
 
         loop {
-            let confl_opt = self.propagate();
+            let mut confl_opt = self.propagate();
 
             // If BCP found no conflict, ask the Theory if we have one
             if confl_opt.is_none() {
@@ -1613,6 +1657,17 @@ impl SatSolver {
 
                     if let crate::theory::TheoryStatus::Lemmas(lemmas) = th.check(&assignments) {
                         if !lemmas.is_empty() {
+                            // A lemma every literal of which is false right now
+                            // is a conflict of the search itself: analyse it
+                            // where it stands, as a clause BCP had found,
+                            // instead of throwing the decisions away.
+                            if let [clause] = lemmas.as_slice() {
+                                if let Some(index) = self.attach_conflict(clause) {
+                                    confl_opt = Some(index);
+                                }
+                            }
+                        }
+                        if confl_opt.is_none() && !lemmas.is_empty() {
                             // Theory clauses are permanent constraints. Install at root
                             // using the same simplification/watching path as input clauses,
                             // then replay every query assumption before resuming search.
