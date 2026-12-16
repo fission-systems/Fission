@@ -339,6 +339,102 @@ impl SimVFS {
         self.host_files == HostFiles::Allow && Path::new(path).is_file()
     }
 
+    /// Remove `path` from the guest namespace. A path known only through the
+    /// host filesystem is not removable (`EACCES`): the host is never
+    /// modified. Unknown paths are `ENOENT`.
+    pub fn unlink(&mut self, path: &str) -> std::result::Result<(), i32> {
+        let seeded = self.path_seeds.remove(path);
+        let aliased = self.host_aliases.remove(path);
+        if seeded.is_none() && aliased.is_none() {
+            return Err(if self.host_path_exists(path) { 13 } else { 2 });
+        }
+        // `seed_path`/`alias_host` also register the basename; drop it when
+        // it still names the same content.
+        if let Some(base) = Path::new(path).file_name().and_then(|s| s.to_str()) {
+            if base != path {
+                if let (Some(c), Some(b)) = (&seeded, self.path_seeds.get(base)) {
+                    if Arc::ptr_eq(c, b) {
+                        self.path_seeds.remove(base);
+                    }
+                }
+                if let (Some(h), Some(b)) = (&aliased, self.host_aliases.get(base)) {
+                    if h == b {
+                        self.host_aliases.remove(base);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The direct children `(name, is_dir)` of directory `path`, or `None`
+    /// when no such directory exists. The VFS keeps no directory objects: `.`
+    /// and `/` always exist, any other directory exists when a seeded or
+    /// aliased path lies beneath it. Sorted by name.
+    pub fn dir_entries(&self, path: &str) -> Option<Vec<(String, bool)>> {
+        if path.is_empty() {
+            return None;
+        }
+        let mut dir = path;
+        while let Some(rest) = dir.strip_prefix("./") {
+            dir = rest;
+        }
+        let trimmed = dir.trim_end_matches('/');
+        let dir = match trimmed {
+            "" if dir.starts_with('/') => "/",
+            "" | "." => "",
+            other => other,
+        };
+        let prefix = match dir {
+            "" | "/" => dir.to_string(),
+            d => format!("{d}/"),
+        };
+        // Basename aliases made by `seed_path`/`alias_host` are not entries.
+        let seeds = self.path_seeds.iter().map(|(k, v)| {
+            let alias = !k.contains('/')
+                && self.path_seeds.iter().any(|(o, ov)| {
+                    o.contains('/') && Arc::ptr_eq(v, ov) && o.rsplit('/').next() == Some(k)
+                });
+            (k, alias)
+        });
+        let aliases = self.host_aliases.iter().map(|(k, v)| {
+            let alias = !k.contains('/')
+                && self
+                    .host_aliases
+                    .iter()
+                    .any(|(o, ov)| o.contains('/') && v == ov && o.rsplit('/').next() == Some(k));
+            (k, alias)
+        });
+        let mut children: BTreeMap<String, bool> = BTreeMap::new();
+        for (key, alias) in seeds.chain(aliases) {
+            if alias {
+                continue;
+            }
+            let mut key = key.as_str();
+            while let Some(rest) = key.strip_prefix("./") {
+                key = rest;
+            }
+            if prefix.is_empty() && key.starts_with('/') {
+                continue;
+            }
+            let Some(rest) = key.strip_prefix(prefix.as_str()) else {
+                continue;
+            };
+            let rest = rest.trim_end_matches('/');
+            if rest.is_empty() {
+                continue;
+            }
+            let (name, is_dir) = match rest.split_once('/') {
+                Some((first, _)) => (first, true),
+                None => (rest, false),
+            };
+            let entry = children.entry(name.to_string()).or_insert(is_dir);
+            *entry |= is_dir;
+        }
+        let exists = matches!(dir, "" | "/") || !children.is_empty();
+        exists.then(|| children.into_iter().collect())
+    }
+
     pub fn contains_fd(&self, fd: u64) -> bool {
         self.files.contains_key(&fd)
     }

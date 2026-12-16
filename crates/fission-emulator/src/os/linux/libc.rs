@@ -344,6 +344,11 @@ impl SimProcedure for Stat {
         let path = emu.read_arg(path_arg).unwrap_or(0);
         let statbuf = emu.read_arg(path_arg + 1).unwrap_or(0);
         let name = read_string(emu, path).unwrap_or_default();
+        if let Some(errno) = path_error(name.as_bytes()) {
+            emu.set_errno(errno)?;
+            emu.write_return_val(u64::MAX)?;
+            return Ok(HleResult::Continue);
+        }
         let mut st = TargetStat::default();
         if let Some(content) = emu.vfs.path_seeds.get(&name).cloned().or_else(|| {
             // basename lookup
@@ -374,6 +379,182 @@ impl SimProcedure for Stat {
     }
 }
 
+const ENOENT: i32 = 2;
+const EBADF: i32 = 9;
+const ENOTDIR: i32 = 20;
+const ENOSYS: i32 = 38;
+const ENAMETOOLONG: i32 = 36;
+const NAME_MAX: usize = 255;
+const PATH_MAX: usize = 4096;
+
+/// `ENAMETOOLONG` when `path` is `PATH_MAX` bytes or more (the terminator
+/// must fit) or any `/`-separated component exceeds `NAME_MAX`; otherwise
+/// `None`. Every path-taking stub asks this first (path_resolution(7)).
+pub(super) fn path_error(path: &[u8]) -> Option<i32> {
+    if path.len() >= PATH_MAX || path.split(|&b| b == b'/').any(|c| c.len() > NAME_MAX) {
+        Some(ENAMETOOLONG)
+    } else {
+        None
+    }
+}
+
+/// Read the path argument `arg`. A path `path_error` rejects sets errno,
+/// returns -1 to the guest and yields `None`.
+fn read_path_arg(emu: &mut Emulator, arg: usize) -> Result<Option<String>> {
+    let addr = emu.read_arg(arg)?;
+    let name = read_string(emu, addr)?;
+    if let Some(errno) = path_error(name.as_bytes()) {
+        emu.set_errno(errno)?;
+        emu.write_return_val(u64::MAX)?;
+        return Ok(None);
+    }
+    Ok(Some(name))
+}
+
+fn fail(emu: &mut Emulator, errno: i32) -> Result<HleResult> {
+    emu.set_errno(errno)?;
+    emu.write_return_val(u64::MAX)?;
+    Ok(HleResult::Continue)
+}
+
+/// `int unlink(const char *path)`: removes a seeded or aliased file from the
+/// guest namespace. A file that exists only on the host is not the guest's to
+/// delete (`EACCES`); host files are never touched.
+pub struct Unlink;
+impl SimProcedure for Unlink {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let Some(name) = read_path_arg(emu, 0)? else {
+            return Ok(HleResult::Continue);
+        };
+        match emu.vfs.unlink(&name) {
+            Ok(()) => {
+                tracing::info!("SimProcedure: unlink(\"{name}\") -> 0");
+                emu.write_return_val(0)?;
+                Ok(HleResult::Continue)
+            }
+            Err(errno) => fail(emu, errno),
+        }
+    }
+}
+
+/// `utime`/`utimes`/`chmod`/`chown`/`lchown`: the VFS keeps no timestamps,
+/// modes or owners, so on a known path the call succeeds without effect and
+/// on an unknown one it fails with `ENOENT`.
+pub struct MetadataNoop;
+impl SimProcedure for MetadataNoop {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let Some(name) = read_path_arg(emu, 0)? else {
+            return Ok(HleResult::Continue);
+        };
+        if !emu.vfs.path_known(&name) && emu.vfs.dir_entries(&name).is_none() {
+            return fail(emu, ENOENT);
+        }
+        emu.write_return_val(0)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `struct dirent` as glibc lays it out on x86-64.
+const DIRENT_SIZE: u64 = 280;
+const DT_DIR: u8 = 4;
+const DT_REG: u8 = 8;
+/// `DIR*` handle: `[next index u64][entry count u64]` then `count` dirents.
+const DIR_HEADER: u64 = 16;
+
+/// `DIR *opendir(const char *path)`. The VFS has no directory objects: a
+/// directory exists when `path` is `.` or `/` or is a prefix of a seeded
+/// path, and its entries are the direct children of that prefix. The handle
+/// and its entries live in guest heap memory, so they follow state restores.
+pub struct Opendir;
+impl SimProcedure for Opendir {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let addr = emu.read_arg(0)?;
+        let name = read_string(emu, addr)?;
+        let null = |emu: &mut Emulator, errno: i32| -> Result<HleResult> {
+            emu.set_errno(errno)?;
+            emu.write_return_val(0)?;
+            Ok(HleResult::Continue)
+        };
+        if let Some(errno) = path_error(name.as_bytes()) {
+            return null(emu, errno);
+        }
+        if emu.arch.pointer_size != 8 {
+            // Only the x86-64 `struct dirent` layout is modelled.
+            return null(emu, ENOSYS);
+        }
+        let Some(entries) = emu.vfs.dir_entries(&name) else {
+            let errno = if emu.vfs.path_known(&name) {
+                ENOTDIR
+            } else {
+                ENOENT
+            };
+            return null(emu, errno);
+        };
+        let big = emu.state.spaces_layout.big_endian;
+        let word = |v: u64| crate::pcode::state::encode_u64(v, 8, big);
+        let handle = emu.heap_alloc(DIR_HEADER + entries.len() as u64 * DIRENT_SIZE)?;
+        let mut image = Vec::new();
+        image.extend_from_slice(&word(0)[..8]);
+        image.extend_from_slice(&word(entries.len() as u64)[..8]);
+        for (i, (entry, is_dir)) in entries.iter().enumerate() {
+            let mut rec = vec![0u8; DIRENT_SIZE as usize];
+            rec[0..8].copy_from_slice(&word(i as u64 + 1)[..8]); // d_ino
+            rec[8..16].copy_from_slice(&word(i as u64 + 1)[..8]); // d_off
+            let reclen = crate::pcode::state::encode_u64(DIRENT_SIZE, 2, big);
+            rec[16..18].copy_from_slice(&reclen[..2]);
+            rec[18] = if *is_dir { DT_DIR } else { DT_REG };
+            let bytes = entry.as_bytes();
+            let n = bytes.len().min(NAME_MAX);
+            rec[19..19 + n].copy_from_slice(&bytes[..n]);
+            image.extend_from_slice(&rec);
+        }
+        write_guest(emu, handle, &image)?;
+        tracing::info!("SimProcedure: opendir(\"{name}\") -> 0x{handle:X}");
+        emu.write_return_val(handle)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `struct dirent *readdir(DIR *dirp)`: the next entry, or NULL (errno
+/// untouched) at the end of the directory.
+pub struct Readdir;
+impl SimProcedure for Readdir {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let dirp = emu.read_arg(0)?;
+        if dirp == 0 {
+            emu.set_errno(EBADF)?;
+            emu.write_return_val(0)?;
+            return Ok(HleResult::Continue);
+        }
+        let big = emu.state.spaces_layout.big_endian;
+        let ram = emu.state.ram_space();
+        let header = emu.state.read_space(ram, dirp, 16)?;
+        let pos = crate::pcode::state::decode_u64(&header[0..8], big);
+        let count = crate::pcode::state::decode_u64(&header[8..16], big);
+        if pos >= count {
+            emu.write_return_val(0)?;
+            return Ok(HleResult::Continue);
+        }
+        let next = crate::pcode::state::encode_u64(pos + 1, 8, big);
+        write_guest(emu, dirp, &next[..8])?;
+        emu.write_return_val(dirp + DIR_HEADER + pos * DIRENT_SIZE)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `int closedir(DIR *dirp)`. The bump heap never reuses memory, so there is
+/// nothing to release.
+pub struct Closedir;
+impl SimProcedure for Closedir {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        if emu.read_arg(0)? == 0 {
+            return fail(emu, EBADF);
+        }
+        emu.write_return_val(0)?;
+        Ok(HleResult::Continue)
+    }
+}
+
 /// libc `open(path, flags, mode)`, backed by the same guest VFS as `open(2)`.
 pub struct Open;
 impl SimProcedure for Open {
@@ -381,6 +562,11 @@ impl SimProcedure for Open {
         let path = emu.read_arg(0)?;
         let flags = emu.read_arg(1)?;
         let name = read_string(emu, path)?;
+        if let Some(errno) = path_error(name.as_bytes()) {
+            emu.set_errno(errno)?;
+            emu.write_return_val(u64::MAX)?;
+            return Ok(HleResult::Continue);
+        }
         const O_CREAT: u64 = 0o100;
         if flags & O_CREAT == 0 && !emu.vfs.path_known(&name) {
             tracing::info!(
@@ -388,6 +574,7 @@ impl SimProcedure for Open {
                 name,
                 flags
             );
+            emu.set_errno(ENOENT)?;
             emu.write_return_val(u64::MAX)?;
             return Ok(HleResult::Continue);
         }
@@ -1308,6 +1495,231 @@ mod tests {
     fn errno_value(emu: &mut Emulator) -> u32 {
         let at = emu.errno_address().unwrap();
         u32::from_le_bytes(get(emu, at, 4).try_into().unwrap())
+    }
+
+    /// Write `path` (NUL-terminated) at `at` and return `at`.
+    fn put_path(emu: &mut Emulator, at: u64, path: &[u8]) -> u64 {
+        let mut bytes = path.to_vec();
+        bytes.push(0);
+        put(emu, at, &bytes);
+        at
+    }
+
+    fn denied_emu() -> Emulator {
+        let mut emu = tiny_emu();
+        emu.vfs.host_files = crate::os::vfs::HostFiles::Deny;
+        emu
+    }
+
+    fn ret(emu: &mut Emulator) -> u64 {
+        emu.read_register_u64("RAX").unwrap()
+    }
+
+    #[test]
+    fn path_error_flags_long_paths_and_components() {
+        assert_eq!(path_error(b"short/path"), None);
+        assert_eq!(path_error(&[b'a'; 255]), None);
+        assert_eq!(path_error(&[b'a'; 256]), Some(36));
+        let long_total = [b"d/".repeat(2048), b"x".to_vec()].concat();
+        assert_eq!(long_total.len(), 4097);
+        assert_eq!(path_error(&long_total), Some(36));
+        let mut ok_total = b"d/".repeat(2047);
+        ok_total.push(b'x');
+        assert_eq!(ok_total.len(), 4095);
+        assert_eq!(path_error(&ok_total), None);
+    }
+
+    #[test]
+    fn stat_of_long_component_is_enametoolong() {
+        let mut emu = denied_emu();
+        let base = text_region(&mut emu);
+        put_path(
+            &mut emu,
+            base,
+            format!("/tmp/{}", "a".repeat(256)).as_bytes(),
+        );
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", base + 0x800).unwrap();
+        Stat::Plain.run(&mut emu).unwrap();
+        assert_eq!(ret(&mut emu) as i64, -1);
+        assert_eq!(errno_value(&mut emu), 36);
+    }
+
+    #[test]
+    fn open_of_long_component_is_enametoolong() {
+        let mut emu = denied_emu();
+        let base = text_region(&mut emu);
+        put_path(&mut emu, base, "b".repeat(300).as_bytes());
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", 0).unwrap();
+        Open.run(&mut emu).unwrap();
+        assert_eq!(ret(&mut emu) as i64, -1);
+        assert_eq!(errno_value(&mut emu), 36);
+        assert!(!emu.vfs.contains_fd(3));
+    }
+
+    #[test]
+    fn open_of_missing_path_sets_enoent() {
+        let mut emu = denied_emu();
+        let base = text_region(&mut emu);
+        put_path(&mut emu, base, b"nope.txt");
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", 0).unwrap();
+        Open.run(&mut emu).unwrap();
+        assert_eq!(ret(&mut emu) as i64, -1);
+        assert_eq!(errno_value(&mut emu), 2);
+    }
+
+    #[test]
+    fn lxstat_matches_xstat_for_regular_file() {
+        let env = LinuxEnv::new();
+        for (lx, x) in [("__lxstat", "__xstat"), ("__lxstat64", "__xstat64")] {
+            let mut results = Vec::new();
+            for name in [lx, x] {
+                let mut emu = denied_emu();
+                emu.vfs.seed_path("data.bin", vec![7; 1234]);
+                let base = text_region(&mut emu);
+                put_path(&mut emu, base, b"data.bin");
+                put(&mut emu, base + 0x800, &[0xEE; 144]);
+                emu.write_register_u64("RDI", 1).unwrap(); // _STAT_VER_LINUX
+                emu.write_register_u64("RSI", base).unwrap();
+                emu.write_register_u64("RDX", base + 0x800).unwrap();
+                env.simos.procedures[name].run(&mut emu).unwrap();
+                assert_eq!(ret(&mut emu), 0, "{name}");
+                results.push(get(&mut emu, base + 0x800, 144));
+            }
+            assert_eq!(results[0], results[1], "{lx} vs {x}");
+            // st_size at offset 48 on x86-64.
+            assert_eq!(
+                u64::from_le_bytes(results[0][48..56].try_into().unwrap()),
+                1234
+            );
+        }
+    }
+
+    #[test]
+    fn unlink_removes_vfs_file_and_enoent_after() {
+        let mut emu = denied_emu();
+        emu.vfs.seed_path("/work/out.txt", b"x".to_vec());
+        let base = text_region(&mut emu);
+        put_path(&mut emu, base, b"/work/out.txt");
+        emu.write_register_u64("RDI", base).unwrap();
+        Unlink.run(&mut emu).unwrap();
+        assert_eq!(ret(&mut emu), 0);
+        assert!(!emu.vfs.path_known("/work/out.txt"));
+        assert!(!emu.vfs.path_known("out.txt"), "basename alias left behind");
+        emu.write_register_u64("RDI", base).unwrap();
+        Unlink.run(&mut emu).unwrap();
+        assert_eq!(ret(&mut emu) as i64, -1);
+        assert_eq!(errno_value(&mut emu), 2);
+    }
+
+    #[test]
+    fn unlink_of_long_name_is_enametoolong() {
+        let mut emu = denied_emu();
+        let base = text_region(&mut emu);
+        put_path(&mut emu, base, "c".repeat(256).as_bytes());
+        emu.write_register_u64("RDI", base).unwrap();
+        Unlink.run(&mut emu).unwrap();
+        assert_eq!(ret(&mut emu) as i64, -1);
+        assert_eq!(errno_value(&mut emu), 36);
+    }
+
+    #[test]
+    fn utime_chmod_chown_succeed_on_known_path_enoent_otherwise() {
+        let env = LinuxEnv::new();
+        for name in ["utime", "utimes", "chmod", "chown", "lchown"] {
+            let mut emu = denied_emu();
+            emu.vfs.seed_path("known.txt", b"k".to_vec());
+            let base = text_region(&mut emu);
+            put_path(&mut emu, base, b"known.txt");
+            put_path(&mut emu, base + 0x100, b"unknown.txt");
+            emu.write_register_u64("RDI", base).unwrap();
+            env.simos.procedures[name].run(&mut emu).unwrap();
+            assert_eq!(ret(&mut emu), 0, "{name} on known path");
+            emu.write_register_u64("RDI", base + 0x100).unwrap();
+            env.simos.procedures[name].run(&mut emu).unwrap();
+            assert_eq!(ret(&mut emu) as i64, -1, "{name} on unknown path");
+            assert_eq!(errno_value(&mut emu), 2, "{name}");
+        }
+    }
+
+    #[test]
+    fn opendir_readdir_closedir_lists_vfs_dir_then_null() {
+        let mut emu = denied_emu();
+        emu.vfs.seed_path("/data/a.txt", b"a".to_vec());
+        emu.vfs.seed_path("/data/b.txt", b"b".to_vec());
+        emu.vfs.seed_path("/data/sub/c.txt", b"c".to_vec());
+        emu.vfs.seed_path("/other/z.txt", b"z".to_vec());
+        let base = text_region(&mut emu);
+        put_path(&mut emu, base, b"/data");
+        emu.write_register_u64("RDI", base).unwrap();
+        Opendir.run(&mut emu).unwrap();
+        let dirp = ret(&mut emu);
+        assert_ne!(dirp, 0);
+
+        let mut seen = Vec::new();
+        loop {
+            emu.write_register_u64("RDI", dirp).unwrap();
+            Readdir.run(&mut emu).unwrap();
+            let ent = ret(&mut emu);
+            if ent == 0 {
+                break;
+            }
+            let rec = get(&mut emu, ent, 280);
+            assert_eq!(u16::from_le_bytes(rec[16..18].try_into().unwrap()), 280);
+            let name_end = rec[19..].iter().position(|&b| b == 0).unwrap();
+            let name = String::from_utf8(rec[19..19 + name_end].to_vec()).unwrap();
+            seen.push((name, rec[18]));
+        }
+        assert_eq!(
+            seen,
+            vec![
+                ("a.txt".to_string(), 8),
+                ("b.txt".to_string(), 8),
+                ("sub".to_string(), 4)
+            ]
+        );
+        // Still NULL after the end, and closedir succeeds.
+        emu.write_register_u64("RDI", dirp).unwrap();
+        Readdir.run(&mut emu).unwrap();
+        assert_eq!(ret(&mut emu), 0);
+        emu.write_register_u64("RDI", dirp).unwrap();
+        Closedir.run(&mut emu).unwrap();
+        assert_eq!(ret(&mut emu), 0);
+    }
+
+    #[test]
+    fn opendir_errors_and_root_listing() {
+        let mut emu = denied_emu();
+        emu.vfs.seed_path("/data/a.txt", b"a".to_vec());
+        emu.vfs.seed_path("top.txt", b"t".to_vec());
+        let base = text_region(&mut emu);
+        for (path, errno) in [
+            (&b"/missing"[..], 2),
+            (&b"/data/a.txt"[..], 20),
+            (&b""[..], 2),
+        ] {
+            put_path(&mut emu, base, path);
+            emu.write_register_u64("RDI", base).unwrap();
+            Opendir.run(&mut emu).unwrap();
+            assert_eq!(ret(&mut emu), 0, "{path:?}");
+            assert_eq!(errno_value(&mut emu), errno, "{path:?}");
+        }
+        put_path(&mut emu, base, "d".repeat(256).as_bytes());
+        emu.write_register_u64("RDI", base).unwrap();
+        Opendir.run(&mut emu).unwrap();
+        assert_eq!(errno_value(&mut emu), 36);
+        // "." lists only top-level relative seeds (no basename aliases).
+        assert_eq!(
+            emu.vfs.dir_entries("."),
+            Some(vec![("top.txt".into(), false)])
+        );
+        assert_eq!(emu.vfs.dir_entries("/"), Some(vec![("data".into(), true)]));
+        assert_eq!(
+            emu.vfs.dir_entries("/data/"),
+            Some(vec![("a.txt".into(), false)])
+        );
     }
 
     #[test]

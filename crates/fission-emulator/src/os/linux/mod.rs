@@ -109,6 +109,17 @@ impl LinuxEnv {
         // glibc: __xstat(ver, path, buf).
         simos.register_procedure("__xstat", Box::new(libc::Stat::Versioned));
         simos.register_procedure("__xstat64", Box::new(libc::Stat::Versioned64));
+        // The VFS has no symlinks, so lstat answers exactly as stat.
+        simos.register_procedure("__lxstat", Box::new(libc::Stat::Versioned));
+        simos.register_procedure("__lxstat64", Box::new(libc::Stat::Versioned64));
+        simos.register_procedure("unlink", Box::new(libc::Unlink));
+        for name in ["utime", "utimes", "chmod", "chown", "lchown"] {
+            simos.register_procedure(name, Box::new(libc::MetadataNoop));
+        }
+        simos.register_procedure("opendir", Box::new(libc::Opendir));
+        simos.register_procedure("readdir", Box::new(libc::Readdir));
+        simos.register_procedure("readdir64", Box::new(libc::Readdir));
+        simos.register_procedure("closedir", Box::new(libc::Closedir));
         simos.register_procedure("read", Box::new(libc::Read));
         simos.register_procedure("getline", Box::new(libc::Getline));
         simos.register_procedure("write", Box::new(libc::Write));
