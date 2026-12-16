@@ -78,7 +78,7 @@ area:qa:
           - scripts/corpus/**
           - scripts/benchmark/**
           - scripts/test/**
-          - bench/**
+          - crates/fission-emulator/benches/differential/**
 
 area:ci:
   - changed-files:
