@@ -1548,11 +1548,12 @@ mod tests {
             .find(|entry| entry.entry_id == "riscv.lp64d")
             .expect("riscv.lp64d manifest entry");
         assert_eq!(riscv.runtime_status, "executable_candidate");
+        // A sibling entry without an oracle remains compile-only.
         let imported = manifest
             .entries
             .iter()
-            .find(|entry| entry.processor == "4004" && entry.entry_id == "4004")
-            .expect("imported 4004 manifest entry");
+            .find(|entry| entry.processor == "C7x" && entry.entry_id == "c7120")
+            .expect("imported C7x c7120 manifest entry");
         assert_eq!(imported.runtime_status, "registered_compile_only");
     }
 

@@ -653,6 +653,10 @@ impl ExecutionBackend for LinuxDebugger {
         // PTRACE_TRACEME makes the child stop with SIGTRAP after exec, before
         // it can execute its first user-space instruction. Keep the child-side
         // pre-exec hook limited to the ptrace syscall and error conversion.
+        // SAFETY: `pre_exec` runs the closure in the forked child before `exec`, where only async-
+        // signal-safe calls are allowed. The closure makes one `ptrace(PTRACE_TRACEME)` system
+        // call, takes no locks and does not allocate: `io::Error::from_raw_os_error` stores the
+        // errno and nothing else. It captures nothing from the parent.
         unsafe {
             command.pre_exec(|| {
                 ptrace::traceme().map_err(|error| std::io::Error::from_raw_os_error(error as i32))
@@ -1056,6 +1060,11 @@ impl ExecutionBackend for LinuxDebugger {
 
         // Write INT3 (0xCC) using ptrace POKEDATA
         let new_word = (original_word & !0xFF) | i64::from(BREAKPOINT_BYTE);
+        // SAFETY: `ptrace::write` is `unsafe` because its data argument is a pointer-typed word.
+        // Here `new_word` is the integer word to poke (`PTRACE_POKEDATA`), cast to a pointer and
+        // never dereferenced, and `address` is an address in the tracee, which the kernel checks.
+        // `pid` is `target_pid`, the process this debugger is attached to; if it is gone or not
+        // stopped the call returns an error, not undefined behaviour.
         unsafe {
             ptrace::write(
                 Pid::from_raw(pid as i32),
@@ -1107,6 +1116,10 @@ impl ExecutionBackend for LinuxDebugger {
 
         // Restore original byte
         let new_word = (current_word & !0xFF) | (bp.original_byte as i64);
+        // SAFETY: As in `set_sw_breakpoint`: `new_word` is the integer word to poke, cast to a
+        // pointer and never dereferenced; `address` is an address in the tracee, checked by the
+        // kernel; `pid` is `target_pid`. A tracee that is gone or running makes the call return an
+        // error.
         unsafe {
             ptrace::write(
                 Pid::from_raw(pid as i32),

@@ -42,6 +42,9 @@ crates/fission-sleigh/testdata/a64_csel_select.so aarch64
 crates/fission-sleigh/testdata/x64_pie_relative_switch.elf x86_64
 crates/fission-sleigh/testdata/x64_dense_switch_300.so x86_64
 crates/fission-sleigh/testdata/riscv64_llvm_local_labels.elf riscv64
+crates/fission-sleigh/testdata/i686_cmov_default.elf x86
+crates/fission-sleigh/testdata/loongarch32_select.elf loongarch32
+crates/fission-sleigh/testdata/loongarch64_bitops.elf loongarch64
 
 # Indirect dispatch (sources in crates/fission-emulator/testdata/src/)
 crates/fission-emulator/testdata/indirect_dispatch_x64.elf x86_64
@@ -56,9 +59,9 @@ crates/fission-emulator/testdata/indirect_dispatch_aarch64.elf aarch64
 # x86-64 host at the default run count, and nothing watched them.
 crates/fission-emulator/testdata/x64_static_printf_malloc.elf x86_64 tier=ground-truth
 
-# Static musl -O2 fixtures (sources in crates/fission-causal/testdata/)
-crates/fission-causal/testdata/x64_rfc_auth_o2.elf x86_64
-crates/fission-causal/testdata/x64_xor_gate_o2.elf x86_64
+# Static musl -O2 fixtures (sources in crates/fission-causal/fixtures/)
+crates/fission-causal/fixtures/x64_rfc_auth_o2.elf x86_64
+crates/fission-causal/fixtures/x64_xor_gate_o2.elf x86_64
 
 # Unsymbolized globals (source in crates/fission-dir/testdata/global_access_fixture.c).
 # On aarch64 the accesses are loads/stores through constant addresses, which
@@ -76,3 +79,8 @@ crates/fission-dir/testdata/global_access_fixture.elf x86_64 tier=ground-truth
 # paths into the join); built from unrolled_remainder_clang18.c.
 crates/fission-dir/testdata/unrolled_remainder_clang18_x64_o2.elf x86_64 tier=ground-truth
 crates/fission-dir/testdata/unrolled_remainder_clang18_x86_o2.elf x86 tier=ground-truth
+# #1986: the same unrolled inner loop with the counter zeroed at the top of each
+# outer iteration (the zeroing reaches the join through a phi); built from
+# nested_loop_clang18.c (the x86-64 build adds -fno-vectorize).
+crates/fission-dir/testdata/nested_loop_clang18_x64_o2.elf x86_64 tier=ground-truth
+crates/fission-dir/testdata/nested_loop_clang18_x86_o2.elf x86 tier=ground-truth

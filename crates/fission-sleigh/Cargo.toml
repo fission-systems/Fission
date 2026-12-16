@@ -24,7 +24,15 @@ tracing = "0.1"
 bincode = "1.3"
 rkyv = { version = "0.8", features = ["bytecheck"] }
 smallvec = "1.15"
+rustc-hash = "2.1"
 
 [dev-dependencies]
 fission-loader = { path = "../fission-loader" }
 fission-static = { path = "../fission-static" }
+
+[[bench]]
+name = "sleigh_bench"
+harness = false
+
+[lints]
+workspace = true
