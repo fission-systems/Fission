@@ -423,7 +423,7 @@ impl OsEnvironment for LinuxEnv {
                 );
                 let mark_bytes =
                     crate::pcode::state::encode_u64(mark, ptr_size, state.spaces_layout.big_endian);
-                state.write_space(state.ram_space(), addr, &mark_bytes[..ptr_size])?;
+                state.write_ram_unwatched(addr, &mark_bytes[..ptr_size])?;
             }
             self.set_plt_lazy(table);
             return Ok(());
@@ -458,7 +458,7 @@ impl OsEnvironment for LinuxEnv {
                 ptr_size,
                 state.spaces_layout.big_endian,
             );
-            state.write_space(state.ram_space(), addr, &tramp_bytes[..ptr_size])?;
+            state.write_ram_unwatched(addr, &tramp_bytes[..ptr_size])?;
         }
         Ok(())
     }
@@ -1026,7 +1026,7 @@ mod tests {
 
         // Fill slot 2 with a sentinel value
         state
-            .write_space(state.ram_space(), got_slot2, &[0xDE, 0xAD, 0xBE, 0xEF])
+            .write_ram_unwatched(got_slot2, &[0xDE, 0xAD, 0xBE, 0xEF])
             .unwrap();
 
         let binary = LoadedBinaryBuilder::new("test_32".into(), DataBuffer::Heap(vec![0; 0x1000]))

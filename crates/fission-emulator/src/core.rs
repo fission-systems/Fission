@@ -248,6 +248,10 @@ pub struct Emulator {
     /// The access that tripped a watchpoint, waiting for the run loop to see
     /// it. Set inside a block, which runs to its end before the loop looks.
     watch_hit: Option<WatchHit>,
+    /// While an HLE stub runs: the index in `call_stack` of the frame of the
+    /// guest call that reached it, so a write the stub makes is attributed
+    /// to that call ([`Self::hle_write`]).
+    hle_call_frame: Option<usize>,
     /// The guest instruction currently executing, recorded while a watcher or
     /// taint sink needs its address. A watchpoint asks for provenance, while
     /// taint reporting needs the syscall's exact guest instruction.
@@ -666,6 +670,7 @@ impl Emulator {
             call_stack: crate::call_stack::CallStack::default(),
             watchpoints: Vec::new(),
             watch_hit: None,
+            hle_call_frame: None,
             current_insn_pc: 0,
             current_insn_len: 0,
             breakpoints: std::collections::BTreeSet::new(),
@@ -2014,6 +2019,12 @@ impl Emulator {
     /// Only RAM: a register access is not what an observer asking about
     /// "memory" means, and every p-code op touches registers.
     pub(crate) fn notify_mem(&mut self, addr: u64, size: u32, write: bool, value: u64) {
+        self.notify_mem_from(addr, size, write, value, false);
+    }
+
+    /// [`Self::notify_mem`], for an access the guest's code made
+    /// (`from_hle == false`) or an HLE stub made on its behalf.
+    fn notify_mem_from(&mut self, addr: u64, size: u32, write: bool, value: u64, from_hle: bool) {
         if !self.watchpoints.is_empty() && self.watch_hit.is_none() {
             let end = addr.saturating_add(u64::from(size));
             if let Some(watch) = self.watchpoints.iter().find(|w| {
@@ -2021,20 +2032,53 @@ impl Emulator {
                     && addr < w.start.saturating_add(w.len)
                     && w.start < end
             }) {
+                let watch = *watch;
+                // A stub has no instruction of its own: the call that entered
+                // it is what a person reads as "who wrote this".
+                let call = from_hle
+                    .then(|| self.hle_call_frame)
+                    .flatten()
+                    .and_then(|index| self.call_stack.frames().get(index))
+                    .map(|frame| (frame.call_site, frame.procedure.clone()));
+                let (pc, procedure) = call.unwrap_or((self.current_insn_pc, None));
                 self.watch_hit = Some(WatchHit {
                     address: addr,
                     size,
                     write,
                     value,
-                    pc: self.current_insn_pc,
+                    pc,
+                    procedure,
                     step: self.inst_count,
-                    watch: *watch,
+                    watch,
                 });
             }
         }
         for o in &mut self.observers {
             o.on_mem(addr, size, write, value);
         }
+    }
+
+    /// Write `bytes` to guest RAM at `addr` on the guest's behalf, as an HLE
+    /// stub or syscall does (`strcpy`'s destination, `read`'s buffer,
+    /// `errno`), and report it like a store the guest made: a watchpoint the
+    /// range overlaps trips, attributed to the guest call that entered the
+    /// stub, and memory observers see it. The reported value is the first
+    /// eight (or fewer) bytes, little-endian.
+    ///
+    /// Every guest-visible write in `os/` goes through here. Memory the
+    /// loader or the emulator itself fills, outside anything the program
+    /// asked for, uses [`MachineState::write_ram_unwatched`] instead.
+    pub fn hle_write(&mut self, addr: u64, bytes: &[u8]) -> Result<()> {
+        let ram = self.state.ram_space();
+        self.state.write_space(ram, addr, bytes)?;
+        if self.observe.mem && !bytes.is_empty() {
+            let mut first = [0u8; 8];
+            let n = bytes.len().min(8);
+            first[..n].copy_from_slice(&bytes[..n]);
+            let size = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+            self.notify_mem_from(addr, size, true, u64::from_le_bytes(first), true);
+        }
+        Ok(())
     }
 
     pub(crate) fn next_behavior_event_id(&mut self) -> u64 {
@@ -2173,7 +2217,9 @@ impl Emulator {
 
         let hle_misses_before = self.metrics.hle_miss_count(func_name);
         let os_ref = Arc::clone(&self.os);
+        let outer_call_frame = std::mem::replace(&mut self.hle_call_frame, stub_frame);
         let result = os_ref.dispatch_hle(self, func_name);
+        self.hle_call_frame = outer_call_frame;
         if let Ok(HleResult::JumpTo(target)) = &result {
             self.note_stub_jump(stub_frame, *target);
         }
@@ -2648,14 +2694,12 @@ impl Emulator {
     /// Store `value` in the guest's `errno` cell.
     pub fn set_errno(&mut self, value: i32) -> Result<()> {
         let address = self.errno_address()?;
-        let ram = self.state.ram_space();
         let bytes = crate::pcode::state::encode_u64(
             value as u32 as u64,
             4,
             self.state.spaces_layout.big_endian,
         );
-        self.state.write_space(ram, address, &bytes[..4])?;
-        Ok(())
+        self.hle_write(address, &bytes[..4])
     }
 
     /// Guest-visible scratch: `len` writable bytes at an address the guest
@@ -4396,6 +4440,9 @@ impl Emulator {
                     pc: magic,
                     func_name: func_name.clone(),
                 });
+                // A seek settling on this stub ends at its step whatever the
+                // stub touches, as a block's hit does not end it either.
+                let settling = self.seek_is_settling();
                 let result = self.dispatch_hle_observed(magic, &func_name)?;
 
                 match result {
@@ -4452,6 +4499,15 @@ impl Emulator {
                         RunOutcome::LoopExit
                     };
                 }
+                // A stub's write to a watched range stops here, after the
+                // stub has returned, as a store stops after its instruction.
+                // Outside a settling seek a hit still pending is the stub's:
+                // one from the block before would have stopped that block.
+                if let Some(hit) = &self.watch_hit
+                    && !settling
+                {
+                    break RunOutcome::HitWatchpoint(hit.clone());
+                }
                 if self.single_step {
                     break RunOutcome::Stepped;
                 }
@@ -4497,10 +4553,10 @@ impl Emulator {
             if self.halt_requested {
                 break RunOutcome::Halted;
             }
-            if let Some(hit) = self.watch_hit
+            if let Some(hit) = &self.watch_hit
                 && !self.seek_is_settling()
             {
-                break RunOutcome::HitWatchpoint(hit);
+                break RunOutcome::HitWatchpoint(hit.clone());
             }
             if self.single_step {
                 break RunOutcome::Stepped;
@@ -4639,7 +4695,7 @@ pub struct Watchpoint {
 }
 
 /// The access that tripped a [`Watchpoint`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchHit {
     /// Address of the access, which is not necessarily the watched address:
     /// an eight-byte store can straddle a one-byte watch.
@@ -4647,8 +4703,12 @@ pub struct WatchHit {
     pub size: u32,
     pub write: bool,
     pub value: u64,
-    /// The instruction that made the access.
+    /// The instruction that made the access. For a write an HLE stub made
+    /// on the guest's behalf, the guest instruction that called the stub.
     pub pc: u64,
+    /// The HLE stub that made the access (`strcpy`, `read`), when one did;
+    /// `None` for an access the guest's own code made.
+    pub procedure: Option<String>,
     /// The retired-instruction count at the access -- the same number a TTD
     /// snapshot is indexed by, so "seek back to just before this write" is a
     /// `ttd_seek` away.

@@ -174,8 +174,11 @@ pub enum DebugEvent {
         address: u64,
         size: u32,
         write: bool,
-        /// The instruction that made the access.
+        /// The instruction that made the access; for a write an HLE stub
+        /// made, the guest call that entered the stub.
         pc: u64,
+        /// The HLE stub that made the access, `None` for the guest's own code.
+        procedure: Option<String>,
         thread_id: u32,
     },
     /// Exception occurred
@@ -571,6 +574,7 @@ mod thread_selection_tests {
                 size: 4,
                 write: true,
                 pc: 0x2000,
+                procedure: None,
                 thread_id: WORKER,
             },
         ];

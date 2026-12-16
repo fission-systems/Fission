@@ -304,7 +304,7 @@ fn create_elf_tables(
         let len = data.len() as u64;
         *sp = sp.saturating_sub(len);
         // Align after each push for simplicity on 64-bit.
-        state.write_space(state.ram_space(), *sp, data)?;
+        state.write_ram_unwatched(*sp, data)?;
         Ok(*sp)
     };
 
@@ -317,7 +317,7 @@ fn create_elf_tables(
     let execfn_ptr = push_cstr(state, &mut sp, &info.execfn)?;
     let random_ptr = {
         sp = sp.saturating_sub(16);
-        state.write_space(state.ram_space(), sp, random16)?;
+        state.write_ram_unwatched(sp, random16)?;
         sp
     };
 
@@ -340,7 +340,7 @@ fn create_elf_tables(
         *sp = sp.saturating_sub(ptr_size);
         let size = ptr_size as usize;
         let encoded = crate::pcode::state::encode_u64(val, size, big_endian);
-        state.write_space(state.ram_space(), *sp, &encoded[..size])?;
+        state.write_ram_unwatched(*sp, &encoded[..size])?;
         Ok(())
     };
 

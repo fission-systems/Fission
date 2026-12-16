@@ -56,6 +56,7 @@ pub fn event_json(event: &DebugEvent) -> Value {
             size,
             write,
             pc,
+            procedure,
             thread_id,
         } => json!({
             "event": "watchpoint_hit",
@@ -63,6 +64,7 @@ pub fn event_json(event: &DebugEvent) -> Value {
             "size": size,
             "write": write,
             "pc": format!("0x{pc:x}"),
+            "procedure": procedure,
             "thread_id": thread_id,
         }),
         DebugEvent::SingleStep { thread_id } => json!({
@@ -233,5 +235,28 @@ mod tests {
             hit,
             json!({"event": "breakpoint_hit", "address": "0x201475", "thread_id": 1})
         );
+    }
+
+    /// A stub's write names the stub; the guest's own store names none.
+    #[test]
+    fn a_watchpoint_hit_names_its_procedure_or_null() {
+        let hit = |procedure: Option<&str>| {
+            event_json(&DebugEvent::WatchpointHit {
+                address: 0x7ffd_0000,
+                size: 1501,
+                write: true,
+                pc: 0x1002f01,
+                procedure: procedure.map(str::to_string),
+                thread_id: 1,
+            })
+        };
+        assert_eq!(
+            hit(Some("strcpy")),
+            json!({
+                "event": "watchpoint_hit", "address": "0x7ffd0000", "size": 1501,
+                "write": true, "pc": "0x1002f01", "procedure": "strcpy", "thread_id": 1,
+            })
+        );
+        assert_eq!(hit(None)["procedure"], serde_json::Value::Null);
     }
 }

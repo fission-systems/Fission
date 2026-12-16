@@ -138,6 +138,7 @@ impl EmulatorBackend {
                 size: hit.size,
                 write: hit.write,
                 pc: hit.pc,
+                procedure: hit.procedure,
                 thread_id: EMULATED_THREAD_ID,
             }),
             RunOutcome::Stepped => Some(DebugEvent::SingleStep {
