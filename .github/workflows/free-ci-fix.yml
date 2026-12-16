@@ -83,6 +83,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -98,10 +100,11 @@ jobs:
           components: rustfmt
       - name: Revalidate and push deterministic formatting
         env:
-          GH_TOKEN: ${{ secrets.REVIEW_BOT_PUSH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          FIX_PUSH_TOKEN: ${{ secrets.REVIEW_BOT_PUSH_TOKEN }}
         run: |
           set -euo pipefail
-          if [ -z "$GH_TOKEN" ]; then
+          if [ -z "$FIX_PUSH_TOKEN" ]; then
             echo "No existing push token; no automated commit." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
