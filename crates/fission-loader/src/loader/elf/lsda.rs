@@ -124,7 +124,7 @@ mod tests {
     #[test]
     fn analyze_eh_lsda_end_to_end_non_pie() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_dyn_lsda_test.elf");
+            .join("fixtures/x64_dyn_lsda_test.elf");
         let binary = LoadedBinary::from_file(&path).expect("load lsda test ELF");
 
         // `LoadedBinary::from_file` must already have run the analyzer
@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn analyze_eh_lsda_end_to_end_pie_resolves_via_relocation_symbol() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_dyn_lsda_pie_test.elf");
+            .join("fixtures/x64_dyn_lsda_pie_test.elf");
         let binary = LoadedBinary::from_file(&path).expect("load lsda pie test ELF");
         let table = analyze_eh_lsda(&binary);
 

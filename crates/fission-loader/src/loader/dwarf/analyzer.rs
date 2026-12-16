@@ -563,7 +563,7 @@ mod tests {
         }
     }
 
-    /// `testdata/x64_dyn_enum_test.elf`: GCC-compiled from a source with
+    /// `fixtures/x64_dyn_enum_test.elf`: GCC-compiled from a source with
     /// `enum Color { RED = 0, GREEN = 1, BLUE = 5, NEGATIVE_ONE = -1 };`,
     /// cross-checked against `objdump --dwarf=info` (confirms
     /// `DW_TAG_enumerator`'s `DW_AT_const_value` really is emitted as
@@ -571,7 +571,7 @@ mod tests {
     /// handling, which `get_attr_u64` can't do at all).
     #[test]
     fn analyze_types_extracts_real_enum_values() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dyn_enum_test.elf");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dyn_enum_test.elf");
         assert!(
             path.is_file(),
             "missing fixture {} (rebuild: gcc -g -O0 -o x64_dyn_enum_test.elf enum_test.c)",
@@ -603,7 +603,7 @@ mod tests {
         assert_eq!(value_of("NEGATIVE_ONE"), -1);
     }
 
-    /// `testdata/x64_dyn_array_test.elf`: GCC-compiled from a source with
+    /// `fixtures/x64_dyn_array_test.elf`: GCC-compiled from a source with
     /// `struct WithArrays { int arr[10]; int matrix[3][4]; char name[16]; };`,
     /// cross-checked against `objdump --dwarf=info` first: each array
     /// member's `DW_TAG_array_type` has one `DW_TAG_subrange_type` child per
@@ -615,7 +615,7 @@ mod tests {
     #[test]
     fn analyze_types_resolves_array_member_type_names() {
         let path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dyn_array_test.elf");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dyn_array_test.elf");
         assert!(
             path.is_file(),
             "missing fixture {} (rebuild: gcc -g -O0 -o x64_dyn_array_test.elf array_test.c)",
@@ -646,7 +646,7 @@ mod tests {
         assert_eq!(type_name_of("name"), "char[16]");
     }
 
-    /// `testdata/x64_dwarf2_struct_test.elf`: `gcc -O0 -g -gdwarf-2` from
+    /// `fixtures/x64_dwarf2_struct_test.elf`: `gcc -O0 -g -gdwarf-2` from
     /// `x64_dwarf2_struct_test.c`. DWARF 2 writes `DW_AT_data_member_location`
     /// as an expression (`DW_OP_plus_uconst n`) rather than a constant, so a
     /// reader that only takes constant forms puts every member at offset 0 and
@@ -654,7 +654,7 @@ mod tests {
     #[test]
     fn analyze_types_reads_dwarf2_expression_member_offsets() {
         let path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dwarf2_struct_test.elf");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dwarf2_struct_test.elf");
         let binary = LoadedBinary::from_file(&path).expect("load DWARF 2 struct ELF");
         let analyzer = DwarfAnalyzer::new(&binary);
         assert!(analyzer.has_debug_info());
@@ -678,7 +678,7 @@ mod tests {
         assert_eq!(offset_of("e"), 24);
     }
 
-    /// `testdata/x64_dyn_lexblock_test.elf`: GCC-compiled from a source with
+    /// `fixtures/x64_dyn_lexblock_test.elf`: GCC-compiled from a source with
     /// three nested `{ int total = ...; ... }` blocks, each shadowing the
     /// outer `total` (compiled with `-Wshadow` to confirm GCC actually
     /// treats them as three distinct variables, not one reused slot).
@@ -692,7 +692,7 @@ mod tests {
     #[test]
     fn analyze_functions_scopes_shadowed_locals_to_their_lexical_block() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_dyn_lexblock_test.elf");
+            .join("fixtures/x64_dyn_lexblock_test.elf");
         let binary = LoadedBinary::from_file(&path).expect("load lexblock test ELF");
         let analyzer = DwarfAnalyzer::new(&binary);
         let functions = analyzer.analyze_functions();
@@ -727,7 +727,7 @@ mod dwarf5_string_offsets_tests {
 
     fn fixture() -> LoadedBinary {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_dwarf5_strx.elf");
+            .join("fixtures/x64_dwarf5_strx.elf");
         LoadedBinary::from_file(&path).expect("load DWARF 5 fixture")
     }
 
@@ -752,7 +752,7 @@ mod dwarf5_string_offsets_tests {
         assert!(!functions.iter().any(|function| function.name == "entry"));
     }
 
-    /// `testdata/dwarf5_strx.c` built with `-gdwarf-5`: every name is a
+    /// `fixtures/dwarf5_strx.c` built with `-gdwarf-5`: every name is a
     /// `DW_FORM_strx1` index into `.debug_str_offsets`. That section was
     /// found but never handed to gimli, so each lookup failed and every
     /// function, parameter, type and member came out unnamed.
@@ -806,7 +806,7 @@ mod dwarf5_string_offsets_tests {
             "variadic_subprogram_test.elf",
         ] {
             let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("testdata")
+                .join("fixtures")
                 .join(fixture);
             let binary = LoadedBinary::from_file(&path).expect("load DWARF fixture");
             let analyzer = DwarfAnalyzer::new(&binary);

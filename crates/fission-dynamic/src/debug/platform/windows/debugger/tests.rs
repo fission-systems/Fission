@@ -1278,9 +1278,14 @@ fn windows_native_backend_event_thread_selection_without_a_process() {
 #[test]
 #[ignore = "debuggee; launched by windows_native_backend_thread_selection_follows_the_newest_stop"]
 fn windows_two_thread_debuggee_entry() {
+    // SAFETY: `IsDebuggerPresent` takes no arguments and reads a flag in this process's own PEB; it
+    // has no preconditions.
     if !unsafe { windows::Win32::System::Diagnostics::Debug::IsDebuggerPresent() }.as_bool() {
         return;
     }
+    // SAFETY: `int3` raises a breakpoint exception, which only happens (and is handled) when a
+    // debugger is attached: the check above returns early otherwise. The `nop`s touch no registers,
+    // memory or flags, so the asm block is sound whether or not the debugger patches them.
     let worker = std::thread::spawn(|| unsafe {
         std::arch::asm!("int3", "nop", "nop", "nop", "nop");
     });

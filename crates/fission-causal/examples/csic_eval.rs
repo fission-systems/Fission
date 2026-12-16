@@ -23,6 +23,8 @@ struct Child {
 }
 
 fn max_rss_bytes() -> u64 {
+    // SAFETY: `libc::rusage` is made of integers and `timeval`s, so the all-zero bit pattern is a
+    // valid value.
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     // SAFETY: getrusage writes into the struct we own.
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };

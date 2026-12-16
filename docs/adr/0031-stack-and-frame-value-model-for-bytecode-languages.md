@@ -1,6 +1,6 @@
 # ADR 0031: Value model for operand-stack and frame-register bytecode (JVM, Dalvik)
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-16, by the owner, with the answers recorded under "Owner decisions")
 **Last verified:** 2026-12-16, on the branch of [ADR 0030](0030-constant-pool-resolution-contract.md) (`a69bfe576`) with PR #2513 / #2519 / #2549 / #2552 as the pool facts it builds on. The gate is PR #2477 and is not on `main`.
 **Related:** [0030](0030-constant-pool-resolution-contract.md) (pool contract; this is its phase 5), [0009](0009-isa-agnostic-semantic-rules.md) (ISA-agnostic rules), [0003](0003-fail-closed-loader-policy.md) (fail closed), [0006](0006-decompiler-quality-change-gate.md) (change gate), [0015](0015-single-output-surface.md), [0017](0017-ghidra-is-not-an-oracle.md), [0018](0018-decbench-is-not-a-correctness-oracle.md), [0019](0019-freshbench-is-the-benchmark.md) and [0021](0021-dir-is-a-verification-tool.md) (`verify` decides)
 
@@ -91,8 +91,8 @@ The project rule is that execution by Fission's emulator is the correctness orac
 - **Accepted drawbacks.** Phase 1 is emulator plumbing, not decompiler work. Fail-closed expansion refuses functions with an unparseable descriptor or an unverified stack instead of printing something plausible. Virtual calls remain "through the receiver" until a type model exists.
 - **Not decided here.** `invokedynamic`/bootstrap methods and `multianewarray` (no expansion shape yet; refused with a reason in phase 2); exception tables and `athrow`/`monitorenter` (a structuring question, to be measured on rows); `tableswitch`/`lookupswitch` (the spec's `switchAssist` jump assist; the loader already maps the code, the decompiler's use of it is separate); Kotlin/Scala-specific shapes; `.jar`/APK containers with several pools (scope is ADR 0030's open question).
 
-## Open questions for the owner
+## Owner decisions (2026-12-16)
 
-- Phase 1 first (emulator support, enables measurement) or phase 2 first (visible change behind the gate)? This ADR recommends phase 1.
-- Is "refuse the function with a named reason" the right outcome for an expansion that cannot be completed, or should the function decompile with the unexpanded op shown as an explicit unknown call?
-- Is the Dalvik `ins_size` fact (parameters = the last `ins_size` frame registers) published by the loader (`fission-loader`, ADR 0010 facts) or derived in the DEX code-item parser of the decompiler bridge?
+- **Order:** phase 1 first (emulator support, which enables measurement), as this ADR recommends.
+- **An expansion that cannot be completed:** refuse the function with a named reason (fail closed, ADR 0003). It does not decompile with the unexpanded op shown as an unknown call.
+- **Dalvik `ins_size`:** the loader publishes it as a fact (`fission-loader`, ADR 0010), so the decompiler bridge reads it rather than deriving it in its own DEX code-item parser.

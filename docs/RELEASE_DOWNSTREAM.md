@@ -32,8 +32,13 @@ Release downstream
 | `profile` | `.github` / `profile-release.yml` | 조직 프로필의 생성 영역(현재 릴리스 줄) 갱신과 링크 확인. 버전 배지는 shields.io 동적 배지 | 생성 영역만 |
 | `vscode` | `vscode-fission` / `ci.yml` | 플랫폼별 설치, 확장이 쓰는 CLI 호출(`list`, `decomp`, `mcp`) 호환성, VSIX 빌드, 확장 호스트 테스트 | 없음 |
 | `setup-action` | `setup-fission` / `test.yml` | 모든 지원 OS에서 지정 버전과 `latest` 설치, `SHA256SUMS` 교차 확인, 신원(`--version`의 태그·커밋) 확인 | 없음 |
+| `integrations` | `fission-integrations` / `release.yml` | 릴리스의 `fission_cli`로 Claude Code·Codex·Cursor·OpenCode·Orca 통합의 스킬 사본(`fission_cli skill`)과 플러그인 버전을 다시 만들고(`scripts/sync.py`), 3개 OS에서 매니페스트·MCP 핸드셰이크 테스트 → 커밋 | `FISSION_VERSION`, 생성 파일 |
+| `orca` | `orca-fission` / `mirror.yml` | `fission-integrations` main이 새 플러그인 버전을 담을 때까지(최대 30분) 기다렸다가 `integrations/orca`를 저장소 루트로 미러링하고 `vX.Y.Z` 태그(Orca 커뮤니티 카탈로그가 읽음) | 미러 파일, 태그 |
+| `scoop` | `scoop-bucket` / `update.yml` | 릴리스에 첨부된 `fission-cli.scoop.json`의 버전·URL·해시를 태그와 `SHA256SUMS`로 확인 → Windows에서 Scoop 설치와 `--version` 신원 확인 → 커밋 | `bucket/fission-cli.json` |
+| `asdf` | `asdf-fission` / `test.yml` | asdf 플러그인으로 4개 호스트(Linux x86-64·arm64, macOS arm64·x86-64)에 설치 | 없음 |
+| `mcp-registry` | `fission-mcp-registry` / `publish.yml` | 릴리스의 `fission-mcp.mcpb`를 `SHA256SUMS`로 확인하고 `server.json`을 만들어 공식 MCP Registry에 `io.github.fission-systems/fission`으로 게시(GitHub OIDC, 저장된 자격 증명 없음) → 게시된 버전 확인 | Registry 항목 |
 
-`vscode`와 `setup-action`은 검증만 합니다. 확장이나 Action 자체를 바꿔야 할 때만 그
+`vscode`, `setup-action`, `asdf`는 검증만 합니다. 확장이나 Action 자체를 바꿔야 할 때만 그
 저장소에서 사람이 새 버전을 냅니다.
 
 모든 대상 워크플로는 같은 입력을 받습니다: `tag`, `sha`, `dry_run`, `request_id`,
@@ -50,7 +55,7 @@ Release downstream
 
 ## 판단 규칙
 
-| 상황 | 최신 추적 대상 (`studio`, `homebrew`, `homepage`, `profile`) | 검증 대상 (`vscode`, `setup-action`) |
+| 상황 | 최신 추적 대상 (`studio`, `homebrew`, `homepage`, `profile`, `integrations`, `orca`, `scoop`, `mcp-registry`) | 검증 대상 (`vscode`, `setup-action`, `asdf`) |
 |---|---|---|
 | 최신 정식 릴리스 | 실행 | 실행 |
 | 프리릴리스 (`v1.3.0-rc.1`) | 건너뜀 | 실행 (명시 버전만) |
@@ -59,7 +64,9 @@ Release downstream
 
 이미 반영됐는지는 읽기만 해서 확인합니다: tap의 formula 버전, 홈페이지 4개 페이지의
 `data-fission-release`, 프로필의 `<!-- fission-release:begin <tag> -->`, studio의
-`/build.json`에 기록된 릴리스 SHA.
+`/build.json`에 기록된 릴리스 SHA, `fission-integrations`의 `FISSION_VERSION`,
+`orca-fission`의 `orca-plugin.json` 버전, Scoop 버킷 매니페스트의 버전, MCP Registry가 그
+버전으로 이 릴리스의 `fission-mcp.mcpb`를 가리키는지.
 
 오래된 작업이 최신 배포를 덮어쓰지 않도록 세 겹으로 막습니다.
 
@@ -81,7 +88,8 @@ Release downstream
    - Where can this GitHub App be installed: Only on this account.
 2. **설치**: App 페이지 → Install App → fission-systems → *Only select repositories*로
    `studio`, `homebrew-tap`, `fission-systems.github.io`, `.github`, `vscode-fission`,
-   `setup-fission` 여섯 개만 선택합니다. Fission 저장소에는 설치하지 않습니다.
+   `setup-fission`, `fission-integrations`, `orca-fission`, `scoop-bucket`, `asdf-fission`,
+   `fission-mcp-registry` 열한 개만 선택합니다. Fission 저장소에는 설치하지 않습니다.
 3. **Client ID**: App 설정의 Client ID를 Fission 저장소 변수로 등록합니다.
    ```bash
    gh variable set FISSION_RELEASE_APP_CLIENT_ID -R fission-systems/Fission --body '<Client ID>'
@@ -201,7 +209,10 @@ gh workflow run "Release downstream" -R fission-systems/Fission -f tag=v1.2.0 -f
 | `studio` | 이전 정상 실행을 *Re-run all jobs* 하거나, 이전 태그로 `deploy.yml`을 수동 실행(`tag`만 주면 됩니다; 최신이 아닌 태그는 `rollback=true` 필요) |
 | `homebrew` | `git revert <fission-cli 커밋>` 후 push. 시간별 예약 실행이 다시 최신으로 올리지 않도록, 문제가 해결될 때까지 예약 실행을 비활성화(`gh workflow disable update-formula.yml -R fission-systems/homebrew-tap`) |
 | `homepage`, `profile` | 생성 커밋을 `git revert`. 다른 내용은 건드리지 않았으므로 충돌이 없습니다 |
-| `vscode`, `setup-action` | 쓰는 것이 없어 되돌릴 것이 없습니다. 호환성 실패는 해당 저장소의 이슈로 다룹니다 |
+| `integrations`, `scoop` | 생성 커밋을 `git revert`. 주간 예약 실행이 다시 올리지 않도록 문제가 해결될 때까지 해당 워크플로를 비활성화 |
+| `orca` | 미러 커밋을 `git revert`하고 잘못된 `vX.Y.Z` 태그를 삭제합니다. 원본은 `fission-integrations`이므로 그쪽을 먼저 되돌립니다 |
+| `mcp-registry` | Registry는 게시한 항목을 지우지 않습니다. `mcp-publisher status --status deprecated`(또는 `deleted`)로 그 버전을 숨기거나 경고를 붙이고, 고친 릴리스를 새 버전으로 게시합니다 |
+| `vscode`, `setup-action`, `asdf` | 쓰는 것이 없어 되돌릴 것이 없습니다. 호환성 실패는 해당 저장소의 이슈로 다룹니다 |
 
 릴리스 자체를 철회해야 하는 경우(예: 잘못된 바이너리)는 이 가이드의 범위가 아니며,
 [Release checklist](RELEASE.md)의 절차를 따른 뒤 새 릴리스로 이 워크플로를 다시 돌립니다.
@@ -215,6 +226,9 @@ gh workflow run "Release downstream" -R fission-systems/Fission -f tag=v1.2.0 -f
 - `studio`의 야간 실행: `/nightly/`를 main으로 다시 만들고 `/`는 최신 릴리스로 유지합니다.
 - `.github`의 주간 실행: 프로필 링크를 확인하고 생성 영역을 최신 릴리스에 맞춥니다.
 - `setup-fission`의 주간 실행: 기존 그대로입니다.
+- `fission-integrations`·`scoop-bucket`의 주간 실행, `orca-fission`의 일간 실행: 최신 릴리스에
+  뒤처져 있으면 같은 검사를 거쳐 따라잡습니다. `asdf-fission`은 주간으로 설치만 확인합니다.
+- `fission-mcp-registry`의 6시간 간격 실행: Registry에 최신 릴리스가 없으면 같은 검사를 거쳐 게시합니다.
 
 ## 검증 기록
 

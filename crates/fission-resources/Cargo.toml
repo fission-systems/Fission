@@ -12,7 +12,7 @@ categories = ["development-tools"]
 build = "build.rs"
 
 [[bench]]
-name = "resources_bench"
+name = "throughput"
 harness = false
 
 [lints]
