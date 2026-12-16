@@ -337,6 +337,30 @@ impl Reader {
             }
         }
         self.unspecified.borrow().axioms(assertions);
+        // `fp.to_ieee_bv` of a NaN is one NaN pattern for the sort, any
+        // (sign and payload free): an unspecified value that is a NaN.
+        for (&w, nan) in self.ieee_nans.borrow().iter() {
+            let (eb, fraction) = match w {
+                16 => (5, 10),
+                32 => (8, 23),
+                64 => (11, 52),
+                80 => (15, 63),
+                _ => (15, 112),
+            };
+            let field = |lsb, size| SymExpr::Extract {
+                expr: Box::new(nan.clone()),
+                lsb,
+                size,
+            };
+            assertions.push(SymExpr::Eq(
+                Box::new(field(fraction, eb)),
+                Box::new(SymExpr::new_const((1u64 << eb) - 1, eb)),
+            ));
+            assertions.push(SymExpr::Neq(
+                Box::new(field(0, fraction)),
+                Box::new(SymExpr::new_const(0, fraction)),
+            ));
+        }
         // Functions without a table: every pair of applications of one function.
         let applications = self.applications.borrow();
         let mut generated_nodes = 0usize;
@@ -862,6 +886,9 @@ struct Reader {
     opaque_applications: RefCell<Vec<std::collections::HashSet<(String, Vec<SymExpr>)>>>,
     /// What `fp.to_real` of an infinity or a NaN is compared with.
     unspecified: RefCell<Unspecified>,
+    /// The float widths `fp.to_ieee_bv` was applied to: the pattern it gives
+    /// a NaN is one unspecified NaN pattern per sort.
+    ieee_nans: RefCell<BTreeMap<u32, SymExpr>>,
 }
 
 /// An assertion the script made.
@@ -2492,7 +2519,7 @@ impl Reader {
             | "fp.min" | "fp.max" | "fp.rem" | "fp.roundToIntegral" | "fp.fma" | "fp.eq"
             | "fp.lt" | "fp.leq" | "fp.gt" | "fp.geq" | "fp.isNaN" | "fp.isInfinite"
             | "fp.isZero" | "fp.isNormal" | "fp.isSubnormal" | "fp.isNegative"
-            | "fp.isPositive" | "fp.to_real" => self.fp_application(op, args, at),
+            | "fp.isPositive" | "fp.to_real" | "fp.to_ieee_bv" => self.fp_application(op, args, at),
             "=" => {
                 if args.len() == 2 {
                     self.equal(args, at)
@@ -2951,6 +2978,38 @@ impl Reader {
                     _ => FLe(Box::new(b), Box::new(a)),
                 };
                 Ok(Term::Bool(expr))
+            }
+            ("fp.to_ieee_bv", [a]) => {
+                let (a, w) = self.fp(a)?;
+                let raw = bitcast(a.clone(), false);
+                // The x87 layout stores the integer bit SMT-LIB's sort omits.
+                let (bits, width) = if w == 80 {
+                    let field = |lsb, size| SymExpr::Extract {
+                        expr: Box::new(raw.clone()),
+                        lsb,
+                        size,
+                    };
+                    (
+                        SymExpr::Concat(Box::new(field(64, 16)), Box::new(field(0, 63))),
+                        79,
+                    )
+                } else {
+                    (raw, w)
+                };
+                let nan = self
+                    .ieee_nans
+                    .borrow_mut()
+                    .entry(w)
+                    .or_insert_with(|| SymExpr::new_var(&format!("fp.to_ieee_bv!{w}"), width))
+                    .clone();
+                Ok(Term::Bv(
+                    SymExpr::Ite {
+                        cond: Box::new(SymExpr::FIsNan(Box::new(a))),
+                        t: Box::new(nan),
+                        f: Box::new(bits),
+                    },
+                    width,
+                ))
             }
             ("fp.to_real", [a]) => {
                 let (a, w) = self.fp(a)?;

@@ -652,3 +652,21 @@ Independent check: 139 random named-assertion scripts over three 4-bit
 variables; z3 agrees each is `unsat`, that the core with the unnamed
 assertions is `unsat`, and that each member left out makes it `sat`
 (`cores_are_unsat_and_irreducible_according_to_z3`, ignored).
+
+## `fp.to_ieee_bv`
+
+The IEEE interchange bits of a float (a z3 extension): 16, 32, 64 and 128 bits
+for the IEEE sorts, 79 for `(_ FloatingPoint 15 64)` (the explicit integer bit
+of the x87 layout is dropped). Every value that is not a NaN has exactly its
+bits, so `to_fp` of the bits is the value again. SMT-LIB has one NaN, so its
+bits are unspecified: z3 (probed) gives one unspecified NaN pattern per sort,
+with sign and payload free, shared by every NaN of the sort (a computed NaN
+included) and independent between sorts; this reader has the same, as a
+variable constrained to be a NaN pattern, so a script may pick any NaN pattern
+but not a number's bits and not two patterns.
+
+Independent check: 230 random scripts over Float16, Float32 and extended80
+(comparisons of the bits of floats and of arithmetic results, read-back
+through `to_fp`, NaN guards) against z3 (`bits_agree_with_z3`, ignored); exact
+bits for constants, round-trip for every sort, and the NaN-pattern semantics
+above are always-run tests.

@@ -31,6 +31,7 @@ mod fp_real_literals;
 mod fp_rem;
 mod fp_symbolic_arithmetic;
 mod fp_symbolic_predicates;
+mod fp_to_ieee_bv;
 mod incremental;
 mod issue_regressions;
 mod oracle_scope_identity;
