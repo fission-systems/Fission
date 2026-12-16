@@ -24,7 +24,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 fn build(fixture: &str) -> Emulator {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();

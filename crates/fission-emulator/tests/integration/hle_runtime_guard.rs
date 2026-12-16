@@ -6,7 +6,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 use std::path::PathBuf;
 
 fn run(arg: &str) -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/linux_hle_guard.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux_hle_guard.elf");
     let binary = LoadedBinary::from_file(&path).unwrap();
     let mut state = MachineState::new();
     let info = loader::load_elf_with_args(

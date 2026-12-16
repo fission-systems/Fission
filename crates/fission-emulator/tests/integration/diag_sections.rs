@@ -4,7 +4,7 @@ use std::path::PathBuf;
 #[test]
 fn dump_static_printf_sections() {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
     let b = LoadedBinary::from_file(&path).unwrap();
     let inner = b.inner();
     for s in &inner.sections {

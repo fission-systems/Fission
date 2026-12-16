@@ -32,6 +32,7 @@ pub mod golang_typeinfo;
 pub mod import_flat;
 pub mod ordinals;
 pub mod provider;
+pub mod typedb;
 pub mod win_constants;
 pub mod win_types;
 mod xml_lite;
