@@ -567,7 +567,7 @@ pub fn install_lazy_got(state: &mut MachineState, table: &PltLazyTable) -> Resul
     for (i, (got_va, name)) in table.entries.iter().enumerate() {
         let mark = make_lazy_mark_for_arch(i, table.is_64bit);
         let bytes = crate::pcode::state::encode_u64(mark, ptr_size, state.spaces_layout.big_endian);
-        state.write_space(state.ram_space(), *got_va, &bytes[..ptr_size])?;
+        state.write_ram_unwatched(*got_va, &bytes[..ptr_size])?;
         tracing::debug!(
             "plt lazy install: [{}] {} GOT 0x{:X} mark=0x{:X}",
             i,

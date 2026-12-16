@@ -147,10 +147,14 @@ impl WindowsDebugger {
         if self.held_for_step_off.contains(&thread_id) {
             return;
         }
+        // SAFETY: OpenThread takes only an id and flags. A failure, for instance a thread that is
+        // exiting, makes this return without a handle.
         let Ok(handle) = (unsafe { OpenThread(THREAD_ALL_ACCESS, false, thread_id) }) else {
             return;
         };
         let handle = super::super::OwnedHandle(handle);
+        // SAFETY: `handle` is an `OwnedHandle`, open until the end of this function; the call takes
+        // no pointers. A `u32::MAX` return means the suspend failed and is checked.
         if unsafe { SuspendThread(handle.0) } != u32::MAX {
             self.held_for_step_off.push(thread_id);
         }
@@ -166,8 +170,11 @@ impl WindowsDebugger {
             return;
         };
         self.held_for_step_off.swap_remove(index);
+        // SAFETY: OpenThread takes only an id and flags; a failure leaves nothing to resume.
         if let Ok(handle) = unsafe { OpenThread(THREAD_ALL_ACCESS, false, thread_id) } {
             let handle = super::super::OwnedHandle(handle);
+            // SAFETY: `handle` is an `OwnedHandle`, open until the end of this block; the call
+            // takes no pointers. The previous suspend count it returns is deliberately unused.
             unsafe { ResumeThread(handle.0) };
         }
     }
@@ -177,8 +184,11 @@ impl WindowsDebugger {
     /// stays suspended.
     pub(super) fn release_threads_held_for_step_off(&mut self) {
         for tid in std::mem::take(&mut self.held_for_step_off) {
+            // SAFETY: OpenThread takes only an id and flags; a failure leaves nothing to resume.
             if let Ok(handle) = unsafe { OpenThread(THREAD_ALL_ACCESS, false, tid) } {
                 let handle = super::super::OwnedHandle(handle);
+                // SAFETY: `handle` is an `OwnedHandle`, open until the end of this block; the call
+                // takes no pointers. The previous suspend count it returns is deliberately unused.
                 unsafe { ResumeThread(handle.0) };
             }
         }
@@ -259,6 +269,10 @@ impl WindowsDebugger {
                 }
             }
         }
+        // SAFETY: `h_thread` is an `OwnedHandle`, so it is closed once on every path including the
+        // `?` returns. `CONTEXT` and `WOW64_CONTEXT` are plain C structs for which all-zero is
+        // valid, `ContextFlags` is set before the call, and `&mut ctx` is a live local of the type
+        // the API expects (`CONTEXT`'s 16-byte alignment is part of its Rust type).
         unsafe {
             let h_thread = super::super::OwnedHandle(
                 OpenThread(THREAD_ALL_ACCESS, false, tid)

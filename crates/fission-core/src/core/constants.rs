@@ -38,6 +38,8 @@ pub const IMAGE_FILE_MACHINE_I386: u16 = 0x014C;
 pub const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
 /// ARM
 pub const IMAGE_FILE_MACHINE_ARM: u16 = 0x01C0;
+/// ARM Thumb-2 ("ARMNT"): Windows on ARM 32-bit; all code is Thumb-2.
+pub const IMAGE_FILE_MACHINE_ARMNT: u16 = 0x01C4;
 /// ARM64
 pub const IMAGE_FILE_MACHINE_ARM64: u16 = 0xAA64;
 

@@ -77,7 +77,7 @@ const NUM_FULL_DISTANCES: usize = 1 << (END_POS_MODEL_INDEX >> 1);
 const NUM_ALIGN_BITS: u32 = 4;
 const MATCH_MIN_LEN: usize = 2;
 
-struct RangeDecoder<'a> {
+pub struct RangeDecoder<'a> {
     src: &'a [u8],
     pos: usize,
     range: u32,
@@ -85,7 +85,7 @@ struct RangeDecoder<'a> {
 }
 
 impl<'a> RangeDecoder<'a> {
-    fn new(src: &'a [u8]) -> Result<Self, LzmaError> {
+    pub fn new(src: &'a [u8]) -> Result<Self, LzmaError> {
         if src.len() < 5 {
             return Err(LzmaError::InputOverrun);
         }
@@ -191,148 +191,207 @@ impl LenDecoder {
     }
 }
 
-/// Decode a raw LZMA1 stream (range-coder bytes only, no `.lzma` header).
-pub fn decompress_raw(src: &[u8], props: LzmaProps, out_len: usize) -> Result<Vec<u8>, LzmaError> {
-    if props.lc > 8 || props.lp > 4 || props.pb > 4 {
-        return Err(LzmaError::BadProperties);
-    }
-    let mut rc = RangeDecoder::new(src)?;
-    let mut out: Vec<u8> = Vec::with_capacity(out_len);
+/// The adaptive state of an LZMA decoder: probabilities, the state machine and
+/// the four most recent distances. LZMA2 resets pieces of it between chunks, so
+/// it lives apart from the range coder.
+pub struct LzmaDecoder {
+    props: LzmaProps,
+    literal: Vec<u16>,
+    is_match: [u16; NUM_STATES * POS_STATES_MAX],
+    is_rep: [u16; NUM_STATES],
+    is_rep_g0: [u16; NUM_STATES],
+    is_rep_g1: [u16; NUM_STATES],
+    is_rep_g2: [u16; NUM_STATES],
+    is_rep0_long: [u16; NUM_STATES * POS_STATES_MAX],
+    pos_slot: [[u16; 1 << 6]; 4],
+    pos_special: [u16; 1 + NUM_FULL_DISTANCES - END_POS_MODEL_INDEX as usize],
+    align: [u16; 1 << NUM_ALIGN_BITS],
+    len_dec: LenDecoder,
+    rep_len_dec: LenDecoder,
+    state: usize,
+    reps: [u32; 4],
+}
 
-    let lit_states = 1usize << (props.lc + props.lp);
-    let mut literal = vec![PROB_INIT; 0x300 * lit_states];
-    let mut is_match = [PROB_INIT; NUM_STATES * POS_STATES_MAX];
-    let mut is_rep = [PROB_INIT; NUM_STATES];
-    let mut is_rep_g0 = [PROB_INIT; NUM_STATES];
-    let mut is_rep_g1 = [PROB_INIT; NUM_STATES];
-    let mut is_rep_g2 = [PROB_INIT; NUM_STATES];
-    let mut is_rep0_long = [PROB_INIT; NUM_STATES * POS_STATES_MAX];
-    let mut pos_slot = [[PROB_INIT; 1 << 6]; 4];
-    let mut pos_special = [PROB_INIT; 1 + NUM_FULL_DISTANCES - END_POS_MODEL_INDEX as usize];
-    let mut align = [PROB_INIT; 1 << NUM_ALIGN_BITS];
-    let mut len_dec = LenDecoder::new();
-    let mut rep_len_dec = LenDecoder::new();
-
-    let pb_mask = (1usize << props.pb) - 1;
-    let lp_mask = (1usize << props.lp) - 1;
-    let mut state = 0usize;
-    let mut reps = [0u32; 4];
-
-    while out.len() < out_len {
-        let pos = out.len();
-        let pos_state = pos & pb_mask;
-
-        if rc.bit(&mut is_match[(state << 4) + pos_state])? == 0 {
-            let prev = out.last().copied().unwrap_or(0) as usize;
-            let lit_state = ((pos & lp_mask) << props.lc) + (prev >> (8 - props.lc));
-            let probs = &mut literal[0x300 * lit_state..0x300 * (lit_state + 1)];
-            let mut sym = 1usize;
-            if state >= 7 {
-                let back = reps[0] as usize + 1;
-                if back > pos {
-                    return Err(LzmaError::LookBehindOverrun);
-                }
-                let mut match_byte = out[pos - back] as usize;
-                while sym < 0x100 {
-                    let match_bit = (match_byte >> 7) & 1;
-                    match_byte <<= 1;
-                    let bit = rc.bit(&mut probs[((1 + match_bit) << 8) + sym])? as usize;
-                    sym = (sym << 1) | bit;
-                    if match_bit != bit {
-                        break;
-                    }
-                }
-            }
-            while sym < 0x100 {
-                sym = (sym << 1) | rc.bit(&mut probs[sym])? as usize;
-            }
-            out.push((sym - 0x100) as u8);
-            state = if state < 4 {
-                0
-            } else if state < 10 {
-                state - 3
-            } else {
-                state - 6
-            };
-            continue;
+impl LzmaDecoder {
+    pub fn new(props: LzmaProps) -> Result<Self, LzmaError> {
+        if props.lc > 8 || props.lp > 4 || props.pb > 4 {
+            return Err(LzmaError::BadProperties);
         }
+        let lit_states = 1usize << (props.lc + props.lp);
+        Ok(Self {
+            props,
+            literal: vec![PROB_INIT; 0x300 * lit_states],
+            is_match: [PROB_INIT; NUM_STATES * POS_STATES_MAX],
+            is_rep: [PROB_INIT; NUM_STATES],
+            is_rep_g0: [PROB_INIT; NUM_STATES],
+            is_rep_g1: [PROB_INIT; NUM_STATES],
+            is_rep_g2: [PROB_INIT; NUM_STATES],
+            is_rep0_long: [PROB_INIT; NUM_STATES * POS_STATES_MAX],
+            pos_slot: [[PROB_INIT; 1 << 6]; 4],
+            pos_special: [PROB_INIT; 1 + NUM_FULL_DISTANCES - END_POS_MODEL_INDEX as usize],
+            align: [PROB_INIT; 1 << NUM_ALIGN_BITS],
+            len_dec: LenDecoder::new(),
+            rep_len_dec: LenDecoder::new(),
+            state: 0,
+            reps: [0; 4],
+        })
+    }
 
-        let len;
-        if rc.bit(&mut is_rep[state])? == 1 {
-            if pos == 0 {
-                return Err(LzmaError::LookBehindOverrun);
-            }
-            if rc.bit(&mut is_rep_g0[state])? == 0 {
-                if rc.bit(&mut is_rep0_long[(state << 4) + pos_state])? == 0 {
-                    state = if state < 7 { 9 } else { 11 };
-                    let back = reps[0] as usize + 1;
+    /// Back to the initial state, with new properties (LZMA2 chunk resets).
+    pub fn reset(&mut self, props: LzmaProps) -> Result<(), LzmaError> {
+        *self = Self::new(props)?;
+        Ok(())
+    }
+
+    /// Reset the probabilities and state but keep the properties.
+    pub fn reset_state(&mut self) {
+        let props = self.props;
+        *self = Self::new(props).expect("properties were valid");
+    }
+
+    /// Decode symbols, appending to `out`, until `out` holds `target` bytes or
+    /// an end-of-payload marker is read (then `Ok(true)`). `dict_start` is
+    /// where the dictionary begins in `out`: distances may not reach before it,
+    /// and position-dependent contexts count from it.
+    pub fn decode(
+        &mut self,
+        rc: &mut RangeDecoder<'_>,
+        out: &mut Vec<u8>,
+        dict_start: usize,
+        target: usize,
+    ) -> Result<bool, LzmaError> {
+        let props = self.props;
+        let pb_mask = (1usize << props.pb) - 1;
+        let lp_mask = (1usize << props.lp) - 1;
+        while out.len() < target {
+            let pos = out.len() - dict_start;
+            let pos_state = pos & pb_mask;
+
+            if rc.bit(&mut self.is_match[(self.state << 4) + pos_state])? == 0 {
+                let prev = if pos == 0 {
+                    0
+                } else {
+                    out[out.len() - 1] as usize
+                };
+                let lit_state = ((pos & lp_mask) << props.lc) + (prev >> (8 - props.lc));
+                let probs = &mut self.literal[0x300 * lit_state..0x300 * (lit_state + 1)];
+                let mut sym = 1usize;
+                if self.state >= 7 {
+                    let back = self.reps[0] as usize + 1;
                     if back > pos {
                         return Err(LzmaError::LookBehindOverrun);
                     }
-                    out.push(out[pos - back]);
-                    continue;
-                }
-            } else {
-                let dist;
-                if rc.bit(&mut is_rep_g1[state])? == 0 {
-                    dist = reps[1];
-                } else {
-                    if rc.bit(&mut is_rep_g2[state])? == 0 {
-                        dist = reps[2];
-                    } else {
-                        dist = reps[3];
-                        reps[3] = reps[2];
+                    let mut match_byte = out[out.len() - back] as usize;
+                    while sym < 0x100 {
+                        let match_bit = (match_byte >> 7) & 1;
+                        match_byte <<= 1;
+                        let bit = rc.bit(&mut probs[((1 + match_bit) << 8) + sym])? as usize;
+                        sym = (sym << 1) | bit;
+                        if match_bit != bit {
+                            break;
+                        }
                     }
-                    reps[2] = reps[1];
                 }
-                reps[1] = reps[0];
-                reps[0] = dist;
-            }
-            len = rep_len_dec.decode(&mut rc, pos_state)?;
-            state = if state < 7 { 8 } else { 11 };
-        } else {
-            reps[3] = reps[2];
-            reps[2] = reps[1];
-            reps[1] = reps[0];
-            len = len_dec.decode(&mut rc, pos_state)?;
-            state = if state < 7 { 7 } else { 10 };
-
-            let len_state = len.min(3);
-            let slot = rc.tree(&mut pos_slot[len_state], 6)?;
-            let dist = if slot < 4 {
-                slot
-            } else {
-                let direct = (slot >> 1) - 1;
-                let base = (2 | (slot & 1)) << direct;
-                if slot < END_POS_MODEL_INDEX {
-                    let off = (base - slot) as usize;
-                    base + rc.reverse_tree(&mut pos_special[off..], direct)?
+                while sym < 0x100 {
+                    sym = (sym << 1) | rc.bit(&mut probs[sym])? as usize;
+                }
+                out.push((sym - 0x100) as u8);
+                self.state = if self.state < 4 {
+                    0
+                } else if self.state < 10 {
+                    self.state - 3
                 } else {
-                    let high = rc.direct_bits(direct - NUM_ALIGN_BITS)? << NUM_ALIGN_BITS;
-                    base.wrapping_add(high)
-                        .wrapping_add(rc.reverse_tree(&mut align, NUM_ALIGN_BITS)?)
-                }
-            };
-            if dist == u32::MAX {
-                // End-of-payload marker.
-                break;
+                    self.state - 6
+                };
+                continue;
             }
-            reps[0] = dist;
+
+            let len;
+            if rc.bit(&mut self.is_rep[self.state])? == 1 {
+                if pos == 0 {
+                    return Err(LzmaError::LookBehindOverrun);
+                }
+                if rc.bit(&mut self.is_rep_g0[self.state])? == 0 {
+                    if rc.bit(&mut self.is_rep0_long[(self.state << 4) + pos_state])? == 0 {
+                        self.state = if self.state < 7 { 9 } else { 11 };
+                        let back = self.reps[0] as usize + 1;
+                        if back > pos {
+                            return Err(LzmaError::LookBehindOverrun);
+                        }
+                        out.push(out[out.len() - back]);
+                        continue;
+                    }
+                } else {
+                    let dist;
+                    if rc.bit(&mut self.is_rep_g1[self.state])? == 0 {
+                        dist = self.reps[1];
+                    } else {
+                        if rc.bit(&mut self.is_rep_g2[self.state])? == 0 {
+                            dist = self.reps[2];
+                        } else {
+                            dist = self.reps[3];
+                            self.reps[3] = self.reps[2];
+                        }
+                        self.reps[2] = self.reps[1];
+                    }
+                    self.reps[1] = self.reps[0];
+                    self.reps[0] = dist;
+                }
+                len = self.rep_len_dec.decode(rc, pos_state)?;
+                self.state = if self.state < 7 { 8 } else { 11 };
+            } else {
+                self.reps[3] = self.reps[2];
+                self.reps[2] = self.reps[1];
+                self.reps[1] = self.reps[0];
+                len = self.len_dec.decode(rc, pos_state)?;
+                self.state = if self.state < 7 { 7 } else { 10 };
+
+                let len_state = len.min(3);
+                let slot = rc.tree(&mut self.pos_slot[len_state], 6)?;
+                let dist = if slot < 4 {
+                    slot
+                } else {
+                    let direct = (slot >> 1) - 1;
+                    let base = (2 | (slot & 1)) << direct;
+                    if slot < END_POS_MODEL_INDEX {
+                        let off = (base - slot) as usize;
+                        base + rc.reverse_tree(&mut self.pos_special[off..], direct)?
+                    } else {
+                        let high = rc.direct_bits(direct - NUM_ALIGN_BITS)? << NUM_ALIGN_BITS;
+                        base.wrapping_add(high)
+                            .wrapping_add(rc.reverse_tree(&mut self.align, NUM_ALIGN_BITS)?)
+                    }
+                };
+                if dist == u32::MAX {
+                    // End-of-payload marker.
+                    return Ok(true);
+                }
+                self.reps[0] = dist;
+            }
+
+            let back = self.reps[0] as usize + 1;
+            if back > pos {
+                return Err(LzmaError::LookBehindOverrun);
+            }
+            let count = (len + MATCH_MIN_LEN).min(target - out.len());
+            let mut from = out.len() - back;
+            for _ in 0..count {
+                let b = out[from];
+                out.push(b);
+                from += 1;
+            }
         }
 
-        let back = reps[0] as usize + 1;
-        if back > out.len() {
-            return Err(LzmaError::LookBehindOverrun);
-        }
-        let count = (len + MATCH_MIN_LEN).min(out_len - out.len());
-        let mut from = out.len() - back;
-        for _ in 0..count {
-            let b = out[from];
-            out.push(b);
-            from += 1;
-        }
+        Ok(false)
     }
+}
 
+/// Decode a raw LZMA1 stream (range-coder bytes only, no `.lzma` header).
+pub fn decompress_raw(src: &[u8], props: LzmaProps, out_len: usize) -> Result<Vec<u8>, LzmaError> {
+    let mut decoder = LzmaDecoder::new(props)?;
+    let mut rc = RangeDecoder::new(src)?;
+    let mut out: Vec<u8> = Vec::with_capacity(out_len);
+    decoder.decode(&mut rc, &mut out, 0, out_len)?;
     if out.len() != out_len {
         return Err(LzmaError::ShortOutput {
             produced: out.len(),
@@ -351,7 +410,7 @@ mod tests {
     //                 filters=[{"id": lzma.FILTER_LZMA1, "lc": LC, "lp": LP, "pb": PB}])
     // liblzma writes an end-of-payload marker in this mode, so these also
     // exercise marker handling. Regenerate with
-    // `tests/fixtures/upx/gen_lzma_vectors.py`.
+    // `fixtures/upx/gen_lzma_vectors.py`.
     include!("lzma_vectors.rs");
 
     #[test]

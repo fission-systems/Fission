@@ -66,6 +66,7 @@ nav:
   - Architecture: architecture/ARCHITECTURE.md
   - Benchmarks:
     - FreshBench: BENCHMARK_FRESHBENCH.md
+    - Microbenchmarks: BENCHMARK_MICRO.md
     - Quality metrics: QUALITY_METRICS.md
   - Evaluation: EVALUATION.md
   - Semantic fuzzing: SEMANTIC_FUZZ.md
@@ -77,6 +78,7 @@ nav:
     - CI and release gates: CI_RELEASE_GATES.md
     - Release: RELEASE.md
     - Distribution channels: DISTRIBUTION.md
+    - Release downstream (한국어): RELEASE_DOWNSTREAM.md
   - Release Notes:
     - Fission 1.2.0: changelog/v1.2.0.md
     - Fission 1.1.0: changelog/v1.1.0.md

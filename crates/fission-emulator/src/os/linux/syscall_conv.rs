@@ -71,6 +71,24 @@ const ARM32: SyscallAbi = SyscallAbi {
     generic_numbers: false,
 };
 
+/// RISC-V Linux ABI (`ecall`): `a7` holds the asm-generic syscall number,
+/// `a0`..`a5` hold arguments, and `a0` receives the return value.
+const RISCV: SyscallAbi = SyscallAbi {
+    number: "a7",
+    args: ["a0", "a1", "a2", "a3", "a4", "a5"],
+    result: "a0",
+    generic_numbers: true,
+};
+
+/// LoongArch Linux ABI (`syscall` instruction): `a7` holds the asm-generic syscall
+/// number, `a0`..`a5` hold arguments, and `a0` receives the return value.
+const LOONGARCH: SyscallAbi = SyscallAbi {
+    number: "a7",
+    args: ["a0", "a1", "a2", "a3", "a4", "a5"],
+    result: "a0",
+    generic_numbers: true,
+};
+
 impl SyscallAbi {
     /// The ABI for an architecture, falling back to x86-64.
     ///
@@ -80,6 +98,10 @@ impl SyscallAbi {
     pub fn for_arch(arch: &ArchInfo) -> Self {
         if arch.name.starts_with("AARCH64") {
             AARCH64
+        } else if arch.name.starts_with("RISCV") {
+            RISCV
+        } else if arch.name.starts_with("Loongarch") || arch.name.starts_with("LoongArch") {
+            LOONGARCH
         } else if arch.name.starts_with("ARM") {
             ARM32
         } else if arch.pointer_size == 4 || arch.name.starts_with("x86:LE:32") {
@@ -95,6 +117,12 @@ impl SyscallAbi {
             "linux_i386"
         } else if self.number == AARCH64.number {
             "linux_aarch64"
+        } else if self.number == RISCV.number {
+            if self.args[0] == "a0" {
+                "linux_riscv"
+            } else {
+                "linux_x86_64"
+            }
         } else if self.number == ARM32.number {
             "linux_arm32"
         } else {
@@ -293,6 +321,13 @@ mod tests {
         assert_eq!(x86_32.result, "EAX");
         assert!(!x86_32.generic_numbers);
         assert_eq!(SyscallAbi::for_arch(&ArchInfo::aarch64()).number, "x8");
+        let riscv = SyscallAbi::for_arch(&ArchInfo::riscv64());
+        assert_eq!(riscv.number, "a7");
+        assert_eq!(riscv.args, ["a0", "a1", "a2", "a3", "a4", "a5"]);
+        assert_eq!(riscv.result, "a0");
+        assert!(riscv.generic_numbers);
+        assert_eq!(riscv.canonical_number(64), Some(1)); // asm-generic write
+        assert_eq!(riscv.canonical_number(93), Some(60)); // asm-generic exit
         let arm32 = SyscallAbi::for_arch(&ArchInfo::arm32());
         assert_eq!(arm32.number, "r7");
         assert!(!arm32.generic_numbers);

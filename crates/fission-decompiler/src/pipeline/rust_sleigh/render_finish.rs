@@ -67,6 +67,22 @@ pub(crate) fn apply_spec_overrides(binary: &LoadedBinary, options: &mut NirRende
         &reg_map,
     ) {
         options.cspec_alloca_probe_targets = resolved.callfixup_targets("alloca_probe");
+        options.cspec_callother_noops = resolved.callother_noops().into_iter().collect();
+        let register_bits = |bits: &fission_pcode::midend::cspec::CspecRegisterBits| {
+            (bits.register.clone(), bits.mask, bits.value)
+        };
+        options.cspec_entry_register_bits = resolved
+            .register_state
+            .entry
+            .iter()
+            .map(register_bits)
+            .collect();
+        options.cspec_call_return_register_bits = resolved
+            .register_state
+            .call_return
+            .iter()
+            .map(|state| state.iter().map(register_bits).collect())
+            .collect();
         if let Some(proto) = resolved.default_proto.as_ref() {
             fission_pcode::midend::cspec::apply::apply_resolved_proto_to_options(options, proto);
         }
@@ -129,6 +145,29 @@ mod tests {
             "Windows x64 cspec alloca_probe targets were not propagated: {:?}; load spec: {:?}",
             options.cspec_alloca_probe_targets,
             binary.load_spec().map(|spec| &spec.pair)
+        );
+    }
+
+    #[test]
+    fn apply_spec_overrides_keeps_an_existing_sla_register_map() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-emulator/testdata/win_x64_exit.exe");
+        let binary = LoadedBinary::from_file(fixture).expect("load Win64 PE fixture");
+        let mut options = crate::seed_nir_render_options(&binary);
+        let mut map = options.sla_register_map.take().unwrap_or_default();
+        map.insert((u64::MAX, 1), "sentinel".to_string());
+        options.sla_register_map = Some(map);
+
+        apply_spec_overrides(&binary, &mut options);
+
+        assert_eq!(
+            options
+                .sla_register_map
+                .as_ref()
+                .and_then(|map| map.get(&(u64::MAX, 1)))
+                .map(String::as_str),
+            Some("sentinel"),
+            "apply_spec_overrides must not overwrite a caller-supplied SLA register map"
         );
     }
 

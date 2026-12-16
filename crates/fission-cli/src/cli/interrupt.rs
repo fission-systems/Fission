@@ -106,8 +106,12 @@ mod tests {
         static FLAG_UNDER_TEST: AtomicBool = AtomicBool::new(false);
         set_flag_on_interrupt(&FLAG_UNDER_TEST).expect("install handler");
 
+        // SAFETY: `libc::sigaction` is plain C data (an integer flags field, a handler address and
+        // a signal mask), so the all-zero bit pattern is a valid value.
         let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
         assert_eq!(
+            // SAFETY: A query only: the new-action pointer is null, so the call changes nothing and
+            // writes the current action into `current`, a live local of the right type.
             unsafe { libc::sigaction(libc::SIGINT, std::ptr::null(), &mut current) },
             0
         );
@@ -116,10 +120,15 @@ mod tests {
 
         assert!(!FLAG_UNDER_TEST.load(Ordering::SeqCst));
         // raise() delivers the signal to this thread before it returns.
+        // SAFETY: The handler installed above only stores to an `AtomicBool`, so raising SIGINT
+        // neither terminates the process nor runs anything that is unsafe in a signal handler.
+        // `raise` delivers the signal to this thread before it returns.
         assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
         assert!(FLAG_UNDER_TEST.load(Ordering::SeqCst));
         // A second Ctrl+C is handled the same way: the process is still here.
         FLAG_UNDER_TEST.store(false, Ordering::SeqCst);
+        // SAFETY: As above: the handler is still installed, so the signal is handled and the
+        // process lives on.
         assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
         assert!(FLAG_UNDER_TEST.load(Ordering::SeqCst));
     }

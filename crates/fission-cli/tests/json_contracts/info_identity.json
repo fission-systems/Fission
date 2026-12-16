@@ -1,7 +1,7 @@
 {
   "command": [
     "info",
-    "crates/fission-loader/testdata/x64_pdb_struct_test.exe",
+    "crates/fission-loader/fixtures/x64_pdb_struct_test.exe",
     "--identity",
     "--json",
     "--no-db"

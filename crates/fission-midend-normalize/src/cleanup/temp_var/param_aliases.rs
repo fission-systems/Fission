@@ -1,4 +1,4 @@
-use super::super::utils::expr_mentions_var;
+use super::super::utils::{expr_mentions_var, stmt_assigns_var};
 use crate::prelude::*;
 
 /// Hoist pure `v = param_N` copies above their first use when a prior pass
@@ -6,6 +6,12 @@ use crate::prelude::*;
 ///
 /// Only applies to top-level straight-line bodies: a single dominating
 /// definition of `v` that is a param alias, with an earlier pure use.
+///
+/// The copy moves only when the statements it crosses are straight-line for
+/// it: no label among them (a `goto` into that range reaches the copy's old
+/// position without passing its new one, and would lose the definition) and
+/// no write of the parameter (the copy would read the parameter's earlier
+/// value).
 pub fn hoist_param_alias_copies_before_first_use(stmts: &mut Vec<PreHirStmt>) -> bool {
     let mut changed = false;
     let mut i = 0usize;
@@ -39,7 +45,12 @@ pub fn hoist_param_alias_copies_before_first_use(stmts: &mut Vec<PreHirStmt>) ->
             continue;
         }
         if let Some(first_use) = first_top_level_use_index_of_var(stmts, &name) {
-            if first_use < i {
+            if first_use < i
+                && !contains_label(&stmts[first_use..i])
+                && !stmts[first_use..i]
+                    .iter()
+                    .any(|stmt| stmt_assigns_var(stmt, &param))
+            {
                 let stmt = stmts.remove(i);
                 stmts.insert(first_use, stmt);
                 changed = true;
@@ -48,7 +59,6 @@ pub fn hoist_param_alias_copies_before_first_use(stmts: &mut Vec<PreHirStmt>) ->
                 continue;
             }
         }
-        let _ = param;
         i += 1;
     }
     // Recurse into structured bodies.
@@ -89,6 +99,34 @@ pub fn hoist_param_alias_copies_before_first_use(stmts: &mut Vec<PreHirStmt>) ->
         }
     }
     changed
+}
+
+fn contains_label(stmts: &[PreHirStmt]) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        PreHirStmt::Label(_) => true,
+        PreHirStmt::Block(body)
+        | PreHirStmt::While { body, .. }
+        | PreHirStmt::DoWhile { body, .. } => contains_label(body),
+        PreHirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => contains_label(then_body) || contains_label(else_body),
+        PreHirStmt::For {
+            init, update, body, ..
+        } => {
+            init.as_deref()
+                .is_some_and(|stmt| contains_label(std::slice::from_ref(stmt)))
+                || update
+                    .as_deref()
+                    .is_some_and(|stmt| contains_label(std::slice::from_ref(stmt)))
+                || contains_label(body)
+        }
+        PreHirStmt::Switch { cases, default, .. } => {
+            cases.iter().any(|case| contains_label(&case.body)) || contains_label(default)
+        }
+        _ => false,
+    })
 }
 
 fn first_top_level_use_index_of_var(stmts: &[PreHirStmt], name: &str) -> Option<usize> {
@@ -161,5 +199,83 @@ fn lvalue_uses_var(lhs: &PreHirLValue, name: &str) -> bool {
             expr_mentions_var(base, name) || expr_mentions_var(index, name)
         }
         PreHirLValue::FieldAccess { base, .. } => expr_mentions_var(base, name),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn int() -> NirType {
+        NirType::Int {
+            bits: 64,
+            signed: false,
+        }
+    }
+
+    fn var(name: &str) -> PreHirExpr {
+        PreHirExpr::Var(name.into())
+    }
+
+    fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var(name.into()),
+            rhs,
+        }
+    }
+
+    fn ret(name: &str) -> PreHirStmt {
+        PreHirStmt::Return(Some(var(name)), Default::default())
+    }
+
+    /// The pass's own case: a use that precedes the only copy moves the copy.
+    #[test]
+    fn a_copy_after_its_first_use_moves_above_it() {
+        let mut body = vec![
+            assign("x", var("alias")),
+            assign("alias", var("param_1")),
+            ret("x"),
+        ];
+        assert!(hoist_param_alias_copies_before_first_use(&mut body));
+        assert_eq!(body[0], assign("alias", var("param_1")));
+    }
+
+    /// musl `memchr`: the copy sits at a label a loop jumps to, after the loop
+    /// advanced the parameter. Moved above the label, the jump reached the
+    /// read of `alias` with no copy on its path and the stale value of the
+    /// parameter on the other.
+    #[test]
+    fn a_copy_is_not_moved_across_a_label_or_a_write_of_its_parameter() {
+        let advance = assign(
+            "param_1",
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(var("param_1")),
+                rhs: Box::new(PreHirExpr::Const(8, int())),
+                ty: int(),
+            },
+        );
+        for body in [
+            vec![
+                assign("x", var("alias")),
+                PreHirStmt::Label("shared".into()),
+                assign("alias", var("param_1")),
+                ret("alias"),
+            ],
+            vec![
+                assign("x", var("alias")),
+                advance.clone(),
+                assign("alias", var("param_1")),
+                ret("alias"),
+            ],
+        ] {
+            let mut hoisted = body.clone();
+            assert!(
+                !hoist_param_alias_copies_before_first_use(&mut hoisted),
+                "moved: {hoisted:?}"
+            );
+            assert_eq!(hoisted, body);
+        }
     }
 }
