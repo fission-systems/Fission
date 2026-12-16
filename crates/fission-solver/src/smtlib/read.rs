@@ -1134,9 +1134,9 @@ impl Reader {
                 ))
             }
             "fp.add" | "fp.sub" | "fp.mul" | "fp.div" | "fp.sqrt" | "fp.neg" | "fp.abs"
-            | "fp.min" | "fp.max" | "fp.roundToIntegral" | "fp.eq" | "fp.lt" | "fp.leq"
-            | "fp.gt" | "fp.geq" | "fp.isNaN" | "fp.isInfinite" | "fp.isZero" | "fp.isNormal"
-            | "fp.isSubnormal" | "fp.isNegative" | "fp.isPositive" => {
+            | "fp.min" | "fp.max" | "fp.roundToIntegral" | "fp.fma" | "fp.eq" | "fp.lt"
+            | "fp.leq" | "fp.gt" | "fp.geq" | "fp.isNaN" | "fp.isInfinite" | "fp.isZero"
+            | "fp.isNormal" | "fp.isSubnormal" | "fp.isNegative" | "fp.isPositive" => {
                 self.fp_application(op, args, at)
             }
             "=" => {
@@ -1487,6 +1487,18 @@ impl Reader {
                 };
                 Ok(Term::Fp(
                     SymExpr::new_fp_eval(operation, self.rm(rm)?, a, Some(b), false),
+                    w,
+                ))
+            }
+            ("fp.fma", [rm, a, b, c]) => {
+                let (a, w) = self.fp(a)?;
+                let (b, v) = self.fp(b)?;
+                let (c, u) = self.fp(c)?;
+                if w != v || w != u {
+                    return error(at, "FP sort mismatch");
+                }
+                Ok(Term::Fp(
+                    SymExpr::new_fp_fma(self.rm(rm)?, a, b, c, false),
                     w,
                 ))
             }

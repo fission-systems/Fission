@@ -958,7 +958,7 @@ impl AigManager {
             expr: &'a SymExpr,
             depth: usize,
             next_child: u8,
-            children: [Option<DagNodeId>; 3],
+            children: [Option<DagNodeId>; 4],
         }
 
         let mut visits = 0usize;
@@ -970,7 +970,7 @@ impl AigManager {
             expr: root,
             depth: 0,
             next_child: 0,
-            children: [None, None, None],
+            children: [None, None, None, None],
         }];
 
         while let Some(frame) = stack.last_mut() {
@@ -1057,6 +1057,7 @@ impl AigManager {
                 (SymExpr::FpEval { mode, .. }, 0) => Some(mode.as_ref()),
                 (SymExpr::FpEval { a, .. }, 1) => Some(a.as_ref()),
                 (SymExpr::FpEval { b: Some(b), .. }, 2) => Some(b.as_ref()),
+                (SymExpr::FpEval { c: Some(c), .. }, 3) => Some(c.as_ref()),
                 (
                     SymExpr::FNeg(a)
                     | SymExpr::FAbs(a)
@@ -1151,7 +1152,7 @@ impl AigManager {
                     expr: child_expr,
                     depth: depth + 1,
                     next_child: 0,
-                    children: [None, None, None],
+                    children: [None, None, None, None],
                 });
                 continue;
             }
@@ -1160,7 +1161,8 @@ impl AigManager {
             let c0 = done.children[0];
             let c1 = done.children[1];
             let c2 = done.children[2];
-            let (op, sort, pure) = self.build_dag_node_fields(done.expr, c0, c1, c2);
+            let c3 = done.children[3];
+            let (op, sort, pure) = self.build_dag_node_fields(done.expr, c0, c1, c2, c3);
             let node_id = self.push_dag_node(op, sort, pure)?;
             if matches!(done.expr, SymExpr::ArraySelect { .. }) {
                 select_exprs.entry(node_id).or_insert(done.expr);
@@ -1182,6 +1184,7 @@ impl AigManager {
         c0: Option<DagNodeId>,
         c1: Option<DagNodeId>,
         c2: Option<DagNodeId>,
+        c3: Option<DagNodeId>,
     ) -> (DagOp, Sort, bool) {
         // A pure node is a 1-to-64-bit bitvector built only from pure nodes
         // (`push_dag_node` asserts the sort half), so "both operands pure"
@@ -1260,7 +1263,7 @@ impl AigManager {
                 (op, sort, false)
             }
             SymExpr::FpEval { op, flags, .. } => {
-                let (mode, a, b) = (req0(), req1(), c2);
+                let (mode, a, b, c) = (req0(), req1(), c2, c3);
                 let sort = if *flags {
                     Sort::BitVector(5)
                 } else {
@@ -1272,6 +1275,7 @@ impl AigManager {
                         mode,
                         a,
                         b,
+                        c,
                         flags: *flags,
                     },
                     sort,
@@ -1614,11 +1618,14 @@ impl AigManager {
                             stack.push(Phase::Enter { id: b });
                             stack.push(Phase::Enter { id: a });
                         }
-                        DagOp::FpEval { mode, a, b, .. } => {
+                        DagOp::FpEval { mode, a, b, c, .. } => {
                             stack.push(Phase::Finish {
                                 id,
                                 prior_unsupported,
                             });
+                            if let Some(c) = c {
+                                stack.push(Phase::Enter { id: c });
+                            }
                             if let Some(b) = b {
                                 stack.push(Phase::Enter { id: b });
                             }
@@ -2046,6 +2053,7 @@ impl AigManager {
                 mode,
                 a,
                 b,
+                c,
                 flags,
             } => {
                 let mode = bits_of(&self.dag_lowered, mode);
@@ -2055,7 +2063,9 @@ impl AigManager {
                 } else {
                     sort_bit_width(&self.dag_nodes[id.0 as usize].sort).clamp(1, 128) as usize
                 };
-                if mode.len() != 3 || op.binary() != b.is_some() {
+                if mode.len() != 3
+                    || op.operands() != 1 + usize::from(b.is_some()) + usize::from(c.is_some())
+                {
                     self.note_unsupported("invalid FpEval mode or arity".into());
                     return self.fresh_bits(out_width);
                 }
@@ -2066,7 +2076,15 @@ impl AigManager {
                             self.note_unsupported("invalid FpEval width".into());
                             return self.fresh_bits(out_width);
                         };
-                        if let Some(b) = b {
+                        if let (Some(b), Some(c)) = (b, c) {
+                            let bb = bits_of(&self.dag_lowered, b);
+                            let cc = bits_of(&self.dag_lowered, c);
+                            if bb.len() != aa.len() || cc.len() != aa.len() {
+                                self.note_unsupported("mismatched FpEval widths".into());
+                                return self.fresh_bits(out_width);
+                            }
+                            self.fp_fma(layout, &aa, &bb, &cc, &mode)
+                        } else if let Some(b) = b {
                             let bb = bits_of(&self.dag_lowered, b);
                             if bb.len() != aa.len() {
                                 self.note_unsupported("mismatched FpEval widths".into());

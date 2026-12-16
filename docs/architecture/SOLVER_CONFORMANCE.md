@@ -288,7 +288,7 @@ binary32 tie/neighbour set, and the ignored z3 process test
 `fp_symbolic_rounding_modes_match_z3` (97,280 cases over binary16/32/64, x87
 extended80 and binary128, edge patterns plus random inputs; the opposite-zero
 cases are only checked to be some signed zero, since z3 leaves them
-unevaluated). Not covered: `fp.fma`, `fp.rem`.
+unevaluated). Not covered here: `fp.rem`.
 
 ## Real literals in `to_fp`
 
@@ -308,3 +308,24 @@ conversions (`real_literals_match_z3_in_every_mode_and_format`, ignored,
 four formats, five modes, random decimals and fractions, tie and overflow
 boundaries), and bracketing tests for the directed modes. Not covered: Real
 arithmetic beyond negation and division, `fp.to_real`, `Int`/`Real` sorts.
+
+## `fp.fma`
+
+`FpOperation::Fma` (`SymExpr::new_fp_fma`) is `a * b + c` with one rounding,
+for all five layouts and all five modes, read from SMT-LIB `fp.fma`. NaN
+operands, `inf * 0` and opposite infinities give a quiet NaN; an infinite
+product or addend gives that infinity; a zero product gives `c`, and an exact
+zero sum is `+0` (`-0` under RTN) unless both zeros share a sign. Flags:
+invalid for a signaling NaN, `inf * 0` or opposite infinities; overflow,
+underflow and inexact from the single rounding, and none for special values.
+
+Independent checks: 352,800 z3 process cases (`fp_fma_matches_z3`, ignored:
+binary16/32/64, x87 extended80 and binary128, every edge-pattern triple, raw
+random bits, products within two binades of the addend, exact and
+one-ulp-off cancellation, subnormal and overflow-sized operands, all five
+modes), the host's `f32::mul_add` and `f64::mul_add` (always run, with the
+invalid and overflow flags where IEEE leaves no latitude), and query-level
+identities (`fma(x, 1, z) = x + z`; an exact product makes fused and unfused
+agree; `(1 + 2^-10)^2 - (1 + 2^-9)` keeps its `2^-20`). Whether `inf * 0 + qNaN`
+raises invalid is implementation-defined in IEEE 754 and is not asserted.
+Not covered: `fp.rem`.

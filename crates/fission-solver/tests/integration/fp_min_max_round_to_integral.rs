@@ -206,3 +206,148 @@ fn round_to_integral_modes_have_their_textbook_results() {
         }
     }
 }
+
+// --- fp.fma -------------------------------------------------------------
+
+const F16: &str =
+    "(declare-const x (_ FloatingPoint 5 11))(declare-const y (_ FloatingPoint 5 11))\
+                   (declare-const z (_ FloatingPoint 5 11))(declare-const rm RoundingMode)";
+const ONE16: &str = "((_ to_fp 5 11) #x3c00)";
+
+#[test]
+fn fma_by_one_is_an_addition_and_a_zero_addend_is_a_multiplication() {
+    // x * 1 is exact, so the single rounding is the addition's
+    assert_eq!(
+        verdict(&format!(
+            "{F16}(assert (distinct (fp.fma rm x {ONE16} z) (fp.add rm x z)))"
+        )),
+        SatResult::Unsat
+    );
+    // x * y + (-0) is the multiplication, except that +0 + -0 is -0 under
+    // RTN while the product itself stays +0
+    assert_eq!(
+        verdict(&format!(
+            "{F16}(assert (= z {NZ}))(assert (distinct rm RTN))\
+             (assert (distinct (fp.fma rm x y z) (fp.mul rm x y)))"
+        )),
+        SatResult::Unsat
+    );
+    assert_eq!(
+        verdict(&format!(
+            "{F16}(assert (= z {NZ}))(assert (= rm RTN))\
+             (assert (distinct (fp.fma rm x y z) (fp.mul rm x y)))"
+        )),
+        SatResult::Sat
+    );
+}
+
+#[test]
+fn fma_rounds_once_where_multiply_then_add_rounds_twice() {
+    // (1 + 2^-10)^2 = 1 + 2^-9 + 2^-20. Rounded alone the product is
+    // 1 + 2^-9 (0x3c02); adding -(1 + 2^-9) then gives 0, while the fused
+    // operation keeps the 2^-20.
+    let (x, minus) = ("((_ to_fp 5 11) #x3c01)", "((_ to_fp 5 11) #xbc02)");
+    let fused = format!("(fp.fma RNE {x} {x} {minus})");
+    let unfused = format!("(fp.add RNE (fp.mul RNE {x} {x}) {minus})");
+    assert_eq!(
+        verdict(&format!("(assert (= {unfused} {PZ}))")),
+        SatResult::Sat
+    );
+    assert_eq!(
+        verdict(&format!("(assert (distinct {fused} {unfused}))")),
+        SatResult::Sat
+    );
+    // 2^-20 is 16 units of the smallest binary16 subnormal (2^-24): 0x0010
+    assert_eq!(
+        verdict(&format!(
+            "(assert (distinct {fused} ((_ to_fp 5 11) #x0010)))"
+        )),
+        SatResult::Unsat
+    );
+    // with an exact product (3 * 5 = 15) there is one rounding either way,
+    // for every addend and every mode
+    let (three, five) = ("((_ to_fp 5 11) #x4200)", "((_ to_fp 5 11) #x4500)");
+    assert_eq!(
+        verdict(&format!(
+            "(declare-const z (_ FloatingPoint 5 11))(declare-const rm RoundingMode)\
+             (assert (distinct (fp.fma rm {three} {five} z) \
+                               (fp.add rm (fp.mul rm {three} {five}) z)))"
+        )),
+        SatResult::Unsat
+    );
+    // and some operands do separate the two
+    assert_eq!(
+        verdict(&format!(
+            "{F16}(assert (distinct (fp.fma rm x y z) (fp.add rm (fp.mul rm x y) z)))"
+        )),
+        SatResult::Sat
+    );
+}
+
+#[test]
+fn fma_special_values() {
+    // inf * 0 + z, and a NaN operand, are NaN
+    assert_eq!(
+        verdict(&format!(
+            "{F16}(assert (fp.isInfinite x))(assert (fp.isZero y))\
+             (assert (not (fp.isNaN (fp.fma rm x y z))))"
+        )),
+        SatResult::Unsat
+    );
+    assert_eq!(
+        verdict(&format!(
+            "{F16}(assert (fp.isNaN z))(assert (not (fp.isNaN (fp.fma rm x y z))))"
+        )),
+        SatResult::Unsat
+    );
+    // an infinite addend wins over a finite product
+    assert_eq!(
+        verdict(&format!(
+            "{F16}(assert (fp.isInfinite z))(assert (not (fp.isInfinite x)))\
+             (assert (not (fp.isInfinite y)))(assert (not (fp.isNaN x)))(assert (not (fp.isNaN y)))\
+             (assert (distinct (fp.fma rm x y z) z))"
+        )),
+        SatResult::Unsat
+    );
+    // +inf plus -inf is NaN, same signs keep the infinity
+    let inf = "(_ +oo 5 11)";
+    let ninf = "(_ -oo 5 11)";
+    let two = "((_ to_fp 5 11) #x4000)";
+    assert_eq!(
+        verdict(&format!(
+            "{F16}(assert (not (fp.isNaN (fp.fma RNE {inf} {two} {ninf}))))"
+        )),
+        SatResult::Unsat
+    );
+    assert_eq!(
+        verdict(&format!(
+            "{F16}(assert (distinct (fp.fma RNE {inf} {two} {inf}) {inf}))"
+        )),
+        SatResult::Unsat
+    );
+}
+
+#[test]
+fn fma_exact_cancellation_takes_its_zero_sign_from_the_mode() {
+    // 2 * 3 + (-6) is an exact zero: +0, but -0 under RTN
+    let (two, three, minus_six) = (
+        "((_ to_fp 5 11) #x4000)",
+        "((_ to_fp 5 11) #x4200)",
+        "((_ to_fp 5 11) #xc600)",
+    );
+    for (rm, zero) in [
+        ("RNE", PZ),
+        ("RNA", PZ),
+        ("RTP", PZ),
+        ("RTZ", PZ),
+        ("RTN", NZ),
+    ] {
+        assert_eq!(
+            verdict(&format!(
+                "(assert (distinct (fp.fma {rm} {two} {three} {minus_six}) {zero}))"
+            )),
+            SatResult::Unsat,
+            "{rm}"
+        );
+    }
+}

@@ -621,6 +621,116 @@ impl AigManager {
         }
     }
 
+    /// SMT-LIB `fp.fma`: `a * b + c` rounded once. The product stays exact
+    /// (2p bits), the addend is aligned against it with a sticky bit, and the
+    /// sum is normalized *before* it is cut to p+3 bits, so a cancellation
+    /// of any depth keeps every significant bit. Special values follow IEEE:
+    /// a NaN, `inf * 0`, or opposite infinities give NaN; an infinite product
+    /// or addend gives that infinity; a zero product gives `c` (an exact zero
+    /// sums to `+0`, or `-0` under RTN, unless both zeros share a sign).
+    pub(super) fn fp_fma(
+        &mut self,
+        l: FloatLayout,
+        x: &[AigLit],
+        y: &[AigLit],
+        z: &[AigLit],
+        mode: &[AigLit],
+    ) -> Outcome {
+        let a = self.fp_unpack(x, l);
+        let b = self.fp_unpack(y, l);
+        let c = self.fp_unpack(z, l);
+        let p = l.fraction_bits as usize + 1;
+        let product_sign = self.add_xor(a.sign, b.sign);
+
+        // Exact product, normalized so that its top bit is bit 2p-1.
+        let mut wide = a.sig.clone();
+        wide.resize(2 * p, F);
+        let product = self.add_multiplier(&wide, &b.sig);
+        let top = product[2 * p - 1];
+        let mut doubled = vec![F];
+        doubled.extend_from_slice(&product[..2 * p - 1]);
+        let product_sig = self.mux_bits(top, &product, &doubled);
+        let exp = self.fp_exp_add(&a.exp, &b.exp);
+        let exp_up = self.fp_exp_add(&exp, &Self::fp_exp_const(l, 1));
+        let product_exp = self.mux_bits(top, &exp_up, &exp);
+        let mut addend_sig = vec![F; p];
+        addend_sig.extend_from_slice(&c.sig);
+
+        let product_zero = self.add_or(a.zero, b.zero);
+        // The smaller operand is shifted right; a zero is smaller than every
+        // nonzero value however its placeholder exponent compares.
+        let exp_lt = self.add_slt(&product_exp, &c.exp);
+        let exp_eq = self.add_eq(&product_exp, &c.exp);
+        let sig_lt = self.add_ult(&product_sig, &addend_sig);
+        let same_exp_lt = self.add_and(exp_eq, sig_lt);
+        let smaller = self.add_or(exp_lt, same_exp_lt);
+        let product_zero_only = self.add_and(product_zero, c.zero.not());
+        let addend_zero_only = self.add_and(c.zero, product_zero.not());
+        let smaller = self.add_or(smaller, product_zero_only);
+        let smaller = self.add_and(smaller, addend_zero_only.not());
+        let big_exp = self.mux_bits(smaller, &c.exp, &product_exp);
+        let small_exp = self.mux_bits(smaller, &product_exp, &c.exp);
+        let big = self.mux_bits(smaller, &addend_sig, &product_sig);
+        let small = self.mux_bits(smaller, &product_sig, &addend_sig);
+        let distance = self.add_subtracter(&big_exp, &small_exp).0;
+        let big = Self::fp_extended_sig(&big);
+        let small = self.fp_shift_jam(&Self::fp_extended_sig(&small), &distance);
+        let sign_differs = self.add_xor(product_sign, c.sign);
+        let sum = self.fp_exp_add(&big, &small);
+        let diff = self.add_subtracter(&big, &small).0;
+        let mut sig = self.mux_bits(sign_differs, &diff, &sum);
+        let sign = self.add_ite(smaller, c.sign, product_sign);
+        let exact_zero = self.fp_any(&sig).not();
+        let cancel = self.add_and(exact_zero, sign_differs);
+        let rtn = self.fp_mode(mode, 3);
+        let sign = self.add_ite(cancel, rtn, sign);
+
+        // Fold the carry, normalize the whole sum, then cut it to p+3 bits
+        // with everything below the cut jammed into the sticky bit.
+        let carry = sig[2 * p + 3];
+        let folded = self.fp_shift_jam(&sig, &[T]);
+        sig = self.mux_bits(carry, &folded, &sig);
+        let next = self.fp_exp_add(&big_exp, &Self::fp_exp_const(l, 1));
+        let exp = self.mux_bits(carry, &next, &big_exp);
+        sig.truncate(2 * p + 3);
+        let (sig, exp) = self.fp_normalize(sig, exp);
+        let sig = self.fp_resize_sig(&sig, p);
+        let mut result = self.fp_round_pack(l, sign, sig, exp, mode);
+
+        // Special values.
+        let a_inf_b_zero = self.add_and(a.infinity, b.zero);
+        let b_inf_a_zero = self.add_and(b.infinity, a.zero);
+        let inf_times_zero = self.add_or(a_inf_b_zero, b_inf_a_zero);
+        let product_inf = self.add_or(a.infinity, b.infinity);
+        let inf_conflict = {
+            let both = self.add_and(product_inf, c.infinity);
+            self.add_and(both, sign_differs)
+        };
+        let nan_input = self.fp_any(&[a.nan, b.nan, c.nan]);
+        let nan = self.fp_any(&[nan_input, inf_times_zero, inf_conflict]);
+        let infinite = self.add_or(product_inf, c.infinity);
+        let inf_sign = self.add_ite(product_inf, product_sign, c.sign);
+        // A zero product leaves the addend alone; two zeros of one sign keep
+        // it, opposite signs give +0 (-0 under RTN).
+        let zero_sign = self.add_ite(sign_differs, rtn, c.sign);
+        let zero_sum = Self::fp_zero(l, zero_sign);
+        let zero_product_value = self.mux_bits(c.zero, &zero_sum, z);
+        result.value = self.mux_bits(product_zero, &zero_product_value, &result.value);
+        result.value = self.mux_bits(infinite, &Self::fp_inf(l, inf_sign), &result.value);
+        let nan_value = self.fp_nan(l);
+        result.value = self.mux_bits(nan, &nan_value, &result.value);
+        let invalid = self.fp_any(&[
+            a.invalid,
+            b.invalid,
+            c.invalid,
+            inf_times_zero,
+            inf_conflict,
+        ]);
+        let special = self.fp_any(&[nan, infinite, product_zero]);
+        self.fp_mask_flags(&mut result, special, invalid, F);
+        result
+    }
+
     /// SMT-LIB `fp.roundToIntegral`: the significand is shifted right by
     /// `p - 1 - exponent` keeping guard/round/sticky, rounded by the mode,
     /// and the (exact) integer is repacked. Exponents at or above `p - 1`
@@ -1125,6 +1235,160 @@ mod round_to_integral_tests {
 }
 
 #[cfg(test)]
+mod fma_host_tests {
+    use super::{tests, *};
+    use crate::ast::SymExpr;
+
+    fn circuit(width: u32) -> (AigManager, [SymExpr; 4], Vec<AigLit>, Vec<AigLit>) {
+        let (x, y, z) = (
+            SymExpr::new_float_var("x", width),
+            SymExpr::new_float_var("y", width),
+            SymExpr::new_float_var("z", width),
+        );
+        let m = SymExpr::new_var("rm", 3);
+        let mut aig = AigManager::new();
+        let value = aig.lower_expr(&SymExpr::new_fp_fma(
+            m.clone(),
+            x.clone(),
+            y.clone(),
+            z.clone(),
+            false,
+        ));
+        let flags = aig.lower_expr(&SymExpr::new_fp_fma(
+            m.clone(),
+            x.clone(),
+            y.clone(),
+            z.clone(),
+            true,
+        ));
+        assert!(aig.unsupported().is_empty());
+        (aig, [x, y, z, m], value, flags)
+    }
+
+    fn next(seed: &mut u64) -> u64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        *seed
+    }
+
+    /// Fused multiply-add in binary32 against the host's `f32::mul_add`
+    /// (one rounding, nearest even), with the flags the host can corroborate:
+    /// invalid exactly when a NaN appears from non-NaN operands (or a
+    /// signaling NaN is read), overflow exactly when finite operands give an
+    /// infinity.
+    #[test]
+    fn binary32_fma_matches_the_host() {
+        let (aig, [x, y, z, m], value, flags) = circuit(32);
+        let l = FloatLayout::from_width(32).unwrap();
+        let mut seed = 0x2545f4914f6cdd1du64;
+        let mut inputs: Vec<(u32, u32, u32)> = Vec::new();
+        let edge: Vec<u32> = tests::patterns(l).iter().map(|&v| v as u32).collect();
+        for &a in &edge {
+            for &b in &edge {
+                for &c in &edge {
+                    inputs.push((a, b, c));
+                }
+            }
+        }
+        for _ in 0..4000 {
+            inputs.push((
+                next(&mut seed) as u32,
+                next(&mut seed) as u32,
+                next(&mut seed) as u32,
+            ));
+        }
+        // exponents that make product and addend overlap, and exact cancellation
+        for _ in 0..4000 {
+            let field = |seed: &mut u64| 100 + next(seed) % 56;
+            let make = |sign: u64, field: u64, frac: u64| {
+                (sign << 31 | field << 23 | frac & 0x7f_ffff) as u32
+            };
+            let (a, b) = (
+                make(next(&mut seed) & 1, field(&mut seed), next(&mut seed)),
+                make(next(&mut seed) & 1, field(&mut seed), next(&mut seed)),
+            );
+            let product = f64::from(f32::from_bits(a)) * f64::from(f32::from_bits(b));
+            let near = (product as f32).to_bits() ^ 0x8000_0000;
+            let wiggle = (next(&mut seed) % 5) as i64 - 2;
+            let c = (i64::from(near & 0x7fff_ffff) + wiggle).max(0) as u32 | (near & 0x8000_0000);
+            inputs.push((a, b, c));
+            inputs.push((
+                a,
+                b,
+                make(next(&mut seed) & 1, field(&mut seed), next(&mut seed)),
+            ));
+        }
+        for (a, b, c) in inputs {
+            let (fa, fb, fc) = (f32::from_bits(a), f32::from_bits(b), f32::from_bits(c));
+            let want = fa.mul_add(fb, fc);
+            let given = [
+                (&x, u128::from(a)),
+                (&y, u128::from(b)),
+                (&z, u128::from(c)),
+                (&m, 0),
+            ];
+            let got = tests::evaluate(&aig, &given, &value) as u32;
+            if want.is_nan() {
+                assert!(
+                    f32::from_bits(got).is_nan(),
+                    "{a:#x} {b:#x} {c:#x}: got {got:#x}"
+                );
+            } else {
+                assert_eq!(got, want.to_bits(), "{a:#x} {b:#x} {c:#x}");
+            }
+            let raised = tests::evaluate(&aig, &given, &flags);
+            let signaling = |v: f32| v.is_nan() && v.to_bits() & 0x40_0000 == 0;
+            let any_nan = fa.is_nan() || fb.is_nan() || fc.is_nan();
+            let invalid =
+                signaling(fa) || signaling(fb) || signaling(fc) || (want.is_nan() && !any_nan);
+            // Whether `inf * 0 + quietNaN` signals is implementation-defined
+            // in IEEE 754, so only the unambiguous cases are compared.
+            if !any_nan || signaling(fa) || signaling(fb) || signaling(fc) {
+                assert_eq!(raised & 1 == 1, invalid, "invalid {a:#x} {b:#x} {c:#x}");
+            }
+            let finite = fa.is_finite() && fb.is_finite() && fc.is_finite();
+            assert_eq!(
+                raised >> 2 & 1 == 1,
+                finite && want.is_infinite(),
+                "overflow {a:#x} {b:#x} {c:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn binary64_fma_matches_the_host() {
+        let (aig, [x, y, z, m], value, _) = circuit(64);
+        let mut seed = 0x9e3779b97f4a7c15u64;
+        for _ in 0..3000 {
+            let field = |seed: &mut u64| 1000 + next(seed) % 48;
+            let make = |sign: u64, field: u64, frac: u64| {
+                sign << 63 | field << 52 | frac & ((1 << 52) - 1)
+            };
+            let a = make(next(&mut seed) & 1, field(&mut seed), next(&mut seed));
+            let b = make(next(&mut seed) & 1, field(&mut seed), next(&mut seed));
+            let near = (f64::from_bits(a) * f64::from_bits(b)).to_bits() ^ (1 << 63);
+            let wiggle = (next(&mut seed) % 5) as i64 - 2;
+            let c = ((near & !(1 << 63)) as i64 + wiggle).max(0) as u64 | (near & (1 << 63));
+            for c in [
+                c,
+                make(next(&mut seed) & 1, field(&mut seed), next(&mut seed)),
+            ] {
+                let want = f64::from_bits(a).mul_add(f64::from_bits(b), f64::from_bits(c));
+                let given = [
+                    (&x, u128::from(a)),
+                    (&y, u128::from(b)),
+                    (&z, u128::from(c)),
+                    (&m, 0),
+                ];
+                let got = tests::evaluate(&aig, &given, &value) as u64;
+                assert_eq!(got, want.to_bits(), "{a:#x} {b:#x} {c:#x}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod conversion_tests {
     use super::{tests, *};
     use crate::ast::{FloatClass, SymExpr};
@@ -1374,6 +1638,141 @@ mod conversion_tests {
             }
         }
         println!("{count} arithmetic rounding-mode cases");
+    }
+
+    /// Triples that reach the fused circuit's hard paths: every edge pattern,
+    /// raw random bits, products whose exponent sits within two of the
+    /// addend's (deep cancellation and every alignment), exact and
+    /// one-ulp-off cancellation, and subnormal/overflow-sized operands.
+    fn fma_triples(l: FloatLayout, seed: &mut u128) -> Vec<(u128, u128, u128)> {
+        let mask = u128::MAX >> (128 - l.width);
+        let edge = tests::patterns(l);
+        let mut out = Vec::new();
+        for &a in &edge {
+            for &b in &edge {
+                for &c in &edge {
+                    out.push((a, b, c));
+                }
+            }
+        }
+        for _ in 0..48 {
+            out.push((
+                tests::random(seed) & mask,
+                tests::random(seed) & mask,
+                tests::random(seed) & mask,
+            ));
+        }
+        let bias = (1i64 << (l.exponent_bits - 1)) - 1;
+        let max_field = (1i64 << l.exponent_bits) - 2;
+        let build = |sign: u128, field: i64, frac: u128| -> u128 {
+            let field = field.clamp(0, max_field + 1) as u128;
+            let j = if l.explicit_integer_bit && field != 0 {
+                1u128 << l.fraction_bits
+            } else {
+                0
+            };
+            let frac = frac & ((1u128 << l.fraction_bits) - 1);
+            sign << (l.width - 1) | field << l.exponent_lsb() | j | frac
+        };
+        let frac_bits = |seed: &mut u128| tests::random(seed);
+        for _ in 0..160 {
+            let (sa, sb, sc) = (
+                tests::random(seed) & 1,
+                tests::random(seed) & 1,
+                tests::random(seed) & 1,
+            );
+            // Exponent fields near 1 (subnormal edge), the bias, and the top.
+            let pick = |seed: &mut u128| -> i64 {
+                let r = (tests::random(seed) % 7) as i64 - 3;
+                match tests::random(seed) % 3 {
+                    0 => (1 + r.abs()).min(max_field),
+                    1 => bias + r,
+                    _ => max_field - r.abs(),
+                }
+            };
+            let (ea, eb) = (pick(seed), pick(seed));
+            let delta = (tests::random(seed) % 5) as i64 - 2;
+            let ec = ea + eb - bias + delta;
+            out.push((
+                build(sa, ea, frac_bits(seed)),
+                build(sb, eb, frac_bits(seed)),
+                build(sc, ec, frac_bits(seed)),
+            ));
+        }
+        // c = -(a * 1) plus a few units in the last place.
+        for _ in 0..80 {
+            let a = build(
+                tests::random(seed) & 1,
+                bias + (tests::random(seed) % 5) as i64 - 2,
+                frac_bits(seed),
+            );
+            let one = build(tests::random(seed) & 1, bias, 0);
+            let sign = 1u128 << (l.width - 1);
+            let product_sign = (a ^ one) & sign;
+            let target = (a & !sign) | (product_sign ^ sign);
+            let k = (tests::random(seed) % 5) as i128 - 2;
+            let low = (target & (mask >> 1)) as i128 + k;
+            let c = (target & sign) | (low.max(0) as u128 & (mask >> 1));
+            out.push((a, one, c & mask));
+        }
+        out
+    }
+
+    #[test]
+    #[ignore = "requires Z3 process"]
+    fn fp_fma_matches_z3() {
+        let z3 = std::env::var("FISSION_Z3").unwrap_or_else(|_| "z3".into());
+        let modes = ["RNE", "RNA", "RTP", "RTN", "RTZ"];
+        let mut count = 0;
+        let mut seed = 0x51ab9d3c77f1u128;
+        for width in [16, 32, 64, 80, 128] {
+            let l = FloatLayout::from_width(width).unwrap();
+            let triples = fma_triples(l, &mut seed);
+            let (x, y, z, m) = (
+                SymExpr::new_float_var("x", width),
+                SymExpr::new_float_var("y", width),
+                SymExpr::new_float_var("z", width),
+                SymExpr::new_var("rm", 3),
+            );
+            let e = SymExpr::new_fp_fma(m.clone(), x.clone(), y.clone(), z.clone(), false);
+            let mut aig = AigManager::new();
+            let out = aig.lower_expr(&e);
+            assert!(aig.unsupported().is_empty());
+            for (code, rm) in modes.iter().enumerate() {
+                let script = triples
+                    .iter()
+                    .map(|&(a, b, c)| {
+                        fp_oracle_term(
+                            &format!(
+                                "(fp.fma {rm} {} {} {})",
+                                native(l, a),
+                                native(l, b),
+                                native(l, c)
+                            ),
+                            l,
+                        )
+                    })
+                    .collect();
+                let lines = oracle(&z3, script);
+                assert_eq!(lines.len(), triples.len() * 2);
+                for (&(a, b, c), row) in triples.iter().zip(lines.chunks_exact(2)) {
+                    let expected = if row[0] == "true" {
+                        None
+                    } else {
+                        assert_eq!(row[0], "false");
+                        Some(encode_target(l, raw_bv(&row[1])))
+                    };
+                    let got = tests::evaluate(
+                        &aig,
+                        &[(&x, a), (&y, b), (&z, c), (&m, code as u128)],
+                        &out,
+                    );
+                    tests::compare(l, got, expected, a, b, code);
+                    count += 1;
+                }
+            }
+        }
+        println!("{count} fma cases");
     }
 
     #[test]

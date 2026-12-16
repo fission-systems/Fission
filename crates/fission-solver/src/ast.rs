@@ -187,6 +187,8 @@ pub enum SymExpr {
         mode: Box<SymExpr>,
         a: Box<SymExpr>,
         b: Option<Box<SymExpr>>,
+        /// Third operand, only for [`FpOperation::Fma`].
+        c: Option<Box<SymExpr>>,
         flags: bool,
     },
 
@@ -276,9 +278,20 @@ pub enum FpOperation {
     /// format under the explicit rounding mode. Zeros and infinities are
     /// preserved, a zero result keeps the operand's sign.
     RoundToIntegral,
+    /// SMT-LIB `fp.fma`: `a * b + c` with a single rounding. Three operands.
+    Fma,
     Convert(FpConversion),
 }
 impl FpOperation {
+    /// How many value operands the operation takes (the rounding mode is
+    /// separate): `a`, then `b` for the binary operations, then `c` for `Fma`.
+    pub fn operands(self) -> usize {
+        match self {
+            Self::Fma => 3,
+            op if op.binary() => 2,
+            _ => 1,
+        }
+    }
     pub fn binary(self) -> bool {
         matches!(
             self,
@@ -1126,6 +1139,19 @@ impl SymExpr {
             mode: Box::new(mode),
             a: Box::new(a),
             b: b.map(Box::new),
+            c: None,
+            flags,
+        }
+    }
+
+    /// `a * b + c` rounded once under `mode` ([`FpOperation::Fma`]).
+    pub fn new_fp_fma(mode: SymExpr, a: SymExpr, b: SymExpr, c: SymExpr, flags: bool) -> Self {
+        Self::FpEval {
+            op: FpOperation::Fma,
+            mode: Box::new(mode),
+            a: Box::new(a),
+            b: Some(Box::new(b)),
+            c: Some(Box::new(c)),
             flags,
         }
     }
@@ -1297,11 +1323,14 @@ impl SymExpr {
         visit(self);
         match self {
             Self::Const { .. } | Self::Var { .. } => {}
-            Self::FpEval { mode, a, b, .. } => {
+            Self::FpEval { mode, a, b, c, .. } => {
                 mode.visit_preorder(visit);
                 a.visit_preorder(visit);
                 if let Some(b) = b {
                     b.visit_preorder(visit);
+                }
+                if let Some(c) = c {
+                    c.visit_preorder(visit);
                 }
             }
             Self::FNeg(a)
