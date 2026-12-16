@@ -804,6 +804,220 @@ fn c_strchr(emu: &mut Emulator, s: u64, c: u8) -> Result<u64> {
     anyhow::bail!("strchr: no terminator within {STRING_SCAN_LIMIT} bytes of 0x{s:X}")
 }
 
+/// Read a NUL-terminated string (terminator excluded) with the same bound
+/// `strlen` uses; an unreadable byte or a missing terminator is an error.
+fn read_c_bytes(emu: &mut Emulator, s: u64, what: &str) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    for i in 0..STRING_SCAN_LIMIT {
+        let byte = guest_byte(emu, s.wrapping_add(i), what)?;
+        if byte == 0 {
+            return Ok(bytes);
+        }
+        bytes.push(byte);
+    }
+    anyhow::bail!("{what}: no terminator within {STRING_SCAN_LIMIT} bytes of 0x{s:X}")
+}
+
+fn write_guest(emu: &mut Emulator, at: u64, bytes: &[u8]) -> Result<()> {
+    let ram = emu.state.ram_space();
+    emu.state.write_space(ram, at, bytes)
+}
+
+/// `char *strcpy(char *dest, const char *src)`: copies `src` through its
+/// terminator and returns `dest`.
+pub struct Strcpy;
+impl SimProcedure for Strcpy {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let dest = emu.read_arg(0)?;
+        let src = emu.read_arg(1)?;
+        let mut bytes = read_c_bytes(emu, src, "strcpy")?;
+        bytes.push(0);
+        write_guest(emu, dest, &bytes)?;
+        tracing::info!("SimProcedure: strcpy(0x{:X}, 0x{:X})", dest, src);
+        emu.write_return_val(dest)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `char *strcat(char *dest, const char *src)`: appends `src` (and its
+/// terminator) at the end of `dest` and returns `dest`.
+pub struct Strcat;
+impl SimProcedure for Strcat {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let dest = emu.read_arg(0)?;
+        let src = emu.read_arg(1)?;
+        let tail = dest.wrapping_add(read_c_bytes(emu, dest, "strcat")?.len() as u64);
+        let mut bytes = read_c_bytes(emu, src, "strcat")?;
+        bytes.push(0);
+        write_guest(emu, tail, &bytes)?;
+        tracing::info!("SimProcedure: strcat(0x{:X}, 0x{:X})", dest, src);
+        emu.write_return_val(dest)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `char *rindex(const char *s, int c)` (also `strrchr`): the last `c` in
+/// `s`, the terminator included; 0 when absent. `c` is converted to `char`.
+pub struct Rindex;
+impl SimProcedure for Rindex {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let s = emu.read_arg(0)?;
+        let c = emu.read_arg(1)? as u8;
+        let bytes = read_c_bytes(emu, s, "rindex")?;
+        let found = if c == 0 {
+            Some(bytes.len())
+        } else {
+            bytes.iter().rposition(|&b| b == c)
+        };
+        let r = found.map_or(0, |i| s.wrapping_add(i as u64));
+        tracing::info!("SimProcedure: rindex(0x{:X}, {}) -> 0x{:X}", s, c, r);
+        emu.write_return_val(r)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+const EINVAL: i32 = 22;
+const ERANGE: i32 = 34;
+const ENOTTY: i32 = 25;
+
+/// `long strtol(const char *nptr, char **endptr, int base)`: C11 7.22.1.4.
+/// `long` is as wide as a guest pointer (LP64 and ILP32 alike); an
+/// out-of-range value clamps to `LONG_MIN`/`LONG_MAX` and sets `ERANGE`.
+pub struct Strtol;
+impl SimProcedure for Strtol {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let nptr = emu.read_arg(0)?;
+        let endptr = emu.read_arg(1)?;
+        let radix = emu.read_arg(2)? as u32 as i32;
+        let bits = u32::from(emu.arch.pointer_size) * 8;
+        let bytes = read_c_bytes(emu, nptr, "strtol")?;
+
+        let (value, consumed) = if radix == 1 || !(0..=36).contains(&radix) {
+            emu.set_errno(EINVAL)?;
+            (0i64, 0usize)
+        } else {
+            let (value, consumed, overflow) = parse_strtol(&bytes, radix as u32, bits);
+            if overflow {
+                emu.set_errno(ERANGE)?;
+            }
+            (value, consumed)
+        };
+
+        if endptr != 0 {
+            let big = emu.state.spaces_layout.big_endian;
+            let size = usize::from(emu.arch.pointer_size);
+            let end =
+                crate::pcode::state::encode_u64(nptr.wrapping_add(consumed as u64), size, big);
+            write_guest(emu, endptr, &end[..size])?;
+        }
+        tracing::info!(
+            "SimProcedure: strtol(0x{:X}, base {}) -> {}",
+            nptr,
+            radix,
+            value
+        );
+        emu.write_return_val(value as u64)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// Returns `(value, bytes consumed, overflowed)`. Nothing consumed means no
+/// conversion was performed (the caller's `endptr` is `nptr`).
+fn parse_strtol(text: &[u8], radix: u32, bits: u32) -> (i64, usize, bool) {
+    let mut i = 0;
+    while i < text.len() && matches!(text[i], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
+        i += 1;
+    }
+    let negative = match text.get(i) {
+        Some(b'-') => {
+            i += 1;
+            true
+        }
+        Some(b'+') => {
+            i += 1;
+            false
+        }
+        _ => false,
+    };
+    let has_hex_prefix = text.get(i) == Some(&b'0')
+        && matches!(text.get(i + 1), Some(b'x' | b'X'))
+        && text.get(i + 2).is_some_and(u8::is_ascii_hexdigit);
+    let radix = match radix {
+        0 if has_hex_prefix => 16,
+        0 if text.get(i) == Some(&b'0') => 8,
+        0 => 10,
+        r => r,
+    };
+    if radix == 16 && has_hex_prefix {
+        i += 2;
+    }
+
+    let max_positive = (1u128 << (bits - 1)) - 1;
+    let limit = if negative {
+        max_positive + 1
+    } else {
+        max_positive
+    };
+    let start = i;
+    let mut acc: u128 = 0;
+    let mut overflow = false;
+    while let Some(digit) = text.get(i).and_then(|&b| char::from(b).to_digit(radix)) {
+        if !overflow {
+            acc = acc * u128::from(radix) + u128::from(digit);
+            if acc > limit {
+                overflow = true;
+            }
+        }
+        i += 1;
+    }
+    if i == start {
+        return (0, 0, false);
+    }
+    let value = if overflow {
+        if negative {
+            i64::MIN >> (64 - bits)
+        } else {
+            max_positive as i64
+        }
+    } else if negative {
+        (acc as i128).wrapping_neg() as i64
+    } else {
+        acc as i64
+    };
+    (value, i, overflow)
+}
+
+/// `int isatty(int fd)`: the emulated process has no terminal, so 0 with
+/// `errno = ENOTTY`.
+pub struct Isatty;
+impl SimProcedure for Isatty {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        emu.set_errno(ENOTTY)?;
+        emu.write_return_val(0)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `sighandler_t signal(int, sighandler_t)`: returns `SIG_DFL` (0) and
+/// records nothing; the emulator delivers no asynchronous signals here.
+pub struct Signal;
+impl SimProcedure for Signal {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        emu.write_return_val(0)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `int *__errno_location(void)`: the address of the single errno cell.
+pub struct ErrnoLocation;
+impl SimProcedure for ErrnoLocation {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let address = emu.errno_address()?;
+        emu.write_return_val(address)?;
+        Ok(HleResult::Continue)
+    }
+}
+
 /// Minimal printf formatter: `%%`, `%s`, `%c`, `%d`/`%i`, `%u`, `%x`/`%X`, `%p`,
 /// plus a single `l` length modifier (`%ld`, `%lu`, `%lx`).
 ///
@@ -1068,6 +1282,154 @@ mod tests {
         let lang_id = load_spec.pair.language_id.as_str();
         let arch = ArchInfo::from_language_id(lang_id, Some(&binary)).unwrap();
         Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new())).unwrap()
+    }
+
+    /// Map a scratch region and return its base; strings go at fixed offsets.
+    fn text_region(emu: &mut Emulator) -> u64 {
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x2000, crate::pcode::page_map::prot::RW, true);
+        base
+    }
+
+    fn put(emu: &mut Emulator, at: u64, bytes: &[u8]) {
+        emu.state
+            .write_space(emu.state.ram_space(), at, bytes)
+            .unwrap();
+    }
+
+    fn get(emu: &mut Emulator, at: u64, len: usize) -> Vec<u8> {
+        emu.state
+            .read_space(emu.state.ram_space(), at, len)
+            .unwrap()
+    }
+
+    fn errno_value(emu: &mut Emulator) -> u32 {
+        let at = emu.errno_address().unwrap();
+        u32::from_le_bytes(get(emu, at, 4).try_into().unwrap())
+    }
+
+    #[test]
+    fn strcpy_copies_through_nul_and_returns_dest() {
+        let mut emu = tiny_emu();
+        let base = text_region(&mut emu);
+        put(&mut emu, base, b"hello\0");
+        put(&mut emu, base + 0x100, &[0xAA; 16]);
+        emu.write_register_u64("RDI", base + 0x100).unwrap();
+        emu.write_register_u64("RSI", base).unwrap();
+        Strcpy.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), base + 0x100);
+        assert_eq!(get(&mut emu, base + 0x100, 8), b"hello\0\xAA\xAA");
+    }
+
+    #[test]
+    fn strcat_appends_and_returns_dest() {
+        let mut emu = tiny_emu();
+        let base = text_region(&mut emu);
+        put(&mut emu, base, b"abc\0\xAA\xAA\xAA\xAA\xAA");
+        put(&mut emu, base + 0x100, b"de\0");
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", base + 0x100).unwrap();
+        Strcat.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), base);
+        assert_eq!(get(&mut emu, base, 6), b"abcde\0");
+    }
+
+    #[test]
+    fn rindex_finds_last_and_null_when_absent() {
+        let mut emu = tiny_emu();
+        let base = text_region(&mut emu);
+        put(&mut emu, base, b"a/b/c\0");
+        let call = |emu: &mut Emulator, c: u64| {
+            emu.write_register_u64("RDI", base).unwrap();
+            emu.write_register_u64("RSI", c).unwrap();
+            Rindex.run(emu).unwrap();
+            emu.read_register_u64("RAX").unwrap()
+        };
+        assert_eq!(call(&mut emu, b'/' as u64), base + 3);
+        assert_eq!(call(&mut emu, b'z' as u64), 0);
+        // The terminator counts as part of the string.
+        assert_eq!(call(&mut emu, 0), base + 5);
+    }
+
+    #[test]
+    fn strtol_parses_base_10_16_0_and_sets_endptr() {
+        let mut emu = tiny_emu();
+        let base = text_region(&mut emu);
+        let end = base + 0x800;
+        let call = |emu: &mut Emulator, text: &[u8], radix: u64| {
+            put(emu, base, text);
+            emu.write_register_u64("RDI", base).unwrap();
+            emu.write_register_u64("RSI", end).unwrap();
+            emu.write_register_u64("RDX", radix).unwrap();
+            Strtol.run(emu).unwrap();
+            let value = emu.read_register_u64("RAX").unwrap() as i64;
+            let stop = u64::from_le_bytes(get(emu, end, 8).try_into().unwrap());
+            (value, stop - base)
+        };
+        assert_eq!(call(&mut emu, b"  -42x\0", 10), (-42, 5));
+        assert_eq!(call(&mut emu, b"ff\0", 16), (255, 2));
+        assert_eq!(call(&mut emu, b"0x1F!\0", 16), (31, 4));
+        assert_eq!(call(&mut emu, b"0x1F\0", 0), (31, 4));
+        assert_eq!(call(&mut emu, b"010\0", 0), (8, 3));
+        assert_eq!(call(&mut emu, b"99\0", 0), (99, 2));
+        // No digits: value 0 and endptr back at the start.
+        assert_eq!(call(&mut emu, b"zzz\0", 10), (0, 0));
+        // Overflow clamps to LONG_MAX and sets ERANGE.
+        assert_eq!(
+            call(&mut emu, b"99999999999999999999\0", 10),
+            (i64::MAX, 20)
+        );
+        assert_eq!(errno_value(&mut emu), 34);
+    }
+
+    #[test]
+    fn isatty_returns_0_and_sets_enotty() {
+        let mut emu = tiny_emu();
+        emu.write_register_u64("RDI", 1).unwrap();
+        Isatty.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 0);
+        assert_eq!(errno_value(&mut emu), 25);
+    }
+
+    #[test]
+    fn signal_returns_sig_dfl() {
+        let mut emu = tiny_emu();
+        emu.write_register_u64("RDI", 2).unwrap();
+        emu.write_register_u64("RSI", 0x401000).unwrap();
+        emu.write_register_u64("RAX", 0xdead).unwrap();
+        Signal.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 0);
+    }
+
+    #[test]
+    fn errno_location_is_stable_nonzero_writable() {
+        let mut emu = tiny_emu();
+        ErrnoLocation.run(&mut emu).unwrap();
+        let first = emu.read_register_u64("RAX").unwrap();
+        assert_ne!(first, 0);
+        ErrnoLocation.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), first);
+        put(&mut emu, first, &7u32.to_le_bytes());
+        assert_eq!(errno_value(&mut emu), 7);
+        emu.set_errno(2).unwrap();
+        assert_eq!(get(&mut emu, first, 4), 2u32.to_le_bytes());
+    }
+
+    #[test]
+    fn errno_cell_address_survives_runtime_state_restore() {
+        use crate::sym::state::GuestRuntimeState;
+        let mut emu = tiny_emu();
+        let before = GuestRuntimeState::capture(&mut emu).unwrap();
+        assert_eq!(before.errno_cell, None);
+        let cell = emu.errno_address().unwrap();
+        let after = GuestRuntimeState::capture(&mut emu).unwrap();
+        assert_eq!(after.errno_cell, Some(cell));
+        before.restore(&mut emu).unwrap();
+        assert_eq!(emu.errno_cell, None);
+        after.restore(&mut emu).unwrap();
+        assert_eq!(emu.errno_address().unwrap(), cell);
     }
 
     #[test]

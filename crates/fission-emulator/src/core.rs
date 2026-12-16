@@ -229,6 +229,11 @@ pub struct Emulator {
     /// use so a run that never needs one never pays for it.
     pub(crate) scratch: Option<(u64, u64)>,
 
+    /// Guest address of the single `errno` cell, allocated on first use by
+    /// [`Self::errno_address`]. Captured with the guest runtime state so a
+    /// TTD seek keeps the same address.
+    pub(crate) errno_cell: Option<u64>,
+
     /// Memory ranges the run loop stops on. See [`Self::set_watchpoint`].
     watchpoints: Vec<Watchpoint>,
     /// The access that tripped a watchpoint, waiting for the run loop to see
@@ -644,6 +649,7 @@ impl Emulator {
             thread_blocks: true,
             exit_code: None,
             scratch: None,
+            errno_cell: None,
             watchpoints: Vec::new(),
             watch_hit: None,
             current_insn_pc: 0,
@@ -2434,6 +2440,31 @@ impl Emulator {
             // through here and reports the errno.
             Err(_) => Vec::new(),
         }
+    }
+
+    /// Address of the guest's `errno` cell: one 4-byte, zero-initialised slot
+    /// from the guest heap, allocated on first use and stable afterwards.
+    pub fn errno_address(&mut self) -> Result<u64> {
+        if let Some(address) = self.errno_cell {
+            return Ok(address);
+        }
+        let address = self.heap_alloc(4)?;
+        self.errno_cell = Some(address);
+        self.set_errno(0)?;
+        Ok(address)
+    }
+
+    /// Store `value` in the guest's `errno` cell.
+    pub fn set_errno(&mut self, value: i32) -> Result<()> {
+        let address = self.errno_address()?;
+        let ram = self.state.ram_space();
+        let bytes = crate::pcode::state::encode_u64(
+            value as u32 as u64,
+            4,
+            self.state.spaces_layout.big_endian,
+        );
+        self.state.write_space(ram, address, &bytes[..4])?;
+        Ok(())
     }
 
     /// Guest-visible scratch: `len` writable bytes at an address the guest

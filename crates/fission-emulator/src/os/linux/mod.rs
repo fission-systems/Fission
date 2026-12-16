@@ -78,6 +78,13 @@ impl LinuxEnv {
         simos.register_procedure("strcmp", Box::new(libc::Strcmp));
         simos.register_procedure("strncmp", Box::new(libc::Strncmp));
         simos.register_procedure("strchr", Box::new(libc::Strchr));
+        simos.register_procedure("strcpy", Box::new(libc::Strcpy));
+        simos.register_procedure("strcat", Box::new(libc::Strcat));
+        simos.register_procedure("rindex", Box::new(libc::Rindex));
+        simos.register_procedure("strrchr", Box::new(libc::Rindex));
+        simos.register_procedure("strtol", Box::new(libc::Strtol));
+        simos.register_procedure("isatty", Box::new(libc::Isatty));
+        simos.register_procedure("signal", Box::new(libc::Signal));
         simos.register_procedure("memcmp", Box::new(libc::Memcmp));
         // Clang lowers `memcmp(...) == 0` to `bcmp`, whose contract is only
         // zero vs non-zero; memcmp's answer satisfies it.
@@ -118,7 +125,7 @@ impl LinuxEnv {
         simos.register_procedure("__cxa_atexit", Box::new(libc::NopOk));
         simos.register_procedure("__cxa_finalize", Box::new(libc::NopOk));
         simos.register_procedure("atexit", Box::new(libc::NopOk));
-        simos.register_procedure("__errno_location", Box::new(libc::NopOk));
+        simos.register_procedure("__errno_location", Box::new(libc::ErrnoLocation));
 
         // Register Syscalls (x86-64 Linux numbers)
         simos.register_syscall(0, Box::new(syscall::SysRead));
