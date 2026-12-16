@@ -17,7 +17,7 @@ libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell"] }
 
 [[bench]]
-name = "util_bench"
+name = "throughput"
 harness = false
 
 [lints]

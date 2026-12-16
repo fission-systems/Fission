@@ -70,10 +70,10 @@ Desktop.ini
 !crates/fission-emulator/testdata/win_x64_exit.exe
 !crates/fission-emulator/testdata/win_x64_write.exe
 # MSVC RTTI fixtures; the build command is in msvc_rtti_vtables.cpp
-!crates/fission-loader/testdata/x86_msvc_rtti_vtables.exe
-!crates/fission-loader/testdata/x86_msvc_rtti_vtables.pdb
-!crates/fission-loader/testdata/x64_msvc_rtti_vtables.exe
-!crates/fission-loader/testdata/x64_msvc_rtti_vtables.pdb
+!crates/fission-loader/fixtures/x86_msvc_rtti_vtables.exe
+!crates/fission-loader/fixtures/x86_msvc_rtti_vtables.pdb
+!crates/fission-loader/fixtures/x64_msvc_rtti_vtables.exe
+!crates/fission-loader/fixtures/x64_msvc_rtti_vtables.pdb
 # fission-fuzz run-time DLL loading fixture; built by crates/fission-fuzz/fixtures/src/build_winsnap.sh
 !crates/fission-fuzz/fixtures/winsnap_host.exe
 # Local sample corpora and scratch projects

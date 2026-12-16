@@ -702,7 +702,7 @@ mod inheritance_tests {
     use super::*;
     use crate::loader::dwarf::DwarfAnalyzer;
 
-    /// `g++ -O0 -g` builds of `testdata/x64_cpp_methods_{a,b}.cpp`.
+    /// `g++ -O0 -g` builds of `fixtures/x64_cpp_methods_{a,b}.cpp`.
     /// `struct Derived : Base { int b; int c; }` is laid out as its base
     /// subobject first, then its own members; DWARF lists the base only as a
     /// `DW_TAG_inheritance` child (type + `DW_AT_data_member_location`).
@@ -730,7 +730,7 @@ mod inheritance_tests {
 
     #[test]
     fn a_derived_class_carries_the_members_of_its_base_at_the_base_offset() {
-        let all = types("testdata/x64_cpp_methods_a.elf");
+        let all = types("fixtures/x64_cpp_methods_a.elf");
         let derived = named(&all, "Derived");
         let got = members(derived);
         for expected in [("a", 8), ("tag", 12), ("b", 16), ("c", 20)] {
@@ -740,7 +740,7 @@ mod inheritance_tests {
 
     #[test]
     fn with_two_bases_each_base_is_placed_at_its_own_offset() {
-        let all = types("testdata/x64_cpp_methods_b.elf");
+        let all = types("fixtures/x64_cpp_methods_b.elf");
         let circle = named(&all, "Circle");
         let got = members(circle);
         // Shape { long id @0; double scale @8 }, Named { int len; char tag[12] }
@@ -756,8 +756,8 @@ mod inheritance_tests {
     #[test]
     fn member_names_are_c_identifiers() {
         for fixture in [
-            "testdata/x64_cpp_methods_a.elf",
-            "testdata/x64_cpp_methods_b.elf",
+            "fixtures/x64_cpp_methods_a.elf",
+            "fixtures/x64_cpp_methods_b.elf",
         ] {
             for ty in types(fixture) {
                 for m in &ty.members {
@@ -778,7 +778,7 @@ mod inheritance_tests {
 
     #[test]
     fn the_hidden_vtable_pointer_keeps_a_recognizable_name() {
-        let all = types("testdata/x64_cpp_methods_a.elf");
+        let all = types("fixtures/x64_cpp_methods_a.elf");
         let base = named(&all, "Base");
         assert!(
             base.members
@@ -792,7 +792,7 @@ mod inheritance_tests {
     /// The control: a class with no base keeps exactly its own members.
     #[test]
     fn a_class_without_a_base_is_unchanged() {
-        let all = types("testdata/x64_cpp_methods_a.elf");
+        let all = types("fixtures/x64_cpp_methods_a.elf");
         let base = named(&all, "Base");
         let names: Vec<&str> = base.members.iter().map(|m| m.name.as_str()).collect();
         assert!(names.contains(&"a") && names.contains(&"tag"), "{names:?}");
