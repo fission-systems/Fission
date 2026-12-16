@@ -414,3 +414,85 @@ fn xop_compare_and_horizontal_ops_have_the_expected_shape() {
     assert_eq!(count(&ops, PcodeOpcode::IntNegate), 1);
     assert_eq!(count(&ops, PcodeOpcode::IntOr), 1);
 }
+
+#[test]
+fn tbm_bextr_immediate_and_lwp_decode_with_the_right_names_and_lengths() {
+    // (bytes, length, mnemonic, operands), as GNU objdump prints them.
+    let cases: &[(&[u8], usize, &str)] = &[
+        (&[0x8f, 0xe9, 0x78, 0x01, 0xc9], 5, "blcfill"),
+        (&[0x8f, 0xe9, 0xf8, 0x01, 0x0a], 5, "blcfill"),
+        (&[0x8f, 0xe9, 0x78, 0x01, 0xd1], 5, "blsfill"),
+        (&[0x8f, 0xe9, 0xe0, 0x01, 0xd9], 5, "blcs"),
+        (&[0x8f, 0xe9, 0x78, 0x01, 0xe1], 5, "tzmsk"),
+        (&[0x8f, 0xc9, 0xa0, 0x01, 0xec], 5, "blcic"),
+        (&[0x8f, 0xe9, 0x78, 0x01, 0x36], 5, "blsic"),
+        (&[0x8f, 0xc9, 0xb8, 0x01, 0xf9], 5, "t1mskc"),
+        (&[0x8f, 0xe9, 0x78, 0x02, 0xc9], 5, "blcmsk"),
+        (&[0x8f, 0xe9, 0x78, 0x02, 0xf1], 5, "blci"),
+        (
+            &[0x8f, 0xea, 0x78, 0x10, 0xc1, 0x34, 0x12, 0x00, 0x00],
+            9,
+            "bextr",
+        ),
+        (
+            &[0x8f, 0xea, 0xf8, 0x10, 0xc1, 0x34, 0x12, 0x00, 0x00],
+            9,
+            "bextr",
+        ),
+        (&[0x8f, 0xe9, 0x78, 0x12, 0xc0], 5, "llwpcb"),
+        (&[0x8f, 0xc9, 0xf8, 0x12, 0xc1], 5, "llwpcb"),
+        (&[0x8f, 0xe9, 0x78, 0x12, 0xcb], 5, "slwpcb"),
+        (
+            &[0x8f, 0xea, 0x78, 0x12, 0xc1, 0x78, 0x56, 0x34, 0x12],
+            9,
+            "lwpins",
+        ),
+        (
+            &[0x8f, 0xea, 0x30, 0x12, 0x0a, 0x01, 0x00, 0x00, 0x00],
+            9,
+            "lwpval",
+        ),
+    ];
+    for (bytes, len, name) in cases {
+        let inst = decode(bytes);
+        assert_eq!(inst.length, *len, "{name}: length");
+        assert_eq!(inst.mnemonic.to_lowercase(), *name, "{bytes:02x?}");
+    }
+    // The register operands follow the assembly order: `blcfill eax, ecx` writes EAX (vvvv) from ECX.
+    assert_eq!(
+        operands(&decode(&[0x8f, 0xe9, 0x78, 0x01, 0xc9])).to_lowercase(),
+        "eax,ecx"
+    );
+    assert_eq!(
+        operands(&decode(&[
+            0x8f, 0xea, 0x78, 0x10, 0xc1, 0x34, 0x12, 0x00, 0x00
+        ]))
+        .to_lowercase(),
+        "eax,ecx,0x1234"
+    );
+}
+
+#[test]
+fn tbm_and_bextr_immediate_semantics_have_the_expected_shape() {
+    // blcfill: s & (s + 1), CF = (s == -1); blsfill: s | (s - 1), CF = (s == 0).
+    let ops = lift(&[0x8f, 0xe9, 0x78, 0x01, 0xc9]);
+    assert_eq!(count(&ops, PcodeOpcode::IntAdd), 1);
+    assert_eq!(count(&ops, PcodeOpcode::IntAnd), 1);
+    assert_eq!(count(&ops, PcodeOpcode::IntSub), 0);
+    let ops = lift(&[0x8f, 0xe9, 0x78, 0x01, 0xd1]);
+    assert_eq!(count(&ops, PcodeOpcode::IntSub), 1);
+    assert_eq!(count(&ops, PcodeOpcode::IntOr), 1);
+    // tzmsk: ~s & (s - 1).
+    let ops = lift(&[0x8f, 0xe9, 0x78, 0x01, 0xe1]);
+    assert_eq!(count(&ops, PcodeOpcode::IntNegate), 1);
+    assert_eq!(count(&ops, PcodeOpcode::IntAnd), 1);
+    assert_eq!(count(&ops, PcodeOpcode::IntSub), 1);
+    // bextr: (src >> start) & ((1 << len) - 1), clearing CF and OF.
+    let ops = lift(&[0x8f, 0xea, 0x78, 0x10, 0xc1, 0x34, 0x12, 0x00, 0x00]);
+    assert_eq!(count(&ops, PcodeOpcode::IntRight), 1);
+    assert_eq!(count(&ops, PcodeOpcode::IntLeft), 1);
+    assert_eq!(count(&ops, PcodeOpcode::IntAnd), 1);
+    // lwpval/llwpcb are opaque but keep every operand.
+    let ops = lift(&[0x8f, 0xea, 0x30, 0x12, 0x0a, 0x01, 0x00, 0x00, 0x00]);
+    assert_eq!(count(&ops, PcodeOpcode::CallOther), 1);
+}

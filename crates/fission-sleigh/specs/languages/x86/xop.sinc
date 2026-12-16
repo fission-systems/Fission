@@ -7,7 +7,12 @@
 #
 @define XOP_MAP8  "vexMMMMM=8"
 @define XOP_MAP9  "vexMMMMM=9"
+@define XOP_MAP10 "vexMMMMM=10"
 
+define pcodeop llwpcb;
+define pcodeop lwpins;
+define pcodeop lwpval;
+define pcodeop slwpcb;
 define pcodeop vfrczpd_xop;
 define pcodeop vfrczps_xop;
 define pcodeop vfrczsd_xop;
@@ -2309,5 +2314,275 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	local xo_t1_1:8 = sext(XmmReg2_m128[96,32]);
 	res[64,64] = xo_t1_0 - xo_t1_1;
 	ZmmReg1 = zext(res);
+}
+
+:BLCFILL vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=1 ... & check_vexVVVV_r32_dest ... & rm32
+{
+	xo_s:4 = rm32;
+	xo_r:4 = xo_s & (xo_s + 1);
+	CF = (xo_s == -1);
+	vexVVVV_r32 = xo_r;
+	build check_vexVVVV_r32_dest;
+	ZF = (xo_r == 0);
+	SF = (xo_r s< 0);
+	OF = 0;
+}
+
+:BLCFILL vexVVVV_r64, rm64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=1 ... & rm64
+{
+	xo_s:8 = rm64;
+	xo_r:8 = xo_s & (xo_s + 1);
+	CF = (xo_s == -1);
+	vexVVVV_r64 = xo_r;
+	ZF = (xo_r == 0);
+	SF = (xo_r s< 0);
+	OF = 0;
+}
+
+:BLSFILL vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=2 ... & check_vexVVVV_r32_dest ... & rm32
+{
+	xo_s:4 = rm32;
+	xo_r:4 = xo_s | (xo_s - 1);
+	CF = (xo_s == 0);
+	vexVVVV_r32 = xo_r;
+	build check_vexVVVV_r32_dest;
+	ZF = (xo_r == 0);
+	SF = (xo_r s< 0);
+	OF = 0;
+}
+
+:BLSFILL vexVVVV_r64, rm64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=2 ... & rm64
+{
+	xo_s:8 = rm64;
+	xo_r:8 = xo_s | (xo_s - 1);
+	CF = (xo_s == 0);
+	vexVVVV_r64 = xo_r;
+	ZF = (xo_r == 0);
+	SF = (xo_r s< 0);
+	OF = 0;
+}
+
+:BLCS vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=3 ... & check_vexVVVV_r32_dest ... & rm32
+{
+	xo_s:4 = rm32;
+	xo_r:4 = xo_s | (xo_s + 1);
+	CF = (xo_s == -1);
+	vexVVVV_r32 = xo_r;
+	build check_vexVVVV_r32_dest;
+	ZF = (xo_r == 0);
+	SF = (xo_r s< 0);
+	OF = 0;
+}
+
+:BLCS vexVVVV_r64, rm64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=3 ... & rm64
+{
+	xo_s:8 = rm64;
+	xo_r:8 = xo_s | (xo_s + 1);
+	CF = (xo_s == -1);
+	vexVVVV_r64 = xo_r;
+	ZF = (xo_r == 0);
+	SF = (xo_r s< 0);
+	OF = 0;
+}
+
+:TZMSK vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=4 ... & check_vexVVVV_r32_dest ... & rm32
+{
+	xo_s:4 = rm32;
+	xo_r:4 = ~xo_s & (xo_s - 1);
+	CF = (xo_s == 0);
+	vexVVVV_r32 = xo_r;
+	build check_vexVVVV_r32_dest;
+	ZF = (xo_r == 0);
+	SF = (xo_r s< 0);
+	OF = 0;
+}
+
+:TZMSK vexVVVV_r64, rm64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=4 ... & rm64
+{
+	xo_s:8 = rm64;
+	xo_r:8 = ~xo_s & (xo_s - 1);
+	CF = (xo_s == 0);
+	vexVVVV_r64 = xo_r;
+	ZF = (xo_r == 0);
+	SF = (xo_r s< 0);
+	OF = 0;
+}
+
+:BLCIC vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=5 ... & check_vexVVVV_r32_dest ... & rm32
+{
+	xo_s:4 = rm32;
+	xo_r:4 = ~xo_s & (xo_s + 1);
+	CF = (xo_s == -1);
+	vexVVVV_r32 = xo_r;
+	build check_vexVVVV_r32_dest;
+	ZF = (xo_r == 0);
+	SF = (xo_r s< 0);
+	OF = 0;
+}
+
+:BLCIC vexVVVV_r64, rm64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=5 ... & rm64
+{
+	xo_s:8 = rm64;
+	xo_r:8 = ~xo_s & (xo_s + 1);
+	CF = (xo_s == -1);
+	vexVVVV_r64 = xo_r;
+	ZF = (xo_r == 0);
+	SF = (xo_r s< 0);
+	OF = 0;
+}
+
+:BLSIC vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=6 ... & check_vexVVVV_r32_dest ... & rm32
+{
+	xo_s:4 = rm32;
+	xo_r:4 = ~xo_s | (xo_s - 1);
+	CF = (xo_s == 0);
+	vexVVVV_r32 = xo_r;
+	build check_vexVVVV_r32_dest;
+	ZF = (xo_r == 0);
+	SF = (xo_r s< 0);
+	OF = 0;
+}
+
+:BLSIC vexVVVV_r64, rm64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=6 ... & rm64
+{
+	xo_s:8 = rm64;
+	xo_r:8 = ~xo_s | (xo_s - 1);
+	CF = (xo_s == 0);
+	vexVVVV_r64 = xo_r;
+	ZF = (xo_r == 0);
+	SF = (xo_r s< 0);
+	OF = 0;
+}
+
+:T1MSKC vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=7 ... & check_vexVVVV_r32_dest ... & rm32
+{
+	xo_s:4 = rm32;
+	xo_r:4 = ~xo_s | (xo_s + 1);
+	CF = (xo_s == -1);
+	vexVVVV_r32 = xo_r;
+	build check_vexVVVV_r32_dest;
+	ZF = (xo_r == 0);
+	SF = (xo_r s< 0);
+	OF = 0;
+}
+
+:T1MSKC vexVVVV_r64, rm64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=7 ... & rm64
+{
+	xo_s:8 = rm64;
+	xo_r:8 = ~xo_s | (xo_s + 1);
+	CF = (xo_s == -1);
+	vexVVVV_r64 = xo_r;
+	ZF = (xo_r == 0);
+	SF = (xo_r s< 0);
+	OF = 0;
+}
+
+:BLCMSK vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x02; reg_opcode=1 ... & check_vexVVVV_r32_dest ... & rm32
+{
+	xo_s:4 = rm32;
+	xo_r:4 = xo_s ^ (xo_s + 1);
+	CF = (xo_s == -1);
+	vexVVVV_r32 = xo_r;
+	build check_vexVVVV_r32_dest;
+	ZF = (xo_r == 0);
+	SF = (xo_r s< 0);
+	OF = 0;
+}
+
+:BLCMSK vexVVVV_r64, rm64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x02; reg_opcode=1 ... & rm64
+{
+	xo_s:8 = rm64;
+	xo_r:8 = xo_s ^ (xo_s + 1);
+	CF = (xo_s == -1);
+	vexVVVV_r64 = xo_r;
+	ZF = (xo_r == 0);
+	SF = (xo_r s< 0);
+	OF = 0;
+}
+
+:BLCI vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x02; reg_opcode=6 ... & check_vexVVVV_r32_dest ... & rm32
+{
+	xo_s:4 = rm32;
+	xo_r:4 = xo_s | ~(xo_s + 1);
+	CF = (xo_s == -1);
+	vexVVVV_r32 = xo_r;
+	build check_vexVVVV_r32_dest;
+	ZF = (xo_r == 0);
+	SF = (xo_r s< 0);
+	OF = 0;
+}
+
+:BLCI vexVVVV_r64, rm64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x02; reg_opcode=6 ... & rm64
+{
+	xo_s:8 = rm64;
+	xo_r:8 = xo_s | ~(xo_s + 1);
+	CF = (xo_s == -1);
+	vexVVVV_r64 = xo_r;
+	ZF = (xo_r == 0);
+	SF = (xo_r s< 0);
+	OF = 0;
+}
+
+:BEXTR Reg32, rm32, imm32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W0) & vexVVVV=0; byte=0x10; Reg32 ... & check_Reg32_dest ... & rm32; imm32
+{
+	xo_imm:4 = imm32:4;
+	xo_start:1 = xo_imm[0,8];
+	xo_len:1 = xo_imm[8,8];
+	Reg32 = (rm32 >> xo_start) & ((1 << xo_len) - 1);
+	build check_Reg32_dest;
+	ZF = (Reg32 == 0);
+	OF = 0;
+	CF = 0;
+}
+
+:BEXTR Reg64, rm64, imm32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W1) & vexVVVV=0; byte=0x10; Reg64 ... & rm64; imm32
+{
+	xo_imm:4 = imm32:4;
+	xo_start:1 = xo_imm[0,8];
+	xo_len:1 = xo_imm[8,8];
+	Reg64 = (rm64 >> xo_start) & ((1 << xo_len) - 1);
+	ZF = (Reg64 == 0);
+	OF = 0;
+	CF = 0;
+}
+
+:LLWPCB Rmr32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV=0; byte=0x12; mod=3 & reg_opcode=0 & Rmr32
+{
+	llwpcb(Rmr32);
+}
+
+:SLWPCB Rmr32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV=0; byte=0x12; mod=3 & reg_opcode=1 & Rmr32
+{
+	Rmr32 = slwpcb();
+}
+
+:LWPVAL vexVVVV_r32, rm32, imm32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W0) & vexVVVV_r32; byte=0x12; reg_opcode=1 ... & rm32; imm32
+{
+	lwpval(vexVVVV_r32, rm32, imm32:4);
+}
+
+:LWPINS vexVVVV_r32, rm32, imm32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W0) & vexVVVV_r32; byte=0x12; reg_opcode=0 ... & rm32; imm32
+{
+	CF = lwpins(vexVVVV_r32, rm32, imm32:4);
+}
+
+:LLWPCB Rmr64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV=0; byte=0x12; mod=3 & reg_opcode=0 & Rmr64
+{
+	llwpcb(Rmr64);
+}
+
+:SLWPCB Rmr64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV=0; byte=0x12; mod=3 & reg_opcode=1 & Rmr64
+{
+	Rmr64 = slwpcb();
+}
+
+:LWPVAL vexVVVV_r64, rm32, imm32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W1) & vexVVVV_r64; byte=0x12; reg_opcode=1 ... & rm32; imm32
+{
+	lwpval(vexVVVV_r64, rm32, imm32:4);
+}
+
+:LWPINS vexVVVV_r64, rm32, imm32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W1) & vexVVVV_r64; byte=0x12; reg_opcode=0 ... & rm32; imm32
+{
+	CF = lwpins(vexVVVV_r64, rm32, imm32:4);
 }
 

@@ -24,9 +24,9 @@ Semantics, by evidence:
   selection or saturation is not evidenced here: VPPERM, VPMACS{SSWW,SSWD,SSDQL,SSDD,SSDQH,WD,DQL,DQH},
   VPMADCS{SSWD,WD}, VFRCZ{PS,PD,SS,SD}.
 
-Not covered: the general-register XOP forms (TBM: BLCFILL, BLSFILL, BLCS, TZMSK, BLCIC, BLSIC,
-T1MSKC, BLCMSK, BLCI; BEXTR with an immediate; LWP: LLWPCB, SLWPCB, LWPINS, LWPVAL). They still
-fail with `DecodeNoMatch`.
+The general-register XOP forms are explicit too: TBM (BLCFILL, BLSFILL, BLCS, TZMSK, BLCIC, BLSIC,
+T1MSKC, BLCMSK, BLCI) and BEXTR with an immediate. LWP (LLWPCB, SLWPCB, LWPINS, LWPVAL) is opaque: the
+light-weight-profiling control block is machine state the spec does not model.
 
 No XOP hardware was available: encodings, operand order and the p-code shape are checked, not
 execution.
@@ -66,6 +66,7 @@ HEADER = """#
 #
 @define XOP_MAP8  "vexMMMMM=8"
 @define XOP_MAP9  "vexMMMMM=9"
+@define XOP_MAP10 "vexMMMMM=10"
 
 """
 
@@ -258,6 +259,81 @@ def frcz(name, opcode, vec, size):
         body = opaque_call(fn, [rmop], n)
     return out + finish(n if not scalar else 16, body)
 
+# ---- general-register XOP forms: TBM, BEXTR imm, LWP ------------------------------------------
+
+# (mnemonic, opcode, ModRM reg field, result expression over xo_s, CF rule).  CF is "src == all ones" for
+# the forms that add one to the source and "src == 0" for the ones that subtract one (the carry/borrow of
+# that +1/-1); ZF and SF follow the result and OF is cleared (AMD APM vol. 3, TBM).  AF and PF are undefined.
+TBM_OPS = [
+    ("BLCFILL", 0x01, 1, "xo_s & (xo_s + 1)", "ones"),
+    ("BLSFILL", 0x01, 2, "xo_s | (xo_s - 1)", "zero"),
+    ("BLCS",    0x01, 3, "xo_s | (xo_s + 1)", "ones"),
+    ("TZMSK",   0x01, 4, "~xo_s & (xo_s - 1)", "zero"),
+    ("BLCIC",   0x01, 5, "~xo_s & (xo_s + 1)", "ones"),
+    ("BLSIC",   0x01, 6, "~xo_s | (xo_s - 1)", "zero"),
+    ("T1MSKC",  0x01, 7, "~xo_s | (xo_s + 1)", "ones"),
+    ("BLCMSK",  0x02, 1, "xo_s ^ (xo_s + 1)", "ones"),
+    ("BLCI",    0x02, 6, "xo_s | ~(xo_s + 1)", "ones"),
+]
+
+
+def tbm(name, opcode, regop, expr, cf, w):
+    n = 32 if w == 0 else 64
+    dst, src = f"vexVVVV_r{n}", f"rm{n}"
+    chk = f" & check_vexVVVV_r32_dest" if n == 32 else ""
+    out = (
+        f":{name} {dst}, {src} is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W{w}) & {dst}; "
+        f"byte=0x{opcode:02x}; reg_opcode={regop} ... {'& check_vexVVVV_r32_dest ... ' if n == 32 else ''}& {src}\n"
+        "{\n"
+        f"\txo_s:{n // 8} = {src};\n"
+        f"\txo_r:{n // 8} = {expr};\n"
+        + ("\tCF = (xo_s == -1);\n" if cf == "ones" else "\tCF = (xo_s == 0);\n")
+        + f"\t{dst} = xo_r;\n"
+        + ("\tbuild check_vexVVVV_r32_dest;\n" if n == 32 else "")
+        + "\tZF = (xo_r == 0);\n\tSF = (xo_r s< 0);\n\tOF = 0;\n}\n\n"
+    )
+    return out
+
+
+def bextr_imm(w):
+    n = 32 if w == 0 else 64
+    reg_, src = f"Reg{n}", f"rm{n}"
+    return (
+        f":BEXTR {reg_}, {src}, imm32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W{w}) & vexVVVV=0; "
+        f"byte=0x10; {reg_} ... & {'check_Reg32_dest ... & ' if n == 32 else ''}{src}; imm32\n"
+        "{\n"
+        "\txo_imm:4 = imm32:4;\n"
+        "\txo_start:1 = xo_imm[0,8];\n"
+        "\txo_len:1 = xo_imm[8,8];\n"
+        f"\t{reg_} = ({src} >> xo_start) & ((1 << xo_len) - 1);\n"
+        + ("\tbuild check_Reg32_dest;\n" if n == 32 else "")
+        + f"\tZF = ({reg_} == 0);\n\tOF = 0;\n\tCF = 0;\n}}\n\n"
+    )
+
+
+def lwp():
+    """LLWPCB/SLWPCB (map 9) and LWPINS/LWPVAL (map 10).  The light-weight-profiling control block is
+    machine state this spec does not model, so each is an opaque op over its operands."""
+    out = ""
+    for n, w in ((32, 0), (64, 1)):
+        for mn, regop, call in (("LLWPCB", 0, "llwpcb({r});"), ("SLWPCB", 1, "{r} = slwpcb();")):
+            out += (
+                f":{mn} Rmr{n} is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W{w}) & vexVVVV=0; "
+                f"byte=0x12; mod=3 & reg_opcode={regop} & Rmr{n}\n"
+                "{\n\t" + call.format(r=f"Rmr{n}") + "\n}\n\n"
+            )
+        for mn, regop, call in (
+            ("LWPVAL", 1, "lwpval({d}, {s}, imm32:4);"),
+            ("LWPINS", 0, "CF = lwpins({d}, {s}, imm32:4);"),
+        ):
+            out += (
+                f":{mn} vexVVVV_r{n}, rm32, imm32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W{w}) & vexVVVV_r{n}; "
+                f"byte=0x12; reg_opcode={regop} ... & rm32; imm32\n"
+                "{\n\t" + call.format(d=f"vexVVVV_r{n}", s="rm32") + "\n}\n\n"
+            )
+    OPAQUE.update(["llwpcb", "slwpcb", "lwpval", "lwpins"])
+    return out
+
 
 def generate() -> str:
     parts = []
@@ -304,6 +380,12 @@ def generate() -> str:
         ("VPHSUBDQ", 0xE3, 32, 64, True, True),
     ]:
         parts.append(hop(name, op, sw, dw, sub, signed))
+    for name, op, regop, expr, cf in TBM_OPS:
+        for w in (0, 1):
+            parts.append(tbm(name, op, regop, expr, cf, w))
+    for w in (0, 1):
+        parts.append(bextr_imm(w))
+    parts.append(lwp())
     defs = "".join(f"define pcodeop {n};\n" for n in sorted(OPAQUE))
     return HEADER + defs + "\n" + PRED_TABLES + "".join(parts)
 
