@@ -19,7 +19,7 @@ use fission_emulator::call_stack::{CallFrame, FrameOrigin};
 fn fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/x64_static_printf_malloc.elf"
+        "/../fission-emulator/fixtures/x64_static_printf_malloc.elf"
     )
     .to_string()
 }
@@ -442,7 +442,7 @@ fn sparse_emulator_read_preserves_observed_bytes_and_tags_unmapped_and_budget_ga
 fn aarch64_fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/aarch64_control_flow.elf"
+        "/../fission-emulator/fixtures/aarch64_control_flow.elf"
     )
     .to_string()
 }
@@ -758,7 +758,7 @@ fn backend_stop_reason_names_unimplemented_call() {
     const MISSING: &str = "no_such_libc_function";
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/x64_dyn_puts.elf"
+        "/../fission-emulator/fixtures/x64_dyn_puts.elf"
     );
     let mut backend = EmulatorBackend::new();
     backend.launch(fixture, &[]).expect("launch");
@@ -809,7 +809,7 @@ fn backend_stop_reason_names_unimplemented_call() {
 fn backend_stop_reason_is_sigsegv_after_a_fetch_fault() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/compress_o2_stripped.elf"
+        "/../fission-emulator/fixtures/compress_o2_stripped.elf"
     );
     let mut backend = EmulatorBackend::new();
     backend
@@ -841,7 +841,7 @@ fn fixture_binary(path: &str) -> fission_loader::loader::LoadedBinary {
 fn backtrace_json_innermost_first() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/x64_dyn_puts.elf"
+        "/../fission-emulator/fixtures/x64_dyn_puts.elf"
     );
     let binary = fixture_binary(path);
     let start = binary
@@ -880,7 +880,7 @@ fn backtrace_json_innermost_first() {
 fn backtrace_is_capped_with_total() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/x64_dyn_puts.elf"
+        "/../fission-emulator/fixtures/x64_dyn_puts.elf"
     );
     let binary = fixture_binary(path);
     let frames: Vec<CallFrame> = (0..100_000u64)
@@ -904,7 +904,7 @@ fn backtrace_is_capped_with_total() {
 fn backtrace_names_the_stub_a_session_stopped_in() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/x64_dyn_puts.elf"
+        "/../fission-emulator/fixtures/x64_dyn_puts.elf"
     );
     let mut backend = EmulatorBackend::new();
     backend.launch(fixture, &[]).expect("launch");
@@ -1034,7 +1034,7 @@ fn reverse_continue_payload_for_no_write() {
 fn dyn_puts_fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/x64_dyn_puts.elf"
+        "/../fission-emulator/fixtures/x64_dyn_puts.elf"
     )
     .to_string()
 }

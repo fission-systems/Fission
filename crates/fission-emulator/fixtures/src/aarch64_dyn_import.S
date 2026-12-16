@@ -4,7 +4,7 @@
  * Rebuild with:
  *   zig cc -target aarch64-linux-musl -nostdlib -fPIC -shared \
  *     -Wl,-e,_start -Wl,--build-id=none \
- *     -o testdata/aarch64_dyn_import.elf testdata/src/aarch64_dyn_import.S
+ *     -o fixtures/aarch64_dyn_import.elf fixtures/src/aarch64_dyn_import.S
  */
 .text
 .global _start

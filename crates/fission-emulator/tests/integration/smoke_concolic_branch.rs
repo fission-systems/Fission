@@ -14,7 +14,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 fn load_emu(stdin: &[u8], concolic_stop: bool) -> Result<Emulator> {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_concolic_branch_sys.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_concolic_branch_sys.elf");
     anyhow::ensure!(path.is_file(), "missing {}", path.display());
     let binary =
         LoadedBinary::from_file(&path).with_context(|| format!("load {}", path.display()))?;
@@ -214,7 +214,7 @@ fn smoke_explore_fork_both_exits() {
 fn stdin_read_taints_buffer_unit() {
     use fission_emulator::os::procedure::SimProcedure;
 
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/linux_x64_hello_sys.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux_x64_hello_sys.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");

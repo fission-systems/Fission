@@ -2,7 +2,7 @@
  *
  * Rebuild:
  *   zig cc -target x86_64-linux-musl -O1 -static -s \
- *     -o testdata/x64_static_concolic_branch.elf testdata/src/concolic_branch.c
+ *     -o fixtures/x64_static_concolic_branch.elf fixtures/src/concolic_branch.c
  *
  * Reads one stdin byte; exits 0 if 'A', else 1. Used for stdin-taint → branch smoke.
  */
