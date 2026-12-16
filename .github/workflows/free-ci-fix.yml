@@ -1,0 +1,108 @@
+name: Free CI fix
+
+on:
+  workflow_run:
+    workflows: ["CI Fast Gate"]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: free-ci-fix
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: >-
+      github.repository == 'fission-systems/Fission' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      kind: ${{ steps.plan.outputs.kind }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Identify eligible failure and exact head
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/free_ci_fix.py plan --run "$RUN_ID" --data "$RUNNER_TEMP/plan.json"
+          if [ -f "$RUNNER_TEMP/plan.json" ]; then
+            kind="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["kind"])' "$RUNNER_TEMP/plan.json")"
+            echo "kind=$kind" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.plan.outputs.kind != ''
+        with:
+          name: free-ci-fix-plan
+          path: ${{ runner.temp }}/plan.json
+          retention-days: 1
+          if-no-files-found: error
+
+  candidate:
+    needs: plan
+    if: needs.plan.outputs.kind == 'compiler'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: free-ci-fix-plan
+          path: ${{ runner.temp }}/plan
+      - run: npm install --global --no-fund --no-audit opencode-ai@1.19.5
+      - name: Generate advisory candidate (no push)
+        run: |
+          python3 scripts/ci/free_ci_fix.py candidate --data "$RUNNER_TEMP/plan/plan.json" --output "$RUNNER_TEMP/candidate.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: free-ci-fix-candidate
+          path: ${{ runner.temp }}/candidate.txt
+          retention-days: 7
+
+  format:
+    needs: plan
+    if: needs.plan.outputs.kind == 'format'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: free-ci-fix-plan
+          path: ${{ runner.temp }}/plan
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: stable
+          components: rustfmt
+      - name: Revalidate and push deterministic formatting
+        env:
+          GH_TOKEN: ${{ secrets.REVIEW_BOT_PUSH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "No existing push token; no automated commit." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 scripts/ci/free_ci_fix.py push --data "$RUNNER_TEMP/plan/plan.json"
