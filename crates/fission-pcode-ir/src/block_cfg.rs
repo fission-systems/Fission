@@ -405,8 +405,17 @@ pub fn branch_target_address(vn: &Varnode) -> Option<u64> {
         }
     } else if vn.offset != 0 {
         Some(vn.offset)
-    } else {
+    } else if crate::space::is_register_space_id(vn.space_id)
+        || vn.space_id == crate::space::RUST_SLEIGH_UNIQUE_SPACE_ID
+    {
+        // A register or temporary at offset 0 is a computed value, not the
+        // static address 0.
         None
+    } else {
+        // A lifted direct branch target is a RAM-space varnode whose offset is
+        // the destination address; address 0 is a valid destination (Nova page
+        // zero and other word-addressed programs).
+        Some(0)
     }
 }
 
@@ -1318,5 +1327,30 @@ mod signed_const_displacement_tests {
             constant_val: 0,
         };
         assert_eq!(signed_const_displacement(&register), None);
+    }
+}
+
+#[cfg(test)]
+mod branch_target_address_tests {
+    use super::*;
+
+    fn nonconstant(space_id: u64, offset: u64) -> Varnode {
+        Varnode {
+            space_id,
+            offset,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    #[test]
+    fn ram_address_zero_is_a_valid_branch_target() {
+        assert_eq!(branch_target_address(&nonconstant(3, 0)), Some(0));
+        assert_eq!(branch_target_address(&nonconstant(3, 0x24)), Some(0x24));
+        assert_eq!(branch_target_address(&nonconstant(0, 0)), Some(0));
+        assert_eq!(branch_target_address(&nonconstant(4, 0)), None);
+        assert_eq!(branch_target_address(&nonconstant(2, 0)), None);
+        assert_eq!(branch_target_address(&nonconstant(1, 0)), None);
     }
 }
