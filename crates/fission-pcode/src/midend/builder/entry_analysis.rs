@@ -1409,6 +1409,7 @@ pub(super) fn infer_block_stack_pointer_table_with_namer(
 /// Walks one block's stack-pointer moves; see
 /// [`infer_block_stack_pointer_table`].
 struct BlockStackWalker<'a> {
+    space_numbering: fission_pcode_ir::space::PcodeSpaceNumbering,
     namer: &'a RegisterNamer,
     options: &'a MlilPreviewOptions,
     type_context: Option<&'a PreviewTypeContext>,
@@ -1457,6 +1458,7 @@ impl<'a> BlockStackWalker<'a> {
         // ([`Self::walk`]).
         let frame_pointer_rewritten = !frame_pointer_holds_frame_with_namer(pcode, options, namer);
         Some(Self {
+            space_numbering: fission_pcode_ir::space::PcodeSpaceNumbering::detect(pcode),
             namer,
             options,
             type_context,
@@ -1519,7 +1521,7 @@ impl<'a> BlockStackWalker<'a> {
             .iter()
             .find(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd))?;
         // The delta counts the popped return address too.
-        callee_return_stack_delta(self.type_context, call)?
+        callee_return_stack_delta(self.type_context, call, self.space_numbering)?
             .checked_sub(i64::from(self.options.pointer_size))
             .filter(|&bytes| bytes >= 0)
     }

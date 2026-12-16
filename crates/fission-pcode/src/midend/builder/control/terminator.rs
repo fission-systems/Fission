@@ -385,7 +385,7 @@ impl<'a> PreviewBuilder<'a> {
         term_idx: usize,
         target_vn: &Varnode,
     ) -> Option<PreHirExpr> {
-        let target_addr = branch_target_address(target_vn)?;
+        let target_addr = self.branch_target_address(target_vn)?;
         if self.address_to_index.contains_key(&target_addr) {
             return None;
         }
@@ -2188,7 +2188,7 @@ impl<'a> PreviewBuilder<'a> {
 
                                 // If the branch target points outside the current p-code slice,
                                 // degrade to explicit unsupported marker instead of aborting render.
-                                if branch_target_address(target_vn).is_some() {
+                                if this.branch_target_address(target_vn).is_some() {
                                     let tail_call_expr = target_expr.as_ref().and_then(|expr| {
                                         this.recover_tail_call_expr_from_target_expr(
                                             idx, block, term_idx, expr,
@@ -2265,7 +2265,7 @@ impl<'a> PreviewBuilder<'a> {
                                         // Keep conditional structure if CFG successors provide a unique
                                         // non-fallthrough edge even when direct target resolution fails.
                                         fallback_target
-                                    } else if branch_target_address(target_vn).is_some() {
+                                    } else if this.branch_target_address(target_vn).is_some() {
                                         // Same policy as Branch: keep rendering by degrading to explicit
                                         // unsupported marker when target resolution is external/unknown.
                                         let evidence = this.build_unsupported_control_evidence(
