@@ -70,7 +70,8 @@ fn python_rt_shifts_follow_p_code_at_and_past_the_width() {
     check(
         "assert shl(1, 31, 32) == 0x80000000 and shl(1, 32, 32) == 0 and shl(1, 40, 32) == 0\n\
          assert shr(0x80000000, 31, 32) == 1 and shr(0x80000000, 32, 32) == 0\n\
-         assert sar(s32(0x80000000), 31, 32) == -1 and sar(s32(0x80000000), 40, 32) == -1 and sar(5, 40, 32) == 0",
+         assert sar(s32(0x80000000), 31, 32) == -1 and sar(s32(0x80000000), 40, 32) == -1 and sar(5, 40, 32) == 0\n\
+         assert shl(1, -1, 32) == 0 and shr(8, -1, 32) == 0 and sar(-8, -1, 32) == -1",
     );
 }
 

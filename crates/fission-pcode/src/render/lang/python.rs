@@ -18,10 +18,10 @@
 //! load and store in the tree appears once in the text, in the order the C
 //! print has it. Python is never executed by Fission (ADR 0021).
 
-use super::super::{HirExpr, HirFunction, HirLValue, MlilPreviewOptions, NirType};
+use super::super::{HirExpr, HirFunction, HirLValue, HirUnaryOp, MlilPreviewOptions, NirType};
 use super::PYTHON_RUNTIME_API;
 use super::common::{self, Prepared};
-use super::types::{Arith, Scalar, TypeEnv, arith, wrap_constant};
+use super::types::{Arith, Scalar, TypeEnv, arith, promote, wrap_constant};
 use super::walk::{Out, Stmt, lower};
 use fission_midend_core::ir::HirBinaryOp;
 use std::collections::{BTreeMap, HashMap};
@@ -44,13 +44,31 @@ pub(super) fn render(
     Ok(emitter.function())
 }
 
+/// Python operator precedence, loosest first (an operand of an operator at
+/// level `L` is parenthesized when its own level is below `L`).
+mod prec {
+    pub(super) const COND: u8 = 2;
+    pub(super) const OR: u8 = 3;
+    pub(super) const AND: u8 = 4;
+    pub(super) const NOT: u8 = 5;
+    pub(super) const CMP: u8 = 6;
+    pub(super) const BOR: u8 = 7;
+    pub(super) const BXOR: u8 = 8;
+    pub(super) const BAND: u8 = 9;
+    pub(super) const SHIFT: u8 = 10;
+    pub(super) const ADD: u8 = 11;
+    pub(super) const MUL: u8 = 12;
+    pub(super) const UNARY: u8 = 13;
+    pub(super) const ATOM: u8 = 100;
+}
+
 /// One printed expression.
 #[derive(Clone, Debug)]
 struct V {
     text: String,
     ty: Scalar,
-    /// Needs no parentheses as an operand.
-    atomic: bool,
+    /// The precedence of the outermost operator in `text`.
+    prec: u8,
     literal: Option<i64>,
     /// Holds a value in range for `ty` (false: congruent modulo 2^n only, or
     /// an `f32` result not yet rounded).
@@ -58,18 +76,23 @@ struct V {
 }
 
 impl V {
-    fn new(text: String, ty: Scalar, atomic: bool, exact: bool) -> Self {
+    fn new(text: String, ty: Scalar, prec: u8, exact: bool) -> Self {
         Self {
             text,
             ty,
-            atomic,
+            prec,
             literal: None,
             exact,
         }
     }
 
-    fn operand(&self) -> String {
-        if self.atomic {
+    fn atom(text: String, ty: Scalar) -> Self {
+        Self::new(text, ty, prec::ATOM, true)
+    }
+
+    /// `text` as an operand that needs at least precedence `min`.
+    fn at(&self, min: u8) -> String {
+        if self.prec >= min {
             self.text.clone()
         } else {
             format!("({})", self.text)
@@ -350,16 +373,80 @@ impl<'a> PyEmitter<'a> {
 
     fn expr(&mut self, expr: &HirExpr) -> V {
         match expr {
-            HirExpr::Var(name) => V::new(ident(name), self.env.of(expr), true, true),
+            HirExpr::Var(name) => V::atom(ident(name), self.env.of(expr)),
             HirExpr::Const(value, _) => literal(*value, self.env.of(expr)),
+            HirExpr::Cast { ty, expr: inner } => {
+                let value = self.expr(inner);
+                self.conv(value, self.env.scalar(ty))
+            }
+            HirExpr::Unary {
+                op, expr: inner, ..
+            } => self.unary(*op, inner),
             HirExpr::Binary { op, lhs, rhs, .. } => self.binary(*op, lhs, rhs),
+            HirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                let ty = self.env.of(expr);
+                let cond = self.expr(cond);
+                let cond = self.truth(cond);
+                let then_value = self.expr(then_expr);
+                let then_value = self.value_as(then_value, ty);
+                let else_value = self.expr(else_expr);
+                let else_value = self.value_as(else_value, ty);
+                V::new(
+                    format!(
+                        "{} if {} else {}",
+                        then_value.at(prec::OR),
+                        cond.at(prec::OR),
+                        else_value.at(prec::COND)
+                    ),
+                    ty,
+                    prec::COND,
+                    true,
+                )
+            }
             HirExpr::Call { .. } => self.call(expr),
-            other => V::new(
+            other => V::atom(
                 "None  # fission: not printed yet".into(),
                 self.env.of(other),
-                true,
-                true,
             ),
+        }
+    }
+
+    fn unary(&mut self, op: HirUnaryOp, inner: &HirExpr) -> V {
+        let value = self.expr(inner);
+        match op {
+            HirUnaryOp::Not => self.falsity(value),
+            HirUnaryOp::Neg | HirUnaryOp::BitNot => {
+                let ty = promote(value.ty);
+                if let (Some(constant), true) = (value.literal, ty.is_int()) {
+                    let folded = match op {
+                        HirUnaryOp::Neg => constant.wrapping_neg(),
+                        _ => !constant,
+                    };
+                    return literal(folded, ty);
+                }
+                let value = self.conv(value, ty);
+                let symbol = if op == HirUnaryOp::Neg { "-" } else { "~" };
+                if ty.is_float() {
+                    let value = self.exact(value);
+                    return V::new(
+                        format!("{symbol}{}", value.at(prec::UNARY)),
+                        ty,
+                        prec::UNARY,
+                        true,
+                    );
+                }
+                V::new(
+                    format!("{symbol}{}", value.at(prec::UNARY)),
+                    ty,
+                    prec::UNARY,
+                    false,
+                )
+            }
         }
     }
 
@@ -367,28 +454,176 @@ impl<'a> PyEmitter<'a> {
         let left = self.expr(lhs);
         let right = self.expr(rhs);
         match arith(op, left.ty, right.ty) {
+            Arith::Logical => {
+                let left = self.truth(left);
+                let right = self.truth(right);
+                let (symbol, level) = if op == HirBinaryOp::LogicalAnd {
+                    ("and", prec::AND)
+                } else {
+                    ("or", prec::OR)
+                };
+                V::new(
+                    format!("{} {symbol} {}", left.at(level), right.at(level + 1)),
+                    Scalar::Bool,
+                    level,
+                    true,
+                )
+            }
             Arith::Compare(ty) => {
                 let left = self.value_as(left, ty);
                 let right = self.value_as(right, ty);
                 V::new(
                     format!(
                         "{} {} {}",
-                        left.operand(),
+                        left.at(prec::CMP + 1),
                         compare_symbol(op),
-                        right.operand()
+                        right.at(prec::CMP + 1)
                     ),
                     Scalar::Bool,
-                    false,
+                    prec::CMP,
                     true,
                 )
             }
-            _ => V::new(
+            Arith::PtrStep { .. } => V::atom(
                 "None  # fission: not printed yet".into(),
                 self.env.binary_type(op, left.ty, right.ty),
-                true,
-                true,
             ),
+            Arith::Shift { view, value } => self.shift(op, left, right, view, value),
+            Arith::Plain(ty) => self.plain(op, left, right, ty),
         }
+    }
+
+    /// `left << right` / `>>`: the left operand is read as `view`, widened to
+    /// `value`; the count keeps its own type.
+    fn shift(&mut self, op: HirBinaryOp, left: V, right: V, view: Scalar, value: Scalar) -> V {
+        let bits = value.bits(self.env.pointer_bits);
+        let left = self.conv(left, view);
+        let left = if op == HirBinaryOp::Shl {
+            self.conv(left, value)
+        } else {
+            let left = self.exact(left);
+            let left = self.conv(left, value);
+            self.exact(left)
+        };
+        let count = self.exact(right);
+        match count.literal {
+            Some(n) if (0..i64::from(bits)).contains(&n) => {
+                let symbol = if op == HirBinaryOp::Shl { "<<" } else { ">>" };
+                V::new(
+                    format!("{} {symbol} {n}", left.at(prec::SHIFT)),
+                    value,
+                    prec::SHIFT,
+                    op != HirBinaryOp::Shl,
+                )
+            }
+            _ => {
+                let helper = match op {
+                    HirBinaryOp::Shl => "shl",
+                    HirBinaryOp::Shr => "shr",
+                    _ => "sar",
+                };
+                // `shl` returns the unsigned bits; a signed `value` is only
+                // congruent until wrapped.
+                let exact =
+                    op != HirBinaryOp::Shl || !matches!(value, Scalar::Int { signed: true, .. });
+                V::new(
+                    format!("{helper}({}, {}, {bits})", left.text, count.text),
+                    value,
+                    prec::ATOM,
+                    exact,
+                )
+            }
+        }
+    }
+
+    /// Ordinary arithmetic in `ty`.
+    fn plain(&mut self, op: HirBinaryOp, left: V, right: V, ty: Scalar) -> V {
+        let left = self.conv(left, ty);
+        let right = self.conv(right, ty);
+        if !ty.is_int() {
+            return self.float_arith(op, left, right, ty);
+        }
+        let signed = matches!(ty, Scalar::Int { signed: true, .. });
+        match op {
+            HirBinaryOp::Add | HirBinaryOp::Sub | HirBinaryOp::Mul => {
+                let (symbol, level) = match op {
+                    HirBinaryOp::Add => ("+", prec::ADD),
+                    HirBinaryOp::Sub => ("-", prec::ADD),
+                    _ => ("*", prec::MUL),
+                };
+                V::new(
+                    format!("{} {symbol} {}", left.at(level), right.at(level + 1)),
+                    ty,
+                    level,
+                    false,
+                )
+            }
+            HirBinaryOp::And | HirBinaryOp::Or | HirBinaryOp::Xor => {
+                let (symbol, level) = match op {
+                    HirBinaryOp::And => ("&", prec::BAND),
+                    HirBinaryOp::Or => ("|", prec::BOR),
+                    _ => ("^", prec::BXOR),
+                };
+                // Bitwise results of in-range operands stay in range.
+                let exact = left.exact && right.exact;
+                V::new(
+                    format!("{} {symbol} {}", left.at(level), right.at(level + 1)),
+                    ty,
+                    level,
+                    exact,
+                )
+            }
+            HirBinaryOp::Div | HirBinaryOp::Mod => {
+                let left = self.exact(left);
+                let right = self.exact(right);
+                if signed {
+                    let helper = if op == HirBinaryOp::Div {
+                        "sdiv"
+                    } else {
+                        "smod"
+                    };
+                    // Only `MIN / -1` leaves the range.
+                    let exact = op == HirBinaryOp::Mod
+                        || right.literal.is_some_and(|divisor| divisor != -1);
+                    V::new(
+                        format!("{helper}({}, {})", left.text, right.text),
+                        ty,
+                        prec::ATOM,
+                        exact,
+                    )
+                } else {
+                    let symbol = if op == HirBinaryOp::Div { "//" } else { "%" };
+                    V::new(
+                        format!(
+                            "{} {symbol} {}",
+                            left.at(prec::MUL),
+                            right.at(prec::MUL + 1)
+                        ),
+                        ty,
+                        prec::MUL,
+                        true,
+                    )
+                }
+            }
+            _ => V::atom("None  # fission: not printed yet".into(), ty),
+        }
+    }
+
+    fn float_arith(&mut self, op: HirBinaryOp, left: V, right: V, ty: Scalar) -> V {
+        let left = self.exact(left);
+        let right = self.exact(right);
+        let (symbol, level) = match op {
+            HirBinaryOp::Add => ("+", prec::ADD),
+            HirBinaryOp::Sub => ("-", prec::ADD),
+            HirBinaryOp::Mul => ("*", prec::MUL),
+            _ => ("/", prec::MUL),
+        };
+        V::new(
+            format!("{} {symbol} {}", left.at(level), right.at(level + 1)),
+            ty,
+            level,
+            !matches!(ty, Scalar::Float { bits: 32 }),
+        )
     }
 
     fn call(&mut self, expr: &HirExpr) -> V {
@@ -425,11 +660,9 @@ impl<'a> PyEmitter<'a> {
             };
             printed.push(value.text);
         }
-        V::new(
+        V::atom(
             format!("{}({})", ident(target), printed.join(", ")),
             ret.unwrap_or(Scalar::U64),
-            true,
-            true,
         )
     }
 
@@ -450,7 +683,7 @@ impl<'a> PyEmitter<'a> {
         match wrapper(value.ty) {
             Some(wrap) => V {
                 text: format!("{wrap}({})", value.text),
-                atomic: true,
+                prec: prec::ATOM,
                 exact: true,
                 ..value
             },
@@ -477,7 +710,7 @@ impl<'a> PyEmitter<'a> {
             }
             (_, Scalar::Bool) => self.truth(value),
             (Scalar::Bool, Scalar::Int { .. } | Scalar::Ptr { .. }) => {
-                V::new(format!("int({})", value.text), to, true, true)
+                V::atom(format!("int({})", value.text), to)
             }
             (
                 from @ (Scalar::Int { .. } | Scalar::Ptr { .. }),
@@ -507,38 +740,70 @@ impl<'a> PyEmitter<'a> {
             }
             (Scalar::Int { .. } | Scalar::Ptr { .. }, Scalar::Float { .. }) => {
                 let value = self.exact(value);
-                V::new(format!("float({})", value.text), to, true, true)
+                V::new(
+                    format!("float({})", value.text),
+                    to,
+                    prec::ATOM,
+                    !matches!(to, Scalar::Float { bits: 32 }),
+                )
             }
             (Scalar::Float { .. }, Scalar::Float { .. }) => V {
                 ty: to,
-                exact: matches!(to, Scalar::Float { bits } if bits != 32),
+                exact: value.exact && !matches!(to, Scalar::Float { bits: 32 }),
                 ..value
             },
-            (Scalar::Float { .. }, Scalar::Int { bits, signed }) => V::new(
-                format!("ftoi({}, {bits}, {})", value.text, py_bool(signed)),
-                to,
-                true,
-                true,
-            ),
+            (Scalar::Float { .. }, Scalar::Int { bits, signed }) => {
+                let value = self.exact(value);
+                V::atom(
+                    format!("ftoi({}, {bits}, {})", value.text, py_bool(signed)),
+                    to,
+                )
+            }
             _ => V { ty: to, ..value },
         }
     }
 
     /// `value` as a Python condition.
     fn truth(&mut self, value: V) -> V {
-        if value.ty == Scalar::Bool {
-            return value;
-        }
+        self.test(value, false)
+    }
+
+    /// `!value` as a Python condition.
+    fn falsity(&mut self, value: V) -> V {
+        self.test(value, true)
+    }
+
+    fn test(&mut self, value: V, negate: bool) -> V {
         if let Some(constant) = value.literal {
-            return V::new(py_bool(constant != 0).into(), Scalar::Bool, true, true);
+            return V::atom(py_bool((constant != 0) != negate).into(), Scalar::Bool);
+        }
+        if value.ty == Scalar::Bool {
+            if !negate {
+                return value;
+            }
+            return V::new(
+                format!("not {}", value.at(prec::NOT)),
+                Scalar::Bool,
+                prec::NOT,
+                true,
+            );
         }
         let value = self.exact(value);
+        let symbol = if negate { "==" } else { "!=" };
         let text = match value.ty {
-            Scalar::Float { .. } => format!("{} != 0.0", value.operand()),
-            Scalar::Agg { .. } => format!("any({})", value.text),
-            _ => format!("{} != 0", value.operand()),
+            Scalar::Float { .. } => format!("{} {symbol} 0.0", value.at(prec::CMP + 1)),
+            Scalar::Agg { .. } if negate => {
+                return V::new(
+                    format!("not any({})", value.text),
+                    Scalar::Bool,
+                    prec::NOT,
+                    true,
+                );
+            }
+            Scalar::Agg { .. } => return V::atom(format!("any({})", value.text), Scalar::Bool),
+            _ => format!("{} {symbol} 0", value.at(prec::CMP + 1)),
         };
-        V::new(text, Scalar::Bool, false, true)
+        V::new(text, Scalar::Bool, prec::CMP, true)
     }
 }
 
@@ -601,21 +866,22 @@ fn py_bool(value: bool) -> &'static str {
 
 /// `value` as a literal of type `ty`, already in range.
 fn literal(value: i64, ty: Scalar) -> V {
+    let level = |negative: bool| if negative { prec::UNARY } else { prec::ATOM };
     match ty {
         Scalar::Int { bits, signed } => {
             let wrapped = wrap_constant(value, bits, signed);
             V {
                 text: int_text(wrapped),
                 ty,
-                atomic: wrapped >= 0,
+                prec: level(wrapped < 0),
                 literal: Some(wrapped as i64),
                 exact: true,
             }
         }
-        Scalar::Float { .. } => V::new(format!("{}.0", value), ty, value >= 0, true),
-        Scalar::Bool => V::new(py_bool(value != 0).into(), ty, true, true),
-        Scalar::Ptr { .. } => V::new(format!("0x{:x}", value as u64), ty, true, true),
-        Scalar::Agg { size } => V::new(format!("bytes({size})"), ty, true, true),
+        Scalar::Float { .. } => V::new(format!("{value}.0"), ty, level(value < 0), true),
+        Scalar::Bool => V::atom(py_bool(value != 0).into(), ty),
+        Scalar::Ptr { .. } => V::atom(format!("0x{:x}", value as u64), ty),
+        Scalar::Agg { size } => V::atom(format!("bytes({size})"), ty),
     }
 }
 

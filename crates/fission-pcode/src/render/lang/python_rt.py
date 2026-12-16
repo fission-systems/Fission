@@ -81,19 +81,20 @@ def smod(a, b):
 
 
 def shl(x, n, bits):
-    """Left shift; 0 when the count is the width or more (p-code INT_LEFT)."""
-    return _unsigned(x << n, bits) if n < bits else 0
+    """Left shift; 0 when the count is the width or more (p-code INT_LEFT).
+    A negative count is a huge unsigned one."""
+    return _unsigned(x << n, bits) if 0 <= n < bits else 0
 
 
 def shr(x, n, bits):
     """Logical right shift of the unsigned value; 0 past the width."""
-    return _unsigned(x, bits) >> n if n < bits else 0
+    return _unsigned(x, bits) >> n if 0 <= n < bits else 0
 
 
 def sar(x, n, bits):
     """Arithmetic right shift of the signed value; sign fill past the width."""
     x = _signed(x, bits)
-    return x >> n if n < bits else (-1 if x < 0 else 0)
+    return x >> n if 0 <= n < bits else (-1 if x < 0 else 0)
 
 
 # --- floats -----------------------------------------------------------------
