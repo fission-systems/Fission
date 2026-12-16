@@ -6,7 +6,7 @@
 //! recorded from a real run can be solved again, by this solver and by an
 //! external one, from the same file.
 //!
-//! Supports non-incremental Boolean, bitvector, array read/write, and IEEE
+//! Supports Boolean, bitvector, array read/write, and IEEE
 //! binary16/32/64/128 and x87 extended (`(_ FloatingPoint 15 64)`) terms. Unsupported
 //! operators and sorts are explicit errors.
 //! FP equality is abstract equality (NaNs equal, signed zeros distinct), not fp.eq.
@@ -16,6 +16,9 @@
 //! `declare-fun` with arguments declares an uninterpreted function: an array
 //! variable when its sorts fit the array theory, pairwise congruence axioms
 //! when they do not.
+//! [`parse_script`] reads one non-incremental query; [`parse_incremental_script`]
+//! also reads `push`, `pop`, several `check-sat` and `check-sat-assuming`,
+//! and returns the problem of each check.
 //!
 //! The printer encodes a one-bit result as `(ite C #b1 #b0)` and a condition
 //! as `(= T #b1)`; both read back as the one-bit [`SymExpr`] they came from,
@@ -87,96 +90,184 @@ impl std::error::Error for ReadError {}
 const MAX_CONGRUENCE_TREE_NODES: usize = 200_000;
 
 /// Read a script in the supported fragment.
+///
+/// The script is one non-incremental query: a single `check-sat`, no `push`
+/// or `pop`. [`parse_incremental_script`] reads the incremental commands.
 pub fn parse_script(text: &str) -> Result<Script, ReadError> {
     let forms = parse_sexprs(text)?;
     let mut reader = Reader::default();
     for form in &forms {
         reader.command(form)?;
     }
-    // Undefined FP-to-BV conversions are still functions: identical abstract
-    // inputs must produce identical outputs even when SMT-LIB leaves them unspecified.
-    let conversions = reader.conversions.into_inner();
-    // The number of conversions alone does not bound the quadratic cloning
-    // cost: each operand can be an expanded function or let expression.
-    // Charge an upper bound on each generated axiom before cloning it.
-    let tree_size = |expr: &SymExpr| {
-        let mut count = 0usize;
-        expr.visit_preorder(&mut |_| count = count.saturating_add(1));
-        count
+    let mut assertions = std::mem::take(&mut reader.script.assertions);
+    reader.complete(&mut assertions, &[])?;
+    reader.script.assertions = assertions;
+    Ok(reader.script)
+}
+
+/// One `check-sat` (or `check-sat-assuming`) of an incremental script: the
+/// complete problem it asks about, independent of every other check.
+#[derive(Debug, Clone, Default)]
+pub struct Check {
+    /// Every assertion in force at the check, in script order, followed by
+    /// the axioms this reader generates for it (declaration ranges, FP
+    /// conversion and function congruence, array extensionality).
+    pub assertions: Vec<SymExpr>,
+    /// The one-bit literals of `check-sat-assuming`, empty for `check-sat`.
+    /// They hold for this check only.
+    pub assumptions: Vec<SymExpr>,
+    /// The symbols declared and not popped at the check.
+    pub declarations: BTreeMap<String, SymExpr>,
+    /// Which of them are `Bool` / `RoundingMode`.
+    pub bool_symbols: Vec<String>,
+    pub rounding_symbols: Vec<String>,
+}
+
+/// An incremental script read back: its `check-sat` commands, each with the
+/// problem it asks about.
+#[derive(Debug, Clone, Default)]
+pub struct IncrementalScript {
+    pub logic: Option<String>,
+    pub info: Vec<(String, String)>,
+    /// One entry per `check-sat` / `check-sat-assuming`, in script order.
+    pub checks: Vec<Check>,
+}
+
+/// The deepest `push` nesting a script may build.
+const MAX_SCOPE_DEPTH: usize = 4096;
+
+/// Read a script that may use `push`, `pop`, several `check-sat` and
+/// `check-sat-assuming`.
+///
+/// Every check carries a self-contained problem ([`Check`]), so the verdict
+/// of one never depends on the order of the others: a consumer can answer
+/// each with a fresh [`crate::Solver`], or share one and pop between checks.
+/// `pop` removes what the scope added: its assertions and every symbol,
+/// function and sort it declared or defined, so a name is free again
+/// afterwards. A `pop` past level 0 and `(set-option :global-declarations
+/// true)` (declarations that survive a pop) are errors. The expansion
+/// budgets that bound each script's work are counted over the whole script,
+/// not per check.
+pub fn parse_incremental_script(text: &str) -> Result<IncrementalScript, ReadError> {
+    let forms = parse_sexprs(text)?;
+    let mut reader = Reader {
+        incremental: true,
+        ..Reader::default()
     };
-    let costs: Vec<_> = conversions
-        .iter()
-        .map(|(_, _, rm, a, out)| {
-            tree_size(a)
-                .saturating_mul(2) // fp_equal reads the source twice
-                .saturating_add(tree_size(rm))
-                .saturating_add(tree_size(out))
-        })
-        .collect();
-    let mut generated_nodes = 0usize;
-    for (i, (c, w, rm, a, out)) in conversions.iter().enumerate() {
-        for (j, (d, v, rm2, b, out2)) in conversions[..i].iter().enumerate() {
-            if (c, w) == (d, v) {
-                generated_nodes = generated_nodes
-                    .saturating_add(costs[i])
-                    .saturating_add(costs[j])
-                    .saturating_add(32); // guard, equality and bitcast wrappers
-                if generated_nodes > MAX_CONGRUENCE_TREE_NODES {
-                    return error(0, "FP conversion congruence tree budget exceeded");
+    for form in &forms {
+        reader.command(form)?;
+    }
+    Ok(IncrementalScript {
+        logic: reader.script.logic,
+        info: reader.script.info,
+        checks: reader.checks,
+    })
+}
+
+impl Reader {
+    /// Append the axioms a query needs beyond what the script asserted:
+    /// congruence of the FP conversions and functions without a table, then
+    /// ground array extensionality over `assertions` and `assumptions`.
+    ///
+    /// Each is a fact about fresh variables or Skolem witnesses that holds in
+    /// every model, so keeping one for a term that a `pop` removed is
+    /// harmless; the recorded terms are truncated at a pop all the same, so
+    /// that the cost follows what is in scope.
+    fn complete(
+        &self,
+        assertions: &mut Vec<SymExpr>,
+        assumptions: &[SymExpr],
+    ) -> Result<(), ReadError> {
+        // Undefined FP-to-BV conversions are still functions: identical abstract
+        // inputs must produce identical outputs even when SMT-LIB leaves them unspecified.
+        let conversions = self.conversions.borrow();
+        // The number of conversions alone does not bound the quadratic cloning
+        // cost: each operand can be an expanded function or let expression.
+        // Charge an upper bound on each generated axiom before cloning it.
+        let tree_size = |expr: &SymExpr| {
+            let mut count = 0usize;
+            expr.visit_preorder(&mut |_| count = count.saturating_add(1));
+            count
+        };
+        let costs: Vec<_> = conversions
+            .iter()
+            .map(|(_, _, rm, a, out)| {
+                tree_size(a)
+                    .saturating_mul(2) // fp_equal reads the source twice
+                    .saturating_add(tree_size(rm))
+                    .saturating_add(tree_size(out))
+            })
+            .collect();
+        let mut generated_nodes = 0usize;
+        for (i, (c, w, rm, a, out)) in conversions.iter().enumerate() {
+            for (j, (d, v, rm2, b, out2)) in conversions[..i].iter().enumerate() {
+                if (c, w) == (d, v) {
+                    generated_nodes = generated_nodes
+                        .saturating_add(costs[i])
+                        .saturating_add(costs[j])
+                        .saturating_add(32); // guard, equality and bitcast wrappers
+                    if generated_nodes > MAX_CONGRUENCE_TREE_NODES {
+                        return error(0, "FP conversion congruence tree budget exceeded");
+                    }
+                    let same = SymExpr::And(
+                        Box::new(fp_equal(a.clone(), b.clone())),
+                        Box::new(SymExpr::Eq(Box::new(rm.clone()), Box::new(rm2.clone()))),
+                    );
+                    assertions.push(SymExpr::Or(
+                        Box::new(SymExpr::new_not(same)),
+                        Box::new(SymExpr::Eq(Box::new(out.clone()), Box::new(out2.clone()))),
+                    ));
                 }
-                let same = SymExpr::And(
-                    Box::new(fp_equal(a.clone(), b.clone())),
-                    Box::new(SymExpr::Eq(Box::new(rm.clone()), Box::new(rm2.clone()))),
-                );
-                reader.script.assertions.push(SymExpr::Or(
-                    Box::new(SymExpr::new_not(same)),
-                    Box::new(SymExpr::Eq(Box::new(out.clone()), Box::new(out2.clone()))),
+            }
+        }
+        // Functions without a table: every pair of applications of one function.
+        let applications = self.applications.borrow();
+        let mut generated_nodes = 0usize;
+        let size = |expr: &SymExpr| {
+            let mut count = 0usize;
+            expr.visit_preorder(&mut |_| count = count.saturating_add(1));
+            count
+        };
+        for (i, (name, index, value)) in applications.iter().enumerate() {
+            for (other, other_index, other_value) in &applications[..i] {
+                if name != other {
+                    continue;
+                }
+                generated_nodes = generated_nodes
+                    .saturating_add(size(index))
+                    .saturating_add(size(other_index))
+                    .saturating_add(16);
+                if generated_nodes > MAX_CONGRUENCE_TREE_NODES {
+                    return error(0, "function congruence tree budget exceeded");
+                }
+                assertions.push(SymExpr::Or(
+                    Box::new(SymExpr::Neq(
+                        Box::new(index.clone()),
+                        Box::new(other_index.clone()),
+                    )),
+                    Box::new(SymExpr::Eq(
+                        Box::new(value.clone()),
+                        Box::new(other_value.clone()),
+                    )),
                 ));
             }
         }
+        let seen: std::borrow::Cow<'_, [SymExpr]> = if assumptions.is_empty() {
+            std::borrow::Cow::Borrowed(assertions.as_slice())
+        } else {
+            std::borrow::Cow::Owned(assertions.iter().chain(assumptions).cloned().collect())
+        };
+        let axioms =
+            ground_extensionality(&seen, &self.array_equalities.borrow()).map_err(|message| {
+                ReadError {
+                    offset: 0,
+                    message: message.to_owned(),
+                }
+            })?;
+        drop(seen);
+        assertions.extend(axioms);
+        Ok(())
     }
-    // Functions without a table: every pair of applications of one function.
-    let applications = reader.applications.into_inner();
-    let mut generated_nodes = 0usize;
-    let size = |expr: &SymExpr| {
-        let mut count = 0usize;
-        expr.visit_preorder(&mut |_| count = count.saturating_add(1));
-        count
-    };
-    for (i, (name, index, value)) in applications.iter().enumerate() {
-        for (other, other_index, other_value) in &applications[..i] {
-            if name != other {
-                continue;
-            }
-            generated_nodes = generated_nodes
-                .saturating_add(size(index))
-                .saturating_add(size(other_index))
-                .saturating_add(16);
-            if generated_nodes > MAX_CONGRUENCE_TREE_NODES {
-                return error(0, "function congruence tree budget exceeded");
-            }
-            reader.script.assertions.push(SymExpr::Or(
-                Box::new(SymExpr::Neq(
-                    Box::new(index.clone()),
-                    Box::new(other_index.clone()),
-                )),
-                Box::new(SymExpr::Eq(
-                    Box::new(value.clone()),
-                    Box::new(other_value.clone()),
-                )),
-            ));
-        }
-    }
-    let axioms = ground_extensionality(
-        &reader.script.assertions,
-        &reader.array_equalities.into_inner(),
-    )
-    .map_err(|message| ReadError {
-        offset: 0,
-        message: message.to_owned(),
-    })?;
-    reader.script.assertions.extend(axioms);
-    Ok(reader.script)
 }
 
 // ---------------------------------------------------------------------------
@@ -459,6 +550,35 @@ struct Reader {
     exited: bool,
     conversions: RefCell<Vec<(FpConversion, u32, SymExpr, SymExpr, SymExpr)>>,
     array_equalities: RefCell<Vec<GroundArrayEquality>>,
+    /// Whether `push`, `pop` and further checks are accepted.
+    incremental: bool,
+    /// One entry per open `push`.
+    frames: Vec<Frame>,
+    /// What each open scope added, to remove again at its `pop`.
+    undo: Vec<Undo>,
+    checks: Vec<Check>,
+}
+
+/// The extent of the reader's state when a `push` opened a scope. Nothing
+/// is ever replaced or removed except by a `pop` (a second definition of a
+/// name is an error), so truncating to these lengths restores it.
+struct Frame {
+    assertions: usize,
+    bool_symbols: usize,
+    rounding_symbols: usize,
+    conversions: usize,
+    array_equalities: usize,
+    applications: usize,
+    undo: usize,
+}
+
+/// A name a scope introduced.
+enum Undo {
+    Sort(String),
+    Symbol(String),
+    Function(String),
+    Uninterpreted(String),
+    Declaration(String),
 }
 
 fn ieee_width(e: u32, m: u32, at: usize) -> Result<u32, ReadError> {
@@ -676,7 +796,7 @@ impl Reader {
         if self.exited {
             return error(*at, "command after exit");
         }
-        if self.script.check_sats != 0 && head != "exit" {
+        if !self.incremental && self.script.check_sats != 0 && head != "exit" {
             return error(*at, "command after check-sat is not supported");
         }
         match head {
@@ -702,6 +822,13 @@ impl Reader {
                 if items.len() != 3 {
                     return error(*at, "set-option requires attribute and value");
                 }
+                // Declarations that outlive a `pop` would change what every
+                // scope below means; this reader has only the default.
+                if items[1].atom() == Some(":global-declarations")
+                    && items[2].atom() != Some("false")
+                {
+                    return error(*at, "global declarations are not supported");
+                }
             }
             "exit" => {
                 if items.len() != 1 {
@@ -723,9 +850,11 @@ impl Reader {
                 if params.is_empty() {
                     let sort = self.sort(sort)?;
                     self.sorts.insert(name.to_owned(), SortDef::Alias(sort));
+                    self.remember(Undo::Sort(name.to_owned()));
                 } else {
                     let def = self.parametric_sort(params, sort)?;
                     self.sorts.insert(name.to_owned(), def);
+                    self.remember(Undo::Sort(name.to_owned()));
                 }
             }
             "define-fun" => {
@@ -745,6 +874,7 @@ impl Reader {
                         return error(*at, "define-fun result sort mismatch");
                     }
                     self.symbols.borrow_mut().insert(name.to_owned(), term);
+                    self.remember(Undo::Symbol(name.to_owned()));
                 } else {
                     if params.len() > 64 {
                         return error(*at, "function parameter limit exceeded");
@@ -795,6 +925,7 @@ impl Reader {
                             body: body.clone(),
                         },
                     );
+                    self.remember(Undo::Function(name.to_owned()));
                 }
             }
             "declare-const" => {
@@ -825,13 +956,142 @@ impl Reader {
                 }
             }
             "check-sat" => {
-                if items.len() != 1 || self.script.check_sats != 0 {
-                    return error(*at, "only one non-incremental check-sat is supported");
+                if items.len() != 1 {
+                    return error(*at, "check-sat takes no arguments");
+                }
+                if !self.incremental {
+                    if self.script.check_sats != 0 {
+                        return error(*at, "only one non-incremental check-sat is supported");
+                    }
+                } else {
+                    self.check(Vec::new())?;
                 }
                 self.script.check_sats += 1;
             }
+            "check-sat-assuming" if self.incremental => {
+                let [_, Sexp::List(literals, _)] = items.as_slice() else {
+                    return error(*at, "check-sat-assuming takes a list of literals");
+                };
+                // The literals' terms leave records (array equalities, FP
+                // conversions, applications) that are only theirs.
+                let frame = self.frame();
+                let mut assumptions = Vec::new();
+                for literal in literals {
+                    match self.term(literal)? {
+                        Term::Bool(expr) => assumptions.push(expr),
+                        _ => return error(literal.offset(), "an assumption must be Bool"),
+                    }
+                }
+                let result = self.check(assumptions);
+                self.restore_records(&frame);
+                result?;
+                self.script.check_sats += 1;
+            }
+            "push" if self.incremental => {
+                let levels = self.levels(items, *at)?;
+                if self.frames.len().saturating_add(levels) > MAX_SCOPE_DEPTH {
+                    return error(*at, "push nesting limit exceeded");
+                }
+                for _ in 0..levels {
+                    let frame = self.frame();
+                    self.frames.push(frame);
+                }
+            }
+            "pop" if self.incremental => {
+                let levels = self.levels(items, *at)?;
+                if levels > self.frames.len() {
+                    return error(*at, "pop below the base level");
+                }
+                for _ in 0..levels {
+                    let frame = self.frames.pop().expect("checked above");
+                    self.restore(&frame);
+                }
+            }
             other => return error(*at, format!("unsupported command {other}")),
         }
+        Ok(())
+    }
+
+    /// The optional numeral of `(push n)` / `(pop n)`: one level by default.
+    fn levels(&self, items: &[Sexp], at: usize) -> Result<usize, ReadError> {
+        match items {
+            [_] => Ok(1),
+            [_, n] => usize::try_from(numeral(n, "a scope count")?)
+                .or_else(|_| error(n.offset(), "scope count too large")),
+            _ => error(at, "expected at most one scope count"),
+        }
+    }
+
+    /// The extent of the state a `pop` has to return to.
+    fn frame(&self) -> Frame {
+        Frame {
+            assertions: self.script.assertions.len(),
+            bool_symbols: self.script.bool_symbols.len(),
+            rounding_symbols: self.script.rounding_symbols.len(),
+            conversions: self.conversions.borrow().len(),
+            array_equalities: self.array_equalities.borrow().len(),
+            applications: self.applications.borrow().len(),
+            undo: self.undo.len(),
+        }
+    }
+
+    /// Forget what the terms read since `frame` recorded about themselves.
+    fn restore_records(&self, frame: &Frame) {
+        self.conversions.borrow_mut().truncate(frame.conversions);
+        self.array_equalities
+            .borrow_mut()
+            .truncate(frame.array_equalities);
+        self.applications.borrow_mut().truncate(frame.applications);
+    }
+
+    /// Undo everything since `frame`: assertions, records and names.
+    fn restore(&mut self, frame: &Frame) {
+        self.script.assertions.truncate(frame.assertions);
+        self.script.bool_symbols.truncate(frame.bool_symbols);
+        self.script
+            .rounding_symbols
+            .truncate(frame.rounding_symbols);
+        self.restore_records(frame);
+        while self.undo.len() > frame.undo {
+            match self.undo.pop().expect("longer than the frame") {
+                Undo::Sort(name) => {
+                    self.sorts.remove(&name);
+                }
+                Undo::Symbol(name) => {
+                    self.symbols.borrow_mut().remove(&name);
+                }
+                Undo::Function(name) => {
+                    self.functions.remove(&name);
+                }
+                Undo::Uninterpreted(name) => {
+                    self.uninterpreted.remove(&name);
+                }
+                Undo::Declaration(name) => {
+                    self.script.declarations.remove(&name);
+                }
+            }
+        }
+    }
+
+    /// Note a name for the innermost scope to remove; nothing to remember at
+    /// the base level, where nothing is ever popped.
+    fn remember(&mut self, undo: Undo) {
+        if !self.frames.is_empty() {
+            self.undo.push(undo);
+        }
+    }
+
+    /// Record the problem a check asks about.
+    fn check(&mut self, assumptions: Vec<SymExpr>) -> Result<(), ReadError> {
+        let mut assertions = self.script.assertions.clone();
+        self.complete(&mut assertions, &assumptions)?;
+        self.checks.push(Check {
+            assertions,
+            assumptions,
+            declarations: self.script.declarations.clone(),
+            bool_symbols: self.script.bool_symbols.clone(),
+            rounding_symbols: self.script.rounding_symbols.clone(),
+        });
         Ok(())
     }
 
@@ -890,6 +1150,10 @@ impl Reader {
                 .insert(name.to_string(), array.clone());
             array
         });
+        if array.is_some() {
+            self.remember(Undo::Declaration(name.to_string()));
+        }
+        self.remember(Undo::Uninterpreted(name.to_string()));
         self.uninterpreted.insert(
             name.to_string(),
             Uninterpreted {
@@ -1023,6 +1287,8 @@ impl Reader {
         }
         self.symbols.borrow_mut().insert(name.to_string(), term);
         self.script.declarations.insert(name.to_string(), var);
+        self.remember(Undo::Symbol(name.to_string()));
+        self.remember(Undo::Declaration(name.to_string()));
         Ok(())
     }
 

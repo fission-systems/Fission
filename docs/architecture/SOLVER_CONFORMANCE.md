@@ -440,3 +440,41 @@ literals' exact encodings, subnormal, zero, infinity and NaN classes, widening
 from binary64, the 64-bit significand, and the domain constraint
 (`tests/integration/fp_extended80.rs`). Not covered: `fp.to_ieee_bv` (the
 reader has no such operator for any format).
+
+## Incremental scripts: `push`, `pop`, several checks
+
+`smtlib::parse_script` reads one non-incremental query and refuses `push`,
+`pop` and a second `check-sat`. `smtlib::parse_incremental_script` reads those
+commands and `check-sat-assuming` and returns one `Check` per check: every
+assertion in force at it, followed by the axioms the reader generates for
+them, with the assumptions of `check-sat-assuming` and the declarations in
+scope. A check is a whole problem, so each can be answered by a fresh
+`Solver` (`examples/solve_smt2.rs --incremental` does this) and its verdict
+never depends on the order of the others.
+
+What a `pop` removes: the scope's assertions (including the range assertions
+a RoundingMode or x87 declaration makes), every name it declared or defined
+(a name is free again, with any sort), and the records its terms left. An
+undo log of names, not a copy of the tables, restores the state: nothing is
+replaced except by a pop (a second definition of a name is an error), so
+removing the names added since the `push` is exact. Generated axioms are
+recomputed at every check from what is in force; ground extensionality in
+particular is complete only over the indices of the whole query. Axioms for a
+term that a pop removed would be harmless (they are facts about fresh
+variables and Skolem witnesses), but the records are truncated so that the cost
+of a check follows its scope.
+
+Errors, not silent choices: a `pop` below level 0, a `push` nesting past
+4096, a non-numeral count, `(set-option :global-declarations true)`.
+The commands that print (`get-model`, `get-value`, `get-info`, `echo`) and
+`reset`, `reset-assertions` are still "unsupported command". The reader's
+expansion budgets are counted over the whole script, not per check.
+
+Independent checks: 500 random incremental scripts compared with z3, check by
+check (`random_incremental_scripts_agree_with_z3`, ignored; 6,904 verdicts,
+5,710 sat and 1,194 unsat), over scoped declarations (including redeclaration
+with another width), a narrow and a wide uninterpreted function, array
+equalities and `check-sat-assuming`. Controls that each fail a named test when
+broken: a pop that keeps assertions, keeps declarations, keeps symbols, ignores
+the count, or leaves records behind; extensionality computed at the first check
+only; assumptions that persist; `:global-declarations` accepted.

@@ -30,7 +30,9 @@ use std::fmt::Write as _;
 
 mod read;
 mod real;
-pub use read::{parse_script, ReadError, Script};
+pub use read::{
+    parse_incremental_script, parse_script, Check, IncrementalScript, ReadError, Script,
+};
 
 use crate::ast::{Sort, SymExpr};
 use crate::validate::{validate_assertions, ValidationError};
