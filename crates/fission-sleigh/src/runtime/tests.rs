@@ -172,8 +172,8 @@ fn runtime_registry_covers_all_ghidra_processors() {
         .filter(|frontend| frontend.status == RuntimeFrontendStatus::ExecutableCandidate)
         .count();
     let compile_only = registry.frontends().len() - executable_candidates;
-    assert_eq!(executable_candidates, 269);
-    assert_eq!(compile_only, 125);
+    assert_eq!(executable_candidates, 317);
+    assert_eq!(compile_only, 77);
 
     for language_id in [
         "s390x:BE:64:default",
@@ -297,6 +297,59 @@ fn runtime_registry_covers_all_ghidra_processors() {
         "spc700:LE:16:default",
         "moxie:BE:32:default",
         "moxie:LE:32:default",
+        "SAM88RCRI:BE:16:default",
+        "SAM8:BE:16:default",
+        "SCMP:LE:16:default",
+        "78K0:LE:16:default",
+        "78K0S:LE:16:default",
+        "KCPSM3:BE:24:default",
+        "KCPSM6:BE:24:default",
+        "LC8670:LE:8:VMU",
+        "LC8670:LE:8:VMU-dynamic",
+        "Z8001:BE:32:segmented",
+        "Z8002:BE:16:default",
+        "HuC6280:LE:16:default",
+        "MELPS740:LE:16:default",
+        "MELPS740:LE:16:muldiv",
+        "MELPS740:LE:16:wit",
+        "ST72:BE:16:default",
+        "ST7:BE:16:default",
+        "STM8:BE:16:default",
+        "STM8:BE:24:default",
+        "KONAMI:BE:16:default",
+        "S1C6200:BE:16:default",
+        "TLCS90:LE:16:default",
+        "XaviX:LE:24:default",
+        "Z380:LE:32:default",
+        "F2MC:LE:24:default",
+        "M7700:LE:24:default",
+        "M7900:LE:24:DPR4",
+        "M7900:LE:24:default",
+        "ST9:BE:16:default",
+        "ST9:BE:24:ST9+",
+        "F8:BE:16:F3850",
+        "F8:BE:16:F3870",
+        "F8:BE:16:MK3870",
+        "F8:BE:16:MK3873",
+        "F8:BE:16:default",
+        "TLCS900H:LE:32:default",
+        "uPD7810:LE:16:default",
+        "upd78:LE:16:default",
+        "TLCS870:LE:16:default",
+        "TLCS870C:LE:16:default",
+        "TMS320C1x:BE:16:default",
+        "TMS320C1x:LE:16:default",
+        "propeller:LE:16:default",
+        "H8500:BE:16:minimum",
+        "H8500:BE:24:maximum",
+        "S12Z:BE:24:default",
+        "SuperFX:LE:24:default",
+        "XA:LE:24:default",
+        "XA:LE:24:page0",
+        "Cortus:LE:32:APS3",
+        "FR:BE:32:default",
+        "epiphany:LE:32:default",
+        "ft32:LE:32:default",
     ] {
         let frontend = RuntimeSleighFrontend::new_for_language(language_id)
             .unwrap_or_else(|e| panic!("expected promoted language {language_id}: {e}"));
@@ -309,8 +362,6 @@ fn runtime_registry_covers_all_ghidra_processors() {
 
     for compile_only_id in [
         "CIL:LE:64:default",
-        // Kept compile-only without a committed oracle.
-        "STM8:BE:16:default",
         "PDP-11:LE:16:default",
         // No provenance in the Unlace snapshot (PROVENANCE.md): stays
         // compile-only whatever the oracle shows.
