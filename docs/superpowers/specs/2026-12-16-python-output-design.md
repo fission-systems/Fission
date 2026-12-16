@@ -1,6 +1,6 @@
 # Python output language (`--lang python`) — design
 
-**Date:** 2026-12-16 · **Status:** owner answered the open questions; awaiting approval of the whole design
+**Date:** 2026-12-16 · **Status:** approved by the owner 2026-12-16; corrected with the implementation plan (`docs/superpowers/plans/2026-12-16-python-output.md`)
 **Related:** ADR 0015 (one output surface), ADR 0011 (presentation contract),
 ADR 0021 / 0026 (execution-engine limits), `docs/CLI.md` `--lang`,
 `crates/fission-pcode/src/render/lang/` (the C, Go and Rust backends)
@@ -93,7 +93,9 @@ recovered from a native binary. It does not recover Python source from
 - `OutputLanguage` gains `Python` (`crates/fission-midend-core/src/ir/options.rs`:
   enum, `ALL`, `as_str` = `"python"`, parse), and every match on it is
   updated: `render/lang/mod.rs` (`output_language_available`,
-  `render_final_surface`, which must now also pass `definitions` to Python),
+  `render_final_surface`; Python takes global and callee addresses from
+  `options.global_names`, not `definitions`, which holds variable definition
+  instruction addresses),
   CLI arg parsing and JSON `code_language` (`crates/fission-cli/src/cli/args/`,
   `oneshot/rust_decomp/`), the compiled-in JSON schema
   (`docs/schemas/cli-decomp-data.v1.schema.json`, both `code_language`
@@ -134,7 +136,8 @@ def FUN_00101139(param_1: ptr, param_2: s32) -> s32:
 - One header comment line, one import line, then `# extern` comments for
   every symbol the function uses but does not define (callees and globals,
   from `Prepared::{callees, globals}`), mirroring Go's `//fission:extern`.
-  A global's address is printed when `definitions` knows it.
+  A global's or callee's address is emitted as `define("name", 0x…)` when
+  `options.global_names` knows it.
 - **How externs are supplied (call):** calls print as bare names (`puts(x)`).
   Python resolves a module-level name when the call runs, so the caller binds
   an extern by setting it on the module that holds the printed function
@@ -187,7 +190,9 @@ The emitter masks lazily, which is both exact and what keeps the print short:
   Rust backend's 8-byte `f64` access is not copied.
 - Operations Python would raise on go through helpers that return the IEEE /
   p-code result: `fdiv(a, b)` (division by zero → ±inf / NaN), `ftoi(x,
-  bits, signed)` (NaN / out of range → the p-code result), `fmod(a, b)` (C's
+  bits, signed)` (NaN / out of range → the emulator's default rule,
+  `TruncOverflow::SaturateI64Mask`: saturate to i64, NaN → 0, keep the low
+  bits; p-code leaves it undefined), `fmod(a, b)` (C's
   `fmod`, not Python's floor-mod `%`). Plain `/` is used only for `f64`
   divisions whose divisor is a non-zero constant.
 - Bit reinterpretation (int↔float of the same width) goes through
@@ -225,10 +230,10 @@ stack addresses must work, so not one flat `bytearray`). Pointers are plain
   `rust.rs` around the `FieldAccess` / `Index` arms). Every other local is a
   plain Python variable.
 - Globals: `AddressOfGlobal` is `addr("name")`; the runtime keeps a symbol
-  table the caller fills, pre-seeded with the addresses the header prints
-  from `definitions`. Reading a global is a sized access at that address.
+  table the caller fills, pre-seeded by the header's `define(...)` lines
+  (addresses from `options.global_names`). Reading a global is a sized access at that address.
   String literals print as `cstr(b"...")`, placed in memory once, returning
-  its address.
+  its address; every NUL prints as `\x00`, never `\0`.
 - **Indirect calls (call):** a call through a pointer, or of a function's
   address, prints as `icall(p, arg, ...)`. The runtime maps addresses to
   Python callables (`register(addr, fn)`, pre-seeded from the externs'
@@ -314,9 +319,10 @@ its symbol table, `cstr`, `icall` / `register`, and `va_start`.
   `fission_cli runtime python` prints it to stdout;
   `fission_cli runtime python --out <dir-or-file>` writes `fission_rt.py`
   (a directory gets `<dir>/fission_rt.py`), refusing to replace a file that
-  differs unless `--force`. The module's first line names the Fission
-  version that wrote it, so a mismatch with the printed code's header is
-  visible. `docs/CLI.md` documents both the subcommand and the `--lang
+  differs unless `--force`. The module's first line is `# fission_rt api
+  1` (a runtime API number, bumped when the runtime's names or semantics
+  change), and the printed header names the same `fission_rt api 1`, so a
+  mismatch is visible and output stays deterministic across releases. `docs/CLI.md` documents both the subcommand and the `--lang
   python` header line that points to it.
 
 ### 8. Testing
