@@ -13,6 +13,11 @@
 //! A new file here must be declared below; `every_file_is_a_module` fails
 //! when one is not, so a test cannot be silently left out.
 
+// Shared by `corpus_dev_sweep` and `hle_coverage_smoke`; declared once here so
+// the binary loads it once (clippy::duplicate_mod).
+#[path = "../common/hle_coverage.rs"]
+mod hle_coverage;
+
 mod behavior_observation_fidelity;
 mod breakpoints;
 mod concolic_state_isolation;

@@ -19,8 +19,7 @@
 //! and which OS calls the rest are still waiting on. The misses are the work
 //! queue -- that is how every stub in the Windows layer got written.
 
-#[path = "../common/hle_coverage.rs"]
-mod hle_coverage;
+use crate::hle_coverage;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

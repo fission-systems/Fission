@@ -1,5 +1,4 @@
-#[path = "../common/hle_coverage.rs"]
-mod hle_coverage;
+use crate::hle_coverage;
 
 use std::path::{Path, PathBuf};
 
