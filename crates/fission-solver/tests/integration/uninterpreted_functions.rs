@@ -271,15 +271,16 @@ fn misuse_is_an_error_naming_the_problem() {
             "(declare-const f Bool)(declare-fun f (Bool) Bool)",
             "declared twice",
         ),
+        // arrays and RoundingMode results are functions too (see
+        // `uninterpreted_array_functions`), within what the array theory holds
         (
-            "(declare-fun f ((Array (_ BitVec 8) (_ BitVec 8))) Bool)",
-            "array",
+            "(declare-fun f ((Array (_ BitVec 70) (_ BitVec 8))) Bool)",
+            "1..=64-bit",
         ),
         (
-            "(declare-fun f (Bool) (Array (_ BitVec 8) (_ BitVec 8)))",
-            "array",
+            "(declare-fun f (Bool) (Array (_ BitVec 8) (_ BitVec 70)))",
+            "1..=64-bit",
         ),
-        ("(declare-fun f (Bool) RoundingMode)", "RoundingMode"),
         (
             "(declare-fun f ((_ BitVec 400) (_ BitVec 400)) Bool)",
             "wider than 512",

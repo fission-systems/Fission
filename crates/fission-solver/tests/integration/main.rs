@@ -47,6 +47,7 @@ mod solver_queries;
 mod sort_identity_validation;
 mod soundness_probe;
 mod theory_lemma_regressions;
+mod uninterpreted_array_functions;
 mod uninterpreted_functions;
 mod uninterpreted_sorts;
 mod validation_budget_follows_lowering_budget;

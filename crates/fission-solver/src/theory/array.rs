@@ -472,6 +472,7 @@ impl ArrayTheory {
 
 /// A ground array equation translated to a fresh Boolean indicator and a
 /// fresh extensionality witness. Neither is an SMT-LIB user declaration.
+#[derive(Clone)]
 pub(crate) struct GroundArrayEquality {
     left: SymExpr,
     right: SymExpr,

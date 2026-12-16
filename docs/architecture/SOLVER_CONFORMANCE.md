@@ -408,8 +408,7 @@ ones whose binary function takes the pairwise path), the classic
 `f^3 x = x, f^5 x = x => f x = x`, and query-level tests for several
 arguments, mixed sorts, FP arguments and results, RoundingMode arguments, and
 that the placeholder applications of a `define-fun` leave no axioms behind.
-Uninterpreted sorts are in the next section. Not covered: array-sorted arguments and
-results, a RoundingMode result.
+Functions of arrays and a RoundingMode result are in the section after the next; uninterpreted sorts follow this one.
 
 ## x87 extended precision as `(_ FloatingPoint 15 64)`
 
@@ -552,3 +551,34 @@ no invalidation by `assert`/`pop`, `reset-assertions` dropping a declaration's
 range, `reset` keeping names, `get-value` reading the wrong term. The
 generator excludes `fp.to_sbv`/`fp.to_ubv`: out of range their value is
 unspecified, so a model may differ from z3's without being wrong.
+
+## Functions over arrays and with a RoundingMode result
+
+`declare-fun` accepts array-sorted arguments and results (1..=64-bit indices
+and elements, the range the array theory's equality machinery handles) and a
+RoundingMode result. An application of a function with an array argument or
+result is a fresh term (a fresh array variable for an array result), recorded
+with its arguments, and at every check each pair of applications of one function
+gets `premise -> conclusion`: the premise is the conjunction of the argument
+equalities, where an array argument's equality is the ground array equality of
+the extensionality reduction (an indicator variable and a witness index), and
+the conclusion is the result equality (again an array equality for an array
+result). Those equalities join the ones the script made before the
+extensionality axioms are generated, so the reduction's completeness argument
+holds for the whole query. They are bounded: 64 applications, 32 array
+equalities from congruence, and the existing 200,000-node congruence tree
+budget; past a bound is an error, never a weaker query.
+
+A table holds arbitrary bits, so a RoundingMode result is read through
+`ite(code <= RTZ, code, RNE)` (the five modes; the reserved codes read as
+nearest-even as everywhere); without it `(= (f x) RNE)` and "f x is not one of
+the five modes" could both hold.
+
+Independent checks: 300 random scripts compared with z3 (101 sat, 160 unsat, 39
+skipped where z3 timed out or a budget was passed) over functions of and into
+arrays, mixed arguments, `store`, `ite` and a rounding-mode function
+(`random_array_function_scripts_agree_with_z3`, ignored), and the
+congruence queries with extensional equality, array-valued results read back,
+and a mode result that must be one of the five. Controls: no congruence axiom,
+an ignored array premise and a raw mode result each fail the tests that need
+them.

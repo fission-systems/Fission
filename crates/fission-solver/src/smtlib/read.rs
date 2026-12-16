@@ -15,7 +15,9 @@
 //! Ground BV-array equality is reduced to bounded read and witness axioms.
 //! `declare-fun` with arguments declares an uninterpreted function: an array
 //! variable when its sorts fit the array theory, pairwise congruence axioms
-//! when they do not. `declare-sort` stands a bitvector wide enough for the
+//! when they do not; with an array argument or result, or a RoundingMode result,
+//! every pair of applications gets a congruence axiom over array equalities.
+//! `declare-sort` stands a bitvector wide enough for the
 //! distinct ground terms of the sort in for it.
 //! [`parse_script`] reads one non-incremental query; [`parse_incremental_script`]
 //! also reads `push`, `pop`, several `check-sat` and `check-sat-assuming`,
@@ -346,18 +348,73 @@ impl Reader {
                 ));
             }
         }
+        // Functions over arrays: a pair of applications of one function is
+        // congruent when every argument is equal, an array argument by the
+        // array equality, and then so are the results.
+        let mut equalities = self.array_equalities.borrow().clone();
+        let general = self.general_applications.borrow();
+        let mut generated_nodes = 0usize;
+        let mut array_equalities = 0usize;
+        for (i, one) in general.iter().enumerate() {
+            for other in &general[..i] {
+                if one.name != other.name {
+                    continue;
+                }
+                let mut same = |a: &Arg, b: &Arg| -> Result<SymExpr, ReadError> {
+                    Ok(match (a, b) {
+                        (Arg::Scalar(a), Arg::Scalar(b)) => {
+                            generated_nodes = generated_nodes
+                                .saturating_add(size(a))
+                                .saturating_add(size(b))
+                                .saturating_add(4);
+                            SymExpr::Eq(Box::new(a.clone()), Box::new(b.clone()))
+                        }
+                        (Arg::Array(a, d, r), Arg::Array(b, ..)) => {
+                            array_equalities += 1;
+                            if array_equalities > MAX_CONGRUENCE_ARRAY_EQUALITIES {
+                                return error(0, "function congruence over arrays exceeds the array equality budget");
+                            }
+                            generated_nodes = generated_nodes
+                                .saturating_add(size(a))
+                                .saturating_add(size(b))
+                                .saturating_add(4);
+                            let (equality, indicator) =
+                                GroundArrayEquality::new(a.clone(), b.clone(), *d, *r);
+                            equalities.push(equality);
+                            indicator
+                        }
+                        _ => unreachable!("arguments of one function have one sort each"),
+                    })
+                };
+                let mut premise: Option<SymExpr> = None;
+                for (a, b) in one.args.iter().zip(&other.args) {
+                    let eq = same(a, b)?;
+                    premise = Some(match premise {
+                        None => eq,
+                        Some(rest) => SymExpr::And(Box::new(rest), Box::new(eq)),
+                    });
+                }
+                let conclusion = same(&one.result, &other.result)?;
+                if generated_nodes > MAX_CONGRUENCE_TREE_NODES {
+                    return error(0, "function congruence tree budget exceeded");
+                }
+                let premise = premise.expect("a function with arguments");
+                assertions.push(SymExpr::Or(
+                    Box::new(SymExpr::new_not(premise)),
+                    Box::new(conclusion),
+                ));
+            }
+        }
+        drop(general);
         let seen: std::borrow::Cow<'_, [SymExpr]> = if assumptions.is_empty() {
             std::borrow::Cow::Borrowed(assertions.as_slice())
         } else {
             std::borrow::Cow::Owned(assertions.iter().chain(assumptions).cloned().collect())
         };
-        let axioms =
-            ground_extensionality(&seen, &self.array_equalities.borrow()).map_err(|message| {
-                ReadError {
-                    offset: 0,
-                    message: message.to_owned(),
-                }
-            })?;
+        let axioms = ground_extensionality(&seen, &equalities).map_err(|message| ReadError {
+            offset: 0,
+            message: message.to_owned(),
+        })?;
         drop(seen);
         assertions.extend(axioms);
         Ok(())
@@ -396,6 +453,36 @@ impl Sexp {
                 format!("({})", parts.join(" "))
             }
         }
+    }
+}
+
+/// The most applications of functions over arrays a script may make.
+const MAX_GENERAL_APPLICATIONS: usize = 64;
+/// The most array equalities their congruence axioms may need.
+const MAX_CONGRUENCE_ARRAY_EQUALITIES: usize = 32;
+
+/// What a function's table or fresh variable holds, read as a term of the
+/// result sort.
+fn scalar_result(sort: TermSort, select: SymExpr) -> Term {
+    match sort {
+        TermSort::Bool => Term::Bool(select),
+        TermSort::Bv(w) => Term::Bv(select, w),
+        // An x87 result is read as the value its bits stand for in the sort.
+        TermSort::Fp(80) => Term::Fp(bitcast(x87_canonical(select), true), 80),
+        TermSort::Fp(w) => Term::Fp(bitcast(select, true), w),
+        TermSort::Opaque(sort) => Term::Opaque(select, sort),
+        // A table holds arbitrary bits; the codes beyond the five modes are
+        // read as nearest-even, as everywhere, so a function result is as
+        // valid a mode as a declared constant.
+        TermSort::Rm => Term::Rm(SymExpr::Ite {
+            cond: Box::new(SymExpr::Ule(
+                Box::new(select.clone()),
+                Box::new(FpRounding::Rtz.expr()),
+            )),
+            t: Box::new(select),
+            f: Box::new(FpRounding::Rne.expr()),
+        }),
+        TermSort::Array(..) => unreachable!("an array result is made by the caller"),
     }
 }
 
@@ -625,6 +712,24 @@ struct Uninterpreted {
     params: Vec<TermSort>,
     result: TermSort,
     range: u32,
+    /// Some argument or the result is an array: each application is a fresh
+    /// term and every pair gets a congruence axiom whose premises are array
+    /// equalities where the arguments are arrays.
+    general: bool,
+}
+
+/// An argument or result of a [`GeneralApplication`].
+#[derive(Clone)]
+enum Arg {
+    Scalar(SymExpr),
+    Array(SymExpr, u32, u32),
+}
+
+/// An application of a function with an array argument or result.
+struct GeneralApplication {
+    name: String,
+    args: Vec<Arg>,
+    result: Arg,
 }
 
 struct Function {
@@ -679,6 +784,8 @@ struct Reader {
     uninterpreted: BTreeMap<String, Uninterpreted>,
     /// Applications of the functions without a table: name, index, result.
     applications: RefCell<Vec<(String, SymExpr, SymExpr)>>,
+    /// Applications of the functions with an array argument or result.
+    general_applications: RefCell<Vec<GeneralApplication>>,
     function_depth: Cell<usize>,
     function_expansion_steps: Cell<usize>,
     expanded: Cell<usize>,
@@ -716,7 +823,7 @@ struct Reader {
     /// Per sort: declared constants, and the distinct applications of
     /// functions that return it.
     opaque_constants: RefCell<Vec<usize>>,
-    opaque_applications: RefCell<Vec<std::collections::HashSet<(String, SymExpr)>>>,
+    opaque_applications: RefCell<Vec<std::collections::HashSet<(String, Vec<SymExpr>)>>>,
 }
 
 /// The widest bitvector standing for an uninterpreted sort: 2^20 terms.
@@ -735,6 +842,7 @@ struct Frame {
     conversions: usize,
     array_equalities: usize,
     applications: usize,
+    general_applications: usize,
     undo: usize,
 }
 
@@ -1102,7 +1210,11 @@ impl Reader {
                     let checkpoint = self.conversions.borrow().len();
                     let array_checkpoint = self.array_equalities.borrow().len();
                     let application_checkpoint = self.applications.borrow().len();
+                    let general_checkpoint = self.general_applications.borrow().len();
                     let term = self.function_body(placeholders, body);
+                    self.general_applications
+                        .borrow_mut()
+                        .truncate(general_checkpoint);
                     self.conversions.borrow_mut().truncate(checkpoint);
                     self.applications
                         .borrow_mut()
@@ -1376,6 +1488,7 @@ impl Reader {
             conversions: self.conversions.borrow().len(),
             array_equalities: self.array_equalities.borrow().len(),
             applications: self.applications.borrow().len(),
+            general_applications: self.general_applications.borrow().len(),
             undo: self.undo.len(),
         }
     }
@@ -1387,6 +1500,9 @@ impl Reader {
             .borrow_mut()
             .truncate(frame.array_equalities);
         self.applications.borrow_mut().truncate(frame.applications);
+        self.general_applications
+            .borrow_mut()
+            .truncate(frame.general_applications);
     }
 
     /// Undo everything since `frame`: assertions, records and names.
@@ -1473,20 +1589,29 @@ impl Reader {
         if self.name_taken(name) || self.script.declarations.contains_key(name) {
             return error(sort.offset(), format!("{name} is declared twice"));
         }
-        let scalar_width = |sort: TermSort, at: usize| match sort {
-            TermSort::Bool => Ok(1),
-            TermSort::Rm => Ok(3),
-            TermSort::Bv(w) | TermSort::Fp(w) => Ok(w),
-            TermSort::Opaque(sort) => Ok(sort.width),
-            TermSort::Array(..) => {
-                error(at, "an array sort cannot be a function argument or result")
-            }
+        let scalar_width = |sort: TermSort| match sort {
+            TermSort::Bool => 1,
+            TermSort::Rm => 3,
+            TermSort::Bv(w) | TermSort::Fp(w) => w,
+            TermSort::Opaque(sort) => sort.width,
+            TermSort::Array(..) => 0,
+        };
+        // The array theory's equality machinery works on 1..=64-bit arrays.
+        let array_ok = |sort: TermSort, at: usize| match sort {
+            TermSort::Array(d, r) if !(1..=64).contains(&d) || !(1..=64).contains(&r) => error(
+                at,
+                "an array argument or result needs 1..=64-bit indices and elements",
+            ),
+            _ => Ok(()),
         };
         let mut sorts = Vec::new();
         let mut domain = 0u32;
+        let mut general = false;
         for param in params {
             let sort = self.sort(param)?;
-            domain = domain.saturating_add(scalar_width(sort, param.offset())?);
+            array_ok(sort, param.offset())?;
+            general |= matches!(sort, TermSort::Array(..));
+            domain = domain.saturating_add(scalar_width(sort));
             sorts.push(sort);
         }
         if domain > crate::ast::MAX_BITVECTOR_WIDTH {
@@ -1496,11 +1621,10 @@ impl Reader {
             );
         }
         let result = self.sort(sort)?;
-        if matches!(result, TermSort::Rm) {
-            return error(sort.offset(), "a function cannot return a RoundingMode");
-        }
-        let range = scalar_width(result, sort.offset())?;
-        let array = (domain <= 64 && range <= 64).then(|| {
+        array_ok(result, sort.offset())?;
+        general |= matches!(result, TermSort::Array(..));
+        let range = scalar_width(result);
+        let array = (!general && domain <= 64 && range <= 64).then(|| {
             let array = SymExpr::new_array_var(name, domain, range);
             self.script
                 .declarations
@@ -1518,6 +1642,7 @@ impl Reader {
                 params: sorts,
                 result,
                 range,
+                general,
             },
         );
         Ok(())
@@ -1533,13 +1658,17 @@ impl Reader {
         if function.params.len() != args.len() {
             return error(at, "function argument count mismatch");
         }
-        let mut index: Option<SymExpr> = None;
+        let mut parts: Vec<Arg> = Vec::new();
         for (sort, arg) in function.params.iter().zip(args) {
             let term = self.term(arg)?;
             if TermSort::of(&term) != *sort {
                 return error(arg.offset(), "function argument sort mismatch");
             }
             let part = match term {
+                Term::Array(e, d, r) => {
+                    parts.push(Arg::Array(e, d, r));
+                    continue;
+                }
                 Term::Bool(e) | Term::Rm(e) | Term::Opaque(e, _) => e,
                 Term::Fp(e, w) => {
                     // One pattern for every NaN, so `a = b` implies `f(a) = f(b)`.
@@ -1578,17 +1707,52 @@ impl Reader {
                     None => return error(arg.offset(), "unsupported function argument"),
                 },
             };
+            parts.push(Arg::Scalar(part));
+        }
+        if let TermSort::Opaque(sort) = function.result {
+            let key = parts
+                .iter()
+                .map(|part| match part {
+                    Arg::Scalar(e) | Arg::Array(e, ..) => e.clone(),
+                })
+                .collect();
+            self.opaque_applications.borrow_mut()[sort.id as usize].insert((name.to_owned(), key));
+        }
+        if function.general {
+            let mut applications = self.general_applications.borrow_mut();
+            if applications.len() >= MAX_GENERAL_APPLICATIONS {
+                return error(at, "too many applications of functions over arrays");
+            }
+            let fresh = format!("{name}!g{}", applications.len());
+            let (result, term) = match function.result {
+                TermSort::Array(d, r) => {
+                    let var = SymExpr::new_array_var(&fresh, d, r);
+                    (Arg::Array(var.clone(), d, r), Term::Array(var, d, r))
+                }
+                sort => {
+                    let var = SymExpr::new_var(&fresh, function.range);
+                    (Arg::Scalar(var.clone()), scalar_result(sort, var))
+                }
+            };
+            applications.push(GeneralApplication {
+                name: name.to_owned(),
+                args: parts,
+                result,
+            });
+            return Ok(term);
+        }
+        // The arguments side by side are the index into the table.
+        let mut index: Option<SymExpr> = None;
+        for part in parts {
+            let Arg::Scalar(part) = part else {
+                unreachable!("an array argument makes the function general")
+            };
             index = Some(match index {
                 None => part,
                 Some(rest) => SymExpr::Concat(Box::new(rest), Box::new(part)),
             });
         }
-        debug_assert!(index.is_some());
         let index = index.expect("a function with arguments");
-        if let TermSort::Opaque(sort) = function.result {
-            self.opaque_applications.borrow_mut()[sort.id as usize]
-                .insert((name.to_owned(), index.clone()));
-        }
         let select = match &function.array {
             Some(array) => SymExpr::ArraySelect {
                 array: Box::new(array.clone()),
@@ -1602,15 +1766,7 @@ impl Reader {
                 value
             }
         };
-        Ok(match function.result {
-            TermSort::Bool => Term::Bool(select),
-            TermSort::Bv(w) => Term::Bv(select, w),
-            // An x87 result is read as the value its bits stand for in the sort.
-            TermSort::Fp(80) => Term::Fp(bitcast(x87_canonical(select), true), 80),
-            TermSort::Fp(w) => Term::Fp(bitcast(select, true), w),
-            TermSort::Opaque(sort) => Term::Opaque(select, sort),
-            TermSort::Rm | TermSort::Array(..) => unreachable!("rejected at declaration"),
-        })
+        Ok(scalar_result(function.result, select))
     }
 
     fn declare(&mut self, name: &Sexp, sort: &Sexp) -> Result<(), ReadError> {
