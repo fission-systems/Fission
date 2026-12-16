@@ -181,7 +181,9 @@ pub enum LogLevel {
     /// Informational logging level.
     #[default]
     Info,
+    /// Warning logging level.
     Warn,
+    /// Error logging level.
     Error,
 }
 
@@ -312,6 +314,7 @@ impl DecompilerConfig {
         }
     }
 
+    /// Resolve the SLA directory from the config, the `FISSION_SLA_DIR` environment variable, or local paths.
     pub fn resolve_sla_directory(&self) -> Result<String, String> {
         if !self.sla_dir.is_empty() {
             let path = std::path::Path::new(&self.sla_dir);

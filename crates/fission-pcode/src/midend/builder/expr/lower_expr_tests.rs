@@ -598,6 +598,61 @@ fn scalar_ssa_piece_reassembly_preserves_adjacent_partial_register_definitions()
     );
 }
 
+/// `xorps xmm0,xmm0` lifts to four 4-byte `IntXor lane,lane`; the 16-byte read
+/// that follows has four definitions and none covers it.
+fn xmm_lane_ops(first_seq: u32, clear_lane: impl Fn(u32) -> bool) -> Vec<PcodeOp> {
+    (0..4u32)
+        .map(|lane| {
+            let reg = register(0x1200 + u64::from(lane) * 4, 4);
+            if clear_lane(lane) {
+                op(
+                    first_seq + lane,
+                    PcodeOpcode::IntXor,
+                    Some(reg.clone()),
+                    vec![reg.clone(), reg],
+                )
+            } else {
+                op(
+                    first_seq + lane,
+                    PcodeOpcode::Copy,
+                    Some(reg),
+                    vec![register(0x20 + u64::from(lane) * 4, 4)],
+                )
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn scalar_ssa_piece_reassembly_folds_cleared_xmm_lanes_to_zero() {
+    let mut ops = xmm_lane_ops(0, |_| true);
+    ops.push(op(4, PcodeOpcode::Return, None, vec![register(0x1200, 16)]));
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+
+    let code = render_mlil_preview(&pcode, "xmm_zero_lanes", 0x1000, &test_options())
+        .expect("render a 16-byte read of four cleared lanes");
+
+    assert!(
+        code.lines().any(|line| line.trim() == "return 0;"),
+        "a 16-byte read of four `xor lane,lane` lanes is zero:\n{code}"
+    );
+}
+
+#[test]
+fn scalar_ssa_piece_reassembly_keeps_xmm_read_when_a_lane_is_not_cleared() {
+    let mut ops = xmm_lane_ops(0, |lane| lane != 3);
+    ops.push(op(4, PcodeOpcode::Return, None, vec![register(0x1200, 16)]));
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+
+    let code = render_mlil_preview(&pcode, "xmm_partial_zero_lanes", 0x1000, &test_options())
+        .expect("render a 16-byte read with one live lane");
+
+    assert!(
+        !code.lines().any(|line| line.trim() == "return 0;"),
+        "a lane copied from another register must keep the read from folding to zero:\n{code}"
+    );
+}
+
 #[test]
 fn scalar_ssa_piece_reassembly_zero_extends_signed_narrow_pieces() {
     let low = register(0x1200, 4);
@@ -8613,4 +8668,79 @@ fn spliced_partial_register_preserves_big_and_little_endian_writes() {
             ty: type_from_size(8, false),
         }
     );
+}
+
+/// `test edi, 0xf; je L; add rdi, rdx; L: mov rax, [rdi]`. The `edi` read cuts
+/// `rdi` into a low and an upper lane; the upper lane's entry value is not an
+/// ABI parameter slot of its own, so it used to be left out of the register
+/// join at `L`, which then read `rdi` as the parameter and lost the add that
+/// only one path performs (the shape of a memset tail that aligns a pointer).
+#[test]
+fn a_register_redefined_on_one_path_keeps_the_definition_at_the_join() {
+    let code = render_one_path_register_add(register(0x38, 4), &sysv_x64_test_options());
+
+    let body = &code[code.find('{').expect("a function body")..];
+    assert!(
+        body.contains("param_3"),
+        "the added `rdx` is read on the path that performs the add:\n{code}"
+    );
+}
+
+/// `test <low half of rdi>, 0xf; je L; add rdi, rdx; L: mov rax, [rdi]`.
+fn render_one_path_register_add(low_half: Varnode, options: &MlilPreviewOptions) -> String {
+    let rdi = register(0x38, 8);
+    let rdx = register(0x10, 8);
+    let rax = register(0x00, 8);
+    let masked = unique_sized(0x9000, 4);
+    let zf = unique_sized(0x9100, 1);
+    let mut blocks = vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::IntAnd,
+                    Some(masked.clone()),
+                    vec![low_half, constant_sized(0xf, 4)],
+                ),
+                op(
+                    1,
+                    PcodeOpcode::IntEqual,
+                    Some(zf.clone()),
+                    vec![masked, constant_sized(0, 4)],
+                ),
+                op(
+                    2,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![constant_sized(0x1020, 8), zf],
+                ),
+            ],
+        ),
+        block_at(
+            0x1010,
+            1,
+            vec![op(
+                3,
+                PcodeOpcode::IntAdd,
+                Some(rdi.clone()),
+                vec![rdi.clone(), rdx],
+            )],
+        ),
+        block_at(
+            0x1020,
+            2,
+            vec![
+                op(4, PcodeOpcode::Load, Some(rax), vec![constant(3), rdi]),
+                op(5, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+    ];
+    blocks[0].successors = vec![1, 2];
+    blocks[1].successors = vec![2];
+    let pcode = pcode_function(blocks);
+
+    render_mlil_preview(&pcode, "one_path_add", 0x1000, options)
+        .expect("render a register redefined on one path")
 }

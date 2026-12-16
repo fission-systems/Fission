@@ -9,6 +9,11 @@ use windows::{
 
 /// Raw memory read helper (avoids dependency on the unpacker memory module).
 pub fn read_memory(process_handle: HANDLE, address: u64, size: usize) -> Result<Vec<u8>, String> {
+    // SAFETY: `buffer` is a live `Vec<u8>` of `size` bytes, writable for that length, and
+    // `bytes_read` is a live local; ReadProcessMemory writes at most `size` bytes, and the buffer
+    // is cut to `bytes_read` before it is returned. `process_handle` is the caller's: an invalid
+    // one makes the call fail rather than misbehave. The address names memory in the debuggee, is
+    // passed as an integer-cast pointer and is never dereferenced in this process.
     unsafe {
         let mut buffer = vec![0u8; size];
         let mut bytes_read = 0;
@@ -79,6 +84,10 @@ pub fn read_dos_header(
         return Err("Failed to read DOS Header".to_string());
     }
     // A `Vec<u8>` is only byte-aligned: the read must not assume more.
+    // SAFETY: `data` holds exactly `size_of::<IMAGE_DOS_HEADER>()` bytes (checked just above) and
+    // `read_unaligned` makes no alignment assumption. `IMAGE_DOS_HEADER` is a plain `#[repr(C)]`
+    // struct of integers, arrays of integers and `repr(transparent)` integer newtypes, so every bit
+    // pattern is a valid value.
     let header: IMAGE_DOS_HEADER = unsafe { std::ptr::read_unaligned(data.as_ptr() as *const _) };
     if header.e_magic != IMAGE_DOS_SIGNATURE {
         return Err("Invalid DOS Signature".to_string());
@@ -112,6 +121,10 @@ pub fn read_nt_headers64(
     if data.len() != size {
         return Err("Failed to read NT Headers".to_string());
     }
+    // SAFETY: `data` holds exactly `size_of::<IMAGE_NT_HEADERS64>()` bytes (checked just above) and
+    // `read_unaligned` makes no alignment assumption. `IMAGE_NT_HEADERS64` is a plain `#[repr(C)]`
+    // struct of integers, arrays of integers and `repr(transparent)` integer newtypes, so every bit
+    // pattern is a valid value; the signature and the optional-header magic are checked afterwards.
     let header: IMAGE_NT_HEADERS64 = unsafe { std::ptr::read_unaligned(data.as_ptr() as *const _) };
     if header.Signature != IMAGE_NT_SIGNATURE {
         return Err("Invalid NT Signature".to_string());
@@ -152,6 +165,12 @@ pub fn read_section_headers(
     for i in 0..number_of_sections as usize {
         let offset = i * section_header_size;
         let section: IMAGE_SECTION_HEADER =
+            // SAFETY: `data` is `section_header_size * number_of_sections` bytes (checked above)
+            // and `offset` is `i * section_header_size` for `i < number_of_sections`, so a whole
+            // `IMAGE_SECTION_HEADER` lies in `data[offset..]`; `read_unaligned` makes no alignment
+            // assumption. `IMAGE_SECTION_HEADER` is a plain `#[repr(C)]` struct of integers, arrays
+            // of integers and `repr(transparent)` integer newtypes, so every bit pattern is a valid
+            // value (its `Misc` union is two `u32`).
             unsafe { std::ptr::read_unaligned(data[offset..].as_ptr() as *const _) };
         sections.push(section);
     }
@@ -172,6 +191,9 @@ pub fn read_export_directory(
         return Err("Failed to read Export Directory".to_string());
     }
     let dir: IMAGE_EXPORT_DIRECTORY =
+        // SAFETY: `data` holds exactly `size_of::<IMAGE_EXPORT_DIRECTORY>()` bytes (checked just
+        // above) and `read_unaligned` makes no alignment assumption. `IMAGE_EXPORT_DIRECTORY` is a
+        // plain `#[repr(C)]` struct of integers, so every bit pattern is a valid value.
         unsafe { std::ptr::read_unaligned(data.as_ptr() as *const _) };
     Ok(dir)
 }

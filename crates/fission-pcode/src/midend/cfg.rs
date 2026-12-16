@@ -56,6 +56,193 @@ pub(super) fn lsda_extra_edges(
 const EH_EXCEPTION_POINTER_USEROP: u32 = 0x7fff_ff01;
 const EH_SELECTOR_USEROP: u32 = 0x7fff_ff02;
 
+/// `pcode` without the CALLOTHERs whose `.cspec` `<callotherfixup>` body is
+/// empty (`options.cspec_callother_noops`), or `None` when it has none.
+///
+/// Ghidra reads such a fixup as the decompiler's view of the userop: nothing.
+/// Left in, the op is an opaque call to the builder, so it ends argument and
+/// return-value recovery exactly as a real call would. Only an op with no
+/// output is dropped; an empty body cannot define one.
+pub(super) fn without_callother_noops(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+) -> Option<PcodeFunction> {
+    if options.cspec_callother_noops.is_empty() {
+        return None;
+    }
+    let is_noop = |op: &PcodeOp| {
+        op.opcode == PcodeOpcode::CallOther
+            && op.output.is_none()
+            && op
+                .inputs
+                .first()
+                .filter(|index| index.is_constant)
+                .and_then(|index| {
+                    let raw = if index.offset != 0 {
+                        index.offset
+                    } else {
+                        u64::try_from(index.constant_val).ok()?
+                    };
+                    u32::try_from(raw).ok()
+                })
+                .and_then(|index| options.userops.get(&index))
+                .is_some_and(|name| options.cspec_callother_noops.contains(name))
+    };
+    if !pcode
+        .blocks
+        .iter()
+        .any(|block| block.ops.iter().any(|op| is_noop(op)))
+    {
+        return None;
+    }
+    let mut stripped = pcode.clone();
+    for block in &mut stripped.blocks {
+        let removed: HashSet<u32> = block
+            .ops
+            .iter()
+            .filter(|op| is_noop(op))
+            .map(|op| op.seq_num)
+            .collect();
+        if removed.is_empty() {
+            continue;
+        }
+        block.ops.retain(|op| !is_noop(op));
+        retarget_branches_past_removed_ops(block, &removed);
+    }
+    Some(stripped)
+}
+
+/// Point every forward relative branch of `block` whose target op was removed
+/// (`removed` holds the removed ops' sequence numbers) at the first remaining
+/// op after it in the block, which is where control went next anyway.
+///
+/// SLEIGH numbers p-code ops across a function, so a branch to the end of
+/// one instruction targets the first op of the next. When that op is a
+/// removed no-op, the target would otherwise name no op, and both the CFG
+/// builder and the instruction-local analyses would lose the branch.
+fn retarget_branches_past_removed_ops(
+    block: &mut crate::pcode::PcodeBasicBlock,
+    removed: &HashSet<u32>,
+) {
+    let kept: Vec<u32> = block.ops.iter().map(|op| op.seq_num).collect();
+    for op in &mut block.ops {
+        if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+            continue;
+        }
+        let Some(target) = op.inputs.first() else {
+            continue;
+        };
+        let Some(target_seq) = instruction_local_branch_target_seq(op, target) else {
+            continue;
+        };
+        if target_seq <= op.seq_num || !removed.contains(&target_seq) {
+            continue;
+        }
+        let Some(&next) = kept.iter().find(|&&seq| seq > target_seq) else {
+            // The rest of the block was removed; the branch ends the
+            // instruction, which the end-of-instruction rules already handle.
+            continue;
+        };
+        let delta = next - op.seq_num;
+        let target = &mut op.inputs[0];
+        target.offset = u64::from(delta);
+        target.constant_val = i64::from(delta);
+    }
+}
+
+/// `pcode` without the instruction-local branches that the calling
+/// convention's register state proves constant, or `None` when nothing folds.
+///
+/// SLEIGH guards some faults inside an instruction (the x87 push checks that
+/// its target register is empty). Whether the guard can fire depends on state
+/// the ABI fixes, an empty x87 stack on entry and after a call, which the
+/// `.cspec` states in `<fission_register_state>`. Left in, every guard is a
+/// branch the builder structures into the output. `KnownBitsAnalysis` proves
+/// which guards go one way on every execution allowed by those facts, and
+/// only those, with the ops they make unreachable, are removed.
+///
+/// A function with C++ landing pads is left alone: the unwinder enters them by
+/// edges the p-code does not show, so the analysis would miss executions.
+pub(super) fn fold_abi_proven_local_branches(
+    pcode: &PcodeFunction,
+    binary: Option<&LoadedBinary>,
+    options: &MlilPreviewOptions,
+) -> Option<PcodeFunction> {
+    use fission_pcode_ir::pcode::optimizer::passes::{
+        BitFact, ByteOrder, KnownBitsAnalysis, KnownBitsConfig, StateFacts,
+        fold_proven_local_branches,
+    };
+    if options.cspec_entry_register_bits.is_empty()
+        && options.cspec_call_return_register_bits.is_empty()
+    {
+        return None;
+    }
+    let has_local_cbranch = pcode.blocks.iter().any(|block| {
+        block.ops.iter().any(|op| {
+            op.opcode == PcodeOpcode::CBranch
+                && op
+                    .inputs
+                    .first()
+                    .is_some_and(|target| instruction_local_branch_target_seq(op, target).is_some())
+        })
+    });
+    if !has_local_cbranch {
+        return None;
+    }
+    let entry_address = pcode.blocks.first()?.start_address;
+    if binary.is_some_and(|binary| binary.eh_lsda.contains_key(&entry_address)) {
+        return None;
+    }
+    let register_map = options.sla_register_map.as_ref()?;
+    // The register space this function's p-code names each register in.
+    let mut spaces: HashMap<(u64, u32), u64> = HashMap::default();
+    for op in pcode.blocks.iter().flat_map(|block| &block.ops) {
+        for vn in op.output.iter().chain(&op.inputs) {
+            if !vn.is_constant && fission_pcode_ir::space::is_register_space_id(vn.space_id) {
+                spaces.entry((vn.offset, vn.size)).or_insert(vn.space_id);
+            }
+        }
+    }
+    let facts = |bits: &[(String, u64, u64)]| -> StateFacts {
+        bits.iter()
+            .filter_map(|(name, mask, value)| {
+                // The map holds lowercase hardware names; the cspec writes SLEIGH's.
+                let (&(offset, size), _) = register_map
+                    .iter()
+                    .find(|(_, n)| n.eq_ignore_ascii_case(name))?;
+                let space_id = *spaces.get(&(offset, size))?;
+                Some(BitFact {
+                    storage: Varnode {
+                        space_id,
+                        offset,
+                        size,
+                        is_constant: false,
+                        constant_val: 0,
+                    },
+                    mask: *mask,
+                    value: *value,
+                })
+            })
+            .collect()
+    };
+    let config = KnownBitsConfig {
+        byte_order: if options.is_big_endian {
+            ByteOrder::Big
+        } else {
+            ByteOrder::Little
+        },
+        entry: facts(&options.cspec_entry_register_bits),
+        call_return: options
+            .cspec_call_return_register_bits
+            .iter()
+            .map(|state| facts(state))
+            .collect(),
+        ..KnownBitsConfig::default()
+    };
+    let analysis = KnownBitsAnalysis::new(config).analyze(pcode);
+    fold_proven_local_branches(pcode, &analysis)
+}
+
 /// Give each C++ landing pad of `pcode` its entry state.
 ///
 /// A landing pad is entered by the personality routine unwinding into it, which
@@ -1057,5 +1244,243 @@ mod lsda_extra_edges_tests {
             }],
         };
         assert!(split_complex_instruction_local_cfg(&backward_loop).is_none());
+    }
+}
+
+#[cfg(test)]
+mod abi_register_state_fold_tests {
+    use super::*;
+    use crate::pcode::PcodeBasicBlock;
+
+    const FTW: u64 = 0x10a4;
+    const FSW: u64 = 0x10a2;
+
+    fn reg(offset: u64) -> Varnode {
+        Varnode {
+            space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset,
+            size: 2,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn tmp(offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id: fission_pcode_ir::space::RUST_SLEIGH_UNIQUE_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn op(
+        seq: u32,
+        address: u64,
+        opcode: PcodeOpcode,
+        output: Option<Varnode>,
+        inputs: Vec<Varnode>,
+    ) -> PcodeOp {
+        PcodeOp {
+            seq_num: seq,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    }
+
+    /// One push-like instruction: fault unless the tag field of slot 7 is
+    /// empty, else fill it; then return.
+    fn checked_push() -> PcodeFunction {
+        let i = 0x1000;
+        let ops = vec![
+            op(
+                0,
+                i,
+                PcodeOpcode::IntRight,
+                Some(tmp(0x10, 2)),
+                vec![reg(FTW), Varnode::constant(14, 4)],
+            ),
+            op(
+                1,
+                i,
+                PcodeOpcode::IntAnd,
+                Some(tmp(0x20, 2)),
+                vec![tmp(0x10, 2), Varnode::constant(3, 2)],
+            ),
+            op(
+                2,
+                i,
+                PcodeOpcode::IntNotEqual,
+                Some(tmp(0x30, 1)),
+                vec![tmp(0x20, 2), Varnode::constant(3, 2)],
+            ),
+            // -> the fault at seq 6
+            op(
+                3,
+                i,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(3, 4), tmp(0x30, 1)],
+            ),
+            op(
+                4,
+                i,
+                PcodeOpcode::Copy,
+                Some(reg(FTW)),
+                vec![Varnode::constant(0x3fff, 2)],
+            ),
+            // -> the end of the instruction
+            op(
+                5,
+                i,
+                PcodeOpcode::Branch,
+                None,
+                vec![Varnode::constant(2, 4)],
+            ),
+            op(
+                6,
+                i,
+                PcodeOpcode::Copy,
+                Some(reg(FSW)),
+                vec![Varnode::constant(0x41, 2)],
+            ),
+            op(
+                7,
+                0x1010,
+                PcodeOpcode::Return,
+                None,
+                vec![Varnode::constant(0, 8)],
+            ),
+        ];
+        PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: i,
+                successors: vec![],
+                ops,
+            }],
+        }
+    }
+
+    fn options(entry: bool) -> MlilPreviewOptions {
+        let mut options = MlilPreviewOptions::default();
+        options.sla_register_map = Some(
+            [((FTW, 2), "fputagword"), ((FSW, 2), "fpustatusword")]
+                .into_iter()
+                .map(|(key, name)| (key, name.to_string()))
+                .collect(),
+        );
+        if entry {
+            options.cspec_entry_register_bits = vec![("FPUTagWord".to_string(), 0xffff, 0xffff)];
+        }
+        options
+    }
+
+    #[test]
+    fn an_abi_empty_stack_removes_the_push_fault_path() {
+        let folded = fold_abi_proven_local_branches(&checked_push(), None, &options(true))
+            .expect("the check is proven");
+        let ops = &folded.blocks[0].ops;
+        assert!(ops.iter().all(|o| o.opcode != PcodeOpcode::CBranch));
+        assert!(
+            ops.iter().all(|o| o.output.as_ref() != Some(&reg(FSW))),
+            "the fault write is unreachable and gone"
+        );
+        assert!(ops.iter().any(|o| o.output.as_ref() == Some(&reg(FTW))));
+    }
+
+    #[test]
+    fn without_cspec_register_state_nothing_folds() {
+        assert!(fold_abi_proven_local_branches(&checked_push(), None, &options(false)).is_none());
+    }
+
+    /// Two instructions in one block; the second starts with a no-op userop
+    /// that the first one's end-of-instruction branch targets.
+    fn branch_to_a_removed_noop() -> (PcodeFunction, MlilPreviewOptions) {
+        let (a, b) = (0x1000, 0x1002);
+        let ops = vec![
+            // -> seq 3, the first op of the next instruction
+            op(
+                0,
+                a,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(3, 4), tmp(0x30, 1)],
+            ),
+            op(
+                1,
+                a,
+                PcodeOpcode::Copy,
+                Some(reg(FSW)),
+                vec![Varnode::constant(0x41, 2)],
+            ),
+            op(
+                2,
+                a,
+                PcodeOpcode::Copy,
+                Some(reg(FTW)),
+                vec![Varnode::constant(0, 2)],
+            ),
+            op(
+                3,
+                b,
+                PcodeOpcode::CallOther,
+                None,
+                vec![Varnode::constant(7, 4)],
+            ),
+            op(
+                4,
+                b,
+                PcodeOpcode::Copy,
+                Some(reg(FTW)),
+                vec![Varnode::constant(1, 2)],
+            ),
+            op(
+                5,
+                0x1004,
+                PcodeOpcode::Return,
+                None,
+                vec![Varnode::constant(0, 8)],
+            ),
+        ];
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: a,
+                successors: vec![],
+                ops,
+            }],
+        };
+        let mut options = MlilPreviewOptions::default();
+        options.userops.insert(7, "x87CheckPending".to_string());
+        options
+            .cspec_callother_noops
+            .insert("x87CheckPending".to_string());
+        (func, options)
+    }
+
+    #[test]
+    fn a_branch_to_a_removed_noop_goes_to_the_op_after_it() {
+        let (func, options) = branch_to_a_removed_noop();
+        let stripped = without_callother_noops(&func, &options).expect("the userop is a no-op");
+        let block = &stripped.blocks[0];
+        assert!(block.ops.iter().all(|o| o.opcode != PcodeOpcode::CallOther));
+        let branch = &block.ops[0];
+        let target = same_block_forward_branch_target_op_idx(
+            block,
+            0,
+            block.ops.len(),
+            branch,
+            &branch.inputs[0],
+        )
+        .expect("the branch still names an op of this block");
+        assert_eq!(
+            block.ops[target].seq_num, 4,
+            "the op after the removed userop"
+        );
     }
 }

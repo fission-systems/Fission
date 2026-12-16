@@ -180,6 +180,11 @@ fn parse_interp_from_dyn_puts_fixture() {
 fn prepare_dynlink_defaults_to_hle_without_env() {
     let path = dyn_puts_fixture();
     // Ensure env is off for this unit test (Rust 2024: env mut is unsafe).
+    // SAFETY: `remove_var` is unsafe in edition 2024 because the process environment is not thread-
+    // safe. This is sound only if no other thread reads or writes the environment meanwhile. That
+    // holds under nextest, which runs each test in its own process (the project's default runner);
+    // plain `cargo test` runs tests as threads of one process and could race with other tests
+    // reading `FISSION_*` variables.
     unsafe {
         std::env::remove_var("FISSION_ENABLE_DYNLINK");
     }

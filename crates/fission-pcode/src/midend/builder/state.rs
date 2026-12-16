@@ -342,6 +342,11 @@ pub(crate) struct PreviewBuilder<'a> {
     /// the hot varnode-lowering path (per-op, potentially per candidate
     /// region-proof attempt during structuring).
     pub(crate) register_namer_cache: std::cell::OnceCell<crate::midend::cspec::RegisterNamer>,
+    /// Whether every write to a pspec `<incidentalcopy>` register in `pcode`
+    /// only moves another such register's value (see
+    /// `incidental_copy_registers_only_rotate`). Fixed for the builder's
+    /// lifetime, like `register_namer_cache`.
+    pub(crate) incidental_copy_rotation_cache: std::cell::OnceCell<bool>,
     /// Per varnode, the first op in each block of `pcode` that kills its
     /// definition (`first_output_redefinition_in_block_from(block, 0, ..)`).
     /// `pcode` is borrowed immutably for the builder's lifetime, so an entry
