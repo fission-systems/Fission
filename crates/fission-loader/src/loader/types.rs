@@ -411,6 +411,82 @@ pub struct LoaderSymbolInfo {
     pub origin: String,
 }
 
+/// The index space a constant-pool token is looked up in. A class file has
+/// one pool; a DEX file has one table per kind of item, so the same number
+/// means a different thing in each (`string_ids[3]` is not `method_ids[3]`).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Archive, Deserialize, Serialize,
+)]
+pub enum PoolSpace {
+    /// The `constant_pool` of a Java class file.
+    ClassFilePool,
+    DexStrings,
+    DexTypes,
+    DexFields,
+    DexMethods,
+}
+
+/// What a constant-pool entry is. The names are the format's own; no mapping
+/// to a SLEIGH `cpool` tag is made here (that table belongs to the language).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Archive, Deserialize, Serialize,
+)]
+pub enum PoolKind {
+    /// `CONSTANT_Class`, or a DEX `type_ids` item.
+    Class,
+    /// `CONSTANT_Fieldref`, or a DEX `field_ids` item.
+    Field,
+    /// `CONSTANT_Methodref`, or a DEX `method_ids` item.
+    Method,
+    /// `CONSTANT_InterfaceMethodref`.
+    InterfaceMethod,
+    /// `CONSTANT_String`, or a DEX `string_ids` item.
+    String,
+    Integer,
+    Long,
+    Float,
+    Double,
+    MethodHandle,
+    MethodType,
+    /// `CONSTANT_Dynamic`.
+    Dynamic,
+    /// `CONSTANT_InvokeDynamic`.
+    InvokeDynamic,
+}
+
+/// A literal a pool entry holds. Floating-point values are kept as their bit
+/// patterns so a NaN payload survives and the type stays `Eq`.
+#[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
+pub enum PoolConstant {
+    Int(i32),
+    Long(i64),
+    Float(u32),
+    Double(u64),
+    /// The full text; the display form in `relocation_symbols` truncates.
+    String(String),
+}
+
+/// One constant-pool entry that an instruction refers to, as the file stores
+/// it: the typed counterpart of the text in `relocation_symbols`.
+///
+/// Names and descriptors are the raw strings of the file (`java/io/PrintStream`,
+/// `(Ljava/lang/String;)V`, `Ljava/lang/String;`), not the dotted display
+/// form, so a record can be compared with `javap -v` / `dexdump` unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
+pub struct PoolRecord {
+    pub space: PoolSpace,
+    /// The index an instruction carries (`ldc #5`, `invoke-static meth@12`).
+    pub token: u32,
+    pub kind: PoolKind,
+    /// Declaring class (member kinds only).
+    pub owner: Option<String>,
+    /// Member name, or a class name / descriptor for `Class`.
+    pub name: Option<String>,
+    /// Member descriptor: field type, or method `(params)return`.
+    pub descriptor: Option<String>,
+    pub value: Option<PoolConstant>,
+}
+
 #[derive(Debug, Clone, Archive, Deserialize, Serialize)]
 pub struct PdbDebugInfo {
     pub path_hint: Option<String>,
@@ -494,6 +570,9 @@ pub struct LoadedBinaryInner {
     pub user_watchpoints: Vec<UserWatchpoint>,
     /// Relocation use-site mapping (instruction/data address -> referenced symbol name).
     pub relocation_symbols: std::collections::HashMap<u64, String>,
+    /// Constant-pool entries (class file, DEX) that instructions refer to,
+    /// ordered by `(space, token)`. Empty for every other format.
+    pub pool_records: Vec<PoolRecord>,
     /// Index of functions by address for O(1) lookup
     pub function_addr_index: std::collections::HashMap<u64, usize>,
     /// Index of functions by name for O(1) lookup
@@ -797,6 +876,7 @@ pub struct LoadedBinaryBuilder {
     global_symbol_sizes: std::collections::HashMap<u64, u64>,
     loader_symbols: Vec<LoaderSymbolInfo>,
     relocation_symbols: std::collections::HashMap<u64, String>,
+    pool_records: Vec<PoolRecord>,
     pdb_debug_info: Option<PdbDebugInfo>,
     relocations: Vec<RelocationEntry>,
     rich_header_records: Option<Vec<RichHeaderRecord>>,

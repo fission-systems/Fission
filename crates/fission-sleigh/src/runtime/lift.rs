@@ -3899,4 +3899,51 @@ mod raw_seed_lift_tests {
             "{error:#}"
         );
     }
+
+    /// `x86:LE:16:Real Mode` and `x86:LE:32:default` are one `x86.sla`; they
+    /// differ in their `.pspec`, whose `opsize`/`addrsize` start an
+    /// instruction as 16-bit or 32-bit. Real Mode decoded as 32-bit because
+    /// the entry's frontend carried only the 32-bit default.
+    ///
+    /// The expected text is NASM's (`ndisasm -b16` / `-b32`) for the same bytes
+    /// `8e d8 b8 02 01 cd 21`.
+    #[test]
+    fn x86_real_mode_decodes_with_16_bit_operand_and_address_size() {
+        let bytes = [0x8e, 0xd8, 0xb8, 0x02, 0x01, 0xcd, 0x21];
+        let text_and_len = |language: &str| -> Vec<(String, usize)> {
+            let frontend = RuntimeSleighFrontend::new_for_language(language)
+                .unwrap_or_else(|error| panic!("{language}: {error:#}"));
+            let mut at = 0;
+            let mut out = Vec::new();
+            while at < bytes.len() {
+                let Ok((decoded, _, len, _)) = frontend
+                    .decode_instruction_and_lift_with_context_override(
+                        &bytes[at..],
+                        at as u64,
+                        None,
+                    )
+                else {
+                    break;
+                };
+                out.push((
+                    format!("{} {}", decoded.mnemonic, decoded.operands_text).to_lowercase(),
+                    len as usize,
+                ));
+                at += len as usize;
+            }
+            out
+        };
+        let sixteen = vec![
+            ("mov ds,ax".to_string(), 2),
+            ("mov ax,0x102".to_string(), 3),
+            ("int 0x21".to_string(), 2),
+        ];
+        assert_eq!(text_and_len("x86:LE:16:Real Mode"), sixteen);
+        assert_eq!(text_and_len("x86:LE:16:Protected Mode"), sixteen);
+        // The 32-bit language of the same entry is unchanged.
+        assert_eq!(
+            text_and_len("x86:LE:32:default").first(),
+            Some(&("mov ds,eax".to_string(), 2))
+        );
+    }
 }
