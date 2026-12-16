@@ -289,3 +289,22 @@ binary32 tie/neighbour set, and the ignored z3 process test
 extended80 and binary128, edge patterns plus random inputs; the opposite-zero
 cases are only checked to be some signed zero, since z3 leaves them
 unevaluated). Not covered: `fp.fma`, `fp.rem`.
+
+## Real literals in `to_fp`
+
+`((_ to_fp eb sb) rm r)` accepts a Real constant `r`: a numeral, a decimal
+(`2.5`), `(- r)` or `(/ r r)`. The value is the exact rational (big-integer
+arithmetic in `src/smtlib/real.rs`, numerator and denominator at most 4096
+bits; division by zero and larger literals are read errors), rounded once
+under the mode to binary16/32/64/128. A literal mode picks its result directly;
+a symbolic mode selects among the five results (reserved codes alias RNE).
+Real has no negative zero, so an exact zero is `+0`, while a nonzero value
+that underflows keeps its sign. Overflow gives infinity or the largest finite
+value by mode and sign.
+
+Independent checks: the host's correctly rounded `parse::<f32/f64>` for
+nearest-even (subnormal and overflow boundaries included), 1,830 z3 process
+conversions (`real_literals_match_z3_in_every_mode_and_format`, ignored,
+four formats, five modes, random decimals and fractions, tie and overflow
+boundaries), and bracketing tests for the directed modes. Not covered: Real
+arithmetic beyond negation and division, `fp.to_real`, `Int`/`Real` sorts.

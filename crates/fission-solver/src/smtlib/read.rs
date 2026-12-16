@@ -23,6 +23,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
+use super::real::Rational;
 use crate::ast::{FpConversion, FpOperation, FpRounding, SymExpr};
 use crate::theory::array::{ground_extensionality, GroundArrayEquality};
 
@@ -377,6 +378,48 @@ fn fp_width(e: &Sexp, m: &Sexp) -> Result<u32, ReadError> {
         width_of(m, "significand width")?,
         e.offset(),
     )
+}
+/// `((_ to_fp eb sb) rm real)`: the exact value rounded under each mode,
+/// chosen by `rm` (a constant, or a chain of `ite` over the five codes;
+/// reserved codes alias RNE as everywhere else).
+fn real_to_fp(
+    real: &Rational,
+    eb: u32,
+    sb: u32,
+    width: u32,
+    rm: SymExpr,
+    at: usize,
+) -> Result<SymExpr, ReadError> {
+    let constant = |mode: u8| {
+        let raw = real.round_to_ieee(eb, sb, mode);
+        SymExpr::new_bv_from_le_bytes(&raw.to_le_bytes()[..width as usize / 8], width).ok_or(
+            ReadError {
+                offset: at,
+                message: "real literal does not fit its format".into(),
+            },
+        )
+    };
+    let value = match rm {
+        SymExpr::Const { val, .. } => constant(if val <= 4 { val as u8 } else { 0 })?,
+        rm => {
+            let mut value = constant(0)?;
+            for mode in 1..=4u8 {
+                let next = constant(mode)?;
+                if next != value {
+                    value = SymExpr::Ite {
+                        cond: Box::new(SymExpr::new_eq(
+                            rm.clone(),
+                            SymExpr::new_const(u64::from(mode), 3),
+                        )),
+                        t: Box::new(next),
+                        f: Box::new(value),
+                    };
+                }
+            }
+            value
+        }
+    };
+    Ok(bitcast(value, true))
 }
 fn bitcast(a: SymExpr, to_float: bool) -> SymExpr {
     SymExpr::FpBitcast {
@@ -1545,6 +1588,33 @@ impl Reader {
         }
     }
 
+    /// A Real constant: a numeral or decimal, `(- r)` or `(/ r r)` over such
+    /// constants. `None` when the term is not one (it is read as any other
+    /// term then); an error when it is one but cannot be used.
+    fn real_literal(&self, sexp: &Sexp) -> Result<Option<Rational>, ReadError> {
+        let at = sexp.offset();
+        let fail = |message: String| ReadError {
+            offset: at,
+            message,
+        };
+        match sexp {
+            Sexp::Atom(text, _) if text.starts_with(|c: char| c.is_ascii_digit()) => {
+                Rational::from_decimal(text).map(Some).map_err(fail)
+            }
+            Sexp::List(items, _) => match items.as_slice() {
+                [head, x] if is_atom(head, "-") => Ok(self.real_literal(x)?.map(Rational::negated)),
+                [head, x, y] if is_atom(head, "/") => {
+                    let (Some(x), Some(y)) = (self.real_literal(x)?, self.real_literal(y)?) else {
+                        return Ok(None);
+                    };
+                    x.divided_by(&y).map(Some).map_err(fail)
+                }
+                _ => Ok(None),
+            },
+            _ => Ok(None),
+        }
+    }
+
     fn indexed(&self, index: &[Sexp], args: &[Sexp], at: usize) -> Result<Term, ReadError> {
         if let [u, n, e, m] = index {
             if is_atom(u, "_") {
@@ -1561,6 +1631,13 @@ impl Reader {
                                 return error(at, "to_fp bitcast width mismatch");
                             }
                             return Ok(Term::Fp(bitcast(a, true), w));
+                        }
+                        ("to_fp", [rm, a]) if self.real_literal(a)?.is_some() => {
+                            let real = self.real_literal(a)?.expect("checked above");
+                            let rm = self.rm(rm)?;
+                            let eb = numeral(e, "exponent width")? as u32;
+                            let sb = numeral(m, "significand width")? as u32;
+                            return Ok(Term::Fp(real_to_fp(&real, eb, sb, w, rm, at)?, w));
                         }
                         ("to_fp" | "to_fp_unsigned", [rm, a]) => {
                             let rm = self.rm(rm)?;

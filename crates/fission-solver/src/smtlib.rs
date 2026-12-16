@@ -29,6 +29,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 mod read;
+mod real;
 pub use read::{parse_script, ReadError, Script};
 
 use crate::ast::{Sort, SymExpr};
