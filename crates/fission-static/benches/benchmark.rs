@@ -1,17 +1,99 @@
 //! Benchmarks for static analysis hot paths (in-house harness: `support/harness.rs`).
 //!
 //! PE/binary loading benchmarks run only when **`FISSION_BENCH_PE_CORPUS`** is set to an existing
-//! directory that mirrors the layout under `benchmark/corpus/x86-64/window` (`small`/`medium`/`large`
-//! plus optional `commercial_binary`). Without it, those benches are skipped so the crate does not
-//! assume the repo `benchmark/` tree.
+//! directory with `small`/`medium`/`large` subdirectories (plus an optional `commercial_binary`).
+//! Without it, those benches are skipped, so the crate depends on no external corpus.
 
 #[path = "support/harness.rs"]
 mod harness;
 
 use fission_pcode_ir::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 use harness::{BenchmarkId, Criterion, black_box};
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct CountingAllocator;
+
+static ALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
+static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
+static DEALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+// SAFETY: every method forwards its arguments unchanged to `System` and returns its result. The
+// only addition is atomic counter updates, which neither allocate nor unwind.
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
+        ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+        // SAFETY: `layout` is the caller's, passed on unchanged. `GlobalAlloc::alloc`'s caller
+        // already guarantees the non-zero size that `System.alloc` requires.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        DEALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: `ptr` and `layout` are the pair the caller got from this allocator, which only
+        // forwards to `System`, so they are valid for `System.dealloc`.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
+        ALLOC_BYTES.fetch_add(new_size, Ordering::Relaxed);
+        // SAFETY: `ptr`, `layout` and `new_size` are the caller's, passed on unchanged: `ptr` came
+        // from this allocator (that is, from `System`) with `layout`, and `GlobalAlloc::realloc`'s
+        // caller guarantees `new_size` is non-zero and does not overflow when rounded up to
+        // `layout`'s alignment.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+fn measure_alloc(name: &str, iters: usize, mut f: impl FnMut()) {
+    for _ in 0..iters.min(20) {
+        f();
+    }
+    let mut calls = 0u128;
+    let mut bytes = 0u128;
+    let mut deallocs = 0u128;
+    for _ in 0..iters {
+        let c0 = ALLOC_CALLS.load(Ordering::Relaxed);
+        let b0 = ALLOC_BYTES.load(Ordering::Relaxed);
+        let d0 = DEALLOC_CALLS.load(Ordering::Relaxed);
+        f();
+        black_box(());
+        calls += ALLOC_CALLS.load(Ordering::Relaxed).saturating_sub(c0) as u128;
+        bytes += ALLOC_BYTES.load(Ordering::Relaxed).saturating_sub(b0) as u128;
+        deallocs += DEALLOC_CALLS.load(Ordering::Relaxed).saturating_sub(d0) as u128;
+    }
+    println!(
+        "{name:<36} iters={iters:<6} allocs/op={:>8.2}  bytes/op={:>10.1}  deallocs/op={:>8.2}",
+        calls as f64 / iters as f64,
+        bytes as f64 / iters as f64,
+        deallocs as f64 / iters as f64
+    );
+}
+
+fn allocation_benchmark() {
+    let measure = std::env::args().any(|arg| arg == "--bench");
+    for size in [16usize, 64] {
+        let func = build_diamond_cfg(size);
+        let name = format!("alloc_structuring_cfg_edges_{size}");
+        if measure {
+            measure_alloc(&name, 2_000, || {
+                let result = fission_pcode_ir::block_cfg::structuring_cfg_edges(black_box(&func));
+                black_box(result);
+            });
+        } else {
+            let result = fission_pcode_ir::block_cfg::structuring_cfg_edges(black_box(&func));
+            black_box(result);
+            println!("{name}: ok");
+        }
+    }
+}
 
 /// Build a synthetic PcodeFunction with `n` blocks forming a diamond CFG.
 fn build_diamond_cfg(n: usize) -> PcodeFunction {
@@ -228,4 +310,5 @@ fn main() {
     let mut c = Criterion::from_args();
     structuring_cfg_edges_benchmark(&mut c);
     binary_load_benchmark(&mut c);
+    allocation_benchmark();
 }

@@ -30,3 +30,10 @@ crc32fast = "1.5"
 
 [dev-dependencies]
 fission-util = { path = "../fission-util" }
+
+[[bench]]
+name = "loader_bench"
+harness = false
+
+[lints]
+workspace = true

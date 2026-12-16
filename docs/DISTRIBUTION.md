@@ -51,7 +51,7 @@ change, and only `release-tag.yml` attaches the results to a release.
 | Scoop (Windows) | `fission-cli.scoop.json` | `cd.yml` windows-manifests: `scoop install` from a local server | `fission-systems/scoop-bucket` (not created yet) | bucket pulls from the latest release |
 | winget (Windows) | `FissionSystems.FissionCli*.yaml` | `cd.yml` windows-manifests: `winget validate` + portable layout | `microsoft/winget-pkgs` (0.8.0 submitted as microsoft/winget-pkgs#499421) | maintainer opens a PR |
 | Container | none (image) | `cd.yml` container: built and run per architecture | `ghcr.io/fission-systems/fission` | `release-tag.yml` container-image, when `FISSION_PUBLISH_GHCR` is `true` |
-| MCP bundle | `fission-mcp.mcpb` | `cd.yml` mcp-bundle: `mcpb validate`, then the bundled server lists its tools | Releases page (Claude Desktop and other MCPB clients); the official MCP Registry | `release-tag.yml`; mcp-registry, when `FISSION_PUBLISH_MCP_REGISTRY` is `true` |
+| MCP bundle | `fission-mcp.mcpb` | `cd.yml` mcp-bundle: `mcpb validate`, then the bundled server lists its tools | Releases page (Claude Desktop and other MCPB clients); the official MCP Registry | [fission-mcp-registry](https://github.com/fission-systems/fission-mcp-registry) `publish.yml`, which pulls the latest release |
 
 ### cargo binstall
 
@@ -177,12 +177,16 @@ bundled server returns from `tools/list`, so the two cannot drift.
 
 The [official MCP Registry](https://registry.modelcontextprotocol.io) lists
 the server as `io.github.fission-systems/fission`, pointing at that release
-asset with its SHA-256. `release-tag.yml` mcp-registry publishes the entry
-with `mcp-publisher` (pinned, its Sigstore bundle verified) and the
-workflow's own OIDC token, which proves the `io.github.fission-systems`
-namespace; no credential is stored. It runs for final releases only, does
-nothing until the repository variable `FISSION_PUBLISH_MCP_REGISTRY` is
-`true`, and never gates the release.
+asset with its SHA-256. The entry is published from its own repository,
+[fission-systems/fission-mcp-registry](https://github.com/fission-systems/fission-mcp-registry),
+whose `publish.yml` pulls the latest release like the Homebrew tap does:
+when the registry does not list that version yet, it checks the bundle
+against `SHA256SUMS`, renders the entry and publishes it with `mcp-publisher`
+(pinned, its Sigstore bundle verified) and its own OIDC token, which the
+registry grants the whole `io.github.fission-systems` namespace. No
+credential is stored, and pre-releases are never listed. Glama reads
+`glama.json` and the Claude Code plugin marketplace reads
+`.claude-plugin/marketplace.json`, so both stay in this repository.
 
 ## Not built
 
