@@ -2666,7 +2666,7 @@ ahead. It does not pin the main toolchain.</p>
 <li><code>cargo clippy</code> with the CI lint set, report-only: the warning count goes in
   the summary and never fails the run, since a new toolchain brings new lints;</li>
 <li>a release <code>fission_cli</code> built with stable and with the canary toolchain, each
-  decompiling five small in-repo fixtures from <code>crates/fission-sleigh/testdata</code>
+  decompiling five small in-repo fixtures from <code>crates/fission-sleigh/fixtures</code>
   (nothing is executed). The output text of every function is hashed and
   compared. Each side runs twice and a function that differs between its own
   two runs is skipped, so only a difference the compiler caused is reported.</li>
