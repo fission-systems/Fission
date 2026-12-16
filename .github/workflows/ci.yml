@@ -74,6 +74,11 @@ jobs:
           lfs: false
           submodules: false
 
+      - name: Repository layout (ADR 0032)
+        run: |
+          python3 scripts/check/repo_layout.py --self-test
+          python3 scripts/check/repo_layout.py
+
       - name: Classify changed paths
         id: filter
         shell: bash
