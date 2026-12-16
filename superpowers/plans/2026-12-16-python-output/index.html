@@ -1,0 +1,2353 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/superpowers/plans/2026-12-16-python-output/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Python Output Language Implementation Plan - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#python-output-language-implementation-plan" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Python Output Language Implementation Plan
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../SEMANTIC_FUZZ/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Semantic fuzzing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../changelog/v1.2.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BENCHMARK_MICRO/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microbenchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../SEMANTIC_FUZZ/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Semantic fuzzing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../RELEASE_DOWNSTREAM/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release downstream (한국어)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#global-constraints" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Global Constraints
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#spec-corrections-made-with-this-plan-owner-to-confirm-when-reviewing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Spec corrections made with this plan (owner to confirm when reviewing)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#review-focus" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Review Focus
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#file-map" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        File map
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="File map">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#task-1-the-fission_rt-runtime-and-its-tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 1: The fission_rt runtime and its tests
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-2-outputlanguagepython-and-the-emitter-skeleton" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 2: OutputLanguage::Python and the emitter skeleton
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-3-integer-semantics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 3: Integer semantics
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-4-float-semantics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 4: Float semantics
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-5-memory-pointers-globals-literals-indirect-and-variadic-calls" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 5: Memory, pointers, globals, literals, indirect and variadic calls
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-6-structured-control-flow" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 6: Structured control flow
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-7-state-machine-cpython-limits-and-the-refusal-error" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 7: State machine, CPython limits, and the refusal error
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-8-turn-python-on-end-to-end-lang-python" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 8: Turn Python on end to end (--lang python)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-9-fission_cli-runtime-python" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 9: fission_cli runtime python
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-10-whole-change-verification" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 10: Whole-change verification
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="python-output-language-implementation-plan">Python Output Language Implementation Plan<a class="headerlink" href="#python-output-language-implementation-plan" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (<code>- [ ]</code>) syntax for tracking.</p>
+</blockquote>
+<p><strong>Goal:</strong> <code>fission_cli decomp … --lang python</code> prints the same structured tree as C, as exact, runnable, readable CPython 3.10+ code that imports a shipped runtime module, <code>fission_rt</code>.</p>
+<p><strong>Architecture:</strong> A fourth emitter, <code>render/lang/python.rs</code>, built on the shared <code>common::prepare</code> → <code>walk::lower</code> → (<code>flatten</code> when needed) pipeline and the <code>types.rs</code> value model, exactly like <code>go.rs</code> / <code>rust.rs</code>. Integer and float exactness and raw memory are spelled through helpers defined in a standard-library-only Python module, <code>render/lang/python_rt.py</code>, compiled into the binary and written out by a new <code>fission_cli runtime python</code> subcommand. Python stays unavailable (<code>output_language_available</code> false) until the emitter is complete (Task 8).</p>
+<p><strong>Tech Stack:</strong> Rust 2024 workspace (no new dependencies); CPython 3.10+ standard library only for the runtime; <code>python3</code> as an external test input (<code>fission_core::test_inputs</code>).</p>
+<p><strong>Spec:</strong> <code>docs/superpowers/specs/2026-12-16-python-output-design.md</code> (read it first; this plan argues from it).</p>
+<h2 id="global-constraints">Global Constraints<a class="headerlink" href="#global-constraints" title="Permanent link">&para;</a></h2>
+<ul>
+<li>C output stays byte-identical (<code>c_backend_is_byte_identical_to_the_printer_it_wraps</code> keeps passing; sample-set <code>--lang c</code> sweep shows zero output-hash change, Task 10).</li>
+<li>Every call, load and store of the tree appears exactly once in the printed text, in the C print's order (spec Goals).</li>
+<li>Values are held in range for their C type at every assignment, call argument, store, return; wrap lazily (spec §2).</li>
+<li>Runtime: standard library only, CPython 3.10+. No new Rust dependency. No <code>criterion</code>/<code>proptest</code>.</li>
+<li>Nothing in <code>render/</code> imports normalize/structuring (<code>scripts/check/owner_boundaries.sh</code>); the tree is never mutated.</li>
+<li>Tests may run <code>python3</code> only to <code>compile()</code> printed code (tier a) and to unit-test <code>python_rt.py</code> (tier b); printed code is never executed (owner decision 2, ADR 0021).</li>
+<li>No function-name, address or binary-specific branches (Core rule 2).</li>
+<li>Every PR touching <code>render/</code> adds tests (targeted-test gate). <code>cargo fmt --all</code> with each change; clippy line from AGENTS.md.</li>
+<li>Temporaries the emitter introduces: <code>_a&lt;n&gt;</code>, <code>_first&lt;scope&gt;</code>, <code>_brk&lt;scope&gt;</code>, <code>_sw&lt;scope&gt;</code>, <code>_state</code>; a C name that matches <code>^_(a|first|brk|sw)\d+$</code>, <code>_state</code>, a Python keyword, a builtin the output uses, or any runtime name gets a trailing <code>_</code>.</li>
+</ul>
+<h2 id="spec-corrections-made-with-this-plan-owner-to-confirm-when-reviewing">Spec corrections made with this plan (owner to confirm when reviewing)<a class="headerlink" href="#spec-corrections-made-with-this-plan-owner-to-confirm-when-reviewing" title="Permanent link">&para;</a></h2>
+<ol>
+<li>Global and callee addresses come from <code>options.global_names: HashMap&lt;u64, String&gt;</code> (address → name; <code>crates/fission-midend-core/src/ir/options.rs:215</code>), not <code>definitions</code>: <code>definitions</code> holds <em>variable definition instruction addresses</em> (<code>orchestrate.rs:699</code>). <code>render_final_surface</code> keeps its signature; Python does not take <code>definitions</code>.</li>
+<li>The version line is a runtime <strong>API number</strong>, not the Fission version: <code>python_rt.py</code> starts <code># fission_rt api 1</code> and defines <code>API = 1</code>; the printed header names <code>fission_rt api 1</code>. A mismatch is visible and the text stays deterministic across Fission releases. Bump only when the runtime's names or semantics change.</li>
+<li><code>ftoi</code> out-of-range / NaN follows the emulator's default <code>TruncOverflow::SaturateI64Mask</code> (saturate to the i64 range, NaN → 0, keep the low bits; <code>crates/fission-emulator/src/arch/mod.rs:68-100</code>). p-code leaves it undefined; per-architecture rules are out of scope for v1.</li>
+<li>String literals print every NUL as <code>\x00</code> (never <code>\0</code>, which Python reads as an octal escape when a digit follows).</li>
+</ol>
+<p>The spec file is updated with these four points in the same commit as this plan.</p>
+<h2 id="review-focus">Review Focus<a class="headerlink" href="#review-focus" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong>A function that both reads and writes through computed addresses with calls on both sides</strong> (<code>*(f()) = g()</code>): users expect <code>f</code> to run before <code>g</code>. Test: Task 5 <code>store_binds_the_address_first_when_both_sides_have_effects</code>.</li>
+<li><strong>A local the C code reads before writing</strong> (uninitialized in C, common in decompiler output): users expect no <code>NameError</code>. Every plain local is declared <code>name: &lt;type&gt; = 0</code> at the top. Test: Task 2 <code>locals_are_declared_with_their_type_and_zero</code>.</li>
+<li><strong>A C identifier that is a Python keyword or a runtime helper</strong> (<code>lambda</code>, <code>match</code>, <code>mem</code>, <code>u32</code>): users expect valid code that still calls the helper. Test: Task 2 <code>names_that_collide_with_python_or_the_runtime_get_an_underscore</code>.</li>
+<li><strong>A string literal containing a NUL followed by a digit, quotes, backslashes or non-ASCII bytes</strong>: users expect the bytes preserved exactly. Test: Task 5 <code>string_literals_keep_every_byte</code>.</li>
+<li><strong>A function nested past CPython's limits</strong> (deep <code>if</code> ladders from switch lowering): users expect a refusal or a state machine, never output CPython rejects. Test: Task 7 <code>deep_loop_nesting_falls_back_to_the_state_machine</code> and <code>an_expression_too_deep_for_cpython_is_refused</code>.</li>
+</ol>
+<hr />
+<h2 id="file-map">File map<a class="headerlink" href="#file-map" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>crates/fission-pcode/src/render/lang/python_rt.py</code> (create)</td>
+<td>The <code>fission_rt</code> runtime module</td>
+</tr>
+<tr>
+<td><code>crates/fission-pcode/src/render/lang/python.rs</code> (create)</td>
+<td>The emitter</td>
+</tr>
+<tr>
+<td><code>crates/fission-pcode/src/render/lang/python_tests.rs</code> (create)</td>
+<td>Emitter tests (<code>#[cfg(test)]</code>)</td>
+</tr>
+<tr>
+<td><code>crates/fission-pcode/src/render/lang/python_rt_tests.rs</code> (create)</td>
+<td>Runtime tests run through <code>python3</code> (<code>#[cfg(test)]</code>)</td>
+</tr>
+<tr>
+<td><code>crates/fission-pcode/src/render/lang/python_check.rs</code> (create)</td>
+<td><code>#[cfg(test)]</code> helpers: <code>compile_with_cpython</code>, <code>run_python</code></td>
+</tr>
+<tr>
+<td><code>crates/fission-pcode/src/render/lang/mod.rs</code></td>
+<td>Module wiring, <code>RenderSurfaceError</code>, availability, dispatch, runtime export</td>
+</tr>
+<tr>
+<td><code>crates/fission-midend-core/src/ir/options.rs</code></td>
+<td><code>OutputLanguage::Python</code></td>
+</tr>
+<tr>
+<td><code>crates/fission-pcode/src/render/mod.rs</code>, <code>src/lib.rs</code>, <code>crates/fission-decompiler/src/lib.rs</code></td>
+<td>Re-exports</td>
+</tr>
+<tr>
+<td><code>crates/fission-pcode/src/midend/orchestrate.rs</code></td>
+<td>Error mapping at the <code>render_final_surface</code> call</td>
+</tr>
+<tr>
+<td><code>crates/fission-cli/src/cli/args/decomp.rs</code>, <code>cli/mcp/tools.rs</code>, <code>docs/schemas/cli-decomp-data.v1.schema.json</code></td>
+<td><code>python</code> in the <code>--lang</code> value lists</td>
+</tr>
+<tr>
+<td><code>crates/fission-cli/src/cli/runtime.rs</code> (create) + CLI registries</td>
+<td><code>fission_cli runtime python</code></td>
+</tr>
+<tr>
+<td><code>docs/schemas/cli-runtime-data.v1.schema.json</code> (create)</td>
+<td>JSON data schema for <code>runtime</code></td>
+</tr>
+<tr>
+<td><code>docs/CLI.md</code></td>
+<td><code>--lang python</code>, <code>runtime</code></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h3 id="task-1-the-fission_rt-runtime-and-its-tests">Task 1: The <code>fission_rt</code> runtime and its tests<a class="headerlink" href="#task-1-the-fission_rt-runtime-and-its-tests" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>crates/fission-pcode/src/render/lang/python_rt.py</code>, <code>python_check.rs</code>, <code>python_rt_tests.rs</code>
+- Modify: <code>crates/fission-pcode/src/render/lang/mod.rs</code>, <code>crates/fission-pcode/src/render/mod.rs</code>, <code>crates/fission-pcode/src/lib.rs</code>, <code>crates/fission-decompiler/src/lib.rs</code></p>
+<p><strong>Interfaces:</strong>
+- Produces (Rust): <code>pub const PYTHON_RUNTIME_API: u32 = 1;</code> and <code>pub fn python_runtime_module() -&gt; &amp;'static str</code> (returns <code>include_str!("python_rt.py")</code>) in <code>render/lang/mod.rs</code>, re-exported as <code>fission_pcode::{PYTHON_RUNTIME_API, python_runtime_module}</code> and <code>fission_decompiler::{…}</code>.
+- Produces (test support, <code>python_check.rs</code>): <code>pub(crate) fn python3() -&gt; Option&lt;std::path::PathBuf&gt;</code> (finds <code>python3</code> ≥ 3.10 on <code>PATH</code>, else calls <code>fission_core::test_inputs::absent("python3 &gt;= 3.10")</code> and returns <code>None</code>); <code>pub(crate) fn compile_with_cpython(code: &amp;str) -&gt; Result&lt;(), String&gt;</code> (runs <code>python3 -I -c "import sys; compile(sys.stdin.read(), 'printed.py', 'exec')"</code> with <code>code</code> on stdin; never executes it); <code>pub(crate) fn run_python(script: &amp;str, runtime_dir: &amp;Path) -&gt; Result&lt;String, String&gt;</code> (runs <code>python3 -I -c</code> on <code>script</code> prefixed with <code>import sys; sys.path.insert(0, &lt;runtime_dir&gt;)</code>; returns stdout, <code>Err</code> with stderr on a non-zero exit).
+- Produces (Python, every later task relies on these names): module first line <code># fission_rt api 1</code>; <code>API = 1</code>;
+  - <code>u8 u16 u32 u64 u128 s8 s16 s32 s64 s128 (x: int) -&gt; int</code>; <code>ptr(x: int) -&gt; int</code> (wraps to <code>mem.ptr_bits</code>); <code>f32(x: float) -&gt; float</code> (round to binary32; overflow → ±inf); <code>f64(x) -&gt; float</code>; <code>f80(x) -&gt; float</code> (identity on <code>float</code>);
+  - <code>sdiv(a, b)</code>, <code>smod(a, b)</code> (truncate toward zero; <code>b == 0</code> raises <code>ZeroDivisionError</code>);
+  - <code>shl(x, n, bits)</code>, <code>shr(x, n, bits)</code> → unsigned result, <code>0</code> when <code>n &gt;= bits</code>; <code>sar(x, n, bits)</code> → signed result, sign fill when <code>n &gt;= bits</code>;
+  - <code>fdiv(a, b)</code> (IEEE: <code>x/0.0</code> → ±inf by sign of both, <code>0/0</code>, <code>nan/0</code> → nan), <code>fmod(a, b)</code> (C <code>fmod</code>: nan when <code>b == 0</code> or <code>a</code> infinite), <code>ftoi(x, bits, signed)</code> (truncate; NaN/inf/out-of-range → saturate to i64, NaN → 0, keep the low <code>bits</code> bits, reinterpret by <code>signed</code>);
+  - <code>f32_bits(x) -&gt; int</code>, <code>f32_from_bits(n) -&gt; float</code>, <code>f64_bits</code>, <code>f64_from_bits</code>;
+  - <code>class Unmapped(LookupError)</code>; <code>mem</code> (instance of <code>Memory</code>): <code>mem.configure(*, ptr_bits: int, big_endian: bool)</code>, <code>mem.map(addr: int, data: bytes)</code>, <code>mem.read(addr, size) -&gt; bytes</code>, <code>mem.write(addr, data: bytes)</code>, typed views <code>mem.u8 … mem.u64, mem.s8 … mem.s64, mem.f32, mem.f64, mem.f80, mem.ptr, mem.bool</code> supporting <code>view[addr]</code> and <code>view[addr] = value</code> (addresses wrapped to <code>ptr_bits</code>; reads of unmapped bytes raise <code>Unmapped(addr)</code>; writes map pages on demand; <code>f80</code> reads/writes 10 bytes x87 extended; <code>bool</code> reads <code>byte != 0</code>, writes <code>1</code>/<code>0</code>);
+  - <code>frame.slot(size: int) -&gt; int</code> (zero-filled, 16-byte aligned, bump-allocated in a reserved region that <code>mem</code> maps on demand; never freed in v1);
+  - <code>define(name: str, addr: int)</code>, <code>addr(name: str) -&gt; int</code> (<code>KeyError</code> naming the symbol when undefined);
+  - <code>cstr(data: bytes) -&gt; int</code> (places <code>data</code> once per distinct value, returns its address; <code>data</code> already carries its terminator);
+  - <code>register(address: int, fn)</code>, <code>icall(address: int, *args)</code> (registered callable; else the name <code>define</code>d at that address looked up in the <strong>caller's module globals</strong> via <code>sys._getframe(1).f_globals</code>; else <code>Unmapped(address)</code>);
+  - <code>va_start(va: tuple) -&gt; list</code> (a cursor list over the extra arguments).</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing runtime tests</strong> in <code>python_rt_tests.rs</code>. One <code>#[test]</code> per helper family; each writes <code>python_runtime_module()</code> to a temp dir and runs an assertion script through <code>run_python</code>, failing on any non-empty stderr or non-zero exit. Assertions (copy these values):</li>
+</ul>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">fission_rt</span><span class="w"> </span><span class="kn">import</span> <span class="o">*</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="k">assert</span> <span class="n">API</span> <span class="o">==</span> <span class="mi">1</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="k">assert</span> <span class="n">u8</span><span class="p">(</span><span class="mi">256</span><span class="p">)</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">u8</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span> <span class="o">==</span> <span class="mi">255</span> <span class="ow">and</span> <span class="n">s8</span><span class="p">(</span><span class="mi">128</span><span class="p">)</span> <span class="o">==</span> <span class="o">-</span><span class="mi">128</span> <span class="ow">and</span> <span class="n">s32</span><span class="p">(</span><span class="mh">0xffffffff</span><span class="p">)</span> <span class="o">==</span> <span class="o">-</span><span class="mi">1</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="k">assert</span> <span class="n">u64</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span> <span class="o">==</span> <span class="mh">0xffffffffffffffff</span> <span class="ow">and</span> <span class="n">s64</span><span class="p">(</span><span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">63</span><span class="p">)</span> <span class="o">==</span> <span class="o">-</span><span class="p">(</span><span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">63</span><span class="p">)</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="k">assert</span> <span class="n">sdiv</span><span class="p">(</span><span class="o">-</span><span class="mi">7</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span> <span class="o">==</span> <span class="o">-</span><span class="mi">3</span> <span class="ow">and</span> <span class="n">smod</span><span class="p">(</span><span class="o">-</span><span class="mi">7</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span> <span class="o">==</span> <span class="o">-</span><span class="mi">1</span> <span class="ow">and</span> <span class="n">sdiv</span><span class="p">(</span><span class="mi">7</span><span class="p">,</span> <span class="o">-</span><span class="mi">2</span><span class="p">)</span> <span class="o">==</span> <span class="o">-</span><span class="mi">3</span> <span class="ow">and</span> <span class="n">smod</span><span class="p">(</span><span class="mi">7</span><span class="p">,</span> <span class="o">-</span><span class="mi">2</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="k">assert</span> <span class="n">shl</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">31</span><span class="p">,</span> <span class="mi">32</span><span class="p">)</span> <span class="o">==</span> <span class="mh">0x80000000</span> <span class="ow">and</span> <span class="n">shl</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">32</span><span class="p">,</span> <span class="mi">32</span><span class="p">)</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">shl</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">40</span><span class="p">,</span> <span class="mi">32</span><span class="p">)</span> <span class="o">==</span> <span class="mi">0</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="k">assert</span> <span class="n">shr</span><span class="p">(</span><span class="mh">0x80000000</span><span class="p">,</span> <span class="mi">31</span><span class="p">,</span> <span class="mi">32</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span> <span class="ow">and</span> <span class="n">shr</span><span class="p">(</span><span class="mh">0x80000000</span><span class="p">,</span> <span class="mi">32</span><span class="p">,</span> <span class="mi">32</span><span class="p">)</span> <span class="o">==</span> <span class="mi">0</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="k">assert</span> <span class="n">sar</span><span class="p">(</span><span class="n">s32</span><span class="p">(</span><span class="mh">0x80000000</span><span class="p">),</span> <span class="mi">31</span><span class="p">,</span> <span class="mi">32</span><span class="p">)</span> <span class="o">==</span> <span class="o">-</span><span class="mi">1</span> <span class="ow">and</span> <span class="n">sar</span><span class="p">(</span><span class="n">s32</span><span class="p">(</span><span class="mh">0x80000000</span><span class="p">),</span> <span class="mi">40</span><span class="p">,</span> <span class="mi">32</span><span class="p">)</span> <span class="o">==</span> <span class="o">-</span><span class="mi">1</span> <span class="ow">and</span> <span class="n">sar</span><span class="p">(</span><span class="mi">5</span><span class="p">,</span> <span class="mi">40</span><span class="p">,</span> <span class="mi">32</span><span class="p">)</span> <span class="o">==</span> <span class="mi">0</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="k">assert</span> <span class="n">f32</span><span class="p">(</span><span class="mf">0.1</span><span class="p">)</span> <span class="o">!=</span> <span class="mf">0.1</span> <span class="ow">and</span> <span class="n">f32</span><span class="p">(</span><span class="mf">0.1</span><span class="p">)</span> <span class="o">==</span> <span class="n">f32</span><span class="p">(</span><span class="n">f32</span><span class="p">(</span><span class="mf">0.1</span><span class="p">))</span> <span class="ow">and</span> <span class="n">f32</span><span class="p">(</span><span class="mf">1e39</span><span class="p">)</span> <span class="o">==</span> <span class="n">math</span><span class="o">.</span><span class="n">inf</span> <span class="ow">and</span> <span class="n">f32</span><span class="p">(</span><span class="o">-</span><span class="mf">1e39</span><span class="p">)</span> <span class="o">==</span> <span class="o">-</span><span class="n">math</span><span class="o">.</span><span class="n">inf</span>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a><span class="k">assert</span> <span class="n">math</span><span class="o">.</span><span class="n">isnan</span><span class="p">(</span><span class="n">f32</span><span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">nan</span><span class="p">))</span>
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="k">assert</span> <span class="n">fdiv</span><span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">)</span> <span class="o">==</span> <span class="n">math</span><span class="o">.</span><span class="n">inf</span> <span class="ow">and</span> <span class="n">fdiv</span><span class="p">(</span><span class="o">-</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">)</span> <span class="o">==</span> <span class="o">-</span><span class="n">math</span><span class="o">.</span><span class="n">inf</span> <span class="ow">and</span> <span class="n">fdiv</span><span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="o">-</span><span class="mf">0.0</span><span class="p">)</span> <span class="o">==</span> <span class="o">-</span><span class="n">math</span><span class="o">.</span><span class="n">inf</span>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="k">assert</span> <span class="n">math</span><span class="o">.</span><span class="n">isnan</span><span class="p">(</span><span class="n">fdiv</span><span class="p">(</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">))</span> <span class="ow">and</span> <span class="n">fdiv</span><span class="p">(</span><span class="mf">6.0</span><span class="p">,</span> <span class="mf">3.0</span><span class="p">)</span> <span class="o">==</span> <span class="mf">2.0</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="k">assert</span> <span class="n">fmod</span><span class="p">(</span><span class="o">-</span><span class="mf">7.0</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">)</span> <span class="o">==</span> <span class="o">-</span><span class="mf">1.0</span> <span class="ow">and</span> <span class="n">math</span><span class="o">.</span><span class="n">isnan</span><span class="p">(</span><span class="n">fmod</span><span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">))</span> <span class="ow">and</span> <span class="n">math</span><span class="o">.</span><span class="n">isnan</span><span class="p">(</span><span class="n">fmod</span><span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">inf</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">))</span>
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="k">assert</span> <span class="n">ftoi</span><span class="p">(</span><span class="o">-</span><span class="mf">2.9</span><span class="p">,</span> <span class="mi">32</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span> <span class="o">==</span> <span class="o">-</span><span class="mi">2</span> <span class="ow">and</span> <span class="n">ftoi</span><span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">nan</span><span class="p">,</span> <span class="mi">32</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">ftoi</span><span class="p">(</span><span class="mf">1e300</span><span class="p">,</span> <span class="mi">64</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span> <span class="o">==</span> <span class="p">(</span><span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">63</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span>
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="k">assert</span> <span class="n">ftoi</span><span class="p">(</span><span class="mf">3e9</span><span class="p">,</span> <span class="mi">32</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span> <span class="o">==</span> <span class="mi">3000000000</span>
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a><span class="k">assert</span> <span class="n">f32_bits</span><span class="p">(</span><span class="mf">1.0</span><span class="p">)</span> <span class="o">==</span> <span class="mh">0x3f800000</span> <span class="ow">and</span> <span class="n">f32_from_bits</span><span class="p">(</span><span class="mh">0x3f800000</span><span class="p">)</span> <span class="o">==</span> <span class="mf">1.0</span> <span class="ow">and</span> <span class="n">f64_bits</span><span class="p">(</span><span class="mf">1.0</span><span class="p">)</span> <span class="o">==</span> <span class="mh">0x3ff0000000000000</span>
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a><span class="n">mem</span><span class="o">.</span><span class="n">configure</span><span class="p">(</span><span class="n">ptr_bits</span><span class="o">=</span><span class="mi">64</span><span class="p">,</span> <span class="n">big_endian</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a><span class="n">mem</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="mh">0x140000000</span><span class="p">,</span> <span class="nb">bytes</span><span class="p">([</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">,</span> <span class="mh">0xff</span><span class="p">,</span> <span class="mh">0xff</span><span class="p">,</span> <span class="mh">0xff</span><span class="p">,</span> <span class="mh">0xff</span><span class="p">]))</span>
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a><span class="k">assert</span> <span class="n">mem</span><span class="o">.</span><span class="n">u32</span><span class="p">[</span><span class="mh">0x140000000</span><span class="p">]</span> <span class="o">==</span> <span class="mh">0x04030201</span> <span class="ow">and</span> <span class="n">mem</span><span class="o">.</span><span class="n">s32</span><span class="p">[</span><span class="mh">0x140000004</span><span class="p">]</span> <span class="o">==</span> <span class="o">-</span><span class="mi">1</span> <span class="ow">and</span> <span class="n">mem</span><span class="o">.</span><span class="n">u8</span><span class="p">[</span><span class="mh">0x140000004</span><span class="p">]</span> <span class="o">==</span> <span class="mi">255</span>
+</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a><span class="n">mem</span><span class="o">.</span><span class="n">u16</span><span class="p">[</span><span class="mh">0x7fff0000</span><span class="p">]</span> <span class="o">=</span> <span class="mh">0x1234</span>
+</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a><span class="k">assert</span> <span class="n">mem</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="mh">0x7fff0000</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span> <span class="o">==</span> <span class="sa">b</span><span class="s2">"</span><span class="se">\x34\x12</span><span class="s2">"</span>
+</span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a><span class="k">try</span><span class="p">:</span>
+</span><span id="__span-0-24"><a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a>    <span class="n">mem</span><span class="o">.</span><span class="n">u8</span><span class="p">[</span><span class="mh">0x10</span><span class="p">];</span> <span class="k">raise</span> <span class="ne">AssertionError</span><span class="p">(</span><span class="s2">"unmapped read must raise"</span><span class="p">)</span>
+</span><span id="__span-0-25"><a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a><span class="k">except</span> <span class="n">Unmapped</span><span class="p">:</span>
+</span><span id="__span-0-26"><a id="__codelineno-0-26" name="__codelineno-0-26" href="#__codelineno-0-26"></a>    <span class="k">pass</span>
+</span><span id="__span-0-27"><a id="__codelineno-0-27" name="__codelineno-0-27" href="#__codelineno-0-27"></a><span class="n">mem</span><span class="o">.</span><span class="n">f80</span><span class="p">[</span><span class="mh">0x7fff0100</span><span class="p">]</span> <span class="o">=</span> <span class="mf">1.5</span>
+</span><span id="__span-0-28"><a id="__codelineno-0-28" name="__codelineno-0-28" href="#__codelineno-0-28"></a><span class="k">assert</span> <span class="nb">len</span><span class="p">(</span><span class="n">mem</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="mh">0x7fff0100</span><span class="p">,</span> <span class="mi">10</span><span class="p">))</span> <span class="o">==</span> <span class="mi">10</span> <span class="ow">and</span> <span class="n">mem</span><span class="o">.</span><span class="n">f80</span><span class="p">[</span><span class="mh">0x7fff0100</span><span class="p">]</span> <span class="o">==</span> <span class="mf">1.5</span>
+</span><span id="__span-0-29"><a id="__codelineno-0-29" name="__codelineno-0-29" href="#__codelineno-0-29"></a><span class="k">assert</span> <span class="n">mem</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="mh">0x7fff0100</span><span class="p">,</span> <span class="mi">10</span><span class="p">)</span> <span class="o">==</span> <span class="p">(</span><span class="mh">0xc000000000000000</span><span class="p">)</span><span class="o">.</span><span class="n">to_bytes</span><span class="p">(</span><span class="mi">8</span><span class="p">,</span> <span class="s2">"little"</span><span class="p">)</span> <span class="o">+</span> <span class="p">(</span><span class="mh">0x3fff</span><span class="p">)</span><span class="o">.</span><span class="n">to_bytes</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="s2">"little"</span><span class="p">)</span>
+</span><span id="__span-0-30"><a id="__codelineno-0-30" name="__codelineno-0-30" href="#__codelineno-0-30"></a><span class="n">mem</span><span class="o">.</span><span class="n">configure</span><span class="p">(</span><span class="n">ptr_bits</span><span class="o">=</span><span class="mi">32</span><span class="p">,</span> <span class="n">big_endian</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+</span><span id="__span-0-31"><a id="__codelineno-0-31" name="__codelineno-0-31" href="#__codelineno-0-31"></a><span class="n">mem</span><span class="o">.</span><span class="n">u32</span><span class="p">[</span><span class="mh">0x1000</span><span class="p">]</span> <span class="o">=</span> <span class="mh">0x01020304</span>
+</span><span id="__span-0-32"><a id="__codelineno-0-32" name="__codelineno-0-32" href="#__codelineno-0-32"></a><span class="k">assert</span> <span class="n">mem</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="mh">0x1000</span><span class="p">,</span> <span class="mi">4</span><span class="p">)</span> <span class="o">==</span> <span class="sa">b</span><span class="s2">"</span><span class="se">\x01\x02\x03\x04</span><span class="s2">"</span> <span class="ow">and</span> <span class="n">mem</span><span class="o">.</span><span class="n">u32</span><span class="p">[</span><span class="mh">0x1_0000_1000</span><span class="p">]</span> <span class="o">==</span> <span class="mh">0x01020304</span>
+</span><span id="__span-0-33"><a id="__codelineno-0-33" name="__codelineno-0-33" href="#__codelineno-0-33"></a><span class="n">a</span> <span class="o">=</span> <span class="n">frame</span><span class="o">.</span><span class="n">slot</span><span class="p">(</span><span class="mi">8</span><span class="p">);</span> <span class="n">b</span> <span class="o">=</span> <span class="n">frame</span><span class="o">.</span><span class="n">slot</span><span class="p">(</span><span class="mi">8</span><span class="p">)</span>
+</span><span id="__span-0-34"><a id="__codelineno-0-34" name="__codelineno-0-34" href="#__codelineno-0-34"></a><span class="k">assert</span> <span class="n">a</span> <span class="o">%</span> <span class="mi">16</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">b</span> <span class="o">!=</span> <span class="n">a</span> <span class="ow">and</span> <span class="n">mem</span><span class="o">.</span><span class="n">u64</span><span class="p">[</span><span class="n">a</span><span class="p">]</span> <span class="o">==</span> <span class="mi">0</span>
+</span><span id="__span-0-35"><a id="__codelineno-0-35" name="__codelineno-0-35" href="#__codelineno-0-35"></a><span class="n">define</span><span class="p">(</span><span class="s2">"G"</span><span class="p">,</span> <span class="mh">0x2000</span><span class="p">);</span> <span class="k">assert</span> <span class="n">addr</span><span class="p">(</span><span class="s2">"G"</span><span class="p">)</span> <span class="o">==</span> <span class="mh">0x2000</span>
+</span><span id="__span-0-36"><a id="__codelineno-0-36" name="__codelineno-0-36" href="#__codelineno-0-36"></a><span class="n">s</span> <span class="o">=</span> <span class="n">cstr</span><span class="p">(</span><span class="sa">b</span><span class="s2">"hi</span><span class="se">\x00</span><span class="s2">"</span><span class="p">);</span> <span class="k">assert</span> <span class="n">mem</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="n">s</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span> <span class="o">==</span> <span class="sa">b</span><span class="s2">"hi</span><span class="se">\x00</span><span class="s2">"</span> <span class="ow">and</span> <span class="n">cstr</span><span class="p">(</span><span class="sa">b</span><span class="s2">"hi</span><span class="se">\x00</span><span class="s2">"</span><span class="p">)</span> <span class="o">==</span> <span class="n">s</span>
+</span><span id="__span-0-37"><a id="__codelineno-0-37" name="__codelineno-0-37" href="#__codelineno-0-37"></a><span class="n">register</span><span class="p">(</span><span class="mh">0x3000</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="n">x</span> <span class="o">+</span> <span class="mi">1</span><span class="p">);</span> <span class="k">assert</span> <span class="n">icall</span><span class="p">(</span><span class="mh">0x3000</span><span class="p">,</span> <span class="mi">41</span><span class="p">)</span> <span class="o">==</span> <span class="mi">42</span>
+</span><span id="__span-0-38"><a id="__codelineno-0-38" name="__codelineno-0-38" href="#__codelineno-0-38"></a><span class="k">def</span><span class="w"> </span><span class="nf">callee</span><span class="p">(</span><span class="n">x</span><span class="p">):</span> <span class="k">return</span> <span class="n">x</span> <span class="o">*</span> <span class="mi">2</span>
+</span><span id="__span-0-39"><a id="__codelineno-0-39" name="__codelineno-0-39" href="#__codelineno-0-39"></a><span class="n">define</span><span class="p">(</span><span class="s2">"callee"</span><span class="p">,</span> <span class="mh">0x4000</span><span class="p">);</span> <span class="k">assert</span> <span class="n">icall</span><span class="p">(</span><span class="mh">0x4000</span><span class="p">,</span> <span class="mi">21</span><span class="p">)</span> <span class="o">==</span> <span class="mi">42</span>
+</span><span id="__span-0-40"><a id="__codelineno-0-40" name="__codelineno-0-40" href="#__codelineno-0-40"></a><span class="n">v</span> <span class="o">=</span> <span class="n">va_start</span><span class="p">((</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">));</span> <span class="k">assert</span> <span class="n">v</span> <span class="o">==</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">]</span>
+</span><span id="__span-0-41"><a id="__codelineno-0-41" name="__codelineno-0-41" href="#__codelineno-0-41"></a><span class="nb">print</span><span class="p">(</span><span class="s2">"ok"</span><span class="p">)</span>
+</span></code></pre></div>
+<p>(Split this script across tests by family; each ends with <code>print("ok")</code> and the Rust side asserts stdout is <code>"ok\n"</code>.) Add <code>the_runtime_file_names_its_api_on_line_one</code>: <code>python_runtime_module().lines().next() == Some(&amp;format!("# fission_rt api {PYTHON_RUNTIME_API}"))</code> (pure Rust, no python3).</p>
+<ul>
+<li>[ ] <strong>Step 2: Run to verify failure.</strong> <code>cargo nextest run -p fission-pcode python_rt</code> → FAIL: <code>python_runtime_module</code> not found.</li>
+<li>[ ] <strong>Step 3: Implement <code>python_rt.py</code></strong> with the names above (standard library only: <code>struct</code>, <code>math</code>, <code>sys</code>). Memory: <code>dict[int page_no, bytearray]</code>, page size 4096. Add <code>python_runtime_module</code> / <code>PYTHON_RUNTIME_API</code> and the re-exports. Register <code>mod python_check; mod python_rt_tests;</code> under <code>#[cfg(test)]</code> in <code>lang/mod.rs</code>.</li>
+<li>[ ] <strong>Step 4: Run.</strong> <code>cargo nextest run -p fission-pcode python_rt</code> → PASS (and the tests print the <code>absent</code> reason, not pass silently, if <code>python3</code> is missing locally). Break one helper (e.g. make <code>sdiv</code> floor), confirm its test fails for that reason, restore.</li>
+<li>[ ] <strong>Step 5: Commit</strong> <code>feat(render): add the fission_rt Python runtime module</code> (stage only the files above).</li>
+</ul>
+<hr />
+<h3 id="task-2-outputlanguagepython-and-the-emitter-skeleton">Task 2: <code>OutputLanguage::Python</code> and the emitter skeleton<a class="headerlink" href="#task-2-outputlanguagepython-and-the-emitter-skeleton" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Modify: <code>crates/fission-midend-core/src/ir/options.rs</code>, <code>crates/fission-pcode/src/render/lang/mod.rs</code>
+- Create: <code>crates/fission-pcode/src/render/lang/python.rs</code>, <code>python_tests.rs</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: Task 1 <code>compile_with_cpython</code>.
+- Produces: <code>OutputLanguage::Python</code> (<code>as_str</code> <code>"python"</code>, last in <code>ALL</code>, <code>ALL: [Self; 4]</code>); <code>pub(crate) struct PythonLimitExceeded(pub &amp;'static str);</code> and <code>pub(super) fn render(hir_tree: &amp;HirFunction, options: &amp;MlilPreviewOptions) -&gt; Result&lt;String, PythonLimitExceeded&gt;</code> in <code>python.rs</code> (always <code>Ok</code> until Task 7). In <code>render_final_surface</code>, the <code>Python</code> arm returns <code>Err(UnsupportedOutputLanguage(Python))</code> and <code>output_language_available(Python)</code> stays <code>false</code> until Task 8.
+- Test helpers in <code>python_tests.rs</code>: copy <code>rust_tests.rs</code>'s builders (<code>int</code>, <code>var</code>, <code>c32</code>, <code>call</code>, <code>run</code>, <code>assign</code>, <code>bin</code>, <code>function</code>) and add <code>fn py(body: Vec&lt;HirStmt&gt;) -&gt; String</code> (renders <code>function(body)</code>, unwraps, and asserts <code>compile_with_cpython(&amp;code)</code> is <code>Ok</code> whenever <code>python3()</code> is <code>Some</code>). <strong>Every later emitter test uses <code>py</code>, so every printed fixture is CPython-compiled (tier a).</strong></p>
+<p>Header the tests pin (for <code>function(...)</code> from <code>rust_tests.rs</code>: <code>f(n: s32, p: *u16) -&gt; s32</code>, locals <code>x: s32</code>, <code>u: u64</code>, 64-bit, little-endian):</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="c1"># Python rendering (fission). Requires fission_rt api 1: fission_cli runtime python --out .</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">fission_rt</span><span class="w"> </span><span class="kn">import</span> <span class="o">*</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="c1"># target: ptr_bits=64 little-endian</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="k">def</span><span class="w"> </span><span class="nf">f</span><span class="p">(</span><span class="n">n</span><span class="p">:</span> <span class="n">s32</span><span class="p">,</span> <span class="n">p</span><span class="p">:</span> <span class="n">ptr</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">s32</span><span class="p">:</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>    <span class="n">x</span><span class="p">:</span> <span class="n">s32</span> <span class="o">=</span> <span class="mi">0</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>    <span class="n">u</span><span class="p">:</span> <span class="n">u64</span> <span class="o">=</span> <span class="mi">0</span>
+</span></code></pre></div>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests</strong> in <code>python_tests.rs</code>:</li>
+<li><code>the_header_names_the_runtime_api_and_target</code>: the four header lines above, exactly, at the top of <code>py(vec![HirStmt::Return(Some(var("n")), …)])</code>; <code>options.is_big_endian = true</code> prints <code>big-endian</code>; <code>is_64bit: false</code> prints <code>ptr_bits=32</code>.</li>
+<li><code>locals_are_declared_with_their_type_and_zero</code>: contains <code>"    x: s32 = 0\n    u: u64 = 0\n"</code>.</li>
+<li><code>names_that_collide_with_python_or_the_runtime_get_an_underscore</code>: a local named <code>lambda</code> and one named <code>mem</code> and one named <code>_first3</code>, assigned and returned, print as <code>lambda_</code>, <code>mem_</code>, <code>_first3_</code>, and <code>mem.</code> (the runtime) is untouched.</li>
+<li><code>callees_are_listed_and_addresses_defined</code>: calls to <code>h</code> and <code>g</code> with <code>options.global_names = {0x401000: "g"}</code> print <code># extern def g() -&gt; s32</code>, <code># extern def h() -&gt; s32</code>, <code>define("g", 0x401000)</code> before the <code>def</code>, names sorted, each once, and no <code>define</code> for <code>h</code> (address unknown).</li>
+<li><code>calls_are_bare_names_in_order</code>: <code>run("a"); run("b")</code> prints <code>a()\n    b()\n</code>.</li>
+<li><code>if_else_and_return</code>: <code>if n != 0 { return 1 } else { return 2 }</code> prints <code>if n != 0:</code>, <code>return 1</code>, <code>else:</code>, <code>return 2</code>.</li>
+<li><code>a_non_void_function_without_a_final_return_returns_zero_marked</code>: ends with <code>return 0  # fission: no value in C</code>.</li>
+<li><code>output_is_deterministic</code>: <code>py(body) == py(body)</code> for a body with two callees and two globals.</li>
+<li>[ ] <strong>Step 2: Run</strong> <code>cargo nextest run -p fission-pcode python_</code> → FAIL (<code>python</code> module missing).</li>
+<li>[ ] <strong>Step 3: Implement.</strong> (Expressions in this task: <code>Var</code>, <code>Const</code>, <code>Call</code>, and comparisons of operands already in range; Task 3 completes the integer model.) Add the enum variant (update every exhaustive <code>match</code> the compiler reports; <code>fission-cli</code> matches use <code>!= C</code> and need no change unless the compiler says so). Implement <code>python.rs</code> header, names, parameters/return annotations (type spelling: <code>Int{bits,signed}</code> → <code>s&lt;bits&gt;</code>/<code>u&lt;bits&gt;</code>, <code>Ptr</code> → <code>ptr</code>, <code>Float{32|64|80}</code> → <code>f32|f64|f80</code>, <code>Bool</code> → <code>bool</code>, <code>Agg</code> → <code>bytes</code>), locals, statements (<code>Assign</code> to a plain variable, <code>Expr</code>, <code>Return</code>, <code>If</code>, <code>Block</code>, <code>StrayJump</code> as <code># fission: stray &lt;kind&gt;</code> comment), expressions <code>Var</code>, <code>Const</code>, <code>Call</code> (bare name, arguments converted to parameter types). Global and callee addresses: invert <code>options.global_names</code> (smallest address on duplicate names). Output text via <code>walk::Out</code> with 4-space indentation (<code>Out::indent</code> already indents by one level; confirm its width and use 4 spaces for Python).</li>
+<li>[ ] <strong>Step 4: Run</strong> → PASS. <code>cargo nextest run -p fission-midend-core</code> (the <code>language_names_round_trip…</code> test now covers <code>python</code>) and <code>cargo nextest run -p fission-pcode lang::</code> → PASS (<code>a_language_this_build_cannot_print_is_an_error_not_c</code> passes with Python reported unavailable).</li>
+<li>[ ] <strong>Step 5: Commit</strong> <code>feat(render): add OutputLanguage::Python and the Python emitter skeleton</code>.</li>
+</ul>
+<hr />
+<h3 id="task-3-integer-semantics">Task 3: Integer semantics<a class="headerlink" href="#task-3-integer-semantics" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Modify <code>python.rs</code>; Test <code>python_tests.rs</code>.</p>
+<p><strong>Interfaces:</strong> Consumes <code>types::{TypeEnv, Scalar, Arith, arith, promote, wrap_constant, bits_view}</code> exactly as <code>rust.rs</code> does. Produces an internal expression value carrying <code>(text, ty: Scalar, in_range: bool, atomic: bool)</code>; <code>in_range == false</code> means "congruent mod 2ⁿ but not yet wrapped" (spec §2).</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests</strong> (all through <code>py</code>; <code>n: s32</code>, <code>x: s32</code>, <code>u: u64</code>, <code>m: s32</code> added as a param where needed):</li>
+<li><code>a_wrap_chain_is_wrapped_once</code>: <code>x = (n + 1) * 3</code> → <code>x = s32((n + 1) * 3)</code>.</li>
+<li><code>a_value_already_in_range_is_not_wrapped</code>: <code>x = n</code> → <code>x = n</code>.</li>
+<li><code>comparisons_wrap_their_operands_first</code>: <code>if n + 1 &lt; 10</code> → <code>if s32(n + 1) &lt; 10:</code>.</li>
+<li><code>unsigned_arithmetic_wraps_unsigned</code>: <code>u = u + 1</code> → <code>u = u64(u + 1)</code>.</li>
+<li><code>signed_division_and_remainder_truncate</code>: <code>x = n / 3</code> → <code>x = sdiv(n, 3)</code>; <code>x = (n + 1) % 3</code> → <code>x = smod(s32(n + 1), 3)</code>.</li>
+<li><code>unsigned_division_uses_floor_ops_on_in_range_values</code>: <code>u = u / 3</code> → <code>u = u // 3</code>; <code>u % 3</code> → <code>u % 3</code>.</li>
+<li><code>constant_in_range_shifts_print_plain</code>: <code>x = n &lt;&lt; 3</code> → <code>x = s32(n &lt;&lt; 3)</code>; <code>x = n &gt;&gt; 3</code> (Sar) → <code>x = n &gt;&gt; 3</code>; <code>Shr</code> of <code>n</code> by 3 → <code>x = s32(u32(n) &gt;&gt; 3)</code>.</li>
+<li><code>variable_and_over_wide_shifts_use_helpers</code>: <code>x = n &lt;&lt; m</code> → <code>x = s32(shl(n, m, 32))</code>; <code>Sar</code> by 40 → <code>x = sar(n, 40, 32)</code>; <code>Shr</code> by <code>m</code> → <code>x = s32(shr(u32(n), m, 32))</code>.</li>
+<li><code>unary_minus_and_not_wrap_lazily</code>: <code>x = -n</code> → <code>x = s32(-n)</code>; <code>x = ~n</code> → <code>x = s32(~n)</code>; <code>if !n</code> (<code>HirUnaryOp::Not</code> on an integer) → <code>if n == 0:</code>.</li>
+<li><code>widening_and_narrowing_casts</code>: <code>u = (u64)n</code> → <code>u = u64(n)</code>; <code>x = (s32)(u8)n</code> → <code>x = u8(n)</code>.</li>
+<li><code>select_and_logical_operators</code>: <code>x = n ? 1 : 2</code> → <code>x = 1 if n != 0 else 2</code>; <code>if n &amp;&amp; m</code> → <code>if n != 0 and m != 0:</code>.</li>
+<li><code>an_overflowing_constant_prints_in_range</code>: <code>Const(-1, u32)</code> assigned to a <code>u32</code> → <code>0xffffffff</code> (same base rule as <code>rust.rs</code>'s <code>literal</code>).</li>
+<li>[ ] <strong>Step 2: Run</strong> <code>cargo nextest run -p fission-pcode python_</code> → the new tests FAIL.</li>
+<li>[ ] <strong>Step 3: Implement</strong> the expression model: wrap at assignment/argument/store/return/compare/branch; wrap operands first for <code>/ % &gt;&gt; compare</code>, conversions, int→float and boolean tests; helpers per spec §2. Truthiness tests print <code>!= 0</code> on integers, the bare expression on <code>bool</code>.</li>
+<li>[ ] <strong>Step 4: Run</strong> → PASS. Break the lazy rule (wrap inside the chain), confirm <code>a_wrap_chain_is_wrapped_once</code> fails, restore.</li>
+<li>[ ] <strong>Step 5: Commit</strong> <code>feat(render): exact integer semantics in the Python emitter</code>.</li>
+</ul>
+<hr />
+<h3 id="task-4-float-semantics">Task 4: Float semantics<a class="headerlink" href="#task-4-float-semantics" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Modify <code>python.rs</code>; Test <code>python_tests.rs</code>.</p>
+<p><strong>Interfaces:</strong> Consumes Task 3's expression value; float constants decoded the way <code>rust.rs</code> decodes them.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests</strong> (<code>a</code>, <code>b</code>: <code>f32</code> params; <code>d</code>, <code>e</code>: <code>f64</code>; <code>t</code>: x87 <code>Float{80}</code> local):</li>
+<li><code>every_f32_operation_rounds</code>: <code>a = (a + b) * b</code> → <code>a = f32(f32(a + b) * b)</code>.</li>
+<li><code>f64_arithmetic_is_plain_float</code>: <code>d = d + e</code> → <code>d = d + e</code>.</li>
+<li><code>division_by_a_variable_returns_ieee_results</code>: <code>d = d / e</code> → <code>d = fdiv(d, e)</code>; <code>d = d / 2.0</code> → <code>d = d / 2.0</code>.</li>
+<li><code>float_remainder_is_c_fmod</code>: → <code>fmod(d, e)</code>.</li>
+<li><code>float_to_int_truncates_with_the_p_code_rule</code>: <code>x = (s32)d</code> → <code>x = ftoi(d, 32, True)</code>.</li>
+<li><code>int_to_float_wraps_first</code>: <code>d = (f64)(n + 1)</code> → <code>d = float(s32(n + 1))</code>.</li>
+<li><code>bit_reinterpretation_uses_helpers</code>: a same-width int↔float view prints <code>f32_from_bits(...)</code> / <code>f64_bits(...)</code>.</li>
+<li><code>x87_values_are_annotated</code>: local <code>t</code> declared <code>t: f80 = 0.0  # x87 80-bit held as f64</code>.</li>
+<li>[ ] <strong>Step 2: Run</strong> → FAIL.</li>
+<li>[ ] <strong>Step 3: Implement</strong> per spec §3.</li>
+<li>[ ] <strong>Step 4: Run</strong> → PASS; break <code>f32</code> rounding of the inner op, confirm <code>every_f32_operation_rounds</code> fails, restore.</li>
+<li>[ ] <strong>Step 5: Commit</strong> <code>feat(render): exact float semantics in the Python emitter</code>.</li>
+</ul>
+<hr />
+<h3 id="task-5-memory-pointers-globals-literals-indirect-and-variadic-calls">Task 5: Memory, pointers, globals, literals, indirect and variadic calls<a class="headerlink" href="#task-5-memory-pointers-globals-literals-indirect-and-variadic-calls" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Modify <code>python.rs</code>; Test <code>python_tests.rs</code>.</p>
+<p><strong>Interfaces:</strong> Consumes runtime names from Task 1 (<code>mem.&lt;view&gt;</code>, <code>ptr</code>, <code>frame.slot</code>, <code>addr</code>, <code>cstr</code>, <code>icall</code>, <code>va_start</code>), <code>common::decode_string_literal</code>, <code>fission_midend_core::labels::is_transfer_through_pointer</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests</strong> (<code>p: *u16</code>):</li>
+<li><code>loads_and_stores_name_their_width</code>: <code>x = *(u16*)(p + 8 bytes)</code> (<code>PtrOffset{offset: 8}</code> + <code>Load u16</code>) → <code>x = mem.u16[p + 8]</code>; <code>*p = x</code> (store <code>u16</code>) → <code>mem.u16[p] = u16(x)</code>; <code>s32</code>, <code>u64</code>, <code>f64</code>, <code>ptr</code> and <code>bool</code> loads print <code>mem.s32[…]</code>, <code>mem.u64[…]</code>, <code>mem.f64[…]</code>, <code>mem.ptr[…]</code>, <code>mem.bool[…]</code>.</li>
+<li><code>pointer_arithmetic_scales_by_stride</code>: <code>p + 1</code> on <code>*u16</code> assigned to a <code>ptr</code> local <code>q</code> → <code>q = ptr(p + 2)</code>.</li>
+<li><code>store_binds_the_address_first_when_both_sides_have_effects</code>: <code>*(u16*)g() = h()</code> → <code>_a1 = g()</code> then <code>mem.u16[_a1] = u16(h())</code>; and with only one side effectful, no temporary.</li>
+<li><code>field_and_index_keep_names_as_comments</code>: <code>FieldAccess{field_name: "len", offset: 16, ty: u32}</code> on <code>p</code> → <code>mem.u32[p + 16]  # -&gt;len</code>.</li>
+<li><code>aggregate_copy_reads_bytes</code>: <code>AggregateCopy{src: p, size: 24}</code> assigned to an aggregate local → <code>mem.read(p, 24)</code>; assigned through a pointer → <code>mem.write(q, mem.read(p, 24))</code>.</li>
+<li><code>address_taken_locals_live_in_a_frame_slot</code>: <code>g(&amp;x)</code> → top of body <code>x = frame.slot(4)</code> (and no <code>x: s32 = 0</code> line), call <code>g(x)</code>, and <code>x = 5</code> elsewhere → <code>mem.s32[x] = 5</code>; a local never address-taken stays a plain variable.</li>
+<li><code>aggregate_locals_accessed_by_field_live_in_a_frame_slot</code>: a <code>NirType</code> aggregate local with a field store → <code>frame.slot(&lt;size&gt;)</code> and <code>mem.&lt;view&gt;[loc + &lt;offset&gt;] = …</code>.</li>
+<li><code>globals_are_listed_defined_and_read_through_their_address</code>: with <code>options.global_names = {0x404010: "G"}</code>, a read of global <code>G: u32</code> prints <code># extern G: u32</code> and <code>define("G", 0x404010)</code> in the header, and <code>mem.u32[addr("G")]</code> in the body; <code>&amp;G</code> → <code>addr("G")</code>.</li>
+<li><code>string_literals_keep_every_byte</code>: a literal decoding to <code>b"a\"\\\x001\xc3\xa9\x00"</code> prints <code>cstr(b"a\"\\\x001\xc3\xa9\x00")</code> (NUL always <code>\x00</code>).</li>
+<li><code>indirect_calls_use_icall</code>: a call whose target <code>is_transfer_through_pointer</code> with pointer arg <code>p</code> and one argument → <code>icall(p, …)</code>.</li>
+<li><code>variadic_definitions_take_star_va</code>: <code>variadic_fixed_arity = Some(1)</code> → <code>def f(n: s32, *va) -&gt; s32:</code>; <code>VaStart</code> → <code>&lt;va_list&gt; = va_start(va)</code>.</li>
+<li><code>calls_loads_and_stores_keep_their_count_and_order</code>: port <code>rust_tests.rs::calls_keep_their_count_and_order_against_the_c_print</code> (same body, same assertion against the C print's call order) and extend it to count <code>mem.</code> subscript reads and writes against the tree's loads and stores (<code>common::for_each_expr_in_function</code>).</li>
+<li>[ ] <strong>Step 2: Run</strong> → FAIL.</li>
+<li>[ ] <strong>Step 3: Implement</strong> per spec §4. Address-taken set: <code>AddressOfLocal</code> names plus non-pointer aggregate locals the body indexes or field-accesses (as <code>rust.rs</code> decides around its <code>FieldAccess</code>/<code>Index</code> arms).</li>
+<li>[ ] <strong>Step 4: Run</strong> → PASS; remove the address temporary, confirm the store-order test fails, restore.</li>
+<li>[ ] <strong>Step 5: Commit</strong> <code>feat(render): memory, globals and calls in the Python emitter</code>.</li>
+</ul>
+<hr />
+<h3 id="task-6-structured-control-flow">Task 6: Structured control flow<a class="headerlink" href="#task-6-structured-control-flow" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Modify <code>python.rs</code>; Test <code>python_tests.rs</code>.</p>
+<p><strong>Interfaces:</strong> Consumes <code>walk::{Stmt, LoopKind, Case, ScopeId}</code>. Produces <code>fn needs_state_machine(lowered: &amp;[Stmt]) -&gt; bool</code> used by Task 7: true when a <code>break</code>/<code>continue</code> targets a scope that is neither the innermost loop nor reachable by the flag forms below.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests:</strong></li>
+<li><code>while_loops_print_directly</code>: <code>while (x &lt; 10) { x = x + 1 }</code> → <code>while x &lt; 10:</code> / <code>x = s32(x + 1)</code>.</li>
+<li><code>a_for_without_continue_ends_its_body_with_the_update</code>.</li>
+<li><code>a_for_with_continue_keeps_update_and_condition_once</code>: exact block:
+    <div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>    <span class="n">_first1</span> <span class="o">=</span> <span class="kc">True</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>    <span class="k">while</span> <span class="kc">True</span><span class="p">:</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>        <span class="k">if</span> <span class="ow">not</span> <span class="n">_first1</span><span class="p">:</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>            <span class="n">x</span> <span class="o">=</span> <span class="n">s32</span><span class="p">(</span><span class="n">x</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>        <span class="n">_first1</span> <span class="o">=</span> <span class="kc">False</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>        <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="n">x</span> <span class="o">&lt;</span> <span class="mi">10</span><span class="p">):</span>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>            <span class="k">break</span>
+</span></code></pre></div>
+    and the update text occurs once in the output.</li>
+<li><code>a_do_while_with_continue_still_tests_the_condition</code>: <code>while True:</code> / <code>if not _first1 and not (x &lt; 10):</code> / <code>break</code> / <code>_first1 = False</code>; without <code>continue</code>: body then <code>if not (x &lt; 10):</code> / <code>break</code>.</li>
+<li><code>a_break_out_of_two_loops_uses_a_flag</code>: <code>_brk1 = True</code> / <code>break</code> inside, <code>if _brk1:</code> / <code>break</code> right after the inner loop, <code>_brk1 = False</code> before it.</li>
+<li><code>a_switch_is_a_match</code>: cases <code>1|2</code>, <code>3</code>, default → <code>match n:</code> / <code>case 1 | 2:</code> / <code>case 3:</code> / <code>case _:</code>; a scrutinee with a call binds <code>_sw1 = g()</code> first and matches <code>_sw1</code>.</li>
+<li><code>switch_fall_through_runs_following_bodies_once</code>: port the shape of <code>rust_tests.rs::switch_fall_through_is_a_cascade_of_labeled_blocks</code>; assert each case body's call appears once and in order.</li>
+<li><code>a_mid_case_break_leaves_only_the_switch</code>: a <code>Break(switch_id)</code> inside an <code>if</code> in a case, within an outer loop → the <code>match</code> is inside a one-shot <code>while True:</code> that ends with <code>break</code>, and the outer loop is unaffected.</li>
+<li><code>tangled_exits_ask_for_the_state_machine</code>: <code>needs_state_machine</code> is true for a <code>continue</code> of an outer loop from inside an inner loop's switch.</li>
+<li>[ ] <strong>Step 2: Run</strong> → FAIL.</li>
+<li>[ ] <strong>Step 3: Implement</strong> per spec §5.</li>
+<li>[ ] <strong>Step 4: Run</strong> → PASS; drop the flag guard on the update, confirm the <code>for</code>/<code>continue</code> test fails, restore.</li>
+<li>[ ] <strong>Step 5: Commit</strong> <code>feat(render): structured control flow in the Python emitter</code>.</li>
+</ul>
+<hr />
+<h3 id="task-7-state-machine-cpython-limits-and-the-refusal-error">Task 7: State machine, CPython limits, and the refusal error<a class="headerlink" href="#task-7-state-machine-cpython-limits-and-the-refusal-error" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Modify <code>python.rs</code>, <code>lang/mod.rs</code>, <code>crates/fission-pcode/src/midend/orchestrate.rs</code>, <code>lang/tests.rs</code>; Test <code>python_tests.rs</code>.</p>
+<p><strong>Interfaces:</strong>
+- Consumes <code>flatten::{has_goto, flatten, Machine, Block, Exit}</code>, Task 6 <code>needs_state_machine</code>.
+- Produces in <code>lang/mod.rs</code>: <code>pub enum RenderSurfaceError { Unsupported(UnsupportedOutputLanguage), PythonLimit(&amp;'static str) }</code> (<code>Display</code>, <code>Error</code>), <code>render_final_surface</code> now returns <code>Result&lt;_, RenderSurfaceError&gt;</code>; re-export it next to <code>UnsupportedOutputLanguage</code>. In <code>orchestrate.rs:719-721</code>: <code>Unsupported</code> keeps <code>MlilPreviewError::UnsupportedPattern("output language not available")</code>, <code>PythonLimit(reason)</code> maps to <code>MlilPreviewError::UnsupportedPattern(reason)</code>.
+- Limits in <code>python.rs</code>: <code>const MAX_INDENT_LEVELS: usize = 90; const MAX_LOOP_NESTING: usize = 18; const MAX_PAREN_DEPTH: usize = 150;</code> measured on the produced text (paren depth skipping the contents of <code>b"…"</code> literals and comments). Reasons: <code>"python: block nesting exceeds CPython's limit"</code>, <code>"python: expression nesting exceeds CPython's limit"</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests:</strong></li>
+<li><code>a_forward_goto_prints_a_state_machine</code>: port the bodies of <code>rust_tests.rs::a_forward_goto_…</code> and <code>a_backward_goto_…</code>; output contains <code>_state = 0</code>, <code>while True:</code>, <code>match _state:</code>, <code>case 0:</code>; every call once, in order.</li>
+<li><code>the_state_machine_falls_off_with_the_zero_return</code>: the <code>FallOff</code> block of a non-void function returns <code>0  # fission: no value in C</code>.</li>
+<li><code>deep_loop_nesting_falls_back_to_the_state_machine</code>: 25 nested <code>while</code> loops → output contains <code>match _state:</code> and compiles (via <code>py</code>).</li>
+<li><code>an_expression_too_deep_for_cpython_is_refused</code>: an <code>Add</code> chain nested 200 deep on the right (<code>n + (n + (…))</code>) → <code>python::render</code> returns <code>Err(PythonLimitExceeded("python: expression nesting exceeds CPython's limit"))</code>.</li>
+<li>In <code>lang/tests.rs</code>, update <code>a_language_this_build_cannot_print_is_an_error_not_c</code> to expect <code>Err(RenderSurfaceError::Unsupported(UnsupportedOutputLanguage(language)))</code>.</li>
+<li>[ ] <strong>Step 2: Run</strong> → FAIL.</li>
+<li>[ ] <strong>Step 3: Implement</strong>: structured form unless <code>has_goto</code> or <code>needs_state_machine</code>; check limits; on a block-nesting failure retry as the state machine; on any remaining failure return the error.</li>
+<li>[ ] <strong>Step 4: Run</strong> <code>cargo nextest run -p fission-pcode lang::</code> and <code>cargo check -p fission-decompiler -p fission-cli</code> → PASS. Raise <code>MAX_LOOP_NESTING</code> to 30, confirm the deep-nesting test now fails in <code>compile_with_cpython</code> (proves the limit is real), restore.</li>
+<li>[ ] <strong>Step 5: Commit</strong> <code>feat(render): goto state machine and CPython limit refusal for Python</code>.</li>
+</ul>
+<hr />
+<h3 id="task-8-turn-python-on-end-to-end-lang-python">Task 8: Turn Python on end to end (<code>--lang python</code>)<a class="headerlink" href="#task-8-turn-python-on-end-to-end-lang-python" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Modify <code>lang/mod.rs</code>, <code>lang/tests.rs</code>, <code>crates/fission-cli/src/cli/args/decomp.rs:68</code>, <code>crates/fission-cli/src/cli/mcp/tools.rs:74</code>, <code>docs/schemas/cli-decomp-data.v1.schema.json:56,166</code>, <code>docs/CLI.md</code> (the <code>--lang</code> section near line 1360), <code>crates/fission-pcode/src/render/AGENTS.md</code> (layout row for <code>lang</code>).</p>
+<p><strong>Interfaces:</strong> Consumes everything above. Produces the public surface.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests:</strong></li>
+<li><code>lang/tests.rs::explicit_vector_types_…</code>: add <code>OutputLanguage::Python</code> to the refused list.</li>
+<li><code>python_tests.rs::the_python_backend_is_selected_by_the_render_options</code>: <code>render_final_surface</code> with <code>output_language: Python</code> returns <code>Ok</code> code starting with <code># Python rendering (fission)</code> and no line mappings.</li>
+<li>A <code>fission-cli</code> integration test (in the file that covers <code>--lang rust</code>; find it with <code>grep -rn "\"--lang\"" crates/fission-cli/tests</code>): <code>decomp &lt;fixture&gt; --addr &lt;entry&gt; --lang python --json</code> → row has <code>"code_language": "python"</code> and <code>code</code> starting with the header; schema validation of the envelope passes.</li>
+<li>[ ] <strong>Step 2: Run</strong> → FAIL.</li>
+<li>[ ] <strong>Step 3: Implement</strong>: <code>output_language_available</code> includes <code>Python</code>; the <code>render_final_surface</code> arm calls <code>python::render(hir_tree, options)</code> mapping <code>PythonLimitExceeded(r)</code> to <code>RenderSurfaceError::PythonLimit(r)</code>; add <code>"python"</code> to the CLI <code>value_parser</code>, the MCP enum and description ("C (or Go/Rust/Python with <code>lang</code>)"), both schema enums; document in <code>docs/CLI.md</code>: <code>--lang &lt;c|go|rust|python&gt;</code>, what Python spells out (lazy wrapping helpers, <code>mem</code>, state machine), the header line, <code>fission_cli runtime python</code>, the x87 note, the <code>ftoi</code> rule, and that Python output is never executed by Fission.</li>
+<li>[ ] <strong>Step 4: Run</strong> <code>cargo nextest run -p fission-pcode lang::</code>, <code>cargo test -p fission-cli</code>, <code>cargo test --doc -p fission-pcode</code> → PASS.</li>
+<li>[ ] <strong>Step 5: Commit</strong> <code>feat(cli): --lang python</code>.</li>
+</ul>
+<hr />
+<h3 id="task-9-fission_cli-runtime-python">Task 9: <code>fission_cli runtime python</code><a class="headerlink" href="#task-9-fission_cli-runtime-python" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>crates/fission-cli/src/cli/runtime.rs</code>, <code>docs/schemas/cli-runtime-data.v1.schema.json</code>, a test module in <code>crates/fission-cli/tests/integration/</code> (<code>runtime_cli.rs</code>, registered in <code>tests/integration/main.rs</code>)
+- Modify: every registry <code>skill</code> appears in — <code>cli/args/mod.rs</code> (both command enums near lines 99 and 820, the command-name list near 2005, the name mapping near 2172, the parse near 2562, the test near 2628), <code>cli/oneshot/mod.rs:247</code> dispatch, <code>cli/contract/capabilities.rs</code> (<code>CommandSemantics { name: "runtime", category: "knowledge", effects: &amp;["read", "write"], feature_gate: None }</code>), <code>cli/args/ignored_flags.rs:90</code> (<code>RAW_LOAD_ONLY</code> list), <code>cli/contract/schema.rs</code> (<code>"runtime" =&gt; include_str!(…cli-runtime-data.v1.schema.json)</code>), <code>cli/mod.rs</code> (<code>pub mod runtime;</code>), <code>docs/CLI.md</code>.</p>
+<p><strong>Interfaces:</strong>
+- Consumes <code>fission_decompiler::{python_runtime_module, PYTHON_RUNTIME_API}</code>.
+- Produces <code>pub struct RuntimeArgs { pub language: RuntimeLanguage, pub out: Option&lt;PathBuf&gt;, pub force: bool, pub json: bool }</code> (<code>#[derive(clap::ValueEnum)] pub enum RuntimeLanguage { Python }</code>), <code>pub fn run_runtime(args: &amp;RuntimeArgs) -&gt; anyhow::Result&lt;()&gt;</code>. JSON data: <code>{ "language": "python", "api": 1, "path": string | null, "written": bool }</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests</strong> in <code>runtime_cli.rs</code>:</li>
+<li><code>runtime_python_prints_the_embedded_module</code>: stdout of <code>fission_cli runtime python</code> equals <code>python_runtime_module()</code> byte for byte.</li>
+<li><code>runtime_python_out_dir_writes_fission_rt_py</code>: <code>--out &lt;tmpdir&gt;</code> creates <code>&lt;tmpdir&gt;/fission_rt.py</code> with the module; <code>--out &lt;tmpdir&gt;/x.py</code> writes <code>x.py</code>.</li>
+<li><code>runtime_python_refuses_to_replace_a_different_file_without_force</code>: pre-existing different content → non-zero exit, file unchanged; with <code>--force</code> → replaced; identical content → success, <code>written: false</code> in <code>--json</code>.</li>
+<li><code>runtime_python_json_matches_its_schema</code>: <code>--json</code> envelope validates against <code>cli-runtime-data.v1.schema.json</code> (use the helper the other <code>*_cli.rs</code> schema tests use).</li>
+<li>[ ] <strong>Step 2: Run</strong> <code>cargo test -p fission-cli runtime</code> → FAIL.</li>
+<li>[ ] <strong>Step 3: Implement</strong> <code>runtime.rs</code> modeled on <code>cli/skill.rs</code> (stdout default; <code>--out</code> file/dir; <code>--force</code>). Register it in every location above; <code>docs_command_drift_cli.rs</code>, <code>schema_capabilities_cli.rs</code> and the capabilities tests fail until each is done.</li>
+<li>[ ] <strong>Step 4: Run</strong> <code>cargo test -p fission-cli</code> → PASS; smoke <code>target/…/fission_cli runtime python | head -1</code> → <code># fission_rt api 1</code>.</li>
+<li>[ ] <strong>Step 5: Commit</strong> <code>feat(cli): fission_cli runtime python writes the fission_rt module</code>.</li>
+</ul>
+<hr />
+<h3 id="task-10-whole-change-verification">Task 10: Whole-change verification<a class="headerlink" href="#task-10-whole-change-verification" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> none new; PR description.</p>
+<ul>
+<li>[ ] <strong>Step 1: L0.</strong> <code>cargo fmt --all --check</code>; <code>cargo clippy --workspace --all-targets --locked -- -D warnings -A clippy::style -A clippy::complexity</code>; <code>scripts/check/owner_boundaries.sh</code>; <code>scripts/check/pass_gate_patterns.sh</code>; <code>python3 scripts/check/crate_layout.py</code> (no new findings). All clean.</li>
+<li>[ ] <strong>Step 2: L1.</strong> <code>cargo nextest run -p fission-midend-core -p fission-pcode -p fission-decompiler</code>; <code>cargo test -p fission-cli</code>; <code>cargo test --doc -p fission-pcode</code>; <code>FISSION_REQUIRE_TEST_INPUTS=1 cargo nextest run -p fission-pcode python</code> (proves the CPython tiers actually ran). All pass.</li>
+<li>[ ] <strong>Step 3: C unchanged.</strong> Build <code>cargo build --profile quick-release -p fission-cli</code> on <code>main</code> and on the branch; <code>freshbench sweep run &lt;sample-m1&gt;</code> with each (<code>--label before</code> / <code>--label after</code>), <code>freshbench sweep diff runs/before runs/after</code> → zero output-hash changes. If FreshBench is not available in the session, say so in the PR under "Not run" and instead diff <code>decomp --all</code> C output of two binaries between the two builds (must be identical).</li>
+<li>[ ] <strong>Step 4: Real-binary smoke (reported, not a gate).</strong> On two binaries (one x86-64, one x86): <code>decomp --all --lang python --json</code>; for every row, <code>compile()</code> the <code>code</code> with CPython (never execute it). Report: rows, compiled OK, refused (by reason), printed as a state machine (rows containing <code>match _state:</code>), as plain numbers.</li>
+<li>[ ] <strong>Step 5: Update the PR</strong> (fission-systems/Fission#2565, or a new draft PR if the owner wants code separate from the design) following <code>.github/pull_request_template.md</code>: Change Type "CLI / JSON contract" + "Decompiler … (render)"; Validation with the commands and outputs above; Correctness Evidence <code>n/a</code> (new syntax, mechanical evidence only); Benchmark Impact: the C-unchanged result from Step 3.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

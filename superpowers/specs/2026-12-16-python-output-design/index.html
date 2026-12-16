@@ -1,0 +1,2439 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/superpowers/specs/2026-12-16-python-output-design/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Python output language (--lang python) — design - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#python-output-language-lang-python-design" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Python output language (--lang python) — design
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../SEMANTIC_FUZZ/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Semantic fuzzing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../changelog/v1.2.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BENCHMARK_MICRO/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microbenchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../SEMANTIC_FUZZ/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Semantic fuzzing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../RELEASE_DOWNSTREAM/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release downstream (한국어)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#intent" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Intent
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#goals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Goals
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#non-goals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Non-goals
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#anti-goals-failure-even-if-it-works" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Anti-goals (failure even if it "works")
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#constraints" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Constraints
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#approaches-considered" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Approaches considered
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-design" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The design
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The design">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#1-shape-of-the-output" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Shape of the output
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#2-integers-where-to-wrap" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Integers: where to wrap
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#3-floats" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Floats
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#4-memory-and-pointers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Memory and pointers
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#5-control-flow" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Control flow
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-cpython-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. CPython limits
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#7-the-runtime-fission_rt" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. The runtime (fission_rt)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#8-testing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. Testing
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#left-to-the-builder" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Left to the builder
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#owner-decisions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Owner decisions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#calls-made-in-this-revision-for-the-owner-to-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Calls made in this revision (for the owner to check)
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="python-output-language-lang-python-design">Python output language (<code>--lang python</code>) — design<a class="headerlink" href="#python-output-language-lang-python-design" title="Permanent link">&para;</a></h1>
+<p><strong>Date:</strong> 2026-12-16 · <strong>Status:</strong> approved by the owner 2026-12-16; corrected with the implementation plan (<code>docs/superpowers/plans/2026-12-16-python-output.md</code>)
+<strong>Related:</strong> ADR 0015 (one output surface), ADR 0011 (presentation contract),
+ADR 0021 / 0026 (execution-engine limits), <code>docs/CLI.md</code> <code>--lang</code>,
+<code>crates/fission-pcode/src/render/lang/</code> (the C, Go and Rust backends)</p>
+<h2 id="intent">Intent<a class="headerlink" href="#intent" title="Permanent link">&para;</a></h2>
+<p>Add Python as a fourth output syntax next to C, Go and Rust. The owner wants
+the Python print to serve two uses at once:</p>
+<ol>
+<li><strong>Reading.</strong> Analysts who are more at home in Python get a print of the
+   same structured tree they can follow without C's casts and pointer syntax.</li>
+<li><strong>Running.</strong> The printed function runs under a stock CPython 3.10+ and
+   computes what the C print computes, given memory contents and the external
+   functions it calls, which the caller supplies.</li>
+</ol>
+<p>The owner picked <strong>approach A</strong> (below): exact semantics, with the noise
+Python would otherwise need (masking, signed division, raw memory) hidden
+behind short, named runtime helpers.</p>
+<p>Like Go and Rust, this is <em>syntax only</em>: it prints the tree Fission already
+recovered from a native binary. It does not recover Python source from
+<code>.pyc</code> or CPython bytecode.</p>
+<h2 id="goals">Goals<a class="headerlink" href="#goals" title="Permanent link">&para;</a></h2>
+<ul>
+<li><code>fission_cli decomp &lt;bin&gt; --addr &lt;a&gt; --lang python</code> (and <code>--all</code>, <code>--json</code>,
+  the MCP <code>decompile</code> tool's <code>lang</code>) prints a Python function.</li>
+<li>Same tree, same effects: every call, load and store of the C print appears
+  exactly once <strong>in the printed text</strong>, and runs in the same order (ADR 0011
+  / 0015). No duplicated text, no reordering, no dropped side effect. (This
+  is the existing emitters' contract: Go and Rust keep a <code>for</code> update and a
+  <code>do … while</code> condition textually once.)</li>
+<li>Exact integer semantics: every value has the width and signedness the C
+  print gives it (<code>types.rs</code>), and arithmetic wraps the way two's-complement
+  C compiles it; where C is undefined (signed overflow, over-wide shift) the
+  p-code result is used, as the Rust backend does.</li>
+<li>Exact float semantics: <code>f32</code> rounds after every operation, IEEE results
+  (inf, NaN) instead of Python exceptions.</li>
+<li>Readable: masking and conversions appear only where they change a value,
+  and through named helpers (<code>u32(...)</code>, <code>s32(...)</code>, <code>sdiv(...)</code>,
+  <code>mem.u32[p]</code>), never as inline <code>&amp; 0xffffffff</code> / <code>struct.unpack</code> noise.</li>
+<li>Output compiles with CPython's <code>compile()</code> (not just <code>ast.parse</code>) for every
+  function the emitter accepts; a function it cannot print within CPython's
+  limits is refused, not printed broken.</li>
+<li>Deterministic text, like the other backends.</li>
+</ul>
+<h2 id="non-goals">Non-goals<a class="headerlink" href="#non-goals" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Decompiling Python programs (<code>.pyc</code>, CPython bytecode).</li>
+<li>A faster or more idiomatic Python (classes, list comprehensions, <code>for x in</code>
+  rewrites of counted loops). Those change shape, not syntax, and belong to
+  presentation, not to an emitter.</li>
+<li>Vector (SIMD lane) types: refused, as for Go and Rust
+  (<code>common::function_has_vector_types</code> → <code>UnsupportedOutputLanguage</code>).</li>
+<li><code>line_mappings</code> for Python (C only, as today).</li>
+<li><code>--project</code> translation units in Python (refused, as for Go and Rust).</li>
+<li><strong>Producing the memory image.</strong> v1 does not dump the binary's sections or
+  a stack for the caller; the runtime gives the caller <code>mem.map(addr, data)</code>
+  and the print says which addresses it touches. (Call: keeps v1 an output
+  syntax, not an execution harness. A later <code>fission_cli</code> export could fill
+  <code>mem</code> from the loader.)</li>
+<li>Running decompiled output inside Fission as correctness evidence. <code>verify</code>
+  stays the correctness oracle (ADR 0021); the Python print is an output.</li>
+<li><code>DAT_&lt;hex&gt;</code> naming and hex spelling of address constants. Those two passes
+  (<code>globals::address_names</code>, <code>address_constants</code>) run only on the C path
+  (<code>render/layered/global_decls.rs</code>); Go and Rust print raw addresses, and
+  Python does the same in v1 (<code>mem.u32[0x104010]</code>). Porting them to every
+  non-C language is a separate change.</li>
+</ul>
+<h2 id="anti-goals-failure-even-if-it-works">Anti-goals (failure even if it "works")<a class="headerlink" href="#anti-goals-failure-even-if-it-works" title="Permanent link">&para;</a></h2>
+<ul>
+<li>A Python print that silently differs from the C print in value: an unmasked
+  overflow, Python floor division where C truncates, <code>&gt;&gt;</code> on a negative value
+  where C shifted a logical right, a float kept at double precision where C
+  rounded to <code>float</code>, a Python exception where C returns inf or NaN.</li>
+<li>Readability bought by dropping exactness (the rejected approach B mode).</li>
+<li>Any change to C output. C is the scored surface and stays byte-identical.</li>
+<li>Any change to the tree, or any import of normalize/structuring from render
+  (<code>scripts/check/owner_boundaries.sh</code>).</li>
+<li>A new production dependency (Rust side), or a third-party Python package
+  in the runtime (numpy, ctypes-typed values): the runtime is standard
+  library only.</li>
+</ul>
+<h2 id="constraints">Constraints<a class="headerlink" href="#constraints" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Lives in <code>crates/fission-pcode/src/render/lang/</code> as <code>python.rs</code> (+
+  <code>python_tests.rs</code>), next to <code>go.rs</code> / <code>rust.rs</code>. Reuses <code>common::prepare</code>,
+  <code>walk::lower</code>, <code>flatten</code>, and the <code>types.rs</code> value model; it does not
+  re-derive C's types.</li>
+<li><code>OutputLanguage</code> gains <code>Python</code> (<code>crates/fission-midend-core/src/ir/options.rs</code>:
+  enum, <code>ALL</code>, <code>as_str</code> = <code>"python"</code>, parse), and every match on it is
+  updated: <code>render/lang/mod.rs</code> (<code>output_language_available</code>,
+  <code>render_final_surface</code>; Python takes global and callee addresses from
+  <code>options.global_names</code>, not <code>definitions</code>, which holds variable definition
+  instruction addresses),
+  CLI arg parsing and JSON <code>code_language</code> (<code>crates/fission-cli/src/cli/args/</code>,
+  <code>oneshot/rust_decomp/</code>), the compiled-in JSON schema
+  (<code>docs/schemas/cli-decomp-data.v1.schema.json</code>, both <code>code_language</code>
+  enums), the MCP tool schema enum (<code>crates/fission-cli/src/cli/mcp/tools.rs</code>),
+  and <code>docs/CLI.md</code>; plus the new <code>runtime</code> subcommand (§7) in
+  <code>crates/fission-cli/src/cli/args/</code> and its dispatcher, with a <code>cargo test
+  -p fission-cli</code> test that its stdout is the embedded module byte for byte.</li>
+<li>Targeted-test CI gate: the PR touches <code>render/</code>, so it must add tests.</li>
+<li>Python target: CPython <strong>3.10+</strong> (<code>match</code> is used for switches and for the
+  state-machine fallback).</li>
+</ul>
+<h2 id="approaches-considered">Approaches considered<a class="headerlink" href="#approaches-considered" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Approach</th>
+<th>Trade-off</th>
+<th>Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>A</strong></td>
+<td>Exact print + a small standard-library runtime (<code>u32</code>, <code>s32</code>, <code>sdiv</code>, <code>mem</code>, ...) that the body calls by name</td>
+<td>Runs and reads; needs the runtime next to the code</td>
+<td><strong>Picked by the owner</strong></td>
+</tr>
+<tr>
+<td>B</td>
+<td>Two modes: exact <code>python</code> and a lossy readable mode</td>
+<td>Readable mode breaks the "same meaning" contract every <code>--lang</code> keeps; doubles the test surface</td>
+<td>Rejected</td>
+</tr>
+<tr>
+<td>C</td>
+<td>Fixed-width values via <code>ctypes</code> / numpy</td>
+<td>ctypes integer types do not wrap through arithmetic (results become <code>int</code>); numpy is a third-party dependency and warns on overflow</td>
+<td>Rejected</td>
+</tr>
+</tbody>
+</table>
+<h2 id="the-design">The design<a class="headerlink" href="#the-design" title="Permanent link">&para;</a></h2>
+<h3 id="1-shape-of-the-output">1. Shape of the output<a class="headerlink" href="#1-shape-of-the-output" title="Permanent link">&para;</a></h3>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># Python rendering (fission). Requires fission_rt; see docs/CLI.md.</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">fission_rt</span><span class="w"> </span><span class="kn">import</span> <span class="o">*</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="c1"># extern def puts(s: ptr) -&gt; s32</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="c1"># extern DAT_00104010: u32 at 0x104010</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="k">def</span><span class="w"> </span><span class="nf">FUN_00101139</span><span class="p">(</span><span class="n">param_1</span><span class="p">:</span> <span class="n">ptr</span><span class="p">,</span> <span class="n">param_2</span><span class="p">:</span> <span class="n">s32</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">s32</span><span class="p">:</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>    <span class="n">local_14</span> <span class="o">=</span> <span class="n">u32</span><span class="p">(</span><span class="n">mem</span><span class="o">.</span><span class="n">u32</span><span class="p">[</span><span class="n">param_1</span> <span class="o">+</span> <span class="mi">8</span><span class="p">]</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>    <span class="k">if</span> <span class="n">sdiv</span><span class="p">(</span><span class="n">s32</span><span class="p">(</span><span class="n">local_14</span><span class="p">),</span> <span class="mi">2</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">10</span><span class="p">:</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>        <span class="n">puts</span><span class="p">(</span><span class="n">param_1</span><span class="p">)</span>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>    <span class="k">return</span> <span class="n">s32</span><span class="p">(</span><span class="n">local_14</span><span class="p">)</span>
+</span></code></pre></div>
+<ul>
+<li>One header comment line, one import line, then <code># extern</code> comments for
+  every symbol the function uses but does not define (callees and globals,
+  from <code>Prepared::{callees, globals}</code>), mirroring Go's <code>//fission:extern</code>.
+  A global's or callee's address is emitted as <code>define("name", 0x…)</code> when
+  <code>options.global_names</code> knows it.</li>
+<li><strong>How externs are supplied (call):</strong> calls print as bare names (<code>puts(x)</code>).
+  Python resolves a module-level name when the call runs, so the caller binds
+  an extern by setting it on the module that holds the printed function
+  (<code>printed.puts = my_puts</code>) or by defining it in the same file. (A
+  <code>fission_rt.bind(...)</code> would not work: <code>from fission_rt import *</code> copies
+  names at import time.) An unbound extern raises <code>NameError</code> naming it.</li>
+<li>Type annotations on parameters and return name the C width/signedness
+  (<code>u8 … u64</code>, <code>s8 … s64</code>, <code>f32</code>, <code>f64</code>, <code>f80</code>, <code>ptr</code>, <code>bool</code>). They are
+  aliases of <code>int</code>/<code>float</code> in the runtime (documentation only), so a reader
+  sees the C type and the code still runs.</li>
+<li>Names: C identifiers are printed as-is unless they collide with a Python
+  keyword, a builtin the output uses, or a runtime name; then they get a
+  trailing <code>_</code> (deterministic, collision-checked within the function).</li>
+</ul>
+<h3 id="2-integers-where-to-wrap">2. Integers: where to wrap<a class="headerlink" href="#2-integers-where-to-wrap" title="Permanent link">&para;</a></h3>
+<p>Values are Python <code>int</code>, always held <strong>in range for their C type</strong> at
+every point a reader can see them (after each assignment, at each call
+argument, each store, each return).</p>
+<p>The emitter masks lazily, which is both exact and what keeps the print short:</p>
+<ul>
+<li><code>+ - * &amp; | ^ &lt;&lt;</code> and unary <code>-</code> / <code>~</code> are congruent modulo 2ⁿ, so a chain of
+  them is computed in unbounded <code>int</code> and wrapped <strong>once</strong>, where the result
+  is assigned, passed, stored, returned or compared.</li>
+<li>Every operator whose result depends on the high bits or the sign wraps its
+  operands <strong>first</strong>: <code>/</code>, <code>%</code>, <code>&gt;&gt;</code> (logical and arithmetic), comparisons,
+  widening conversions, int→float, and boolean tests.</li>
+<li>Wrapping is <code>uN(x)</code> (<code>x &amp; (2ⁿ-1)</code>) or <code>sN(x)</code> (the same, reinterpreted as
+  two's complement), chosen by the C type the <code>types.rs</code> model assigns.</li>
+<li>Signed division and remainder use <code>sdiv(a, b)</code> / <code>smod(a, b)</code> (truncate
+  toward zero, as C); unsigned ones are <code>//</code> and <code>%</code> on in-range non-negative
+  values, which already agree with C.</li>
+<li>Shifts: <code>shl(x, n, bits)</code> / <code>shr(x, n, bits)</code> / <code>sar(x, n, bits)</code> only when
+  the shift count is not a constant below the width; a constant in-range
+  shift prints as plain <code>&lt;&lt;</code> / <code>&gt;&gt;</code> on the wrapped operand. An over-wide
+  shift gives the p-code result (0, or the sign fill), as in Rust.</li>
+<li>Constants print in range for their type.</li>
+</ul>
+<h3 id="3-floats">3. Floats<a class="headerlink" href="#3-floats" title="Permanent link">&para;</a></h3>
+<ul>
+<li><code>f64</code> is Python <code>float</code>.</li>
+<li><code>f32</code>: every <code>f32</code> operation's result is rounded through <code>f32(x)</code>
+  (<code>struct</code> pack/unpack), as p-code rounds after each operation; not only at
+  assignment. (Readability cost accepted: exactness is the anti-goal.)</li>
+<li>x87 80-bit: the value is held as a Python <code>float</code> (the documented
+  inexactness, in a <code># x87 80-bit held as f64</code> comment and in <code>docs/CLI.md</code>),
+  but memory access is exact in size: <code>mem.f80[p]</code> decodes <strong>10 bytes</strong> and
+  <code>mem.f80[p] = v</code> encodes 10 bytes (<code>types.rs</code> sizes <code>Float{80}</code> at 10). The
+  Rust backend's 8-byte <code>f64</code> access is not copied.</li>
+<li>Operations Python would raise on go through helpers that return the IEEE /
+  p-code result: <code>fdiv(a, b)</code> (division by zero → ±inf / NaN), <code>ftoi(x,
+  bits, signed)</code> (NaN / out of range → the emulator's default rule,
+  <code>TruncOverflow::SaturateI64Mask</code>: saturate to i64, NaN → 0, keep the low
+  bits; p-code leaves it undefined), <code>fmod(a, b)</code> (C's
+  <code>fmod</code>, not Python's floor-mod <code>%</code>). Plain <code>/</code> is used only for <code>f64</code>
+  divisions whose divisor is a non-zero constant.</li>
+<li>Bit reinterpretation (int↔float of the same width) goes through
+  <code>f32_from_bits</code> / <code>f32_bits</code> / <code>f64_from_bits</code> / <code>f64_bits</code>.</li>
+</ul>
+<h3 id="4-memory-and-pointers">4. Memory and pointers<a class="headerlink" href="#4-memory-and-pointers" title="Permanent link">&para;</a></h3>
+<p>Python has no pointers, so the runtime provides one byte-addressed <strong>sparse,
+page-mapped</strong> memory, <code>mem</code> (real virtual addresses like <code>0x140000000</code> and
+stack addresses must work, so not one flat <code>bytearray</code>). Pointers are plain
+<code>int</code> addresses, wrapped to the pointer width.</p>
+<ul>
+<li>Loads and stores name their width and signedness: <code>mem.u32[p]</code>,
+  <code>mem.s16[p + 2] = v</code>, <code>mem.f64[p]</code>, <code>mem.ptr[p]</code>. Byte order and pointer
+  width come from the function's target and are written in the header
+  comment; <code>mem</code> is configured with them by the caller.</li>
+<li><strong>Store order:</strong> Python evaluates the right-hand side of <code>mem.u32[a] = v</code>
+  before <code>a</code>; the tree and the other emitters evaluate the address first
+  (<code>rust.rs</code> <code>address_of_lvalue</code> then <code>expr(rhs)</code>). When both the address and
+  the value contain a call or a load, the address is bound first
+  (<code>_a1 = &lt;addr&gt;</code> then <code>mem.u32[_a1] = &lt;value&gt;</code>); otherwise the subscript
+  form prints directly.</li>
+<li>Pointer arithmetic scales exactly as the C print does (<code>Scalar::Ptr {
+  stride }</code>): <code>p + 1</code> on an <code>int *</code> prints <code>p + 4</code>.</li>
+<li><code>FieldAccess</code> and <code>Index</code> print as the same address arithmetic plus a
+  sized access; the field name stays as a trailing comment
+  (<code>mem.u32[p + 0x10]  # -&gt;len</code>) so the reader keeps it.</li>
+<li>Aggregates: an aggregate-typed value is <code>bytes</code> of its size.
+  <code>AggregateCopy</code> (an expression: <code>src</code>, <code>size</code>) is <code>mem.read(src, size)</code>;
+  when its destination is memory, the store is <code>mem.write(dst, &lt;bytes&gt;)</code>.</li>
+<li><strong>Locals in memory:</strong> a local lives in a frame slot (<code>local_18 =
+  frame.slot(8)</code>) and is accessed through <code>mem</code> when its address is taken
+  (<code>AddressOfLocal</code>) <strong>or</strong> when it is a non-pointer aggregate that the body
+  accesses by field or index (the case Rust also treats as address-taken,
+  <code>rust.rs</code> around the <code>FieldAccess</code> / <code>Index</code> arms). Every other local is a
+  plain Python variable.</li>
+<li>Globals: <code>AddressOfGlobal</code> is <code>addr("name")</code>; the runtime keeps a symbol
+  table the caller fills, pre-seeded by the header's <code>define(...)</code> lines
+  (addresses from <code>options.global_names</code>). Reading a global is a sized access at that address.
+  String literals print as <code>cstr(b"...")</code>, placed in memory once, returning
+  its address; every NUL prints as <code>\x00</code>, never <code>\0</code>.</li>
+<li><strong>Indirect calls (call):</strong> a call through a pointer, or of a function's
+  address, prints as <code>icall(p, arg, ...)</code>. The runtime maps addresses to
+  Python callables (<code>register(addr, fn)</code>, pre-seeded from the externs'
+  addresses when known); an unmapped address raises with the address.</li>
+</ul>
+<h3 id="5-control-flow">5. Control flow<a class="headerlink" href="#5-control-flow" title="Permanent link">&para;</a></h3>
+<ul>
+<li>Built on <code>walk::lower</code>, as Go and Rust are: every <code>break</code>/<code>continue</code>
+  already names its scope; switch cases already record fall-through.</li>
+<li><code>while cond:</code> as is.</li>
+<li><strong><code>for (init; cond; update)</code> with a <code>continue</code></strong> keeps <code>update</code> and <code>cond</code>
+  textually once with a first-iteration flag:
+  <div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="n">init</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="n">_first1</span> <span class="o">=</span> <span class="kc">True</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="k">while</span> <span class="kc">True</span><span class="p">:</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>    <span class="k">if</span> <span class="ow">not</span> <span class="n">_first1</span><span class="p">:</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>        <span class="n">update</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>    <span class="n">_first1</span> <span class="o">=</span> <span class="kc">False</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>    <span class="k">if</span> <span class="ow">not</span> <span class="n">cond</span><span class="p">:</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>        <span class="k">break</span>
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a>    <span class="n">body</span>            <span class="c1"># continue -&gt; continue</span>
+</span></code></pre></div>
+  Without a <code>continue</code>, the update simply ends the body.</li>
+<li><strong><code>do body while (cond)</code></strong> with the same flag, so <code>continue</code> reaches the
+  condition: <code>while True:</code> / <code>if not _first1 and not cond: break</code> /
+  <code>_first1 = False</code> / body. Without a <code>continue</code>: body, then <code>if not cond:
+  break</code>.</li>
+<li>A switch is a <code>match</code> on the wrapped scrutinee; <code>case 1 | 2:</code> for grouped
+  values; <code>case _:</code> for default. A switch whose cases fall through is
+  lowered with the same cascade idea as Rust: an entry index, then the
+  fall-through bodies in order.</li>
+<li><strong><code>break</code> that leaves a switch from the middle of a case</strong> (Python's
+  <code>break</code> inside <code>match</code> leaves the enclosing loop): the switch is wrapped in
+  a one-shot <code>while True: … break</code> so that <code>break</code> means "leave the switch",
+  when no <code>break</code>/<code>continue</code> inside it targets an outer loop. Otherwise the
+  function goes to the state machine.</li>
+<li><strong><code>break</code> / <code>continue</code> that leave more than the innermost loop</strong>: Python
+  has no labeled loops. A single structured exit out of a directly nested
+  loop uses a flag (<code>_brk1 = True; break</code> then <code>if _brk1: break</code> right after
+  the inner loop). Anything more tangled goes to the state machine.</li>
+<li><strong><code>goto</code></strong>: Python has none. A function with a <code>goto</code> that does not
+  disappear in lowering prints as the <code>flatten.rs</code> state machine: <code>_state =
+  0</code> / <code>while True:</code> / <code>match _state:</code> with one <code>case</code> per basic block, each
+  block's statements in original order, each condition evaluated once. Total,
+  duplicates nothing, reads worse: the cost the owner accepted with A.</li>
+<li><code>Select</code> (<code>?:</code>) prints as <code>a if c else b</code> (only the chosen arm runs, as in
+  C). <code>&amp;&amp;</code> / <code>||</code> print as <code>and</code> / <code>or</code> on boolean values.</li>
+<li>A non-void function with a path that returns no value in C returns the
+  zero of its type with a <code># fission: no value in C</code> comment (the existing
+  <code>SYNTHETIC_RETURN_MARKER</code> idea).</li>
+<li><strong>Variadic functions (call):</strong> a definition with <code>variadic_fixed_arity</code>
+  takes <code>*va</code> after its fixed parameters; <code>VaStart</code> prints <code>va_list =
+  va_start(va)</code> (runtime helper). Calls to variadic externs pass their extra
+  arguments positionally, as C does.</li>
+</ul>
+<h3 id="6-cpython-limits">6. CPython limits<a class="headerlink" href="#6-cpython-limits" title="Permanent link">&para;</a></h3>
+<p>CPython rejects more than 100 indentation levels and deeply nested
+parentheses at parse time, and more than 20 statically nested blocks at
+<code>compile()</code>. The emitter checks its own output's depth; a function over a
+limit is first retried as the state machine (which fixes block depth), and
+if an expression is still too deep it is refused with a <strong>new per-function
+error</strong> (e.g. <code>PythonLimitExceeded { reason }</code>), not
+<code>UnsupportedOutputLanguage</code>, whose message ("not available in this build")
+would be wrong for one function. The CLI reports it like any failed row.</p>
+<h3 id="7-the-runtime-fission_rt">7. The runtime (<code>fission_rt</code>)<a class="headerlink" href="#7-the-runtime-fission_rt" title="Permanent link">&para;</a></h3>
+<p>A single standard-library-only Python module that defines the type aliases,
+<code>u8…u64</code>, <code>s8…s64</code>, <code>f32</code>, <code>f80</code> handling, bit-reinterpretation helpers,
+<code>sdiv</code>, <code>smod</code>, <code>shl</code>, <code>shr</code>, <code>sar</code>, <code>fdiv</code>, <code>ftoi</code>, <code>fmod</code>, <code>mem</code> (sparse
+paged memory with typed views, <code>map</code>, <code>read</code>, <code>write</code>), <code>frame</code>, <code>addr</code> and
+its symbol table, <code>cstr</code>, <code>icall</code> / <code>register</code>, and <code>va_start</code>.</p>
+<ul>
+<li>The runtime text is checked into the repo
+  (<code>crates/fission-pcode/src/render/lang/python_rt.py</code>) and compiled into
+  the binary with <code>include_str!</code>, so it travels with <code>fission_cli</code> (ADR
+  0022: one binary, no repo paths at runtime).</li>
+<li><strong>How a user gets it (owner decision: option b).</strong> The printed code
+  carries only <code>from fission_rt import *</code>. A new top-level subcommand,
+  modeled on <code>fission_cli skill</code>, writes the module out:
+  <code>fission_cli runtime python</code> prints it to stdout;
+  <code>fission_cli runtime python --out &lt;dir-or-file&gt;</code> writes <code>fission_rt.py</code>
+  (a directory gets <code>&lt;dir&gt;/fission_rt.py</code>), refusing to replace a file that
+  differs unless <code>--force</code>. The module's first line is <code># fission_rt api
+  1</code> (a runtime API number, bumped when the runtime's names or semantics
+  change), and the printed header names the same <code>fission_rt api 1</code>, so a
+  mismatch is visible and output stays deterministic across releases. <code>docs/CLI.md</code> documents both the subcommand and the <code>--lang
+  python</code> header line that points to it.</li>
+</ul>
+<h3 id="8-testing">8. Testing<a class="headerlink" href="#8-testing" title="Permanent link">&para;</a></h3>
+<p>Mechanical evidence only (AGENTS.md): this adds a syntax, not a quality
+claim, so no FreshBench claim is made. C output must not move: a sample-set
+sweep with <code>--lang c</code> (default) before/after shows zero output-hash change.</p>
+<ul>
+<li><code>python_tests.rs</code>, in the style of <code>rust_tests.rs</code> / <code>go_tests.rs</code>:
+  hand-built <code>HirFunction</code>s, assert on printed text for each construct:
+  every integer width, signed/unsigned div/mod/shift, a wrap chain that
+  wraps once, a comparison that wraps first, per-operation <code>f32</code> rounding,
+  <code>fdiv</code>/<code>ftoi</code>/<code>fmod</code>, x87 10-byte access, loads/stores of each width,
+  store with effects on both sides (address bound first), field access,
+  aggregate copy, address-taken and aggregate locals (frame slot),
+  address-of global, string literal, indirect call, variadic, every loop
+  kind with and without <code>continue</code>, break/continue flag forms, mid-case
+  switch break, fall-through switch, forward/backward goto (state machine),
+  select, keyword-colliding names, depth-limit refusal, vector type refusal,
+  deterministic output.</li>
+<li>Effect-count invariant, like the other emitters: count calls / loads /
+  stores in the tree and in the printed text; they match.</li>
+<li><strong>Python-side checks</strong> (owner decision: tiers a and b only; external
+  input via <code>fission-core::test_inputs</code>, CI sets
+  <code>FISSION_REQUIRE_TEST_INPUTS=1</code>): (a) every printed fixture passes CPython <code>compile()</code> (no
+  execution of the printed code); (b) the runtime's helpers are unit-tested
+  against fixed C-semantics tables (<code>sdiv(-7, 2) == -3</code>, <code>smod(-7, 2) == -1</code>,
+  <code>sar(s32(0x80000000), 40, 32) == -1</code>, <code>u8(256) == 0</code>, <code>f32(0.1) != 0.1</code>,
+  <code>fdiv(1.0, 0.0) == inf</code>, a 10-byte <code>f80</code> round trip). The first draft's
+  third tier (executing printed fixtures) is dropped: ADR 0021 permits no
+  external execution engine beyond its two named exceptions.</li>
+<li>Real-binary smoke (manual, reported in the PR, not a gate): <code>decomp
+  --addr</code> and <code>--all --lang python --json</code> on a couple of binaries; every
+  row either passes <code>compile()</code> or is refused with a named reason. The
+  refusal counts and the share of functions printed as a state machine are
+  reported, as plain numbers.</li>
+</ul>
+<h2 id="left-to-the-builder">Left to the builder<a class="headerlink" href="#left-to-the-builder" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Internal structure of <code>python.rs</code> (how closely it mirrors <code>rust.rs</code>'s
+  <code>R</code> value / emitter split), helper names inside the emitter, and how the
+  lazy-wrap state is tracked per expression.</li>
+<li>Runtime implementation details (page size, <code>frame</code> slot allocation and
+  release, symbol table layout), as long as the names in §7 and the
+  semantics in §2–§5 hold.</li>
+<li>Exact names of the per-function refusal error and of temporaries
+  (<code>_a1</code>, <code>_first1</code>, <code>_brk1</code>, <code>_state</code>), as long as they cannot collide with
+  printed names.</li>
+<li>Which existing Go/Rust test fixtures to port vs write fresh.</li>
+<li>Commit/PR split (the targeted-test gate applies to each PR that touches
+  <code>render/</code>).</li>
+</ul>
+<h2 id="owner-decisions">Owner decisions<a class="headerlink" href="#owner-decisions" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong>Runtime delivery:</strong> option (b), import only, plus <code>fission_cli runtime
+   python</code> (§7). Rejected: (a) inline per function (about 200 lines per
+   row); (c) once per invocation (changes the JSON schema and MCP result).</li>
+<li><strong>CPython in tests:</strong> allowed for (a) <code>compile()</code> of printed fixtures,
+   which executes nothing printed, and (b) unit tests of the shipped runtime
+   module against C-semantics tables. Executing printed code stays out
+   (ADR 0021).</li>
+</ol>
+<h2 id="calls-made-in-this-revision-for-the-owner-to-check">Calls made in this revision (for the owner to check)<a class="headerlink" href="#calls-made-in-this-revision-for-the-owner-to-check" title="Permanent link">&para;</a></h2>
+<p>Externs bound by setting module names; v1 does not produce the memory image;
+raw addresses instead of <code>DAT_</code> names, as Go/Rust; <code>icall</code> for indirect
+calls; <code>*va</code> / <code>va_start</code> for variadics; first-iteration flag for <code>for</code> /
+<code>do … while</code> with <code>continue</code>; one-shot loop for mid-case switch breaks;
+address bound first in stores with effects on both sides; per-operation
+<code>f32</code> rounding; IEEE float helpers; 10-byte <code>f80</code> access; frame slots for
+aggregate locals accessed by field; per-function refusal for CPython limits;
+execution tier of the tests dropped.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
