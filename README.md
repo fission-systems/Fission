@@ -11,6 +11,7 @@ ELF, PE and Mach-O · disassemble, decompile, emulate, fuzz and verify · a vers
 
 [![CI](https://github.com/fission-systems/Fission/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/Fission/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/fission-systems/Fission?sort=semver)](https://github.com/fission-systems/Fission/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/fission-systems/Fission/total?color=7059F6)](https://github.com/fission-systems/Fission/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Try it in your browser](https://img.shields.io/badge/try_it-in_your_browser-7059F6)](https://studio.fission-systems.dev)
 [![Discussions](https://img.shields.io/github/discussions/fission-systems/Fission?color=7059F6)](https://github.com/fission-systems/Fission/discussions)
@@ -76,6 +77,9 @@ functions, the decompiled C and `verify`'s verdict. The file stays in the tab:
 nothing is uploaded, and only Fission's own emulator runs it.
 
 ## Install
+
+All install options, with a picker for your platform:
+<https://fission-systems.dev/install/>
 
 **Homebrew** (macOS, Linux):
 
@@ -290,6 +294,30 @@ mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fiss
 
 For any other agent, add "Run `fission_cli skill` before using fission_cli" to
 its `AGENTS.md`.
+
+## Python SDK
+
+[`fission-python`](https://github.com/fission-systems/fission-python) is the
+official Python SDK for the same Rust engine. It supports Python 3.9+ and
+exposes loading, disassembly, p-code IR, CFGs and decompilation through typed
+objects, with thread-safe sessions and bounded caches:
+
+```bash
+pip install fission-python
+```
+
+```python
+import fission
+
+with fission.load("hello") as binary:
+    target = binary.function(name="sum_to")
+    print(binary.decompile(target.address).code)
+```
+
+The SDK calls Fission's Rust libraries directly instead of parsing CLI output.
+See the [SDK README](https://github.com/fission-systems/fission-python#readme)
+and [API reference](https://github.com/fission-systems/fission-python/blob/main/docs/api.md)
+for installation options, the full API and examples.
 
 ## Supported formats
 

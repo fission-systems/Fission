@@ -9,7 +9,7 @@ use std::process::Command;
 
 const GROUND_TRUTH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-dir/testdata/ground_truth_fixture.elf"
+    "/../fission-dir/fixtures/ground_truth_fixture.elf"
 );
 
 /// `pick(b, x)` is `b ? x : -x` (see `ground_truth_fixture.c`): two return
@@ -20,7 +20,7 @@ const PICK: &str = "0x2014e0";
 fn verify_all_checks_the_same_discovered_functions_as_decomp_all() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-decompiler/testdata/fid_program_stripped.elf"
+        "/../fission-decompiler/fixtures/fid_program_stripped.elf"
     );
     let run = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_fission_cli"))

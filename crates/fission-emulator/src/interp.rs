@@ -1190,6 +1190,13 @@ impl Emulator {
                             .map_or(0, |next| next.wrapping_sub(site) as u32);
                         self.notify_indirect(site, site_len, addr, kind);
                     }
+                    if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+                        let site = self.current_instruction_pc();
+                        let return_address = self.current_instruction_fallthrough();
+                        self.note_call(site, return_address, addr);
+                    } else {
+                        self.note_transfer(addr);
+                    }
                     if self.halt_requested {
                         return Ok(InterpExit::Halt);
                     }
@@ -1264,6 +1271,7 @@ impl Emulator {
                         }
                         idx = rel;
                     } else if let Some(addr) = true_addr {
+                        self.note_transfer(addr);
                         return Ok(InterpExit::Branch(addr));
                     } else {
                         bail!(
@@ -1424,6 +1432,11 @@ impl Emulator {
             }
             HleResult::JumpTo(pc) => self.pc_override = Some(pc),
             HleResult::Continue => {}
+            // Only an import dispatch answers this; a syscall or userop that
+            // did would leave the instruction half-run, so it is an error.
+            HleResult::Unimplemented(name) => {
+                anyhow::bail!("no handler for `{name}` in {userop_name}")
+            }
         }
         Ok(())
     }
@@ -1719,7 +1732,7 @@ mod tests {
 
     fn test_emulator() -> Emulator {
         let path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
         let binary = LoadedBinary::from_file(&path).expect("load test ELF");
         let mut state = MachineState::new();
         crate::os::linux::loader::load_elf(&mut state, &binary).expect("load ELF");

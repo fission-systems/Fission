@@ -9,7 +9,7 @@ use std::process::Command;
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-emulator/testdata/win_x64_write.exe"
+    "/../fission-emulator/fixtures/win_x64_write.exe"
 );
 const ENTRY: &str = "0x140001000";
 
@@ -142,7 +142,7 @@ fn the_watchdog_setting_does_not_change_the_row() {
 fn a_function_is_charged_the_same_work_whatever_ran_before_it() {
     const BINARY: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/aarch64_control_flow.elf"
+        "/../fission-emulator/fixtures/aarch64_control_flow.elf"
     );
     const SHARES_A_CALLEE: &str = "0x101f10c";
     const TARGET: &str = "0x101f56c";

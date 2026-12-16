@@ -508,7 +508,7 @@ mod tests {
         assert_eq!(shifted_context_constraint_value(wide, 64).unwrap(), 1);
         assert_eq!(shifted_context_constraint_value(wide, 63).unwrap(), 2);
         // Only the end of the register is out of reach.
-        assert!(shifted_context_constraint_value(low(1), 8 * 32).is_err());
+        assert!(shifted_context_constraint_value(low(1), 16 * 32).is_err());
     }
 
     #[test]

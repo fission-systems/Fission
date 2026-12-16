@@ -15,7 +15,9 @@ own. Rules for changing it: [`AGENTS.md`](AGENTS.md).
   outcomes and typed deltas.
 - **Row tables and identity** (`src/records.rs`, `src/identity.rs`):
   functions, memory blocks, symbols and relocations with canonical IDs
-  (`FunctionId`, `MemoryBlockId`, `SymbolId`, `RelocationId`), provenance,
+  (`FunctionId`, `MemoryBlockId`, `SymbolId`, `RelocationId`), the constant-pool
+  table of Java class and DEX files (`ConstantPoolRecord`, keyed by
+  `(space, token)`, read-only: no delta edits it; ADR 0030), provenance,
   content digests and an address-interval index. A row ID is the row's
   canonical index and is scoped to one snapshot; facts that must survive
   republication are keyed by the row's natural key.

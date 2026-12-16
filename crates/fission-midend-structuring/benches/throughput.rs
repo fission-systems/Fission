@@ -1,0 +1,383 @@
+//! Microbenchmarks for `fission-midend-structuring` CFG analysis and boolean
+//! queries on small synthetic graphs and formulas (zero external deps).
+//!
+//! Run with: `cargo bench --profile quick-release -p fission-midend-structuring --bench throughput`
+
+use fission_midend_core::ir::NirType;
+use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr, PreHirUnaryOp};
+use fission_midend_structuring::bdd::GuardBdds;
+use fission_midend_structuring::boolean;
+use fission_midend_structuring::cfg_analysis::DominanceFrontier;
+use fission_midend_structuring::cfg_analysis::util::{
+    compute_rpo, cooper_intersect, reachable_from, reverse_reachable_from,
+};
+use fission_midend_structuring::{CfgAnalysis, CfgFactCache, DomTree, PostDomTree};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::hint::black_box;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+
+struct CountingAllocator;
+
+static ALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
+static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
+static DEALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+// SAFETY: every method forwards its arguments unchanged to `System` and returns its result. The
+// only addition is atomic counter updates, which neither allocate nor unwind.
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
+        ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+        // SAFETY: `layout` is the caller's, passed on unchanged. `GlobalAlloc::alloc`'s caller
+        // already guarantees the non-zero size that `System.alloc` requires.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        DEALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: `ptr` and `layout` are the pair the caller got from this allocator, which only
+        // forwards to `System`, so they are valid for `System.dealloc`.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
+        ALLOC_BYTES.fetch_add(new_size, Ordering::Relaxed);
+        // SAFETY: `ptr`, `layout` and `new_size` are the caller's, passed on unchanged: `ptr` came
+        // from this allocator (that is, from `System`) with `layout`, and `GlobalAlloc::realloc`'s
+        // caller guarantees `new_size` is non-zero and does not overflow when rounded up to
+        // `layout`'s alignment.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+fn measure(name: &str, iters: usize, mut f: impl FnMut()) {
+    for _ in 0..iters.min(50) {
+        f();
+    }
+    let mut samples_ns = Vec::with_capacity(iters);
+    let total_start = Instant::now();
+    for _ in 0..iters {
+        let start = Instant::now();
+        f();
+        samples_ns.push(start.elapsed().as_nanos());
+    }
+    let total = total_start.elapsed();
+    samples_ns.sort_unstable();
+    let min_ns = samples_ns[0];
+    let p50_ns = samples_ns[samples_ns.len() / 2];
+    let p95_ns = samples_ns[(samples_ns.len() * 95) / 100];
+    let mean_ns = total.as_nanos() / iters as u128;
+    let ops_per_sec = (iters as f64) / total.as_secs_f64();
+    println!(
+        "{name:<36} iters={iters:<6} mean={mean_ns:>7}ns  p50={p50_ns:>7}ns  p95={p95_ns:>7}ns  min={min_ns:>7}ns  ({ops_per_sec:>10.1} ops/s)"
+    );
+}
+
+fn synthetic_cfg(n: usize) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+    let mut successors = vec![Vec::new(); n];
+    for (i, succ) in successors.iter_mut().enumerate() {
+        if i % 11 == 10 && i >= 4 && i + 1 < n {
+            // Small loop back edge.
+            *succ = vec![i + 1, i - 4];
+        } else if i % 6 == 0 && i + 2 < n {
+            // Forward branch that skips one block and rejoins.
+            *succ = vec![i + 1, i + 2];
+        } else if i + 1 < n {
+            *succ = vec![i + 1];
+        }
+    }
+    let mut predecessors = vec![Vec::new(); n];
+    for (src, succs) in successors.iter().enumerate() {
+        for &dst in succs {
+            predecessors[dst].push(src);
+        }
+    }
+    (successors, predecessors)
+}
+
+fn measure_alloc(name: &str, iters: usize, mut f: impl FnMut()) {
+    for _ in 0..iters.min(20) {
+        f();
+    }
+    let mut calls = 0u128;
+    let mut bytes = 0u128;
+    let mut deallocs = 0u128;
+    for _ in 0..iters {
+        let c0 = ALLOC_CALLS.load(Ordering::Relaxed);
+        let b0 = ALLOC_BYTES.load(Ordering::Relaxed);
+        let d0 = DEALLOC_CALLS.load(Ordering::Relaxed);
+        f();
+        black_box(());
+        calls += ALLOC_CALLS.load(Ordering::Relaxed).saturating_sub(c0) as u128;
+        bytes += ALLOC_BYTES.load(Ordering::Relaxed).saturating_sub(b0) as u128;
+        deallocs += DEALLOC_CALLS.load(Ordering::Relaxed).saturating_sub(d0) as u128;
+    }
+    println!(
+        "{name:<36} iters={iters:<6} allocs/op={:>8.2}  bytes/op={:>10.1}  deallocs/op={:>8.2}",
+        calls as f64 / iters as f64,
+        bytes as f64 / iters as f64,
+        deallocs as f64 / iters as f64
+    );
+}
+
+fn var(name: &str) -> PreHirExpr {
+    PreHirExpr::Var(name.to_string())
+}
+
+fn and(a: PreHirExpr, b: PreHirExpr) -> PreHirExpr {
+    PreHirExpr::Binary {
+        op: PreHirBinaryOp::LogicalAnd,
+        lhs: Box::new(a),
+        rhs: Box::new(b),
+        ty: NirType::Bool,
+    }
+}
+
+fn or(a: PreHirExpr, b: PreHirExpr) -> PreHirExpr {
+    PreHirExpr::Binary {
+        op: PreHirBinaryOp::LogicalOr,
+        lhs: Box::new(a),
+        rhs: Box::new(b),
+        ty: NirType::Bool,
+    }
+}
+
+fn not(a: PreHirExpr) -> PreHirExpr {
+    PreHirExpr::Unary {
+        op: PreHirUnaryOp::Not,
+        expr: Box::new(a),
+        ty: NirType::Bool,
+    }
+}
+
+fn chain_formula(atoms: usize) -> PreHirExpr {
+    let mut expr = var("a0");
+    for index in 1..atoms {
+        let atom = var(&format!("a{index}"));
+        expr = if index % 2 == 0 {
+            and(expr, atom)
+        } else {
+            or(expr, atom)
+        };
+    }
+    expr
+}
+
+fn main() {
+    let (successors, predecessors) = synthetic_cfg(96);
+    let node_count = successors.len();
+    let facts = CfgFactCache::analyze(&successors, &predecessors);
+    let imm_dom =
+        fission_midend_structuring::cfg_analysis::ImmDomTree::compute(&successors, &predecessors);
+
+    measure("cfg_fact_cache_analyze_96", 500, || {
+        black_box(CfgFactCache::analyze(
+            black_box(&successors),
+            black_box(&predecessors),
+        ));
+    });
+
+    measure("cfg_edges_analyze_96", 2_000, || {
+        black_box(CfgAnalysis::analyze(
+            black_box(&successors),
+            black_box(&predecessors),
+        ));
+    });
+
+    measure("cfg_dom_tree_analyze_96", 2_000, || {
+        black_box(DomTree::analyze(
+            black_box(&successors),
+            black_box(&predecessors),
+        ));
+    });
+
+    measure("cfg_postdom_tree_analyze_96", 2_000, || {
+        black_box(PostDomTree::analyze(
+            black_box(&successors),
+            black_box(&predecessors),
+        ));
+    });
+
+    measure("cfg_imm_dom_compute_96", 2_000, || {
+        black_box(
+            fission_midend_structuring::cfg_analysis::ImmDomTree::compute(
+                black_box(&successors),
+                black_box(&predecessors),
+            ),
+        );
+    });
+
+    measure("cfg_imm_postdom_compute_96", 2_000, || {
+        black_box(
+            fission_midend_structuring::cfg_analysis::ImmPostDomTree::compute(
+                black_box(&successors),
+                black_box(&predecessors),
+            ),
+        );
+    });
+
+    let dom_frontier = DominanceFrontier::compute(&predecessors, &imm_dom);
+    measure("cfg_dominance_frontier_96", 2_000, || {
+        black_box(DominanceFrontier::compute(
+            black_box(&predecessors),
+            black_box(&imm_dom),
+        ));
+    });
+
+    measure("cfg_scc_analyze_96", 2_000, || {
+        black_box(fission_midend_structuring::SccAnalysis::analyze(
+            black_box(&successors),
+            black_box(&predecessors),
+        ));
+    });
+
+    measure("cfg_compute_follow_blocks_96", 500, || {
+        black_box(fission_midend_structuring::compute_follow_blocks(
+            black_box(&successors),
+            black_box(&predecessors),
+            black_box(&facts),
+            node_count,
+        ));
+    });
+
+    measure("cfg_dom_frontier_contains", 50_000, || {
+        black_box(dom_frontier.contains(black_box(42), black_box(8)));
+    });
+
+    measure("cfg_compute_rpo_96", 5_000, || {
+        black_box(compute_rpo(0, black_box(&successors), node_count));
+    });
+
+    measure("cfg_reachable_from", 5_000, || {
+        black_box(reachable_from(0, black_box(&successors)));
+    });
+
+    measure("cfg_reverse_reachable_from", 5_000, || {
+        black_box(reverse_reachable_from(
+            node_count - 1,
+            black_box(&predecessors),
+        ));
+    });
+
+    // A balanced idom tree with RPO numbers decreasing toward the root.
+    let idom: Vec<usize> = (0..64)
+        .map(|i| if i == 0 { 0 } else { (i - 1) / 2 })
+        .collect();
+    let rpo_number: Vec<usize> = (0..64).map(|i| 64 - i).collect();
+    measure("cfg_cooper_intersect", 50_000, || {
+        black_box(cooper_intersect(
+            black_box(63),
+            black_box(40),
+            black_box(&idom),
+            black_box(&rpo_number),
+        ));
+    });
+
+    // Boolean truth-table queries over a 10-atom formula (1024 rows).
+    let a0 = var("a0");
+    let a1 = var("a1");
+    let a2 = var("a2");
+    let a3 = var("a3");
+    let a4 = var("a4");
+    let a5 = var("a5");
+    let a6 = var("a6");
+    let a7 = var("a7");
+    let a8 = var("a8");
+    let a9 = var("a9");
+    let left = or(
+        and(a0.clone(), not(a1.clone())),
+        and(a2.clone(), a3.clone()),
+    );
+    let right = or(
+        and(a4.clone(), not(a5.clone())),
+        and(a6.clone(), a7.clone()),
+    );
+    let tail = or(
+        and(a8.clone(), not(a9.clone())),
+        and(a9.clone(), a8.clone()),
+    );
+    let formula = or(and(left.clone(), right.clone()), tail.clone());
+    let negated_left = or(not(a0.clone()), a1.clone());
+    let equivalent_rhs = not(and(a2.clone(), a3.clone()));
+    let equivalent_lhs = or(not(a2.clone()), not(a3.clone()));
+    let care = and(a0.clone(), not(a1.clone()));
+
+    measure("boolean_tabulate_10_atoms", 5_000, || {
+        black_box(boolean::tabulate(black_box(&formula)));
+    });
+    measure("boolean_is_tautology_10_atoms", 5_000, || {
+        black_box(boolean::is_tautology(black_box(&formula)));
+    });
+    measure("boolean_are_equivalent_10_atoms", 5_000, || {
+        black_box(boolean::are_equivalent(
+            black_box(&equivalent_lhs),
+            black_box(&equivalent_rhs),
+        ));
+    });
+    measure("boolean_implies_10_atoms", 5_000, || {
+        black_box(boolean::implies(black_box(&left), black_box(&negated_left)));
+    });
+    measure("boolean_agree_where_10_atoms", 5_000, || {
+        black_box(boolean::agree_where(
+            black_box(&left),
+            black_box(&right),
+            black_box(&care),
+        ));
+    });
+
+    let mut bdds = GuardBdds::new(1 << 16);
+    let _ = bdds.build(&formula).expect("formula builds");
+    measure("bdd_build_formula_10_atoms", 2_000, || {
+        let mut bdds = GuardBdds::new(1 << 16);
+        black_box(bdds.build(black_box(&formula)).expect("formula builds"));
+    });
+    measure("bdd_are_equivalent_10_atoms", 5_000, || {
+        black_box(
+            bdds.are_equivalent(black_box(&equivalent_lhs), black_box(&equivalent_rhs))
+                .expect("bdd query answers"),
+        );
+    });
+
+    for (nodes, iters) in [(16usize, 1_000usize), (64, 300), (256, 30)] {
+        let (succ, pred) = synthetic_cfg(nodes);
+        let name = format!("scaling_cfg_fact_cache_n{nodes}");
+        measure(&name, iters, || {
+            black_box(CfgFactCache::analyze(black_box(&succ), black_box(&pred)));
+        });
+    }
+
+    for (atoms, iters) in [(4usize, 20_000usize), (8, 3_000), (12, 300)] {
+        let scaled = chain_formula(atoms);
+        let name = format!("scaling_boolean_tabulate_n{atoms}");
+        measure(&name, iters, || {
+            black_box(boolean::tabulate(black_box(&scaled)));
+        });
+    }
+
+    measure_alloc("alloc_cfg_fact_cache_96", 100, || {
+        black_box(CfgFactCache::analyze(
+            black_box(&successors),
+            black_box(&predecessors),
+        ));
+    });
+    measure_alloc("alloc_compute_follow_blocks_96", 200, || {
+        black_box(fission_midend_structuring::compute_follow_blocks(
+            black_box(&successors),
+            black_box(&predecessors),
+            black_box(&facts),
+            node_count,
+        ));
+    });
+    measure_alloc("alloc_boolean_tabulate_10_atoms", 1_000, || {
+        black_box(boolean::tabulate(black_box(&formula)));
+    });
+    measure_alloc("alloc_bdd_build_formula_10_atoms", 500, || {
+        let mut bdds = GuardBdds::new(1 << 16);
+        black_box(bdds.build(black_box(&formula)).expect("formula builds"));
+    });
+}

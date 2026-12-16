@@ -2,7 +2,7 @@ use super::unrolled_remainder_loop::lift_x86_64;
 use super::*;
 
 /// Go's `internal/runtime/strconv.Atoi64` (amd64), 0x402c40..0x402d06 of
-/// `crates/fission-loader/testdata/go_hello_linux_amd64.elf`.
+/// `crates/fission-loader/fixtures/go_hello_linux_amd64.elf`.
 /// The string length arrives in `rbx` and is read whole (`test rbx, rbx`,
 /// `cmp rbx, rdx`); the empty-string path writes `xor ebx, ebx` before `ret`.
 const ATOI64: [u8; 198] = [

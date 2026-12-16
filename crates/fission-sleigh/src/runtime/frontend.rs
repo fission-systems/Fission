@@ -61,6 +61,11 @@ impl<V: Clone> SingleFlightMap<V> {
 static RUNTIME_FRONTEND_ARTIFACT_CACHE: OnceLock<SingleFlightMap<RuntimeFrontendArtifacts>> =
     OnceLock::new();
 
+/// Frontends of language variants whose default context is not their entry's,
+/// keyed by entry id and processor spec.
+static LANGUAGE_VARIANT_FRONTEND_CACHE: OnceLock<SingleFlightMap<Arc<CompiledFrontend>>> =
+    OnceLock::new();
+
 pub(super) fn entry_matches_language_name(entry: &EntrySpec, language_name: &str) -> bool {
     entry.entry_id == language_name
         || entry.entry_spec == format!("{language_name}.slaspec")
@@ -77,18 +82,71 @@ pub(super) fn entry_matches_language_name(entry: &EntrySpec, language_name: &str
 }
 
 impl RuntimeSleighFrontend {
-    pub(super) fn from_entry(entry: EntrySpec, language: String) -> Result<Self> {
+    /// `language_id` is the `.ldefs` language the caller asked for, when it
+    /// is one of `entry`'s: languages that share an entry's `.slaspec` differ
+    /// in their `.pspec`, and with it in the context an instruction starts
+    /// decoding with (x86 Real Mode is 16-bit; the entry's own is 32-bit).
+    pub(super) fn from_entry(
+        entry: EntrySpec,
+        language: String,
+        language_id: Option<&str>,
+    ) -> Result<Self> {
         let status = registry::status_for_entry(&entry);
         let engine = registry::executable_engine_key_for_entry(&entry);
         let artifacts = Self::runtime_artifacts_for_entry(&entry, status)?;
+        let compiled = match (artifacts.compiled, language_id) {
+            (Some(compiled), Some(language_id)) => Some(Self::language_variant_frontend(
+                &entry,
+                compiled,
+                language_id,
+            )?),
+            (compiled, _) => compiled,
+        };
 
         Ok(Self {
             language,
             entry,
             status,
             engine,
-            compiled: artifacts.compiled,
+            compiled,
         })
+    }
+
+    /// `compiled` with the default context of `language_id`'s own `.pspec`,
+    /// when that is not the `.pspec` `compiled` was built with; `compiled`
+    /// itself otherwise.
+    fn language_variant_frontend(
+        entry: &EntrySpec,
+        compiled: Arc<CompiledFrontend>,
+        language_id: &str,
+    ) -> Result<Arc<CompiledFrontend>> {
+        let Some(variant_spec) =
+            crate::compiler::processor_spec_for_language_id(&entry.path, language_id)?
+        else {
+            return Ok(compiled);
+        };
+        if crate::compiler::processor_spec_for_entry_spec(&entry.path)?.as_ref()
+            == Some(&variant_spec)
+        {
+            return Ok(compiled);
+        }
+        let key = format!("{}|{}", entry.entry_id, variant_spec.display());
+        LANGUAGE_VARIANT_FRONTEND_CACHE
+            .get_or_init(SingleFlightMap::new)
+            .get_or_load(&key, || {
+                let context = crate::compiler::default_context_from_layout_and_pspec(
+                    &entry.path,
+                    &variant_spec,
+                    &compiled.language_layout.context_fields,
+                )?;
+                // The variant's `.pspec` replaces the entry's rather than
+                // adding to it: a bit only the entry's sets is not set here.
+                Ok(Arc::new(CompiledFrontend {
+                    default_context: context.context(),
+                    default_context_known_mask: context.mask(),
+                    ..(*compiled).clone()
+                }))
+            })
     }
 
     fn runtime_artifacts_for_entry(
@@ -150,14 +208,19 @@ impl RuntimeSleighFrontend {
             .ok_or_else(|| {
                 anyhow!("Sleigh runtime frontend not registered for '{language_name}'")
             })?;
-        Self::from_entry(entry, language_name.to_string())
+        let language_id = entry
+            .language_ids
+            .iter()
+            .find(|id| id.eq_ignore_ascii_case(language_name))
+            .cloned();
+        Self::from_entry(entry, language_name.to_string(), language_id.as_deref())
     }
 
     pub fn new_for_load_spec(load_spec: &BinaryLoadSpec) -> Result<Self> {
         let registry = CompiledRuntimeRegistry::discover()?;
         let selection = registry.resolve_from_load_spec(load_spec)?;
         let entry = Self::exact_entry_for_id(&selection.entry_id)?;
-        Self::from_entry(entry, selection.entry_id)
+        Self::from_entry(entry, selection.entry_id, Some(&selection.language_id))
     }
 
     pub fn new_candidate_frontends_for_load_spec(load_spec: &BinaryLoadSpec) -> Result<Vec<Self>> {
@@ -167,7 +230,12 @@ impl RuntimeSleighFrontend {
             .into_iter()
             .map(|entry_id| {
                 let entry = Self::exact_entry_for_id(&entry_id)?;
-                Self::from_entry(entry, entry_id)
+                let language_id = entry
+                    .language_ids
+                    .iter()
+                    .find(|id| id.eq_ignore_ascii_case(load_spec.pair.language_id.as_str()))
+                    .cloned();
+                Self::from_entry(entry, entry_id, language_id.as_deref())
             })
             .collect()
     }

@@ -1,5 +1,5 @@
 //! Memory on both sides of a ground-truth check, on the fixture checked into
-//! this crate (`testdata/ground_truth_fixture.c`).
+//! this crate (`fixtures/ground_truth_fixture.c`).
 //!
 //! A local whose address the body takes lives in the frame, at the slot the
 //! machine uses: the decompiler places each stack slot relative to the
@@ -24,7 +24,7 @@ fn check(name: &str) -> VerifyOutcome {
 
 fn check_in(fixture: &str, name: &str) -> GroundTruthReport {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     check_at(&path, name)
 }
@@ -140,7 +140,7 @@ fn a_pointer_into_the_frame_reads_what_the_neighbouring_locals_hold() {
 #[test]
 fn a_local_at_the_entry_stack_pointer_is_the_callers_word() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-emulator/testdata/indirect_dispatch_x64.elf");
+        .join("../fission-emulator/fixtures/indirect_dispatch_x64.elf");
     match check_at(&path, "_start").outcome {
         VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS),
         other => panic!("_start: expected agreement, got {other:?}"),
@@ -155,7 +155,7 @@ fn a_local_at_the_entry_stack_pointer_is_the_callers_word() {
 #[test]
 fn a_function_declared_void_has_no_return_value_to_compare() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-sleigh/testdata/x64_dense_switch_300.so");
+        .join("../fission-sleigh/fixtures/x64_dense_switch_300.so");
     let report = check_at(&path, "dispatch");
     assert!(
         !matches!(report.outcome, VerifyOutcome::Diverged(_)),
@@ -212,7 +212,7 @@ fn a_function_declared_void_has_no_return_value_to_compare() {
 #[test]
 fn a_void_without_debug_info_does_not_turn_the_return_comparison_off() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-sleigh/testdata/x64_dense_switch_300.so");
+        .join("../fission-sleigh/fixtures/x64_dense_switch_300.so");
     let binary = LoadedBinary::from_file(&path).expect("load fixture");
     let facts = FactStore::from_binary(&binary);
     let address = {
@@ -264,7 +264,7 @@ fn a_void_without_debug_info_does_not_turn_the_return_comparison_off() {
     );
 }
 
-/// An `-O0` frame (`testdata/ground_truth_fixture_o0.c`): the buffer passed
+/// An `-O0` frame (`fixtures/ground_truth_fixture_o0.c`): the buffer passed
 /// to a call lives in the whole-frame backing, counted from the steady-state
 /// stack pointer, while the frame pointer is the base the scalar slots are
 /// named from. Placing every slot with one relation for the whole function

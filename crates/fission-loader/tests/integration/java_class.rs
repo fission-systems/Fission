@@ -1,6 +1,6 @@
 //! Java class files load as a `JVM:BE:32:default` program. The fixtures are
 //! `javac` output; every expectation below is read off `javap -c -p`
-//! (`tests/fixtures/java/README.md`), not off the loader.
+//! (`fixtures/java/README.md`), not off the loader.
 
 use fission_loader::loader::LoadedBinary;
 use std::path::Path;
@@ -8,7 +8,7 @@ use std::path::Path;
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/java")
+            .join("fixtures/java")
             .join(name),
     )
     .expect("read fixture")

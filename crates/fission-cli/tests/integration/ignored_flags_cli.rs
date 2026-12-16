@@ -5,7 +5,7 @@ use std::process::Command;
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-sleigh/testdata/x64_static_switch_no_reloc.elf")
+        .join("../fission-sleigh/fixtures/x64_static_switch_no_reloc.elf")
 }
 
 fn run(args: &[&str]) -> (String, String) {
