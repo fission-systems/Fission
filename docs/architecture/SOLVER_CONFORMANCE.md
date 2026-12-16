@@ -465,8 +465,7 @@ of a check follows its scope.
 
 Errors, not silent choices: a `pop` below level 0, a `push` nesting past
 4096, a non-numeral count, `(set-option :global-declarations true)`.
-The commands that print (`get-model`, `get-value`, `get-info`, `echo`) and
-`reset`, `reset-assertions` are still "unsupported command". The reader's
+The commands that print are read too (next section). The reader's
 expansion budgets are counted over the whole script, not per check.
 
 Independent checks: 500 random incremental scripts compared with z3, check by
@@ -511,3 +510,45 @@ constants and a chain of five distinct applications from one constant. Controls:
 a width of one bit, a count that omits the applications, and one that omits the
 constants each fail the tests that need that room. Not covered: sorts with
 parameters, arrays indexed or valued by a declared sort.
+
+## Output commands and reset: `smtlib::run_script`
+
+`parse_incremental_script` also reads `get-model`, `get-value`, `get-info`,
+`echo`, `reset` and `reset-assertions` and returns the script as ordered
+`Step`s (`Check`, `Echo`, `GetInfo`, `GetModel`, `GetValue`, `Invalidate`).
+`smtlib::run_script` answers them, one response per command, and
+`examples/run_smt2.rs` is the command-line form. `parse_script` (the
+non-incremental reader) still refuses all of them.
+
+Rules, each taken from what z3 does and checked against it:
+
+- A model exists only after `sat`; `assert`, `push`, `pop`, `reset` and
+  `reset-assertions` take it away and a declaration does not. Otherwise
+  `(error "model is not available")`.
+- `reset` forgets everything (names, definitions, sorts, scopes, assertions)
+  but not what the script printed or the reader's work budgets.
+  `reset-assertions` removes every assertion at every level and keeps
+  declarations, definitions and scopes.
+- `get-info` knows `:name`, `:version` and `:reason-unknown`; any other
+  keyword is `unsupported`.
+- A `get-value` term is defined in the check, not evaluated afterwards: the
+  solver reads gates that were created after the search as zero, so the check
+  that precedes the command gets a fresh variable `v = term` per term.
+- Values print as `true`/`false`, `#x..` (widths divisible by 4) or `#b..`,
+  `(fp #b.. #b.. #b..)` with `(_ NaN e s)`, `(_ +oo e s)` and `(_ +zero e s)`
+  for the special values (the x87 integer bit is dropped), the long
+  rounding-mode names, and `S!val!k` for an uninterpreted sort.
+- Arrays and functions are not printed (`get-model` says which, in a
+  comment), and `get-value` of an array is a read error.
+
+Independent checks: 300 random scripts over bitvectors up to 70 bits, Bool,
+RoundingMode, Float16/32/64/128, x87 and an uninterpreted sort: every printed
+model is pinned in the script and z3 must call it satisfiable, and each of 812
+`get-value` results must be the only value z3 allows for its term under the
+pinned model (`models_and_values_are_what_z3_allows`, ignored); eight
+`reset`/`reset-assertions` scripts compared with z3, errors included
+(`reset_commands_agree_with_z3`, ignored). Controls that fail named tests:
+no invalidation by `assert`/`pop`, `reset-assertions` dropping a declaration's
+range, `reset` keeping names, `get-value` reading the wrong term. The
+generator excludes `fp.to_sbv`/`fp.to_ubv`: out of range their value is
+unspecified, so a model may differ from z3's without being wrong.

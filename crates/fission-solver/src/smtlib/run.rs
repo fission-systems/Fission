@@ -1,0 +1,295 @@
+//! Run an incremental script the way a solver binary does: answer each
+//! `check-sat`, `get-model`, `get-value`, `get-info` and `echo`, one response
+//! per command, in script order.
+//!
+//! Every check is answered by a fresh [`Solver`] from the problem the reader
+//! made of it ([`super::Check`]), and the commands that follow it read that
+//! solver's model until the next check. A model is a model of the whole
+//! check, including the axioms the reader generated for it.
+//!
+//! What is not printed, said plainly instead of dropped: arrays and functions
+//! are not part of a model here (a comment line in `get-model` names them),
+//! and `get-value` of an array is an error response. The elements of a
+//! `declare-sort` sort are named `S!val!k` in order of first appearance.
+
+use std::collections::BTreeMap;
+
+use super::read::{parse_incremental_script, Check, ReadError, Step, ValueSort, ValueTerm};
+use crate::ast::{Sort, SymExpr};
+use crate::{SatResult, Solver};
+
+/// The responses of a script, one per command that prints.
+pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
+    let script = parse_incremental_script(text)?;
+    // The values a check is asked for: each `get-value` term after it, until
+    // the next check or a change of the assertion stack, becomes a fresh
+    // variable defined as the term. The model of the check then holds its
+    // value, with nothing evaluated afterwards.
+    let mut slots: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+    let mut current = None;
+    for (at, step) in script.steps.iter().enumerate() {
+        match step {
+            Step::Check(index) => current = Some(*index),
+            Step::Invalidate => current = None,
+            Step::GetValue(terms) => {
+                if let Some(index) = current {
+                    for term in 0..terms.len() {
+                        slots.entry(index).or_default().push((at, term));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    let mut last: Option<Last> = None;
+    for (at, step) in script.steps.iter().enumerate() {
+        match step {
+            Step::Check(index) => {
+                let check = &script.checks[*index];
+                let mut solver = Solver::new();
+                let mut declared = BTreeMap::new();
+                for (name, var) in &check.declarations {
+                    declared.insert(name.clone(), solver.register_node(var.clone()));
+                }
+                for assertion in &check.assertions {
+                    solver.assert(assertion.clone());
+                }
+                let mut values = BTreeMap::new();
+                for &(step_at, term) in slots.get(index).map(Vec::as_slice).unwrap_or_default() {
+                    let Step::GetValue(terms) = &script.steps[step_at] else {
+                        continue;
+                    };
+                    let expr = &terms[term].expr;
+                    let width = width_of_expr(expr);
+                    let var = SymExpr::new_var(&format!("get-value!{step_at}!{term}"), width);
+                    solver.assert(SymExpr::Eq(Box::new(var.clone()), Box::new(expr.clone())));
+                    values.insert((step_at, term), (solver.register_node(var), width));
+                }
+                let verdict = solver
+                    .check_sat_with_oracle(None, &check.assumptions)
+                    .unwrap_or(SatResult::Unknown);
+                out.push(
+                    match verdict {
+                        SatResult::Sat => "sat",
+                        SatResult::Unsat => "unsat",
+                        SatResult::Unknown => "unknown",
+                    }
+                    .to_owned(),
+                );
+                last = Some(Last {
+                    solver,
+                    verdict,
+                    check: *index,
+                    declared,
+                    values,
+                    names: BTreeMap::new(),
+                });
+            }
+            Step::Invalidate => last = None,
+            Step::Echo(text) => out.push(text.clone()),
+            Step::GetInfo(key) => out.push(get_info(key, last.as_ref())),
+            Step::GetModel => out.push(match last.as_mut() {
+                Some(last) if last.verdict == SatResult::Sat => get_model(last, &script.checks),
+                _ => not_available(),
+            }),
+            Step::GetValue(terms) => out.push(match last.as_mut() {
+                Some(last) if last.verdict == SatResult::Sat => get_value(last, at, terms),
+                _ => not_available(),
+            }),
+        }
+    }
+    Ok(out)
+}
+
+struct Last {
+    solver: Solver,
+    verdict: SatResult,
+    check: usize,
+    /// The registered variable of each declared constant.
+    declared: BTreeMap<String, crate::ast::SymNodeId>,
+    /// The variable defined as each `get-value` term of the check, and its width.
+    values: BTreeMap<(usize, usize), (crate::ast::SymNodeId, u32)>,
+    /// The number of each element of an uninterpreted sort, by first
+    /// appearance: (sort, value bytes) -> k.
+    names: BTreeMap<(u32, Vec<u8>), usize>,
+}
+
+fn not_available() -> String {
+    "(error \"model is not available\")".to_owned()
+}
+
+fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('"', "\"\""))
+}
+
+fn get_info(key: &str, last: Option<&Last>) -> String {
+    match key {
+        ":name" => "(:name \"fission-solver\")".to_owned(),
+        ":version" => format!("(:version {})", quoted(env!("CARGO_PKG_VERSION"))),
+        ":reason-unknown" => {
+            let reason = last
+                .filter(|last| last.verdict == SatResult::Unknown)
+                .and_then(|last| last.solver.last_unknown().map(|r| format!("{r:?}")))
+                .unwrap_or_default();
+            format!("(:reason-unknown {})", quoted(&reason))
+        }
+        _ => "unsupported".to_owned(),
+    }
+}
+
+/// The bits of a registered variable in the model, as little-endian bytes.
+fn value_bytes(solver: &Solver, id: crate::ast::SymNodeId, width: u32) -> Option<Vec<u8>> {
+    if width <= 64 {
+        let raw = solver.get_value(id)?;
+        Some(raw.to_le_bytes()[..(width as usize).div_ceil(8)].to_vec())
+    } else {
+        Some(solver.get_wide_model_value(id)?.le_bytes.clone())
+    }
+}
+
+fn bit(bytes: &[u8], at: u32) -> bool {
+    (bytes[at as usize / 8] >> (at % 8)) & 1 == 1
+}
+
+fn bits(bytes: &[u8], high: u32, low: u32) -> String {
+    (low..=high)
+        .rev()
+        .map(|i| if bit(bytes, i) { '1' } else { '0' })
+        .collect()
+}
+
+fn sort_name(sort: &ValueSort) -> String {
+    match sort {
+        ValueSort::Bool => "Bool".to_owned(),
+        ValueSort::BitVec(w) => format!("(_ BitVec {w})"),
+        ValueSort::Float { eb: 5, sb: 11 } => "Float16".to_owned(),
+        ValueSort::Float { eb: 8, sb: 24 } => "Float32".to_owned(),
+        ValueSort::Float { eb: 11, sb: 53 } => "Float64".to_owned(),
+        ValueSort::Float { eb: 15, sb: 113 } => "Float128".to_owned(),
+        ValueSort::Float { eb, sb } => format!("(_ FloatingPoint {eb} {sb})"),
+        ValueSort::RoundingMode => "RoundingMode".to_owned(),
+        ValueSort::Uninterpreted { name, .. } => name.clone(),
+    }
+}
+
+fn format_value(sort: &ValueSort, bytes: &[u8], last: &mut Last) -> String {
+    match sort {
+        ValueSort::Bool => (if bit(bytes, 0) { "true" } else { "false" }).to_owned(),
+        ValueSort::BitVec(w) => {
+            if w % 4 == 0 {
+                let digits: String = (0..w / 4)
+                    .rev()
+                    .map(|i| {
+                        let nibble =
+                            (0..4).fold(0u32, |n, b| n | (u32::from(bit(bytes, i * 4 + b)) << b));
+                        char::from_digit(nibble, 16).expect("a nibble")
+                    })
+                    .collect();
+                format!("#x{digits}")
+            } else {
+                format!("#b{}", bits(bytes, w - 1, 0))
+            }
+        }
+        ValueSort::RoundingMode => match bytes[0] & 7 {
+            1 => "roundNearestTiesToAway",
+            2 => "roundTowardPositive",
+            3 => "roundTowardNegative",
+            4 => "roundTowardZero",
+            // 0, and the reserved codes the solver reads as nearest-even
+            _ => "roundNearestTiesToEven",
+        }
+        .to_owned(),
+        ValueSort::Float { eb, sb } => {
+            let width = if (*eb, *sb) == (15, 64) { 80 } else { eb + sb };
+            let negative = bit(bytes, width - 1);
+            let exponent = bits(bytes, width - 2, width - 1 - eb);
+            // The x87 layout stores the integer bit before the fraction.
+            let fraction = bits(bytes, sb - 2, 0);
+            let sign = if negative { "-" } else { "+" };
+            if exponent.chars().all(|c| c == '1') {
+                if fraction.chars().all(|c| c == '0') {
+                    format!("(_ {sign}oo {eb} {sb})")
+                } else {
+                    format!("(_ NaN {eb} {sb})")
+                }
+            } else if exponent.chars().all(|c| c == '0') && fraction.chars().all(|c| c == '0') {
+                format!("(_ {sign}zero {eb} {sb})")
+            } else {
+                format!("(fp #b{} #b{exponent} #b{fraction})", u8::from(negative))
+            }
+        }
+        ValueSort::Uninterpreted { name, id } => {
+            let key = (*id, bytes.to_vec());
+            let next = last.names.len();
+            let k = *last.names.entry(key).or_insert(next);
+            format!("{name}!val!{k}")
+        }
+    }
+}
+
+fn width_of_expr(expr: &SymExpr) -> u32 {
+    match expr.get_sort() {
+        Sort::BitVector(w) | Sort::Float(w) => w,
+        _ => 0,
+    }
+}
+
+fn get_model(last: &mut Last, checks: &[Check]) -> String {
+    let check = &checks[last.check];
+    let mut lines = Vec::new();
+    for (name, sort) in &check.sorts {
+        let Some(var) = check.declarations.get(name) else {
+            continue;
+        };
+        let width = width_of_expr(var);
+        let bytes = last
+            .declared
+            .get(name)
+            .and_then(|id| value_bytes(&last.solver, *id, width));
+        let value = match bytes {
+            Some(bytes) => format_value(sort, &bytes, last),
+            None => "; no value".to_owned(),
+        };
+        lines.push(format!(
+            "  (define-fun {name} () {} {value})",
+            sort_name(sort)
+        ));
+    }
+    let hidden: Vec<&str> = check
+        .declarations
+        .keys()
+        .filter(|name| !check.sorts.contains_key(*name))
+        .chain(check.functions.iter())
+        .map(String::as_str)
+        .collect();
+    let mut text = String::from("(\n");
+    for line in lines {
+        text.push_str(&line);
+        text.push('\n');
+    }
+    if !hidden.is_empty() {
+        text.push_str(&format!(
+            "  ; functions and arrays are not printed: {}\n",
+            hidden.join(" ")
+        ));
+    }
+    text.push(')');
+    text
+}
+
+fn get_value(last: &mut Last, at: usize, terms: &[ValueTerm]) -> String {
+    let mut pairs = Vec::new();
+    for (index, term) in terms.iter().enumerate() {
+        let bytes = last
+            .values
+            .get(&(at, index))
+            .and_then(|(id, width)| value_bytes(&last.solver, *id, *width));
+        let Some(bytes) = bytes else {
+            return "(error \"the value of this term is not available\")".to_owned();
+        };
+        let value = format_value(&term.sort, &bytes, last);
+        pairs.push(format!("({} {value})", term.text));
+    }
+    format!("({})", pairs.join("\n "))
+}

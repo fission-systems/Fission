@@ -34,6 +34,7 @@ mod fp_symbolic_predicates;
 mod incremental;
 mod issue_regressions;
 mod oracle_scope_identity;
+mod output_commands;
 mod preprocess_equivalence;
 mod sat_against_brute_force;
 mod sat_core_bruteforce;

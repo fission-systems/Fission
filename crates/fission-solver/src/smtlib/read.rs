@@ -19,7 +19,9 @@
 //! distinct ground terms of the sort in for it.
 //! [`parse_script`] reads one non-incremental query; [`parse_incremental_script`]
 //! also reads `push`, `pop`, several `check-sat` and `check-sat-assuming`,
-//! and returns the problem of each check.
+//! and returns the problem of each check, with `get-model`, `get-value`,
+//! `get-info`, `echo`, `reset` and `reset-assertions` as ordered steps that
+//! [`super::run_script`] answers.
 //!
 //! The printer encodes a one-bit result as `(ite C #b1 #b0)` and a condition
 //! as `(= T #b1)`; both read back as the one-bit [`SymExpr`] they came from,
@@ -106,6 +108,52 @@ pub fn parse_script(text: &str) -> Result<Script, ReadError> {
     Ok(reader.script)
 }
 
+/// The sort of a declared constant or of a `get-value` term, as a model
+/// prints it. Arrays and functions are not values here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValueSort {
+    Bool,
+    BitVec(u32),
+    /// `(_ FloatingPoint eb sb)`; the stored bits are the solver's layout,
+    /// which for x87 has an explicit integer bit.
+    Float {
+        eb: u32,
+        sb: u32,
+    },
+    RoundingMode,
+    /// An element of a `declare-sort` sort: its name and number.
+    Uninterpreted {
+        name: String,
+        id: u32,
+    },
+}
+
+/// A term of `get-value`: how it was written, the bitvector expression that
+/// holds its value, and its sort.
+#[derive(Debug, Clone)]
+pub struct ValueTerm {
+    pub text: String,
+    /// Always bitvector-sorted (an FP term is bit-cast).
+    pub expr: SymExpr,
+    pub sort: ValueSort,
+}
+
+/// One output-producing step of an incremental script, in script order.
+#[derive(Debug, Clone)]
+pub enum Step {
+    /// The n-th of [`IncrementalScript::checks`].
+    Check(usize),
+    /// `(echo "text")`: the string literal as written, quotes included.
+    Echo(String),
+    /// `(get-info :keyword)`.
+    GetInfo(String),
+    GetModel,
+    GetValue(Vec<ValueTerm>),
+    /// A command that changes the assertion stack (`assert`, `push`, `pop`,
+    /// `reset`, `reset-assertions`): the model of the last check is gone.
+    Invalidate,
+}
+
 /// One `check-sat` (or `check-sat-assuming`) of an incremental script: the
 /// complete problem it asks about, independent of every other check.
 #[derive(Debug, Clone, Default)]
@@ -123,6 +171,12 @@ pub struct Check {
     pub bool_symbols: Vec<String>,
     pub rounding_symbols: Vec<String>,
     pub opaque_symbols: Vec<String>,
+    /// The sort of each declared constant (not of arrays and functions).
+    pub sorts: BTreeMap<String, ValueSort>,
+    /// Width of the bitvector for each `declare-sort` sort, by number.
+    pub opaque_widths: Vec<u32>,
+    /// The functions declared and in scope.
+    pub functions: Vec<String>,
 }
 
 /// An incremental script read back: its `check-sat` commands, each with the
@@ -133,6 +187,8 @@ pub struct IncrementalScript {
     pub info: Vec<(String, String)>,
     /// One entry per `check-sat` / `check-sat-assuming`, in script order.
     pub checks: Vec<Check>,
+    /// The checks and the commands that print, in script order.
+    pub steps: Vec<Step>,
 }
 
 /// The deepest `push` nesting a script may build.
@@ -157,6 +213,7 @@ pub fn parse_incremental_script(text: &str) -> Result<IncrementalScript, ReadErr
         logic: reader.script.logic,
         info: reader.script.info,
         checks: reader.checks,
+        steps: reader.steps,
     })
 }
 
@@ -329,6 +386,29 @@ impl Sexp {
             Sexp::List(..) => None,
         }
     }
+
+    /// The term printed back with single spaces.
+    fn text(&self) -> String {
+        match self {
+            Sexp::Atom(text, _) => text.clone(),
+            Sexp::List(items, _) => {
+                let parts: Vec<String> = items.iter().map(Sexp::text).collect();
+                format!("({})", parts.join(" "))
+            }
+        }
+    }
+}
+
+/// `(_ FloatingPoint eb sb)` of a stored width.
+fn fp_value_sort(width: u32) -> ValueSort {
+    let (eb, sb) = match width {
+        16 => (5, 11),
+        32 => (8, 24),
+        64 => (11, 53),
+        80 => (15, 64),
+        _ => (15, 113),
+    };
+    ValueSort::Float { eb, sb }
 }
 
 fn error<T>(offset: usize, message: impl Into<String>) -> Result<T, ReadError> {
@@ -624,6 +704,13 @@ struct Reader {
     /// that counts the terms ([`Reader::counting`]); a script without
     /// `declare-sort` is read once.
     opaque_widths: Vec<u32>,
+    steps: Vec<Step>,
+    symbol_sorts: BTreeMap<String, ValueSort>,
+    /// The name each `declare-sort` sort was declared with.
+    opaque_names: Vec<String>,
+    /// Whether each assertion is a range a declaration makes of its symbol
+    /// (kept by `reset-assertions`) rather than one the script asserted.
+    structural: Vec<bool>,
     /// The first reading: widths are provisional, nothing is generated.
     counting: bool,
     /// Per sort: declared constants, and the distinct applications of
@@ -961,6 +1048,7 @@ impl Reader {
                 self.opaque_applications
                     .borrow_mut()
                     .push(Default::default());
+                self.opaque_names.push(name.to_owned());
                 self.sorts
                     .insert(name.to_owned(), SortDef::Opaque(id as u32));
                 self.remember(Undo::Sort(name.to_owned()));
@@ -1059,7 +1147,10 @@ impl Reader {
                     return error(*at, "assert takes one term");
                 };
                 match self.term(body)? {
-                    Term::Bool(expr) => self.script.assertions.push(expr),
+                    Term::Bool(expr) => {
+                        self.add_assertion(expr, false);
+                        self.invalidate();
+                    }
                     _ => return error(body.offset(), "an assertion must be Bool"),
                 }
             }
@@ -1104,6 +1195,7 @@ impl Reader {
                     let frame = self.frame();
                     self.frames.push(frame);
                 }
+                self.invalidate();
             }
             "pop" if self.incremental => {
                 let levels = self.levels(items, *at)?;
@@ -1114,10 +1206,154 @@ impl Reader {
                     let frame = self.frames.pop().expect("checked above");
                     self.restore(&frame);
                 }
+                self.invalidate();
+            }
+            "echo" if self.incremental => {
+                let [_, text] = items.as_slice() else {
+                    return error(*at, "echo takes one string");
+                };
+                match text.atom() {
+                    Some(text) if text.starts_with('"') => {
+                        self.steps.push(Step::Echo(text.to_owned()))
+                    }
+                    _ => return error(text.offset(), "echo takes a string literal"),
+                }
+            }
+            "get-info" if self.incremental => {
+                let [_, key] = items.as_slice() else {
+                    return error(*at, "get-info takes one keyword");
+                };
+                match key.atom() {
+                    Some(key) if key.starts_with(':') => {
+                        self.steps.push(Step::GetInfo(key.to_owned()))
+                    }
+                    _ => return error(key.offset(), "get-info takes a keyword"),
+                }
+            }
+            "get-model" if self.incremental => {
+                if items.len() != 1 {
+                    return error(*at, "get-model takes no arguments");
+                }
+                self.steps.push(Step::GetModel);
+            }
+            "get-value" if self.incremental => {
+                let [_, Sexp::List(terms, _)] = items.as_slice() else {
+                    return error(*at, "get-value takes a list of terms");
+                };
+                if terms.is_empty() || terms.len() > 1024 {
+                    return error(*at, "get-value takes between 1 and 1024 terms");
+                }
+                let mut values = Vec::new();
+                for term in terms {
+                    // The terms leave records of their own, for no check.
+                    let frame = self.frame();
+                    let read = self.term(term);
+                    self.restore_records(&frame);
+                    let (expr, sort) = match read? {
+                        Term::Bool(expr) => (expr, ValueSort::Bool),
+                        Term::Rm(expr) => (expr, ValueSort::RoundingMode),
+                        Term::Fp(expr, width) => (bitcast(expr, false), fp_value_sort(width)),
+                        Term::Opaque(expr, sort) => (
+                            expr,
+                            ValueSort::Uninterpreted {
+                                name: self.opaque_names[sort.id as usize].clone(),
+                                id: sort.id,
+                            },
+                        ),
+                        Term::Array(..) => {
+                            return error(term.offset(), "the value of an array is not supported")
+                        }
+                        other => match other.into_bv() {
+                            Some((expr, width)) => (expr, ValueSort::BitVec(width)),
+                            None => return error(term.offset(), "a term without a value"),
+                        },
+                    };
+                    values.push(ValueTerm {
+                        text: term.text(),
+                        expr,
+                        sort,
+                    });
+                }
+                self.steps.push(Step::GetValue(values));
+            }
+            "reset-assertions" if self.incremental => {
+                if items.len() != 1 {
+                    return error(*at, "reset-assertions takes no arguments");
+                }
+                // As z3 does: every assertion goes, at every level, while
+                // the declarations, the definitions and the scopes stay (and
+                // so the range constraints that declarations carry).
+                let keep = std::mem::take(&mut self.structural);
+                for frame in &mut self.frames {
+                    frame.assertions = keep[..frame.assertions].iter().filter(|k| **k).count();
+                }
+                let mut index = 0;
+                self.script.assertions.retain(|_| {
+                    index += 1;
+                    keep[index - 1]
+                });
+                self.structural = vec![true; self.script.assertions.len()];
+                self.invalidate();
+            }
+            "reset" if self.incremental => {
+                if items.len() != 1 {
+                    return error(*at, "reset takes no arguments");
+                }
+                self.reset();
+                self.invalidate();
             }
             other => return error(*at, format!("unsupported command {other}")),
         }
         Ok(())
+    }
+
+    fn invalidate(&mut self) {
+        if self.incremental && !matches!(self.steps.last(), Some(Step::Invalidate)) {
+            self.steps.push(Step::Invalidate);
+        }
+    }
+
+    fn add_assertion(&mut self, expr: SymExpr, structural: bool) {
+        self.script.assertions.push(expr);
+        self.structural.push(structural);
+    }
+
+    /// The model-printing sort of a declared constant.
+    fn value_sort(&self, sort: TermSort) -> Option<ValueSort> {
+        Some(match sort {
+            TermSort::Bool => ValueSort::Bool,
+            TermSort::Rm => ValueSort::RoundingMode,
+            TermSort::Bv(w) => ValueSort::BitVec(w),
+            TermSort::Fp(w) => fp_value_sort(w),
+            TermSort::Opaque(sort) => ValueSort::Uninterpreted {
+                name: self.opaque_names[sort.id as usize].clone(),
+                id: sort.id,
+            },
+            TermSort::Array(..) => return None,
+        })
+    }
+
+    /// `(reset)`: the declarations, definitions, options and assertions go;
+    /// what the script has produced so far, and the work budgets, stay.
+    fn reset(&mut self) {
+        *self = Reader {
+            incremental: self.incremental,
+            counting: self.counting,
+            opaque_widths: std::mem::take(&mut self.opaque_widths),
+            steps: std::mem::take(&mut self.steps),
+            checks: std::mem::take(&mut self.checks),
+            opaque_names: std::mem::take(&mut self.opaque_names),
+            opaque_constants: std::mem::take(&mut self.opaque_constants),
+            opaque_applications: std::mem::take(&mut self.opaque_applications),
+            sort_expansions: self.sort_expansions.clone(),
+            function_expansion_steps: self.function_expansion_steps.clone(),
+            expanded: self.expanded.clone(),
+            script: Script {
+                check_sats: self.script.check_sats,
+                ..Script::default()
+            },
+            ..Reader::default()
+        };
     }
 
     /// The optional numeral of `(push n)` / `(pop n)`: one level by default.
@@ -1156,6 +1392,7 @@ impl Reader {
     /// Undo everything since `frame`: assertions, records and names.
     fn restore(&mut self, frame: &Frame) {
         self.script.assertions.truncate(frame.assertions);
+        self.structural.truncate(frame.assertions);
         self.script.bool_symbols.truncate(frame.bool_symbols);
         self.script
             .rounding_symbols
@@ -1177,6 +1414,7 @@ impl Reader {
                     self.uninterpreted.remove(&name);
                 }
                 Undo::Declaration(name) => {
+                    self.symbol_sorts.remove(&name);
                     self.script.declarations.remove(&name);
                 }
             }
@@ -1205,7 +1443,11 @@ impl Reader {
             bool_symbols: self.script.bool_symbols.clone(),
             rounding_symbols: self.script.rounding_symbols.clone(),
             opaque_symbols: self.script.opaque_symbols.clone(),
+            sorts: self.symbol_sorts.clone(),
+            opaque_widths: self.opaque_widths.clone(),
+            functions: self.uninterpreted.keys().cloned().collect(),
         });
+        self.steps.push(Step::Check(self.checks.len() - 1));
         Ok(())
     }
 
@@ -1391,10 +1633,10 @@ impl Reader {
             }
             TermSort::Rm => {
                 self.script.rounding_symbols.push(name.to_string());
-                self.script.assertions.push(SymExpr::Ule(
-                    Box::new(var.clone()),
-                    Box::new(FpRounding::Rtz.expr()),
-                ));
+                self.add_assertion(
+                    SymExpr::Ule(Box::new(var.clone()), Box::new(FpRounding::Rtz.expr())),
+                    true,
+                );
             }
             // An x87 variable ranges over the values of SMT-LIB's sort, which
             // has one encoding each: without this it could also be a
@@ -1402,12 +1644,15 @@ impl Reader {
             // the sort's predicates know, and `Sat` would follow.
             TermSort::Fp(80) => {
                 let canonical = x87_canonical(bitcast(var.clone(), false));
-                self.script.assertions.push(SymExpr::Eq(
-                    Box::new(bitcast(var.clone(), false)),
-                    Box::new(canonical),
-                ));
+                self.add_assertion(
+                    SymExpr::Eq(Box::new(bitcast(var.clone(), false)), Box::new(canonical)),
+                    true,
+                );
             }
             _ => {}
+        }
+        if let Some(value_sort) = self.value_sort(sort) {
+            self.symbol_sorts.insert(name.to_string(), value_sort);
         }
         self.symbols.borrow_mut().insert(name.to_string(), term);
         self.script.declarations.insert(name.to_string(), var);
