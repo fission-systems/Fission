@@ -24,8 +24,8 @@ use std::process::{Command, Output};
 
 const A64: &str = "crates/fission-sleigh/testdata/a64_csel_select.so";
 const GROUND_TRUTH: &str = "crates/fission-dir/testdata/ground_truth_fixture.elf";
-const CONCOLIC: &str = "crates/fission-emulator/testdata/x64_concolic_branch_sys.elf";
-const WIN_EXE: &str = "crates/fission-emulator/testdata/win_x64_write.exe";
+const CONCOLIC: &str = "crates/fission-emulator/fixtures/x64_concolic_branch_sys.elf";
+const WIN_EXE: &str = "crates/fission-emulator/fixtures/win_x64_write.exe";
 const PDB_EXE: &str = "crates/fission-loader/testdata/x64_pdb_struct_test.exe";
 const SEH_EXE: &str = "crates/fission-loader/testdata/x64_seh_guarded_test.exe";
 const DYN_ELF: &str = "crates/fission-loader/testdata/x64_dyn_puts.elf";
@@ -35,7 +35,7 @@ const FID_DIR: &str = "crates/fission-decompiler/testdata";
 const FID_STRIPPED: &str = "crates/fission-decompiler/testdata/fid_program_stripped.elf";
 const LIST_IMPORTS: &str = "crates/fission-script/examples/list_imports.rhai";
 const DWARF5: &str = "crates/fission-loader/testdata/x64_dwarf5_strx.elf";
-const INDIRECT: &str = "crates/fission-emulator/testdata/indirect_dispatch_x64.elf";
+const INDIRECT: &str = "crates/fission-emulator/fixtures/indirect_dispatch_x64.elf";
 const SWITCH: &str = "crates/fission-sleigh/testdata/x64_pie_relative_switch.elf";
 
 /// The commands this file covers: every contract command whose schema has

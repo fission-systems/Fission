@@ -2,7 +2,7 @@
  *
  * Rebuild:
  *   zig cc -target x86_64-linux-musl -Os -dynamic -s \
- *     -o testdata/x64_dyn_open_read_close.elf testdata/src/open_read_close.c
+ *     -o fixtures/x64_dyn_open_read_close.elf fixtures/src/open_read_close.c
  */
 #include <fcntl.h>
 #include <sys/stat.h>

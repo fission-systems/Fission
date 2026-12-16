@@ -140,7 +140,7 @@ fn a_pointer_into_the_frame_reads_what_the_neighbouring_locals_hold() {
 #[test]
 fn a_local_at_the_entry_stack_pointer_is_the_callers_word() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-emulator/testdata/indirect_dispatch_x64.elf");
+        .join("../fission-emulator/fixtures/indirect_dispatch_x64.elf");
     match check_at(&path, "_start").outcome {
         VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS),
         other => panic!("_start: expected agreement, got {other:?}"),

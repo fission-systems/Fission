@@ -139,7 +139,7 @@ fn fixture() -> PathBuf {
 
 fn win64_fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-emulator/testdata/x64_mingw_control_flow.exe")
+        .join("../fission-emulator/fixtures/x64_mingw_control_flow.exe")
 }
 
 fn symbol_address(binary: &LoadedBinary, name: &str) -> u64 {

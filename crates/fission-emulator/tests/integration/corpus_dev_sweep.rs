@@ -4,7 +4,7 @@
 //! minute. Run it with
 //!
 //! ```text
-//! cargo test --release -p fission-emulator --test corpus_dev_sweep -- --ignored --nocapture
+//! cargo test --release -p fission-emulator --test integration -- corpus_dev_sweep:: --ignored --nocapture
 //! ```
 //!
 //! # Why this corpus and no other
@@ -19,7 +19,7 @@
 //! and which OS calls the rest are still waiting on. The misses are the work
 //! queue -- that is how every stub in the Windows layer got written.
 
-#[path = "common/hle_coverage.rs"]
+#[path = "../common/hle_coverage.rs"]
 mod hle_coverage;
 
 use std::collections::BTreeMap;

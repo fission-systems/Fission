@@ -2871,7 +2871,7 @@ mod heap_realloc_tests {
     /// through its calling convention: rdi, rsi, rdx, rcx).
     pub(super) fn emulator() -> Emulator {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_static_printf_malloc.elf");
+            .join("fixtures/x64_static_printf_malloc.elf");
         let binary = fission_loader::loader::LoadedBinary::from_file(&path).expect("load ELF");
         let mut state = MachineState::new();
         crate::os::linux::loader::load_elf(&mut state, &binary).expect("load_elf");

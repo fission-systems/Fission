@@ -47,9 +47,9 @@ fn option_lib_paths_are_searched_first() {
     }
 }
 
-/// Committed under `testdata/`; a missing copy is a broken checkout.
+/// Committed under `fixtures/`; a missing copy is a broken checkout.
 fn dyn_puts_fixture() -> PathBuf {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dyn_puts.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dyn_puts.elf");
     assert!(
         path.is_file(),
         "committed fixture missing: {}",
@@ -60,7 +60,7 @@ fn dyn_puts_fixture() -> PathBuf {
 
 fn testdata(name: &str) -> Vec<u8> {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(name);
     std::fs::read(path).expect("read fixture")
 }
@@ -74,7 +74,7 @@ fn an_executables_symbols_are_not_biased_by_its_own_base() {
     let data = testdata("x64_needs_prelinked.elf");
     let entry = u64::from_le_bytes(data[24..32].try_into().unwrap());
     let binary = LoadedBinary::from_bytes(data, "fixture".into()).unwrap();
-    let testdata_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let testdata_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     let mut state = MachineState::new();
     let shared = load_shared_libraries_with_paths(&mut state, &binary, &[testdata_dir]).unwrap();
     assert_eq!(shared.globals.get("_start").copied(), Some(entry));
@@ -380,7 +380,7 @@ fn load_elf_then_rela_jump_slot_persists() {
 }
 
 fn aarch64_dyn_fixture() -> (PathBuf, Vec<u8>) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/aarch64_dyn_import.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/aarch64_dyn_import.elf");
     let bytes = std::fs::read(&path).expect("read checked-in AArch64 dynamic fixture");
     (path, bytes)
 }

@@ -35,7 +35,7 @@ const CODE: u64 = 0x40_0096;
 
 fn build(code: &[u8]) -> Emulator {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_concolic_branch_sys.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_concolic_branch_sys.elf");
     let mut bytes = std::fs::read(&path).expect("read fixture");
     bytes.splice(0x96..0x96, code.iter().copied());
     for field in [0x60, 0x68] {

@@ -22,7 +22,7 @@ fn cli() -> Command {
 fn pe_fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/win_x64_write.exe"
+        "/../fission-emulator/fixtures/win_x64_write.exe"
     )
     .to_string()
 }
@@ -30,7 +30,7 @@ fn pe_fixture() -> String {
 fn elf_fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/x64_concolic_branch_sys.elf"
+        "/../fission-emulator/fixtures/x64_concolic_branch_sys.elf"
     )
     .to_string()
 }
@@ -38,7 +38,7 @@ fn elf_fixture() -> String {
 fn linux_hello_fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/linux_x64_hello_sys.elf"
+        "/../fission-emulator/fixtures/linux_x64_hello_sys.elf"
     )
     .to_string()
 }

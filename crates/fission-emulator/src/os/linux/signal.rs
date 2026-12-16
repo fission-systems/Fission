@@ -568,7 +568,7 @@ mod tests {
         use std::path::PathBuf;
 
         let path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/linux_x64_hello_sys.elf");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux_x64_hello_sys.elf");
         let binary = LoadedBinary::from_file(path).expect("load x86-64 ELF fixture");
         let mut state = MachineState::new();
         let image =

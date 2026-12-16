@@ -34,7 +34,7 @@ impl Observer for Transfers {
 
 fn run(fixture: &str, args: &[&str]) -> (LoadedBinary, Vec<IndirectTransfer>) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut argv = vec![fixture.to_string()];

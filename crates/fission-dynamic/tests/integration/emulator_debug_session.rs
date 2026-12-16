@@ -17,7 +17,7 @@ use fission_dynamic::debug::traits::ExecutionBackend;
 fn fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/x64_static_printf_malloc.elf"
+        "/../fission-emulator/fixtures/x64_static_printf_malloc.elf"
     )
     .to_string()
 }
@@ -436,7 +436,7 @@ fn sparse_emulator_read_preserves_observed_bytes_and_tags_unmapped_and_budget_ga
 fn aarch64_fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/aarch64_control_flow.elf"
+        "/../fission-emulator/fixtures/aarch64_control_flow.elf"
     )
     .to_string()
 }

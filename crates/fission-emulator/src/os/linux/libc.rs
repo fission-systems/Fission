@@ -1055,7 +1055,7 @@ mod tests {
 
     fn tiny_emu() -> Emulator {
         let path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/linux_x64_hello_sys.elf");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux_x64_hello_sys.elf");
         let binary = LoadedBinary::from_file(&path).expect("fixture");
         let mut state = MachineState::new();
         let _ = crate::os::linux::loader::load_elf(&mut state, &binary);
@@ -1121,7 +1121,7 @@ mod tests {
     }
 
     fn guard_emu() -> Emulator {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/linux_hle_guard.elf");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux_hle_guard.elf");
         let binary = LoadedBinary::from_file(&path).unwrap();
         let mut state = MachineState::new();
         let info = crate::os::linux::loader::load_elf(&mut state, &binary).unwrap();
