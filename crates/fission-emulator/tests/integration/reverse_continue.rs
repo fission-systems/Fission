@@ -207,6 +207,65 @@ fn reverse_continue_lands_on_last_write() {
     assert_eq!(emu.max_inst, Some(now));
 }
 
+/// Stopped right after the instruction that wrote (a breakpoint at a callee's
+/// entry, with the watch armed only now): that write is the last one, at the
+/// current step. The machine stays where it is, and the answer is the write,
+/// not the one before it nor "no write".
+#[test]
+fn reverse_continue_finds_the_write_the_last_instruction_made() {
+    let slot = a_busy_stack_slot();
+    let (hits, _) = forward_writes(slot);
+    let (_, written) = writes_far_apart(&hits);
+    let now = written.step;
+
+    let mut emu = launch(INTERVAL);
+    emu.max_inst = Some(now);
+    emu.run().expect("run to the stop");
+    assert_eq!(emu.inst_count, now);
+    emu.set_watchpoint(slot, 8, false, true);
+    let before = machine(&mut emu, slot);
+
+    let outcome = emu.reverse_continue(None).expect("reverse-continue");
+    let ReverseOutcome::Hit(hit) = outcome else {
+        panic!("the write at the current step was missed: {outcome:?}");
+    };
+    assert_eq!(
+        hit.step, now,
+        "not the write that produced the current step"
+    );
+    assert_eq!(hit.pc, written.pc);
+    assert_eq!(hit.value, written.value);
+    assert_eq!(machine(&mut emu, slot), before);
+    assert_eq!(emu.last_watch_hit(), Some(&hit));
+}
+
+/// Stopped on a forward watch hit, reverse-continue does not answer the hit
+/// the stop already reported: it goes back to the write before.
+#[test]
+fn reverse_continue_from_a_watch_stop_finds_the_write_before() {
+    let slot = a_busy_stack_slot();
+    let (hits, _) = forward_writes(slot);
+    let (last, next) = writes_far_apart(&hits);
+
+    let mut emu = launch(INTERVAL);
+    emu.set_watchpoint(slot, 8, false, true);
+    loop {
+        match emu.resume().expect("run") {
+            RunOutcome::HitWatchpoint(hit) if hit.step == next.step => break,
+            RunOutcome::HitWatchpoint(_) => {}
+            other => panic!("never stopped at step {}: {other:?}", next.step),
+        }
+    }
+    assert_eq!(emu.inst_count, next.step);
+
+    let outcome = emu.reverse_continue(None).expect("reverse-continue");
+    let ReverseOutcome::Hit(hit) = outcome else {
+        panic!("no write found: {outcome:?}");
+    };
+    assert_eq!(hit.step, last.step, "answered the stop's own hit again");
+    assert_eq!(machine(&mut emu, slot), forward_to(last.step, slot));
+}
+
 /// A second reverse-continue from a landed write goes on to the write before.
 #[test]
 fn reverse_continue_walks_back_write_by_write() {

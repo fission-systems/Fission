@@ -1023,10 +1023,12 @@ fn reverse_continue_payload_for_no_write() {
     assert_eq!(none["outcome"], "no_write");
     assert!(none["hit"].is_null());
     assert!(none["first_step"].is_null());
+    assert_eq!(none["searched_from"], 1, "where the search started");
     let cut = json(ReverseOutcome::HistoryTruncated { first_step: 4096 });
     assert_eq!(cut["outcome"], "history_truncated");
     assert_eq!(cut["first_step"], 4096);
     assert!(cut["hit"].is_null());
+    assert!(cut["searched_from"].is_null());
 }
 
 fn dyn_puts_fixture() -> String {
