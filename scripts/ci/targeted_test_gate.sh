@@ -31,7 +31,9 @@ collect() {
   # Rust sources only: a manifest edit (a version bump, a dependency
   # drop) changes no NIR semantics, and counting it blocked release
   # PRs for want of a test there is nothing to write for.
-  if printf '%s\n' "$CHANGED" | grep '\.rs$' | grep -e "^crates/fission-pcode/src/midend/" \
+  # Benchmark targets (`<crate>/benches/`) measure a crate from outside
+  # and change no NIR semantics, so they need no targeted test.
+  if printf '%s\n' "$CHANGED" | grep '\.rs$' | grep -v '/benches/' | grep -e "^crates/fission-pcode/src/midend/" \
       -e "^crates/fission-pcode/src/render/" \
       -e "^crates/fission-midend-structuring/" \
       -e "^crates/fission-midend-normalize/" \
@@ -46,6 +48,7 @@ collect() {
         crates/fission-pcode/src/midend/ crates/fission-pcode/src/render/ \
         crates/fission-midend-structuring/ crates/fission-midend-normalize/ \
         crates/fission-midend-core/ crates/fission-presentation/ \
+        ':(exclude,glob)**/benches/**' \
         | grep '^+[^+]' | grep -cvE '^\+[[:space:]]*(//.*)?$' || true)
     if [ "$ADDED_CODE" -eq 0 ]; then
       echo "INFO: NIR/render/midend change adds no code; no targeted test required." >&2

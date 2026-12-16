@@ -447,7 +447,19 @@ pub(crate) fn render_one_function_inner(
     config: RenderConfig,
 ) -> FunctionRenderResult {
     let start = std::time::Instant::now();
-    let named_func = with_render_name(func);
+    let named_func = match facts.chosen_name_fact(func.address) {
+        Some(fact)
+            if fact.provenance
+                == fission_static::analysis::decomp::facts::FactProvenance::StrongFunctionDb
+                && func.name_is_generic() =>
+        {
+            Cow::Owned(FunctionInfo {
+                name: fact.name.clone(),
+                ..func.clone()
+            })
+        }
+        _ => with_render_name(func),
+    };
     let func = named_func.as_ref();
 
     // One meter per function: every stage, retry and recovery attempt of
@@ -784,7 +796,7 @@ fn run_with_functions(
 
     let use_worker_fanout = cli.decomp_all && functions.len() > 1;
     let worker_count = if use_worker_fanout {
-        workers::resolve_worker_count(functions.len())
+        workers::resolve_worker_count(functions.len(), cli.decomp_jobs)
     } else {
         1
     };

@@ -91,6 +91,12 @@ impl AbiState {
             }
             CallingConvention::Mips32 => &[0x10, 0x14, 0x18, 0x1c],
             CallingConvention::Mips64 => &[0x10, 0x18, 0x20, 0x28],
+            CallingConvention::RiscV32 => &[
+                0x2028, 0x202c, 0x2030, 0x2034, 0x2038, 0x203c, 0x2040, 0x2044,
+            ],
+            CallingConvention::RiscV64 => &[
+                0x2050, 0x2058, 0x2060, 0x2068, 0x2070, 0x2078, 0x2080, 0x2088,
+            ],
             CallingConvention::Generic => &[],
         }
     }
@@ -347,6 +353,26 @@ fn hw_names_for_offset(
         (0x20, &["a2", "A2"]),
         (0x28, &["a3", "A3"]),
     ];
+    const RISCV32: &[(u64, &[&str])] = &[
+        (0x2028, &["a0", "A0"]),
+        (0x202c, &["a1", "A1"]),
+        (0x2030, &["a2", "A2"]),
+        (0x2034, &["a3", "A3"]),
+        (0x2038, &["a4", "A4"]),
+        (0x203c, &["a5", "A5"]),
+        (0x2040, &["a6", "A6"]),
+        (0x2044, &["a7", "A7"]),
+    ];
+    const RISCV64: &[(u64, &[&str])] = &[
+        (0x2050, &["a0", "A0"]),
+        (0x2058, &["a1", "A1"]),
+        (0x2060, &["a2", "A2"]),
+        (0x2068, &["a3", "A3"]),
+        (0x2070, &["a4", "A4"]),
+        (0x2078, &["a5", "A5"]),
+        (0x2080, &["a6", "A6"]),
+        (0x2088, &["a7", "A7"]),
+    ];
     let table = match abi {
         CallingConvention::X86_32 => X86,
         CallingConvention::Arm32 => ARM32,
@@ -358,6 +384,8 @@ fn hw_names_for_offset(
         CallingConvention::LoongArch64 => LOONG64,
         CallingConvention::Mips32 => MIPS32,
         CallingConvention::Mips64 => MIPS64,
+        CallingConvention::RiscV32 => RISCV32,
+        CallingConvention::RiscV64 => RISCV64,
         CallingConvention::Generic => &[],
     };
     for &(off, names) in table {
@@ -409,6 +437,16 @@ mod tests {
         let loong64 = AbiState::new(CallingConvention::LoongArch64, true, 8, 0);
         assert_eq!(loong64.param_slot_for_name("a0"), Some(0));
         assert_eq!(loong64.param_slot_for_name("a7"), Some(7));
+
+        let riscv32 = AbiState::new(CallingConvention::RiscV32, false, 4, 0);
+        assert_eq!(riscv32.param_slot_for_name("a0"), Some(0));
+        assert_eq!(riscv32.param_slot_for_name("a7"), Some(7));
+        assert_eq!(riscv32.param_slot_for_name("a8"), None);
+
+        let riscv64 = AbiState::new(CallingConvention::RiscV64, true, 8, 0);
+        assert_eq!(riscv64.param_slot_for_name("a0"), Some(0));
+        assert_eq!(riscv64.param_slot_for_name("a7"), Some(7));
+        assert_eq!(riscv64.param_slot_for_name("a8"), None);
     }
 
     #[test]

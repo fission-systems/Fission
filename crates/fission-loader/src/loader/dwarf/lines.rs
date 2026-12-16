@@ -115,7 +115,7 @@ mod tests {
     #[test]
     fn analyze_lines_returns_empty_without_debug_info() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_pdb_struct_test.exe");
+            .join("fixtures/x64_pdb_struct_test.exe");
         let binary = LoadedBinary::from_file(&path).expect("load committed PDB fixture");
         let analyzer = DwarfAnalyzer::new(&binary);
         assert!(analyzer.analyze_lines().is_empty());
@@ -124,7 +124,7 @@ mod tests {
     #[test]
     fn analyze_lines_extracts_real_address_to_line_matrix() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_dyn_enum_test.elf");
+            .join("fixtures/x64_dyn_enum_test.elf");
         let binary = LoadedBinary::from_file(&path).expect("load enum test ELF");
         let analyzer = DwarfAnalyzer::new(&binary);
         let rows = analyzer.analyze_lines();
@@ -169,7 +169,7 @@ mod tests {
     #[test]
     fn line_for_address_finds_nearest_preceding_row() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_dyn_enum_test.elf");
+            .join("fixtures/x64_dyn_enum_test.elf");
         let binary = LoadedBinary::from_file(&path).expect("load enum test ELF");
 
         // Exact row hit.
@@ -212,7 +212,7 @@ mod tests {
         use crate::loader::types::DwarfLineRow;
         let mut binary = LoadedBinary::from_file(
             &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("testdata/x64_dyn_enum_test.elf"),
+                .join("fixtures/x64_dyn_enum_test.elf"),
         )
         .expect("load enum test ELF");
         let real = |address, line| DwarfLineRow {

@@ -38,6 +38,7 @@ impl<'a> PreviewBuilder<'a> {
             self.options.cspec_extrapop,
         )
         .with_frame_pointer_established(self.entry_frame_pointer_established)
+        .with_register_model(self.register_namer().model.clone())
     }
 
     fn surface_call_carrier_name(&mut self, vn: &Varnode) -> Option<String> {
@@ -4056,6 +4057,8 @@ impl<'a> PreviewBuilder<'a> {
                     | CallingConvention::PowerPc32
                     | CallingConvention::LoongArch32
                     | CallingConvention::Mips32
+                    | CallingConvention::RiscV32
+                    | CallingConvention::Generic
             )
         {
             return Ok(None);

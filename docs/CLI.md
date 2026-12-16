@@ -185,11 +185,46 @@ fission_cli info app.exe --detections --json
 
 Use `info` when you want quick metadata and binary inventory without starting a decompilation workflow.
 
+### Containers and members
+
+```bash
+fission_cli info libfoo.a --json                         # lists the members
+fission_cli decomp libfoo.a --member foo.o --addr 0x0
+fission_cli info app.zip --json
+fission_cli decomp app.zip --member lib/arm64-v8a/libx.so --addr 0x1000
+fission_cli decomp image.elf.gz --addr 0x401000          # gzip: one payload, no --member needed
+```
+
+A file that holds other files is not loaded as a program. `info` on it, with
+no `--member`, lists the members, and `--member NAME[@N]` selects one, which
+then loads as any other binary. The containers read this way are `ar`
+archives (`.a`, `.rlib`, MSVC `.lib`), ZIP, gzip, xz (LZMA2, optionally behind
+the x86 branch filter), 7z (Copy, LZMA, LZMA2, Deflate, x86 BCJ; encrypted
+folders and other methods are listed and refused by name), Microsoft Cabinet
+(stored and MSZIP folders; LZX, Quantum and multi-cabinet sets are listed and
+refused by name), OLE compound files (`.msi`, `.doc`, ...: each stream is a
+member, named by its path; Windows Installer packs a stream's name, and the
+listing shows it as stored) and WebAssembly components (their core modules are
+members named `moduleN`, `componentK/moduleN`). A gzip or xz file has one
+payload, so `--member` is optional there. Other analysis commands on a container without `--member`
+fail with a message naming the flag.
+
+The listing's `format` says which container it is: `ar archive`, `ZIP
+archive`, `gzip file`, `xz file`, `7z archive`, `cabinet`, `compound file` or
+`WebAssembly component`. Before ZIP, gzip,
+cabinet and component support, every listing said `ar archive`; a reader that
+matched that string must accept the other values (`docs/schemas/cli-info-data.v1.schema.json`).
+Each member row has `name`, `offset` (where its stored bytes begin), `size`
+(its size once expanded) and `kind`. A compressed member is expanded only when
+selected, checked against its CRC-32 or block checksums, and refused if it
+expands past the size its header states or past 512 MiB.
+
 ### List discovered functions
 
 ```bash
 fission_cli list app.exe
 fission_cli list app.exe --json
+fission_cli list app.exe --facts --json
 ```
 
 Use `list` to discover candidate addresses before running targeted `disasm` or `decomp`.
@@ -303,6 +338,27 @@ fission_cli decomp app.exe --all --limit 10 --json
 
 `--all` exists for bounded batch-style local runs. It is not the operator-grade inventory surface.
 
+`--jobs N` sets the worker count for a batch (`--all`, `--project`,
+`--addresses-file`). It takes precedence over `FISSION_RUST_DECOMP_WORKERS`
+and is capped at the number of selected functions. A single-function target
+(`--addr`, `--name`) has nothing to parallelize, so `--jobs` without a batch
+selection is a usage error.
+
+### Raw p-code
+
+```bash
+fission_cli raw-pcode app.exe --addr 0x140001000
+fission_cli raw-pcode app.exe --addr 0x140001000 --json
+fission_cli raw-pcode app.exe --addr 0x140001000 --optimize --json
+```
+
+`raw-pcode` prints the SLEIGH lift of the function at an address, before NIR,
+as a diagnostic for lift parity. `--optimize` runs the `PcodeOptimizer` passes
+over that lift first: the output is then no longer the raw lift. Text mode adds
+`optimized=<rewrites>` to the header line; `--json` adds `optimized: true` and
+`optimization_rewrites` (the rewrite count). Without `--optimize` neither key
+is present.
+
 ### Extract strings
 
 ```bash
@@ -380,6 +436,7 @@ subcommand like `--language`:
 
 ```bash
 fission_cli languages --processor arm            # the IDs --language accepts
+fission_cli languages --processor x86 --registers --json
 fission_cli languages --json
 fission_cli --language x86:LE:64:default --base 0x400000 disasm shellcode.bin --addr 0x400000
 fission_cli --language ARM:LE:32:v8 --base 0x8000000 --entry 0x8000101 decomp firmware.bin --addr 0x8000100
@@ -422,10 +479,13 @@ that they ignore both flags.
 
 ```bash
 fission_cli whatis app.elf --addr 0x401140 --json    # function + offset, section, symbols, relocations, source line
+fission_cli whatis app.elf --addr 0x401140 --facts --json
 fission_cli types app.elf --json                      # recovered classes, structs and enums with fields
 fission_cli types app.elf --source dwarf --name point
 fission_cli api CreateFileW                           # a known API's prototype; no binary needed
 fission_cli api memcpy --32 --json
+fission_cli api GENERIC_ACCESS:0x80000000 --const --json
+fission_cli api UNICODE_STRING --struct --json
 ```
 
 `whatis` answers from the typed program-metadata snapshot (`fission-analysis-db`)
@@ -470,7 +530,7 @@ comment. Where a function stores a vtable address, `decomp` now writes the
 `Class::vftable` global instead of the bare integer.
 
 The recovery is checked against real compiler output: the x86-32 and x64
-fixtures under `crates/fission-loader/testdata/` (`msvc_rtti_vtables.cpp`,
+fixtures under `crates/fission-loader/fixtures/` (`msvc_rtti_vtables.cpp`,
 built with clang-cl and lld-link for the MSVC ABI) are compared with the PDB
 written beside each image, with and without the PDB present at load time.
 
@@ -514,6 +574,7 @@ error. Recording must start at launch, so there is no `record(on)`; snapshot
 and restore are not exposed to scripts yet.
 `--emulator` needs a build with the default `debugger` feature.
 `--timeout-ms` bounds the wall-clock time; `--emulator` raises the default.
+`--max-ops`, `--max-output-bytes`, and `--max-findings` override the rest of `ScriptLimits`.
 
 Scripts cannot decompile or query xrefs; run those commands and feed their
 JSON to the script instead. `crates/fission-script/examples/list_imports.rhai`
@@ -627,7 +688,8 @@ breakpoints; `continue` or step that thread first.
 With `--emulator`, `stop` is one of `stepped`, `breakpoint:0x<addr>`,
 `watchpoint:0x<addr>`, `returned` (the function under `run-until`/`step-out`
 returned), `exited`, `signal:<signo>`, `halted`, `instruction-budget`,
-`symbolic-gate`, `no-more-code` and `interrupted`. `signal:<signo>` means a
+`symbolic-gate`, `no-more-code`, `interrupted` and `unimplemented:<name>` (see
+"Library calls with no stub" below). `signal:<signo>` means a
 fault the guest did not handle killed it, as the kernel would (`signal:11` for
 an unmapped access): it did not exit and has no exit code, even where the
 process-exit event carries `exit_code` 0. `instruction-budget` is the
@@ -673,6 +735,19 @@ Treat a supported operation as an implementation capability, not as proof
 that a target exists, is accessible, or will execute successfully. Inspect the
 per-operation conditions and handle runtime errors and partial analysis.
 
+### Arguments and standard input (emulator sessions)
+
+`debug --emulator session ./prog.elf --arg NAME --arg -v --stdin input.bin`
+launches the program with `argv = [./prog.elf, NAME, -v]` (`--arg` is
+repeatable and takes values that start with `-`) and the bytes of `input.bin`
+on its standard input. An empty file is an immediate end-of-file; without
+`--stdin` the program's standard input is empty. `--stdin` is refused on a
+native backend and `--stdin -` is refused everywhere (a session reads its own
+commands from standard input). `debug init --emulator --stdin FILE PATH` takes
+the same flag, placed before `PATH`: everything after `PATH` is the program's
+own arguments, so `debug init --emulator PATH --stdin FILE` passes `--stdin` and
+`FILE` to the guest as arguments and gives it no standard input.
+
 ### Stepping back (emulator sessions)
 
 An emulator session started with `--record` keeps a snapshot every
@@ -697,7 +772,68 @@ binary); `--no-db` restores none. The session's JSON lists them under
 `restored`. Every
 `step`, `continue`, `back-step` and `seek` result carries `step`, the
 instruction count `seek` takes. Without `--record`, and outside a session,
-both commands fail and say so; native backends do not implement them.
+`back-step` and `seek` fail and say so; native backends do not implement them.
+
+Seeking replays recorded history up to the furthest step the session has
+executed to. Breakpoints and watchpoints do not stop that replay, so a seek
+across one reaches its target. Past that step the machine runs new code and
+stops as `continue` does, at a breakpoint, a watchpoint or the end of the
+program.
+
+### Library calls with no stub (emulator sessions)
+
+A debug session runs the program with strict libc emulation. A call to a
+library function the emulator has no stub for does not return a made-up 0: the
+session stops with `stop` = `unimplemented:<name>` and queues an
+`unimplemented_call` event (`name`, `address`). `address` is the guest `call`
+instruction that made the call, not the PLT stub it went through. Continuing
+stops again at the same call. Other uses of the emulator (`sandbox`, `verify`,
+scripts) keep their own policy.
+
+### Inspecting an emulator session
+
+These session commands answer JSON like the rest of `debug session` (the
+`fission-wasm` module's `emu.*` ops print the same objects). They are refused
+as stand-alone `debug` subcommands, because an emulated machine lives only
+inside one session. x86-64 is the tested architecture; other ISAs are
+experimental.
+
+| Command | Answers |
+|---|---|
+| `backtrace` | `{ action, total, frames }`. `frames` is the call stack, innermost first, at most 256 entries, each with `index`, `callee`, `call_site`, `return_address`, `symbol` (a symbol that starts exactly at `callee`, else `null`), `procedure` (the emulator's own stub when the callee is one, else `null`) and `origin` (`call` or `start`). `total` is the real depth, so a deep recursion reads as deep. The emulator holds at most 131,072 frames; `total` also counts the older frames it dropped past that bound, and a stack that lost frames is not exact |
+| `output` | `{ action, stdout, stderr }`, each `{ text, hex, bytes }`: the bytes the program has written up to the current step. `text` is lossy UTF-8 and `hex` is exact |
+| `maps` | `{ action, mappings }`, sorted by `start`, each `{ start, end, perms, anon }` with `perms` as `r`/`w`/`x` or `-` |
+| `read ADDR --size N [--partial]` | `{ action, address, size, bytes }`. With `--partial` an unmapped byte is `??` in `bytes` and `unmapped` lists the `[start, end)` ranges; without it an unmapped byte is an error. A `--size` over 1 MiB (1,048,576) is refused before anything is read |
+| `mem-bp ADDR [--size N] [--kind read\|write\|access]` | Arms a watchpoint (`--size` defaults to 1, `--kind` to `access`). A write made by a libc stub counts, and the stop names it: the `watchpoint_hit` event carries `procedure` (for example `strcpy`), `null` for the guest's own store. `--kind execute` is refused; use `bp` |
+| `rm-mem-bp ADDR` | Removes the watchpoint at `ADDR` |
+| `reverse-continue` | Runs backwards to the last write to a watched range (needs `--record` and a write watchpoint) |
+
+`reverse-continue` searches back from the current step, for writes only;
+reads do not count. The current step's own write counts (stopped on a
+function's first instruction, the `call` that pushed the return address made
+the current step), except the write the current stop already reported, so
+from a watchpoint stop it goes to the write before. Its answer is `{ action,
+pc, step, stop, outcome, hit, first_step, searched_from }`:
+
+- `outcome` `hit`: `hit` is `{ address, size, value, pc, step, procedure }`
+  and the machine is at that write, as a forward watch stop leaves it. When a
+  libc stub wrote, the machine instead stands on the guest `call` that entered
+  the stub, before the call runs and before the stub's frame exists (a stub
+  runs inside one step), and `procedure` names the stub. The call is looked
+  for in the 64 steps before the write; if none is there the machine stays at
+  the write's step and `pc` differs from `hit.pc`. Running the command again
+  walks back to the write before.
+- `outcome` `no_write`: nothing in the whole recording, up to step
+  `searched_from` (where the search started), wrote the range; the machine is
+  back where it started.
+- `outcome` `history_truncated`: nothing in the recording wrote it, but the
+  recording starts at `first_step` (older snapshots were evicted), so an
+  earlier write is not ruled out; the machine is back where it started.
+
+The search re-executes at most 100,000,000 instructions of the recording. A
+search that needs more is an error naming the budget, and the machine stays
+where it was. It also works after the program has exited or crashed. Without
+`--record`, or with no write watchpoint armed, it fails and says so.
 
 `debug hw-bp` fails on every host: hardware breakpoints are not part of the
 debugger interface (it used to exit 0 off Windows without setting anything).
@@ -776,6 +912,7 @@ instruction; use `--coverage` for which code ran.
 | `--ld-so PATH` | The host loader for `--dynlink` (`FISSION_LD_SO`) |
 | `--lib-path DIR` | Searched first for `DT_NEEDED` libraries, repeatable (`FISSION_LIB_PATH`) |
 | `--lazy-bind` | Bind PLT slots on first call (`FISSION_LAZY_BIND`) |
+| `--taint-range ADDR:SIZE` | Mark a guest memory range as an untrusted taint source (repeatable, implies `--taint`) |
 
 A flag that is not given leaves its environment variable in charge.
 
@@ -795,10 +932,25 @@ fission_cli fid build /usr/lib/x86_64-linux-gnu/libc.a -o sigs --name glibc-2.41
 fission_cli --signature-path sigs identify ./static_app --json
 ```
 
+`identify` also consumes native FunctionDB FPK tables (header kind `20`) found
+under `databases/functions/` in a resource root (`--resource-root` or the
+resolved bundle). Its additive output fields are `functiondb_considered`,
+`functiondb_matched`, `functiondb_matches`, `functiondb_databases` and
+`functiondb_functions`; `--function` reports `functiondb_matched` and
+`functiondb_matches`. Matching compares raw and relocation-normalized SHA-256
+fingerprints against each record's `relocations` mask.
+
+`decomp` uses the same FunctionDB tables automatically: matching names become
+`StrongFunctionDb` facts (below `StrongFid` and above loader symbols), so
+decompiled code and `decomp --json` records show restored names even in
+stripped binaries when function sizes are known. Addresses whose bytes match
+several different FunctionDB names are left with their loader names.
+
 `identify` with no usable FID database for the binary (`resources status` shows
 `fid_dir: None`, or the databases there are for other languages or cannot be
 read) has nothing to search, so `functions_matched: 0` says nothing about the
-binary. It says so: one `warning: no usable FID database was found ...` line
+binary. It says so (when no FunctionDB table is loaded either): one
+`warning: no usable FID database was found ...` line
 on stderr and, under `--contract v1`, a `{"code": "fid_no_databases", ...}` entry
 in the envelope's `warnings`. The result and the exit code are unchanged. A
 database that is loaded for this binary's language but holds nothing for it (as
@@ -891,7 +1043,9 @@ alternating between samples). A direct `jmp` out of the function is a tail
 call and is stubbed the same way, then returns. A call statically proven not
 to return ends both runs there; stores made before it are still compared. A
 callee's own effects -- an out-parameter it would have written -- are absent
-on both sides. Globals are the ones the pseudocode declares, read and written
+on both sides. What a stub rewrites follows the arguments the printed call
+passes, on both sides: an argument register the call does not use is not
+offered to it. Globals are the ones the pseudocode declares, read and written
 at their declared width in the program image. Writable zero-initialized image
 memory (`.bss`, up to 256 KiB) starts as zeros in even-numbered runs and as
 the run's synthetic bytes in odd-numbered ones: a program has usually written
@@ -1126,6 +1280,7 @@ fission_cli fuzz app.elf --stdin --execs 20000 --json
 fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --json
 fission_cli fuzz --snapshot parser.snap --corpus seeds --out fuzz-out --json
 fission_cli fuzz --snapshot parser.snap --target-module HELPER.DLL --sibling-dir beside-the-parser --json
+fission_cli fuzz --minidump crash.dmp --corpus seeds --out fuzz-out --json
 ```
 
 - With `--addr` or `--name`, one function is called per execution. The input
@@ -1163,6 +1318,11 @@ fission_cli fuzz --snapshot parser.snap --target-module HELPER.DLL --sibling-dir
   `--file`, `--argv`, `--snapshot-at`). Faults are not delivered to the guest:
   a fault is the crash (first-chance), so a guest that relies on its own SEH
   handler to continue is not modelled yet.
+- `--minidump FILE` (instead of a binary or `--snapshot`) loads a 32-bit x86
+  Windows full-memory minidump (`MDMP`, `.dump /ma`) into the same snapshot
+  harness; `--thread-id`, `--minidump-entry`, `--minidump-arg` and
+  `--filespec-path` override the dump's thread, EIP, stdcall arguments or
+  file-path slot when needed.
 - Every execution restores one checkpoint of the loaded state (or of the
   state at `--snapshot-at`), so executions do not see each other.
 - A crash is a guest fault: an access to unmapped or protected memory
@@ -1410,6 +1570,7 @@ Use this flag to restore compatibility/forensics coverage of those non-user func
 
 ```bash
 fission_cli decomp app.exe --all --include-nonuser-functions --json
+fission_cli decomp app.exe --all --jobs 4 --json
 ```
 
 ### Output control
@@ -1566,6 +1727,7 @@ Use JSON mode when another tool needs to consume the inventory.
 ```bash
 fission_cli list app.exe
 fission_cli list app.exe --json
+fission_cli list app.exe --facts --json
 ```
 
 Typical workflow:
@@ -1618,6 +1780,15 @@ silent. The `--json` payload stays a bare array of rows, so it has no
 that indexes the array. An agent reading the JSON can compare the row count
 with `--count`; the warning's address is where the next instruction would
 start.
+
+A direct jump, conditional jump or call whose target lands strictly inside
+another instruction of the same window (an overlapping-instruction trick such
+as a jump over a junk byte) is annotated. Text mode appends
+`; target 0x… is inside the instruction at 0x…; decode from 0x… to follow this branch`
+to the jumping row, and the `--json` row gets a `note` string with the same
+text. Rows without such a target have no `note` key. The listing itself is not
+changed: re-run `disasm --addr <target>` to see the code the branch reaches.
+Only the address-window form annotates; `--function` output does not.
 
 ### Full-function output
 
@@ -1794,6 +1965,8 @@ fission_cli db sample.exe show --json
 fission_cli db sample.exe history --json
 fission_cli db sample.exe undo --json
 fission_cli db sample.exe redo --json
+fission_cli db sample.exe apply-report --json
+fission_cli db sample.exe recover --dry-run --json
 ```
 
 `watch ADDR [--size N] [--read] [--no-write]` records a data watchpoint (a
@@ -2246,18 +2419,21 @@ server: one JSON-RPC 2.0 message per line on stdin and stdout, protocol revision
 
 Every `binary` argument is a path. Addresses are hex virtual addresses (`0x401230`).
 `--json` is always appended, so the last column is the command line a call becomes.
+Every tool declares an `outputSchema`. When the command prints its JSON envelope,
+the result carries that envelope as `structuredContent` next to the text content,
+and `isError` is set when the envelope's `ok` is false.
 
 | Tool | Arguments | Runs | Guards |
 |---|---|---|---|
-| `info` | `binary` | `info <binary> --json` | read-only |
+| `info` | `binary`, optional `detections`, `identity`, or one of `imports` / `exports` | `info <binary> --json` | read-only; `imports`/`exports` cannot be combined with `detections`/`identity` |
 | `list_functions` | `binary` | `list <binary> --json` | read-only |
-| `decompile` | `binary`, one of `address` / `name`, optional `timeout_ms` | `decomp <binary> --addr/--name ... --json` | read-only |
+| `decompile` | `binary`, one of `address` / `name`, optional `timeout_ms`, `lang` (`c` / `go` / `rust`) | `decomp <binary> --addr/--name ... --json` | read-only |
 | `xrefs` | `binary`, `to` and/or `function` | `xrefs <binary> --to/--function ... --json` | read-only |
 | `verify` | `binary`, `address`, optional `tier`, `runs`, `seed` | `verify <binary> --addr ... --json` | read-only; ground truth runs in the emulator |
 | `disassemble` | `binary`, `address`, optional `function`, `count` | `disasm` | `count` at most 2000 |
 | `read_bytes` | `binary`, `address`, optional `count` | `hex` | `count` at most 65536 |
 | `strings` | `binary`, optional `min_len`, `contains`, `sections`, `xrefs`, `context` | `strings` | `min_len` defaults to 8; the command has no result limit |
-| `search` | `binary`, one of `bytes` / `text` / `value`, optional `value_size`, `sections`, `limit`, `xrefs` | `search` | `limit` at most 10000 |
+| `search` | `binary`, exactly one of `bytes` / `text` / `value` / `crypto`, optional `value_size`, `sections`, `limit`, `xrefs` | `search` | `limit` at most 10000 |
 | `whatis` | `binary`, `address` | `whatis` | read-only |
 | `types` | `binary`, optional `source`, `name` | `types` | read-only |
 | `callgraph` | `binary`, optional `function` | `callgraph` | read-only |

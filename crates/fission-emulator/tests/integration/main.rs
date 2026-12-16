@@ -15,6 +15,8 @@
 
 mod behavior_observation_fidelity;
 mod breakpoints;
+mod call_stack;
+mod compress_debug;
 mod const_space_load;
 mod cortex_m_system_registers;
 mod coverage_fidelity;
@@ -49,6 +51,8 @@ mod observe_indirect;
 mod path_sat_prune;
 mod rdtsc_userop;
 mod reference_conformance;
+mod reverse_continue;
+mod riscv_oracles;
 mod self_loop_fast_path;
 mod shadow_prop_unit;
 mod signal_delivery_point;
@@ -71,6 +75,7 @@ mod translation_coverage;
 mod ttd_sym_unit;
 mod ttd_travel;
 mod unanswered_dispatch_is_counted;
+mod unimplemented_call_stops;
 mod unimplemented_opcode_is_reported;
 mod unmodelled_data_import;
 mod userop_dispatch;
@@ -80,6 +85,7 @@ mod wide_integer_semantics;
 mod windows_crt;
 mod windows_crt_api;
 mod windows_legacy_apis;
+mod windows_peb_ldr;
 mod windows_threads;
 mod windows_tls;
 

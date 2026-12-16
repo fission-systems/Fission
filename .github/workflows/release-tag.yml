@@ -254,6 +254,16 @@ jobs:
           cmp dist/SHA256SUMS attached/SHA256SUMS
           cmp dist/release.json attached/release.json
           gh release edit "$TAG" --draft=false
+      # Only once the release is public: release-downstream.yml reads this
+      # (the attached release.json) to hand the release to the other
+      # repositories. It never gates or reorders the release.
+      - name: Release identity for downstream targets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-identity
+          path: dist/release.json
+          if-no-files-found: error
+          retention-days: 90
 
   # Sentry release + commit tracking, once the GitHub Release is public.
   # The name is what fission_cli's opt-in telemetry reports when
@@ -295,7 +305,7 @@ jobs:
           sparse-checkout: |
             scripts/release
             packaging/container
-            crates/fission-sleigh/testdata
+            crates/fission-sleigh/fixtures
           sparse-checkout-cone-mode: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -337,7 +347,7 @@ jobs:
           docker run --rm --pull always "${ref}" --version | grep -F "${TAG}"
           docker run --rm -e FISSION_BUILD_TAG -v "$PWD:/src:ro" --entrypoint sh "${ref}" \
             /src/scripts/release/smoke_installed.sh /usr/local/bin/fission_cli \
-            /src/crates/fission-sleigh/testdata/a64_csel_select.so /usr/local/share/fission
+            /src/crates/fission-sleigh/fixtures/a64_csel_select.so /usr/local/share/fission
 
   sentry-release:
     name: Sentry release and commits

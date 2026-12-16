@@ -6,7 +6,7 @@ authors = ["Fission Dev Team"]
 description = "P-code IR and optimizer for Fission decompiler"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["ir", "pcode", "optimizer", "decompiler"]
 categories = ["development-tools"]
 
@@ -32,5 +32,9 @@ indexmap = "2"
 # (ssa_emission observable-use reachability tests). Tests only.
 fission-sleigh = { path = "../fission-sleigh" }
 
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
+[[bench]]
+name = "throughput"
+harness = false
+
+[lints]
+workspace = true

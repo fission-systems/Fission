@@ -122,9 +122,8 @@ pub fn apply_rela_aarch64(
 
     // Commit only after every record is valid and every target write succeeds.
     let mut staged = state.clone();
-    let ram = staged.ram_space();
     for (slot, value) in writes {
-        staged.write_space(ram, slot, &value.to_le_bytes())?;
+        staged.write_ram_unwatched(slot, &value.to_le_bytes())?;
     }
     *state = staged;
     Ok(stats)
