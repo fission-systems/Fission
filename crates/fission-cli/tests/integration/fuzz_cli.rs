@@ -14,7 +14,7 @@ fn the_default_build_fuzzes_and_reports_the_planted_crash() {
         .and_then(|p| p.parent())
         .expect("workspace root")
         .to_path_buf();
-    let fixture = root.join("crates/fission-fuzz/testdata/planted_x64.elf");
+    let fixture = root.join("crates/fission-fuzz/fixtures/planted_x64.elf");
     let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
         .current_dir(&root)
         .args([

@@ -378,6 +378,10 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
             Check::new("unrun-tests", "scripts/audit/unrun_tests_scan.py", &[])
                 .in_ci(LINT_WORKFLOW, "Tests nothing runs"),
         );
+        let mut machete = Check::new("unused-deps", "cargo", &["machete"])
+            .in_ci(LINT_WORKFLOW, "Unused dependencies");
+        machete.requires = Some("cargo-machete");
+        checks.push(machete);
     }
 
     if selection.job("run_pass_gate") {
@@ -1078,6 +1082,7 @@ mod tests {
                 "benchmark-fixture-refs",
                 "clippy",
                 "unrun-tests",
+                "unused-deps",
                 "pass-gate-patterns",
                 "max-structuring-passes",
                 "owner-boundaries",
@@ -1223,7 +1228,7 @@ mod tests {
     fn every_check_runs_what_its_ci_step_runs() {
         let files = workflow_files();
         let checks = every_check();
-        assert_eq!(checks.len(), 18, "{:?}", names(&checks));
+        assert_eq!(checks.len(), 19, "{:?}", names(&checks));
         let problems: Vec<String> = checks.iter().flat_map(|c| drift(c, &files)).collect();
         assert!(
             problems.is_empty(),

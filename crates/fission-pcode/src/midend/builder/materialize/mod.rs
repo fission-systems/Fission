@@ -1153,8 +1153,15 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Ok(None);
         }
-        let snapshot_required =
-            self.def_reads_global_written_before_use(block, op_idx, op, output, None);
+        let call_argument_snapshot_required = self
+            .output_use_sites_in_block(block, op_idx, output)
+            .into_iter()
+            .any(|(use_idx, use_op)| {
+                use_op.opcode == PcodeOpcode::Store
+                    && self.recovered_call_arg_needs_value_snapshot(block, use_idx)
+            });
+        let snapshot_required = call_argument_snapshot_required
+            || self.def_reads_global_written_before_use(block, op_idx, op, output, None);
         // Ordinary `sub/add rsp, N` prologue/epilogue adjustments are always
         // invisible bookkeeping (their effect is fully captured by the
         // stack-slot addressing model elsewhere), so this stays suppressed

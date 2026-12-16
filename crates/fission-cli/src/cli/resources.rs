@@ -48,6 +48,16 @@ pub fn print_resources_status(json: bool) -> Result<()> {
         }
     }
 
+    println!("\nRuntime paths:");
+    println!(
+        "  config_file: {}",
+        snap.config_file.as_deref().unwrap_or("(none)")
+    );
+    println!(
+        "  cache_dir: {}",
+        snap.cache_dir.as_deref().unwrap_or("(none)")
+    );
+
     println!("\nResolved resources:");
     let res = &snap.resources;
     println!("  signatures_base: {:?}", res.signatures_base);
