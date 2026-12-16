@@ -9,7 +9,8 @@
 //! Supports non-incremental Boolean, bitvector, array read/write, and IEEE
 //! binary16/32/64/128 terms. Unsupported operators and sorts are explicit errors.
 //! FP equality is abstract equality (NaNs equal, signed zeros distinct), not fp.eq.
-//! Nullary sort aliases and nonrecursive, typed function definitions are accepted.
+//! Sort aliases (nullary or parametric, `(define-sort Vec (X) (Array (_ BitVec 8) X))`)
+//! and nonrecursive, typed function definitions are accepted.
 //! Ground BV-array equality is reduced to bounded read and witness axioms.
 //!
 //! The printer encodes a one-bit result as `(ite C #b1 #b0)` and a condition
@@ -351,12 +352,46 @@ struct Function {
     body: Sexp,
 }
 
+/// What a `define-sort` name stands for.
+#[derive(Clone)]
+enum SortDef {
+    /// `(define-sort T () S)`: resolved once, when defined.
+    Alias(TermSort),
+    /// `(define-sort T (X Y) S)`: `S` is read again for each use, with the
+    /// parameters bound to the (already resolved) argument sorts.
+    Parametric { params: Vec<String>, body: Sexp },
+}
+
+/// Sorts a parametric definition may use without defining them.
+const BUILTIN_SORT_WORDS: [&str; 10] = [
+    "_",
+    "BitVec",
+    "FloatingPoint",
+    "Array",
+    "Bool",
+    "RoundingMode",
+    "Float16",
+    "Float32",
+    "Float64",
+    "Float128",
+];
+
+/// How deeply parametric sorts may expand one another.
+const MAX_SORT_DEPTH: usize = 64;
+
+/// How many parametric uses a script may expand in all. Depth alone does not
+/// bound the work: definitions that each use the previous one twice make a
+/// chain of n of them cost 2^n.
+const MAX_SORT_EXPANSIONS: usize = 100_000;
+
 #[derive(Default)]
 struct Reader {
     script: Script,
     symbols: RefCell<BTreeMap<String, Term>>,
     locals: RefCell<Vec<BTreeMap<String, Term>>>,
-    sorts: BTreeMap<String, TermSort>,
+    sorts: BTreeMap<String, SortDef>,
+    sort_depth: Cell<usize>,
+    sort_expansions: Cell<usize>,
     functions: BTreeMap<String, Function>,
     function_depth: Cell<usize>,
     function_expansion_steps: Cell<usize>,
@@ -569,30 +604,19 @@ impl Reader {
                 let [_, name, Sexp::List(params, _), sort] = items.as_slice() else {
                     return error(*at, "invalid define-sort");
                 };
-                if !params.is_empty() {
-                    return error(*at, "parameterized define-sort is not supported");
-                }
                 let Some(name) = name.atom() else {
                     return error(*at, "expected a sort symbol");
                 };
-                if self.sorts.contains_key(name)
-                    || matches!(
-                        name,
-                        "Bool"
-                            | "RoundingMode"
-                            | "BitVec"
-                            | "FloatingPoint"
-                            | "Array"
-                            | "Float16"
-                            | "Float32"
-                            | "Float64"
-                            | "Float128"
-                    )
-                {
+                if self.sorts.contains_key(name) || BUILTIN_SORT_WORDS.contains(&name) {
                     return error(*at, "duplicate or builtin sort");
                 }
-                let sort = self.sort(sort)?;
-                self.sorts.insert(name.to_owned(), sort);
+                if params.is_empty() {
+                    let sort = self.sort(sort)?;
+                    self.sorts.insert(name.to_owned(), SortDef::Alias(sort));
+                } else {
+                    let def = self.parametric_sort(params, sort)?;
+                    self.sorts.insert(name.to_owned(), def);
+                }
             }
             "define-fun" => {
                 let [_, name, Sexp::List(params, _), sort, body] = items.as_slice() else {
@@ -723,6 +747,50 @@ impl Reader {
     }
 
     fn sort(&self, sort: &Sexp) -> Result<TermSort, ReadError> {
+        self.sort_in(sort, &BTreeMap::new())
+    }
+
+    /// Check a parametric `define-sort` now: parameters are distinct and do
+    /// not shadow a builtin, and every name its body uses is a parameter, a
+    /// builtin, a number or a sort defined earlier. That also rules out a
+    /// definition that mentions itself.
+    fn parametric_sort(&self, params: &[Sexp], body: &Sexp) -> Result<SortDef, ReadError> {
+        let mut names = Vec::new();
+        for param in params {
+            let Some(name) = param.atom() else {
+                return error(param.offset(), "expected a sort parameter");
+            };
+            if names.iter().any(|n| n == name) || BUILTIN_SORT_WORDS.contains(&name) {
+                return error(param.offset(), "duplicate or builtin sort parameter");
+            }
+            names.push(name.to_owned());
+        }
+        let mut pending = vec![body];
+        while let Some(node) = pending.pop() {
+            match node {
+                Sexp::List(items, _) => pending.extend(items),
+                Sexp::Atom(word, at) => {
+                    let known = names.contains(word)
+                        || BUILTIN_SORT_WORDS.contains(&word.as_str())
+                        || self.sorts.contains_key(word)
+                        || word.bytes().all(|b| b.is_ascii_digit());
+                    if !known {
+                        return error(*at, format!("unsupported sort {word}"));
+                    }
+                }
+            }
+        }
+        Ok(SortDef::Parametric {
+            params: names,
+            body: body.clone(),
+        })
+    }
+
+    fn sort_in(
+        &self,
+        sort: &Sexp,
+        env: &BTreeMap<String, TermSort>,
+    ) -> Result<TermSort, ReadError> {
         match sort {
             Sexp::List(items, at) => match items.as_slice() {
                 [under, bitvec, width] if is_atom(under, "_") && is_atom(bitvec, "BitVec") => {
@@ -733,25 +801,64 @@ impl Reader {
                 }
                 [array, domain, range] if is_atom(array, "Array") => {
                     let (TermSort::Bv(d), TermSort::Bv(r)) =
-                        (self.sort(domain)?, self.sort(range)?)
+                        (self.sort_in(domain, env)?, self.sort_in(range, env)?)
                     else {
                         return error(*at, "arrays must map bitvectors to bitvectors");
                     };
                     Ok(TermSort::Array(d, r))
                 }
+                [head, args @ ..] if head.atom().is_some_and(|n| self.sorts.contains_key(n)) => {
+                    let name = head.atom().unwrap_or_default();
+                    let Some(SortDef::Parametric { params, body }) = self.sorts.get(name) else {
+                        return error(*at, format!("sort {name} takes no arguments"));
+                    };
+                    if params.len() != args.len() {
+                        return error(
+                            *at,
+                            format!(
+                                "sort {name} takes {} arguments, not {}",
+                                params.len(),
+                                args.len()
+                            ),
+                        );
+                    }
+                    // Arguments are resolved before the body is read, so a
+                    // nested use never grows the text being read.
+                    let mut inner = BTreeMap::new();
+                    for (param, arg) in params.iter().zip(args) {
+                        inner.insert(param.clone(), self.sort_in(arg, env)?);
+                    }
+                    let depth = self.sort_depth.get();
+                    if depth >= MAX_SORT_DEPTH {
+                        return error(*at, "sort expansion depth exceeded");
+                    }
+                    let expansions = self.sort_expansions.get() + 1;
+                    if expansions > MAX_SORT_EXPANSIONS {
+                        return error(*at, "sort expansion budget exceeded");
+                    }
+                    self.sort_expansions.set(expansions);
+                    self.sort_depth.set(depth + 1);
+                    let result = self.sort_in(body, &inner);
+                    self.sort_depth.set(depth);
+                    result
+                }
                 _ => error(*at, "unsupported sort"),
             },
             Sexp::Atom(name, at) => match name.as_str() {
+                _ if env.contains_key(name) => Ok(env[name]),
                 "Bool" => Ok(TermSort::Bool),
                 "RoundingMode" => Ok(TermSort::Rm),
                 "Float16" => Ok(TermSort::Fp(16)),
                 "Float32" => Ok(TermSort::Fp(32)),
                 "Float64" => Ok(TermSort::Fp(64)),
                 "Float128" => Ok(TermSort::Fp(128)),
-                _ => self.sorts.get(name).copied().ok_or_else(|| ReadError {
-                    offset: *at,
-                    message: format!("unsupported sort {name}"),
-                }),
+                _ => match self.sorts.get(name) {
+                    Some(SortDef::Alias(sort)) => Ok(*sort),
+                    Some(SortDef::Parametric { params, .. }) => {
+                        error(*at, format!("sort {name} takes {} arguments", params.len()))
+                    }
+                    None => error(*at, format!("unsupported sort {name}")),
+                },
             },
         }
     }
@@ -1966,6 +2073,165 @@ mod tests {
             }
             assert_eq!(solver.check_sat().unwrap(), expected, "{text}");
         }
+    }
+
+    #[test]
+    fn parametric_sorts_expand_with_their_arguments() {
+        use crate::{SatResult, Solver};
+
+        let vec = "(define-sort Vec (X) (Array (_ BitVec 8) X))\n";
+        for (text, expected) in [
+            // an array of 16-bit values, read twice at one index
+            (
+                format!(
+                    "{vec}(declare-const a (Vec (_ BitVec 16)))\
+                     (assert (= (select a #x01) #x1234))(assert (= (select a #x01) #x1235))"
+                ),
+                SatResult::Unsat,
+            ),
+            (
+                format!(
+                    "{vec}(declare-const a (Vec (_ BitVec 16)))(assert (= (select a #x01) #x1234))"
+                ),
+                SatResult::Sat,
+            ),
+            // two parameters, argument sorts that are themselves aliases
+            (
+                "(define-sort Byte () (_ BitVec 8))\
+                 (define-sort Mem (A V) (Array A V))\
+                 (declare-const m (Mem Byte Byte))\
+                 (define-fun load ((a (Mem Byte Byte)) (i Byte)) Byte (select a i))\
+                 (assert (not (= (load (store m #x01 #x42) #x01) #x42)))"
+                    .to_string(),
+                SatResult::Unsat,
+            ),
+            // one parametric sort defined through another, and used as a
+            // function parameter and result
+            (
+                format!(
+                    "{vec}(define-sort Word (X) (Vec X))\
+                     (define-fun get ((m (Word (_ BitVec 4))) (i (_ BitVec 8))) (_ BitVec 4) \
+                        (select m i))\
+                     (declare-const m (Word (_ BitVec 4)))\
+                     (assert (distinct (get (store m #x00 #xf) #x00) #xf))"
+                ),
+                SatResult::Unsat,
+            ),
+            // the identity sort, nested, at every scalar sort
+            (
+                "(define-sort Id (X) X)\
+                 (declare-const f (Id (Id (Id Float32))))\
+                 (declare-const b (Id Bool))\
+                 (declare-const r (Id RoundingMode))\
+                 (assert (fp.isNaN f))(assert b)(assert (= r RTZ))\
+                 (assert (not (fp.isNaN (fp.add r f f))))"
+                    .to_string(),
+                SatResult::Unsat,
+            ),
+            // a parameter shadows a sort of the same name for the body only
+            (
+                "(define-sort T () (_ BitVec 8))\
+                 (define-sort Wrap (U) (Array U U))\
+                 (declare-const a (Wrap T))(declare-const x T)\
+                 (assert (distinct (select (store a x x) x) x))"
+                    .to_string(),
+                SatResult::Unsat,
+            ),
+        ] {
+            let script = parse_script(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+            let mut solver = Solver::new();
+            for assertion in script.assertions {
+                solver.assert(assertion);
+            }
+            assert_eq!(solver.check_sat().unwrap(), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn parametric_sort_misuse_is_an_error_naming_the_problem() {
+        let defs = "(define-sort Vec (X) (Array (_ BitVec 8) X))\
+                    (define-sort Byte () (_ BitVec 8))\
+                    (define-sort Id (X) X)";
+        for (text, expected) in [
+            // at the definition
+            (
+                "(define-sort A (X X) X)",
+                "duplicate or builtin sort parameter",
+            ),
+            (
+                "(define-sort A (Bool) Bool)",
+                "duplicate or builtin sort parameter",
+            ),
+            ("(define-sort A ((X)) X)", "expected a sort parameter"),
+            (
+                "(define-sort A (X) (Array (_ BitVec 8) Y))",
+                "unsupported sort Y",
+            ),
+            ("(define-sort A (X) (A X))", "unsupported sort A"),
+            ("(define-sort Array (X) X)", "duplicate or builtin sort"),
+            // at a use
+            (
+                "(declare-const a (Vec))",
+                "sort Vec takes 1 arguments, not 0",
+            ),
+            (
+                "(declare-const a (Vec Byte Byte))",
+                "sort Vec takes 1 arguments, not 2",
+            ),
+            ("(declare-const a Vec)", "sort Vec takes 1 arguments"),
+            (
+                "(declare-const a (Byte Byte))",
+                "sort Byte takes no arguments",
+            ),
+            ("(declare-const a (Vec Bool))", "arrays must map bitvectors"),
+            ("(declare-const a (Vec Nope))", "unsupported sort Nope"),
+        ] {
+            let full = format!("{defs}{text}");
+            let err = parse_script(&full).expect_err(text);
+            assert!(err.message.contains(expected), "{text}: {err}");
+        }
+        // an alias can be redefined by no one
+        let err = parse_script("(define-sort Id (X) X)(define-sort Id (Y) Y)").expect_err("dup");
+        assert!(err.message.contains("duplicate"), "{err}");
+    }
+
+    #[test]
+    fn parametric_sort_expansion_is_bounded_in_work_not_only_in_depth() {
+        // L(n) uses L(n-1) twice, so one use of L(n) is 2^n expansions.
+        let chain = |n: usize| {
+            let mut text = "(define-sort L0 (X) X)".to_string();
+            for i in 1..=n {
+                text.push_str(&format!(
+                    "(define-sort L{i} (X) (L{} (L{} X)))",
+                    i - 1,
+                    i - 1
+                ));
+            }
+            text.push_str(&format!("(declare-const a (L{n} (_ BitVec 4)))"));
+            text
+        };
+        // a short chain is ordinary use ...
+        assert!(parse_script(&chain(8)).is_ok());
+        // ... a long one fails closed, and quickly
+        let started = std::time::Instant::now();
+        let err = parse_script(&chain(40)).expect_err("2^40 expansions");
+        assert!(
+            started.elapsed().as_secs() < 5,
+            "took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            err.message.contains("sort expansion budget exceeded"),
+            "{err}"
+        );
+
+        // plain nesting of one definition stays linear
+        let mut sort = "(_ BitVec 4)".to_string();
+        for _ in 0..40 {
+            sort = format!("(Id {sort})");
+        }
+        let text = format!("(define-sort Id (X) X)\n(declare-const a {sort})");
+        assert!(parse_script(&text).is_ok());
     }
 
     #[test]

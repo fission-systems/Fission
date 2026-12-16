@@ -329,3 +329,22 @@ identities (`fma(x, 1, z) = x + z`; an exact product makes fused and unfused
 agree; `(1 + 2^-10)^2 - (1 + 2^-9)` keeps its `2^-20`). Whether `inf * 0 + qNaN`
 raises invalid is implementation-defined in IEEE 754 and is not asserted.
 Not covered: `fp.rem`.
+
+## Parametric `define-sort`
+
+`(define-sort Vec (X) (Array (_ BitVec 8) X))` and nullary aliases are read by
+the SMT-LIB reader. A parametric name is applied to sorts; the arguments are
+resolved first (call by value) and bound to the parameters while the body is
+read again, so a parameter shadows an alias of the same name only inside the
+body. The definition is checked when it is made: parameters are distinct
+atoms that are not builtin sort words, and every name in the body is a
+parameter, a builtin, a number or a sort defined earlier (so a definition
+cannot mention itself). Wrong arity, an unapplied parametric name and a
+nullary name given arguments are errors naming the sort. Expansion is bounded
+in depth (64) and in total expansions (100,000), because a chain of sorts that
+each use their parameter twice is exponential at small depth.
+
+Independent checks: the three array queries of
+`tests/integration/smtlib_parametric_sorts.rs` agree with z3 (unsat, unsat,
+sat). Not covered: sort parameters in `declare-datatypes`, which the reader
+does not have.
