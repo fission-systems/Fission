@@ -288,6 +288,7 @@ fn align_up(value: u64, alignment: u64) -> Option<u64> {
 /// The image is checked before anything is written: a header that cannot hold
 /// another section header, a file with no sections, alignments that are not
 /// powers of two, and offsets past the end are refused rather than written
+/// through.
 ///
 /// Test-only: the debugger calls `append_import_section_with_layout`, which
 /// also returns the layout it wrote.
