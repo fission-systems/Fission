@@ -109,6 +109,99 @@ fn a_triangle_without_integer_points_needs_branching() {
     }
 }
 
+/// Integer equations whose coefficients are none of them ±1 cannot be solved
+/// for a variable; the Omega test's step turns them into a parametrisation by
+/// new integers. Without it these scripts never end (the branching drifts
+/// along an unbounded set): both were found by comparing with z3.
+#[test]
+fn equations_without_a_unit_coefficient_are_solved_exactly() {
+    // No integer point: the two equations leave a lattice the strips miss.
+    let unsat = "(declare-const x0 Int)(declare-const x1 Int)(declare-const x2 Int)
+        (assert (= (+ (* (- 6) x0) (* (- 11) x1) (* (- 3) x2)) (- 31)))
+        (assert (= (+ (* (- 10) x0) (* (- 3) x1) (* (- 3) x2)) (- 20)))
+        (assert (>= (+ (* 6 x0) (* (- 4) x1) (* (- 8) x2)) (- 39)))
+        (assert (<= (+ (* 6 x0) (* (- 6) x1) (* 6 x2)) 18))";
+    assert_eq!(verdict(unsat), "unsat");
+    let sat =
+        "(declare-const x0 Int)(declare-const x1 Int)(declare-const x2 Int)(declare-const x3 Int)
+        (assert (= (+ (* (- 12) x0) (* 12 x1) (* 11 x2) (* (- 12) x3)) (- 18)))
+        (assert (= (+ (* (- 9) x0) (* (- 6) x1) (* (- 5) x2) (* (- 10) x3)) (- 5)))
+        (assert (>= (+ (* (- 9) x0) (* 12 x1) (* (- 7) x2) (* 12 x3)) 36))
+        (assert (>= (+ (* (- 6) x0) (* 11 x1) (* 7 x2) (* (- 10) x3)) (- 18)))
+        (assert (<= (+ (* (- 12) x0) (* 9 x1) (* (- 9) x2) (* 8 x3)) 18))";
+    assert_eq!(verdict(sat), "sat");
+    // Two equations whose integer solutions form a line that the strips
+    // miss; only the parametrisation shows it.
+    for script in [
+        "(declare-const x0 Int)(declare-const x1 Int)(declare-const x2 Int)
+        (assert (= (+ (* (- 7) x0) (* (- 6) x1) (* 7 x2)) 33))
+        (assert (= (+ (* 3 x0) (* (- 4) x1) (* (- 5) x2)) (- 8)))
+        (assert (>= (+ (* (- 6) x0) (* 6 x1) (* 11 x2)) (- 34)))
+        (assert (>= (+ (* 9 x0) (* 0 x1) (* 10 x2)) 4))",
+        "(declare-const x0 Int)(declare-const x1 Int)(declare-const x2 Int)
+        (assert (= (+ (* 2 x0) (* (- 9) x1) (* 6 x2)) 28))
+        (assert (= (+ (* (- 7) x0) (* 9 x1) (* 6 x2)) 2))
+        (assert (>= (+ (* (- 4) x0) (* 4 x1) (* 2 x2)) (- 37)))
+        (assert (<= (+ (* 7 x0) (* 12 x1) (* (- 1) x2)) (- 18)))",
+    ] {
+        assert_eq!(verdict(script), "unsat", "{script}");
+    }
+}
+
+/// A region of the integer lattice that is unbounded in a direction the
+/// branching walks along: each split moves the fractional point by a
+/// constant and none ever ends. Gomory cuts, taken from the tableau at a
+/// vertex, close it.
+#[test]
+fn unbounded_regions_are_closed_by_cuts() {
+    let script = "(declare-const x0 Int)(declare-const x1 Int)(declare-const x2 Int)
+        (assert (>= (+ (* (- 1) x0) (* (- 12) x1) (* (- 1) x2)) (- 37)))
+        (assert (>= (+ (* 9 x0) (* (- 9) x1) (* 10 x2)) 40))
+        (assert (<= (+ (* (- 5) x0) (* 11 x1) (* 9 x2)) 19))
+        (assert (<= (+ (* 7 x0) (* 11 x1) (* 0 x2)) (- 32)))
+        (assert (<= (+ (* (- 4) x0) (* 12 x1) (* (- 9) x2)) (- 3)))
+        (assert (<= (+ (* 9 x0) (* (- 9) x1) (* 12 x2)) 27))";
+    assert_eq!(verdict(script), "sat");
+    let five = "(declare-const x0 Int)(declare-const x1 Int)(declare-const x2 Int)(declare-const x3 Int)(declare-const x4 Int)
+        (assert (<= (+ (* 2 x0) (* (- 2) x1) (* (- 5) x2) (* (- 11) x3) x4) 14))
+        (assert (>= (+ (* (- 3) x0) (* (- 6) x1) (* (- 10) x2) (* 6 x3) (* (- 9) x4)) 34))
+        (assert (<= (+ (* (- 3) x0) (* 5 x1) (* 2 x2) x3) 28))
+        (assert (<= (+ (* (- 8) x0) (* 3 x1) (* 7 x2) (* 12 x3)) 14))
+        (assert (<= (+ (* (- 4) x0) x1 (* 9 x2) (* 10 x3) (* (- 11) x4)) 1))
+        (assert (<= (+ (* (- 12) x0) (* 9 x1) (* 12 x2) (* (- 11) x3) (* 4 x4)) (- 40)))
+        (assert (<= (+ (* (- 5) x0) (* 8 x1) (* 11 x2) (* 2 x3) (* (- 1) x4)) (- 21)))
+        (assert (>= (+ (* 4 x0) (* (- 10) x1) (* 12 x2) (* (- 9) x3) (* 10 x4)) (- 31)))";
+    assert_eq!(verdict(five), "sat");
+}
+
+/// `n` distinct integers in a range of `n - 1`: every order of them is a
+/// separate conflict. The arithmetic is checked while the search runs, so a
+/// conflict is learned from at once instead of one complete assignment at a
+/// time.
+#[test]
+fn pigeonholes_over_integers_are_refuted() {
+    for n in [4, 5, 6, 7] {
+        let mut script = String::new();
+        for i in 0..n {
+            script += &format!(
+                "(declare-const x{i} Int)(assert (and (>= x{i} 0) (<= x{i} {})))",
+                n - 2
+            );
+        }
+        script += &format!(
+            "(assert (distinct {}))",
+            (0..n)
+                .map(|i| format!("x{i}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        assert_eq!(verdict(&script), "unsat", "{n} in {}", n - 1);
+        // One more value and they fit.
+        let roomy = script.replace(&format!("(<= x0 {})", n - 2), &format!("(<= x0 {})", n - 1));
+        assert_eq!(verdict(&roomy), "sat", "{n} in {n}");
+    }
+}
+
 #[test]
 fn mixed_int_and_real() {
     let cases = [
@@ -562,4 +655,107 @@ fn mixed_formulas_agree_with_z3() {
     println!("QF_LIRA: {sat} sat, {unsat} unsat agree with z3 ({unknown} unknown)");
     assert!(sat > 100 && unsat > 60, "{sat} sat, {unsat} unsat");
     assert!(unknown * 10 < sat + unsat, "{unknown} unknown");
+}
+
+fn signed(n: i64) -> String {
+    if n < 0 {
+        format!("(- {})", -n)
+    } else {
+        n.to_string()
+    }
+}
+
+/// A random linear form over `vars` whose coefficients are not all 0 or ±1.
+fn linear_form(rng: &mut Rng, vars: &[String], reach: i64) -> String {
+    let mut coefficients: Vec<i64> = vars
+        .iter()
+        .map(|_| rng.below(2 * reach as u64 + 1) as i64 - reach)
+        .collect();
+    if coefficients.iter().all(|c| c.abs() <= 1) {
+        coefficients[0] = 7;
+    }
+    let terms: Vec<String> = coefficients
+        .iter()
+        .zip(vars)
+        .map(|(c, v)| format!("(* {} {v})", signed(*c)))
+        .collect();
+    format!("(+ {})", terms.join(" "))
+}
+
+/// Systems of integer equations and inequalities with coefficients up to 12:
+/// the shape that needs the parametrisation of equations, cuts at a vertex,
+/// and arithmetic conflicts met during the search. Every `sat`/`unsat` must
+/// match z3's; our models are checked in z3.
+#[test]
+#[ignore = "requires a z3 process (FISSION_Z3)"]
+fn integer_systems_agree_with_z3() {
+    let z3 = std::env::var("FISSION_Z3").unwrap_or_else(|_| "z3".into());
+    let cases: usize = std::env::var("ARITH_CASES")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(300);
+    let seed: u64 = std::env::var("ARITH_SEED")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0x51ed_270b_9b2c_f1a3);
+    let mut rng = Rng(seed);
+    let (mut sat, mut unsat, mut unknown) = (0, 0, 0);
+    for _ in 0..cases {
+        let count = 2 + rng.below(4) as usize;
+        let vars: Vec<String> = (0..count).map(|i| format!("x{i}")).collect();
+        let mut body: String = vars
+            .iter()
+            .map(|v| format!("(declare-const {v} Int)"))
+            .collect();
+        for _ in 0..rng.below(3) {
+            let rhs = rng.below(81) as i64 - 40;
+            body.push_str(&format!(
+                "(assert (= {} {}))",
+                linear_form(&mut rng, &vars, 9),
+                signed(rhs)
+            ));
+        }
+        for _ in 0..2 + rng.below(5) {
+            let rhs = rng.below(81) as i64 - 40;
+            let relation = if rng.below(2) == 0 { "<=" } else { ">=" };
+            body.push_str(&format!(
+                "(assert ({relation} {} {}))",
+                linear_form(&mut rng, &vars, 12),
+                signed(rhs)
+            ));
+        }
+        let text = format!("{body}\n(check-sat)\n(get-model)\n");
+        let ours = run_script(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        let theirs = z3_answer(&z3, &format!("{body}\n(check-sat)\n"));
+        match (theirs.as_str(), ours[0].as_str()) {
+            ("sat", "sat") => {
+                sat += 1;
+                let mut pinned = body.clone();
+                for (name, value) in model_values(&ours[1]) {
+                    pinned.push_str(&format!("(assert (= {name} {value}))"));
+                }
+                assert_eq!(
+                    z3_answer(&z3, &format!("{pinned}\n(check-sat)\n")),
+                    "sat",
+                    "our model does not satisfy the script\n{text}\n{}",
+                    ours[1]
+                );
+            }
+            ("unsat", "unsat") => unsat += 1,
+            ("sat" | "unsat", "unknown") => unknown += 1,
+            ("sat" | "unsat", ours_verdict) => {
+                panic!("z3 says {theirs}, we say {ours_verdict}\n{text}")
+            }
+            _ => {}
+        }
+    }
+    println!("integer systems: {sat} sat, {unsat} unsat agree with z3 ({unknown} unknown)");
+    assert!(
+        sat > cases / 5 && unsat > cases / 5,
+        "{sat} sat, {unsat} unsat"
+    );
+    assert_eq!(
+        unknown, 0,
+        "every system here is decidable by cuts and branching"
+    );
 }

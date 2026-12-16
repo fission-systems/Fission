@@ -683,12 +683,46 @@ variables, cores, and the refusals. Negative controls (each fails a named
 test): strict read as non-strict, no branching, no equality substitution, the
 conflict clause with the wrong polarity, a zero delta.
 
-Known weakness: no cutting planes and no theory propagation; a conflict is found
-only at a complete Boolean assignment. Pigeonhole-shaped integer problems
-(`distinct` over `n` integers in a range of `n-1` values) take 0.15 s at `n = 6`
-and answer `unknown` at `n = 7` (z3: under 0.1 s), and an unbounded system
-whose integer infeasibility needs a cut instead of a split (no bound ever
-closes the search) answers `unknown` when the round budget ends.
+### Arithmetic inside the search, Omega equations and cuts
+
+Three things make the integer reasoning complete enough for what the
+differential finds. (1) The simplex is also a `Theory` of the SAT core
+(`ArithHook`): at every propagation fixpoint it decides the atoms assigned so
+far, and a clashing set comes back as a conflict clause that conflict analysis
+uses where the search stands (`attach_conflict` in `src/sat.rs`), instead of the
+decisions being thrown away. Conflicts are therefore met at partial
+assignments, not only at complete ones. (2) An integer equation with no
+coefficient of ±1 is solved by the Omega test's step (`mod-hat`): a new integer
+`σ` defines one variable, the equation is rewritten with smaller coefficients,
+and the process repeats; the new integers are linear forms over the declared
+variables, and branching is on those free lattice parameters, not on the
+variables they define. (3) At a fractional point the tableau is moved to a
+vertex (variables with no bound are pivoted into the basis in exchange for rows
+at a bound) and a Gomory mixed-integer cut is taken from the row whose
+fractional part is nearest one half; its reasons are the bounds the row used,
+and it is a lemma (reasons imply the cut) over a new atom. A cut whose
+coefficients exceed 10^6 is not used (the cuts built on it would overflow 128
+bits); every third fractional round branches regardless.
+
+Measured: `distinct` over `n` integers in `n-1` values answers `unsat` at
+`n = 7` in 0.74 s (it was `unknown`) and at `n = 8` in 10 s (z3: 1.2 s; z3 does
+not finish `n = 9` in a minute either). Of 200 random 3-variable systems with two
+integer equations, 11 never ended before and none now; 5 unbounded
+inequality-only systems that drifted along a ray and ended `unknown` now answer
+in under 0.06 s. 1,900 random integer systems with equations and inequalities
+(coefficients up to 12, 2 to 6 variables, `integer_systems_agree_with_z3`,
+ignored, `FISSION_Z3`) agree with z3 on every verdict with no `unknown`, and each
+`sat` model pinned into z3 is accepted. Negative controls (each fails a named
+test): the arithmetic hook removed fails `pigeonholes_over_integers_are_refuted`
+(`unknown` for 7 in 6); cuts removed makes `unbounded_regions_are_closed_by_cuts`
+never end; the Omega step removed makes
+`equations_without_a_unit_coefficient_are_solved_exactly` never end.
+
+Known weaknesses: no theory propagation (an atom implied by the bounds already
+assigned is still decided by the SAT core, not propagated), no cut for a
+variable-free (`Real`) row mixed with integers (the row is skipped, and the
+split is taken), and pigeonhole shapes beyond `n = 8` are exponential, as they
+are for z3.
 
 ## Array index and element sorts
 
@@ -763,8 +797,9 @@ gap covers, not by effort.
 **Sorts and theories that are absent**
 - Non-linear arithmetic (QF_NIA, QF_NRA), `bv2nat`/`int2bv`, and `Int`/`Real`
   mixed with `fp.to_real` in one term. (Linear `Int` and `Real`, QF_LIA and
-  QF_LRA, are read; see "`Int` and free `Real`".) No cutting planes or theory
-  propagation, so some integer problems answer `unknown` where z3 decides them.
+  QF_LRA, are read; see "`Int` and free `Real`".) No theory propagation, so
+  pigeonhole-shaped integer problems beyond `n = 8` answer `unknown` where z3
+  also takes minutes.
 - Quantifiers (`forall`, `exists`), datatypes (`declare-datatypes`), strings,
   sequences and regular expressions.
 - Arrays index and hold `Bool`, `BitVec` and `FloatingPoint` (not x87); no
