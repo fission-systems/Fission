@@ -37,7 +37,7 @@ One row per (Unlace function, language): 448 rows.
 
 | | rows |
 |---|---|
-| mapped to a Fission language (`language`, `entry`, `runtime_status`) | 304 (80 `executable_candidate`, 224 `registered_compile_only`; 104 entries) |
+| mapped to a Fission language (`language`, `entry`, `runtime_status`) | 304 (289 `executable_candidate`, 15 `registered_compile_only`; 104 entries) |
 | skipped: container row, not a raw image | 100 |
 | skipped: no SLEIGH language with this id in Fission | 26 |
 | skipped: TMS320C28 (excluded from the spec import, device-support licence) | 18 |
