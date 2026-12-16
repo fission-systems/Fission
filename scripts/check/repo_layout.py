@@ -41,8 +41,6 @@ STANDARD = {
 # Directories that predate ADR 0032, with their destination (Decision 4).
 # Remove an entry in the pull request that moves its directory.
 BASELINE = {
-    "bench": "crates/fission-emulator/benches/differential/",
-    "benchmark": "removed or moved with the tool that reads it",
     "skills": "crates/fission-cli/ (the CLI embeds the skill)",
     "utils": "docs/RESOURCES.md; regeneration inputs to fission-data",
 }
