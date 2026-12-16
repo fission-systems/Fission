@@ -1001,6 +1001,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#supported-external-surfaces" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported external surfaces
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#semantic-versioning" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1920,6 +1931,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#supported-external-surfaces" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported external surfaces
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#semantic-versioning" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2056,7 +2078,66 @@
 
 
 <h1 id="versioning-policy">Versioning policy<a class="headerlink" href="#versioning-policy" title="Permanent link">&para;</a></h1>
-<p><strong>Last verified:</strong> 2026-12-08</p>
+<p><strong>Last verified:</strong> 2026-12-16</p>
+<h2 id="supported-external-surfaces">Supported external surfaces<a class="headerlink" href="#supported-external-surfaces" title="Permanent link">&para;</a></h2>
+<p>Fission's supported external contract is the CLI <code>fission_cli</code>, not the
+workspace's Rust crates (<a href="../adr/0001-cli-first-external-surface/">ADR 0001</a>):</p>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Status</th>
+<th>Promise</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>fission_cli</code> subcommands, flags, argument syntax, exit codes, error codes, and <code>--contract v1</code> JSON output</td>
+<td>Stable</td>
+<td>Covered by this versioning and deprecation policy; the human-readable output is not covered</td>
+</tr>
+<tr>
+<td>Committed JSON schemas in <a href="schemas/"><code>docs/schemas/</code></a> and <code>fission_cli schema</code></td>
+<td>Stable, versioned by schema name (<code>*.v1.schema.json</code>)</td>
+<td>Additive changes only within a major version; field removals/type changes follow the deprecation policy</td>
+</tr>
+<tr>
+<td>MCP server (<code>fission_cli mcp</code>)</td>
+<td>Documented CLI feature</td>
+<td>Its tools call the same <code>--contract v1</code> commands; tool names and arguments are listed in <a href="../CLI/#mcp-server-mcp"><code>docs/CLI.md</code></a>, and its protocol/tool surface has its own tests rather than the <code>--contract v1</code> envelope schemas</td>
+</tr>
+<tr>
+<td><code>fission_cli fuzz</code>, <code>fission_cli quotient</code>, and the experimental <code>fission-causal</code> / <code>fission-quotient</code> crates</td>
+<td>Experimental</td>
+<td>Semantics and output shapes may still change in minor releases; treat them as evaluation features, not production-stable behavior</td>
+</tr>
+<tr>
+<td>Workspace Rust crates (<code>crates/*</code>)</td>
+<td>Internal implementation details</td>
+<td>No stable Rust library API or crate-level semver promise; public items may change without notice unless a crate README or a later ADR says otherwise</td>
+</tr>
+<tr>
+<td><a href="https://github.com/fission-systems/fission-plugin-api"><code>fission-plugin-api</code></a></td>
+<td>Separate integration, experimental (protocol v0/v1)</td>
+<td>Talks to Fission only through the CLI contract (<code>list</code>, <code>hex</code>, <code>info</code>, <code>strings</code>, <code>disasm</code>, <code>decomp</code>, <code>xrefs</code>); the fields it reads are pinned by <code>crates/fission-cli/tests/integration/plugin_api_contract_cli.rs</code>, and that repository pins a release in <code>fission.pin.json</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/fission-systems/fission-python"><code>fission-python</code></a></td>
+<td>Independently maintained Python binding, not a supported core surface</td>
+<td>Pins a Fission commit and calls workspace Rust libraries through its own adapter; compatibility is maintained in that repository, not promised by this versioning policy. Use the CLI contract for a supported external interface</td>
+</tr>
+<tr>
+<td>Proposed <code>fission-sdk</code> 0.x facade over the CLI embed seam</td>
+<td>Design only (ADR 0027, open)</td>
+<td>Not present on <code>main</code>; if accepted it is intended to be experimental 0.x, not a stable 1.x library promise</td>
+</tr>
+</tbody>
+</table>
+<p>Minimal reproducible examples of the contract live in
+<a href="../EVALUATION/"><code>docs/EVALUATION.md</code></a> (<code>setup</code>, <code>info</code>, <code>list</code>, <code>disasm</code>,
+<code>decomp</code>, <code>decomp-json</code>); <code>fission_cli schema --list</code> and the files in
+<code>docs/schemas/</code> are the machine-readable definition. Anything not listed in the
+table above is an internal implementation detail.</p>
 <h2 id="semantic-versioning">Semantic versioning<a class="headerlink" href="#semantic-versioning" title="Permanent link">&para;</a></h2>
 <p>Fission follows <strong>SemVer</strong> (<code>MAJOR.MINOR.PATCH</code>), including during <strong><code>0.y.z</code></strong>:</p>
 <ul>
