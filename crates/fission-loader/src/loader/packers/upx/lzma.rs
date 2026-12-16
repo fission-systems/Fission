@@ -410,7 +410,7 @@ mod tests {
     //                 filters=[{"id": lzma.FILTER_LZMA1, "lc": LC, "lp": LP, "pb": PB}])
     // liblzma writes an end-of-payload marker in this mode, so these also
     // exercise marker handling. Regenerate with
-    // `tests/fixtures/upx/gen_lzma_vectors.py`.
+    // `fixtures/upx/gen_lzma_vectors.py`.
     include!("lzma_vectors.rs");
 
     #[test]

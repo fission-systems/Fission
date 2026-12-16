@@ -48,7 +48,7 @@ python3 scripts/report/decomp_latency.py after.json --before before.json \
 ```
 
 Checked on 2026-12-15 against the v1.1.0 release binary
-(`decomp crates/fission-sleigh/testdata/a64_csel_select.so --all --benchmark`):
+(`decomp crates/fission-sleigh/fixtures/a64_csel_select.so --all --benchmark`):
 the report reads that output as is. That run is a format check, not a baseline.
 
 Record next to the numbers: both commits and binary hashes, the input set,

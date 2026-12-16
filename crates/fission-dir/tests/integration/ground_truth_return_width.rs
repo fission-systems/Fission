@@ -6,7 +6,7 @@
 //! registers were drawn full width, but the machine's high half was cut away
 //! before anyone looked at it.
 //!
-//! The fixture is `testdata/return_width_fixture.c` (x86-64 and AArch64,
+//! The fixture is `fixtures/return_width_fixture.c` (x86-64 and AArch64,
 //! clang 18.1.3). `wide_pass` returns its 64-bit argument on one path; the
 //! wrong trees here are the correct decompilation with the signature narrowed
 //! the way a lost-width decompiler prints it. `narrow_sum` is a genuine
@@ -45,7 +45,7 @@ pub(crate) fn check_runs(
     edit: impl FnOnce(&mut PreHirHirPair),
 ) -> GroundTruthReport {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     let binary = LoadedBinary::from_file(&path).expect("load fixture");
     let inner = binary.inner();

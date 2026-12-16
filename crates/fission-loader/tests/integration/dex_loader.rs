@@ -1,5 +1,5 @@
 //! DEX files load as a Dalvik program. The fixtures are D8 output
-//! (`tests/fixtures/dex/README.md`); the sizes and the named items below are
+//! (`fixtures/dex/README.md`); the sizes and the named items below are
 //! what `dexdump -d` prints for them, not what the loader reports.
 
 use fission_loader::loader::LoadedBinary;
@@ -8,7 +8,7 @@ use std::path::Path;
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/dex")
+            .join("fixtures/dex")
             .join(name),
     )
     .expect("read fixture")

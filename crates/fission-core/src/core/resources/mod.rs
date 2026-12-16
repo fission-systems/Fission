@@ -647,6 +647,7 @@ mod tests {
             utils_root: None,
             signatures_base: None,
             fid_dir: None,
+            functions_dir: None,
             fidb_java_dir: None,
             gdt_dir: None,
             die_dir: None,

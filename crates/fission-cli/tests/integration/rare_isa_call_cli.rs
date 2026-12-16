@@ -12,12 +12,12 @@ use std::process::Command;
 
 const LOONGARCH64_BITOPS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-sleigh/testdata/loongarch64_bitops.elf"
+    "/../fission-sleigh/fixtures/loongarch64_bitops.elf"
 );
 
 const SPARC64_STACK_ARGS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-sleigh/testdata/sparc64_stack_args.elf"
+    "/../fission-sleigh/fixtures/sparc64_stack_args.elf"
 );
 
 /// `fission_cli call <fixture> --name <name> --arg ...`, parsed to the

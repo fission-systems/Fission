@@ -142,7 +142,7 @@ pub use self::orchestrate::{
     NirDecompileOutput, build_raw_hir, render_mlil_preview,
     render_mlil_preview_with_binary_and_context, render_mlil_preview_with_context, render_nir,
     render_nir_with_binary_and_context, render_nir_with_binary_and_context_output,
-    render_nir_with_context, render_nir_with_context_output, test_refine_partitions,
+    render_nir_with_context, render_nir_with_context_output,
 };
 #[cfg(test)]
 pub(crate) use self::orchestrate::{

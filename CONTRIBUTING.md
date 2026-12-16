@@ -533,7 +533,7 @@ use std::process::Command;
 #[test]
 fn info_reports_the_format() {
     let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
-        .args(["info", "crates/fission-dir/testdata/ground_truth_fixture.elf", "--json"])
+        .args(["info", "crates/fission-dir/fixtures/ground_truth_fixture.elf", "--json"])
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .output()
         .expect("run fission_cli");

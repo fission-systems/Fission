@@ -39,7 +39,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  FIXTURE: crates/fission-sleigh/testdata/a64_csel_select.so
+  FIXTURE: crates/fission-sleigh/fixtures/a64_csel_select.so
 
 jobs:
   changes:

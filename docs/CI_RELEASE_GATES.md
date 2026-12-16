@@ -360,7 +360,7 @@ It runs, on ubuntu-24.04 and with `--locked`:
 - `cargo clippy` with the CI lint set, report-only: the warning count goes in
   the summary and never fails the run, since a new toolchain brings new lints;
 - a release `fission_cli` built with stable and with the canary toolchain, each
-  decompiling five small in-repo fixtures from `crates/fission-sleigh/testdata`
+  decompiling five small in-repo fixtures from `crates/fission-sleigh/fixtures`
   (nothing is executed). The output text of every function is hashed and
   compared. Each side runs twice and a function that differs between its own
   two runs is skipped, so only a difference the compiler caused is reported.
