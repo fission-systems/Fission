@@ -143,6 +143,7 @@ and logged here.
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 checked simple pushes and register/extended stores, deferred pending-stack-fault checks; both previous streams reproduced before modification | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-physical-stack-state...feat/x87-stack-fault-delivery) |
 | 2026-12-16 | `x86/x86`, `x86/x86-64` | x87 tag of a stored value written as `zext(!valid) * (2 - zext(zero))` instead of `2 - 2*zext(valid) - zext(zero)`: equal for every value (valid and zero exclude each other), but visibly never 3 (empty) to the decompiler's non-relational analysis; both previous streams reproduced before modification | #2301 |
 | 2026-12-16 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | AArch64 vector/FP fixes for BIF/BIT/BSL 64-bit zeroing, SABD `.4S` lane 2, FMOV half immediate and GPR↔H bit moves, FCVTXN round-to-odd, FJCVTZS NZCV, BFCVT/BFCVTN/BFCVTN2 BFloat16, and RMIF flag preservation (#1793, #1796–#1800, #1871); control: unchanged source reproduced all three pinned AARCH64 digests first | #2568 |
+| 2026-12-16 | `x86/x86`, `x86/x86-64` | VEX.128 scalar FP arithmetic (`VADDSD`/`VADDSS`/`VMULSD`/`VMULSS`/`VSUBSD`/`VSUBSS`) now keeps SRC1 bits 127:64 (SD) / 127:32 (SS) per SDM Vol. 2A instead of zeroing them through a scalar `zext` (#1807); control: unchanged source reproduced both pinned x86 digests first | #2568 |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -408,6 +409,13 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   after the destination. It now requires `mod=3` (`Rmr64`); memory forms use the `rm32`
   constructor (SDM Vol. 2A: `EXTRACTPS reg/m32, xmm1, imm8`). Evidence: the x86-64 native
   differential (#1355). Re-apply with `scripts/sleigh/apply_x86_extractps_memory_form.py`.
+- `x86/avx.sinc` (and the compiled `x86.sla`, `x86-64.sla`): the VEX.128 scalar
+  `VADDSD`/`VADDSS`/`VMULSD`/`VMULSS`/`VSUBSD`/`VSUBSS` constructors wrote only the
+  scalar result and zero-extended it into the whole destination, dropping SRC1 bits
+  127:64 (SD) or 127:32 (SS). SDM Vol. 2A gives `DEST[127:64] := SRC1[127:64]` (or
+  `127:32` for SS) and zeroes bits above 128; they now copy those lanes from `vexVVVV`
+  (#1807; evidence: x86-64 native differential and the `vector_userops` integration
+  test). Re-apply with `scripts/sleigh/apply_x86_vex_scalar_preserve.py`.
 - `AARCH64/AARCH64sve.sinc`, `AARCH64sve2.sinc` (new), `AARCH64base.sinc` and the three
   `AARCH64*.slaspec` (and the three compiled `AARCH64*.sla`), from comparing Kuna's fixes
   with the Arm ARM. SVE cannot run on the Apple M-series host of the native differential
