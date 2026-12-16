@@ -31,8 +31,12 @@ static CALLS: AtomicUsize = AtomicUsize::new(0);
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 
+// SAFETY: every method forwards its arguments unchanged to `System` and returns its result. The
+// only addition is atomic counter updates, which neither allocate nor unwind.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: `layout` is the caller's, passed on unchanged. `GlobalAlloc::alloc`'s caller
+        // already guarantees the non-zero size that `System.alloc` requires.
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
             record_alloc(layout.size());
@@ -41,11 +45,17 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` and `layout` are the pair the caller got from this allocator, which only
+        // forwards to `System`, so they are valid for `System.dealloc`.
         unsafe { System.dealloc(ptr, layout) };
         LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: `ptr`, `layout` and `new_size` are the caller's, passed on unchanged: `ptr` came
+        // from this allocator (that is, from `System`) with `layout`, and `GlobalAlloc::realloc`'s
+        // caller guarantees `new_size` is non-zero and does not overflow when rounded up to
+        // `layout`'s alignment.
         let new = unsafe { System.realloc(ptr, layout, new_size) };
         if !new.is_null() {
             LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
