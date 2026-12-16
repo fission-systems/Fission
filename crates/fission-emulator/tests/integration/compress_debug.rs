@@ -1,0 +1,78 @@
+//! Acceptance fixture for debugging a whole stripped program: ncompress 4.2.4
+//! at `-O2`, stripped (see `testdata/compress_o2_stripped.PROVENANCE.md`).
+//!
+//! Expected outcomes are the ones the program is documented to produce: a long
+//! first argument overflows a fixed buffer (CVE-2001-1413), a shorter one is
+//! rejected with ENAMETOOLONG. Both need the libc stubs the program calls to be
+//! honest, so a missed stub fails the run rather than being skipped.
+use fission_emulator::os::linux::{ProcessArgs, loader};
+use fission_emulator::{MachineState, arch::ArchInfo, core::Emulator, os::LinuxEnv};
+use fission_loader::loader::LoadedBinary;
+use fission_sleigh::runtime::RuntimeSleighFrontend;
+use std::path::PathBuf;
+
+const SIGSEGV: i32 = 11;
+
+fn launch_compress(args: &[&str], stdin: Option<&[u8]>) -> Emulator {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/compress_o2_stripped.elf");
+    let binary = LoadedBinary::from_file(&path).unwrap();
+    let mut state = MachineState::new();
+    let mut argv = vec!["compress".to_string()];
+    argv.extend(args.iter().map(|a| a.to_string()));
+    let image = loader::load_elf_with_args(
+        &mut state,
+        &binary,
+        &ProcessArgs {
+            argv,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let spec = binary.load_spec().unwrap().clone();
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&spec)
+        .unwrap()
+        .remove(0);
+    let arch = ArchInfo::from_language_id(spec.pair.language_id.as_str(), Some(&binary)).unwrap();
+    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new())).unwrap();
+    emu.set_host_stdout_echo(false);
+    emu.apply_linux_image(image).unwrap();
+    if let Some(data) = stdin {
+        emu.seed_stdin(data);
+    }
+    emu
+}
+
+#[test]
+#[ignore = "needs PR A stubs"]
+fn long_name_crashes_with_sigsegv() {
+    let name = "A".repeat(1500);
+    let mut emu = launch_compress(&[&name], None);
+    emu.max_inst = Some(5_000_000);
+    emu.run().unwrap();
+    assert_eq!(
+        emu.metrics.hle_miss_total(),
+        0,
+        "{} {:?}",
+        emu.metrics.summary_line(),
+        emu.metrics.hle_misses
+    );
+    assert_eq!(emu.exit_signal, Some(SIGSEGV));
+}
+
+#[test]
+#[ignore = "needs PR A stubs"]
+fn name_of_900_exits_1_with_message() {
+    let name = "A".repeat(900);
+    let mut emu = launch_compress(&[&name], None);
+    emu.max_inst = Some(5_000_000);
+    emu.run().unwrap();
+    assert_eq!(
+        emu.metrics.hle_miss_total(),
+        0,
+        "{} {:?}",
+        emu.metrics.summary_line(),
+        emu.metrics.hle_misses
+    );
+    assert_eq!(emu.exit_code, Some(1));
+    assert!(String::from_utf8_lossy(&emu.guest_stderr_bytes()).contains("File name too long"));
+}

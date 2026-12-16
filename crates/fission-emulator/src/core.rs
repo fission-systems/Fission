@@ -2403,6 +2403,14 @@ impl Emulator {
         let _ = self.guest_write(2, bytes);
     }
 
+    /// Everything the guest has written to its standard error so far.
+    pub fn guest_stderr_bytes(&self) -> Vec<u8> {
+        self.vfs
+            .file_size(2)
+            .and_then(|len| self.vfs.peek(2, 0, len).ok())
+            .unwrap_or_default()
+    }
+
     /// Up to `limit` bytes of whatever stands in for standard input: the
     /// mock if there is one, the host's stdin if that was asked for, and
     /// end-of-file otherwise.
