@@ -946,7 +946,13 @@ impl Emulator {
         // nonsense -- ARM has an encoding for nearly every word, so it would
         // not even fail. Leaving the mode alone when the answer is unknown is
         // the only safe direction.
-        let Ok(raw) = self.read_register_u64("ISAModeSwitch") else {
+        // The runtime `.sla` register map names the byte `TB`; the cspec
+        // exposes it to loaders/ABI code as `ISAModeSwitch`. Accept either
+        // name so an architecture that lacks the register stays inert.
+        let Ok(raw) = self
+            .read_register_u64("ISAModeSwitch")
+            .or_else(|_| self.read_register_u64("TB"))
+        else {
             return;
         };
         let Some(wanted) = self.sleigh.isa_mode_override(raw != 0) else {
@@ -1134,12 +1140,21 @@ impl Emulator {
     }
 
     fn write_arg0_signo(&mut self, signo: u64) -> Result<()> {
-        // Best-effort: use arch calling convention first integer arg register.
+        // Best-effort: use arch calling convention first integer arg register,
+        // or the stack slot above the pushed return address for cdecl
+        // (x86-32), where the handler reads its signo argument from the stack.
         let regs = self.arch.cc.arg_regs();
         if let Some(reg) = regs.first() {
             self.write_register_u64(reg, signo)?;
+            return Ok(());
         }
-        Ok(())
+        let sp = self.read_stack_pointer();
+        let slot = sp.wrapping_add(self.arch.cc.stack_arg_offset(0));
+        let width = usize::from(self.arch.pointer_size).min(8);
+        let bytes =
+            crate::pcode::state::encode_u64(signo, width, self.state.spaces_layout.big_endian);
+        let ram = self.state.ram_space();
+        self.state.write_space(ram, slot, &bytes[..width])
     }
 
     /// Register a dynamic-analysis watcher.
@@ -2182,11 +2197,18 @@ impl Emulator {
     /// the wrong bytes. A language without a low-bit mode returns the address
     /// unchanged.
     pub fn normalize_low_bit_code_entry(&mut self, address: u64) -> u64 {
-        if address & 1 == 0 {
-            return address;
-        }
-        let Some(mode) = self.sleigh.low_bit_code_mode_override() else {
-            return address;
+        let low_bit = address & 1 == 1;
+        let wants_low = low_bit || self.binary.decodes_in_low_bit_mode(address);
+        let Some(low_mode) = self.sleigh.low_bit_code_mode_override() else {
+            return if low_bit { address } else { address };
+        };
+        let mode = if wants_low {
+            low_mode
+        } else {
+            let Some(arm_mode) = self.sleigh.isa_mode_override(false) else {
+                return if low_bit { address & !1 } else { address };
+            };
+            arm_mode
         };
         let merged = match self.decode_context {
             Some(base) => base.merge_override(mode),
@@ -2196,7 +2218,7 @@ impl Emulator {
             self.decode_context = Some(merged);
             self.block_cache.flush_all();
         }
-        address & !1
+        if low_bit { address & !1 } else { address }
     }
 
     /// Override the SLEIGH decode context used for subsequent instructions.

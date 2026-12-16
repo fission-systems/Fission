@@ -3,6 +3,7 @@
 use super::closure::{install_lazy_got, load_shared_libraries_with_paths};
 use super::elf_read::{collect_global_symbols, parse_dt_needed};
 use super::elf_tables::{aarch64_dynamic_tables, apply_rela_aarch64, elf64_dynamic_tables};
+use super::elf32::{EM_ARM, apply_relocations_elf32, elf32_dynamic_tables, elf32_machine};
 use super::mapping::map_interpreter;
 use super::options::{
     DEFAULT_INTERP_BASE, DynlinkMode, EM_AARCH64, EM_X86_64, PLT_RESOLVER_STUB,
@@ -846,3 +847,152 @@ fn apply_rela_et_exec_does_not_bias_with_nonzero_arg_and_gnu_hash_checked() {
     assert_eq!(rel_val, 0x400888);
     assert_eq!(glob_val, 0x400777);
 }
+
+fn arm_dyn_fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fission-loader/fixtures/arm_dyn_plt_arm.elf")
+}
+
+#[test]
+fn elf32_arm_dynamic_fixture_parses_and_uses_hle_got() {
+    let path = arm_dyn_fixture();
+    let bytes = std::fs::read(&path).expect("read ARM dynamic fixture");
+    assert_eq!(elf32_machine(&bytes).unwrap(), EM_ARM);
+    let tables = elf32_dynamic_tables(&bytes).expect("ELF32 dynamic tables");
+    assert!(
+        tables.rel_ranges.len() >= 2 && tables.rela_ranges.is_empty(),
+        "expected .rel.dyn and .rel.plt ranges: {tables:?}"
+    );
+    assert!(tables.symtab_offset.is_some());
+    assert!(tables.strtab.is_some());
+
+    let binary = LoadedBinary::from_file(&path).expect("load ARM dynamic fixture");
+    assert!(
+        binary
+            .inner()
+            .iat_symbols
+            .values()
+            .any(|name| name == "puts"),
+        "ARM fixture must expose imported puts"
+    );
+    let mut state = MachineState::new();
+    let image = crate::os::linux::image_info::load_elf_image(
+        &mut state,
+        &binary,
+        &crate::os::linux::image_info::ProcessArgs::default(),
+    )
+    .expect("load ELF32 ARM dynamic image");
+    assert_eq!(image.dynlink.mode, DynlinkMode::HleGot);
+    assert_eq!(
+        image.dynlink.interp_path.as_deref(),
+        Some("/lib/ld-musl-armhf.so.1")
+    );
+    assert!(
+        image
+            .dynlink
+            .hle_modeled_libs
+            .iter()
+            .any(|name| name == "libc.so")
+    );
+}
+
+#[test]
+fn elf32_rel_relocations_apply_relative_imports_and_leave_unresolved_slots() {
+    let bytes = std::fs::read(arm_dyn_fixture()).expect("read ARM dynamic fixture");
+    let tables = elf32_dynamic_tables(&bytes).unwrap();
+    let first_rel = |kind: u32| -> (u32, u32) {
+        tables
+            .rel_ranges
+            .iter()
+            .flat_map(|&(off, size)| bytes[off..off + size].chunks_exact(8))
+            .map(|r| {
+                (
+                    u32::from_le_bytes(r[0..4].try_into().unwrap()),
+                    u32::from_le_bytes(r[4..8].try_into().unwrap()),
+                )
+            })
+            .find(|&(_, info)| info & 0xff == kind)
+            .expect("relocation kind present")
+    };
+    let (relative_off, _) = first_rel(R_ARM_RELATIVE);
+    let jump_slots: Vec<(u32, u32)> = tables
+        .rel_ranges
+        .iter()
+        .flat_map(|&(off, size)| bytes[off..off + size].chunks_exact(8))
+        .map(|r| {
+            (
+                u32::from_le_bytes(r[0..4].try_into().unwrap()),
+                u32::from_le_bytes(r[4..8].try_into().unwrap()),
+            )
+        })
+        .filter(|&(_, info)| info & 0xff == R_ARM_JUMP_SLOT)
+        .collect();
+    let (jump_off, jump_info) = *jump_slots.first().expect("first JUMP_SLOT");
+    let (unresolved_off, unresolved_info) =
+        *jump_slots.get(1).expect("second JUMP_SLOT is unresolved");
+    let bias = 0x1000_0000u64;
+    let mut state = MachineState::new();
+    state
+        .page_map
+        .map_region(bias + 0x1000, 0x3000, prot::RW, true);
+    state
+        .write_space(
+            state.ram_space(),
+            bias + u64::from(relative_off),
+            &0x670u32.to_le_bytes(),
+        )
+        .unwrap();
+    // Unresolved import slot keeps its original word; the resolved one gets
+    // the symbol target for the exact GOT slot.
+    state
+        .write_space(
+            state.ram_space(),
+            bias + u64::from(unresolved_off),
+            &0xdead_beefu32.to_le_bytes(),
+        )
+        .unwrap();
+    state
+        .write_space(
+            state.ram_space(),
+            bias + u64::from(unresolved_off),
+            &0xdead_beefu32.to_le_bytes(),
+        )
+        .unwrap();
+
+    let symbol_name = |info: u32| {
+        let entry = tables.symtab_offset.unwrap() + ((info >> 8) as usize) * 16;
+        let name_off = u32::from_le_bytes(bytes[entry..entry + 4].try_into().unwrap()) as usize;
+        let str_off = tables.strtab.unwrap().0 + name_off;
+        let tail = &bytes[str_off..];
+        let end = tail.iter().position(|&b| b == 0).unwrap();
+        String::from_utf8_lossy(&tail[..end]).into_owned()
+    };
+    let jump_name = symbol_name(jump_info);
+    assert_ne!(jump_name, symbol_name(unresolved_info));
+    let stats = apply_relocations_elf32(&mut state, &bytes, bias, |name| {
+        (name == jump_name).then_some(0x7fff_1234)
+    })
+    .expect("apply ELF32 REL");
+    assert!(stats.relative >= 1);
+    assert!(stats.jump_slot >= 1);
+    let rel = state
+        .read_space(state.ram_space(), bias + u64::from(relative_off), 4)
+        .unwrap();
+    assert_eq!(u32::from_le_bytes(rel.try_into().unwrap()), 0x1000_0670);
+    let jump = state
+        .read_space(state.ram_space(), bias + u64::from(jump_off), 4)
+        .unwrap();
+    assert_eq!(u32::from_le_bytes(jump.try_into().unwrap()), 0x7fff_1234);
+    let unresolved = state
+        .read_space(state.ram_space(), bias + u64::from(unresolved_off), 4)
+        .unwrap();
+    assert_eq!(
+        u32::from_le_bytes(unresolved.try_into().unwrap()),
+        0xdead_beef
+    );
+    // First entry of .rel.plt is `puts`, resolved above; check at least one
+    // other unresolved symbol remains for patch_imports.
+    assert!(stats.unresolved >= 1);
+}
+
+const R_ARM_RELATIVE: u32 = 23;
+const R_ARM_JUMP_SLOT: u32 = 22;

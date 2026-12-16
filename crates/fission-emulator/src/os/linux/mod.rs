@@ -45,6 +45,11 @@ use fission_loader::loader::LoadedBinary;
 pub const MAGIC_BASE: u64 = 0xFFFFFFF100000000;
 pub const MAGIC_BASE_32: u64 = 0x7FFF_0000;
 pub const MAGIC_SPAN: u64 = 0x1_0000;
+/// 64-bit HLE/trampoline range (the default `OsEnvironment` range). It also
+/// holds the lazy-PLT markers (`0xFFFFFFF1_8000_0000`) and resolver stub, so
+/// it is deliberately wider than the import trampoline table itself.
+const MAGIC_RANGE_64: (u64, u64) = (0xFFFF_FFF0_0000_0000, u64::MAX);
+const MAGIC_RANGE_32: (u64, u64) = (MAGIC_BASE_32, MAGIC_BASE_32 + MAGIC_SPAN);
 /// Synthetic return target after `__libc_start_main` → main; HLE as `exit(RAX)`.
 pub const POST_MAIN_EXIT_STUB: u64 = 0xFFFFFFF1000000F8;
 pub const POST_MAIN_EXIT_STUB_32: u64 = 0x7FFF_FFF8;
@@ -60,6 +65,8 @@ pub struct LinuxEnv {
     pub plt_lazy: std::sync::Mutex<Option<dynlink::PltLazyTable>>,
     /// Cooperative Linux guest tasks; guest execution still uses one host thread.
     task_scheduler: std::sync::Mutex<task::LinuxTaskScheduler>,
+    /// Trampoline range selected by `patch_imports` for the guest's bitness.
+    magic_range: std::sync::Mutex<(u64, u64)>,
 }
 
 impl LinuxEnv {
@@ -166,6 +173,7 @@ impl LinuxEnv {
             task_scheduler: std::sync::Mutex::new(task::LinuxTaskScheduler::with_process_identity(
                 identity,
             )),
+            magic_range: std::sync::Mutex::new(MAGIC_RANGE_64),
         }
     }
 
@@ -292,6 +300,10 @@ impl OsEnvironment for LinuxEnv {
         true
     }
 
+    fn magic_range(&self) -> (u64, u64) {
+        *self.magic_range.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn capture_concolic_state(
         &self,
     ) -> Result<Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>> {
@@ -353,6 +365,13 @@ impl OsEnvironment for LinuxEnv {
     }
 
     fn patch_imports(&self, state: &mut MachineState, binary: &LoadedBinary) -> Result<()> {
+        let is_64bit = binary.inner().is_64bit;
+        let range = if is_64bit {
+            MAGIC_RANGE_64
+        } else {
+            MAGIC_RANGE_32
+        };
+        *self.magic_range.lock().unwrap_or_else(|e| e.into_inner()) = range;
         // Loader uses "ELF64" / "ELF32" / "ELF".
         if !binary.format.starts_with("ELF") {
             return Ok(());
@@ -363,7 +382,6 @@ impl OsEnvironment for LinuxEnv {
             return Ok(());
         }
 
-        let is_64bit = binary.inner().is_64bit;
         let ptr_size = if is_64bit { 8 } else { 4 };
         let magic_base = if is_64bit { MAGIC_BASE } else { MAGIC_BASE_32 };
 
