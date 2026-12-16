@@ -330,6 +330,11 @@ pub struct Emulator {
     /// (for example Blackfin LSETUP's `lpend = 1` at the loop end).
     pub(crate) context_commit_overrides:
         std::collections::BTreeMap<u64, fission_sleigh::runtime::PackedContextOverride>,
+    /// Flowing SLEIGH context bits active at the current `pc` after the last
+    /// executed instruction. Explicit target commits live in
+    /// `context_commit_overrides`; this carries inherited flow across a
+    /// translation-block boundary, a single step, or a cached-block entry.
+    pub(crate) flowing_context: Option<fission_sleigh::runtime::PackedContextOverride>,
     /// ARMv7-M system registers. See [`crate::arch::cortex_m`]; inert on every
     /// other architecture, because nothing reaches for them.
     pub cortex_m: crate::arch::cortex_m::CortexMState,
@@ -526,7 +531,31 @@ fn effective_decode_context(
     merge_decode_context(merge_decode_context(base, *flowing), pending_at_current)
 }
 
+/// A decoded translation block plus the flowing context after each
+/// instruction, in the same order as `insns`. The interpreter publishes the
+/// entry for the instruction it actually finishes on, so a page boundary,
+/// breakpoint, watchpoint, budget slice, or single step carries the same bits
+/// as an uninterrupted block.
+pub(crate) struct CollectedTranslationBlock {
+    pub(crate) insns: Vec<crate::block::GuestInsn>,
+    pub(crate) flowing_after: Vec<Option<fission_sleigh::runtime::PackedContextOverride>>,
+    pub(crate) entry_context: Option<fission_sleigh::runtime::PackedContextOverride>,
+}
+
 impl Emulator {
+    /// The effective decode context at `address` under the current runtime
+    /// state: the image/ISA base override, the flowing context from the
+    /// previous executed instruction, and any address-targeted globalset.
+    fn decode_context_at(
+        &self,
+        address: u64,
+    ) -> Option<fission_sleigh::runtime::PackedContextOverride> {
+        let pending = self.context_commit_overrides.get(&address).copied();
+        merge_decode_context(
+            merge_decode_context(self.decode_context, self.flowing_context),
+            pending,
+        )
+    }
     /// Construct an emulator for the given binary.
     ///
     /// `arch` and `os` are chosen by the caller (typically the CLI / sandbox
@@ -746,6 +775,7 @@ impl Emulator {
             magic_range,
             decode_context,
             context_commit_overrides: std::collections::BTreeMap::new(),
+            flowing_context: None,
             cortex_m: crate::arch::cortex_m::CortexMState::at_reset(),
             image_info: None,
             pe_image_info: None,
@@ -2608,8 +2638,9 @@ impl Emulator {
     /// is the same answer on every architecture -- and it is what "step over"
     /// needs in order to know whether there is anything to step over.
     pub fn instruction_at_pc(&mut self) -> Result<InstructionShape> {
-        let insns = self.collect_translation_block()?;
-        let first = insns
+        let collected = self.collect_translation_block()?;
+        let first = collected
+            .insns
             .first()
             .ok_or_else(|| anyhow::anyhow!("no instruction at 0x{:X}", self.pc))?;
         let is_call = first.ops.iter().any(|op| {
@@ -4205,16 +4236,19 @@ impl Emulator {
     ///
     /// `pub(crate)`: the single-step and budget-tail paths run slices of the
     /// same `GuestInsn` sequence rather than deciding where a block ends.
-    pub(crate) fn collect_translation_block(&mut self) -> Result<Vec<crate::block::GuestInsn>> {
+    pub(crate) fn collect_translation_block(&mut self) -> Result<CollectedTranslationBlock> {
         use crate::block::GuestInsn;
         use fission_pcode_ir::ir::PcodeOpcode;
 
         let mut out = Vec::new();
+        let mut flowing_after = Vec::new();
         let mut cur = self.pc;
         let page = cur & !0xFFF;
         let ram = self.state.ram_space();
         let flow_masks = self.sleigh.flowing_context_masks().to_vec();
-        let mut flowing_override: Option<fission_sleigh::runtime::PackedContextOverride> = None;
+        let entry_context = self.decode_context_at(self.pc);
+        let mut flowing_override: Option<fission_sleigh::runtime::PackedContextOverride> =
+            self.flowing_context;
 
         for _ in 0..MAX_TB_INSNS {
             if (cur & !0xFFF) != page {
@@ -4336,6 +4370,7 @@ impl Emulator {
                 len,
                 ops: pcode_ops,
             });
+            flowing_after.push(flowing_override);
             cur = cur.wrapping_add(len as u64);
             if terminates || touches_memory {
                 break;
@@ -4345,7 +4380,12 @@ impl Emulator {
         if out.is_empty() {
             anyhow::bail!("TB collection produced no instructions at 0x{:X}", self.pc);
         }
-        Ok(out)
+        debug_assert_eq!(out.len(), flowing_after.len());
+        Ok(CollectedTranslationBlock {
+            insns: out,
+            flowing_after,
+            entry_context,
+        })
     }
 
     pub fn run_instruction(&mut self) -> Result<bool> {
@@ -4369,8 +4409,12 @@ impl Emulator {
             if let Some(fault) = self.fetch_fault() {
                 return self.deliver_fetch_fault(fault);
             }
-            let insns = self.collect_translation_block()?;
-            return self.run_block_interpreted(&insns[..1]);
+            let block = self.collect_translation_block()?;
+            return self.run_block_interpreted(
+                &block.insns[..1],
+                &block.flowing_after[..1],
+                block.entry_context,
+            );
         }
 
         // An instruction budget means exactly that many instructions. A block
@@ -4386,7 +4430,7 @@ impl Emulator {
                 if let Some(fault) = self.fetch_fault() {
                     return self.deliver_fetch_fault(fault);
                 }
-                let insns = self.collect_translation_block().map_err(|e| {
+                let block = self.collect_translation_block().map_err(|e| {
                     self.metrics.decode_errors += 1;
                     self.trace.push(TraceEntry::DecodeError {
                         pc: self.pc,
@@ -4394,8 +4438,12 @@ impl Emulator {
                     });
                     e
                 })?;
-                let take = (remaining as usize).clamp(1, insns.len());
-                return self.run_block_interpreted(&insns[..take]);
+                let take = (remaining as usize).clamp(1, block.insns.len());
+                return self.run_block_interpreted(
+                    &block.insns[..take],
+                    &block.flowing_after[..take],
+                    block.entry_context,
+                );
             }
         }
 
@@ -4404,7 +4452,12 @@ impl Emulator {
         //   1. Cache hit  → interpret the decoded block.
         //   2. Cache miss → decode the block, cache it, interpret it.
 
-        if let Some(block) = self.block_cache.lookup(self.pc) {
+        let entry_context = self.decode_context_at(self.pc);
+        if let Some(block) = self
+            .block_cache
+            .lookup(self.pc)
+            .filter(|block| block.entry_context() == entry_context)
+        {
             if block.self_loop && self.skip_self_loop() {
                 return Ok(!self.halt_requested);
             }
@@ -4424,7 +4477,7 @@ impl Emulator {
         if let Some(fault) = self.fetch_fault() {
             return self.deliver_fetch_fault(fault);
         }
-        let insns = self.collect_translation_block().map_err(|e| {
+        let collected = self.collect_translation_block().map_err(|e| {
             self.metrics.decode_errors += 1;
             self.trace.push(TraceEntry::DecodeError {
                 pc: self.pc,
@@ -4432,7 +4485,11 @@ impl Emulator {
             });
             e
         })?;
-
+        let CollectedTranslationBlock {
+            insns,
+            flowing_after,
+            entry_context,
+        } = collected;
         let start_pc = insns[0].pc;
         let code_revision = if !self.observers.is_empty() {
             let shape: Vec<(u64, u32)> = insns.iter().map(|i| (i.pc, i.len)).collect();
@@ -4444,8 +4501,10 @@ impl Emulator {
         };
 
         self.active_block_revision = code_revision;
-        let block = std::sync::Arc::new(crate::interp::PreparedBlock::new(
+        let block = std::sync::Arc::new(crate::interp::PreparedBlock::new_with_flow(
             insns,
+            flowing_after,
+            entry_context,
             self.state.register_space(),
             self.state.unique_space(),
         )?);
@@ -4506,9 +4565,16 @@ impl Emulator {
 
     /// Interpret one block and settle `pc`, matching `run_instruction`'s
     /// contract: `Ok(false)` means the run should stop.
-    fn run_block_interpreted(&mut self, insns: &[crate::block::GuestInsn]) -> Result<bool> {
-        let block = crate::interp::PreparedBlock::new(
+    fn run_block_interpreted(
+        &mut self,
+        insns: &[crate::block::GuestInsn],
+        flowing_after: &[Option<fission_sleigh::runtime::PackedContextOverride>],
+        entry_context: Option<fission_sleigh::runtime::PackedContextOverride>,
+    ) -> Result<bool> {
+        let block = crate::interp::PreparedBlock::new_with_flow(
             insns.to_vec(),
+            flowing_after.to_vec(),
+            entry_context,
             self.state.register_space(),
             self.state.unique_space(),
         )?;
@@ -4530,7 +4596,11 @@ impl Emulator {
                 self.active_block_revision = Some(rev);
             }
         }
-        let exit = match self.interpret_prepared_block(block) {
+        let exit_result = self.interpret_prepared_block(block);
+        if let Some(flowing) = block.flowing_after_pc(self.current_instruction_pc()) {
+            self.flowing_context = flowing;
+        }
+        let exit = match exit_result {
             Ok(exit) => exit,
             Err(error) => {
                 self.finish_block_observation(true);
@@ -5657,6 +5727,37 @@ mod tests {
         emu.record_ttd_snapshot();
         emu.ttd_seek(step).expect("seek back");
         assert_eq!(emu.decode_context, early);
+    }
+
+    /// Decode-time context state is part of the guest runtime: a rewind must
+    /// restore both flowing context and address-targeted globalset overrides,
+    /// or replay decodes under a context a straight run never had.
+    #[test]
+    fn a_seek_restores_flowing_context_and_context_commits() {
+        use fission_sleigh::runtime::PackedContextOverride;
+        let early_flow = Some(PackedContextOverride::new(0x11, 0xff));
+        let late_flow = Some(PackedContextOverride::new(0x22, 0xff));
+        let early_commit = PackedContextOverride::new(0x44, 0x0f);
+        let mut early_commits = std::collections::BTreeMap::new();
+        early_commits.insert(0x2000, early_commit);
+
+        let mut emu = hand_recorded_emulator();
+        emu.step_instruction().expect("step");
+        let genuine_flow = emu.flowing_context;
+        let genuine_commits = emu.context_commit_overrides.clone();
+        emu.flowing_context = early_flow;
+        emu.context_commit_overrides = early_commits.clone();
+        emu.ttd_commit_hand_change();
+        let step = emu.inst_count;
+        emu.flowing_context = genuine_flow;
+        emu.context_commit_overrides = genuine_commits;
+        emu.step_instruction().expect("step");
+        emu.flowing_context = late_flow;
+        emu.context_commit_overrides.insert(0x3000, early_commit);
+        emu.record_ttd_snapshot();
+        emu.ttd_seek(step).expect("seek back");
+        assert_eq!(emu.flowing_context, early_flow);
+        assert_eq!(emu.context_commit_overrides, early_commits);
     }
 
     /// Measurement, not a gate: bytes retained for a guest that writes

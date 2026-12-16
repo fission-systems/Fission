@@ -71,6 +71,12 @@ pub struct PreparedBlock {
     /// changes nothing but the instruction count, so only a budget or an
     /// outside event ends it. See `Emulator::skip_self_loop`.
     pub(crate) self_loop: bool,
+    /// Flowing SLEIGH context after each instruction, parallel to `insns`.
+    /// Empty for blocks built directly by tests or public helpers that do not
+    /// come from the emulator's decoder.
+    flowing_after: Vec<Option<fission_sleigh::runtime::PackedContextOverride>>,
+    /// Effective decode context at `entry_pc` when this block was decoded.
+    entry_context: Option<fission_sleigh::runtime::PackedContextOverride>,
 }
 
 /// Where a compact op's operand lives, resolved when the block is cached.
@@ -469,8 +475,25 @@ impl Threaded {
 
 impl PreparedBlock {
     pub fn new(insns: Vec<GuestInsn>, register: u64, unique: u64) -> Result<Self> {
+        Self::new_with_flow(insns, Vec::new(), None, register, unique)
+    }
+
+    pub fn new_with_flow(
+        insns: Vec<GuestInsn>,
+        flowing_after: Vec<Option<fission_sleigh::runtime::PackedContextOverride>>,
+        entry_context: Option<fission_sleigh::runtime::PackedContextOverride>,
+        register: u64,
+        unique: u64,
+    ) -> Result<Self> {
         if insns.is_empty() {
             bail!("interpreter: empty translation block");
+        }
+        if !flowing_after.is_empty() && flowing_after.len() != insns.len() {
+            bail!(
+                "interpreter: flowing-context vector length {} does not match {} instructions",
+                flowing_after.len(),
+                insns.len()
+            );
         }
         let entry_pc = insns[0].pc;
         let instruction_fallthroughs = insns
@@ -559,7 +582,27 @@ impl PreparedBlock {
             compact,
             threaded,
             self_loop,
+            flowing_after,
+            entry_context,
         })
+    }
+
+    /// The flowing context recorded at block entry for context-sensitive cache
+    /// reuse, if this block came from the emulator's decoder.
+    pub fn entry_context(&self) -> Option<fission_sleigh::runtime::PackedContextOverride> {
+        self.entry_context
+    }
+
+    /// The flowing context after the instruction at `pc`. The outer `None`
+    /// means this block carries no flow metadata (for example a block built
+    /// directly in a test); `Some(None)` means the instruction left no
+    /// flowing bits.
+    pub fn flowing_after_pc(
+        &self,
+        pc: u64,
+    ) -> Option<Option<fission_sleigh::runtime::PackedContextOverride>> {
+        let index = self.insns.iter().position(|insn| insn.pc == pc)?;
+        self.flowing_after.get(index).copied()
     }
 }
 

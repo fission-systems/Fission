@@ -64,6 +64,13 @@ pub struct GuestRuntimeState {
     pub(crate) blocked_syscall_events: BTreeMap<u64, u64>,
     /// The ISA mode the decoder lifts in (ARM/Thumb), a fact the guest changes.
     pub(crate) decode_context: Option<fission_sleigh::runtime::PackedContextOverride>,
+    /// Flowing SLEIGH context carried from the last executed instruction.
+    pub(crate) flowing_context: Option<fission_sleigh::runtime::PackedContextOverride>,
+    /// Address-targeted decode-time `globalset` overrides derived from decoded
+    /// instructions. A TTD seek replays from a point whose decode context
+    /// included these, so they travel with the runtime state.
+    pub(crate) context_commit_overrides:
+        BTreeMap<u64, fission_sleigh::runtime::PackedContextOverride>,
     /// [`Emulator::host_stdin_consumed`] and [`Emulator::host_stdin_outcomes`]:
     /// where the guest was in the host stdin stream. Not restored here (a
     /// concolic path owns no stream); a TTD seek sets them and replays the log.
@@ -144,6 +151,8 @@ impl GuestRuntimeState {
             insn_checkpoint: emu.insn_checkpoint.clone(),
             blocked_syscall_events: emu.blocked_syscall_events.clone(),
             decode_context: emu.decode_context,
+            flowing_context: emu.flowing_context,
+            context_commit_overrides: emu.context_commit_overrides.clone(),
             host_stdin_consumed: emu.host_stdin_consumed,
             host_stdin_outcomes: emu.host_stdin_outcomes,
             symbolic_stdin_bytes: emu.symbolic_stdin_bytes,
@@ -164,6 +173,7 @@ impl GuestRuntimeState {
             + self.insn_checkpoint.len()
                 * std::mem::size_of::<(u64, u32, [u8; 8], [Option<u32>; 8])>()
             + self.blocked_syscall_events.len() * 48
+            + self.context_commit_overrides.len() * 48
             + self.call_stack.approx_bytes()
             + self.image_info.as_ref().map_or(0, |_| {
                 std::mem::size_of::<crate::os::linux::image_info::ImageInfo>() + 256
@@ -215,6 +225,8 @@ impl GuestRuntimeState {
             insn_checkpoint,
             blocked_syscall_events,
             decode_context,
+            flowing_context,
+            context_commit_overrides,
             host_stdin_consumed,
             host_stdin_outcomes,
             symbolic_stdin_bytes,
@@ -238,6 +250,7 @@ impl GuestRuntimeState {
              halt={halt_requested} task_switch={task_switch_requested} \
              budget_pc={pcode_budget_pc:x?} pcode_ops={pcode_ops} insn_checkpoint={insn_checkpoint:?} \
              blocked={blocked_syscall_events:?} decode={decode_context:?} \
+             flowing={flowing_context:?} context_commits={context_commit_overrides:?} \
              host_stdin={host_stdin_consumed}+{host_stdin_outcomes} symbolic_stdin={symbolic_stdin_bytes} os_state={}",
             vfs.next_fd,
             match os_state {
@@ -286,6 +299,8 @@ impl GuestRuntimeState {
         emu.insn_checkpoint = self.insn_checkpoint.clone();
         emu.blocked_syscall_events = self.blocked_syscall_events.clone();
         emu.decode_context = self.decode_context;
+        emu.flowing_context = self.flowing_context;
+        emu.context_commit_overrides = self.context_commit_overrides.clone();
         emu.symbolic_stdin_bytes = self.symbolic_stdin_bytes;
         Ok(())
     }
@@ -374,7 +389,9 @@ impl ConcolicPathState {
         }
         // Validate and restore OS-owned state first so an unsupported or
         // mismatched OS snapshot fails before mutating the emulator.
-        let isa_mode_changes = emu.decode_context != self.runtime.decode_context;
+        let decode_context_changes = emu.decode_context != self.runtime.decode_context
+            || emu.flowing_context != self.runtime.flowing_context
+            || emu.context_commit_overrides != self.runtime.context_commit_overrides;
         self.runtime.restore(emu)?;
 
         match translations {
@@ -398,7 +415,7 @@ impl ConcolicPathState {
                 // The cache is keyed by address, and the same address decodes
                 // to other instructions in the other ISA mode (as
                 // `commit_isa_mode` flushes on a change).
-                if isa_mode_changes {
+                if decode_context_changes {
                     emu.block_cache.flush_all();
                 }
                 let page_map = &emu.state.page_map;
