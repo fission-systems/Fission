@@ -71,6 +71,7 @@ cargo xtask remote nextest run -p fission-pcode # run a heavy cargo command on a
 
 - **Pass-Gate Lint** (`scripts/check/pass_gate_patterns.sh`) greps the NIR pipeline for `func_name ==`, `func_name.contains`, `addr == 0x..`; any hit fails. `MAX_STRUCTURING_PASSES` must stay declared in `crates/fission-pcode/src/midend/pass/manager.rs`.
 - **Owner boundaries** (`scripts/check/owner_boundaries.sh`): render must not import midend normalize/structuring; `fission-presentation` must not import normalize/structuring/PreHIR/pcode; builder/normalize/structuring must not call or import presentation.
+- **Phase spec anchors** (`scripts/check/phase_spec_anchors.py`): every file, symbol and `IrStage`/`IrInvariant` list that `docs/architecture/PHASES.md` names must still match the code; a rename or move updates the spec in the same PR.
 - **Targeted tests** (`scripts/ci/targeted_test_gate.sh`): a PR touching `.rs` under `fission-pcode/src/{midend,render}` or `fission-midend-{core,normalize,structuring}` or `fission-presentation` must add a test (a `#[test]` hunk or a tests-path file).
 - **Verify gate**: a new `diverged` result not in `.github/verify-gate/baseline.txt` fails, and so does a baseline line that no longer reproduces; a fix removes its line in the same PR.
 - Local audits: `python3 scripts/test/no_benchmark_fixture_refs_in_crates.py`, `scripts/audit/{benchmark_smell_scan,ai_prompt_leak_scan,nir_boundary_scan,metric_gaming_scan}.py`.
