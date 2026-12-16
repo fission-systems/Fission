@@ -3579,6 +3579,13 @@ fingerprints against each record's <code>relocations</code> mask.</p>
 decompiled code and <code>decomp --json</code> records show restored names even in
 stripped binaries when function sizes are known. Addresses whose bytes match
 several different FunctionDB names are left with their loader names.</p>
+<p>Native TypeDB FPK tables (header kind <code>21</code>) are discovered under
+<code>databases/types/</code> in a resource root or <code>signatures/types/</code> in an installed
+bundle; <code>resources status --json</code> reports <code>types_dir</code> and <code>types_present</code>.
+Prototype records supply function-signature hints for known symbol names
+(keeping user and debug signatures authoritative), and named struct/union
+records supply aggregate field names during type recovery. TypeDB hints are
+applied by the same <code>decomp</code> pipeline without loading any extra tables.</p>
 <p><code>identify</code> with no usable FID database for the binary (<code>resources status</code> shows
 <code>fid_dir: None</code>, or the databases there are for other languages or cannot be
 read) has nothing to search, so <code>functions_matched: 0</code> says nothing about the
