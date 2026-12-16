@@ -408,8 +408,7 @@ ones whose binary function takes the pairwise path), the classic
 `f^3 x = x, f^5 x = x => f x = x`, and query-level tests for several
 arguments, mixed sorts, FP arguments and results, RoundingMode arguments, and
 that the placeholder applications of a `define-fun` leave no axioms behind.
-Not covered: `declare-sort` (an uninterpreted sort has no finite model, so a
-bit-vector stand-in would make `Unsat` unsound), array-sorted arguments and
+Uninterpreted sorts are in the next section. Not covered: array-sorted arguments and
 results, a RoundingMode result.
 
 ## x87 extended precision as `(_ FloatingPoint 15 64)`
@@ -478,3 +477,37 @@ equalities and `check-sat-assuming`. Controls that each fail a named test when
 broken: a pop that keeps assertions, keeps declarations, keeps symbols, ignores
 the count, or leaves records behind; extensionality computed at the first check
 only; assumptions that persist; `:global-declarations` accepted.
+
+## Uninterpreted sorts: `declare-sort`
+
+`(declare-sort S 0)` (the arity may be left out; a nonzero arity is an error)
+declares a sort with no structure. An uninterpreted sort has no finite model in
+general, so a fixed bitvector stand-in would make `Unsat` unsound. What makes a
+finite one exact is that the formula is quantifier-free: it is satisfiable iff
+it is satisfiable over a domain with one element per distinct ground term of
+the sort. Given a model, restrict the sort to the values of those terms; a
+function's value at the values of its argument terms is again such a value, and
+at any other argument it is sent to a fixed element, so every term and atom of
+the formula keeps its value. Conversely any bitvector model is a model of the
+sort over its 2^w elements, since nothing bounds the cardinality. A bitvector
+of `ceil(log2(n))` bits (at least one) is therefore exact for `n` distinct
+ground terms.
+
+The reader counts `n` rather than guessing: a script with `declare-sort` is
+read twice; the first reading counts, per sort, the declared constants and the
+distinct applications `(name, argument expression)` of functions returning it
+(an over-count is harmless, an under-count is not), the second encodes each
+sort in its width. More than 2^20 terms is an error. Elements work as function
+arguments and results, `ite` branches, `define-fun` parameters and `distinct`;
+they are not bitvectors (`bvadd`, `extract` and `bvult` refuse them), two sorts
+never compare, and arrays over them are refused. `Script::opaque_symbols` and
+`Check::opaque_symbols` list the declared symbols of such sorts, since their
+bits only name an element. Scopes: a sort declared in a scope goes with it.
+
+Independent checks: 800 random scripts compared with z3 (570 sat, 230 unsat;
+two sorts, functions between them and to Bool, `ite`, `distinct`, pigeonhole
+constraints), the classic congruence closure queries, forty pairwise distinct
+constants and a chain of five distinct applications from one constant. Controls:
+a width of one bit, a count that omits the applications, and one that omits the
+constants each fail the tests that need that room. Not covered: sorts with
+parameters, arrays indexed or valued by a declared sort.

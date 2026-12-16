@@ -47,6 +47,7 @@ mod sort_identity_validation;
 mod soundness_probe;
 mod theory_lemma_regressions;
 mod uninterpreted_functions;
+mod uninterpreted_sorts;
 mod validation_budget_follows_lowering_budget;
 mod validation_reference_model;
 mod wide_bitvectors;

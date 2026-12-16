@@ -200,6 +200,11 @@ fn main() {
                     complete = false;
                     continue;
                 };
+                // An element of an uninterpreted sort has no literal.
+                if script.opaque_symbols.contains(name) {
+                    complete = false;
+                    continue;
+                }
                 if matches!(sort, Sort::Array { .. }) {
                     complete = false;
                     continue;

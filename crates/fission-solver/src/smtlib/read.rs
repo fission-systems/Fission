@@ -15,7 +15,8 @@
 //! Ground BV-array equality is reduced to bounded read and witness axioms.
 //! `declare-fun` with arguments declares an uninterpreted function: an array
 //! variable when its sorts fit the array theory, pairwise congruence axioms
-//! when they do not.
+//! when they do not. `declare-sort` stands a bitvector wide enough for the
+//! distinct ground terms of the sort in for it.
 //! [`parse_script`] reads one non-incremental query; [`parse_incremental_script`]
 //! also reads `push`, `pop`, several `check-sat` and `check-sat-assuming`,
 //! and returns the problem of each check.
@@ -48,6 +49,9 @@ pub struct Script {
     /// SMT-LIB scalar sorts that are represented as bitvectors internally.
     pub bool_symbols: Vec<String>,
     pub rounding_symbols: Vec<String>,
+    /// Symbols of an uninterpreted sort (`declare-sort`), each a bitvector
+    /// whose value only names an element.
+    pub opaque_symbols: Vec<String>,
     /// Asserted one-bit expressions, in script order.
     pub assertions: Vec<SymExpr>,
     /// How many `check-sat` commands the script holds.
@@ -95,10 +99,7 @@ const MAX_CONGRUENCE_TREE_NODES: usize = 200_000;
 /// or `pop`. [`parse_incremental_script`] reads the incremental commands.
 pub fn parse_script(text: &str) -> Result<Script, ReadError> {
     let forms = parse_sexprs(text)?;
-    let mut reader = Reader::default();
-    for form in &forms {
-        reader.command(form)?;
-    }
+    let mut reader = read_commands(&forms, false)?;
     let mut assertions = std::mem::take(&mut reader.script.assertions);
     reader.complete(&mut assertions, &[])?;
     reader.script.assertions = assertions;
@@ -121,6 +122,7 @@ pub struct Check {
     /// Which of them are `Bool` / `RoundingMode`.
     pub bool_symbols: Vec<String>,
     pub rounding_symbols: Vec<String>,
+    pub opaque_symbols: Vec<String>,
 }
 
 /// An incremental script read back: its `check-sat` commands, each with the
@@ -150,18 +152,53 @@ const MAX_SCOPE_DEPTH: usize = 4096;
 /// not per check.
 pub fn parse_incremental_script(text: &str) -> Result<IncrementalScript, ReadError> {
     let forms = parse_sexprs(text)?;
-    let mut reader = Reader {
-        incremental: true,
-        ..Reader::default()
-    };
-    for form in &forms {
-        reader.command(form)?;
-    }
+    let reader = read_commands(&forms, true)?;
     Ok(IncrementalScript {
         logic: reader.script.logic,
         info: reader.script.info,
         checks: reader.checks,
     })
+}
+
+/// Run the commands. A script with `declare-sort` is read twice: the first
+/// reading counts the terms of each sort, the second encodes each sort in the
+/// width that holds them ([`Reader::opaque_widths`]).
+fn read_commands(forms: &[Sexp], incremental: bool) -> Result<Reader, ReadError> {
+    let declares_sort = forms.iter().any(|form| {
+        matches!(form, Sexp::List(items, _)
+            if items.first().and_then(Sexp::atom) == Some("declare-sort"))
+    });
+    let mut widths = Vec::new();
+    if declares_sort {
+        let mut counting = Reader {
+            incremental,
+            counting: true,
+            ..Reader::default()
+        };
+        for form in forms {
+            counting.command(form)?;
+        }
+        let constants = counting.opaque_constants.borrow();
+        let applications = counting.opaque_applications.borrow();
+        for (constants, applications) in constants.iter().zip(applications.iter()) {
+            // One element at least, and an exact power of two is enough.
+            let terms = (constants + applications.len()).max(2);
+            let width = usize::BITS - (terms - 1).leading_zeros();
+            if width > MAX_OPAQUE_WIDTH {
+                return error(0, "too many terms of an uninterpreted sort");
+            }
+            widths.push(width);
+        }
+    }
+    let mut reader = Reader {
+        incremental,
+        opaque_widths: widths,
+        ..Reader::default()
+    };
+    for form in forms {
+        reader.command(form)?;
+    }
+    Ok(reader)
 }
 
 impl Reader {
@@ -397,6 +434,16 @@ enum Term {
     Array(SymExpr, u32, u32),
     Fp(SymExpr, u32),
     Rm(SymExpr),
+    /// An element of a `declare-sort` sort, encoded as a bitvector.
+    Opaque(SymExpr, OpaqueSort),
+}
+
+/// A sort declared with `declare-sort`: the bit width that stands for it.
+/// See [`Reader::opaque_widths`] for why a finite width is exact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OpaqueSort {
+    id: u32,
+    width: u32,
 }
 
 impl Term {
@@ -436,6 +483,7 @@ enum TermSort {
     Bv(u32),
     Fp(u32),
     Array(u32, u32),
+    Opaque(OpaqueSort),
 }
 
 impl TermSort {
@@ -445,6 +493,7 @@ impl TermSort {
             Term::Rm(_) => Self::Rm,
             Term::Fp(_, width) => Self::Fp(*width),
             Term::Array(_, d, r) => Self::Array(*d, *r),
+            Term::Opaque(_, sort) => Self::Opaque(*sort),
             Term::Bv(_, width) => Self::Bv(*width),
             Term::Extended { inner_width, k, .. } => Self::Bv(inner_width + k),
         }
@@ -471,6 +520,10 @@ impl TermSort {
             Self::Array(d, r) => {
                 let v = SymExpr::new_array_var(name, d, r);
                 (v.clone(), Term::Array(v, d, r))
+            }
+            Self::Opaque(sort) => {
+                let v = SymExpr::new_var(name, sort.width);
+                (v.clone(), Term::Opaque(v, sort))
             }
         }
     }
@@ -508,6 +561,8 @@ enum SortDef {
     /// `(define-sort T (X Y) S)`: `S` is read again for each use, with the
     /// parameters bound to the (already resolved) argument sorts.
     Parametric { params: Vec<String>, body: Sexp },
+    /// `(declare-sort S 0)`, the n-th of the script.
+    Opaque(u32),
 }
 
 /// Sorts a parametric definition may use without defining them.
@@ -557,7 +612,30 @@ struct Reader {
     /// What each open scope added, to remove again at its `pop`.
     undo: Vec<Undo>,
     checks: Vec<Check>,
+    /// The width of each `declare-sort` sort, in declaration order.
+    ///
+    /// A quantifier-free formula over an uninterpreted sort is satisfiable
+    /// iff it is over a domain with one element per distinct ground term of
+    /// the sort in it: restrict a model to the values of those terms, close
+    /// the functions into that set by sending every other argument to a
+    /// fixed element, and every term and atom keeps its value. So a
+    /// bitvector wide enough for that many terms stands for the sort
+    /// exactly, in both directions. The widths come from a first reading
+    /// that counts the terms ([`Reader::counting`]); a script without
+    /// `declare-sort` is read once.
+    opaque_widths: Vec<u32>,
+    /// The first reading: widths are provisional, nothing is generated.
+    counting: bool,
+    /// Per sort: declared constants, and the distinct applications of
+    /// functions that return it.
+    opaque_constants: RefCell<Vec<usize>>,
+    opaque_applications: RefCell<Vec<std::collections::HashSet<(String, SymExpr)>>>,
 }
+
+/// The widest bitvector standing for an uninterpreted sort: 2^20 terms.
+const MAX_OPAQUE_WIDTH: u32 = 20;
+/// The width used while counting.
+const COUNTING_OPAQUE_WIDTH: u32 = 16;
 
 /// The extent of the reader's state when a `push` opened a scope. Nothing
 /// is ever replaced or removed except by a `pop` (a second definition of a
@@ -566,6 +644,7 @@ struct Frame {
     assertions: usize,
     bool_symbols: usize,
     rounding_symbols: usize,
+    opaque_symbols: usize,
     conversions: usize,
     array_equalities: usize,
     applications: usize,
@@ -857,6 +936,35 @@ impl Reader {
                     self.remember(Undo::Sort(name.to_owned()));
                 }
             }
+            "declare-sort" => {
+                let (name, arity) = match items.as_slice() {
+                    [_, name] => (name, None),
+                    [_, name, arity] => (name, Some(arity)),
+                    _ => return error(*at, "declare-sort takes a name and an arity"),
+                };
+                let Some(name) = name.atom() else {
+                    return error(*at, "expected a sort symbol");
+                };
+                if let Some(arity) = arity {
+                    if numeral(arity, "a sort arity")? != 0 {
+                        return error(
+                            arity.offset(),
+                            "an uninterpreted sort with parameters is not supported",
+                        );
+                    }
+                }
+                if self.sorts.contains_key(name) || BUILTIN_SORT_WORDS.contains(&name) {
+                    return error(*at, "duplicate or builtin sort");
+                }
+                let id = self.opaque_constants.borrow().len();
+                self.opaque_constants.borrow_mut().push(0);
+                self.opaque_applications
+                    .borrow_mut()
+                    .push(Default::default());
+                self.sorts
+                    .insert(name.to_owned(), SortDef::Opaque(id as u32));
+                self.remember(Undo::Sort(name.to_owned()));
+            }
             "define-fun" => {
                 let [_, name, Sexp::List(params, _), sort, body] = items.as_slice() else {
                     return error(*at, "invalid define-fun");
@@ -1028,6 +1136,7 @@ impl Reader {
             assertions: self.script.assertions.len(),
             bool_symbols: self.script.bool_symbols.len(),
             rounding_symbols: self.script.rounding_symbols.len(),
+            opaque_symbols: self.script.opaque_symbols.len(),
             conversions: self.conversions.borrow().len(),
             array_equalities: self.array_equalities.borrow().len(),
             applications: self.applications.borrow().len(),
@@ -1051,6 +1160,7 @@ impl Reader {
         self.script
             .rounding_symbols
             .truncate(frame.rounding_symbols);
+        self.script.opaque_symbols.truncate(frame.opaque_symbols);
         self.restore_records(frame);
         while self.undo.len() > frame.undo {
             match self.undo.pop().expect("longer than the frame") {
@@ -1083,6 +1193,9 @@ impl Reader {
 
     /// Record the problem a check asks about.
     fn check(&mut self, assumptions: Vec<SymExpr>) -> Result<(), ReadError> {
+        if self.counting {
+            return Ok(());
+        }
         let mut assertions = self.script.assertions.clone();
         self.complete(&mut assertions, &assumptions)?;
         self.checks.push(Check {
@@ -1091,6 +1204,7 @@ impl Reader {
             declarations: self.script.declarations.clone(),
             bool_symbols: self.script.bool_symbols.clone(),
             rounding_symbols: self.script.rounding_symbols.clone(),
+            opaque_symbols: self.script.opaque_symbols.clone(),
         });
         Ok(())
     }
@@ -1121,6 +1235,7 @@ impl Reader {
             TermSort::Bool => Ok(1),
             TermSort::Rm => Ok(3),
             TermSort::Bv(w) | TermSort::Fp(w) => Ok(w),
+            TermSort::Opaque(sort) => Ok(sort.width),
             TermSort::Array(..) => {
                 error(at, "an array sort cannot be a function argument or result")
             }
@@ -1183,7 +1298,7 @@ impl Reader {
                 return error(arg.offset(), "function argument sort mismatch");
             }
             let part = match term {
-                Term::Bool(e) | Term::Rm(e) => e,
+                Term::Bool(e) | Term::Rm(e) | Term::Opaque(e, _) => e,
                 Term::Fp(e, w) => {
                     // One pattern for every NaN, so `a = b` implies `f(a) = f(b)`.
                     let quiet_nan = {
@@ -1228,6 +1343,10 @@ impl Reader {
         }
         debug_assert!(index.is_some());
         let index = index.expect("a function with arguments");
+        if let TermSort::Opaque(sort) = function.result {
+            self.opaque_applications.borrow_mut()[sort.id as usize]
+                .insert((name.to_owned(), index.clone()));
+        }
         let select = match &function.array {
             Some(array) => SymExpr::ArraySelect {
                 array: Box::new(array.clone()),
@@ -1247,6 +1366,7 @@ impl Reader {
             // An x87 result is read as the value its bits stand for in the sort.
             TermSort::Fp(80) => Term::Fp(bitcast(x87_canonical(select), true), 80),
             TermSort::Fp(w) => Term::Fp(bitcast(select, true), w),
+            TermSort::Opaque(sort) => Term::Opaque(select, sort),
             TermSort::Rm | TermSort::Array(..) => unreachable!("rejected at declaration"),
         })
     }
@@ -1265,6 +1385,10 @@ impl Reader {
         let (var, term) = sort.variable(name);
         match sort {
             TermSort::Bool => self.script.bool_symbols.push(name.to_string()),
+            TermSort::Opaque(sort) => {
+                self.script.opaque_symbols.push(name.to_string());
+                self.opaque_constants.borrow_mut()[sort.id as usize] += 1;
+            }
             TermSort::Rm => {
                 self.script.rounding_symbols.push(name.to_string());
                 self.script.assertions.push(SymExpr::Ule(
@@ -1400,6 +1524,14 @@ impl Reader {
                 "Float128" => Ok(TermSort::Fp(128)),
                 _ => match self.sorts.get(name) {
                     Some(SortDef::Alias(sort)) => Ok(*sort),
+                    Some(SortDef::Opaque(id)) => Ok(TermSort::Opaque(OpaqueSort {
+                        id: *id,
+                        width: self
+                            .opaque_widths
+                            .get(*id as usize)
+                            .copied()
+                            .unwrap_or(COUNTING_OPAQUE_WIDTH),
+                    })),
                     Some(SortDef::Parametric { params, .. }) => {
                         error(*at, format!("sort {name} takes {} arguments", params.len()))
                     }
@@ -1505,6 +1637,7 @@ impl Reader {
             | Term::Bv(a, _)
             | Term::Fp(a, _)
             | Term::Rm(a)
+            | Term::Opaque(a, _)
             | Term::Array(a, ..)
             | Term::Extended { inner: a, .. } => a,
         };
@@ -1559,6 +1692,7 @@ impl Reader {
             | Term::Array(a, ..)
             | Term::Fp(a, _)
             | Term::Rm(a)
+            | Term::Opaque(a, _)
             | Term::Extended { inner: a, .. } => a,
         };
         let mut count = 0usize;
@@ -2014,6 +2148,9 @@ impl Reader {
             (Term::Rm(a), Term::Rm(b)) | (Term::Bool(a), Term::Bool(b)) => {
                 Ok(Term::Bool(SymExpr::Eq(Box::new(a), Box::new(b))))
             }
+            (Term::Opaque(a, sort), Term::Opaque(b, other)) if sort == other => {
+                Ok(Term::Bool(SymExpr::Eq(Box::new(a), Box::new(b))))
+            }
             (
                 a @ (Term::Bv(..) | Term::Extended { .. }),
                 b @ (Term::Bv(..) | Term::Extended { .. }),
@@ -2086,6 +2223,20 @@ impl Reader {
                         f: Box::new(f),
                     },
                     w,
+                ))
+            }
+            Term::Opaque(t, sort) => {
+                let f = match self.term(f)? {
+                    Term::Opaque(f, other) if other == sort => f,
+                    _ => return error(at, "ite of different sorts"),
+                };
+                Ok(Term::Opaque(
+                    SymExpr::Ite {
+                        cond: Box::new(cond),
+                        t: Box::new(t),
+                        f: Box::new(f),
+                    },
+                    sort,
                 ))
             }
             Term::Rm(t) => {
@@ -2890,7 +3041,7 @@ mod tests {
     fn what_is_outside_the_fragment_is_refused() {
         let cases = [
             ("(declare-const x Int)", "unsupported sort"),
-            ("(declare-sort U 0)", "unsupported command declare-sort"),
+            ("(declare-sort U 1)", "with parameters is not supported"),
             (
                 "(declare-const x (_ BitVec 8))(assert (= x (_ bv1 4)))",
                 "operands of 8 and 4",
