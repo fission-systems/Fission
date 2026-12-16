@@ -19,7 +19,7 @@ use fission_core::FissionError;
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
 use output::{build_benchmark_envelope, capture_process_cpu_snapshot, round_six};
 use record::{CliRustDecompileRecord, CliRustOutcome, RenderConfig};
-use serialize::{StreamingRecordJson, record_into_plain_output, record_to_json};
+use serialize::{StreamingRecordJson, record_into_plain_output_in, record_to_json};
 use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
@@ -51,7 +51,7 @@ pub(crate) struct FunctionRenderResult {
 #[cfg(test)]
 impl FunctionRenderResult {
     pub(crate) fn json_entry(&self) -> serde_json::Value {
-        record_to_json(&self.record, false)
+        record_to_json(&self.record, false, false)
     }
 
     pub(crate) fn plain_output(&self) -> String {
@@ -737,7 +737,7 @@ pub(crate) fn decomp_address_value(
             .iter()
             .map(|func| {
                 let res = render_one_function_inner(&binary, &facts, func, config);
-                record_to_json(&res.record, false)
+                record_to_json(&res.record, false, false)
             })
             .collect(),
     ))
@@ -900,6 +900,7 @@ fn run_with_functions(
             .map(|entry| StreamingRecordJson {
                 record: &entry.record,
                 benchmark: cli.benchmark,
+                no_stats: cli.no_stats,
                 debug_decomp: cli
                     .debug_decomp
                     .then_some(entry.debug_bundle.as_ref())
@@ -956,12 +957,22 @@ fn run_with_functions(
         // than cloned, so a whole-binary run does not hold every row twice.
         for entry in results {
             let header_name = (!effective_no_header).then(|| entry.record.func.name.clone());
-            let plain_output = record_into_plain_output(entry.record);
+            let plain_output = record_into_plain_output_in(entry.record, cli.output_language);
             if !effective_no_header {
                 let name = header_name.as_deref().unwrap_or("unknown");
-                all_output.push_str("// ============================================\n");
-                all_output.push_str(&format!("// Function: {} @ 0x{:x}\n", name, entry.address));
-                all_output.push_str("// ============================================\n\n");
+                // A comment in the language printed, so the text stays valid.
+                let comment = match cli.output_language {
+                    fission_decompiler::OutputLanguage::Python => "#",
+                    _ => "//",
+                };
+                let rule = format!("{comment} ============================================\n");
+                all_output.push_str(&rule);
+                all_output.push_str(&format!(
+                    "{comment} Function: {} @ 0x{:x}\n",
+                    name, entry.address
+                ));
+                all_output.push_str(&rule);
+                all_output.push('\n');
             }
             if cli.project {
                 project_renders.push(plain_output);

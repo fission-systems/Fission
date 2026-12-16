@@ -52,6 +52,8 @@ pub struct OneShotArgs {
     pub no_header: bool,
     pub ghidra_compat: bool,
     pub no_warnings: bool,
+    /// `decomp --no-stats` (alias `--brief`): omit telemetry lists from JSON rows.
+    pub no_stats: bool,
     pub benchmark: bool,
     pub decomp_all: bool,
     pub project: bool,
@@ -218,6 +220,7 @@ impl Default for OneShotArgs {
             hex_count: 256,
             ghidra_compat: false,
             no_warnings: false,
+            no_stats: false,
             benchmark: false,
             decomp_all: false,
             decomp_limit: None,

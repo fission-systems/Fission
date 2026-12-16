@@ -62,8 +62,9 @@ For a manual spot check, use the Windows x64 fixture in the
 ## 3. Verify the release attachments
 
 - Six `fission-<target>.tar.gz` archives (`.zip` on Windows), each with
-  `bin/fission_cli` (`fission_cli.exe` on Windows), the optional FID
-  installer `bin/fission-install-resources` with `resources.lock`, and
+  `bin/fission_cli` (`fission_cli.exe` on Windows), the resource
+  installer `bin/fission-install-resources` with `resources.lock` (FID is an
+  optional resource, installed only when named), and
   `LICENSE`, `NOTICE`, `README.md`, `THIRD_PARTY.md`. No `share/`: the binary
   carries its resources (ADR 0022).
 - `fission-cli_{amd64,arm64}.deb`, `fission-cli.{x86_64,aarch64}.rpm` and the

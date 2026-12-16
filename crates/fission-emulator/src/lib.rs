@@ -12,6 +12,7 @@ pub mod core;
 pub mod float_ops;
 mod fp_environment;
 pub mod interp;
+pub mod launch;
 pub mod loader;
 pub mod metrics;
 pub mod observe;

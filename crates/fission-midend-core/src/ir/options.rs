@@ -17,11 +17,12 @@ pub enum OutputLanguage {
     C,
     Go,
     Rust,
+    Python,
 }
 
 impl OutputLanguage {
     /// Every language, in the order the CLI lists them.
-    pub const ALL: [Self; 3] = [Self::C, Self::Go, Self::Rust];
+    pub const ALL: [Self; 4] = [Self::C, Self::Go, Self::Rust, Self::Python];
 
     /// The spelling the CLI flag and the JSON contract use.
     pub fn as_str(self) -> &'static str {
@@ -29,6 +30,7 @@ impl OutputLanguage {
             Self::C => "c",
             Self::Go => "go",
             Self::Rust => "rust",
+            Self::Python => "python",
         }
     }
 
@@ -1098,6 +1100,11 @@ pub enum MlilPreviewError {
     UnsupportedCfgIndirectCallRegion,
     #[error("unsupported pcode pattern: {0}")]
     UnsupportedPattern(&'static str),
+    /// The requested output language cannot print this function (a CPython
+    /// nesting limit, a type the language has no form for). The lift is
+    /// fine, so nothing retries or re-lifts on it.
+    #[error("{0}")]
+    OutputLanguageRefused(&'static str),
     #[error("value lowering failed")]
     LoweringFailed,
     #[error("not a function (orphan block detected)")]

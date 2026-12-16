@@ -19,6 +19,10 @@ env:
   FISSION_IN_PROFILE: ${{ inputs.profile }}
   CARGO_TERM_COLOR: always
 
+# Callers grant job permissions; this caps the token at read for every job here.
+permissions:
+  contents: read
+
 jobs:
   # Step 1: Download + cache Sleigh specs
   cli-smoke:
