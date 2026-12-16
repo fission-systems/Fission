@@ -1,0 +1,2323 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/superpowers/plans/2026-12-16-studio-debugger/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Studio Debugger (engine, CLI, module) Implementation Plan - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#studio-debugger-engine-cli-module-implementation-plan" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Studio Debugger (engine, CLI, module) Implementation Plan
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../SEMANTIC_FUZZ/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Semantic fuzzing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../changelog/v1.2.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BENCHMARK_MICRO/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microbenchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../SEMANTIC_FUZZ/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Semantic fuzzing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../RELEASE_DOWNSTREAM/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release downstream (한국어)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#global-constraints" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Global Constraints
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#review-focus" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Review Focus
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pr-a-honest-libc-for-compress" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PR A: honest libc for compress
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="PR A: honest libc for compress">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#task-1-the-compress-acceptance-fixture-and-failing-test" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 1: The compress acceptance fixture and failing test
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-2-string-and-process-stubs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 2: String and process stubs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-3-file-system-stubs-with-linux-errors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 3: File-system stubs with Linux errors
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-4-linux-stdio-stubs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 4: Linux stdio stubs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-5-unimplemented-calls-stop-in-debug-sessions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 5: Unimplemented calls stop in debug sessions
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pr-b-call-stack" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PR B: call stack
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="PR B: call stack">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#task-6-shadow-call-stack-in-the-emulator" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 6: Shadow call stack in the emulator
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-7-backtrace-in-the-backend-and-the-cli" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 7: Backtrace in the backend and the CLI
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pr-c-watchpoints-see-stubs-reverse-continue" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PR C: watchpoints see stubs; reverse-continue
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="PR C: watchpoints see stubs; reverse-continue">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#task-8-route-stub-writes-through-the-watch-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 8: Route stub writes through the watch check
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-9-reverse-continue" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 9: Reverse-continue
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pr-d-stdin-session-args-output-maps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PR D: stdin, session args, output, maps
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="PR D: stdin, session args, output, maps">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#task-10-stdin-and-session-arguments" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 10: stdin and session arguments
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-11-output-and-memory-map-queries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 11: Output and memory map queries
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pr-e-module-ops" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PR E: module ops
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="PR E: module ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#task-12-fission-wasm-ops" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 12: fission-wasm ops
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pr-f-docs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PR F: docs
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="PR F: docs">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#task-13-adr-and-readmes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 13: ADR and READMEs
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="studio-debugger-engine-cli-module-implementation-plan">Studio Debugger (engine, CLI, module) Implementation Plan<a class="headerlink" href="#studio-debugger-engine-cli-module-implementation-plan" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (<code>- [ ]</code>) syntax for tracking.</p>
+</blockquote>
+<p><strong>Goal:</strong> Make Fission's emulator debug a whole x86/x86-64 Linux program (argv, stdin, honest libc stubs, call stack, watchpoints that see stub writes, reverse-continue, output and memory map), exposed as <code>fission_cli debug</code> commands and <code>fission-wasm</code> <code>emu.*</code> ops that answer the same JSON.</p>
+<p><strong>Architecture:</strong> Behavior lives in <code>fission-emulator</code> (stubs, call stack, watch, replay). <code>fission-dynamic</code>'s <code>EmulatorBackend</code> exposes it. Payload builders in <code>fission_dynamic::debug::session_json</code> are shared by <code>fission_cli debug session</code> (<code>debug_session.rs::execute</code>) and <code>fission-wasm</code> (<code>emulator_op</code>), so both answer identical JSON. The Studio UI is not in this plan (it rides on the GUI overhaul).</p>
+<p><strong>Tech Stack:</strong> Rust 2024 workspace, clap, serde_json, <code>wasm32-wasip1</code>, node <code>node:wasi</code> for the module smoke test.</p>
+<p><strong>Spec:</strong> <code>docs/superpowers/specs/2026-12-16-studio-debugger-design.md</code></p>
+<h2 id="global-constraints">Global Constraints<a class="headerlink" href="#global-constraints" title="Permanent link">&para;</a></h2>
+<ul>
+<li>AGENTS.md rules apply: fix at the owner; no function-name/address/binary-path branches in analysis; ISA-agnostic logic (call/return tracking from p-code, once); zero new production dependencies; deterministic output.</li>
+<li>English everywhere in the repo; commits end with <code>Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;</code>.</li>
+<li>Branch from <code>main</code>; update by merging <code>origin/main</code>; never rebase or force-push; stage only intended hunks.</li>
+<li>Stub semantics come from the Linux man pages / glibc ABI, never from running the binary natively (AGENTS.md "Correctness first").</li>
+<li>Each PR passes <code>cargo fmt --all --check</code>, <code>cargo clippy -p &lt;crate&gt; --locked -- -D warnings -A clippy::style -A clippy::complexity</code>, and <code>cargo xtask preflight --fast</code>.</li>
+<li>Constants: <code>ENOENT = 2</code>, <code>ENOTTY = 25</code>, <code>ENAMETOOLONG = 36</code>, <code>NAME_MAX = 255</code>, <code>PATH_MAX = 4096</code>, <code>SIGSEGV = 11</code>.</li>
+<li>Delivery is 6 PRs (A–F below), each a set of tasks; a PR is opened only when all its tasks are green.</li>
+</ul>
+<h2 id="review-focus">Review Focus<a class="headerlink" href="#review-focus" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong>Continuing after an <code>unimplemented</code> stop</strong> must stop again at the same call, never fall back to "return 0" (Task 5 test <code>continue_after_unimplemented_stops_again</code>).</li>
+<li><strong>Deep recursion</strong> (100,000 nested calls) must not make <code>backtrace</code> unbounded: at most 256 frames returned plus <code>total</code> (Task 7 test <code>backtrace_is_capped_with_total</code>).</li>
+<li><strong>A stub write that only partly overlaps a watch</strong> (a 1,500-byte <code>strcpy</code> crossing an 8-byte watched return slot) must hit (Task 8 test <code>strcpy_over_watched_slot_hits_at_call_site</code>).</li>
+<li><strong>Reverse-continue when old snapshots were evicted</strong> must say the history starts at step N, not "no write" (Task 9 test <code>reverse_continue_reports_truncated_history</code>).</li>
+<li><strong>Empty stdin vs no stdin</strong>: <code>--stdin</code> of an empty file gives immediate EOF; no <code>--stdin</code> keeps today's behavior (Task 10 test <code>empty_stdin_reads_eof</code>).</li>
+</ol>
+<hr />
+<h2 id="pr-a-honest-libc-for-compress">PR A: honest libc for <code>compress</code><a class="headerlink" href="#pr-a-honest-libc-for-compress" title="Permanent link">&para;</a></h2>
+<h3 id="task-1-the-compress-acceptance-fixture-and-failing-test">Task 1: The <code>compress</code> acceptance fixture and failing test<a class="headerlink" href="#task-1-the-compress-acceptance-fixture-and-failing-test" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>crates/fission-emulator/testdata/compress_o2_stripped.elf</code> (copy of the blog's <code>compress</code>, sha256 <code>e5750a5e…05fb</code>, 19,976 bytes)
+- Create: <code>crates/fission-emulator/testdata/compress_o2_stripped.PROVENANCE.md</code> (source: ncompress 4.2.4 public domain; the exact <code>zig cc</code> line and <code>llvm-objcopy --strip-all</code> from the blog's <code>build.sh</code>; sha256)
+- Create: <code>crates/fission-emulator/tests/integration/compress_debug.rs</code> (register in the integration <code>main.rs</code>/<code>mod</code> list)</p>
+<p><strong>Interfaces:</strong>
+- Produces: helper <code>fn launch_compress(args: &amp;[&amp;str], stdin: Option&lt;&amp;[u8]&gt;) -&gt; Emulator</code> in <code>tests/common/</code> using <code>os::linux::loader::load_elf_with_args</code> exactly as <code>EmulatorBackend::launch_loaded</code> does.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong></li>
+</ul>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="cp">#[test]</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="k">fn</span><span class="w"> </span><span class="nf">long_name_crashes_with_sigsegv</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"A"</span><span class="p">.</span><span class="n">repeat</span><span class="p">(</span><span class="mi">1500</span><span class="p">);</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">emu</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">launch_compress</span><span class="p">(</span><span class="o">&amp;</span><span class="p">[</span><span class="o">&amp;</span><span class="n">name</span><span class="p">],</span><span class="w"> </span><span class="nb">None</span><span class="p">);</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">    </span><span class="n">emu</span><span class="p">.</span><span class="n">set_strict_hle</span><span class="p">(</span><span class="kc">true</span><span class="p">);</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">    </span><span class="n">emu</span><span class="p">.</span><span class="n">max_inst</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">Some</span><span class="p">(</span><span class="mi">5_000_000</span><span class="p">);</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">    </span><span class="n">emu</span><span class="p">.</span><span class="n">run</span><span class="p">().</span><span class="n">unwrap</span><span class="p">();</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">emu</span><span class="p">.</span><span class="n">exit_signal</span><span class="p">,</span><span class="w"> </span><span class="nb">Some</span><span class="p">(</span><span class="mi">11</span><span class="p">));</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">emu</span><span class="p">.</span><span class="n">metrics</span><span class="p">.</span><span class="n">total_hle_misses</span><span class="p">(),</span><span class="w"> </span><span class="mi">0</span><span class="p">);</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="p">}</span>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="cp">#[test]</span>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="k">fn</span><span class="w"> </span><span class="nf">name_of_900_exits_1_with_message</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"A"</span><span class="p">.</span><span class="n">repeat</span><span class="p">(</span><span class="mi">900</span><span class="p">);</span>
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">emu</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">launch_compress</span><span class="p">(</span><span class="o">&amp;</span><span class="p">[</span><span class="o">&amp;</span><span class="n">name</span><span class="p">],</span><span class="w"> </span><span class="nb">None</span><span class="p">);</span>
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="w">    </span><span class="n">emu</span><span class="p">.</span><span class="n">set_strict_hle</span><span class="p">(</span><span class="kc">true</span><span class="p">);</span>
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a><span class="w">    </span><span class="n">emu</span><span class="p">.</span><span class="n">run</span><span class="p">().</span><span class="n">unwrap</span><span class="p">();</span>
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a><span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">emu</span><span class="p">.</span><span class="n">exit_code</span><span class="p">,</span><span class="w"> </span><span class="nb">Some</span><span class="p">(</span><span class="mi">1</span><span class="p">));</span>
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a><span class="w">    </span><span class="fm">assert!</span><span class="p">(</span><span class="nb">String</span><span class="p">::</span><span class="n">from_utf8_lossy</span><span class="p">(</span><span class="o">&amp;</span><span class="n">emu</span><span class="p">.</span><span class="n">guest_stderr_bytes</span><span class="p">()).</span><span class="n">contains</span><span class="p">(</span><span class="s">"File name too long"</span><span class="p">));</span>
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a><span class="p">}</span>
+</span></code></pre></div>
+<p>(Use the emulator's real field/method names for exit code, signal and run; add <code>metrics.total_hle_misses()</code> and <code>guest_stderr_bytes()</code> if absent. Lengths and outcomes are the blog's recorded ones: 900/1,100 exit 1, 1,500/5,000 SIGSEGV.)</p>
+<ul>
+<li>[ ] <strong>Step 2: Run, expect FAIL</strong> — <code>cargo nextest run -p fission-emulator compress_debug</code> fails (missing stubs / no <code>set_strict_hle</code>).</li>
+<li>[ ] <strong>Step 3: Commit the fixture and the red tests marked <code>#[ignore = "needs PR A stubs"]</code></strong>; Task 5 removes the ignore.</li>
+</ul>
+<h3 id="task-2-string-and-process-stubs">Task 2: String and process stubs<a class="headerlink" href="#task-2-string-and-process-stubs" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Modify <code>crates/fission-emulator/src/os/linux/libc.rs</code>, <code>crates/fission-emulator/src/os/linux/mod.rs</code>; tests beside the code in <code>libc.rs</code>'s test module.</p>
+<p><strong>Interfaces:</strong> Produces <code>Emulator::errno_address(&amp;mut self) -&gt; Result&lt;u64&gt;</code> (allocates one 4-byte cell on first use from the existing scratch/heap allocator, kept in <code>GuestRuntimeState</code> so TTD restores it) and <code>Emulator::set_errno(&amp;mut self, value: i32) -&gt; Result&lt;()&gt;</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Tests</strong> — <code>strcpy_copies_through_nul_and_returns_dest</code>, <code>strcat_appends_and_returns_dest</code>, <code>rindex_finds_last_and_null_when_absent</code>, <code>strtol_parses_base_10_16_0_and_sets_endptr</code>, <code>isatty_returns_0_and_sets_enotty</code>, <code>signal_returns_sig_dfl</code>, <code>errno_location_is_stable_nonzero_writable</code>.</li>
+<li>[ ] <strong>Step 2: Run, expect FAIL.</strong></li>
+<li>[ ] <strong>Step 3: Implement</strong> <code>Strcpy</code>, <code>Strcat</code>, <code>Rindex</code> (also register as <code>strrchr</code>), <code>Strtol</code>, <code>Isatty</code>, <code>Signal</code> (returns 0 = <code>SIG_DFL</code>, records nothing), and replace the <code>__errno_location</code> <code>NopOk</code> registration with <code>ErrnoLocation</code> returning <code>errno_address()</code>. All guest writes go through <code>emu.state.write_space</code> for now (Task 9 reroutes them).</li>
+<li>[ ] <strong>Step 4: Run, expect PASS.</strong> <code>cargo nextest run -p fission-emulator libc</code></li>
+<li>[ ] <strong>Step 5: Commit.</strong></li>
+</ul>
+<h3 id="task-3-file-system-stubs-with-linux-errors">Task 3: File-system stubs with Linux errors<a class="headerlink" href="#task-3-file-system-stubs-with-linux-errors" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Modify <code>libc.rs</code>, <code>mod.rs</code>, <code>crates/fission-emulator/src/os/vfs.rs</code> (directory listing helper only if missing).</p>
+<p><strong>Interfaces:</strong> Produces <code>fn path_error(path: &amp;[u8]) -&gt; Option&lt;i32&gt;</code> in <code>libc.rs</code>: <code>Some(ENAMETOOLONG)</code> when <code>path.len() &gt;= PATH_MAX</code> or any <code>/</code>-separated component exceeds <code>NAME_MAX</code>, else <code>None</code>. Every path-taking stub (existing <code>stat</code> family and <code>open</code> included) calls it first, sets errno and returns -1.</p>
+<ul>
+<li>[ ] <strong>Step 1: Tests</strong> — <code>stat_of_long_component_is_enametoolong</code>, <code>open_of_long_component_is_enametoolong</code>, <code>lxstat_matches_xstat_for_regular_file</code>, <code>unlink_removes_vfs_file_and_enoent_after</code>, <code>utime_chmod_chown_succeed_on_known_path_enoent_otherwise</code>, <code>opendir_readdir_closedir_lists_vfs_dir_then_null</code>.</li>
+<li>[ ] <strong>Step 2: Run, expect FAIL.</strong></li>
+<li>[ ] <strong>Step 3: Implement</strong> <code>__lxstat</code>/<code>__lxstat64</code> (same as <code>Stat::Versioned</code> – no symlinks in the VFS), <code>Unlink</code>, <code>Utime</code>, <code>Chmod</code>, <code>Chown</code>, <code>Opendir</code>/<code>Readdir</code>/<code>Closedir</code> (a <code>DIR*</code> is a guest-heap handle; <code>readdir</code> returns a <code>struct dirent</code> in guest memory with glibc x86-64 layout: <code>d_ino</code> u64, <code>d_off</code> i64, <code>d_reclen</code> u16, <code>d_type</code> u8, <code>d_name[256]</code>).</li>
+<li>[ ] <strong>Step 4: Run, expect PASS.</strong></li>
+<li>[ ] <strong>Step 5: Commit.</strong></li>
+</ul>
+<h3 id="task-4-linux-stdio-stubs">Task 4: Linux stdio stubs<a class="headerlink" href="#task-4-linux-stdio-stubs" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Create <code>crates/fission-emulator/src/os/linux/stdio.rs</code> (keep <code>libc.rs</code> from growing); modify <code>mod.rs</code>, <code>crates/fission-emulator/src/os/linux/dynlink/</code> (data-symbol binding for <code>stdin</code>/<code>stdout</code>/<code>stderr</code>).</p>
+<p><strong>Interfaces:</strong> Produces <code>LinuxStdio::file_fd(emu: &amp;Emulator, file_ptr: u64) -&gt; Option&lt;u64&gt;</code>: the three standard <code>FILE*</code> values are guest-heap objects created at image setup, and the <code>stdin</code>/<code>stdout</code>/<code>stderr</code> data imports (and <code>_IO_2_1_std*_</code>) are bound to cells holding them. Model mirrors <code>os/windows/crt_stdio.rs</code> where it fits; do not share code across OS layers unless already shared.</p>
+<ul>
+<li>[ ] <strong>Step 1: Tests</strong> — <code>fprintf_stderr_lands_in_vfs_fd2</code>, <code>fwrite_counts_items_written</code>, <code>putc_and_fputc_write_one_byte_return_it</code>, <code>fflush_returns_0</code>, <code>perror_writes_prefix_colon_strerror_newline</code> (with errno 36 → <code>"x: File name too long\n"</code>), <code>stderr_import_reads_a_file_that_maps_to_fd2</code>.</li>
+<li>[ ] <strong>Step 2: Run, expect FAIL.</strong></li>
+<li>[ ] <strong>Step 3: Implement</strong> <code>Fprintf</code> (reuse <code>format_printf</code>), <code>Fwrite</code>, <code>Putc</code>/<code>Fputc</code>, <code>Fflush</code>, <code>Perror</code> (strerror text table for at least the errnos this plan sets), and the data-import binding.</li>
+<li>[ ] <strong>Step 4: Run, expect PASS.</strong></li>
+<li>[ ] <strong>Step 5: Commit.</strong></li>
+</ul>
+<h3 id="task-5-unimplemented-calls-stop-in-debug-sessions">Task 5: Unimplemented calls stop in debug sessions<a class="headerlink" href="#task-5-unimplemented-calls-stop-in-debug-sessions" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Modify <code>crates/fission-emulator/src/core.rs</code> (flag, <code>RunOutcome</code>), <code>crates/fission-emulator/src/os/env.rs</code> (<code>HleResult</code>), <code>os/linux/mod.rs</code> and the Windows HLE miss path (<code>os/windows/hle.rs</code>), <code>crates/fission-dynamic/src/debug/emulator_backend.rs</code>.</p>
+<p><strong>Interfaces:</strong>
+- Produces: <code>Emulator::set_strict_hle(&amp;mut self, on: bool)</code>; <code>HleResult::Unimplemented(String)</code>; <code>RunOutcome::Unimplemented { name: String, call_site: u64 }</code> (<code>RunOutcome</code> loses <code>Copy</code> if it has it; fix call sites). The run loop stops <em>before</em> the stub runs, PC left at the import so a later <code>continue</code> re-dispatches and stops again.
+- Backend: <code>launch_loaded</code> and <code>launch</code> call <code>set_strict_hle(true)</code>; <code>stop_reason()</code> returns <code>"unimplemented:&lt;name&gt;"</code>; <code>event_for_outcome</code> emits <code>DebugEvent::UnimplementedCall { name, address }</code>, rendered by <code>session_json::event_json</code> as <code>{"event":"unimplemented_call","name":…,"address":"0x…"}</code>.
+- Non-debug callers (<code>verify</code>, <code>call</code>, <code>sandbox</code>, <code>fuzz</code>) keep <code>strict_hle = false</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Tests</strong> — in <code>fission-emulator</code>: <code>strict_miss_stops_with_name_and_call_site</code>, <code>non_strict_miss_still_returns_0</code>, <code>continue_after_unimplemented_stops_again</code>; in <code>fission-dynamic</code>: <code>backend_stop_reason_names_unimplemented_call</code>.</li>
+<li>[ ] <strong>Step 2: Run, expect FAIL.</strong></li>
+<li>[ ] <strong>Step 3: Implement.</strong></li>
+<li>[ ] <strong>Step 4: Remove the <code>#[ignore]</code> from Task 1; run</strong> <code>cargo nextest run -p fission-emulator compress_debug</code> and the new tests: PASS. If Task 1 still stops <code>unimplemented:&lt;x&gt;</code>, add that stub to Task 2/3/4's file in the same style, with a man-page-based test, and rerun.</li>
+<li>[ ] <strong>Step 5: Run</strong> <code>cargo nextest run -p fission-emulator -p fission-dynamic</code> and <code>python3 scripts/ci/verify_gate.py</code> (the verify baseline must not move: strict mode is off there).</li>
+<li>[ ] <strong>Step 6: Commit; open PR A</strong> ("emulator: libc stubs for real programs, and an unimplemented call stops a debug session").</li>
+</ul>
+<h2 id="pr-b-call-stack">PR B: call stack<a class="headerlink" href="#pr-b-call-stack" title="Permanent link">&para;</a></h2>
+<h3 id="task-6-shadow-call-stack-in-the-emulator">Task 6: Shadow call stack in the emulator<a class="headerlink" href="#task-6-shadow-call-stack-in-the-emulator" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Create <code>crates/fission-emulator/src/call_stack.rs</code>; modify <code>crates/fission-emulator/src/interp.rs</code> (the <code>StepResult::Branch</code> arm), the compiled/block path if it handles calls separately, <code>core.rs</code> (<code>dispatch_hle_observed</code>), <code>crates/fission-emulator/src/sym/state.rs</code> (<code>GuestRuntimeState.call_stack</code>).</p>
+<p><strong>Interfaces:</strong> Produces</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">FrameOrigin</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Call</span><span class="p">,</span><span class="w"> </span><span class="n">Start</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">CallFrame</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">callee</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">call_site</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">return_address</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">sp_after_call</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">procedure</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="nb">String</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="c1">// set when the callee is an HLE stub</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">origin</span><span class="p">:</span><span class="w"> </span><span class="nc">FrameOrigin</span><span class="p">,</span>
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="p">}</span>
+</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="k">impl</span><span class="w"> </span><span class="n">Emulator</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">call_stack</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="n">CallFrame</span><span class="p">];</span><span class="w"> </span><span class="c1">// outermost first</span>
+</span><span id="__span-1-12"><a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a><span class="p">}</span>
+</span></code></pre></div>
+<p>Rules: push on a p-code <code>CALL</code>/<code>CALLIND</code> branch (<code>call_site</code> = the instruction's address, <code>return_address</code> = its fallthrough, <code>sp_after_call</code> = SP after the instruction). When execution reaches an address equal to some frame's <code>return_address</code> with SP strictly above that frame's <code>sp_after_call</code>, pop that frame and every frame above it (covers <code>ret</code>, stub returns and <code>longjmp</code>). A <code>JumpTo</code> from an HLE (<code>__libc_start_main</code> → <code>main</code>) pushes a frame with <code>call_site</code> = the stub's call site. Stored in <code>GuestRuntimeState</code> so TTD <code>seek</code> restores it. <code>FrameOrigin::Start</code> is reserved for the outermost frame of a run that began mid-function (Studio's "Run this function"); the op that creates it belongs to the GUI plan, so only <code>Call</code> is produced here.</p>
+<ul>
+<li>[ ] <strong>Step 1: Tests</strong> (hand-built p-code/ELF programs in <code>tests/integration/call_stack.rs</code>): <code>nested_calls_build_and_unwind</code>, <code>recursion_depth_tracks_exactly</code>, <code>tail_jump_keeps_caller_frame</code>, <code>longjmp_style_pop_drops_all_inner_frames</code>, <code>stub_call_frame_has_procedure_name</code>, <code>seek_restores_call_stack</code>, <code>call_stack_same_under_step_and_continue</code>.</li>
+<li>[ ] <strong>Step 2: Run, expect FAIL.</strong></li>
+<li>[ ] <strong>Step 3: Implement.</strong></li>
+<li>[ ] <strong>Step 4: Run</strong> <code>cargo nextest run -p fission-emulator call_stack</code> → PASS; then whole crate.</li>
+<li>[ ] <strong>Step 5: Commit.</strong></li>
+</ul>
+<h3 id="task-7-backtrace-in-the-backend-and-the-cli">Task 7: Backtrace in the backend and the CLI<a class="headerlink" href="#task-7-backtrace-in-the-backend-and-the-cli" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Modify <code>crates/fission-dynamic/src/debug/emulator_backend.rs</code>, <code>.../session_json.rs</code>, <code>crates/fission-cli/src/cli/args/debug.rs</code> (<code>DebugCommand::Backtrace(DebugJsonArgs)</code>), <code>crates/fission-cli/src/cli/oneshot/debug_session.rs</code> (<code>execute</code>), <code>crates/fission-cli/src/cli/oneshot/debug.rs</code> (one-shot refusal like <code>back-step</code>), <code>crates/fission-cli/tests/debug_session_cli.rs</code>.</p>
+<p><strong>Interfaces:</strong>
+- <code>EmulatorBackend::backtrace(&amp;self) -&gt; FissionResult&lt;Vec&lt;CallFrame&gt;&gt;</code>
+- <code>session_json::backtrace_json(frames: &amp;[CallFrame], binary: &amp;LoadedBinary) -&gt; Value</code> →
+  <code>{"action":"backtrace","total":N,"frames":[{"index":0,"callee":"0x…","call_site":"0x…","return_address":"0x…","symbol":"strcpy"|null,"procedure":"strcpy"|null,"origin":"call"|"start"}]}</code> — innermost first, at most 256 frames; <code>symbol</code> only from an exact symbol at <code>callee</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Tests</strong> — <code>backtrace_json_innermost_first</code>, <code>backtrace_is_capped_with_total</code>, CLI <code>debug_session_backtrace_on_fixture</code> (session on the compress fixture: <code>-c "bp &lt;strcpy call site&gt;" -c continue -c backtrace --json</code>; assert top frame <code>procedure</code> is null and second frame's callee is <code>comprexx</code>'s address found via the fixture's <code>list</code>).</li>
+<li>[ ] <strong>Step 2: Run, expect FAIL.</strong></li>
+<li>[ ] <strong>Step 3: Implement.</strong></li>
+<li>[ ] <strong>Step 4: Run</strong> <code>cargo nextest run -p fission-dynamic -p fission-cli debug</code> → PASS.</li>
+<li>[ ] <strong>Step 5: Commit; open PR B.</strong></li>
+</ul>
+<h2 id="pr-c-watchpoints-see-stubs-reverse-continue">PR C: watchpoints see stubs; reverse-continue<a class="headerlink" href="#pr-c-watchpoints-see-stubs-reverse-continue" title="Permanent link">&para;</a></h2>
+<h3 id="task-8-route-stub-writes-through-the-watch-check">Task 8: Route stub writes through the watch check<a class="headerlink" href="#task-8-route-stub-writes-through-the-watch-check" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Modify <code>core.rs</code> (<code>WatchHit</code>, new writer), every guest-memory write in <code>os/linux/libc.rs</code>, <code>os/linux/stdio.rs</code>, <code>os/windows/*</code> stubs.</p>
+<p><strong>Interfaces:</strong> <code>Emulator::hle_write(&amp;mut self, addr: u64, bytes: &amp;[u8]) -&gt; Result&lt;()&gt;</code>: writes, then <code>notify_mem(addr, len, true, &lt;first ≤8 bytes LE&gt;)</code>. <code>WatchHit</code> gains <code>procedure: Option&lt;String&gt;</code>; when the write comes from an HLE, <code>pc</code> is the top frame's <code>call_site</code> and <code>procedure</code> its name. The run loop checks <code>watch_pending()</code> after each HLE dispatch.</p>
+<ul>
+<li>[ ] <strong>Step 1: Tests</strong> — <code>strcpy_over_watched_slot_hits_at_call_site</code>, <code>memcpy_outside_watch_does_not_hit</code>, <code>pcode_store_hit_has_no_procedure</code>.</li>
+<li>[ ] <strong>Step 2: Run, expect FAIL.</strong></li>
+<li>[ ] <strong>Step 3: Implement</strong>; <code>rg "state.write_space" crates/fission-emulator/src/os</code> must return only <code>hle_write</code>'s own body.</li>
+<li>[ ] <strong>Step 4: Run</strong> crate tests → PASS.</li>
+<li>[ ] <strong>Step 5: Commit.</strong></li>
+</ul>
+<h3 id="task-9-reverse-continue">Task 9: Reverse-continue<a class="headerlink" href="#task-9-reverse-continue" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Create <code>crates/fission-emulator/src/reverse.rs</code>; modify <code>emulator_backend.rs</code>, <code>session_json.rs</code>, CLI args/<code>debug_session.rs</code>/<code>debug.rs</code> (<code>DebugCommand::ReverseContinue</code>), CLI tests.</p>
+<p><strong>Interfaces:</strong>
+- <code>pub enum ReverseOutcome { Hit(WatchHit), NoWrite { searched_from: u64 }, HistoryTruncated { first_step: u64 } }</code>
+- <code>Emulator::reverse_continue(&amp;mut self, budget: Option&lt;u64&gt;) -&gt; Result&lt;ReverseOutcome&gt;</code>
+- <code>ExecutionBackend</code>-free method <code>EmulatorBackend::reverse_continue(&amp;mut self) -&gt; FissionResult&lt;ReverseOutcome&gt;</code>; payload <code>{"action":"reverse_continue","outcome":"hit"|"no_write"|"history_truncated", …execution_progress fields, "hit":{address,size,value,pc,step,procedure}|null, "first_step":N|null}</code>.</p>
+<p>Algorithm (not determined by the signature):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>now = current step; watches = armed watchpoints (error if none)
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>for each snapshot step s in recorded snapshots &lt; now, latest first:
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>    seek(s); run forward with watches armed, collecting every hit with hit.step &lt; now
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>    (do not stop at the first; budget = now - s instructions)
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>    if any: seek(last.step) and return Hit(last)
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>if the recorder's first snapshot &gt; 0: seek(now); return HistoryTruncated{first_step}
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>seek(now); return NoWrite{searched_from: now}
+</span></code></pre></div>
+<ul>
+<li>[ ] <strong>Step 1: Tests</strong> — <code>reverse_continue_lands_on_last_write</code>, <code>reverse_continue_without_write_returns_and_stays</code>, <code>reverse_continue_reports_truncated_history</code>, <code>reverse_continue_without_watch_is_an_error</code>, <code>reverse_continue_restores_call_stack_at_hit</code>, CLI <code>debug_session_reverse_continue_on_compress</code> (run 1,500-char name to the SIGSEGV, <code>mem-bp</code> write on <code>comprexx</code>'s saved return slot read from <code>backtrace</code>/<code>regs</code>, <code>reverse-continue</code> → hit <code>procedure == "strcpy"</code>).</li>
+<li>[ ] <strong>Step 2: Run, expect FAIL.</strong></li>
+<li>[ ] <strong>Step 3: Implement.</strong></li>
+<li>[ ] <strong>Step 4: Run</strong> <code>cargo nextest run -p fission-emulator reverse</code> and CLI tests → PASS.</li>
+<li>[ ] <strong>Step 5: Commit; open PR C.</strong></li>
+</ul>
+<h2 id="pr-d-stdin-session-args-output-maps">PR D: stdin, session args, output, maps<a class="headerlink" href="#pr-d-stdin-session-args-output-maps" title="Permanent link">&para;</a></h2>
+<h3 id="task-10-stdin-and-session-arguments">Task 10: stdin and session arguments<a class="headerlink" href="#task-10-stdin-and-session-arguments" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> <code>emulator_backend.rs</code>; CLI <code>args/debug.rs</code> (<code>DebugInitArgs.stdin: Option&lt;PathBuf&gt;</code>, <code>DebugSessionArgs.stdin: Option&lt;PathBuf&gt;</code>, <code>DebugSessionArgs.args: Vec&lt;String&gt;</code> as repeatable <code>--arg</code>), <code>debug.rs</code>, <code>debug_session.rs</code>; CLI tests.</p>
+<p><strong>Interfaces:</strong> <code>EmulatorBackend::set_stdin(&amp;mut self, bytes: Option&lt;Vec&lt;u8&gt;&gt;)</code>, applied by <code>launch_loaded</code>/<code>launch</code> via <code>Emulator::seed_stdin</code> before the first instruction. <code>--stdin</code> with a native backend is an error naming the flag. <code>--stdin -</code> is refused.</p>
+<ul>
+<li>[ ] <strong>Step 1: Tests</strong> — <code>stdin_bytes_reach_read</code>, <code>empty_stdin_reads_eof</code>, <code>no_stdin_keeps_default</code>, <code>session_arg_reaches_argv</code>, <code>stdin_with_native_backend_is_refused</code>, <code>stdin_dash_is_refused</code>.</li>
+<li>[ ] <strong>Step 2–4: Red, implement, green</strong> (<code>cargo nextest run -p fission-cli debug -p fission-dynamic</code>).</li>
+<li>[ ] <strong>Step 5: Commit.</strong></li>
+</ul>
+<h3 id="task-11-output-and-memory-map-queries">Task 11: Output and memory map queries<a class="headerlink" href="#task-11-output-and-memory-map-queries" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> <code>emulator_backend.rs</code>, <code>session_json.rs</code>, CLI args/<code>debug_session.rs</code>/<code>debug.rs</code> (<code>DebugCommand::Output(DebugJsonArgs)</code>, <code>DebugCommand::Maps(DebugJsonArgs)</code>), CLI tests.</p>
+<p><strong>Interfaces:</strong>
+- <code>EmulatorBackend::output(&amp;self) -&gt; FissionResult&lt;(Vec&lt;u8&gt;, Vec&lt;u8&gt;)&gt;</code> (fd 1 and fd 2 VFS contents at the current step; rewinds with <code>seek</code>).
+- <code>session_json::output_json(stdout: &amp;[u8], stderr: &amp;[u8]) -&gt; Value</code> → <code>{"action":"output","stdout":{"text":…lossy,"hex":…,"bytes":N},"stderr":{…}}</code>
+- <code>EmulatorBackend::maps(&amp;self) -&gt; FissionResult&lt;Vec&lt;GuestMapping&gt;&gt;</code>; <code>session_json::maps_json</code> → <code>{"action":"maps","mappings":[{"start":"0x…","end":"0x…","perms":"r-x","anon":false}]}</code>, sorted by start.
+- <code>fission_cli debug read &lt;addr&gt; --size N --partial</code> (and <code>emu.read_mem</code> with <code>"partial": true</code> in Task 12) uses <code>read_memory_partial</code>: <code>{"action":"read","address":…,"size":N,"bytes":"&lt;hex, unmapped bytes as ??&gt;","unmapped":[["0x…","0x…"]]}</code>, so the memory view shows unmapped ranges as such (spec goal 4).
+- <code>debug capabilities</code> for the emulator lists <code>backtrace</code>, <code>reverse_continue</code>, <code>output</code>, <code>maps</code>, <code>mem_bp</code> as supported.</p>
+<ul>
+<li>[ ] <strong>Step 1: Tests</strong> — <code>read_partial_marks_unmapped_bytes</code>, <code>output_after_seek_excludes_later_writes</code>, <code>output_hex_round_trips_binary</code>, <code>maps_lists_image_stack_sorted_with_perms</code>, <code>capabilities_list_new_ops</code>.</li>
+<li>[ ] <strong>Step 2–4: Red, implement, green.</strong></li>
+<li>[ ] <strong>Step 5: Commit; open PR D.</strong></li>
+</ul>
+<h2 id="pr-e-module-ops">PR E: module ops<a class="headerlink" href="#pr-e-module-ops" title="Permanent link">&para;</a></h2>
+<h3 id="task-12-fission-wasm-ops">Task 12: <code>fission-wasm</code> ops<a class="headerlink" href="#task-12-fission-wasm-ops" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Modify <code>crates/fission-wasm/src/lib.rs</code> (<code>emu.create</code> + <code>emulator_op</code>), <code>crates/fission-wasm/tests/integration.rs</code>, <code>crates/fission-wasm/tests/node/smoke.mjs</code>, <code>crates/fission-wasm/README.md</code> (op list).</p>
+<p><strong>Interfaces (request → payload builder):</strong>
+- <code>emu.create</code> gains <code>"stdin": "&lt;hex&gt;"</code> → <code>set_stdin</code> before <code>launch_loaded</code>.
+- <code>emu.backtrace</code> → <code>backtrace_json</code>; <code>emu.output</code> → <code>output_json</code>; <code>emu.maps</code> → <code>maps_json</code>.
+- <code>emu.set_watchpoint {address,size,kind:"write"|"read"|"access" (default "write")}</code> / <code>emu.remove_watchpoint {address}</code> → same JSON as CLI <code>mem-bp</code> / <code>rm-mem-bp</code>.
+- <code>emu.read_mem</code> gains <code>"partial": true</code> → the Task 11 partial read payload.
+- <code>emu.step_out {budget?}</code> and <code>emu.reverse_continue {budget?}</code> through <code>run_bounded</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Tests</strong> — in <code>integration.rs</code>, one per op comparing the module's <code>result</code> to the CLI's <code>--json</code> payload for the same session steps (the existing contract pattern), plus <code>create_with_stdin_feeds_read</code>. In <code>smoke.mjs</code>, the acceptance sequence on the compress fixture: create with <code>args:[1500×"A"]</code> → <code>emu.continue</code> (budget 5,000,000) → stop reason <code>signal:11</code> → <code>emu.backtrace</code> → <code>emu.set_watchpoint</code> on the saved return slot → <code>emu.reverse_continue</code> → <code>hit.procedure === "strcpy"</code>.</li>
+<li>[ ] <strong>Step 2: Run, expect FAIL</strong> — <code>cargo nextest run -p fission-wasm</code>.</li>
+<li>[ ] <strong>Step 3: Implement.</strong></li>
+<li>[ ] <strong>Step 4: Run</strong> native tests, then build <code>cargo build --release -p fission-wasm --target wasm32-wasip1</code> (README's <code>CFLAGS_wasm32_wasip1</code>) and <code>node crates/fission-wasm/tests/node/smoke.mjs target/wasm32-wasip1/release/fission_wasm.wasm crates/fission-dir/testdata/ground_truth_fixture.elf crates/fission-emulator/testdata/compress_o2_stripped.elf</code> → PASS. Record module size before/after in the PR (spec: should not grow noticeably).</li>
+<li>[ ] <strong>Step 5: Commit; open PR E.</strong></li>
+</ul>
+<h2 id="pr-f-docs">PR F: docs<a class="headerlink" href="#pr-f-docs" title="Permanent link">&para;</a></h2>
+<h3 id="task-13-adr-and-readmes">Task 13: ADR and READMEs<a class="headerlink" href="#task-13-adr-and-readmes" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> <code>docs/adr/0024-studio-browser-workbench.md</code> (dated update: Studio is a whole-program emulator debugger; strict HLE in debug sessions), <code>crates/fission-wasm/README.md</code> (ops, limits), <code>web/studio/README.md</code> (debugger ops available, UI pending the GUI overhaul), <code>crates/fission-emulator/README.md</code> if it lists stubs.</p>
+<ul>
+<li>[ ] <strong>Step 1: Edit; run</strong> <code>cargo xtask preflight --fast</code> → PASS.</li>
+<li>[ ] <strong>Step 2: Commit; open PR F.</strong></li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
