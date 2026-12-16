@@ -1423,6 +1423,28 @@ library only). What C does implicitly is spelled with its short helpers:
   machine and otherwise fails as a row with `python: … exceeds CPython's
   limit`.
 
+To run a printed function, import it next to `fission_rt.py` and set the
+runtime up the way the header says before the first call:
+
+```python
+import fission_rt, f                      # f.py: the printed function
+fission_rt.mem.configure(ptr_bits=32, big_endian=False)  # the "# target:" line
+fission_rt.mem.map(0x8049000, image_bytes)  # memory the function reads
+f.strlen = lambda p: ...                  # each "# extern def" it calls
+fission_rt.register(0x8049100, handler)   # targets of icall(p, ...)
+print(f.f(3, 4))
+fission_rt.frame.reset()                  # release locals between calls
+```
+
+Without `configure`, pointers are 64-bit little-endian. An extern that is
+never bound raises `NameError` (C names that collide with a Python keyword,
+builtin or runtime name print with a trailing `_`, so a builtin is never
+called by mistake); a global without a `define` raises `KeyError`, and a
+read of memory nobody wrote raises `Unmapped`. `frame.slot` and `cstr`
+raise `MemoryError` rather than overwrite memory you mapped. In text mode
+everything in a row that is not the printed function (errors, assembly
+fallbacks, `--prehir`) is a `#` comment.
+
 Fission never runs the Python it prints: correctness evidence stays
 `fission_cli verify` (ADR 0021).
 

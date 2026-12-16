@@ -106,6 +106,19 @@ impl std::fmt::Display for RenderSurfaceError {
 
 impl std::error::Error for RenderSurfaceError {}
 
+impl RenderSurfaceError {
+    /// The pipeline error a function whose surface cannot be printed fails
+    /// with.
+    pub fn into_preview_error(self) -> crate::MlilPreviewError {
+        match self {
+            Self::Unsupported(_) => {
+                crate::MlilPreviewError::OutputLanguageRefused("output language not available")
+            }
+            Self::PythonLimit(reason) => crate::MlilPreviewError::OutputLanguageRefused(reason),
+        }
+    }
+}
+
 /// Whether this build can print `language`.
 pub fn output_language_available(language: OutputLanguage) -> bool {
     matches!(

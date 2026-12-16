@@ -450,13 +450,18 @@ impl<'a> PyEmitter<'a> {
             _ => {}
         };
         for_each_expr_in_function(function, &mut visit);
+        // A store into a field or element of an aggregate local needs its
+        // storage too, even when nothing reads that field back.
         for_each_stmt(body, &mut |stmt| {
             if let Stmt::Assign {
                 lhs: HirLValue::FieldAccess { base, .. } | HirLValue::Index { base, .. },
                 ..
             } = stmt
+                && let HirExpr::Var(name) = &**base
+                && declared.contains(name.as_str())
+                && is_aggregate(name)
             {
-                visit(base);
+                out.insert(name.clone());
             }
         });
         out
@@ -511,8 +516,13 @@ impl<'a> PyEmitter<'a> {
     /// Whether computing the address an lvalue stores to calls something or
     /// reads memory (the store itself does not count).
     fn address_reads_or_calls(&self, lhs: &HirLValue) -> bool {
+        // A global base, or a pointer local that lives in a slot, is read
+        // from memory to form the address; an aggregate in a slot is its own
+        // address (`s.f`), and a plain local reads nothing.
         let base_reads = |base: &HirExpr| match base {
-            HirExpr::Var(name) => !self.in_memory.contains(name) && self.is_global(name),
+            HirExpr::Var(name) => {
+                self.is_global(name) || self.in_memory.contains(name) && self.env.of(base).is_ptr()
+            }
             other => self.reads_or_calls(other),
         };
         match lhs {
@@ -1209,7 +1219,13 @@ impl<'a> PyEmitter<'a> {
                     Some(address) => self.read_at(address, ty),
                     None => {
                         let value = self.expr(base);
-                        bytes_field(&value, &offset.to_string(), ty, self.options.is_big_endian)
+                        bytes_field(
+                            &value,
+                            &offset.to_string(),
+                            ty,
+                            self.env.pointer_bits,
+                            self.options.is_big_endian,
+                        )
                     }
                 }
             }
@@ -1227,7 +1243,13 @@ impl<'a> PyEmitter<'a> {
                         let index = self.expr(index);
                         let index = self.value_as(index, Scalar::I64);
                         let at = format!("{} * {stride}", index.at(prec::MUL));
-                        bytes_field(&value, &at, ty, self.options.is_big_endian)
+                        bytes_field(
+                            &value,
+                            &at,
+                            ty,
+                            self.env.pointer_bits,
+                            self.options.is_big_endian,
+                        )
                     }
                 }
             }
@@ -1685,11 +1707,20 @@ impl<'a> PyEmitter<'a> {
                 let helper = if bits == 32 { "f32" } else { "float" };
                 V::atom(format!("{helper}({})", value.text), to)
             }
-            (Scalar::Float { .. }, Scalar::Float { .. }) => V {
-                ty: to,
-                exact: value.exact && !matches!(to, Scalar::Float { bits: 32 }),
-                ..value
-            },
+            (Scalar::Float { bits: from_bits }, Scalar::Float { bits: to_bits }) => {
+                // A widening conversion sees the value C held: an f32
+                // result is rounded before it becomes a double.
+                let value = if to_bits > from_bits {
+                    self.exact(value)
+                } else {
+                    value
+                };
+                V {
+                    ty: to,
+                    exact: value.exact && !matches!(to, Scalar::Float { bits: 32 }),
+                    ..value
+                }
+            }
             (Scalar::Float { .. }, Scalar::Int { bits, signed }) => {
                 let value = self.exact(value);
                 V::atom(
@@ -1697,8 +1728,92 @@ impl<'a> PyEmitter<'a> {
                     to,
                 )
             }
+            (
+                from @ (Scalar::Bool
+                | Scalar::Int { .. }
+                | Scalar::Ptr { .. }
+                | Scalar::Float { bits: 32 | 64 }),
+                Scalar::Agg { size },
+            ) => self.scalar_to_bytes(value, from, size),
+            (
+                Scalar::Agg { size },
+                Scalar::Int { .. } | Scalar::Ptr { .. } | Scalar::Float { bits: 32 | 64 },
+            ) => self.bytes_to_scalar(&value, size, to),
             _ => V { ty: to, ..value },
         }
+    }
+
+    fn byte_order(&self) -> &'static str {
+        if self.options.is_big_endian {
+            "big"
+        } else {
+            "little"
+        }
+    }
+
+    /// The bytes C's bit copy of a scalar into an aggregate holds: the
+    /// scalar's own bytes in target order, cut or zero-padded to `size`.
+    fn scalar_to_bytes(&mut self, value: V, from: Scalar, size: u32) -> V {
+        let width = from.bits(self.env.pointer_bits).div_ceil(8).max(1);
+        let unsigned = match from {
+            Scalar::Float { bits: 32 } => {
+                let value = self.exact(value);
+                V::atom(
+                    format!("f32_bits({})", value.text),
+                    Scalar::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                )
+            }
+            Scalar::Float { .. } => {
+                let value = self.exact(value);
+                V::atom(format!("f64_bits({})", value.text), Scalar::U64)
+            }
+            _ => self.value_as(
+                value,
+                Scalar::Int {
+                    bits: width * 8,
+                    signed: false,
+                },
+            ),
+        };
+        let mut text = format!(
+            "{}.to_bytes({width}, \"{}\")",
+            unsigned.at(prec::ATOM),
+            self.byte_order()
+        );
+        if size < width {
+            text.push_str(&format!("[0:{size}]"));
+        } else if size > width {
+            text = format!("{text} + bytes({})", size - width);
+        }
+        let prec = if size > width { prec::ADD } else { prec::ATOM };
+        V::new(text, Scalar::Agg { size }, prec, true)
+    }
+
+    /// The scalar C's bit copy reads from the first bytes of an aggregate.
+    fn bytes_to_scalar(&self, value: &V, size: u32, to: Scalar) -> V {
+        let width = to.bits(self.env.pointer_bits).div_ceil(8).max(1);
+        let slice = if size >= width {
+            format!("{}[0:{width}]", value.at(prec::ATOM))
+        } else {
+            format!("({} + bytes({}))", value.at(prec::ADD), width - size)
+        };
+        let order = self.byte_order();
+        let text = match to {
+            Scalar::Int { signed: true, .. } => {
+                format!("int.from_bytes({slice}, \"{order}\", signed=True)")
+            }
+            Scalar::Float { bits: 32 } => {
+                format!("f32_from_bits(int.from_bytes({slice}, \"{order}\"))")
+            }
+            Scalar::Float { .. } => {
+                format!("f64_from_bits(int.from_bytes({slice}, \"{order}\"))")
+            }
+            _ => format!("int.from_bytes({slice}, \"{order}\")"),
+        };
+        V::atom(text, to)
     }
 
     /// `value` as a Python condition.
@@ -1986,13 +2101,13 @@ fn store_text(address: &str, ty: Scalar, value: &str) -> String {
 
 /// A value of type `ty` read from the bytes of an aggregate value that is
 /// not in memory, at byte offset `at` (a Python expression).
-fn bytes_field(value: &V, at: &str, ty: Scalar, big_endian: bool) -> V {
+fn bytes_field(value: &V, at: &str, ty: Scalar, pointer_bits: u32, big_endian: bool) -> V {
     let order = if big_endian { "big" } else { "little" };
     let bytes = value.at(prec::ATOM);
     let size = match ty {
         Scalar::Bool => 1,
         Scalar::Int { bits, .. } | Scalar::Float { bits } => bits.div_ceil(8),
-        Scalar::Ptr { .. } => 8,
+        Scalar::Ptr { .. } => pointer_bits / 8,
         Scalar::Agg { size } => size,
     };
     let slice = format!("{bytes}[{at}:{at} + {size}]");
@@ -2113,7 +2228,10 @@ fn literal(value: i64, ty: Scalar) -> V {
         }
         // The HIR carries a float constant as its IEEE bits.
         Scalar::Float { bits: 32 } => float_literal(f64::from(f32::from_bits(value as u32)), ty),
-        Scalar::Float { .. } => float_literal(f64::from_bits(value as u64), ty),
+        Scalar::Float { bits: 64 } => float_literal(f64::from_bits(value as u64), ty),
+        // The C print does not decode wider constants: it prints the
+        // integer value as `(long double)value`, and so does this print.
+        Scalar::Float { .. } => float_literal(value as f64, ty),
         Scalar::Bool => V::atom(py_bool(value != 0).into(), ty),
         Scalar::Ptr { .. } => V::atom(format!("0x{:x}", value as u64), ty),
         Scalar::Agg { size } => V::atom(format!("bytes({size})"), ty),
@@ -2269,10 +2387,165 @@ const RESERVED: &[&str] = &[
     "va_start",
 ];
 
-/// A Python identifier for a C one: a name the print or the runtime needs,
-/// or one shaped like an emitter temporary, gets a trailing underscore.
+/// Every public name in CPython's `builtins` (3.13): a C name that matches
+/// one would otherwise call the builtin when the program never binds it.
+const BUILTINS: &[&str] = &[
+    "ArithmeticError",
+    "AssertionError",
+    "AttributeError",
+    "BaseException",
+    "BaseExceptionGroup",
+    "BlockingIOError",
+    "BrokenPipeError",
+    "BufferError",
+    "BytesWarning",
+    "ChildProcessError",
+    "ConnectionAbortedError",
+    "ConnectionError",
+    "ConnectionRefusedError",
+    "ConnectionResetError",
+    "DeprecationWarning",
+    "EOFError",
+    "Ellipsis",
+    "EncodingWarning",
+    "EnvironmentError",
+    "Exception",
+    "ExceptionGroup",
+    "False",
+    "FileExistsError",
+    "FileNotFoundError",
+    "FloatingPointError",
+    "FutureWarning",
+    "GeneratorExit",
+    "IOError",
+    "ImportError",
+    "ImportWarning",
+    "IndentationError",
+    "IndexError",
+    "InterruptedError",
+    "IsADirectoryError",
+    "KeyError",
+    "KeyboardInterrupt",
+    "LookupError",
+    "MemoryError",
+    "ModuleNotFoundError",
+    "NameError",
+    "None",
+    "NotADirectoryError",
+    "NotImplemented",
+    "NotImplementedError",
+    "OSError",
+    "OverflowError",
+    "PendingDeprecationWarning",
+    "PermissionError",
+    "ProcessLookupError",
+    "PythonFinalizationError",
+    "RecursionError",
+    "ReferenceError",
+    "ResourceWarning",
+    "RuntimeError",
+    "RuntimeWarning",
+    "StopAsyncIteration",
+    "StopIteration",
+    "SyntaxError",
+    "SyntaxWarning",
+    "SystemError",
+    "SystemExit",
+    "TabError",
+    "TimeoutError",
+    "True",
+    "TypeError",
+    "UnboundLocalError",
+    "UnicodeDecodeError",
+    "UnicodeEncodeError",
+    "UnicodeError",
+    "UnicodeTranslateError",
+    "UnicodeWarning",
+    "UserWarning",
+    "ValueError",
+    "Warning",
+    "ZeroDivisionError",
+    "abs",
+    "aiter",
+    "all",
+    "anext",
+    "any",
+    "ascii",
+    "bin",
+    "bool",
+    "breakpoint",
+    "bytearray",
+    "bytes",
+    "callable",
+    "chr",
+    "classmethod",
+    "compile",
+    "complex",
+    "copyright",
+    "credits",
+    "delattr",
+    "dict",
+    "dir",
+    "divmod",
+    "enumerate",
+    "eval",
+    "exec",
+    "exit",
+    "filter",
+    "float",
+    "format",
+    "frozenset",
+    "getattr",
+    "globals",
+    "hasattr",
+    "hash",
+    "help",
+    "hex",
+    "id",
+    "input",
+    "int",
+    "isinstance",
+    "issubclass",
+    "iter",
+    "len",
+    "license",
+    "list",
+    "locals",
+    "map",
+    "max",
+    "memoryview",
+    "min",
+    "next",
+    "object",
+    "oct",
+    "open",
+    "ord",
+    "pow",
+    "print",
+    "property",
+    "quit",
+    "range",
+    "repr",
+    "reversed",
+    "round",
+    "set",
+    "setattr",
+    "slice",
+    "sorted",
+    "staticmethod",
+    "str",
+    "sum",
+    "super",
+    "tuple",
+    "type",
+    "vars",
+    "zip",
+];
+
+/// A Python identifier for a C one: a keyword, a builtin, a runtime name, or
+/// one shaped like an emitter temporary, gets a trailing underscore.
 pub(crate) fn ident(name: &str) -> String {
-    if RESERVED.contains(&name) || is_temporary_name(name) {
+    if RESERVED.contains(&name) || BUILTINS.contains(&name) || is_temporary_name(name) {
         format!("{name}_")
     } else {
         name.to_string()

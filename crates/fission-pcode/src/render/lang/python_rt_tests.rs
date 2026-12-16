@@ -177,3 +177,47 @@ fn python_rt_indirect_calls_resolve_registered_and_defined_callables() {
          assert va_start((1, 2)) == [1, 2]",
     );
 }
+
+#[test]
+fn python_rt_f32_rounds_a_wide_integer_once() {
+    // 2**60 + 2**36 + 1 is above half an f32 ulp (2**36) past 2**60, so C's
+    // single rounding goes up; rounding through a double first ties down.
+    check(
+        "assert int(f32(2**60 + 2**36 + 1)) == 2**60 + 2**37\n\
+         assert int(f32(-(2**60 + 2**36 + 1))) == -(2**60 + 2**37)\n\
+         assert f32(2**60 + 2**36) == 2**60 and f32(2**60 + 3 * 2**36) == 2**60 + 2**38\n\
+         assert f32(1 << 200) == float('inf') and f32(-(1 << 2000)) == -float('inf')",
+    );
+}
+
+#[test]
+fn python_rt_reconfiguring_forgets_string_literals() {
+    check(
+        "a = cstr(b'a\\x00')\n\
+         mem.configure(ptr_bits=64, big_endian=False)\n\
+         b = cstr(b'b\\x00')\n\
+         a2 = cstr(b'a\\x00')\n\
+         assert mem.read(a2, 2) == b'a\\x00' and mem.read(b, 2) == b'b\\x00'",
+    );
+}
+
+#[test]
+fn python_rt_allocators_never_overwrite_memory_the_caller_mapped() {
+    check(
+        "mem.configure(ptr_bits=32, big_endian=False)\n\
+         mem.map(0xBFEFFFF0, b'\\x11' * 16)\n\
+         try:\n    frame.slot(16)\nexcept MemoryError:\n    pass\nelse:\n    raise AssertionError('slot over a mapped page')\n\
+         assert mem.read(0xBFEFFFF0, 16) == b'\\x11' * 16",
+    );
+}
+
+#[test]
+fn python_rt_frame_slots_and_strings_never_meet() {
+    check(
+        "mem.configure(ptr_bits=32, big_endian=False)\n\
+         cstr(b'x\\x00')\n\
+         try:\n    frame.slot(16 << 20)\nexcept MemoryError:\n    pass\nelse:\n    raise AssertionError('frame grew into the strings')\n\
+         frame.reset()\n\
+         assert frame.slot(16) == 0xBFF00000 - 16",
+    );
+}

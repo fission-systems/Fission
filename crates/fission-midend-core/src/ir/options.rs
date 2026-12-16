@@ -1100,6 +1100,11 @@ pub enum MlilPreviewError {
     UnsupportedCfgIndirectCallRegion,
     #[error("unsupported pcode pattern: {0}")]
     UnsupportedPattern(&'static str),
+    /// The requested output language cannot print this function (a CPython
+    /// nesting limit, a type the language has no form for). The lift is
+    /// fine, so nothing retries or re-lifts on it.
+    #[error("{0}")]
+    OutputLanguageRefused(&'static str),
     #[error("value lowering failed")]
     LoweringFailed,
     #[error("not a function (orphan block detected)")]

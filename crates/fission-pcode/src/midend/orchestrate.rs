@@ -718,14 +718,7 @@ fn render_mlil_preview_with_binary_and_context_output(
     // default. A language this build cannot print is an error, not C.
     let (rendered, line_mappings) =
         crate::render::render_final_surface(&printed_hir, options, type_context, &definitions)
-            .map_err(|error| match error {
-                crate::render::RenderSurfaceError::Unsupported(_) => {
-                    MlilPreviewError::UnsupportedPattern("output language not available")
-                }
-                crate::render::RenderSurfaceError::PythonLimit(reason) => {
-                    MlilPreviewError::UnsupportedPattern(reason)
-                }
-            })?;
+            .map_err(crate::render::RenderSurfaceError::into_preview_error)?;
     #[cfg(test)]
     MECHANICAL_PRINT.with(|slot| {
         *slot.borrow_mut() = Some(

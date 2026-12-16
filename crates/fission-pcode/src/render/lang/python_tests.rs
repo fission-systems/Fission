@@ -1500,3 +1500,152 @@ fn a_function_too_deep_for_cpython_is_a_render_surface_error() {
         ))
     );
 }
+
+// ---- final review fixes ----
+
+#[test]
+fn a_field_store_alone_still_moves_the_aggregate_to_memory() {
+    let store_field = |name: &str, at: u32, rhs: HirExpr| HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::FieldAccess {
+            base: Box::new(var("s")),
+            field_name: name.into(),
+            offset: at,
+            ty: int(32, false),
+        },
+        rhs,
+    };
+    let store_element = HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Index {
+            base: Box::new(var("v")),
+            index: Box::new(c32(1)),
+            elem_ty: int(32, false),
+        },
+        rhs: c32(2),
+    };
+    let code = py_locals(
+        vec![("s", agg(8)), ("v", agg(8))],
+        vec![
+            store_field("b", 4, c32(7)),
+            store_element,
+            expr_stmt(typed_call("g", vec![var("s"), var("v")], s32())),
+            ret(c32(0)),
+        ],
+    );
+    assert!(code.contains("    s = frame.slot(8)\n"), "{code}");
+    assert!(code.contains("    v = frame.slot(8)\n"), "{code}");
+    assert!(code.contains("    mem.u32[s + 4] = 7  # .b\n"), "{code}");
+    assert!(code.contains("    mem.u32[v + 4] = 2\n"), "{code}");
+}
+
+#[test]
+fn widening_an_f32_result_rounds_it_first() {
+    let code = py_f(vec![
+        assign(
+            "d",
+            cast(float(64), fbin(HirBinaryOp::Add, var("a"), var("b"), 32)),
+        ),
+        assign(
+            "t",
+            cast(float(80), fbin(HirBinaryOp::Mul, var("a"), var("b"), 32)),
+        ),
+        ret(c32(0)),
+    ]);
+    assert!(code.contains("    d = f32(a + b)\n"), "{code}");
+    assert!(code.contains("    t = f32(a * b)\n"), "{code}");
+}
+
+#[test]
+fn a_callee_named_like_a_python_builtin_is_not_the_builtin() {
+    let code = py(vec![
+        expr_stmt(typed_call("round", vec![], s32())),
+        expr_stmt(typed_call("open", vec![], s32())),
+        ret(c32(0)),
+    ]);
+    assert!(code.contains("    round_()\n"), "{code}");
+    assert!(code.contains("    open_()\n"), "{code}");
+    assert!(!code.contains(" round()"), "{code}");
+}
+
+#[test]
+fn aggregate_and_scalar_conversions_go_through_bytes() {
+    let code = py_locals(
+        vec![("s", agg(8)), ("h", agg(2))],
+        vec![
+            assign("s", cast(agg(8), var("u"))),
+            assign("x", cast(s32(), var("s"))),
+            assign("h", cast(agg(2), var("n"))),
+            ret(c32(0)),
+        ],
+    );
+    assert!(
+        code.contains("    s = u.to_bytes(8, \"little\")\n"),
+        "{code}"
+    );
+    assert!(
+        code.contains("    x = int.from_bytes(s[0:4], \"little\", signed=True)\n"),
+        "{code}"
+    );
+    assert!(
+        code.contains("    h = u32(n).to_bytes(4, \"little\")[0:2]\n"),
+        "{code}"
+    );
+}
+
+#[test]
+fn x87_constants_print_like_the_c_print() {
+    let code = py_f(vec![assign("t", HirExpr::Const(1, float(80))), ret(c32(0))]);
+    assert!(code.contains("    t = 1.0\n"), "{code}");
+}
+
+#[test]
+fn a_store_through_an_in_memory_pointer_loads_the_pointer_first() {
+    let code = py_locals(
+        vec![("q", ptr_to(int(32, false)))],
+        vec![
+            expr_stmt(typed_call(
+                "g",
+                vec![HirExpr::AddressOfLocal("q".into())],
+                s32(),
+            )),
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::FieldAccess {
+                    base: Box::new(var("q")),
+                    field_name: "f".into(),
+                    offset: 4,
+                    ty: int(32, false),
+                },
+                rhs: call("h"),
+            },
+            ret(c32(0)),
+        ],
+    );
+    assert!(
+        code.contains("    _a1 = mem.ptr[q] + 4  # ->f\n    mem.u32[_a1] = u32(h())\n"),
+        "{code}"
+    );
+}
+
+#[test]
+fn a_field_of_an_aggregate_value_reads_a_target_sized_pointer() {
+    let mut function = function(vec![
+        assign(
+            "x",
+            cast(
+                s32(),
+                HirExpr::FieldAccess {
+                    base: Box::new(typed_call("g", vec![], agg(8))),
+                    field_name: "p".into(),
+                    offset: 4,
+                    ty: ptr_to(u16t()),
+                },
+            ),
+        ),
+        ret(c32(0)),
+    ]);
+    function.is_64bit = false;
+    let code = py_function(&function, &MlilPreviewOptions::default());
+    assert!(code.contains("g()[4:4 + 4]"), "{code}");
+}

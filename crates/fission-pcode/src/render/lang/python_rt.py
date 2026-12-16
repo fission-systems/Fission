@@ -101,6 +101,19 @@ def sar(x, n, bits):
 
 def f32(x):
     """Round to IEEE binary32 (overflow gives an infinity)."""
+    if isinstance(x, int) and not isinstance(x, bool) and abs(x) >= 1 << 53:
+        # Round the integer to 24 significant bits once, half to even, as C
+        # does; converting through a double first would round twice.
+        sign = -1 if x < 0 else 1
+        magnitude = abs(x)
+        shift = magnitude.bit_length() - 24
+        kept, rest = divmod(magnitude, 1 << shift)
+        half = 1 << (shift - 1)
+        if rest > half or (rest == half and kept & 1):
+            kept += 1
+        if (kept << shift).bit_length() > 128:
+            return math.copysign(math.inf, sign)
+        x = sign * float(kept << shift)
     try:
         return struct.unpack("<f", struct.pack("<f", x))[0]
     except OverflowError:
@@ -297,6 +310,7 @@ class Memory:
         self.big_endian = bool(big_endian)
         frame._reset()
         _data._reset()
+        _strings.clear()
 
     def _order(self):
         return "big" if self.big_endian else "little"
@@ -328,12 +342,17 @@ class Memory:
 
 
 class _Region:
-    """A bump allocator in a reserved address range, zero-filled."""
+    """A bump allocator in a reserved address range, zero-filled.
+
+    It never hands out a page the caller mapped (``mem.map`` or a plain
+    write), and the frame (growing down) and the literal data (growing up)
+    never meet: either raises ``MemoryError`` instead of overwriting."""
 
     def __init__(self, base64, base32, downward):
         self._bases = {64: base64, 32: base32, 16: base32 >> 16}
         self._downward = downward
         self._cursor = None
+        self._owned = set()
 
     def _reset(self):
         self._cursor = None
@@ -342,20 +361,42 @@ class _Region:
         if self._cursor is None:
             self._cursor = self._bases[mem.ptr_bits]
         size = max(16, (size + 15) // 16 * 16)
-        if self._downward:
-            self._cursor -= size
-            address = self._cursor
-        else:
-            address = self._cursor
-            self._cursor += size
+        address = self._cursor - size if self._downward else self._cursor
+        if address < 0:
+            raise MemoryError("fission_rt: the frame region is exhausted")
+        _check_regions(self, address, size)
+        pages = range(address // _PAGE, (address + size - 1) // _PAGE + 1)
+        for page in pages:
+            if page in mem._pages and page not in frame._owned and page not in _data._owned:
+                raise MemoryError(
+                    f"fission_rt: allocation at {address:#x} would overwrite memory the caller mapped"
+                )
+        self._cursor = address if self._downward else address + size
+        self._owned.update(pages)
         mem.write(address, bytes(size))
         return address
+
+
+def _check_regions(region, address, size):
+    """Raise if the frame and the literal data would overlap."""
+    if region is frame:
+        low = _data._cursor
+        if low is not None and address < low:
+            raise MemoryError("fission_rt: the frame grew into the literal data")
+    else:
+        high = frame._cursor
+        if high is not None and address + size > high:
+            raise MemoryError("fission_rt: the literal data grew into the frame")
 
 
 class _Frame(_Region):
     def slot(self, size):
         """Zero-filled, 16-byte aligned storage for one local."""
         return self.allocate(size)
+
+    def reset(self):
+        """Release every slot (call between top-level calls of a harness)."""
+        self._reset()
 
 
 frame = _Frame(0x7FFF_F000_0000, 0xBFF0_0000, downward=True)
