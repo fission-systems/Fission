@@ -43,10 +43,7 @@ STANDARD = {
 BASELINE = {
     "bench": "crates/fission-emulator/benches/differential/",
     "benchmark": "removed or moved with the tool that reads it",
-    "image": "docs/assets/branding/",
-    "nix": "packaging/nix/",
     "skills": "crates/fission-cli/ (the CLI embeds the skill)",
-    "tools": "crates/fission-fuzz/",
     "utils": "docs/RESOURCES.md; regeneration inputs to fission-data",
 }
 
@@ -84,10 +81,11 @@ def self_test() -> int:
     errors, _ = check(clean | {"tools2"})
     if len(errors) != 1 or not errors[0].startswith("tools2/: not a standard"):
         failures.append(f"new directory not rejected: {errors}")
-    errors, pending = check(clean - {"nix"})
-    if len(errors) != 1 or not errors[0].startswith("nix/: moved"):
+    moved = min(BASELINE)
+    errors, pending = check(clean - {moved})
+    if len(errors) != 1 or not errors[0].startswith(f"{moved}/: moved"):
         failures.append(f"stale baseline entry not rejected: {errors}")
-    if "nix" in pending:
+    if moved in pending:
         failures.append("moved directory still reported as pending")
     if STANDARD.keys() & BASELINE.keys():
         failures.append("a directory is both standard and baseline")

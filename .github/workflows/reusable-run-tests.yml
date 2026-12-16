@@ -95,6 +95,10 @@ env:
   # as a pass. See crates/fission-core/src/test_inputs.rs.
   FISSION_REQUIRE_TEST_INPUTS: "1"
 
+# Callers grant job permissions; this caps the token at read for every job here.
+permissions:
+  contents: read
+
 jobs:
   test:
     # The single-lane job keeps its historical name.

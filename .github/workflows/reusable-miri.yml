@@ -27,6 +27,10 @@ env:
   # crate before a single unsafe block was checked.
   MIRIFLAGS: "-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check -Zmiri-disable-isolation"
 
+# Callers grant job permissions; this caps the token at read for every job here.
+permissions:
+  contents: read
+
 jobs:
   miri:
     name: Miri UB Check

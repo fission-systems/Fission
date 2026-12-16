@@ -1,7 +1,6 @@
 #!/bin/sh
-# Install the Fission resources that are not compiled into fission_cli
-# (today: the FID databases) into the per-user bundle, as pinned in
-# resources.lock. ADR 0022.
+# Install the Fission resources that are not compiled into fission_cli into
+# the per-user bundle, as pinned in resources.lock. ADR 0022.
 #
 #   scripts/install-resources.sh [--dest DIR] [--archive FILE] [--force] [NAME...]
 #
@@ -12,7 +11,8 @@
 #   --archive FILE  use an already downloaded archive (still hash-checked);
 #                   only with a single NAME
 #   --force         reinstall even if the pinned version is already there
-#   NAME            resources to install (default: every line of the lock)
+#   NAME            resources to install (default: every lock line not marked
+#                   optional; name an optional resource, e.g. fid, to install it)
 #
 # FISSION_RESOURCES_CACHE=DIR keeps downloaded archives there and reuses one
 # whose hash still matches the lock (CI caches that directory).
@@ -39,7 +39,7 @@ while [ $# -gt 0 ]; do
     --dest) [ $# -ge 2 ] || die "--dest needs a directory"; dest=$2; shift 2 ;;
     --archive) [ $# -ge 2 ] || die "--archive needs a file"; archive=$2; shift 2 ;;
     --force) force=1; shift ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) names="$names $1"; shift ;;
   esac
@@ -66,6 +66,23 @@ fetch() {
 
 lines=$(grep -v '^[[:space:]]*#' "$lock" | grep -v '^[[:space:]]*$' || true)
 [ -n "$lines" ] || die "$lock lists nothing"
+# A fifth field "optional" keeps a resource out of the default install.
+optional=""
+known=""
+while read -r name version sha url policy extra; do
+  [ -n "$url" ] && [ -z "$extra" ] || die "malformed line in $lock: $name $version $sha $url $policy $extra"
+  case "$policy" in
+    "") ;;
+    optional) optional="$optional $name" ;;
+    *) die "$name: unknown policy '$policy' in $lock (expected optional or nothing)" ;;
+  esac
+  known="$known $name"
+done <<EOF_LOCK
+$lines
+EOF_LOCK
+for wanted in $names; do
+  case " $known " in *" $wanted "*) ;; *) die "$wanted is not listed in $lock" ;; esac
+done
 if [ -n "$archive" ] && [ "$(echo $names | wc -w | tr -d ' ')" != 1 ]; then
   die "--archive installs exactly one NAME"
 fi
@@ -73,9 +90,11 @@ fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/fission-resources.XXXXXX")
 trap 'rm -rf "$work"' EXIT INT TERM
 
-echo "$lines" | while read -r name version sha url; do
+echo "$lines" | while read -r name version sha url policy; do
   if [ -n "$names" ]; then
     case " $names " in *" $name "*) ;; *) continue ;; esac
+  elif [ "$policy" = optional ]; then
+    continue
   fi
   case "$sha" in *[!0-9a-f]*|"") die "$name: bad sha256 in $lock" ;; esac
   [ ${#sha} -eq 64 ] || die "$name: bad sha256 in $lock"
@@ -136,3 +155,9 @@ echo "$lines" | while read -r name version sha url; do
   echo "$version $sha" > "$marker"
   echo "installed $name $version into $dest"
 done
+
+if [ -z "$names" ] && [ -n "$optional" ]; then
+  for name in $optional; do
+    echo "optional: $name is not installed by default; install it with: $(basename "$0") $name"
+  done
+fi

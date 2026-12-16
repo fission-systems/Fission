@@ -142,6 +142,9 @@ pub(crate) struct PreviewBuilder<'a> {
     pub(crate) used_param_local_names: HashSet<String>,
     pub(crate) temp_next_id: u32,
     pub(crate) materialized_vns: HashMap<MaterializedVarnodeKey, String>,
+    /// Definitions named by a read that arrived before their statement did (a
+    /// terminator is lowered ahead of its block); the statement keeps the name.
+    pub(crate) early_named_definitions: HashSet<MaterializedVarnodeKey>,
     /// Def-sites currently being expanded by
     /// `try_lower_materialized_output_rhs`. Predecessor-value recovery can
     /// route from a join back through a loop predecessor to the same

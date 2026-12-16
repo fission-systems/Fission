@@ -27,6 +27,10 @@ env:
   FISSION_IN_TARGET: ${{ inputs.target }}
   CARGO_TERM_COLOR: always
 
+# Callers grant job permissions; this caps the token at read for every job here.
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ${{ inputs.os }}

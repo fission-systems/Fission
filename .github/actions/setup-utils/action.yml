@@ -42,9 +42,10 @@ runs:
         test "${die_packed}" -eq 1 || {
           echo "ERROR: expected crates/fission-resources/data/signatures/die/detect-it-easy/die_signatures.fpk, found ${die_packed}"; exit 1; }
 
-    # FID databases are not in the repository (ADR 0022). They are installed
-    # from fission-systems/fission-data, pinned in resources.lock, into the
-    # per-user bundle every fission_cli and test binary on this runner finds.
+    # FID databases are not in the repository (ADR 0022). They are an optional
+    # resource pinned in resources.lock (the default install skips them), so CI
+    # names fid to install it into the per-user bundle every fission_cli and
+    # test binary on this runner finds.
     # The archive is cached by the lock's hash; saved only from main or a PR
     # (a merge-queue ref is deleted after the merge, nothing could restore it).
     - name: Restore the FID archive
@@ -58,13 +59,13 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        FISSION_RESOURCES_CACHE="$HOME/.fission-resources-cache" sh scripts/install-resources.sh
+        FISSION_RESOURCES_CACHE="$HOME/.fission-resources-cache" sh scripts/install-resources.sh fid
     - name: Install FID databases (Windows)
       if: runner.os == 'Windows'
       shell: pwsh
       run: |
         $env:FISSION_RESOURCES_CACHE = Join-Path $HOME '.fission-resources-cache'
-        ./scripts/install-resources.ps1
+        ./scripts/install-resources.ps1 fid
     - name: Check the installed FID databases
       shell: bash
       run: |

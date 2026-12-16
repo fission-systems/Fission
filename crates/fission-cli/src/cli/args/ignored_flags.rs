@@ -87,7 +87,9 @@ pub(crate) fn ignored_flags_for(command: &str) -> &'static [IgnoredFlag] {
         "verify" => &[],
         "db" => DB,
         "debug" => DEBUG,
-        "debug session" | "resources" | "schema" | "skill" | "languages" | "api" => RAW_LOAD_ONLY,
+        "debug session" | "resources" | "schema" | "skill" | "runtime" | "languages" | "api" => {
+            RAW_LOAD_ONLY
+        }
         _ => &[],
     }
 }

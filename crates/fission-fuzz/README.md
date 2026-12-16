@@ -49,6 +49,10 @@ third-party binaries:
 - `winsnap_*.c` (built by `fixtures/src/build_winsnap.sh`): the snapshot
   fixture DLL and its `.snap`, and the host, runtime and plugin images the
   run-time DLL loading tests use.
+- `snapimg.c` is not built here: it is the Windows tool that captures a real
+  32-bit process just before it parses its input and writes the `FSNP` v1
+  file the `winsnap` harness restores (build and usage in its header;
+  `examples/mksnap.rs` writes the same format without a Windows machine).
 
 ## Examples
 

@@ -216,6 +216,37 @@ macro_rules! define_interp {
                 }
             }
 
+            /// A value is one `i64`, so an integer wider than 64 bits has no
+            /// representation here. Keeping its low eight bytes and carrying
+            /// on made a body that stored a 128-bit value look like it
+            /// disagreed with a machine that wrote all sixteen (#1964): an
+            /// answer, and a wrong one. It is refused instead, the same
+            /// "cannot check this" as an unmodeled operation. The test is the
+            /// type's width, not its kind, so a wide float or vector store
+            /// that reaches here is refused the same way (#2424).
+            fn ensure_fits_a_value(ty: &NirType) -> Result<()> {
+                if width_of(ty) > 64 {
+                    bail!("interp: a value wider than 64 bits ({ty:?}) has no scalar representation");
+                }
+                Ok(())
+            }
+
+            /// The type an expression node declares for the value it yields.
+            fn declared_value_ty(expr: &$Expr) -> Option<&NirType> {
+                match expr {
+                    $Expr::Const(_, ty)
+                    | $Expr::Cast { ty, .. }
+                    | $Expr::Unary { ty, .. }
+                    | $Expr::Binary { ty, .. }
+                    | $Expr::Select { ty, .. }
+                    | $Expr::Call { ty, .. }
+                    | $Expr::Load { ty, .. }
+                    | $Expr::FieldAccess { ty, .. } => Some(ty),
+                    $Expr::Index { elem_ty, .. } => Some(elem_ty),
+                    _ => None,
+                }
+            }
+
             /// Bytes a value of `bits` occupies, rounded up and capped at 8.
             fn bytes_for(bits: u32) -> u32 {
                 bits.div_ceil(8).clamp(1, 8)
@@ -229,6 +260,9 @@ macro_rules! define_interp {
                 /// expression, writes what its stub says it writes.
                 mem: RefCell<Memory<'w>>,
                 call_writes: Option<&'w dyn Fn(usize, &[u64]) -> Vec<(u64, u8)>>,
+                /// Names declared wider than 64 bits and so never given a
+                /// value: reading one is refused rather than answered.
+                wide_vars: std::collections::HashSet<String>,
                 globals: Option<&'w std::collections::HashMap<String, u64>>,
                 global_types: Option<&'w std::collections::HashMap<String, NirType>>,
                 call_return: Option<&'w dyn Fn(usize) -> u64>,
@@ -308,6 +342,7 @@ macro_rules! define_interp {
                 fn get(&self, name: &str) -> Result<Value> {
                     if let Some(addr) = self.local_address(name) {
                         let ty = self.ty(name)?;
+                        ensure_fits_a_value(ty)?;
                         return Ok(self.normalize(
                             self.mem.borrow().read(addr, self.width(ty))?,
                             ty,
@@ -320,10 +355,14 @@ macro_rules! define_interp {
                         // Its declaration's width: guessing eight bytes for a
                         // 32-bit global read its neighbour into the value.
                         let ty = self.ty(name)?;
+                        ensure_fits_a_value(ty)?;
                         return Ok(self.normalize(
                             self.mem.borrow().read(addr, self.width(ty))?,
                             ty,
                         ));
+                    }
+                    if self.wide_vars.contains(name) {
+                        bail!("interp: integer wider than 64 bits has no scalar representation ('{name}')");
                     }
                     Err(anyhow::Error::new(super::UndefinedRead {
                         what: format!("undeclared variable '{name}'"),
@@ -403,6 +442,7 @@ macro_rules! define_interp {
                     $LValue::Var(_) => Ok(None),
                     $LValue::Deref { ptr, ty } => {
                         let addr = eval_address(ptr, env)? as u64;
+                        ensure_fits_a_value(ty)?;
                         Ok(Some((addr, ty)))
                     }
                     $LValue::Index {
@@ -414,11 +454,13 @@ macro_rules! define_interp {
                         let i = eval_address(index, env)?;
                         let base_addr = eval_address(base, env)?;
                         let addr = base_addr.wrapping_add(i.wrapping_mul(stride)) as u64;
+                        ensure_fits_a_value(elem_ty)?;
                         Ok(Some((addr, elem_ty)))
                     }
                     $LValue::FieldAccess { base, offset, ty, .. } => {
                         let base_addr = eval_address(base, env)?;
                         let addr = base_addr.wrapping_add(*offset as i64) as u64;
+                        ensure_fits_a_value(ty)?;
                         Ok(Some((addr, ty)))
                     }
                 }
@@ -442,6 +484,7 @@ macro_rules! define_interp {
             /// when either side is floating, by the target's width (and the
             /// guest pointer width) otherwise.
             fn eval_as(expr: &$Expr, to: &NirType, env: &Env) -> Result<Value> {
+                ensure_fits_a_value(to)?;
                 // The integer tier rejected every floating tree statically
                 // (`reject_float_tree`); keep its conversion a plain
                 // normalization instead of re-deriving operand types.
@@ -478,6 +521,9 @@ macro_rules! define_interp {
             }
 
             fn eval_expr(expr: &$Expr, env: &Env) -> Result<Value> {
+                if let Some(ty) = declared_value_ty(expr) {
+                    ensure_fits_a_value(ty)?;
+                }
                 // Per-node type checks belong to the typed tier only: the
                 // integer tier refused floating trees before running, and
                 // re-inferring every node's type doubled its cost.
@@ -1743,6 +1789,7 @@ macro_rules! define_interp {
                     types: HashMap::default(),
                     mem: RefCell::new(mem),
                     call_writes: world.call_writes,
+                    wide_vars: Default::default(),
                     globals: world.globals,
                     global_types: world.global_types,
                     call_return: world.call_return,
@@ -1765,6 +1812,13 @@ macro_rules! define_interp {
                 for (p, a) in params.iter().zip(args) {
                     ensure_float_enabled(&p.ty, &env)?;
                     env.types.insert(p.name.clone(), p.ty.clone());
+                    if ensure_fits_a_value(&p.ty).is_err() {
+                        // One argument is eight bytes: this parameter's
+                        // value is not known, so reading it is refused.
+                        env.values.remove(&p.name);
+                        env.wide_vars.insert(p.name.clone());
+                        continue;
+                    }
                     let value = env.normalize(*a, &p.ty);
                     env.values.insert(p.name.clone(), value);
                 }
