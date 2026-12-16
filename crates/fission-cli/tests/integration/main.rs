@@ -54,6 +54,7 @@ mod raw_image_dynamic_cli;
 mod raw_image_languages_cli;
 mod repeat_prefix_loop_cli;
 mod resource_manifest_cli;
+mod runtime_cli;
 mod sandbox_dynamic_cli;
 mod sandbox_output_cli;
 mod schema_capabilities_cli;

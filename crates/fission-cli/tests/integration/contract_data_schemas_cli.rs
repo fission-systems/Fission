@@ -57,6 +57,7 @@ const COVERED: &[&str] = &[
     "pcode-topology",
     "raw-pcode",
     "resources",
+    "runtime",
     "sandbox",
     "script",
     "search",
@@ -456,6 +457,19 @@ fn skill() {
     );
     assert_eq!(skipped["targets"][0]["status"], "skipped");
     assert_eq!(skipped["warnings"][0]["code"], "skill_differs");
+}
+
+#[test]
+fn runtime() {
+    let scratch = Scratch::new("runtime");
+    let dir = scratch.path("rt");
+    std::fs::create_dir_all(&dir).unwrap();
+    let written = check("runtime", &["runtime", "python", "--out", &dir, "--json"]);
+    assert_eq!(written["written"], true);
+    assert_eq!(written["api"], 1);
+    let same = check("runtime", &["runtime", "python", "--out", &dir, "--json"]);
+    assert_eq!(same["written"], false);
+    assert!(same["path"].as_str().unwrap().ends_with("fission_rt.py"));
 }
 
 /// A row printed in Python names its language with a value the schema

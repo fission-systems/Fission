@@ -12,7 +12,7 @@ Run `fission_cli --help` for the installed command list and
 | Task | Commands |
 |---|---|
 | Inspect binaries | `info`, `list`, `disasm`, `strings`, `hex`, `search` |
-| Decompile and examine IR | `decomp`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
+| Decompile and examine IR | `decomp`, `runtime`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
 | Follow references and recognize functions | `xrefs`, `callgraph`, `leads`, `identify`, `similar`, `fid` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
@@ -1357,21 +1357,23 @@ still a failed row.
 
 ### Main options
 
-#### `--lang <c|go|rust>`
+#### `--lang <c|go|rust|python>`
 
 Selects the language the code is printed in. The default is `c`, the scored
-output surface. `go` and `rust` print the **same** structured tree (ADR 0015):
+output surface. `go`, `rust` and `python` print the **same** structured tree (ADR 0015):
 the statements, calls, loads and stores and their order are those of the C
 output; only the syntax differs, and where a construct does not exist in the
 target language it is spelled out (Go: explicit conversions, `?:` as `if`,
 `for` loops, `fallthrough`; Rust: `wrapping_*` arithmetic, labeled blocks and
 loops for `goto`, or a `loop { match state { ... } }` state machine when the
-jumps do not nest).
+jumps do not nest; Python: see below).
 
-This is syntax only. It does not recover Go or Rust *source* from Go or Rust
-binaries (goroutines, generics, traits and so on are out of scope).
+This is syntax only. It does not recover Go, Rust or Python *source* from
+binaries written in them (goroutines, generics, traits and so on are out of
+scope).
 
-- JSON rows in another language carry `"code_language": "go"` or `"rust"`;
+- JSON rows in another language carry `"code_language": "go"`, `"rust"` or
+  `"python"`;
   rows printed in C carry no such field, so default output is unchanged.
 - `line_mappings` are produced for C only.
 - Go output names the symbols it uses but does not define in
@@ -1380,9 +1382,55 @@ binaries (goroutines, generics, traits and so on are out of scope).
 - `--project` assembles a C translation unit and is refused with another
   language.
 
+**Python** output is CPython 3.10+ code meant to be read and run. It starts
+with a header naming the runtime it needs, then `from fission_rt import *`:
+
+```python
+# Python rendering (fission). Requires fission_rt api 1: fission_cli runtime python --out .
+from fission_rt import *
+# target: ptr_bits=64 little-endian
+```
+
+`fission_cli runtime python --out <dir>` writes `fission_rt.py` (standard
+library only). What C does implicitly is spelled with its short helpers:
+
+- Integers are Python `int`s held in range for their C type. A chain of
+  `+ - * & | ^ <<` wraps once, where the value is stored, passed, returned or
+  compared (`x = s32((n + 1) * 3)`); `/ % >>` and comparisons wrap their
+  operands first. Signed division and remainder truncate (`sdiv`, `smod`);
+  shifts by a variable or past the width use `shl`/`shr`/`sar`, which follow
+  p-code (a count at or past the width gives 0, or the sign for `sar`).
+- `float` (f32) results round through `f32(...)` after every operation;
+  division by anything but a nonzero constant is `fdiv` (IEEE inf/NaN, never
+  `ZeroDivisionError`). Float-to-int conversion is `ftoi`: NaN gives 0, other
+  values saturate to the 64-bit range and keep the low bits (the emulator's
+  default rule; p-code leaves it undefined). x87 80-bit values are held as
+  `float` (f64) and annotated `# x87 80-bit held as f64`; their memory form
+  is the 10-byte x87 encoding.
+- Memory is the runtime's sparse byte memory `mem`: `mem.u32[p]`,
+  `mem.s16[p + 2] = v`, `mem.read(p, 24)`. A store whose address and value
+  both call or read memory binds the address first (`_a1 = …`), so the
+  order matches C. Locals whose address is taken, and aggregates accessed by
+  field, live in `frame.slot(size)`. Globals are `addr("name")`, defined by
+  the header's `define("name", 0x…)` lines when the loader knows the
+  address; string literals are `cstr(b"…")`; calls through a pointer are
+  `icall(p, …)`.
+- Loops are `while`; a `for`/`do` whose body continues keeps its update and
+  condition once behind a `_first<n>` flag; a switch is `match`. A function
+  with a `goto` (or exits Python's loops cannot spell) prints as a
+  `_state = 0` / `while True:` / `match _state:` state machine.
+- A function nested deeper than CPython accepts is retried as the state
+  machine and otherwise fails as a row with `python: … exceeds CPython's
+  limit`.
+
+Fission never runs the Python it prints: correctness evidence stays
+`fission_cli verify` (ADR 0021).
+
 ```bash
 fission_cli decomp app.exe --addr 0x140001000 --lang rust
 fission_cli decomp app.exe --all --lang go --json
+fission_cli decomp app.exe --addr 0x140001000 --lang python --no-header > f.py
+fission_cli runtime python --out .
 ```
 
 #### `--timeout-ms <MS>`
@@ -1557,6 +1605,29 @@ Use this when you want output closer to current benchmark and comparison surface
 Adds timing metadata in JSON output.
 
 This is useful for benchmark/reporting workflows, but it does not turn `decomp` into the corpus benchmark runner.
+
+---
+
+## Runtime Command
+
+`fission_cli runtime python` prints the `fission_rt` module that code printed
+with `decomp --lang python` imports. The module is compiled into the binary,
+uses only the Python standard library (CPython 3.10+), and starts with the API
+number the printed header asks for (`# fission_rt api 1`).
+
+```bash
+fission_cli runtime python > fission_rt.py
+fission_cli runtime python --out .
+fission_cli runtime python --out lib/fission_rt.py --force
+fission_cli --contract v1 runtime python --out . --json
+```
+
+- `--out DIR` writes `DIR/fission_rt.py`; any other path is the file itself.
+- A file that differs from this build's module is left alone (non-zero exit)
+  unless `--force` is given; an identical one is not rewritten.
+- `--json` (with `--out`) reports `{language, api, path, written}`
+  (`docs/schemas/cli-runtime-data.v1.schema.json`).
+- Nothing is fetched and nothing is executed.
 
 ---
 
