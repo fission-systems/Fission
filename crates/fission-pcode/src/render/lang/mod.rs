@@ -110,7 +110,7 @@ impl std::error::Error for RenderSurfaceError {}
 pub fn output_language_available(language: OutputLanguage) -> bool {
     matches!(
         language,
-        OutputLanguage::C | OutputLanguage::Go | OutputLanguage::Rust
+        OutputLanguage::C | OutputLanguage::Go | OutputLanguage::Rust | OutputLanguage::Python
     )
 }
 
@@ -137,8 +137,8 @@ pub(crate) fn render_final_surface(
         OutputLanguage::Go => Ok((go::render(hir_tree, options), Vec::new())),
         OutputLanguage::Rust => Ok((rust::render(hir_tree, options), Vec::new())),
         // Not available until the emitter is complete.
-        OutputLanguage::Python => Err(RenderSurfaceError::Unsupported(UnsupportedOutputLanguage(
-            options.output_language,
-        ))),
+        OutputLanguage::Python => python::render(hir_tree, options)
+            .map(|code| (code, Vec::new()))
+            .map_err(|python::PythonLimitExceeded(reason)| RenderSurfaceError::PythonLimit(reason)),
     }
 }

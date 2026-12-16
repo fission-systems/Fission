@@ -416,11 +416,20 @@ fn explicit_vector_types_print_the_lane_shape_or_refuse_scalar_languages() {
         "{code}"
     );
     assert!(!code.contains("undefined16"), "{code}");
-    for language in [OutputLanguage::Go, OutputLanguage::Rust] {
+    for language in [
+        OutputLanguage::Go,
+        OutputLanguage::Rust,
+        OutputLanguage::Python,
+    ] {
         let options = MlilPreviewOptions {
             output_language: language,
             ..Default::default()
         };
-        assert!(render_final_surface(&function, &options, None, &definitions).is_err());
+        assert_eq!(
+            render_final_surface(&function, &options, None, &definitions),
+            Err(RenderSurfaceError::Unsupported(UnsupportedOutputLanguage(
+                language
+            )))
+        );
     }
 }

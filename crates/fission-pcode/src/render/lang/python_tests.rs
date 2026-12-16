@@ -1455,3 +1455,48 @@ fn symbol_names_print_as_valid_python_strings() {
     );
     assert!(code.contains(r#"addr("odd\x1b\"name")"#), "{code}");
 }
+
+// ---- the public surface ----
+
+#[test]
+fn the_python_backend_is_selected_by_the_render_options() {
+    let options = MlilPreviewOptions {
+        output_language: super::super::OutputLanguage::Python,
+        ..Default::default()
+    };
+    let (code, mappings) = super::render_final_surface(
+        &function(vec![ret(var("n"))]),
+        &options,
+        None,
+        &std::collections::HashMap::new(),
+    )
+    .expect("python is available");
+    assert!(code.starts_with("# Python rendering (fission)"), "{code}");
+    assert!(mappings.is_empty());
+    assert!(super::output_language_available(
+        super::super::OutputLanguage::Python
+    ));
+}
+
+#[test]
+fn a_function_too_deep_for_cpython_is_a_render_surface_error() {
+    let mut value = var("n");
+    for _ in 0..200 {
+        value = add(var("n"), value);
+    }
+    let options = MlilPreviewOptions {
+        output_language: super::super::OutputLanguage::Python,
+        ..Default::default()
+    };
+    assert_eq!(
+        super::render_final_surface(
+            &function(vec![ret(value)]),
+            &options,
+            None,
+            &std::collections::HashMap::new(),
+        ),
+        Err(super::RenderSurfaceError::PythonLimit(
+            "python: expression nesting exceeds CPython's limit"
+        ))
+    );
+}

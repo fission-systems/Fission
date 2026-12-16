@@ -1462,7 +1462,8 @@ impl<'a> PyEmitter<'a> {
                     )
                 }
             }
-            _ => V::atom("None  # fission: not printed yet".into(), ty),
+            // `arith` classifies every other operator before `Plain`.
+            _ => unreachable!("{op:?} is not plain integer arithmetic"),
         }
     }
 

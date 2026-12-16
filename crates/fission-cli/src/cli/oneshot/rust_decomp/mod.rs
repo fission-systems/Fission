@@ -947,9 +947,19 @@ fn run_with_functions(
             let plain_output = record_into_plain_output(entry.record);
             if !effective_no_header {
                 let name = header_name.as_deref().unwrap_or("unknown");
-                all_output.push_str("// ============================================\n");
-                all_output.push_str(&format!("// Function: {} @ 0x{:x}\n", name, entry.address));
-                all_output.push_str("// ============================================\n\n");
+                // A comment in the language printed, so the text stays valid.
+                let comment = match cli.output_language {
+                    fission_decompiler::OutputLanguage::Python => "#",
+                    _ => "//",
+                };
+                let rule = format!("{comment} ============================================\n");
+                all_output.push_str(&rule);
+                all_output.push_str(&format!(
+                    "{comment} Function: {} @ 0x{:x}\n",
+                    name, entry.address
+                ));
+                all_output.push_str(&rule);
+                all_output.push('\n');
             }
             if cli.project {
                 project_renders.push(plain_output);
