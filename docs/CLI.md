@@ -1307,7 +1307,7 @@ fission_cli fuzz --minidump crash.dmp --corpus seeds --out fuzz-out --json
   symbol table needs `--addr`, not `--name`.
 - `--snapshot FILE` (instead of a binary) fuzzes a **Windows process
   snapshot**: a 32-bit PE process captured just before a parser runs
-  (`tools/winsnap/snapimg.c` writes the `FSNP` v1 file; design and
+  (`crates/fission-fuzz/fixtures/src/snapimg.c` writes the `FSNP` v1 file; design and
   measurements in
   `docs/proposals/2026-12-04-snapshot-fuzzing-closed-source-windows.md`).
   Every execution restores the captured pages, binds the input to the file the
