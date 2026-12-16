@@ -56,7 +56,7 @@ databases. It is `#[ignore]`d: it needs the gitignored source databases in
 `utils/source/fid/`, and it fails rather than skips when they are absent.
 
 `examples/fid_redundancy.rs` measures how much content the installed FID
-packs share; it needs the FID resources (`scripts/install-resources.sh`).
+packs share; it needs the FID resources (`scripts/install-resources.sh fid`).
 
 ## Verification obligations
 

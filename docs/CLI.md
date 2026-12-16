@@ -96,15 +96,17 @@ On Unix, `install.sh` stores immutable versioned generations under `<prefix>/lib
 
 ### Installing FID databases
 
-FID databases are not part of every bundle and are not compiled in ([ADR 0022](adr/0022-one-binary-embedded-resources.md)). They come from [`fission-systems/fission-data`](https://github.com/fission-systems/fission-data) releases, pinned by version and SHA-256 in [`resources.lock`](https://github.com/fission-systems/Fission/blob/main/resources.lock):
+FID databases are not part of every bundle and are not compiled in ([ADR 0022](adr/0022-one-binary-embedded-resources.md)). They are the legacy Ghidra-derived corpus from the [`fission-systems/fission-data`](https://github.com/fission-systems/fission-data) `fid-1` release, which that repository no longer builds or ships but keeps published, pinned by version and SHA-256 in [`resources.lock`](https://github.com/fission-systems/Fission/blob/main/resources.lock). They are an **optional** resource: the installer's default run skips them and says so, so name `fid` to install them:
 
 ```sh
-scripts/install-resources.sh                 # checkout; archives ship it as bin/fission-install-resources
+scripts/install-resources.sh fid             # checkout; archives ship it as bin/fission-install-resources
 ```
 
 ```powershell
-scripts\install-resources.ps1                # Windows; archives ship bin\fission-install-resources.ps1
+scripts\install-resources.ps1 fid            # Windows; archives ship bin\fission-install-resources.ps1
 ```
+
+Without FID, `identify` reports that it searched nothing (`fid_no_databases`, see [FID Build Command](#fid-build-command)); FunctionDB, TypeDB and the embedded resources work the same.
 
 The installer downloads the pinned archive, refuses it unless its SHA-256 matches the lock and every pack matches the archive's own sums, and unpacks it into the per-user bundle (`~/Library/Application Support/fission/resources` on macOS, `${XDG_DATA_HOME:-~/.local/share}/fission/resources` on Linux, `%LOCALAPPDATA%\fission\resources` on Windows). `--dest DIR` installs elsewhere, `--archive FILE` installs an archive you already downloaded (still hash-checked), and a second run with the same pin is a no-op. When the resolved bundle has no `signatures/fid`, FID databases are taken from an installed bundle, never from the working directory.
 
