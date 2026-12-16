@@ -16,7 +16,7 @@ from jsonschema import Draft202012Validator
 ROOT = Path(__file__).resolve().parents[2]
 PE = "crates/fission-loader/fixtures/x64_pdb_struct_test.exe"
 ELF = "crates/fission-dir/fixtures/ground_truth_fixture.elf"
-SHARED = "crates/fission-sleigh/testdata/a64_csel_select.so"
+SHARED = "crates/fission-sleigh/fixtures/a64_csel_select.so"
 QUOTIENT = "crates/fission-quotient/fixtures/quotient_fixture.elf"
 QUOTIENT_A64 = "crates/fission-quotient/fixtures/quotient_fixture_aarch64.elf"
 CONCOLIC = "crates/fission-emulator/testdata/x64_concolic_branch_sys.elf"
@@ -29,7 +29,7 @@ LIST_IMPORTS = "crates/fission-script/examples/list_imports.rhai"
 DWARF5 = "crates/fission-loader/fixtures/x64_dwarf5_strx.elf"
 DYN_ELF = "crates/fission-loader/fixtures/x64_dyn_puts.elf"
 INDIRECT = "crates/fission-emulator/testdata/indirect_dispatch_x64.elf"
-SWITCH = "crates/fission-sleigh/testdata/x64_pie_relative_switch.elf"
+SWITCH = "crates/fission-sleigh/fixtures/x64_pie_relative_switch.elf"
 PLANTED = "crates/fission-fuzz/fixtures/planted_x64.elf"
 
 

@@ -29,7 +29,7 @@ FIXTURES=(
   crates/fission-emulator/testdata/x64_mingw_control_flow.exe
   crates/fission-emulator/testdata/x86_mingw_control_flow.exe
   crates/fission-dir/fixtures/metamorphic_aarch64_o2.elf
-  crates/fission-sleigh/testdata/a64_csel_select.so
+  crates/fission-sleigh/fixtures/a64_csel_select.so
 )
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/fission-single-binary.XXXXXX")"
