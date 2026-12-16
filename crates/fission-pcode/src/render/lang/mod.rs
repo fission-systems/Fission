@@ -31,6 +31,10 @@ mod flatten;
 mod go;
 #[cfg(test)]
 mod go_tests;
+#[cfg(test)]
+mod python_check;
+#[cfg(test)]
+mod python_rt_tests;
 mod rust;
 #[cfg(test)]
 mod rust_tests;
@@ -47,6 +51,17 @@ pub(crate) use common::for_each_expr_in_function;
 use fission_midend_core::ir::NirTypeContext;
 pub use fission_midend_core::ir::OutputLanguage;
 use std::collections::HashMap;
+
+/// The API number of the `fission_rt` runtime that Python output imports.
+///
+/// Bumped when a runtime name or its semantics change; the runtime's first
+/// line and the printed header both carry it, so a mismatch is visible.
+pub const PYTHON_RUNTIME_API: u32 = 1;
+
+/// The `fission_rt` module Python output imports (standard library only).
+pub fn python_runtime_module() -> &'static str {
+    include_str!("python_rt.py")
+}
 
 /// A language this build cannot print yet.
 ///

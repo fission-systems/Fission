@@ -61,7 +61,10 @@ mod printer;
 mod variables;
 
 pub(crate) use lang::render_final_surface;
-pub use lang::{OutputLanguage, UnsupportedOutputLanguage, output_language_available};
+pub use lang::{
+    OutputLanguage, PYTHON_RUNTIME_API, UnsupportedOutputLanguage, output_language_available,
+    python_runtime_module,
+};
 pub use layer::{PrintProfile, RecoveredLineMapping};
 
 use layered::referenced_global_decls;
