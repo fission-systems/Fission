@@ -415,8 +415,21 @@ pub struct LoaderSymbolInfo {
 /// one pool; a DEX file has one table per kind of item, so the same number
 /// means a different thing in each (`string_ids[3]` is not `method_ids[3]`).
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Archive, Deserialize, Serialize,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Archive,
+    Deserialize,
+    Serialize,
+    serde::Serialize,
+    serde::Deserialize,
 )]
+#[serde(rename_all = "snake_case")]
 pub enum PoolSpace {
     /// The `constant_pool` of a Java class file.
     ClassFilePool,
@@ -429,8 +442,21 @@ pub enum PoolSpace {
 /// What a constant-pool entry is. The names are the format's own; no mapping
 /// to a SLEIGH `cpool` tag is made here (that table belongs to the language).
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Archive, Deserialize, Serialize,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Archive,
+    Deserialize,
+    Serialize,
+    serde::Serialize,
+    serde::Deserialize,
 )]
+#[serde(rename_all = "snake_case")]
 pub enum PoolKind {
     /// `CONSTANT_Class`, or a DEX `type_ids` item.
     Class,
@@ -456,7 +482,18 @@ pub enum PoolKind {
 
 /// A literal a pool entry holds. Floating-point values are kept as their bit
 /// patterns so a NaN payload survives and the type stays `Eq`.
-#[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Archive,
+    Deserialize,
+    Serialize,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum PoolConstant {
     Int(i32),
     Long(i64),
