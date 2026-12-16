@@ -1,10 +1,9 @@
 //! A malformed PE or TE image must be refused or loaded, never panicked on.
 //!
 //! The sweep is the one `elf_malformed_headers.rs` runs; see
-//! `support/mutation.rs` for what it checks.
+//! `mutation.rs` for what it checks.
 
-#[path = "support/mutation.rs"]
-mod mutation;
+use crate::mutation;
 
 use fission_loader::LoadedBinary;
 use mutation::{assert_clean, sweep, u16_at, u32_at};
@@ -12,7 +11,7 @@ use std::path::PathBuf;
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(name);
     std::fs::read(path).expect("fixture")
 }

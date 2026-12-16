@@ -12,7 +12,7 @@ use std::path::PathBuf;
 #[test]
 fn a_section_header_whose_offset_plus_size_overflows_is_refused() {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/elf_fuzz_crash_ad595e24.bin");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/elf_fuzz_crash_ad595e24.bin");
     let data = std::fs::read(&path).expect("fuzz crash fixture");
     let result = LoadedBinary::from_bytes(data, "elf_fuzz_crash_ad595e24.bin".to_string());
     assert!(
@@ -30,8 +30,7 @@ fn a_section_header_whose_offset_plus_size_overflows_is_refused() {
 // It runs under the test profile, where overflow checks are on, as the fuzzer's
 // build is.
 
-#[path = "support/mutation.rs"]
-mod mutation;
+use crate::mutation;
 
 use mutation::{Findings, assert_clean};
 
@@ -145,7 +144,7 @@ fn mutation_sites(d: &[u8]) -> Vec<(usize, usize)> {
 /// Sweep shard `index` of `of` over `fixture` (see [`mutation::shard`]).
 fn sweep(fixture: &str, index: usize, of: usize) -> Findings {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     let base = std::fs::read(path).expect("fixture");
     let sites = mutation_sites(&base);
@@ -218,7 +217,7 @@ fn mutated_x86_relocatable_object_never_panics() {
 fn unmutated_relocatable_objects_load_with_relocations() {
     for name in ["x64_reloc_object.o", "x86_reloc_object.o"] {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata")
+            .join("fixtures")
             .join(name);
         let binary = LoadedBinary::from_bytes(std::fs::read(path).unwrap(), name.to_string())
             .unwrap_or_else(|e| panic!("{name}: {e}"));

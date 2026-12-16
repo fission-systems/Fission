@@ -3442,9 +3442,9 @@ mod tests {
     #[test]
     fn load_segments_exposes_file_and_va_coordinates_for_exec_and_pie() {
         let exec_path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dyn_lsda_test.elf");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dyn_lsda_test.elf");
         let pie_path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dyn_lsda_pie_test.elf");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dyn_lsda_pie_test.elf");
         let exec_bytes = std::fs::read(exec_path).expect("read ET_EXEC fixture");
         let pie_bytes = std::fs::read(pie_path).expect("read ET_DYN fixture");
 
@@ -3558,12 +3558,12 @@ mod tests {
         );
     }
 
-    /// A relocatable object built from `testdata/reloc_arches.c` (build lines
+    /// A relocatable object built from `fixtures/reloc_arches.c` (build lines
     /// in its header). These tests read a `benchmark/binary/...` tree that no
     /// checkout has, and returned without loading anything.
     fn reloc_fixture(name: &str) -> LoadedBinary {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata")
+            .join("fixtures")
             .join(name);
         LoadedBinary::from_file(&path)
             .unwrap_or_else(|e| panic!("load committed fixture {}: {e}", path.display()))
@@ -4003,7 +4003,7 @@ mod tests {
 
     #[test]
     fn dynamic_elf_populates_iat_symbols_from_got_plt() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dyn_puts.elf");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dyn_puts.elf");
         assert!(
             path.is_file(),
             "missing fixture {} (rebuild with zig if needed)",
@@ -4039,7 +4039,7 @@ mod tests {
     /// total) all called through `.plt.sec`, none resolved to a name.
     #[test]
     fn dynamic_elf_resolves_plt_stub_to_import_name_at_its_real_address() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dyn_puts.elf");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dyn_puts.elf");
         assert!(
             path.is_file(),
             "missing fixture {} (rebuild with zig if needed)",
@@ -4071,12 +4071,12 @@ mod tests {
         );
     }
 
-    /// `testdata/arm_dyn_plt.c`: an ARM image's GOT slots carry
+    /// `fixtures/arm_dyn_plt.c`: an ARM image's GOT slots carry
     /// `R_ARM_JUMP_SLOT` (22), not x86's 7. Read with x86's numbers the image
     /// had no import slot at all, so nothing downstream could name a PLT call.
     #[test]
     fn arm_jump_slot_relocations_are_import_slots() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/arm_dyn_plt_arm.elf");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/arm_dyn_plt_arm.elf");
         let bin = LoadedBinary::from_file(&path).expect("load ARM dynamic ELF");
         // `llvm-objdump -R`: the slot each JUMP_SLOT relocation patches.
         let expected = [
@@ -4113,12 +4113,12 @@ mod tests {
         assert!(!is_elf_import_reloc_type(0xffff, R_X86_64_JUMP_SLOT));
     }
 
-    /// `testdata/self_plt.c`: the library calls its own export through the
+    /// `fixtures/self_plt.c`: the library calls its own export through the
     /// PLT. That stub is a thunk to the definition; the stub for the symbol
     /// it really imports stays an import.
     #[test]
     fn plt_stub_for_a_symbol_the_object_defines_is_a_thunk_not_an_import() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_self_plt.so");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_self_plt.so");
         let bin = LoadedBinary::from_file(&path).expect("load shared object");
         let stub = |name: &str| {
             bin.inner()
@@ -4645,7 +4645,7 @@ mod tests {
 
     #[test]
     fn dynamic_elf_populates_symbol_versions_for_imported_symbols() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dyn_enum_test.elf");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dyn_enum_test.elf");
         if !path.is_file() {
             return;
         }
@@ -4677,7 +4677,7 @@ mod tests {
             "x64_dyn_lsda_pie_test.elf",
         ] {
             let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("testdata")
+                .join("fixtures")
                 .join(name);
             if !path.is_file() {
                 continue;
@@ -4708,7 +4708,7 @@ mod tests {
         // arm_a, arm_b, arm_c are ARM; thumb_a, thumb_b, thumb_c, thumb_d are Thumb.
         // The ABI marks a Thumb function by bit 0 of its symbol value, which
         // the loader strips from the address, so the mode is kept separately.
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/arm_mixed_mode.elf");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/arm_mixed_mode.elf");
         let bin = LoadedBinary::from_file(&path).expect("load mixed ELF");
         assert_eq!(
             bin.inner().low_bit_mode_starts,
@@ -4726,14 +4726,14 @@ mod tests {
         }
         // No symbols, no information: the stripped image says nothing.
         let stripped =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/arm_mixed_mode_stripped.elf");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/arm_mixed_mode_stripped.elf");
         let bin = LoadedBinary::from_file(&stripped).expect("load stripped mixed ELF");
         assert!(bin.inner().low_bit_mode_starts.is_empty());
     }
 
     #[test]
     fn an_x86_64_elf_has_no_low_bit_mode_functions() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dyn_enum_test.elf");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dyn_enum_test.elf");
         let bin = LoadedBinary::from_file(&path).expect("load ELF");
         assert!(bin.inner().low_bit_mode_starts.is_empty());
     }

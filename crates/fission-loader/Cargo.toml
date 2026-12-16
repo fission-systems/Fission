@@ -6,7 +6,7 @@ authors = ["Fission Dev Team"]
 description = "Binary format loader and parser for Fission"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["binary", "loader", "pe", "elf", "mach-o"]
 categories = ["development-tools", "parser-implementations"]
 
