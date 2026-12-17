@@ -12,11 +12,13 @@ pub const KIND_JSON_LINES: u16 = 2;
 
 /// The records of a text input, in file order.
 ///
-/// A line is dropped when it is empty after trimming whitespace or starts with
-/// `#`. Only the `\n` is removed from a kept line: a trailing `\r` stays,
-/// because the retired script kept it and the packs already shipped encode it.
+/// Lines end at `\n`, `\r\n` or a lone `\r`, and the terminator is not kept:
+/// the retired script read the file in Python text mode, whose universal
+/// newlines do the same. A line is then dropped when it is empty after
+/// trimming whitespace or starts with `#`.
 pub fn records_from_text(text: &str) -> Vec<String> {
-    text.split('\n')
+    text.replace("\r\n", "\n")
+        .split(['\n', '\r'])
         .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
         .map(str::to_owned)
         .collect()
@@ -49,10 +51,10 @@ mod tests {
 
     #[test]
     fn input_filter_matches_fpk_pack_py() {
-        let text = "# c\n\n  \nb|1\r\na|2\n#x\n";
+        let text = "# c\n\n  \nb|1\r\na|2\rc|3\n#x\n";
         assert_eq!(
             records_from_text(text),
-            vec!["b|1\r".to_string(), "a|2".to_string()]
+            vec!["b|1".to_string(), "a|2".to_string(), "c|3".to_string()]
         );
     }
 
