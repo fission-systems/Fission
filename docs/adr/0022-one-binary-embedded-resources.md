@@ -111,9 +111,16 @@ deferred); the name of the data repository and how its releases are hosted.
      round-trip gate over every shipped pack), #2624 (ordinals), #2625
      (exports), #2626 (golang), #2627 (wdk), #2628 (enum groups), #2629 (GDT
      reader and enums), #2630 (GDT structs and width merge), #2631 (GDT
-     signatures), #2633 (phnt) and this PR (structures; `scripts/fpk_pack.py`
+     signatures), #2633 (phnt) and #2634 (structures; `scripts/fpk_pack.py`
      and `scripts/pack_structures.py` deleted). Open: the shipped signature
-     packs `generic_clib`, `mac_osx` and `win_api` do not reproduce from the
-     restored extractor (#2631); owner decision pending.
+     packs `generic_clib`, `generic_clib_64`, `mac_osx` and `win_api` do not
+     reproduce from the restored extractor (#2631); owner decision pending.
+     Also open: `structures.fpk` cannot be regenerated with committed tools
+     alone. Its `win32/structures.json` base (15,833 of 22,674 records)
+     exists only inside the shipped pack, so the reconstruction used in #2634
+     was taken from the shipped pack and its level-3 check is circular; and
+     the step that zeroed the mac 64-bit fields is unrecorded.
+     `pack-structures` therefore fails on a missing base unless
+     `--allow-missing-base` is passed.
   5. Create the data repository, add `resources install`, stop shipping FID.
   6. Remove `utils/`.

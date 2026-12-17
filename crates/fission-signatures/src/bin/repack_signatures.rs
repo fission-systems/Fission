@@ -62,7 +62,10 @@
 //!     (`--output -` or none is stdout). The scan is heuristic and runs as the
 //!     retired extractor did; `--fallback-only` skips the B-tree pass and lists
 //!     bare `name|int|void` identifiers. `pack-text --kind pipe-text` then makes a
-//!     `*_signatures.fpk`. (The old `--verbose` flag is dropped.)
+//!     `*_signatures.fpk`. WARNING: the shipped `generic_clib`, `generic_clib_64`,
+//!     `mac_osx` and `win_api` signature packs do NOT come from this scan (a
+//!     later, untracked extractor made them; see #2631), so do not regenerate
+//!     them with it until the owner decides. (The old `--verbose` flag is dropped.)
 //!
 //! repack_signatures phnt-structs <include-dir> <base_types.json> [--output <out.json>]
 //!     Computes struct layouts for 32- and 64-bit pointers from System
@@ -78,13 +81,16 @@
 //!     file, keeping the structs and fields both describe (for example
 //!     `generic_clib` + `generic_clib_64`, or `windows_vs12_32` + `windows_vs12_64`).
 //!
-//! repack_signatures pack-structures <corpus-dir> <out-dir>
+//! repack_signatures pack-structures <corpus-dir> <out-dir> [--allow-missing-base]
 //!     Merges the six struct corpus files under `<corpus-dir>`
 //!     (`win32/structures.json` and `rust/rust_structures.json` overwrite;
 //!     `win32/phnt_structures.json`, `win32/windows_vs12_structures.json`,
 //!     `generic/generic_clib_structures.json` and
-//!     `mac_10.9/mac_osx_structures.json` are additive; an absent file is
-//!     skipped) and writes `<out-dir>/structures.fpk` (name -> struct) and
+//!     `mac_10.9/mac_osx_structures.json` are additive; an absent additive or
+//!     overwrite file is skipped, but a missing `win32/structures.json` is an
+//!     error unless `--allow-missing-base`: that base exists only inside the
+//!     shipped `structures.fpk`, and a pack without it has about 70% fewer
+//!     structs) and writes `<out-dir>/structures.fpk` (name -> struct) and
 //!     `<out-dir>/structures.bysize.fpk` (`<width>:<size>` -> names).
 //!
 //! repack_signatures wdk-extract <wdk-dir> [--skip-names <file>...] --output <out.txt>
@@ -314,9 +320,9 @@ fn enum_groups_cmd(metadata: &Path, constants: Option<&Path>, output: Option<&Pa
     }
 }
 
-fn pack_structures_cmd(corpus: &Path, out: &Path) {
+fn pack_structures_cmd(corpus: &Path, out: &Path, allow_missing_base: bool) {
     std::fs::create_dir_all(out).unwrap_or_else(|e| die(format!("{}: {e}", out.display())));
-    let (merged, reports) = structures::load(corpus).unwrap_or_else(|e| die(e));
+    let (merged, reports) = structures::load(corpus, allow_missing_base).unwrap_or_else(|e| die(e));
     for report in &reports {
         println!("{}", report.line());
     }
@@ -592,8 +598,10 @@ fn main() -> ExitCode {
         Some("pack-golang") if args.len() == 3 => {
             pack_golang(Path::new(&args[1]), Path::new(&args[2]));
         }
-        Some("pack-structures") if args.len() == 3 => {
-            pack_structures_cmd(Path::new(&args[1]), Path::new(&args[2]));
+        Some("pack-structures")
+            if args.len() == 3 || (args.len() == 4 && args[3] == "--allow-missing-base") =>
+        {
+            pack_structures_cmd(Path::new(&args[1]), Path::new(&args[2]), args.len() == 4);
         }
         Some("pack-text") if args.len() >= 5 && args[3] == "--kind" => {
             pack_text_file(Path::new(&args[1]), Path::new(&args[2]), &args[4]);
@@ -763,7 +771,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]\n       repack_signatures pack-exports <symbols-dir> <out.fpk>\n       repack_signatures pack-golang <snapshot-dir> <out-dir>\n       repack_signatures pack-structures <corpus-dir> <out-dir>\n       repack_signatures wdk-extract <wdk-dir> [--skip-names <file>...] --output <out.txt>\n       repack_signatures enum-groups --metadata <enums.json> [--constants <flat-constants.json>] [--output <out.json>]\n       repack_signatures gdt-enums <archive.gdt> [--output <flat.json>] [--groups-output <groups.json>] [--self-test]\n       repack_signatures gdt-structs <archive.gdt> [--output <structures.json>]\n       repack_signatures gdt-signatures <archive.gdt> [--output <out.txt>] [--fallback-only]\n       repack_signatures phnt-structs <include-dir> <base_types.json> [--output <out.json>]\n       repack_signatures merge-struct-widths <32-bit.json> <64-bit.json> [--output <out.json>]"
+                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]\n       repack_signatures pack-exports <symbols-dir> <out.fpk>\n       repack_signatures pack-golang <snapshot-dir> <out-dir>\n       repack_signatures pack-structures <corpus-dir> <out-dir> [--allow-missing-base]\n       repack_signatures wdk-extract <wdk-dir> [--skip-names <file>...] --output <out.txt>\n       repack_signatures enum-groups --metadata <enums.json> [--constants <flat-constants.json>] [--output <out.json>]\n       repack_signatures gdt-enums <archive.gdt> [--output <flat.json>] [--groups-output <groups.json>] [--self-test]\n       repack_signatures gdt-structs <archive.gdt> [--output <structures.json>]\n       repack_signatures gdt-signatures <archive.gdt> [--output <out.txt>] [--fallback-only]\n       repack_signatures phnt-structs <include-dir> <base_types.json> [--output <out.json>]\n       repack_signatures merge-struct-widths <32-bit.json> <64-bit.json> [--output <out.json>]"
             );
             return ExitCode::from(2);
         }

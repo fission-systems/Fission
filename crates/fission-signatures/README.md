@@ -36,7 +36,9 @@ Re-exported from `src/lib.rs`:
 
 Binaries in `src/bin/`: `pack_fid` (`.fidbf` to `.fpk`, decoding every
 table back before it is written), `repack_signatures` (re-pack embedded
-tables; `zstd`, `go-merge`, `pack-text`, `ordinals-extract`, `pack-ordinals`, `pack-exports`, `pack-golang`, `wdk-extract`, `enum-groups`, `gdt-enums`, `gdt-structs`, `gdt-signatures`, `phnt-structs`, `merge-struct-widths`, `pack-structures`) and `export_win_api`.
+tables; `zstd`, `go-merge`, `pack-text`, `ordinals-extract`, `pack-ordinals`, `pack-exports`, `pack-golang`, `wdk-extract`, `enum-groups`, `gdt-enums`, `gdt-structs`, `gdt-signatures`, `phnt-structs`, `merge-struct-widths`, `pack-structures`) and `export_win_api`. `pack-structures` errors on a missing
+`win32/structures.json` base (it exists only inside the shipped pack) unless
+`--allow-missing-base` is passed.
 
 Used by `fission-cli`, `fission-decompiler`, `fission-loader`,
 `fission-midend-normalize`, `fission-pcode`, `fission-quotient` and

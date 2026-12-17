@@ -119,13 +119,25 @@ pub fn merge(
     Ok((merged, reports))
 }
 
-/// Read and merge the corpus under `corpus_dir`; an absent source is skipped.
-pub fn load(corpus_dir: &Path) -> Result<(Merged, Vec<SourceReport>), StructuresError> {
+/// Read and merge the corpus under `corpus_dir`; an absent source is skipped,
+/// except the base (`win32/structures.json`), whose absence is an error unless
+/// `allow_missing_base`: without it the pack silently loses about 70% of the
+/// shipped structs, because that base cannot be rebuilt from committed tools.
+pub fn load(
+    corpus_dir: &Path,
+    allow_missing_base: bool,
+) -> Result<(Merged, Vec<SourceReport>), StructuresError> {
     let mut parts = Vec::new();
     let mut absent = Vec::new();
     for (index, (rel, overwrite)) in SOURCES.iter().enumerate() {
         let path = corpus_dir.join(rel);
         if !path.exists() {
+            if index == 0 && !allow_missing_base {
+                return Err(source_error(
+                    rel,
+                    "the base source is missing; pass --allow-missing-base to pack without it",
+                ));
+            }
             absent.push(index);
             continue;
         }
@@ -218,8 +230,11 @@ pub fn pack_merged(merged: &Merged) -> Result<(Vec<u8>, Vec<u8>), StructuresErro
 }
 
 /// Merge the corpus under `corpus_dir` and pack it.
-pub fn pack(corpus_dir: &Path) -> Result<(Vec<u8>, Vec<u8>), StructuresError> {
-    let (merged, _) = load(corpus_dir)?;
+pub fn pack(
+    corpus_dir: &Path,
+    allow_missing_base: bool,
+) -> Result<(Vec<u8>, Vec<u8>), StructuresError> {
+    let (merged, _) = load(corpus_dir, allow_missing_base)?;
     pack_merged(&merged)
 }
 
@@ -353,7 +368,7 @@ mod tests {
             r#"[{"name":"R","size_32":4}]"#,
         )
         .unwrap();
-        let (merged, reports) = load(&dir).unwrap();
+        let (merged, reports) = load(&dir, true).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(merged.keys().collect::<Vec<_>>(), ["R"]);
         assert_eq!(reports.len(), 6);
@@ -362,6 +377,36 @@ mod tests {
             reports[1].line(),
             "  rust/rust_structures.json: 1 entries, 1 written, 0 kept from earlier"
         );
+    }
+
+    #[test]
+    fn a_missing_base_is_an_error_unless_explicitly_allowed() {
+        let dir =
+            std::env::temp_dir().join(format!("fission-structures-base-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("rust")).unwrap();
+        std::fs::write(
+            dir.join("rust/rust_structures.json"),
+            r#"[{"name":"R","size_32":4}]"#,
+        )
+        .unwrap();
+        let strict = load(&dir, false);
+        let allowed = load(&dir, true);
+        // The base present: strict mode loads.
+        std::fs::create_dir_all(dir.join("win32")).unwrap();
+        std::fs::write(
+            dir.join("win32/structures.json"),
+            r#"[{"name":"B","size_32":8}]"#,
+        )
+        .unwrap();
+        let with_base = load(&dir, false);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let err = strict.unwrap_err().to_string();
+        assert!(
+            err.contains("win32/structures.json") && err.contains("--allow-missing-base"),
+            "{err}"
+        );
+        assert_eq!(allowed.unwrap().0.keys().collect::<Vec<_>>(), ["R"]);
+        assert_eq!(with_base.unwrap().0.keys().collect::<Vec<_>>(), ["B", "R"]);
     }
 
     #[test]
