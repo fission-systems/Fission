@@ -604,6 +604,29 @@
             "omitted": {
               "type": "integer"
             },
+            "unverified": {
+              "description": "Forced-PC forks parked because solver-model replay could not verify them.",
+              "type": "array",
+              "items": {
+                "description": "Same shape as `found` elements.",
+                "type": "object"
+              }
+            },
+            "reasons": {
+              "description": "Outcome/failure reason counters observed by the exploration manager.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer"
+              }
+            },
+            "replay_successes": {
+              "description": "Forks whose solver model was replayed from the pre-step checkpoint.",
+              "type": "integer"
+            },
+            "replay_fallbacks": {
+              "description": "Forks that used the forced-PC fallback instead of a successful replay.",
+              "type": "integer"
+            },
             "stashes": {
               "description": "States per stash at the end of exploration.",
               "type": "object",

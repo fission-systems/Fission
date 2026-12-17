@@ -6,6 +6,7 @@
 mod concolic_state_isolation;
 mod explore;
 mod path_sat_prune;
+mod techniques;
 
 #[test]
 fn every_file_is_a_module() {

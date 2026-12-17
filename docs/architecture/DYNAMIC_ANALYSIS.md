@@ -262,13 +262,54 @@ pub struct SimulationManager {
 }
 ```
 
-### Current limits
+### Current behavior and limits
 
-- The solver model is extracted for each state in `solve_inputs`/`report`;
-  the alternate fork's concrete register/memory values are not rewritten from
-  that model and the solved input is not replayed.
+- `SimulationManager` solves each feasible fork and replays it from the
+  pre-step checkpoint with the solver model's input bytes installed (shadow is
+  preserved and Linux/Windows read paths apply replay overrides). If replay
+  does not stop at the same branch side/target, the forced-PC state is marked
+  unverified, parked in `unverified`, and never explored or reported as
+  `found`; `replay_fallbacks`/`reasons` count the event. Emulator run errors
+  are parked in `errored`, not `deadended`.
+- `SymbolicAddressPolicy` (default `Concretize { max_targets: 16 }`) handles
+  symbolic LOAD/STORE addresses by enumerating bounded solver candidates and
+  building ITE memory expressions; too many candidates fall back to the
+  concrete address. A symbolic-pointer STORE is planned before the concrete
+  write (the old bytes off each target are read then) and models every
+  feasible target or none. The fallback records no `pointer == concrete`
+  constraint: a fork whose replay misses its target stays unverified.
+  Symbolic indirect branch/call/return targets use the same bound and fork
+  into every enumerated target.
+- The symbolic shadow keeps a value's whole expression on each of its bytes
+  (a widening writes the widened value, at the output's width); a LOAD of up
+  to eight bytes, SUBPIECE or PIECE builds the slice or join it reads
+  (`Extract`/`Concat`), and a shift count wider than the value saturates at
+  the value's width. A byte's slice is found from its place in the run of
+  bytes sharing its node, counted modulo the value's size. The interpreter
+  keeps that place right: a copy, store or load that would land a value's
+  bytes out of phase with a run of the same node next to them (`AH` out of
+  RAX, `movdqu xmm0, [m+4]`, two stores of one value four bytes apart)
+  writes them as 8-bit slices, an aligned move (`mov rcx, rax`) keeps the
+  node, and a run right after an op's output or a store's target that the
+  write moved gets the slices it had (`mov al, 5`, then `AH`). A symbolic
+  pointer or branch target is the operand's whole value, built from its
+  bytes, not byte 0's node. A run is counted back at most 64 bytes, so the
+  interpreter never lets one grow longer (a block of one value is sliced
+  past that). Not covered: writes made outside an op's output (HLE calls,
+  syscalls, the x87 status word) do not fix the run after them.
+- String HLE (`strcmp`, `strncmp`, `memcmp`, `strlen`) builds symbolic return
+  expressions when shadow is present; `strcpy`/`strcat`/`memcpy` already copy
+  per-byte shadow.
 - `Unknown` paths are not explored, so unsupported operations or budgets can
   leave a path `undecided` rather than reached.
-- Symbolic semantics still live in `fission-emulator`: only the operations
-  wired into `interp.rs`/`shadow_ops.rs` propagate expressions, and HLE calls
-  are concrete except for the explicit stdin marking paths.
+- Symbolic semantics still live in `fission-emulator`: operations not wired
+  into `interp.rs`/`shadow_ops.rs` propagate concretely, and most HLE calls
+  other than the ones above remain concrete. Full static veritesting and
+  disk-backed state spilling are not implemented: `StateMerger` merges only
+  states whose complete guest checkpoints compare equal (opaque OS snapshots
+  are excluded unless shared or explicitly certified by
+  `OsEnvironment::concolic_states_equal`; merged states invalidate linear
+  branch history), `Veritesting` is a bounded eager-merge experiment whose
+  `max_steps` bounds merge rounds, `LengthLimiter` enforces a hard per-path
+  instruction budget classified from `RunOutcome` (`length_limited` /
+  `budget_limited`), and `Spiller` is an in-memory active-state cap.

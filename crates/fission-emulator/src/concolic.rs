@@ -297,6 +297,57 @@ impl GuestRuntimeState {
     }
 }
 
+impl GuestRuntimeState {
+    /// Full equality of every captured runtime field and the OS snapshot.
+    pub(crate) fn exact_eq(&self, other: &Self, emu: &Emulator) -> bool {
+        let os_equal = match (&self.os_state, &other.os_state) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                Arc::ptr_eq(a, b) || emu.os.concolic_states_equal(a.as_ref(), b.as_ref())
+            }
+            _ => false,
+        };
+        os_equal
+            && self.step_index == other.step_index
+            && self.pc == other.pc
+            && self.pc_override == other.pc_override
+            && self.vfs.exact_eq(&other.vfs)
+            && self.stdin_buffer == other.stdin_buffer
+            && self.heap_cursor == other.heap_cursor
+            && self.scratch == other.scratch
+            && self.errno_cell == other.errno_cell
+            && self.stdio_block == other.stdio_block
+            && self.call_stack == other.call_stack
+            && self.image_info == other.image_info
+            && self.pe_image_info == other.pe_image_info
+            && self.fs_base == other.fs_base
+            && self.gs_base == other.gs_base
+            && self.clear_child_tid == other.clear_child_tid
+            && self.current_tid == other.current_tid
+            && self.signals == other.signals
+            && self.win_last_error == other.win_last_error
+            && self.cortex_m == other.cortex_m
+            && self.tick_count == other.tick_count
+            && self.tsc_reads == other.tsc_reads
+            && self.exit_code == other.exit_code
+            && self.exit_signal == other.exit_signal
+            && self.last_fault == other.last_fault
+            && self.memory_fault == other.memory_fault
+            && self.memory_fault_guest == other.memory_fault_guest
+            && self.callother_result == other.callother_result
+            && self.halt_requested == other.halt_requested
+            && self.task_switch_requested == other.task_switch_requested
+            && self.pcode_budget_pc == other.pcode_budget_pc
+            && self.pcode_ops == other.pcode_ops
+            && self.insn_checkpoint == other.insn_checkpoint
+            && self.blocked_syscall_events == other.blocked_syscall_events
+            && self.decode_context == other.decode_context
+            && self.host_stdin_consumed == other.host_stdin_consumed
+            && self.host_stdin_outcomes == other.host_stdin_outcomes
+            && self.symbolic_stdin_bytes == other.symbolic_stdin_bytes
+    }
+}
+
 /// Canonical versioned snapshot of all guest-visible mutable state for one
 /// concolic execution path.
 ///
@@ -336,6 +387,14 @@ impl std::fmt::Debug for ConcolicPathState {
 }
 
 impl ConcolicPathState {
+    /// Full guest-state equality: version, concrete machine state, all
+    /// captured runtime fields, VFS contents, and the OS snapshot content.
+    pub fn exact_eq(&self, other: &Self, emu: &Emulator) -> bool {
+        self.version == other.version
+            && self.machine_state.exact_eq(&other.machine_state)
+            && self.runtime.exact_eq(&other.runtime, emu)
+    }
+
     /// Capture a complete, isolated checkpoint of all guest-visible state from `emu`.
     pub fn capture(emu: &Emulator) -> Result<Self> {
         let runtime = GuestRuntimeState::capture(emu)?;

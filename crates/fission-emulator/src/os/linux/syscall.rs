@@ -201,11 +201,18 @@ pub(crate) fn read_to_guest(emu: &mut Emulator, fd: u64, buf: u64, count: u64) -
                     break;
                 }
                 // Owned: the write below needs the whole emulator.
-                let Ok(chunk) = emu.vfs.peek_read(fd, want).map(<[u8]>::to_vec) else {
+                let Ok(mut chunk) = emu.vfs.peek_read(fd, want).map(<[u8]>::to_vec) else {
                     break;
                 };
                 if chunk.is_empty() {
                     break;
+                }
+                for (i, byte) in chunk.iter_mut().enumerate() {
+                    if let Some(override_byte) =
+                        emu.symbolic_input_override(dst.wrapping_add(i as u64))
+                    {
+                        *byte = override_byte;
+                    }
                 }
                 let chunk_len = chunk.len();
                 if emu.hle_write(dst, &chunk).is_err() {
@@ -238,7 +245,7 @@ pub(crate) fn read_to_guest(emu: &mut Emulator, fd: u64, buf: u64, count: u64) -
                 if guest_addr_span(dst, is_64bit) < want as u64 {
                     break;
                 }
-                let Some(chunk) = emu
+                let Some(mut chunk) = emu
                     .stdin_buffer
                     .as_deref()
                     .and_then(|b| b.get(committed..committed + want))
@@ -246,6 +253,13 @@ pub(crate) fn read_to_guest(emu: &mut Emulator, fd: u64, buf: u64, count: u64) -
                 else {
                     break;
                 };
+                for (i, byte) in chunk.iter_mut().enumerate() {
+                    if let Some(override_byte) =
+                        emu.symbolic_input_override(dst.wrapping_add(i as u64))
+                    {
+                        *byte = override_byte;
+                    }
+                }
                 if emu.hle_write(dst, &chunk).is_err() {
                     break;
                 }
@@ -272,6 +286,12 @@ pub(crate) fn read_to_guest(emu: &mut Emulator, fd: u64, buf: u64, count: u64) -
             };
             if n == 0 {
                 return 0;
+            }
+            for (i, byte) in tmp[..n].iter_mut().enumerate() {
+                if let Some(override_byte) = emu.symbolic_input_override(buf.wrapping_add(i as u64))
+                {
+                    *byte = override_byte;
+                }
             }
             if emu.hle_write(buf, &tmp[..n]).is_err() {
                 // Unreachable while `writable_len` holds, but the host has

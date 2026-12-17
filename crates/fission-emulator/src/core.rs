@@ -19,6 +19,34 @@ pub static IS_INTERRUPTED: std::sync::atomic::AtomicBool =
 /// Aggregate cap on symbolic stdin byte variables registered across an emulator run.
 pub const MAX_SYMBOLIC_STDIN_BYTES: usize = 64 * 1024;
 
+/// How a symbolic LOAD/STORE address (and a symbolic indirect branch target)
+/// is handled.
+///
+/// `Concretize { max_targets }`, the default with 16 targets, asks the solver
+/// for every address the pointer can take on the current path. When it
+/// enumerates them all and there are at most `max_targets` (the concrete
+/// address counted), a LOAD reads an ITE over the candidates and a STORE
+/// writes "the stored byte if the pointer is this target, else the old byte"
+/// on each byte every target covers.
+///
+/// Otherwise the access follows the concrete address alone, as
+/// `ConcreteFallback` always does (the historical concolic behaviour). That
+/// fallback records no `pointer == concrete address` constraint, so a model
+/// solved from the path condition may take the pointer elsewhere; a fork
+/// whose replay does not reach the expected target is kept as unverified,
+/// not explored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SymbolicAddressPolicy {
+    ConcreteFallback,
+    Concretize { max_targets: usize },
+}
+
+impl Default for SymbolicAddressPolicy {
+    fn default() -> Self {
+        Self::Concretize { max_targets: 16 }
+    }
+}
+
 /// Aggregate cap on bytes marked as taint sources across an emulator run.
 pub const MAX_TAINT_MARKED_BYTES: u64 = 4 << 20;
 
@@ -237,6 +265,14 @@ pub struct Emulator {
     /// The pure-Rust Symbolic Solver context
     pub solver: fission_solver::Solver,
 
+    /// Policy for LOAD/STORE whose address varnode is symbolic.
+    pub(crate) symbolic_address_policy: SymbolicAddressPolicy,
+
+    /// Model values installed for a concolic replay, keyed by the guest
+    /// destination address of a symbolic input byte. Applied when an OS read
+    /// writes into that address so repeated reads observe the same model.
+    pub(crate) symbolic_input_overrides: BTreeMap<u64, u8>,
+
     /// Decoded blocks, by entry PC.
     pub block_cache: crate::block_cache::BlockCache,
 
@@ -441,6 +477,11 @@ pub struct SymBranch {
     /// Target if we inverted the condition (if false it would be rel_idx, if true it would be fallback rel_idx)
     pub alt_rel_idx: Option<usize>,
     pub alt_addr: Option<u64>,
+    /// Concrete candidate targets for a symbolic indirect branch/call/return.
+    /// Empty for a conditional branch.
+    pub indirect_targets: Vec<u64>,
+    /// The symbolic target expression node for an indirect branch.
+    pub target_node: Option<fission_solver::ast::SymNodeId>,
 }
 
 /// How many bytes of runtime state (simulated file buffers, stdin) the
@@ -696,6 +737,8 @@ impl Emulator {
             concolic_stop_on_branch: false,
             vfs: crate::os::vfs::SimVFS::new(),
             solver: fission_solver::Solver::new(),
+            symbolic_address_policy: SymbolicAddressPolicy::default(),
+            symbolic_input_overrides: BTreeMap::new(),
             block_cache: crate::block_cache::BlockCache::new(),
             single_step: false,
             thread_blocks: true,
@@ -1243,6 +1286,42 @@ impl Emulator {
 
     pub fn shadow_mode(&self) -> crate::observe::ShadowMode {
         self.shadow_mode
+    }
+
+    /// Set how symbolic LOAD/STORE addresses are handled. See
+    /// [`SymbolicAddressPolicy`].
+    pub fn set_symbolic_address_policy(&mut self, policy: SymbolicAddressPolicy) {
+        self.symbolic_address_policy = policy;
+    }
+
+    pub fn symbolic_address_policy(&self) -> SymbolicAddressPolicy {
+        self.symbolic_address_policy
+    }
+
+    pub(crate) fn symbolic_address_limit(&self) -> Option<usize> {
+        match self.symbolic_address_policy {
+            SymbolicAddressPolicy::ConcreteFallback => None,
+            SymbolicAddressPolicy::Concretize { max_targets } if max_targets > 0 => {
+                Some(max_targets)
+            }
+            SymbolicAddressPolicy::Concretize { .. } => None,
+        }
+    }
+
+    /// Install per-address concrete input values used during a concolic
+    /// replay. Returns the number of override bytes installed.
+    pub fn set_symbolic_input_overrides(&mut self, overrides: BTreeMap<u64, u8>) -> usize {
+        let count = overrides.len();
+        self.symbolic_input_overrides = overrides;
+        count
+    }
+
+    pub fn clear_symbolic_input_overrides(&mut self) {
+        self.symbolic_input_overrides.clear();
+    }
+
+    pub(crate) fn symbolic_input_override(&self, addr: u64) -> Option<u8> {
+        self.symbolic_input_overrides.get(&addr).copied()
     }
 
     /// Restore a machine-state checkpoint that carries no full guest-runtime
@@ -4177,6 +4256,67 @@ impl Emulator {
     pub fn write_return_val(&mut self, value: u64) -> Result<()> {
         let reg = self.arch.cc.return_reg();
         self.write_register_u64(reg, value)
+    }
+
+    /// Write the return register and attach a symbolic expression to all of
+    /// its bytes (symbolic shadow mode only). The concrete `value` must be
+    /// the concrete evaluation of `expr`; this keeps the HLE result coherent
+    /// for both concrete and symbolic readers.
+    pub fn write_return_val_symbolic(
+        &mut self,
+        value: u64,
+        expr: fission_solver::SymExpr,
+    ) -> Result<()> {
+        self.write_return_val(value)?;
+        if !matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic) {
+            return Ok(());
+        }
+        let reg = self.arch.cc.return_reg();
+        let (space, offset, size) = self.register_location(reg)?;
+        let width = crate::bit_width_from_byte_size(size);
+        let current = expr.get_bit_width();
+        let expr = if current == width {
+            expr
+        } else if current < width {
+            fission_solver::SymExpr::Concat(
+                Box::new(fission_solver::SymExpr::new_const(0, width - current)),
+                Box::new(expr),
+            )
+        } else {
+            fission_solver::SymExpr::Extract {
+                expr: Box::new(expr),
+                lsb: 0,
+                size: width,
+            }
+        };
+        let node = self.solver.register_node(expr);
+        for i in 0..u64::from(size) {
+            self.state.set_shadow_memory(space, offset + i, node);
+        }
+        Ok(())
+    }
+
+    /// Mark an arbitrary guest RAM range as symbolic.
+    ///
+    /// Each byte gets a fresh 8-bit solver variable named
+    /// `{prefix}_{address}`. Returns the number of bytes marked. This is the
+    /// general source API behind stdin; callers can mark loaded argv/file
+    /// buffers too (see `sandbox --sym-range`).
+    pub fn symbolize_range(&mut self, addr: u64, len: usize, prefix: &str) -> usize {
+        if matches!(self.shadow_mode, crate::observe::ShadowMode::Taint) || len == 0 {
+            return 0;
+        }
+        let ram = self.state.ram_space();
+        let mut marked = 0usize;
+        for i in 0..len {
+            let Some(at) = addr.checked_add(i as u64) else {
+                break;
+            };
+            let node = self.solver.register_var(format!("{prefix}_{at}"), 8);
+            self.state.set_shadow_memory(ram, at, node);
+            marked += 1;
+        }
+        marked
     }
 
     /// Simulate a function return: restore PC from the return address

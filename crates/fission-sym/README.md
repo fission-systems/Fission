@@ -6,16 +6,55 @@ Concolic path exploration over Fission's P-Code emulator.
 
 - `manager`: `SimulationManager` (also exported as `SymbolicExecutor`), the
   stash-based path-forking driver, path feasibility checks (`Sat` / `Unsat` /
-  `Unknown`), and solved-input extraction.
+  `Unknown`), per-fork solver-model replay, solved-input extraction, and
+  outcome/reason counters.
 - `state`: `SimState` and `SimStateHistory`, the exploration state that pairs
-  path constraints with the emulator's full checkpoint.
-- `exploration`: `ExplorationTechnique`, `DFS` and `DirectedSearch`
-  (`--find` / `--avoid`).
+  path constraints with the emulator's full checkpoint, plus identical-state
+  merging (`merge_identical`).
+- `exploration`: `ExplorationTechnique`, `DFS`, `DirectedSearch`
+  (`--find` / `--avoid`), `LengthLimiter` (hard per-path instruction budget
+  enforced while installed), `LoopSeer`, `StateMerger` (full guest-state
+  exact equality, invalidates merged branch history), `Veritesting` (bounded
+  eager-merge experiment; `max_steps` bounds merge rounds, not full static
+  veritesting) and `Spiller` (in-memory active-state cap).
 
 `fission-emulator` owns the execution semantics (`shadow_ops`, interpreter
-symbolic propagation, OS HLE input marking) and the full guest-state
-checkpoint primitive (`fission_emulator::ConcolicPathState` /
-`GuestRuntimeState`). This crate only drives exploration over that engine.
+symbolic propagation, OS HLE input marking, symbolic HLE return values, the
+symbolic-address concretization policy, and symbolic indirect-target
+enumeration) and the full guest-state checkpoint primitive
+(`fission_emulator::ConcolicPathState` / `GuestRuntimeState`). This crate
+only drives exploration over that engine.
+
+## Rust API highlights
+
+```rust
+let mut manager = fission_sym::SymbolicExecutor::new(emu)
+    .with_max_steps(32);
+manager.emu.set_symbolic_address_policy(
+    fission_emulator::SymbolicAddressPolicy::Concretize { max_targets: 16 },
+);
+manager.use_technique(Box::new(fission_sym::exploration::LengthLimiter::new(10_000)));
+manager.use_technique(Box::new(fission_sym::exploration::LoopSeer::new(4)));
+manager.explore()?;
+let report = manager.report(64); // includes reasons/replay_successes/replay_fallbacks
+```
+
+Each feasible fork is solved and then replayed from the pre-step checkpoint
+with the model bytes installed (preserving symbolic shadow). If replay does
+not reproduce the expected branch side/target, the forced-PC state is marked
+`replay_verified = false` and parked in the `unverified` stash — it is never
+explored or reported as `found` (fail-closed). The event is counted in
+`replay_fallbacks` / `reasons`, and `report.unverified` lists parked states.
+States whose `emu.run()` fails are parked in `errored` rather than
+`deadended`.
+
+## Symbolic input options
+
+- `sandbox --sym-explore`: stdin is symbolic (64 KiB cap).
+- `sandbox --sym-explore --sym-argv`: Linux ELF `argv[1..]` strings are
+  symbolic.
+- `sandbox --sym-explore --sym-range ADDR:SIZE` (repeatable): mark a loaded
+  guest range symbolic, e.g. a file buffer at a known address.
 
 ## Migration from `fission_emulator::sym`
 
