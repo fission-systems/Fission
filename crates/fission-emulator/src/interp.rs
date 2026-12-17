@@ -26,7 +26,7 @@ use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
 use crate::block::{GuestInsn, remap_relative_branches};
 use crate::core::{Emulator, GuestTrap};
-use crate::pcode::eval::{Evaluator, StepResult};
+use crate::pcode::eval::{CpoolContext, Evaluator, StepResult};
 
 /// How a block stopped.
 pub enum InterpExit {
@@ -709,6 +709,9 @@ impl Emulator {
             self.read_register_u64("C1")?;
             return Ok(Some(FpEnvironment::new(domain, control, status)?));
         }
+        if x86 {
+            self.refuse_daz_on_unmodelled_sse_input(op)?;
+        }
         let ieee_size = |size| matches!(size, 4 | 8) || (arm && size == 2);
         if !(x86 || arm) || !ieee_size(out.size) {
             return Ok(None);
@@ -745,6 +748,40 @@ impl Emulator {
             "symbolic FP dynamic rounding not implemented"
         );
         Ok(Some(env))
+    }
+
+    /// MXCSR.DAZ for the p-code FP ops that do not take an [`FpEnvironment`]:
+    /// the compares behind `(U)COMISS`/`CMPSS` and the roundings behind
+    /// `CVT(T)SS2SI`/`ROUNDSS`. Under DAZ a denormal source reads as zero, which
+    /// changes their answer (`ceil` of a positive denormal is 1, of zero 0), and
+    /// these ops are evaluated without it. Refuse rather than answer for the
+    /// unflushed operand. Without DAZ, or with no denormal input, they are exact.
+    fn refuse_daz_on_unmodelled_sse_input(&mut self, op: &PcodeOp) -> anyhow::Result<()> {
+        if !matches!(
+            op.opcode,
+            PcodeOpcode::FloatEqual
+                | PcodeOpcode::FloatNotEqual
+                | PcodeOpcode::FloatLess
+                | PcodeOpcode::FloatLessEqual
+                | PcodeOpcode::FloatTrunc
+                | PcodeOpcode::FloatCeil
+                | PcodeOpcode::FloatFloor
+                | PcodeOpcode::FloatRound
+        ) {
+            return Ok(());
+        }
+        if self.read_register_u64("MXCSR")? & (1 << 6) == 0 {
+            return Ok(());
+        }
+        for input in op.inputs.iter().filter(|vn| matches!(vn.size, 4 | 8)) {
+            let bits = u128::from(self.varnode_value(input));
+            anyhow::ensure!(
+                !crate::fp_environment::is_subnormal(input.size, bits),
+                "MXCSR DAZ on a denormal {:?} operand not implemented",
+                op.opcode
+            );
+        }
+        Ok(())
     }
 
     /// Run one translation block by interpreting its p-code.
@@ -1047,12 +1084,24 @@ impl Emulator {
                     (c1_offset, c1_size),
                 ]);
             }
+            // Only a `CPOOLREF` reads the pool; the hot path pays nothing.
+            let cpool = if op.opcode == PcodeOpcode::CPoolRef {
+                self.binary
+                    .sleigh_language_id()
+                    .map(|language_id| CpoolContext {
+                        language_id,
+                        records: &self.binary.pool_records,
+                    })
+            } else {
+                None
+            };
             let (step, unimplemented, fp_status) = {
                 let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
                     .with_nan_policy(self.arch.nan_policy)
                     .with_default_nan(self.arch.default_nan)
                     .with_trunc_overflow(self.arch.trunc_overflow)
-                    .with_float_arithmetic(self.arch.float_arithmetic);
+                    .with_float_arithmetic(self.arch.float_arithmetic)
+                    .with_cpool(cpool);
                 evaluator.fp_environment = fp_env;
                 let step = if facts.wide {
                     evaluator.step(op)?
@@ -1141,6 +1190,13 @@ impl Emulator {
                             .map_or(0, |next| next.wrapping_sub(site) as u32);
                         self.notify_indirect(site, site_len, addr, kind);
                     }
+                    if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+                        let site = self.current_instruction_pc();
+                        let return_address = self.current_instruction_fallthrough();
+                        self.note_call(site, return_address, addr);
+                    } else {
+                        self.note_transfer(addr);
+                    }
                     if self.halt_requested {
                         return Ok(InterpExit::Halt);
                     }
@@ -1215,6 +1271,7 @@ impl Emulator {
                         }
                         idx = rel;
                     } else if let Some(addr) = true_addr {
+                        self.note_transfer(addr);
                         return Ok(InterpExit::Branch(addr));
                     } else {
                         bail!(
@@ -1327,6 +1384,21 @@ impl Emulator {
             }
             .into());
         }
+        if userop_name == "x87CheckPending" {
+            anyhow::ensure!(
+                self.arch.name.starts_with("x86:") && input_vals.is_empty() && output_size == 0,
+                "invalid x87 pending-exception userop"
+            );
+            let status = self.read_register_u64("FPUStatusWord")? as u16;
+            if status & 0x80 != 0 {
+                return Err(GuestTrap::X87FloatingPoint {
+                    pc: self.current_instruction_pc(),
+                    status,
+                }
+                .into());
+            }
+            return Ok(());
+        }
         self.callother_result = 0;
         let os = std::sync::Arc::clone(&self.os);
         let result = if crate::os::env::is_syscall_userop(&userop_name) {
@@ -1360,6 +1432,11 @@ impl Emulator {
             }
             HleResult::JumpTo(pc) => self.pc_override = Some(pc),
             HleResult::Continue => {}
+            // Only an import dispatch answers this; a syscall or userop that
+            // did would leave the instruction half-run, so it is an error.
+            HleResult::Unimplemented(name) => {
+                anyhow::bail!("no handler for `{name}` in {userop_name}")
+            }
         }
         Ok(())
     }
@@ -1655,7 +1732,7 @@ mod tests {
 
     fn test_emulator() -> Emulator {
         let path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
         let binary = LoadedBinary::from_file(&path).expect("load test ELF");
         let mut state = MachineState::new();
         crate::os::linux::loader::load_elf(&mut state, &binary).expect("load ELF");

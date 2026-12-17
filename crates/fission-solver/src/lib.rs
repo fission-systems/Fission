@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 pub mod aig;
+pub mod arith;
 pub mod ast;
 pub mod cnf;
 pub mod oracle;

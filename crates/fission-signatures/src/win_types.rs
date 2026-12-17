@@ -363,7 +363,7 @@ impl WindowsStructures {
 
     fn load() -> Result<Self, WinTypesError> {
         // The packed corpus is the merge of all six JSON sources, done once by
-        // scripts/pack_structures.py. When it is there the sources are not
+        // `repack_signatures pack-structures`. When it is there the sources are not
         // (they live in the unshipped `utils/source/`), so this is the normal
         // path and the JSON merge below is the fallback for a source tree.
         if let Some(packed) = PackedStructures::open() {
@@ -409,7 +409,7 @@ impl WindowsStructures {
         }
 
         // phnt_structures.json is computed (not looked up) from System
-        // Informer's phnt C headers by scripts/phnt_extract_structs.py,
+        // Informer's phnt C headers by `repack_signatures phnt-structs`,
         // which independently applies MSVC's struct-layout algorithm to
         // undocumented NT structs the win32 corpus above doesn't have.
         // Merged additive-only: a handful of names that DO already exist in
@@ -426,8 +426,8 @@ impl WindowsStructures {
         // windows_vs12_structures.json / generic_clib_structures.json /
         // mac_osx_structures.json are computed from Ghidra's OWN bundled
         // .gdt archives (Ghidra/Features/Base/data/typeinfo/{win32,generic,
-        // mac_10.9}/) via scripts/gdt_extract_structs.py +
-        // scripts/merge_gdt_struct_widths.py -- struct/composite data this
+        // mac_10.9}/) via `repack_signatures gdt-structs` +
+        // `repack_signatures merge-struct-widths` -- struct/composite data this
         // corpus never mined despite shipping right next to it. Confirmed
         // >94% net-new against the existing win32 corpus (e.g. 5,187 of
         // windows_vs12's 5,500 structs have no prior entry at all) with the
@@ -452,10 +452,12 @@ impl WindowsStructures {
         }
         if let Some(mac_json) = try_read_mac_typeinfo_json("mac_osx_structures.json") {
             // mac_osx.gdt has no 64-bit sibling archive (a legacy Mac OS X
-            // 10.9-era 32-bit-only source) -- these entries carry size_64=0
-            // (see scripts/gdt_extract_structs.py's caller for this file),
+            // 10.9-era 32-bit-only source) -- these entries carry size_64=0,
             // which candidate_struct_name/infer_struct_name_from_offsets
-            // already treat as "never matches" rather than a wrong guess.
+            // already treat as "never matches" rather than a wrong guess. The
+            // step that zeroed the 64-bit fields is unrecorded: `repack_signatures
+            // gdt-structs mac_osx.gdt` writes size_64 = size_32, so its output
+            // needs size_64/offset_64 cleared before it matches the shipped records.
             merge_json_struct_defs(&mut structures, "mac_osx_structures.json", &mac_json, false);
         }
 
@@ -539,7 +541,7 @@ mod tests {
         // windows_vs12_structures.json: net-new (not in the existing win32
         // corpus) struct pulled from Ghidra's own windows_vs12_{32,64}.gdt.
         assert!(ws.get("PPM_WMI_PERF_STATE").is_some());
-        // scripts/gdt_extract_structs.py also emits typedef aliases (not
+        // `repack_signatures gdt-structs` also emits typedef aliases (not
         // just the Composite tag name) -- ACTCTX/tagACTCTXA/tagACTCTXW are
         // all net-new (not in the pre-existing win32 corpus) and must
         // resolve to the same layout regardless of which name is used.

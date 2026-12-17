@@ -47,7 +47,7 @@ mod tests {
 
     fn aarch64_emulator() -> Emulator {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/aarch64_control_flow.elf");
+            .join("fixtures/aarch64_control_flow.elf");
         let binary = LoadedBinary::from_file(&path).expect("load test ELF");
         let mut state = MachineState::new();
         let info = crate::os::linux::loader::load_elf(&mut state, &binary).expect("ELF");

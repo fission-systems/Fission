@@ -12,6 +12,8 @@ pub struct ProgramSnapshot {
     pub(super) functions: Vec<FunctionRecord>,
     pub(super) symbols: Vec<SymbolRecord>,
     pub(super) relocations: Vec<RelocationRecord>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) constant_pool: Vec<ConstantPoolRecord>,
     #[serde(skip)]
     pub(super) function_intervals: AddressIntervalIndex,
     #[serde(skip)]
@@ -28,6 +30,7 @@ impl PartialEq for ProgramSnapshot {
             && self.functions == other.functions
             && self.symbols == other.symbols
             && self.relocations == other.relocations
+            && self.constant_pool == other.constant_pool
             && self.function_intervals == other.function_intervals
             && self.memory_block_intervals == other.memory_block_intervals
     }
@@ -43,6 +46,8 @@ struct RawProgramSnapshot {
     functions: Vec<FunctionRecord>,
     symbols: Vec<SymbolRecord>,
     relocations: Vec<RelocationRecord>,
+    #[serde(default)]
+    constant_pool: Vec<ConstantPoolRecord>,
 }
 
 impl<'de> serde::Deserialize<'de> for ProgramSnapshot {
@@ -59,6 +64,7 @@ impl<'de> serde::Deserialize<'de> for ProgramSnapshot {
             raw.symbols,
             raw.relocations,
         )
+        .with_constant_pool(raw.constant_pool)
         .build()
         .map_err(serde::de::Error::custom)
     }
@@ -94,6 +100,7 @@ pub struct PartialProgramSnapshot {
     pub(super) functions: Vec<FunctionRecord>,
     pub(super) symbols: Vec<SymbolRecord>,
     pub(super) relocations: Vec<RelocationRecord>,
+    pub(super) constant_pool: Vec<ConstantPoolRecord>,
     pub(super) report: SnapshotIntegrityReport,
 }
 
@@ -122,6 +129,10 @@ impl PartialProgramSnapshot {
         &self.relocations
     }
 
+    pub fn constant_pool(&self) -> &[ConstantPoolRecord] {
+        &self.constant_pool
+    }
+
     pub fn integrity_report(&self) -> &SnapshotIntegrityReport {
         &self.report
     }
@@ -132,6 +143,7 @@ impl PartialProgramSnapshot {
             &self.functions,
             &self.symbols,
             &self.relocations,
+            &self.constant_pool,
         )
     }
 
@@ -144,6 +156,7 @@ impl PartialProgramSnapshot {
             self.symbols.clone(),
             self.relocations.clone(),
         )
+        .with_constant_pool(self.constant_pool.clone())
     }
 }
 
@@ -233,6 +246,7 @@ impl ProgramSnapshot {
             functions: Vec::new(),
             symbols: Vec::new(),
             relocations: Vec::new(),
+            constant_pool: Vec::new(),
             function_intervals: AddressIntervalIndex::default(),
             memory_block_intervals: AddressIntervalIndex::default(),
             program_identity: Arc::new(ProgramViewIdentity::empty()),
@@ -251,7 +265,8 @@ impl ProgramSnapshot {
             self.functions.clone(),
             self.symbols.clone(),
             self.relocations.clone(),
-        );
+        )
+        .with_constant_pool(self.constant_pool.clone());
         builder.project_decision_revision = self.program_identity.project_decision_revision;
         builder.has_project_decisions = self.program_identity.has_project_decisions;
         builder
@@ -464,6 +479,26 @@ impl ProgramSnapshot {
 
     pub fn relocations(&self) -> &[RelocationRecord] {
         &self.relocations
+    }
+
+    /// The constant-pool entries of a bytecode binary, ordered by
+    /// `(space, token)`. Empty for every other format.
+    pub fn constant_pool(&self) -> &[ConstantPoolRecord] {
+        &self.constant_pool
+    }
+
+    /// The pool entry a `cpool` token names in `space`. The table's key is
+    /// unique, so there is at most one.
+    pub fn constant_pool_entry(
+        &self,
+        space: fission_loader::loader::PoolSpace,
+        token: u32,
+    ) -> Option<&ConstantPoolRecord> {
+        let index = self
+            .constant_pool
+            .binary_search_by(|row| (row.space, row.token).cmp(&(space, token)))
+            .ok()?;
+        self.constant_pool.get(index)
     }
 
     pub fn try_from_loaded_binary(binary: &LoadedBinary) -> Result<Self, SnapshotIntegrityReport> {

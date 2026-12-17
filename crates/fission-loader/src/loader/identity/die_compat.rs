@@ -332,14 +332,17 @@ mod tests {
     }
 
     /// The identity lane prepared once per process reports, for every loader
-    /// fixture, what preparing `pe_signatures.json` from scratch reports.
+    /// fixture (the top-level files of `fixtures/`, not the per-format
+    /// subdirectories under it), what preparing `pe_signatures.json` from
+    /// scratch reports.
     #[test]
     fn the_shared_identity_lane_reports_what_a_fresh_one_does() {
         let db = SignatureDatabase::pe_json_only().expect("pe_signatures.json");
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
         let mut paths: Vec<_> = std::fs::read_dir(&dir)
-            .expect("testdata")
-            .map(|entry| entry.expect("testdata entry").path())
+            .expect("fixtures")
+            .map(|entry| entry.expect("fixtures entry").path())
+            .filter(|path| path.is_file())
             .collect();
         paths.sort();
         let (mut loaded, mut matched) = (0, 0);

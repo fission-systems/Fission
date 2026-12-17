@@ -314,6 +314,135 @@ fn store_target_handles_index_lvalue() {
     assert_eq!(val, Some(42));
 }
 
+const PTR_U64: NirType = NirType::Int {
+    bits: 64,
+    signed: false,
+};
+
+fn narrow_ty() -> NirType {
+    PTR_U64
+}
+
+fn u128_ty() -> NirType {
+    NirType::Int {
+        bits: 128,
+        signed: false,
+    }
+}
+
+/// A value is one `i64`, so a 128-bit one cannot be held: every operation on
+/// it used to keep the low eight bytes and carry on, and a body that stored
+/// a wide value then read as a divergence from a machine that wrote all
+/// sixteen bytes (#1964). It is "cannot check this" instead.
+#[test]
+fn a_value_wider_than_sixty_four_bits_is_refused_not_truncated() {
+    let ret = |expr| vec![HirStmt::Return(Some(expr), Default::default())];
+    let wide_const = HirExpr::Cast {
+        ty: u128_ty(),
+        expr: Box::new(u32_const(7)),
+    };
+    let err = interpret_hir(&ret(wide_const.clone()), &[], &[], &[]).unwrap_err();
+    assert!(err.to_string().contains("wider than 64 bits"), "{err}");
+
+    // Through memory: the store writes a wide value, the load reads one.
+    let locals = vec![NirBinding {
+        name: "p".to_string(),
+        ty: NirType::Ptr(Box::new(u128_ty())),
+        surface_type_name: None,
+        origin: None,
+        initializer: Some(HirExpr::Const(
+            0x1000,
+            NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+        )),
+    }];
+    let store = HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Deref {
+            ptr: Box::new(HirExpr::Var("p".to_string())),
+            ty: u128_ty(),
+        },
+        rhs: wide_const,
+    };
+    let err = interpret_hir(
+        &[
+            store,
+            HirStmt::Return(Some(u32_const(0)), Default::default()),
+        ],
+        &[],
+        &locals,
+        &[],
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("wider than 64 bits"), "{err}");
+
+    // Positive control: a 64-bit store and load of the same shape is fine.
+    let narrow = HirExpr::Const(
+        7,
+        NirType::Int {
+            bits: 64,
+            signed: false,
+        },
+    );
+    let ok = interpret_hir(
+        &[
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Deref {
+                    ptr: Box::new(HirExpr::Const(0x1000, PTR_U64)),
+                    ty: narrow_ty(),
+                },
+                rhs: narrow,
+            },
+            HirStmt::Return(
+                Some(HirExpr::Load {
+                    ptr: Box::new(HirExpr::Const(0x1000, PTR_U64)),
+                    ty: narrow_ty(),
+                }),
+                Default::default(),
+            ),
+        ],
+        &[],
+        &[],
+        &[],
+    )
+    .expect("interpret");
+    assert_eq!(ok, Some(7));
+}
+
+/// Declaring a wide parameter is not itself the problem; reading it is.
+#[test]
+fn a_wide_parameter_the_body_never_reads_does_not_stop_the_run() {
+    let params = vec![NirBinding {
+        name: "w".to_string(),
+        ty: u128_ty(),
+        surface_type_name: None,
+        origin: None,
+        initializer: None,
+    }];
+    let unused = interpret_hir(
+        &[HirStmt::Return(Some(u32_const(3)), Default::default())],
+        &params,
+        &[],
+        &[9],
+    )
+    .expect("interpret");
+    assert_eq!(unused, Some(3));
+    let err = interpret_hir(
+        &[HirStmt::Return(
+            Some(HirExpr::Var("w".to_string())),
+            Default::default(),
+        )],
+        &params,
+        &[],
+        &[9],
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("wider than 64 bits"), "{err}");
+}
+
 #[test]
 fn store_target_handles_field_access_lvalue() {
     // Allocate address 0x2000 into a local pointer `st`.
@@ -359,4 +488,33 @@ fn store_target_handles_field_access_lvalue() {
     ];
     let val = interpret_hir(&body, &[], &locals, &[]).expect("interpret");
     assert_eq!(val, Some(99));
+}
+
+/// The guard reads the type's width, not its kind: a typed-tier store of an
+/// 80-bit `long double` is refused as too wide for one scalar value before
+/// anything tries to convert it, the same as a 128-bit integer (#2424).
+#[test]
+fn a_wide_non_integer_store_is_refused_by_its_width() {
+    use fission_midend_core::ir::HirFunction;
+    let long_double = NirType::Float { bits: 80 };
+    let function = HirFunction {
+        return_type: NirType::Int {
+            bits: 32,
+            signed: false,
+        },
+        body: vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Deref {
+                    ptr: Box::new(HirExpr::Const(0x1000, PTR_U64)),
+                    ty: long_double,
+                },
+                rhs: u32_const(0),
+            },
+            HirStmt::Return(Some(u32_const(0)), Default::default()),
+        ],
+        ..Default::default()
+    };
+    let err = hir::run_typed_scalar(&function, &[], &World::default()).unwrap_err();
+    assert!(err.to_string().contains("wider than 64 bits"), "{err}");
 }

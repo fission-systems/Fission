@@ -9,7 +9,7 @@ fn decompile(function: &str) -> String {
 
 fn decompile_fixture(fixture: &str, function: &str) -> String {
     let binary = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-sleigh/testdata")
+        .join("../fission-sleigh/fixtures")
         .join(fixture);
     let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
         .args(["decomp"])
@@ -91,7 +91,8 @@ fn switch_selector_and_cases(code: &str) -> (String, Vec<(String, String)>) {
 /// At -O0 on PE x64 the index is spilled to the rsp frame and reloaded
 /// (`mov rax, [rsp]`) in the block that loads the relative table, so the
 /// block's own lowering shows the dispatch as a variable. The switch must still
-/// be on the index, with the table's slot numbers as case values: not on the
+/// be on the index (directly or through a widening local initialized from it),
+/// with the table's slot numbers as case values: not on the
 /// jump target (every label would then be a successor ordinal of an address),
 /// and not on a read through a stack pointer nothing assigns.
 #[test]
@@ -102,7 +103,12 @@ fn a_relative_table_indexed_from_a_stack_reload_switches_on_the_index() {
     // `swa`: `switch (x)` over 0..=5, returning 11, 22, ... 66.
     let code = decompile_fixture(fixture, "0x140001000");
     let (selector, cases) = switch_selector_and_cases(&code);
-    assert_eq!(selector, "param_1", "{code}");
+    assert!(
+        selector == "param_1"
+            || (selector.starts_with("local_")
+                && code.contains(&format!("{selector} = (unsigned long long)(uint)param_1;"))),
+        "the selector must be the argument index or its widening local:\n{code}"
+    );
     for (slot, value) in [
         ("1", "22"),
         ("2", "33"),

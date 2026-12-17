@@ -193,7 +193,7 @@ the exact native fault. Both can start from the same capture moment.
    not export) stops the run with the reason; a name that is not a file, not
    in the snapshot and not a system DLL fails the load with
    `ERROR_MOD_NOT_FOUND`, as on a machine without the file. Tested on
-   fixtures built from source (`crates/fission-fuzz/testdata/src/winsnap_*.c`),
+   fixtures built from source (`crates/fission-fuzz/fixtures/src/winsnap_*.c`),
    not on the proprietary chain: **the 12/80 figure was not re-measured**
    (the snapshot and filter files of the original run were no longer
    available to this change), so what the loader does to that count is
@@ -255,7 +255,7 @@ All **MEASURED** unless marked.
   run ends at the store (`MemoryFault` at the `movl $1,(%eax)`, `last_return`
   `None`), pinned by
   `a_fault_under_an_seh_handler_is_first_chance_not_delivered` in
-  `crates/fission-fuzz/tests/winsnap.rs`. The test says it is a measurement:
+  `crates/fission-fuzz/tests/integration/winsnap.rs`. The test says it is a measurement:
   the day delivery lands it changes on purpose.
 - **Does the evaluation target need it?** No evidence that it does. The
   differential in §3 has no row where the native run returned and the
@@ -332,7 +332,7 @@ target/quick-release/examples/winsnap replay --minidump app.dmp --filespec 0x<ad
   --files siblings/ --input sample.ext
 
 # the test fixture: built from source, no Windows machine
-crates/fission-fuzz/testdata/src/build_winsnap.sh
+crates/fission-fuzz/fixtures/src/build_winsnap.sh
 ```
 
 `FISSION_WINSNAP_TRACE=1` prints every modelled API call with its first six

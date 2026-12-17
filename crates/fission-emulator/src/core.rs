@@ -26,6 +26,10 @@ pub const MAX_TAINT_MARKED_BYTES: u64 = 4 << 20;
 /// guest is told `EINTR`.
 pub(crate) const HOST_STDIN_EINTR_RETRIES: usize = 16;
 
+/// Most bytes of host stdin the TTD log keeps. Past it the log stops and a
+/// seek that would need the rest is refused, not guessed.
+pub(crate) const HOST_STDIN_LOG_LIMIT: usize = 16 << 20;
+
 /// Why a read from host standard input transferred nothing, and the Linux
 /// `errno` a guest `read(2)` reports for it.
 ///
@@ -144,10 +148,20 @@ pub struct Emulator {
     /// purpose, because a real terminal cannot be made to return `EINTR` or
     /// `EIO` on demand.
     pub(crate) host_stdin_reader: Option<Box<dyn std::io::Read + Send>>,
-    /// Bytes the guest has taken from host standard input. A host stream cannot
-    /// be rewound, so a TTD seek that would replay a read that already
-    /// consumed host bytes is refused (see [`Emulator::ttd_seek`]).
+    /// Bytes the guest has taken from host standard input: with
+    /// [`Self::host_stdin_outcomes`], where the guest is in the stream.
     pub(crate) host_stdin_consumed: u64,
+    /// Host stdin reads that returned no bytes (end of file or a failure).
+    pub(crate) host_stdin_outcomes: u64,
+    /// What host stdin returned, kept while TTD records so a seek can feed a
+    /// replay the same reads instead of asking a stream that cannot be
+    /// rewound. A seek the log does not cover is refused
+    /// ([`TtdSeekRefused::HostStdinNotLogged`]).
+    pub(crate) host_stdin_log: fission_ttd::trace::StdinLog,
+    /// Whether reads are logged and replayed from the log. Set by
+    /// [`Emulator::with_ttd`]; unlike `ttd_snapshot_interval` it stays on
+    /// while a seek re-executes.
+    host_stdin_log_enabled: bool,
 
     /// TTD (Time-Travel Debugging) recorder.
     pub ttd: TTDRecorder,
@@ -176,6 +190,16 @@ pub struct Emulator {
     /// there would be a machine no straight run has (`ttd_run_forward_to`
     /// refuses the seek instead).
     ttd_seek_run: bool,
+    /// Set while a seek replays steps the timeline already executed (up to
+    /// [`Self::ttd_furthest_step`]; see [`Self::ttd_advance_to`]).
+    /// Breakpoints and watchpoints do not stop such a replay: what it passes
+    /// already ran.
+    ttd_replaying: bool,
+    /// The furthest step this machine's timeline has executed to: raised by
+    /// every run that is not a seek's replay, lowered to the current step
+    /// when the recorded future is discarded (a hand change). A seek replays
+    /// up to it as history and runs past it anew.
+    ttd_furthest_step: u64,
     /// Consecutive zero-instruction HLE dispatches a seek tolerates once its
     /// budget is spent (default [`SEEK_SETTLE_DISPATCH_LIMIT`]).
     pub seek_settle_dispatch_limit: u64,
@@ -201,6 +225,11 @@ pub struct Emulator {
     /// Command-line tools that use stdout for a machine protocol disable this
     /// and surface guest output through their structured event channel instead.
     host_stdout: bool,
+
+    /// Set while [`Self::reverse_continue`] replays the recording: the guest's
+    /// output then goes to the VFS only (a seek puts that back), never echoed
+    /// to the host a second time.
+    pub(crate) replay_quiet: bool,
 
     /// The Virtual File System.
     pub vfs: crate::os::vfs::SimVFS,
@@ -229,11 +258,29 @@ pub struct Emulator {
     /// use so a run that never needs one never pays for it.
     pub(crate) scratch: Option<(u64, u64)>,
 
+    /// Guest address of the single `errno` cell, allocated on first use by
+    /// [`Self::errno_address`]. Captured with the guest runtime state so a
+    /// TTD seek keeps the same address.
+    pub(crate) errno_cell: Option<u64>,
+
+    /// Guest address of the block holding the Linux standard-stream `FILE`
+    /// objects, allocated by [`crate::os::linux::LinuxStdio`]. Captured with
+    /// the guest runtime state like `errno_cell`.
+    pub(crate) stdio_block: Option<u64>,
+
+    /// The shadow call stack ([`crate::call_stack`]). Captured with the
+    /// guest runtime state, so a TTD seek restores it.
+    pub(crate) call_stack: crate::call_stack::CallStack,
+
     /// Memory ranges the run loop stops on. See [`Self::set_watchpoint`].
     watchpoints: Vec<Watchpoint>,
     /// The access that tripped a watchpoint, waiting for the run loop to see
     /// it. Set inside a block, which runs to its end before the loop looks.
     watch_hit: Option<WatchHit>,
+    /// While an HLE stub runs: the index in `call_stack` of the frame of the
+    /// guest call that reached it, so a write the stub makes is attributed
+    /// to that call ([`Self::hle_write`]).
+    hle_call_frame: Option<usize>,
     /// The guest instruction currently executing, recorded while a watcher or
     /// taint sink needs its address. A watchpoint asks for provenance, while
     /// taint reporting needs the syscall's exact guest instruction.
@@ -253,6 +300,9 @@ pub struct Emulator {
 
     /// Set by HLE/CallOther when guest requests process exit.
     pub halt_requested: bool,
+    /// Stop at a call to an import no stub answers instead of returning 0
+    /// from it. See [`Self::set_strict_hle`].
+    strict_hle: bool,
     /// Optional allowlist of decoded guest PCs for bounded single-function calls.
     /// When set and non-empty, jumping or returning to a PC outside this set
     /// stops execution before decoding/executing unmodeled memory.
@@ -424,8 +474,9 @@ pub const SEEK_SETTLE_DISPATCH_LIMIT: u64 = 1024;
 ///
 /// Not captured, because it is analysis state and not guest state: the taint
 /// hit log and control scopes, the solver's node history, metrics, observers.
-/// Host standard input cannot be rewound; a seek that would have to replay a
-/// read of it is refused (`host_stdin_consumed`).
+/// Host standard input cannot be rewound: a seek replays it from the TTD
+/// stdin log, and is refused when the log does not hold the reads
+/// (`host_stdin_consumed`, `host_stdin_outcomes`).
 struct TtdRuntimeSnapshot {
     runtime: GuestRuntimeState,
     /// Shared with the previous snapshot while the guest has not touched it.
@@ -622,7 +673,11 @@ impl Emulator {
             host_stdin: false,
             host_stdin_reader: None,
             host_stdin_consumed: 0,
+            host_stdin_outcomes: 0,
+            host_stdin_log: fission_ttd::trace::StdinLog::new(HOST_STDIN_LOG_LIMIT),
+            host_stdin_log_enabled: false,
             host_stdout: true,
+            replay_quiet: false,
             ttd: TTDRecorder::new(),
             ttd_runtime_snapshots: BTreeMap::new(),
             ttd_runtime_buffers: std::collections::HashMap::new(),
@@ -631,6 +686,8 @@ impl Emulator {
             ttd_snapshot_interval: 0,
             ttd_last_snapshot_inst: 0,
             ttd_seek_run: false,
+            ttd_replaying: false,
+            ttd_furthest_step: 0,
             seek_settle_dispatch_limit: SEEK_SETTLE_DISPATCH_LIMIT,
             tick_count: 0,
             tsc_reads: 0,
@@ -644,13 +701,18 @@ impl Emulator {
             thread_blocks: true,
             exit_code: None,
             scratch: None,
+            errno_cell: None,
+            stdio_block: None,
+            call_stack: crate::call_stack::CallStack::default(),
             watchpoints: Vec::new(),
             watch_hit: None,
+            hle_call_frame: None,
             current_insn_pc: 0,
             current_insn_len: 0,
             breakpoints: std::collections::BTreeSet::new(),
             control_reconvergence_cache: std::collections::HashMap::new(),
             halt_requested: false,
+            strict_hle: false,
             allowed_code_pcs: None,
             task_switch_requested: false,
             magic_range,
@@ -686,7 +748,12 @@ impl Emulator {
         // Default SP if no OS image applies one (bare metal): the top of the
         // stack `loader::map_binary_to_state` maps, which is also where the OS
         // images put theirs.
-        let sp_init = crate::loader::default_stack_top(emu.arch.pointer_size == 8);
+        let sp_base = crate::loader::default_stack_top(emu.arch.pointer_size == 8);
+        // A biased ABI (SPARC V9) keeps its frame at `sp + bias`; leave the
+        // register-window save area there below the top of the stack.
+        let sp_init = sp_base
+            .saturating_sub(emu.arch.cc.register_window_save_bytes())
+            .saturating_sub(emu.arch.cc.stack_bias());
         let _ = emu.write_register_u64(emu.arch.sp_reg, sp_init);
 
         // Architectural reset values for ordinary x86 floating-point state.
@@ -697,6 +764,10 @@ impl Emulator {
             }
             if emu.register_location("FPUControlWord").is_ok() {
                 emu.write_register_u64("FPUControlWord", 0x037f)?;
+            }
+            if emu.register_location("FPUTagWord").is_ok() {
+                // x87 reset state: all eight physical registers are empty.
+                emu.write_register_u64("FPUTagWord", 0xffff)?;
             }
         }
         if emu.arch.name.starts_with("AARCH64") {
@@ -840,6 +911,7 @@ impl Emulator {
         }
 
         self.image_info = Some(info);
+        crate::os::linux::LinuxStdio::bind_data_imports(self)?;
         Ok(())
     }
 
@@ -1372,6 +1444,62 @@ impl Emulator {
                 fault.addr
             ));
         }
+        self.deliver_fault_signal(fault, message)
+    }
+
+    /// The fault an instruction fetch at the PC takes: the page there is not
+    /// mapped, or not executable. Only for a guest whose OS delivers fault
+    /// signals, with page faults enforced; elsewhere a fetch from an unmapped
+    /// address stays the decode error it was.
+    fn fetch_fault(&self) -> Option<GuestFault> {
+        use crate::pcode::page_map::{AccessKind, PageFault};
+        if !self.state.enforce_page_faults || !self.os.delivers_fault_signals() {
+            return None;
+        }
+        match self
+            .state
+            .page_map
+            .check_access(self.pc, AccessKind::Execute)
+            .err()?
+        {
+            PageFault::NotMapped { .. } => Some(GuestFault {
+                pc: self.pc,
+                addr: self.pc,
+                access: AccessKind::Execute,
+                mapped: false,
+            }),
+            PageFault::Prot { .. } => Some(GuestFault {
+                pc: self.pc,
+                addr: self.pc,
+                access: AccessKind::Execute,
+                mapped: true,
+            }),
+        }
+    }
+
+    /// Deliver a [`Self::fetch_fault`]: `SIGSEGV`, as for a data access. The
+    /// instruction that branched there retired; nothing at the target did,
+    /// so there is nothing to undo and the PC stays on the target, which is
+    /// also `si_addr`.
+    fn deliver_fetch_fault(&mut self, fault: GuestFault) -> Result<bool> {
+        self.metrics.memory_faults = self.metrics.memory_faults.saturating_add(1);
+        self.metrics.stop_pc = fault.pc;
+        let message = format!(
+            "instruction fetch failed at guest PC 0x{:X}: the page is {}",
+            fault.pc,
+            if fault.mapped {
+                "not executable"
+            } else {
+                "not mapped"
+            }
+        );
+        self.deliver_fault_signal(fault, message)
+    }
+
+    /// Give the guest the `SIGSEGV` for `fault` (or, where its OS delivers
+    /// no fault signals, return the fault as an error). The machine is
+    /// already where the fault leaves it.
+    fn deliver_fault_signal(&mut self, fault: GuestFault, message: String) -> Result<bool> {
         self.last_fault = Some(fault);
         if !self.os.delivers_fault_signals() {
             self.metrics.exit_reason = Some("memory_fault".into());
@@ -1927,6 +2055,12 @@ impl Emulator {
     /// Only RAM: a register access is not what an observer asking about
     /// "memory" means, and every p-code op touches registers.
     pub(crate) fn notify_mem(&mut self, addr: u64, size: u32, write: bool, value: u64) {
+        self.notify_mem_from(addr, size, write, value, false);
+    }
+
+    /// [`Self::notify_mem`], for an access the guest's code made
+    /// (`from_hle == false`) or an HLE stub made on its behalf.
+    fn notify_mem_from(&mut self, addr: u64, size: u32, write: bool, value: u64, from_hle: bool) {
         if !self.watchpoints.is_empty() && self.watch_hit.is_none() {
             let end = addr.saturating_add(u64::from(size));
             if let Some(watch) = self.watchpoints.iter().find(|w| {
@@ -1934,20 +2068,53 @@ impl Emulator {
                     && addr < w.start.saturating_add(w.len)
                     && w.start < end
             }) {
+                let watch = *watch;
+                // A stub has no instruction of its own: the call that entered
+                // it is what a person reads as "who wrote this".
+                let call = from_hle
+                    .then(|| self.hle_call_frame)
+                    .flatten()
+                    .and_then(|index| self.call_stack.frames().get(index))
+                    .map(|frame| (frame.call_site, frame.procedure.clone()));
+                let (pc, procedure) = call.unwrap_or((self.current_insn_pc, None));
                 self.watch_hit = Some(WatchHit {
                     address: addr,
                     size,
                     write,
                     value,
-                    pc: self.current_insn_pc,
+                    pc,
+                    procedure,
                     step: self.inst_count,
-                    watch: *watch,
+                    watch,
                 });
             }
         }
         for o in &mut self.observers {
             o.on_mem(addr, size, write, value);
         }
+    }
+
+    /// Write `bytes` to guest RAM at `addr` on the guest's behalf, as an HLE
+    /// stub or syscall does (`strcpy`'s destination, `read`'s buffer,
+    /// `errno`), and report it like a store the guest made: a watchpoint the
+    /// range overlaps trips, attributed to the guest call that entered the
+    /// stub, and memory observers see it. The reported value is the first
+    /// eight (or fewer) bytes, little-endian.
+    ///
+    /// Every guest-visible write in `os/` goes through here. Memory the
+    /// loader or the emulator itself fills, outside anything the program
+    /// asked for, uses [`MachineState::write_ram_unwatched`] instead.
+    pub fn hle_write(&mut self, addr: u64, bytes: &[u8]) -> Result<()> {
+        let ram = self.state.ram_space();
+        self.state.write_space(ram, addr, bytes)?;
+        if self.observe.mem && !bytes.is_empty() {
+            let mut first = [0u8; 8];
+            let n = bytes.len().min(8);
+            first[..n].copy_from_slice(&bytes[..n]);
+            let size = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+            self.notify_mem_from(addr, size, true, u64::from_le_bytes(first), true);
+        }
+        Ok(())
     }
 
     pub(crate) fn next_behavior_event_id(&mut self) -> u64 {
@@ -2075,9 +2242,23 @@ impl Emulator {
             0
         };
 
+        // The call that reached this stub (directly or through a PLT jump)
+        // left the stack pointer where it still is: that frame is the stub's.
+        let stub_frame = if func_name == "syscall" {
+            None
+        } else {
+            let sp = self.read_stack_pointer();
+            self.call_stack.enter_stub(sp, func_name)
+        };
+
         let hle_misses_before = self.metrics.hle_miss_count(func_name);
         let os_ref = Arc::clone(&self.os);
+        let outer_call_frame = std::mem::replace(&mut self.hle_call_frame, stub_frame);
         let result = os_ref.dispatch_hle(self, func_name);
+        self.hle_call_frame = outer_call_frame;
+        if let Ok(HleResult::JumpTo(target)) = &result {
+            self.note_stub_jump(stub_frame, *target);
+        }
 
         if observe_hle && event_id != 0 {
             let hle_missed = self.metrics.hle_miss_count(func_name) > hle_misses_before;
@@ -2098,11 +2279,30 @@ impl Emulator {
                 Ok(HleResult::Halt(code)) => crate::observe::CallOutcome::halted(*code),
                 Ok(HleResult::Schedule) => crate::observe::CallOutcome::blocked(None),
                 Ok(HleResult::Deadlock) => crate::observe::CallOutcome::deadlocked(None),
+                Ok(HleResult::Unimplemented(_)) => crate::observe::CallOutcome::unsupported(
+                    None,
+                    None,
+                    format!("no stub for `{func_name}`; the run stopped before the call"),
+                ),
             };
             self.notify_hle_complete(event_id, task_id, &outcome);
         }
 
         result
+    }
+
+    /// Override the SLEIGH decode context used for subsequent instructions.
+    ///
+    /// Most targets never need this: the loader derives the context from the
+    /// image (for example a stripped Cortex-M image decodes as Thumb). A raw
+    /// image whose language keeps all instruction selection in context bits
+    /// (CIL's loader-painted `ok`/`sd` fields) has no container fact to derive
+    /// them from, so a caller can supply the override explicitly.
+    pub fn set_decode_context(
+        &mut self,
+        context: Option<fission_sleigh::runtime::PackedContextOverride>,
+    ) {
+        self.decode_context = context;
     }
 
     pub fn with_max_inst(mut self, max: Option<u64>) -> Self {
@@ -2149,6 +2349,58 @@ impl Emulator {
     /// to commit and must leave guest memory, shadow memory and the stdin
     /// mock as they were.
     pub(crate) fn read_host_stdin(&mut self, buf: &mut [u8]) -> Result<usize, HostStdinError> {
+        use fission_ttd::trace::{StdinOutcome, StdinPosition, StdinReplay};
+        // Nothing to take, so nothing the stream could say: not an end of file.
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if !self.host_stdin_log_enabled {
+            return self.read_host_stdin_live(buf);
+        }
+        let at = StdinPosition {
+            bytes: self.host_stdin_consumed,
+            outcomes: self.host_stdin_outcomes,
+        };
+        // A replay is fed what the stream returned the first time.
+        match self.host_stdin_log.replay(at, buf.len()) {
+            StdinReplay::Data(data) => {
+                buf[..data.len()].copy_from_slice(data);
+                self.host_stdin_consumed += data.len() as u64;
+                return Ok(data.len());
+            }
+            StdinReplay::Outcome(outcome) => {
+                self.host_stdin_outcomes += 1;
+                return match outcome {
+                    StdinOutcome::Eof => Ok(0),
+                    StdinOutcome::Interrupted => Err(HostStdinError::Interrupted),
+                    StdinOutcome::WouldBlock => Err(HostStdinError::WouldBlock),
+                    StdinOutcome::Io => Err(HostStdinError::Io),
+                };
+            }
+            StdinReplay::Live => {}
+        }
+        let result = self.read_host_stdin_live(buf);
+        match &result {
+            Ok(0) => {
+                self.host_stdin_log.record_outcome(at, StdinOutcome::Eof);
+                self.host_stdin_outcomes += 1;
+            }
+            Ok(n) => self.host_stdin_log.record_data(at, &buf[..*n]),
+            Err(error) => {
+                let outcome = match error {
+                    HostStdinError::Interrupted => StdinOutcome::Interrupted,
+                    HostStdinError::WouldBlock => StdinOutcome::WouldBlock,
+                    HostStdinError::Io => StdinOutcome::Io,
+                };
+                self.host_stdin_log.record_outcome(at, outcome);
+                self.host_stdin_outcomes += 1;
+            }
+        }
+        result
+    }
+
+    /// One read of the host stream itself, with the retry and errno policy.
+    fn read_host_stdin_live(&mut self, buf: &mut [u8]) -> Result<usize, HostStdinError> {
         let mut interrupted = 0usize;
         loop {
             match self.host_stdin_read_raw(buf) {
@@ -2238,6 +2490,7 @@ impl Emulator {
         if interval > 0 {
             self.ttd.start_recording();
             self.state.tracing_memory = true;
+            self.host_stdin_log_enabled = true;
         }
         self
     }
@@ -2349,6 +2602,24 @@ impl Emulator {
         })
     }
 
+    /// Make a call to an import no stub answers stop the run
+    /// ([`RunOutcome::Unimplemented`]) instead of returning 0 from it.
+    ///
+    /// A debugger turns this on: a value nothing computed, handed to the
+    /// program as if a library had, is a wrong state the user would debug as
+    /// the program's. Off by default, where a run that goes on past the gap
+    /// (and counts it in [`crate::metrics`]'s HLE misses) is the better
+    /// answer. The stop leaves the machine at the import, so resuming
+    /// dispatches it again and stops again.
+    pub fn set_strict_hle(&mut self, on: bool) {
+        self.strict_hle = on;
+    }
+
+    /// Whether [`Self::set_strict_hle`] is on.
+    pub fn strict_hle(&self) -> bool {
+        self.strict_hle
+    }
+
     /// Whether guest stdout should also be echoed to the host process.
     pub fn set_host_stdout_echo(&mut self, enabled: bool) {
         self.host_stdout = enabled;
@@ -2362,7 +2633,7 @@ impl Emulator {
         bytes: &[u8],
     ) -> std::result::Result<usize, crate::os::vfs::VfsError> {
         let written = self.vfs.write(fd, bytes)?;
-        if written > 0 {
+        if written > 0 && !self.replay_quiet {
             match fd {
                 1 if self.host_stdout => print!("{}", String::from_utf8_lossy(&bytes[..written])),
                 2 => eprint!("{}", String::from_utf8_lossy(&bytes[..written])),
@@ -2394,6 +2665,22 @@ impl Emulator {
         let _ = self.guest_write(2, bytes);
     }
 
+    /// Everything the guest has written to its standard output so far.
+    pub fn guest_stdout_bytes(&self) -> Vec<u8> {
+        self.vfs
+            .file_size(1)
+            .and_then(|len| self.vfs.peek(1, 0, len).ok())
+            .unwrap_or_default()
+    }
+
+    /// Everything the guest has written to its standard error so far.
+    pub fn guest_stderr_bytes(&self) -> Vec<u8> {
+        self.vfs
+            .file_size(2)
+            .and_then(|len| self.vfs.peek(2, 0, len).ok())
+            .unwrap_or_default()
+    }
+
     /// Up to `limit` bytes of whatever stands in for standard input: the
     /// mock if there is one, the host's stdin if that was asked for, and
     /// end-of-file otherwise.
@@ -2417,6 +2704,115 @@ impl Emulator {
             // through here and reports the errno.
             Err(_) => Vec::new(),
         }
+    }
+
+    /// The live calls, outermost first ([`crate::call_stack`]).
+    pub fn call_stack(&self) -> &[crate::call_stack::CallFrame] {
+        self.call_stack.frames()
+    }
+
+    /// How many outermost frames [`Self::call_stack`] no longer holds because
+    /// the stack grew past [`crate::call_stack::MAX_CALL_STACK_FRAMES`]. The
+    /// stack's depth is `call_stack().len()` plus this.
+    pub fn call_stack_dropped(&self) -> u64 {
+        self.call_stack.dropped()
+    }
+
+    /// Whether this guest keeps a call's return address in a register (ARM,
+    /// AArch64, RISC-V) rather than on the stack (x86).
+    fn returns_through_link_register(&self) -> bool {
+        self.arch.cc.return_addr_reg().is_some()
+    }
+
+    /// A p-code `CALL`/`CALLIND` at `site` went to `target`.
+    pub(crate) fn note_call(&mut self, site: u64, return_address: u64, target: u64) {
+        let sp_after_call = self.read_stack_pointer();
+        self.call_stack.push(crate::call_stack::CallFrame {
+            callee: target,
+            call_site: site,
+            return_address,
+            sp_after_call,
+            procedure: None,
+            origin: crate::call_stack::FrameOrigin::Call,
+        });
+    }
+
+    /// Control was transferred to `target` other than by a call: a taken
+    /// branch, a return, a stub's simulated return.
+    pub(crate) fn note_transfer(&mut self, target: u64) {
+        // Most taken branches return to no frame: answer those before
+        // reading the stack pointer, which runs on every one of them.
+        if !self.call_stack.may_return_to(target) {
+            return;
+        }
+        let sp = self.read_stack_pointer();
+        let link_register = self.returns_through_link_register();
+        self.call_stack.transfer(target, sp, link_register);
+    }
+
+    /// Where a callee entered now would find its return address: the link
+    /// register (plus the ABI's offset), or the stack slot at the stack
+    /// pointer.
+    fn return_slot(&mut self) -> Option<u64> {
+        match self.arch.cc.return_addr_reg() {
+            Some(reg) => self
+                .read_register_u64(reg)
+                .ok()
+                .map(|link| link.wrapping_add(self.arch.cc.return_addr_offset())),
+            None => {
+                let sp = self.read_stack_pointer();
+                let width = usize::from(self.arch.pointer_size).min(8);
+                let ram = self.state.ram_space();
+                let bytes = self.state.read_space_readonly(ram, sp, width).ok()?;
+                Some(crate::pcode::state::decode_u64(
+                    &bytes,
+                    self.state.spaces_layout.big_endian,
+                ))
+            }
+        }
+    }
+
+    /// An HLE stub (its call's frame `stub_frame`) sent control to `target`.
+    fn note_stub_jump(&mut self, stub_frame: Option<usize>, target: u64) {
+        let sp = self.read_stack_pointer();
+        let return_slot = self.return_slot();
+        let link_register = self.returns_through_link_register();
+        let procedure = (target >= self.magic_range.0 && target < self.magic_range.1)
+            .then(|| self.os.resolve_stub(&self.binary, target))
+            .flatten();
+        let fallback_site = self.current_instruction_pc();
+        self.call_stack.stub_jump(
+            stub_frame,
+            target,
+            sp,
+            return_slot,
+            link_register,
+            fallback_site,
+            procedure,
+        );
+    }
+
+    /// Address of the guest's `errno` cell: one 4-byte, zero-initialised slot
+    /// from the guest heap, allocated on first use and stable afterwards.
+    pub fn errno_address(&mut self) -> Result<u64> {
+        if let Some(address) = self.errno_cell {
+            return Ok(address);
+        }
+        let address = self.heap_alloc(4)?;
+        self.errno_cell = Some(address);
+        self.set_errno(0)?;
+        Ok(address)
+    }
+
+    /// Store `value` in the guest's `errno` cell.
+    pub fn set_errno(&mut self, value: i32) -> Result<()> {
+        let address = self.errno_address()?;
+        let bytes = crate::pcode::state::encode_u64(
+            value as u32 as u64,
+            4,
+            self.state.spaces_layout.big_endian,
+        );
+        self.hle_write(address, &bytes[..4])
     }
 
     /// Guest-visible scratch: `len` writable bytes at an address the guest
@@ -2509,6 +2905,76 @@ impl Emulator {
     #[inline]
     pub fn watch_pending(&self) -> bool {
         self.watch_hit.is_some()
+    }
+
+    /// Replace the recorded watch hit ([`Self::last_watch_hit`]), returning
+    /// the one it held. For [`Self::reverse_continue`], which runs the machine
+    /// and then puts back the hit the user's last stop reported, or names the
+    /// write it landed on.
+    pub(crate) fn replace_watch_hit(&mut self, hit: Option<WatchHit>) -> Option<WatchHit> {
+        std::mem::replace(&mut self.watch_hit, hit)
+    }
+
+    /// Replace the armed watchpoints, returning the old list, without
+    /// touching the observe mask or the block cache. For a caller that puts
+    /// the list back before anything else runs and swaps in a list that
+    /// needs the same instrumentation ([`Self::reverse_continue`]'s
+    /// write-only copy: with at least one watch armed the mask is the same).
+    pub(crate) fn swap_watchpoints(&mut self, watchpoints: Vec<Watchpoint>) -> Vec<Watchpoint> {
+        std::mem::replace(&mut self.watchpoints, watchpoints)
+    }
+
+    /// Run from here to step `end`, the way the recording ran, and collect
+    /// every write to a watched range that `keep` accepts into `hits`, in
+    /// order. Watch and breakpoint stops are resumed, not reported; no
+    /// snapshot is recorded. Stops short of `end` (an exit, an unimplemented
+    /// call, an interrupt) are an error: the replay did not cover the window.
+    ///
+    /// An HLE stub the program counter stands on at `end` is not dispatched:
+    /// its write belongs to step `end`, which [`Self::reverse_continue`]
+    /// collects from the seek that starts the next window.
+    pub(crate) fn replay_collecting_writes(
+        &mut self,
+        end: u64,
+        keep: impl Fn(&WatchHit) -> bool,
+        hits: &mut Vec<WatchHit>,
+    ) -> Result<()> {
+        let saved_max = self.max_inst;
+        let saved_interval = self.ttd_snapshot_interval;
+        self.max_inst = Some(end);
+        self.ttd_snapshot_interval = 0;
+        let result = loop {
+            if self.inst_count >= end {
+                break Ok(());
+            }
+            let outcome = match self.resume() {
+                Ok(outcome) => outcome,
+                Err(error) => break Err(error),
+            };
+            if let Some(hit) = self.watch_hit.take()
+                && hit.write
+                && keep(&hit)
+            {
+                hits.push(hit);
+            }
+            match outcome {
+                // Resuming leaves the breakpoint's address without stopping
+                // there again (`run_inner`'s first iteration).
+                RunOutcome::HitWatchpoint(_) | RunOutcome::HitBreakpoint(_) => {}
+                _ if self.inst_count >= end => break Ok(()),
+                other => {
+                    break Err(anyhow::anyhow!(
+                        "replaying the recording toward step {end} stopped at step {} \
+                         (pc 0x{:X}) with {other:?}; the recording does not replay",
+                        self.inst_count,
+                        self.pc
+                    ));
+                }
+            }
+        };
+        self.max_inst = saved_max;
+        self.ttd_snapshot_interval = saved_interval;
+        result
     }
 
     // ── Breakpoints ─────────────────────────────────────────────────────────
@@ -2839,13 +3305,40 @@ impl Emulator {
     /// from the machine the snapshot was taken of.
     pub fn ttd_discard_future(&mut self) {
         self.ttd.truncate_after(self.inst_count);
+        self.ttd_furthest_step = self.inst_count;
         let inst_count = self.inst_count;
         self.prune_ttd_runtime(0, inst_count);
     }
 
+    /// Bring the machine from the current step to `target_step` on its
+    /// timeline: the part up to the furthest step the timeline has executed
+    /// to ([`Self::ttd_furthest_step`]) is replayed as history, the rest is
+    /// run anew. A target within history is one replay.
+    fn ttd_advance_to(&mut self, target_step: u64) -> Result<RunOutcome> {
+        if target_step <= self.ttd_furthest_step {
+            return self.ttd_run_forward_to(target_step, true);
+        }
+        if self.inst_count < self.ttd_furthest_step {
+            let furthest = self.ttd_furthest_step;
+            self.ttd_run_forward_to(furthest, true)?;
+            // History ended in the program's exit: nothing runs past it.
+            if self.halt_requested {
+                return Err(TtdSeekRefused::BeyondProgramExit {
+                    halt_step: self.inst_count,
+                    target_step,
+                }
+                .into());
+            }
+        }
+        self.ttd_run_forward_to(target_step, false)
+    }
+
     /// Run from the current state until `target_step` instructions have
-    /// retired (or the program stops first), recording as the run loop
-    /// always does.
+    /// retired (or the program stops first). `pause_recording` is for a run
+    /// over steps the timeline has already executed ([`Self::ttd_advance_to`]
+    /// decides): it records no snapshot, and breakpoints and watchpoints do
+    /// not stop it. Without, the run executes anew, recording as the run
+    /// loop always does and stopping where a run would.
     fn ttd_run_forward_to(
         &mut self,
         target_step: u64,
@@ -2878,8 +3371,10 @@ impl Emulator {
         self.halt_requested = false;
         self.sym_stop_requested = false;
         self.ttd_seek_run = true;
+        self.ttd_replaying = pause_recording;
         let result = self.resume();
         self.ttd_seek_run = false;
+        self.ttd_replaying = false;
         self.max_inst = saved_max;
         self.ttd_snapshot_interval = saved_ttd_interval;
         if !self.halt_requested {
@@ -3227,6 +3722,8 @@ impl Emulator {
         let (deltas, shadow_deltas) = self.take_traced_writes();
         self.ttd
             .record_change_at(self.inst_count, regs, 0, deltas, shadow_deltas);
+        // `record_change_at` drops the future past this step.
+        self.ttd_furthest_step = self.inst_count;
         self.record_ttd_runtime_state();
         self.ttd_last_snapshot_inst = self.inst_count;
     }
@@ -3279,6 +3776,13 @@ impl Emulator {
     /// ends the seek at the target with a stub undispatched or a signal
     /// undelivered is [`TtdSeekIncomplete`], not Ok.
     ///
+    /// The steps up to the furthest one the timeline has executed to are
+    /// replayed as history: a watched access or a breakpoint the replay
+    /// passes does not stop it, since neither is a new event. Steps past it
+    /// run anew, recording, and stop where a run would. Watchpoints and
+    /// breakpoints stay set either way. (A hand change discards the future,
+    /// so the furthest step drops to the changed machine's.)
+    ///
     /// A breakpoint, a watchpoint hit or a symbolic-gate stop never ends a
     /// seek with a stub at the target undispatched: the seek settles the
     /// call first (one dispatch bound for the whole chain) and answers with
@@ -3322,7 +3826,7 @@ impl Emulator {
                 }
                 .into());
             }
-            return self.ttd_run_forward_to(target_step, false);
+            return self.ttd_advance_to(target_step);
         }
         // Preflight: everything that can refuse the seek is checked before
         // the machine is touched, so a refused seek leaves it where it was
@@ -3374,10 +3878,19 @@ impl Emulator {
             }
             .into());
         }
-        // Host standard input is a stream; bytes the guest took from it after
-        // the snapshot are gone, and the replay would read what follows them.
-        if self.host_stdin_consumed != runtime.runtime.host_stdin_consumed {
-            return Err(TtdSeekRefused::HostStdinConsumed {
+        // Host standard input is a stream, so a replay is fed from the log of
+        // what it returned. A guest that has read more than the log holds
+        // (the log is bounded) cannot be replayed: the host would hand it
+        // the bytes that follow, not the ones it saw.
+        let stdin_now = fission_ttd::trace::StdinPosition {
+            bytes: self.host_stdin_consumed,
+            outcomes: self.host_stdin_outcomes,
+        };
+        let covered = self.host_stdin_log_enabled && self.host_stdin_log.covers(stdin_now);
+        let stdin_moved = self.host_stdin_consumed != runtime.runtime.host_stdin_consumed
+            || self.host_stdin_outcomes != runtime.runtime.host_stdin_outcomes;
+        if stdin_moved && !covered {
+            return Err(TtdSeekRefused::HostStdinNotLogged {
                 step: snap.step_index,
                 bytes: self
                     .host_stdin_consumed
@@ -3403,6 +3916,10 @@ impl Emulator {
         // Bulk restore: drop register cache so restored values are authoritative.
         self.state.invalidate_reg_cache();
         self.restore_ttd_runtime(&runtime)?;
+        // Back to where the guest was in the stdin stream; the replay reads
+        // the log from there.
+        self.host_stdin_consumed = runtime.runtime.host_stdin_consumed;
+        self.host_stdin_outcomes = runtime.runtime.host_stdin_outcomes;
 
         // Restore registers
         // Whatever the snapshot recorded, and only that. This used to name
@@ -3450,7 +3967,7 @@ impl Emulator {
         // the machine before that stub's HLE; the machine at the step is the
         // one after it, so that is settled too.
         if self.inst_count < target_step || (!self.halt_requested && self.pc_is_hle_stub()) {
-            let outcome = self.ttd_run_forward_to(target_step, true)?;
+            let outcome = self.ttd_advance_to(target_step)?;
             if self.halt_requested {
                 return Err(TtdSeekRefused::HaltedAtTarget {
                     step: target_step,
@@ -3785,6 +4302,9 @@ impl Emulator {
         // Decoding a block to run one of it is wasteful and is the right
         // trade: stepping happens at human speed.
         if self.single_step {
+            if let Some(fault) = self.fetch_fault() {
+                return self.deliver_fetch_fault(fault);
+            }
             let insns = self.collect_translation_block()?;
             return self.run_block_interpreted(&insns[..1]);
         }
@@ -3799,6 +4319,9 @@ impl Emulator {
         if let Some(limit) = self.max_inst {
             let remaining = limit.saturating_sub(self.inst_count);
             if remaining < MAX_TB_INSNS as u64 {
+                if let Some(fault) = self.fetch_fault() {
+                    return self.deliver_fetch_fault(fault);
+                }
                 let insns = self.collect_translation_block().map_err(|e| {
                     self.metrics.decode_errors += 1;
                     self.trace.push(TraceEntry::DecodeError {
@@ -3831,6 +4354,12 @@ impl Emulator {
             return self.run_prepared_interpreted(&block);
         }
 
+        // Checked on a cache miss only: a cached block's page was executable
+        // when it was decoded, and unmapping or reprotecting it drops the
+        // block.
+        if let Some(fault) = self.fetch_fault() {
+            return self.deliver_fetch_fault(fault);
+        }
         let insns = self.collect_translation_block().map_err(|e| {
             self.metrics.decode_errors += 1;
             self.trace.push(TraceEntry::DecodeError {
@@ -4070,7 +4599,13 @@ impl Emulator {
             // rather than after the first executed instruction, so an
             // iteration that only rewrites the PC (an HLE `JumpTo`) still
             // arms it.
-            if started && !self.seek_is_settling() && self.is_breakpoint(self.pc) {
+            // A seek's replay of recorded history: a breakpoint it passes is
+            // not a stop. Breakpoints stay set for the next run.
+            if started
+                && !self.ttd_replaying
+                && !self.seek_is_settling()
+                && self.is_breakpoint(self.pc)
+            {
                 break RunOutcome::HitBreakpoint(self.pc);
             }
             started = true;
@@ -4145,6 +4680,9 @@ impl Emulator {
                     pc: magic,
                     func_name: func_name.clone(),
                 });
+                // A seek settling on this stub ends at its step whatever the
+                // stub touches, as a block's hit does not end it either.
+                let settling = self.seek_is_settling();
                 let result = self.dispatch_hle_observed(magic, &func_name)?;
 
                 match result {
@@ -4168,9 +4706,21 @@ impl Emulator {
                     }
                     HleResult::Continue => {
                         self.simulate_return_for(&func_name)?;
+                        self.note_transfer(self.pc);
                     }
                     HleResult::JumpTo(pc) => {
                         self.pc = pc;
+                    }
+                    HleResult::Unimplemented(name) => {
+                        // The PC stays on the import, so a resume dispatches
+                        // it again. The call site is the guest instruction
+                        // that entered it: the call, or the PLT jump the
+                        // call went through.
+                        self.metrics.stop_pc = magic;
+                        break RunOutcome::Unimplemented {
+                            name,
+                            call_site: self.current_instruction_pc(),
+                        };
                     }
                 }
                 // A stub that leaves a signal deliverable (a raise, a task
@@ -4188,6 +4738,21 @@ impl Emulator {
                     } else {
                         RunOutcome::LoopExit
                     };
+                }
+                // A stub's write to a watched range stops here, after the
+                // stub has returned, as a store stops after its instruction.
+                // Outside a settling seek a hit still pending is the stub's:
+                // one from the block before would have stopped that block.
+                if let Some(hit) = &self.watch_hit
+                    && !settling
+                {
+                    if self.ttd_replaying {
+                        // A seek re-executes recorded history: a watched
+                        // write it passes is not a new event to stop for.
+                        self.watch_hit = None;
+                    } else {
+                        break RunOutcome::HitWatchpoint(hit.clone());
+                    }
                 }
                 if self.single_step {
                     break RunOutcome::Stepped;
@@ -4234,10 +4799,15 @@ impl Emulator {
             if self.halt_requested {
                 break RunOutcome::Halted;
             }
-            if let Some(hit) = self.watch_hit
+            if let Some(hit) = &self.watch_hit
                 && !self.seek_is_settling()
             {
-                break RunOutcome::HitWatchpoint(hit);
+                if self.ttd_replaying {
+                    // Replayed history, as above.
+                    self.watch_hit = None;
+                } else {
+                    break RunOutcome::HitWatchpoint(hit.clone());
+                }
             }
             if self.single_step {
                 break RunOutcome::Stepped;
@@ -4282,12 +4852,15 @@ impl Emulator {
                 stats.memory_bytes
             );
         }
+        if !self.ttd_replaying {
+            self.ttd_furthest_step = self.ttd_furthest_step.max(self.inst_count);
+        }
         self.metrics.instructions = self.inst_count;
         self.metrics.stop_pc = self.pc;
         self.metrics.reg_cache_hits = self.state.reg_cache_hits;
         self.metrics.reg_cache_misses = self.state.reg_cache_misses;
         if self.metrics.exit_reason.is_none() {
-            self.metrics.exit_reason = Some(match outcome {
+            self.metrics.exit_reason = Some(match &outcome {
                 RunOutcome::Halted | RunOutcome::ProcessExited => "halt".into(),
                 RunOutcome::SymGate => "sym_gate".into(),
                 RunOutcome::HitBudget => "max_inst".into(),
@@ -4297,6 +4870,7 @@ impl Emulator {
                 RunOutcome::HitBreakpoint(pc) => format!("breakpoint:0x{pc:x}"),
                 RunOutcome::Stepped => "stepped".into(),
                 RunOutcome::HitWatchpoint(hit) => format!("watchpoint:0x{:x}", hit.address),
+                RunOutcome::Unimplemented { name, .. } => format!("unimplemented:{name}"),
             });
         }
         tracing::info!(
@@ -4314,6 +4888,8 @@ impl Emulator {
 pub enum GuestTrap {
     #[error("invalid guest instruction at {pc:#x}")]
     InvalidInstruction { pc: u64 },
+    #[error("pending x87 floating-point exception (#MF) at {pc:#x}, FSW={status:#06x}")]
+    X87FloatingPoint { pc: u64, status: u16 },
 }
 
 /// A guest memory access that faulted: what a CPU reports and what Linux
@@ -4373,7 +4949,7 @@ pub struct Watchpoint {
 }
 
 /// The access that tripped a [`Watchpoint`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchHit {
     /// Address of the access, which is not necessarily the watched address:
     /// an eight-byte store can straddle a one-byte watch.
@@ -4381,8 +4957,12 @@ pub struct WatchHit {
     pub size: u32,
     pub write: bool,
     pub value: u64,
-    /// The instruction that made the access.
+    /// The instruction that made the access. For a write an HLE stub made
+    /// on the guest's behalf, the guest instruction that called the stub.
     pub pc: u64,
+    /// The HLE stub that made the access (`strcpy`, `read`), when one did;
+    /// `None` for an access the guest's own code made.
+    pub procedure: Option<String>,
     /// The retired-instruction count at the access -- the same number a TTD
     /// snapshot is indexed by, so "seek back to just before this write" is a
     /// `ttd_seek` away.
@@ -4411,7 +4991,7 @@ impl InstructionShape {
 /// [`Emulator::run_until_pc`]) stopped -- distinct, reported outcomes so a
 /// caller (e.g. `fission-dir`'s "call one function" driver) never has to
 /// guess or silently coerce a non-`Returned` stop into a pass/fail.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunOutcome {
     /// `stop_pc` (from [`Emulator::run_until_pc`]) was reached.
     Returned,
@@ -4440,6 +5020,12 @@ pub enum RunOutcome {
     /// A watched memory range was accessed. Details in
     /// [`Emulator::last_watch_hit`].
     HitWatchpoint(WatchHit),
+    /// With [`Emulator::set_strict_hle`] on, the program called an import no
+    /// stub answers. The machine is stopped at the import (`pc`), before
+    /// anything ran for it; `call_site` is the guest instruction that
+    /// transferred control there (the call, or the PLT jump it went
+    /// through).
+    Unimplemented { name: String, call_site: u64 },
 }
 
 /// Why [`Emulator::ttd_seek`] declined to restore a step. A seek returns `Ok`
@@ -4472,13 +5058,14 @@ pub enum TtdSeekRefused {
          (VFS, stdin, allocator, OS layer, page map) to restore"
     )]
     RuntimeStateMissing { step: u64 },
-    /// The guest consumed host stdin since the snapshot; a replay cannot
-    /// read those bytes again.
+    /// The guest read host stdin since the snapshot and the log of it does
+    /// not hold those reads (the log is off or hit its limit), so a replay
+    /// cannot be fed them.
     #[error(
-        "step {step} cannot be restored: the guest has read {bytes} byte(s) of host stdin \
-         since that snapshot and a replay cannot read them again"
+        "step {step} cannot be restored: the guest has read host stdin since that snapshot \
+         ({bytes} byte(s)) and the TTD stdin log does not hold those reads"
     )]
-    HostStdinConsumed { step: u64, bytes: u64 },
+    HostStdinNotLogged { step: u64, bytes: u64 },
     /// The snapshot names a register this language's map does not have.
     #[error(
         "TTD snapshot at step {step} names register `{register}`, which this \
@@ -4569,7 +5156,7 @@ mod tests {
 
     fn fixture_emulator_with(os: Box<dyn OsEnvironment>) -> Emulator {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_static_printf_malloc.elf");
+            .join("fixtures/x64_static_printf_malloc.elf");
         let binary = LoadedBinary::from_file(&path).expect("load test ELF");
         let mut state = MachineState::new();
         let info = crate::os::linux::loader::load_elf(&mut state, &binary).expect("ELF");
@@ -4745,7 +5332,7 @@ mod tests {
     fn x86_fallback_userops_match_the_compiled_sla_table() {
         for fixture in ["linux_x86_32_abi.elf", "x64_static_printf_malloc.elf"] {
             let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("testdata")
+                .join("fixtures")
                 .join(fixture);
             let binary = LoadedBinary::from_file(&path).expect("load fixture");
             let spec = binary.load_spec().expect("load spec").clone();
@@ -4896,12 +5483,46 @@ mod tests {
         );
     }
 
-    /// Host standard input is a stream. Bytes the guest took after a snapshot
-    /// are gone, and a replay from that snapshot would read the bytes that
-    /// follow them: not the machine a straight run had.
+    /// Host standard input is a stream, and a seek puts the guest back before
+    /// a read of it. The replay is handed the bytes the stream returned the
+    /// first time, then the stream goes on from where the guest had got to.
     #[test]
-    fn a_seek_over_a_host_stdin_read_is_refused_and_moves_nothing() {
+    fn a_seek_over_a_host_stdin_read_replays_it_from_the_log() {
         let mut emu = hand_recorded_emulator();
+        emu.host_stdin = true;
+        emu.set_host_stdin_reader(Box::new(std::io::Cursor::new(b"abcdefgh".to_vec())));
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        let before_read = emu.inst_count;
+        let mut buf = [0u8; 4];
+        assert_eq!(emu.read_host_stdin(&mut buf).expect("read"), 4);
+        assert_eq!(&buf, b"abcd");
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+
+        emu.ttd_seek(before_read).expect("seek back over the read");
+        assert_eq!(emu.inst_count, before_read);
+        assert_eq!(emu.host_stdin_consumed, 0, "the guest is before the read");
+
+        // The re-executed read gets the same bytes, in a smaller buffer too,
+        // and the stream then continues where the first run left it.
+        let mut again = [0u8; 2];
+        assert_eq!(emu.read_host_stdin(&mut again).expect("replay"), 2);
+        assert_eq!(&again, b"ab");
+        let mut rest = [0u8; 8];
+        assert_eq!(emu.read_host_stdin(&mut rest).expect("replay"), 2);
+        assert_eq!(&rest[..2], b"cd");
+        assert_eq!(emu.read_host_stdin(&mut rest).expect("live"), 4);
+        assert_eq!(&rest[..4], b"efgh");
+    }
+
+    /// The log is bounded. A read it could not hold cannot be fed to a replay,
+    /// and the seek that would need it is refused with the machine untouched
+    /// rather than reading whatever the stream has next.
+    #[test]
+    fn a_seek_over_a_host_stdin_read_the_log_dropped_is_refused_and_moves_nothing() {
+        let mut emu = hand_recorded_emulator();
+        emu.host_stdin_log = fission_ttd::trace::StdinLog::new(2);
         emu.host_stdin = true;
         emu.set_host_stdin_reader(Box::new(std::io::Cursor::new(b"abcdefgh".to_vec())));
         emu.step_instruction().expect("step");
@@ -4916,12 +5537,13 @@ mod tests {
 
         let error = emu
             .ttd_seek(before_read)
-            .expect_err("a replay cannot re-read host stdin");
+            .expect_err("a replay cannot be fed a read the log dropped");
         assert!(error.to_string().contains("host stdin"), "{error:#}");
         assert_eq!(
             (emu.inst_count, emu.pc, emu.tick_count),
             (after_read, pc, tick)
         );
+        assert_eq!(emu.host_stdin_consumed, 4, "the stream position is unmoved");
 
         // Positive control: a snapshot taken after the read is restorable.
         emu.step_instruction().expect("step");

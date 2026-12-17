@@ -76,6 +76,14 @@ impl<'a> PreviewBuilder<'a> {
                 let Some(output) = &op.output else {
                     continue;
                 };
+                // A write after a conditional jump inside the block (a cmov)
+                // reaches the merge on one of the block's two edges only.
+                if pred_block.ops[..op_idx]
+                    .iter()
+                    .any(|earlier| earlier.opcode == PcodeOpcode::CBranch)
+                {
+                    continue;
+                }
                 // The plan already carries every write reaching this merge
                 // under one name; a select rebuilt from two of them would be
                 // a second, unsynchronized copy of the same value.
@@ -514,6 +522,16 @@ impl<'a> PreviewBuilder<'a> {
         let block = self.pcode.blocks.get(site.block as usize)?;
         let block_addr = block.start_address;
         let op = block.ops.get(site.op as usize)?.clone();
+        // A conditional jump earlier in the block (a cmov's skip branch) means
+        // this definition runs on only one of the block's edges into the
+        // merge; the other edge carries whatever the register held before.
+        // One value per predecessor cannot name both.
+        if block.ops[..site.op as usize]
+            .iter()
+            .any(|earlier| earlier.opcode == PcodeOpcode::CBranch)
+        {
+            return None;
+        }
         if let Some(output) = op.output.as_ref()
             && (((site.op as usize + 1)..block.ops.len())
                 .any(|idx| self.op_clobbers_return_register_definition(block, idx, output))

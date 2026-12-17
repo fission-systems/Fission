@@ -78,8 +78,10 @@ fn function_is_library_function(
 ) -> bool {
     target_ref.provenance == CallTargetProvenance::Import
         || fact_store.chosen_name_fact(address).is_some_and(|fact| {
-            fact.provenance == FactProvenance::StrongFid
-                && sanitize_nir_symbol_name(&fact.name) == target_ref.symbol
+            matches!(
+                fact.provenance,
+                FactProvenance::StrongFid | FactProvenance::StrongFunctionDb
+            ) && sanitize_nir_symbol_name(&fact.name) == target_ref.symbol
         })
 }
 
@@ -266,6 +268,12 @@ pub(crate) fn build_nir_type_context(
             .and_then(|tr| get_well_known_function_hints(&tr.symbol))
         {
             function_hints = Some(well_known);
+        } else if let Some(typedb_hints) = target_ref
+            .filter(|tr| function_is_library_function(tr, fact_store, address))
+            .and_then(|tr| crate::typedb::prototype_for_symbol(&tr.symbol))
+            .map(crate::typedb::prototype_hints)
+        {
+            function_hints = Some(typedb_hints);
         } else if let Some(go_hints) = get_go_function_hints(name, binary) {
             function_hints = Some(go_hints);
         }
@@ -819,6 +827,12 @@ fn build_nir_struct_type_hints(binary: &LoadedBinary) -> HashMap<String, NirStru
                     })
                     .collect(),
             });
+    }
+    for record in crate::typedb::aggregate_records() {
+        let Some(hint) = crate::typedb::aggregate_hint(record) else {
+            continue;
+        };
+        struct_types.entry(hint.name.clone()).or_insert(hint);
     }
     struct_types
 }
@@ -1405,10 +1419,99 @@ pub fn seed_whole_program_call_arity_facts(binary: &LoadedBinary, fact_store: &m
     }
 }
 
+/// How many call-graph levels below a direct callee still contribute their
+/// own summaries to the callee's typed preview.
+///
+/// A callee's pointer parameter is often proven only by what it hands on to
+/// *its* callee (`f(p)` -> `g(p)` -> `*p`). Its preview is built from the
+/// summaries in the context, so without this the proof stops one level short
+/// and the caller keeps the integer. Bounded because every level is another
+/// raw-HIR build; the single-flight cache below still dedups each distinct
+/// (address, inner-summaries) pair across callers.
+const CALLEE_SUMMARY_TRANSITIVE_DEPTH: usize = 2;
+
+/// A callee with more direct internal callees than this is not looked through.
+///
+/// Each callee looked through is another raw-HIR build per distinct callee below
+/// it, so the work grows with the fan-out, and a function that calls many others
+/// is rarely one that only hands its argument on. Measured on 2,597 sampled
+/// functions (40 per binary, gcc O0/O2): looking through every callee turned 45
+/// integer-printed pointers into pointers at +18 to +35% CPU; a limit of 8 keeps
+/// 39 of them at +3 to +8%, and a limit of 4 keeps 34.
+const CALLEE_SUMMARY_TRANSITIVE_MAX_CALLEES: usize = 8;
+
+fn callee_fan_out_allows_transitive_summaries(direct_internal_callees: usize) -> bool {
+    direct_internal_callees <= CALLEE_SUMMARY_TRANSITIVE_MAX_CALLEES
+}
+
+/// The context entries `refine_callee_summaries` overwrote while building one
+/// callee's inner summaries, so the caller's context can be put back exactly
+/// as it was once that callee's own summary is done. Without it the inner
+/// levels' summaries would leak into the top-level function's context and make
+/// its output depend on the order functions are decompiled in.
+#[derive(Default)]
+struct ContextRestore {
+    frames: Vec<(u64, Option<NirCalleeStackFrame>)>,
+    register_writes: Vec<(u64, Option<Vec<usize>>)>,
+    effects: Vec<(String, Option<NirCallEffectSummary>)>,
+    prototypes: Vec<(String, Option<NirCallPrototypeSummary>)>,
+}
+
+impl ContextRestore {
+    /// Undo in reverse so a key written twice ends on its first value.
+    fn restore(self, ctx: &mut NirTypeContext) {
+        fn put<K: std::hash::Hash + Eq, V>(map: &mut HashMap<K, V>, entries: Vec<(K, Option<V>)>) {
+            for (key, old) in entries.into_iter().rev() {
+                match old {
+                    Some(value) => {
+                        map.insert(key, value);
+                    }
+                    None => {
+                        map.remove(&key);
+                    }
+                }
+            }
+        }
+        put(&mut ctx.callee_stack_frames, self.frames);
+        put(
+            &mut ctx.callee_argument_register_writes,
+            self.register_writes,
+        );
+        put(&mut ctx.call_effect_summaries, self.effects);
+        put(&mut ctx.call_prototype_summaries, self.prototypes);
+    }
+}
+
 pub(crate) fn refine_nir_type_context_with_callee_effect_summaries(
     binary: &LoadedBinary,
     pcode: &PcodeFunction,
     type_context: &mut NirTypeContext,
+) {
+    let entry = pcode.blocks.first().map(|block| block.start_address);
+    let mut stack: Vec<u64> = entry.into_iter().collect();
+    refine_callee_summaries(
+        binary,
+        pcode,
+        type_context,
+        CALLEE_SUMMARY_TRANSITIVE_DEPTH,
+        &mut stack,
+        None,
+    );
+}
+
+/// Summarise every direct internal callee of `pcode` into `type_context`.
+///
+/// `stack` holds the functions being summarised above this one (the function
+/// under decompilation first), so a call cycle is cut where it closes.
+/// `restore` is `Some` below the top level: those entries are scratch for one
+/// callee's preview and are recorded for undoing.
+fn refine_callee_summaries(
+    binary: &LoadedBinary,
+    pcode: &PcodeFunction,
+    type_context: &mut NirTypeContext,
+    depth: usize,
+    stack: &mut Vec<u64>,
+    mut restore: Option<&mut ContextRestore>,
 ) {
     let direct_callees = collect_direct_internal_callee_targets(pcode);
     if std::env::var_os("FISSION_PREVIEW_DIAG").is_some() {
@@ -1426,11 +1529,7 @@ pub(crate) fn refine_nir_type_context_with_callee_effect_summaries(
         );
     }
     for target_addr in direct_callees {
-        if pcode
-            .blocks
-            .first()
-            .is_some_and(|block| block.start_address == target_addr)
-        {
+        if stack.contains(&target_addr) {
             continue;
         }
         let has_resolved_target_identity = type_context.call_target_refs.contains_key(&target_addr);
@@ -1448,12 +1547,23 @@ pub(crate) fn refine_nir_type_context_with_callee_effect_summaries(
         if matches!(target_ref.provenance, CallTargetProvenance::Import) {
             continue;
         }
-        let Some(facts) =
-            build_preview_callee_summaries(binary, target_addr, &target_ref.symbol, type_context)
-        else {
+        let Some(facts) = build_preview_callee_summaries(
+            binary,
+            target_addr,
+            &target_ref.symbol,
+            type_context,
+            depth,
+            stack,
+        ) else {
             continue;
         };
         if facts.stack_frame != NirCalleeStackFrame::default() {
+            if let Some(log) = restore.as_deref_mut() {
+                log.frames.push((
+                    target_addr,
+                    type_context.callee_stack_frames.get(&target_addr).cloned(),
+                ));
+            }
             type_context
                 .callee_stack_frames
                 .insert(target_addr, facts.stack_frame);
@@ -1467,6 +1577,15 @@ pub(crate) fn refine_nir_type_context_with_callee_effect_summaries(
             // No symbol to key a summary by, and naming one here would give
             // the callee an identity elsewhere. Its argument-register writes
             // are still a fact about the call: record them by address.
+            if let Some(log) = restore.as_deref_mut() {
+                log.register_writes.push((
+                    target_addr,
+                    type_context
+                        .callee_argument_register_writes
+                        .get(&target_addr)
+                        .cloned(),
+                ));
+            }
             type_context
                 .callee_argument_register_writes
                 .insert(target_addr, written);
@@ -1482,11 +1601,29 @@ pub(crate) fn refine_nir_type_context_with_callee_effect_summaries(
                     merge_preview_argument_register_writes(existing, effect_summary.clone())
                 })
                 .unwrap_or(effect_summary);
+            if let Some(log) = restore.as_deref_mut() {
+                log.effects.push((
+                    target_ref.symbol.clone(),
+                    type_context
+                        .call_effect_summaries
+                        .get(&target_ref.symbol)
+                        .cloned(),
+                ));
+            }
             type_context
                 .call_effect_summaries
                 .insert(target_ref.symbol.clone(), effect_summary);
         }
         if let Some(prototype_summary) = prototype_summary {
+            if let Some(log) = restore.as_deref_mut() {
+                log.prototypes.push((
+                    target_ref.symbol.clone(),
+                    type_context
+                        .call_prototype_summaries
+                        .get(&target_ref.symbol)
+                        .cloned(),
+                ));
+            }
             if let Some(existing) = type_context
                 .call_prototype_summaries
                 .get_mut(&target_ref.symbol)
@@ -2229,6 +2366,8 @@ fn build_preview_callee_summaries(
     target_addr: u64,
     target_name: &str,
     type_context: &mut NirTypeContext,
+    depth: usize,
+    stack: &mut Vec<u64>,
 ) -> Option<PreviewCalleeFacts> {
     let function = binary.function_at_exact(target_addr)?;
     if function.is_import {
@@ -2238,6 +2377,27 @@ fn build_preview_callee_summaries(
     let instruction_limit = direct_callee_instruction_limit(max_bytes);
     let next_function = binary.function_after(target_addr).map(|func| func.address);
     let decoded = decode_direct_callee_cached(binary, target_addr, target_name)?;
+    // The callee's own callees' summaries, so its typed preview sees what it
+    // hands its arguments to. They sit in the context only while this callee's
+    // summary is built; `callee_context_key` hashes them, so the cache keeps
+    // callees whose inner summaries differ apart.
+    let mut inner_summaries = ContextRestore::default();
+    if depth > 0
+        && callee_fan_out_allows_transitive_summaries(
+            collect_direct_internal_callee_targets(&decoded.pcode).len(),
+        )
+    {
+        stack.push(target_addr);
+        refine_callee_summaries(
+            binary,
+            &decoded.pcode,
+            type_context,
+            depth - 1,
+            stack,
+            Some(&mut inner_summaries),
+        );
+        stack.pop();
+    }
     // The decode above is a pure function of the binary and the address, so it
     // is repeated work too -- but it is also what tells us which inner callees
     // the key needs, so it happens before the lookup rather than after it.
@@ -2298,6 +2458,7 @@ fn build_preview_callee_summaries(
                     .flatten()
             }
         };
+    inner_summaries.restore(type_context);
     Some(PreviewCalleeFacts {
         summaries,
         stack_frame,
@@ -3060,8 +3221,26 @@ fn build_nir_function_hints(
     // just typed.
     let chosen = nir_hints_from_user_signature(binary, address);
     let debug_hints = merge_nir_function_hints(chosen, debug_hints.as_ref());
+    let typedb_hints = typedb_function_hints(fact_store, address);
+    let debug_hints = merge_nir_function_hints(debug_hints, typedb_hints.as_ref());
 
     merge_nir_function_hints(debug_hints, fact_store.structuring_hints(address))
+}
+
+fn typedb_function_hints(fact_store: &FactStore, address: u64) -> Option<NirFunctionHints> {
+    let fact = fact_store.chosen_name_fact(address)?;
+    if !matches!(
+        fact.provenance,
+        FactProvenance::StrongFunctionDb
+            | FactProvenance::StrongFid
+            | FactProvenance::BinarySymbol
+            | FactProvenance::ImportExport
+            | FactProvenance::PdbMetadata
+    ) {
+        return None;
+    }
+    let prototype = crate::typedb::prototype_for_symbol(&fact.name)?;
+    Some(crate::typedb::prototype_hints(prototype))
 }
 
 /// Resolve register-resident DWARF locals (`DW_OP_reg*` for the whole
@@ -5519,5 +5698,83 @@ mod tests {
             Some(&original_summary)
         );
         assert_eq!(ctx.function_hints, Some(original_hints));
+    }
+
+    /// The three functions of `fixtures/callee_pointer_chain.c`, by address in
+    /// the stripped committed binary: `top(p)` calls `mid(p)` calls `leaf(p)`,
+    /// and only `leaf` dereferences.
+    const CHAIN_TOP: u64 = 0x401038;
+    const CHAIN_MID: u64 = 0x401019;
+    const CHAIN_LEAF: u64 = 0x401000;
+
+    fn refine_chain_top() -> NirTypeContext {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures")
+            .join("callee_pointer_chain_x86_64.elf");
+        let mut binary = fission_loader::loader::LoadedBinary::from_file(&path)
+            .unwrap_or_else(|e| panic!("load committed fixture {}: {e}", path.display()));
+        // The loader does not discover functions in a stripped image; the
+        // pipeline does that above it. Name the three the way it would.
+        binary.inner_mut().functions = [(CHAIN_LEAF, 0x19), (CHAIN_MID, 0x1f), (CHAIN_TOP, 0x1f)]
+            .into_iter()
+            .map(|(address, size)| fission_loader::loader::FunctionInfo {
+                name: format!("sub_{address:x}"),
+                address,
+                size,
+                ..Default::default()
+            })
+            .collect();
+        binary.rebuild_function_indices();
+        let pcode =
+            crate::decode_rust_sleigh_pcode(&binary, "sub_401038", CHAIN_TOP, 0x21, 80, true, true)
+                .expect("decode top");
+        let mut ctx = NirTypeContext::default();
+        super::refine_nir_type_context_with_callee_effect_summaries(&binary, &pcode, &mut ctx);
+        ctx
+    }
+
+    /// `top` calls only `mid`, and `mid` only passes its argument on. That
+    /// `mid`'s parameter is a pointer is proven by `leaf` alone, so `top`'s
+    /// summary of `mid` has it only if `mid`'s own preview saw `leaf`'s.
+    #[test]
+    fn callee_summary_sees_the_pointer_its_callee_hands_the_argument_to() {
+        let ctx = refine_chain_top();
+        let mid = ctx
+            .call_prototype_summaries
+            .get(&format!("sub_{CHAIN_MID:x}"))
+            .expect("summary of mid");
+        assert_eq!(
+            mid.param_pointer_pointees,
+            vec![Some(NirCallPointerPointee::Int {
+                bits: 32,
+                signed: false
+            })],
+            "{mid:?}"
+        );
+    }
+
+    #[test]
+    fn a_callee_that_calls_many_functions_is_not_looked_through() {
+        use super::{
+            CALLEE_SUMMARY_TRANSITIVE_MAX_CALLEES, callee_fan_out_allows_transitive_summaries,
+        };
+        assert!(callee_fan_out_allows_transitive_summaries(0));
+        assert!(callee_fan_out_allows_transitive_summaries(
+            CALLEE_SUMMARY_TRANSITIVE_MAX_CALLEES
+        ));
+        assert!(!callee_fan_out_allows_transitive_summaries(
+            CALLEE_SUMMARY_TRANSITIVE_MAX_CALLEES + 1
+        ));
+    }
+
+    /// The levels below a direct callee are scratch for that callee's preview:
+    /// what `top` is decompiled with must not depend on them, or the output
+    /// would depend on which functions were decompiled before it.
+    #[test]
+    fn callee_summaries_of_inner_levels_do_not_leak_into_the_caller_context() {
+        let ctx = refine_chain_top();
+        let leaf = format!("sub_{CHAIN_LEAF:x}");
+        assert!(!ctx.call_prototype_summaries.contains_key(&leaf), "{ctx:?}");
+        assert!(!ctx.call_effect_summaries.contains_key(&leaf), "{ctx:?}");
     }
 }

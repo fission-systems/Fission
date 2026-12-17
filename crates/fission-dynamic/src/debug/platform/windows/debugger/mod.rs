@@ -120,6 +120,11 @@ impl Drop for ProtectGuard {
     fn drop(&mut self) {
         if self.active {
             let mut _unused = PAGE_PROTECTION_FLAGS::default();
+            // SAFETY: `self.process` is the open handle `write_memory` (the only creator of a
+            // `ProtectGuard`, in `breakpoint.rs`) passed in, and the guard is dropped inside that
+            // call, before anything can close the handle. `address` and `size` describe debuggee
+            // memory that is never dereferenced here; `old_protect` is the protection
+            // VirtualProtectEx reported for that range; `_unused` is a live out-parameter.
             unsafe {
                 let _ = VirtualProtectEx(
                     self.process,
@@ -335,6 +340,8 @@ pub fn start_event_loop(
 ) {
     thread::spawn(move || {
         let process_handle =
+            // SAFETY: OpenProcess takes no pointers. The handle belongs to this thread's closure
+            // and is closed after the loop, the only way out of it.
             unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid).ok() };
         let mut debug_event = DEBUG_EVENT::default();
         loop {
@@ -342,6 +349,8 @@ pub fn start_event_loop(
                 break;
             }
 
+            // SAFETY: `debug_event` is a live, zero-initialised `DEBUG_EVENT` local to this thread,
+            // overwritten by each successful wait and read only after one.
             let wait_ok = unsafe { WaitForDebugEvent(&mut debug_event, 100) };
             if wait_ok.is_ok() {
                 let code = debug_event.dwDebugEventCode;
@@ -353,6 +362,11 @@ pub fn start_event_loop(
                 // are the debugger's to handle.
                 let mut continue_status = DBG_CONTINUE;
                 let evt_opt = match code {
+                    // SAFETY: the event was just filled by WaitForDebugEvent, `dwDebugEventCode`
+                    // selected this arm, and every field of the `u` variants is plain integer or
+                    // pointer data, so reading `u.Exception` yields a valid value. Only the
+                    // `debug_event.u` read needs `unsafe`; the rest of this arm is safe code inside
+                    // the same block.
                     EXCEPTION_DEBUG_EVENT => unsafe {
                         let info = debug_event.u.Exception;
                         let record = info.ExceptionRecord;
@@ -382,6 +396,9 @@ pub fn start_event_loop(
                         })
                     }
                     EXIT_PROCESS_DEBUG_EVENT => {
+                        // SAFETY: `dwDebugEventCode` selected this arm, which reads
+                        // `u.ExitProcess`, a plain `u32` field of an event WaitForDebugEvent just
+                        // filled.
                         let exit_code = unsafe { debug_event.u.ExitProcess.dwExitCode };
                         Some(crate::debug::types::DebugEvent::ProcessExited { exit_code })
                     }
@@ -389,10 +406,15 @@ pub fn start_event_loop(
                         Some(crate::debug::types::DebugEvent::ThreadCreated { thread_id })
                     }
                     EXIT_THREAD_DEBUG_EVENT => {
+                        // SAFETY: `dwDebugEventCode` selected this arm, which reads `u.ExitThread`,
+                        // a plain `u32` field of an event WaitForDebugEvent just filled.
                         let _exit_code = unsafe { debug_event.u.ExitThread.dwExitCode };
                         Some(crate::debug::types::DebugEvent::ThreadExited { thread_id })
                     }
                     LOAD_DLL_DEBUG_EVENT => {
+                        // SAFETY: `dwDebugEventCode` selected this arm, which reads `u.LoadDll`
+                        // (plain integer and pointer fields) of an event WaitForDebugEvent just
+                        // filled; the copy is by value.
                         let info = unsafe { debug_event.u.LoadDll };
                         let name = process_handle
                             .map(|handle| {
@@ -415,6 +437,9 @@ pub fn start_event_loop(
                     let _ = tx.send(evt);
                 }
 
+                // SAFETY: takes plain ids and a status, no pointers; `proc_id` and `thread_id` are
+                // those of the event WaitForDebugEvent returned just above on this thread. A
+                // failure is ignored.
                 unsafe {
                     let _ = ContinueDebugEvent(proc_id, thread_id, continue_status);
                 }
@@ -424,6 +449,8 @@ pub fn start_event_loop(
             }
         }
         if let Some(handle) = process_handle {
+            // SAFETY: `handle` came from the OpenProcess in this closure and is closed once here,
+            // after the loop that used it.
             unsafe {
                 let _ = CloseHandle(handle);
             }
@@ -491,11 +518,16 @@ impl Drop for WindowsDebugger {
             let _ = self.restore_armed_software_breakpoints();
         }
         if let Some(pid) = self.state.attached_pid {
+            // SAFETY: takes a plain process id; `attached_pid` is set only after a successful
+            // attach or launch and cleared on detach and on exit. The result is ignored because
+            // this is `Drop`.
             unsafe {
                 let _ = DebugActiveProcessStop(pid);
             }
         }
         if let Some(handle) = self.process_handle.take() {
+            // SAFETY: `handle` was taken out of `self.process_handle`, so this is its only close
+            // and the field no longer holds it.
             unsafe {
                 let _ = CloseHandle(handle);
             }

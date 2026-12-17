@@ -14,10 +14,10 @@ use fission_loader::loader::{FunctionInfo, LoadedBinary};
 use fission_static::analysis::decomp::facts::FactStore;
 use std::path::PathBuf;
 
-/// A MinGW x64 PE built from `fission-emulator/testdata/src/mingw_control_flow.c`.
+/// A MinGW x64 PE built from `fission-emulator/fixtures/src/mingw_control_flow.c`.
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-emulator/testdata/x64_mingw_control_flow.exe")
+        .join("../fission-emulator/fixtures/x64_mingw_control_flow.exe")
 }
 
 fn ground_truth_kills(name: &str) -> (fission_dir::mutate::KillMatrix, HirFunction) {

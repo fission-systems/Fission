@@ -5,7 +5,7 @@
     "debug",
     "--emulator",
     "session",
-    "crates/fission-emulator/testdata/x64_concolic_branch_sys.elf",
+    "crates/fission-emulator/fixtures/x64_concolic_branch_sys.elf",
     "--record",
     "--record-interval",
     "1",

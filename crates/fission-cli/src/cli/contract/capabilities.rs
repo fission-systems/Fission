@@ -201,6 +201,12 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
         feature_gate: None,
     },
     CommandSemantics {
+        name: "runtime",
+        category: "knowledge",
+        effects: &["read", "write"],
+        feature_gate: None,
+    },
+    CommandSemantics {
         name: "mcp",
         category: "contract",
         effects: &["read", "execute"],

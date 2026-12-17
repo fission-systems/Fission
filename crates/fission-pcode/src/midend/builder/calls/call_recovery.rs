@@ -38,6 +38,7 @@ impl<'a> PreviewBuilder<'a> {
             self.options.cspec_extrapop,
         )
         .with_frame_pointer_established(self.entry_frame_pointer_established)
+        .with_register_model(self.register_namer().model.clone())
     }
 
     fn surface_call_carrier_name(&mut self, vn: &Varnode) -> Option<String> {
@@ -3034,6 +3035,26 @@ impl<'a> PreviewBuilder<'a> {
                 || self.x86_32_store_feeds_call_argument_area(block, op_idx))
     }
 
+    /// Whether lowering a recovered stack-argument store at its call would
+    /// read memory after the value staged by that store was captured.
+    /// Materialization uses this to keep the staged value's definition alive
+    /// when the source memory is rewritten before the call.
+    pub(in crate::midend::builder) fn recovered_call_arg_needs_value_snapshot(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        store_idx: usize,
+    ) -> bool {
+        if !self.x86_32_stack_call_args_enabled()
+            || !self.store_is_recovered_call_arg(block, store_idx)
+        {
+            return false;
+        }
+        let Some(call_idx) = Self::x86_32_next_call_after(block, store_idx) else {
+            return false;
+        };
+        self.x86_32_store_memory_rewritten_before(block, store_idx, call_idx)
+    }
+
     /// Whether the slot the store at `store_idx` writes is read back by a
     /// load before the call at `call_idx`, or the call may be handed its
     /// address ([`Self::x86_32_call_seen_handed_slots`]).
@@ -4036,6 +4057,8 @@ impl<'a> PreviewBuilder<'a> {
                     | CallingConvention::PowerPc32
                     | CallingConvention::LoongArch32
                     | CallingConvention::Mips32
+                    | CallingConvention::RiscV32
+                    | CallingConvention::Generic
             )
         {
             return Ok(None);
