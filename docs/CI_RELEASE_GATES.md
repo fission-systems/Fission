@@ -83,6 +83,13 @@ dispatches and nightly Heavy also check advisories. The security lane checks
 bans, licenses and sources on Rust or security metadata changes. Every push to
 main runs workspace fmt and clippy.
 
+`Lint (Windows)` runs the same clippy line on `windows-latest` for the packages
+with `#[cfg(windows)]` sources (`fission-dynamic`, `fission-cli`, `fission-util`,
+`fission-core`, `fission-decompiler`) whenever the lint lane runs: the Linux job
+does not compile that code, so a missing `// SAFETY:` comment or a warning in the
+Win32 debugger was invisible to it. Add a package here when it gains a
+`cfg(windows)` source file.
+
 The sccache setup fails open, decided before the build
 (`.github/actions/setup-sccache/probe.sh`). sccache checks its storage when its
 server starts, and a failed check kills the compile that started the server, so
@@ -353,7 +360,7 @@ It runs, on ubuntu-24.04 and with `--locked`:
 - `cargo clippy` with the CI lint set, report-only: the warning count goes in
   the summary and never fails the run, since a new toolchain brings new lints;
 - a release `fission_cli` built with stable and with the canary toolchain, each
-  decompiling five small in-repo fixtures from `crates/fission-sleigh/testdata`
+  decompiling five small in-repo fixtures from `crates/fission-sleigh/fixtures`
   (nothing is executed). The output text of every function is hashed and
   compared. Each side runs twice and a function that differs between its own
   two runs is skipped, so only a difference the compiler caused is reported.
@@ -576,7 +583,7 @@ repository settings.
 
 ## Resource bundle (`utils/`) assets
 
-Runtime data is compiled into the binary (ADR 0022): the Ghidra data and the signature packs from `crates/fission-resources/data/`, the SLEIGH spec source from `crates/fission-sleigh/specs/`. [`utils/`](https://github.com/fission-systems/Fission/tree/main/utils) keeps only its manifest and the gitignored packer inputs (`utils/source/`).
+Runtime data is compiled into the binary (ADR 0022): the Ghidra data and the signature packs from `crates/fission-resources/data/`, the SLEIGH spec source from `crates/fission-sleigh/specs/`. `utils/` is not tracked (ADR 0032): a checkout's copy holds only the gitignored packer inputs (`utils/source/`), and the manifest is [`RESOURCES.md`](RESOURCES.md).
 It **is** checked into git as of 2026-08-19. Only `utils/source/` (the inputs the
 packed artifacts are built from) stays ignored. Packing the databases into `.fpk`
 brought the tree down to a size git can carry, which removed the `assets-v*` bundle
@@ -608,4 +615,4 @@ Rules:
 - [`.github/workflows/output-ledger.yml`](https://github.com/fission-systems/Fission/blob/main/.github/workflows/output-ledger.yml)
 - [`.github/workflows/speed.yml`](https://github.com/fission-systems/Fission/blob/main/.github/workflows/speed.yml)
 - [`.github/workflows/memory-ceiling.yml`](https://github.com/fission-systems/Fission/blob/main/.github/workflows/memory-ceiling.yml)
-- [`utils/MANIFEST.md`](https://github.com/fission-systems/Fission/blob/main/utils/MANIFEST.md)
+- [`docs/RESOURCES.md`](RESOURCES.md)

@@ -45,23 +45,23 @@ jobs:
           tool: nextest
       - name: Linux live debugger
         if: runner.os == 'Linux'
-        run: cargo nextest run --locked --no-tests=fail -p fission-dynamic --features interactive_runtime --test linux_debug_launch
+        run: cargo nextest run --locked --no-tests=fail -p fission-dynamic --features interactive_runtime --test compatibility
       - name: Windows live debugger
         if: runner.os == 'Windows'
         # Not the default PowerShell: it goes on past a failing native
         # command, and the step took the last command's status, so a failing
         # fission-dynamic run was hidden by a passing CLI run after it.
         #
-        # `windows_live` builds its targets for x86-64 and for x86 (run under
-        # WOW64): the 1.0 promise covers both, and a missing i686 target
-        # fails the test rather than skipping half of it. The CLI's default
+        # `compatibility::windows_live` builds its targets for x86-64 and for
+        # x86 (run under WOW64): the 1.0 promise covers both, and a missing
+        # i686 target fails the test rather than skipping half of it. The CLI's default
         # features include the Win32 debugger, so it needs no feature flag.
         shell: bash
         run: |
           set -euo pipefail
           rustup target add i686-pc-windows-msvc
-          cargo nextest run --locked --no-tests=fail -p fission-dynamic --features windows_native_debugger -E 'test(windows_native_backend_) | binary(windows_live)'
-          cargo nextest run --locked --no-tests=fail -p fission-cli --test debug_session_cli -E 'test(windows_native_)'
+          cargo nextest run --locked --no-tests=fail -p fission-dynamic --features windows_native_debugger -E 'test(windows_native_backend_) | binary(compatibility)'
+          cargo nextest run --locked --no-tests=fail -p fission-cli --test compatibility -E 'test(windows_native_)'
       - name: macOS live debugger
         if: runner.os == 'macOS'
         run: |
@@ -103,7 +103,7 @@ jobs:
         uses: ./.github/actions/setup-z3
       - name: Compare bit-vectors and arrays
         run: |
-          cargo nextest run --locked --no-tests=fail --release -p fission-solver --test differential_z3 --run-ignored only \
+          cargo nextest run --locked --no-tests=fail --release -p fission-solver --test differential --run-ignored only \
             -E 'test(the_solver_agrees_with_z3_on_random_bitvector_formulas) | test(array_formulas_agree_with_z3)'
 
   # Single instructions on the real CPU against Fission's SLEIGH lift and
@@ -147,7 +147,7 @@ jobs:
             | tee native-diff.log
       - name: Keep the log for the defect reporter
         if: ${{ failure() && github.event_name != 'pull_request' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: defect-evidence-native-diff-${{ matrix.os }}
           path: native-diff.log
@@ -264,11 +264,11 @@ jobs:
       - name: Check ELF and PE fixtures
         if: runner.os == 'Linux'
         run: |
-          python3 scripts/ci/decompiler_smoke.py "$CLI" crates/fission-sleigh/testdata/a64_csel_select.so --symbol sel_two
-          python3 scripts/ci/decompiler_smoke.py "$CLI" crates/fission-loader/testdata/x64_pdb_struct_test.exe --symbol start
+          python3 scripts/ci/decompiler_smoke.py "$CLI" crates/fission-sleigh/fixtures/a64_csel_select.so --symbol sel_two
+          python3 scripts/ci/decompiler_smoke.py "$CLI" crates/fission-loader/fixtures/x64_pdb_struct_test.exe --symbol start
       - name: Check x86-64 ELF fixture
         if: inputs.suite == 'decompiler'
-        run: python3 scripts/ci/decompiler_smoke.py "$CLI" crates/fission-sleigh/testdata/x64_stale_arg_register.elf
+        run: python3 scripts/ci/decompiler_smoke.py "$CLI" crates/fission-sleigh/fixtures/x64_stale_arg_register.elf
       - name: Check Mach-O fixture
         if: runner.os == 'macOS'
         run: |
@@ -312,7 +312,7 @@ jobs:
         run: python3 scripts/ci/verify_gate.py check --out verify-results --defects verify-defects
       - name: Keep the results
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verify-gate-results
           path: verify-results
@@ -323,7 +323,7 @@ jobs:
       # divergences: the baselined ones are tracked already.
       - name: Keep new divergences for the defect reporter
         if: ${{ failure() && github.event_name != 'pull_request' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: defect-evidence-verify-gate
           path: verify-defects

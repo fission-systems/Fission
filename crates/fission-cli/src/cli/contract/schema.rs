@@ -90,6 +90,7 @@ fn payload_schema_text(command: &str) -> Option<&'static str> {
         "types" => include_str!("../../../../../docs/schemas/cli-types-data.v1.schema.json"),
         "whatis" => include_str!("../../../../../docs/schemas/cli-whatis-data.v1.schema.json"),
         "skill" => include_str!("../../../../../docs/schemas/cli-skill-data.v1.schema.json"),
+        "runtime" => include_str!("../../../../../docs/schemas/cli-runtime-data.v1.schema.json"),
         _ => return None,
     };
     Some(text)

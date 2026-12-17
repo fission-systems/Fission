@@ -940,6 +940,9 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(expr) = self.ssa_emitted_read(vn) {
             return Ok(expr);
         }
+        if let Some(snapshot) = self.snapshot_name_for_loaded_register(vn) {
+            return Ok(snapshot);
+        }
         if let Some(use_site) = self.current_lowering_site
             && let Some((def_site, def_op)) = self.lookup_def_site(vn)
             && def_site.block_idx != use_site.block_idx
@@ -1106,6 +1109,9 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(expr) = self.try_lower_observed_low_lane_partial_register(vn, visiting)? {
             return Ok(expr);
         }
+        if let Some(expr) = self.try_lower_spliced_partial_register(vn, visiting)? {
+            return Ok(expr);
+        }
         // The diamond path reconstructs a merge from the CFG shape, and it
         // runs even when a definite reaching definition was already found
         // above. Probed on `TIM_OC4Init`: every input at the sites it fires
@@ -1124,8 +1130,46 @@ impl<'a> PreviewBuilder<'a> {
             if let Some(expr) = self.name_emitted_for_definition(vn, site, op) {
                 return Ok(expr);
             }
+            // A cmov's guarded write is read past its skip branch before its
+            // block's statements have been named (a return reads it first).
+            // When the write and the default it selects against are one
+            // variable, name the default now, as its statement will; the
+            // register's hardware name holds the default alone.
+            if let Some(output) = op.output.as_ref()
+                && is_register_varnode(output)
+                && op.opcode == PcodeOpcode::Copy
+                && let Some(block) = self.pcode.blocks.get(self.pcode_block_idx(site.block_idx))
+                && self.op_is_inside_same_block_forward_cmov_body(block, site.op_idx)
+                && !self.block_is_in_loop(site.block_idx)
+                && let Some(proof) =
+                    self.prove_same_block_register_join_unnamed(block, site.op_idx, output)
+                && let Some(default_op) = block.ops.get(proof.prior_op_idx)
+                && let Some(default_out) = default_op.output.as_ref()
+            {
+                let (default_op, default_out) = (default_op.clone(), default_out.clone());
+                let binding = self.ensure_temp_binding_for_output(&default_op, &default_out, true);
+                // Both statements take this name when they are lowered.
+                self.early_named_definitions
+                    .insert(MaterializedVarnodeKey::new(&default_out, &default_op));
+                self.early_named_definitions
+                    .insert(MaterializedVarnodeKey::new(output, op));
+                let (write_op, write_out) = (op.clone(), output.clone());
+                self.bind_materialized_output_to_existing_name(
+                    &write_op,
+                    &write_out,
+                    &binding.name,
+                    true,
+                );
+                return Ok(PreHirExpr::Var(binding.name));
+            }
         }
         if def_site.is_none() {
+            if !merged_read
+                && !self.register_alias_written_before_site(vn)
+                && let Some(param) = self.register_param(vn)
+            {
+                return Ok(PreHirExpr::Var(param));
+            }
             if is_register_space_id(vn.space_id)
                 && self.current_lowering_site.is_some_and(|site| {
                     self.predecessors

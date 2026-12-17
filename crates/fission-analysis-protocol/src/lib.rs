@@ -48,6 +48,17 @@ pub struct FunctionsResponse {
     pub analyzing: bool,
 }
 
+/// How a [`CallGraphEdge`] transfers control.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallGraphEdgeKind {
+    /// A call instruction.
+    #[default]
+    Call,
+    /// An unconditional jump to the entry of another function.
+    TailCall,
+}
+
 /// An edge in the call graph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallGraphEdge {
@@ -61,6 +72,9 @@ pub struct CallGraphEdge {
     /// Whether the call is indirect.
     #[serde(default)]
     pub is_indirect: bool,
+    /// Call or tail call; absent in older payloads, which only had calls.
+    #[serde(default)]
+    pub kind: CallGraphEdgeKind,
 }
 
 /// A function in the call graph.
@@ -214,18 +228,27 @@ pub struct Observation {
     pub producer: String,
     pub producer_version: String,
     pub run: Option<String>,
+    /// Process the observation was made in, if recorded.
     pub process: Option<u32>,
+    /// Thread the observation was made on, if recorded.
     pub thread: Option<u32>,
+    /// Epoch of the observation, if recorded.
     pub epoch: Option<u64>,
     /// Artifact records the claim was read from, as `schema digest#record`.
     pub artifacts: Vec<String>,
+    /// Assumptions the observation depends on.
     pub assumptions: Vec<String>,
 }
 
+/// A claim about a function that does not apply to the image as it is
+/// (listed in `IndirectTargetsView::excluded`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExcludedEvidence {
+    /// Identifier of the excluded claim.
     pub evidence_id: String,
+    /// Address of the site the claim is about.
     pub site_address: u64,
+    /// Why the claim does not apply.
     pub reason: String,
 }
 
@@ -234,22 +257,44 @@ pub struct ExcludedEvidence {
 pub struct EvidenceImport {
     /// Claims in the evidence file afterwards.
     pub claims: usize,
+    /// Traces included in the import result.
     pub traces: Vec<EvidenceImportedTrace>,
 }
 
+/// Summary of one trace included in an evidence import.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EvidenceImportedTrace {
+    /// Path of the trace file that was imported.
     pub trace: String,
+    /// Run the trace was recorded in.
     pub run: String,
+    /// Claims from the trace that were new to the evidence file.
     pub added: usize,
+    /// Claims from the trace that the evidence file already held.
     pub duplicate: usize,
+    /// Transfer sites in the trace that could not be attributed to the image
+    /// or to runtime code; no claim is made for them.
     pub unattributed_sites: usize,
+    /// Whether the trace recorded every transfer up to the guest's exit.
     pub complete: bool,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edge_kind_defaults_to_call_and_serializes_snake_case() {
+        let old: CallGraphEdge =
+            serde_json::from_str(r#"{"caller_addr":1,"callee_addr":2}"#).unwrap();
+        assert_eq!(old.kind, CallGraphEdgeKind::Call);
+        let tail = CallGraphEdge {
+            kind: CallGraphEdgeKind::TailCall,
+            ..old
+        };
+        let json = serde_json::to_value(&tail).unwrap();
+        assert_eq!(json["kind"], "tail_call");
+    }
 
     #[test]
     fn callgraph_contract_includes_edges_and_roundtrips() {
@@ -273,6 +318,7 @@ mod tests {
                 callee_addr: 0x2000,
                 call_site: 0x1020,
                 is_indirect: false,
+                kind: Default::default(),
             }],
             total_call_sites: 1,
         };

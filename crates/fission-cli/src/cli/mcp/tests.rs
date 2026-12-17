@@ -207,11 +207,24 @@ fn tool_children_never_inherit_host_file_env_vars() {
 /// One call per tool that sets every argument it accepts.
 fn full_calls() -> Vec<(&'static str, Map<String, Value>)> {
     vec![
-        ("info", arguments(json!({"binary": "a.out"}))),
+        (
+            "info",
+            arguments(json!({"binary": "a.out", "detections": true, "identity": true})),
+        ),
+        (
+            "info",
+            arguments(json!({"binary": "a.out", "imports": true})),
+        ),
+        (
+            "info",
+            arguments(json!({"binary": "a.out", "exports": true})),
+        ),
         ("list_functions", arguments(json!({"binary": "a.out"}))),
         (
             "decompile",
-            arguments(json!({"binary": "a.out", "address": "0x401000", "timeout_ms": 500})),
+            arguments(
+                json!({"binary": "a.out", "address": "0x401000", "lang": "rust", "timeout_ms": 500}),
+            ),
         ),
         (
             "decompile",
@@ -259,6 +272,10 @@ fn full_calls() -> Vec<(&'static str, Map<String, Value>)> {
         (
             "search",
             arguments(json!({"binary": "a.out", "value": "0x404000", "value_size": 8})),
+        ),
+        (
+            "search",
+            arguments(json!({"binary": "a.out", "crypto": true, "sections": [".rodata"]})),
         ),
         (
             "whatis",
@@ -849,4 +866,162 @@ fn decompile_results_drop_only_the_telemetry_fields() {
     ] {
         assert!(FissionTools.dropped_item_fields(tool).is_empty(), "{tool}");
     }
+}
+
+#[test]
+fn sandbox_and_decompile_timeout_ms_extend_per_call_timeout() {
+    if std::env::var_os("FISSION_MCP_CALL_TIMEOUT_SECS").is_some() {
+        return;
+    }
+    assert_eq!(
+        FissionTools.call_timeout("sandbox", &arguments(json!({"timeout_ms": 200_000}))),
+        Some(Duration::from_millis(205_000))
+    );
+    assert_eq!(
+        FissionTools.call_timeout("sandbox", &arguments(json!({"timeout_ms": 5_000}))),
+        Some(Duration::from_secs(DEFAULT_CALL_TIMEOUT_SECS))
+    );
+    assert_eq!(
+        FissionTools.call_timeout("sandbox", &arguments(json!({"timeout_ms": 9_999_999}))),
+        Some(Duration::from_millis(MAX_SANDBOX_TIMEOUT_MS) + Duration::from_secs(5))
+    );
+    assert_eq!(
+        FissionTools.call_timeout("info", &arguments(json!({"timeout_ms": 200_000}))),
+        None
+    );
+}
+
+#[test]
+fn resources_and_prompts_expose_skill_guide_and_workflows() {
+    let resources = FissionTools.resources();
+    assert!(resources.iter().any(|r| r.uri == "fission://skill"));
+    assert!(resources.iter().any(|r| r.uri == "fission://instructions"));
+    let skill = FissionTools.read_resource("fission://skill").unwrap();
+    assert_eq!(skill[0].text.as_deref(), Some(crate::cli::skill::SKILL_MD));
+    assert!(matches!(
+        FissionTools.read_resource("fission://nope"),
+        Err(fission_mcp::ResourceError::NotFound(_))
+    ));
+
+    let prompts = FissionTools.prompts();
+    assert_eq!(prompts.len(), 3);
+    let audit = FissionTools
+        .get_prompt(
+            "audit_function",
+            &arguments(json!({"binary": "app.elf", "target": "0x401000"})),
+        )
+        .unwrap();
+    assert!(audit.messages[0].text.contains("0x401000"));
+    assert!(matches!(
+        FissionTools.get_prompt("audit_function", &arguments(json!({"binary": "app.elf"}))),
+        Err(fission_mcp::PromptError::InvalidArguments(_))
+    ));
+
+    // Every tool declares the canonical envelope `outputSchema`.
+    for tool in FissionTools.tools() {
+        assert_eq!(tool["outputSchema"]["type"], "object", "{tool}");
+        assert_eq!(tool["outputSchema"]["required"], json!(["ok"]), "{tool}");
+    }
+
+    // Parameterized resource templates and completions work without spawning children.
+    let templates = FissionTools.resource_templates();
+    assert_eq!(templates.len(), 2);
+    let decomp_schema = FissionTools
+        .read_resource("fission://tool/decompile")
+        .unwrap();
+    assert!(
+        decomp_schema[0]
+            .text
+            .as_deref()
+            .unwrap()
+            .contains("\"name\": \"decompile\"")
+    );
+    let section = FissionTools
+        .read_resource("fission://skill/decompile")
+        .unwrap();
+    assert!(
+        section[0]
+            .text
+            .as_deref()
+            .unwrap()
+            .starts_with("## Decompile")
+    );
+
+    let tool_completion = FissionTools.complete(
+        &fission_mcp::CompletionRef::Resource {
+            uri: "fission://tool/{name}".to_string(),
+        },
+        &fission_mcp::CompletionArgument {
+            name: "name".to_string(),
+            value: "dec".to_string(),
+        },
+        &Map::new(),
+    );
+    assert_eq!(tool_completion.values, vec!["decompile"]);
+
+    let skill_completion = FissionTools.complete(
+        &fission_mcp::CompletionRef::Resource {
+            uri: "fission://skill/{section}".to_string(),
+        },
+        &fission_mcp::CompletionArgument {
+            name: "section".to_string(),
+            value: "dec".to_string(),
+        },
+        &Map::new(),
+    );
+    assert_eq!(skill_completion.values, vec!["decompile"]);
+
+    // New read-only flags validate conflicts and forward cleanly.
+    assert_eq!(
+        tool_argv(
+            "search",
+            &arguments(json!({"binary": "a.out", "crypto": true}))
+        )
+        .unwrap(),
+        ["search", "a.out", "--crypto", "--json"]
+    );
+    assert!(
+        tool_argv(
+            "search",
+            &arguments(json!({"binary": "a.out", "crypto": true, "text": "aes"}))
+        )
+        .is_err()
+    );
+    assert_eq!(
+        tool_argv(
+            "decompile",
+            &arguments(json!({"binary": "a.out", "name": "f", "lang": "go"}))
+        )
+        .unwrap(),
+        ["decomp", "a.out", "--name=f", "--lang=go", "--json"]
+    );
+    assert_eq!(
+        tool_argv(
+            "decompile",
+            &arguments(json!({"binary": "a.out", "name": "f", "lang": "python"}))
+        )
+        .unwrap(),
+        ["decomp", "a.out", "--name=f", "--lang=python", "--json"]
+    );
+    assert!(
+        tool_argv(
+            "decompile",
+            &arguments(json!({"binary": "a.out", "name": "f", "lang": "cobol"}))
+        )
+        .is_err()
+    );
+    assert!(
+        tool_argv(
+            "info",
+            &arguments(json!({"binary": "a.out", "imports": true, "exports": true}))
+        )
+        .is_err()
+    );
+    assert!(
+        tool_argv(
+            "info",
+            &arguments(json!({"binary": "a.out", "imports": true, "detections": true}))
+        )
+        .is_err()
+    );
 }

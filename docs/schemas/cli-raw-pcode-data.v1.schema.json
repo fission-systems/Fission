@@ -26,6 +26,13 @@
       "type": "string",
       "pattern": "^0x[0-9a-f]+$"
     },
+    "optimization_rewrites": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "optimized": {
+      "type": "boolean"
+    },
     "pcode": {
       "description": "The lifted function: basic blocks of raw p-code ops, before any normalization.",
       "type": "object",

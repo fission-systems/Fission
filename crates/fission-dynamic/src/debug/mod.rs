@@ -167,6 +167,8 @@ pub struct DebugSessionBuilder {
     use_emulator: bool,
     /// Emulator only: record a snapshot every this many instructions.
     emulator_ttd_interval: u64,
+    /// Emulator only: the bytes the guest reads from standard input.
+    emulator_stdin: Option<Vec<u8>>,
     #[cfg(target_os = "linux")]
     rr: Option<crate::debug::rr::RRDebugger>,
 }
@@ -192,6 +194,13 @@ impl DebugSessionBuilder {
     /// seek re-executes from the nearest one).
     pub fn with_emulator_recording(mut self, interval: u64) -> Self {
         self.emulator_ttd_interval = interval;
+        self
+    }
+
+    /// Emulator backend: the bytes the guest reads from standard input (an
+    /// empty slice is an immediate end-of-file).
+    pub fn with_emulator_stdin(mut self, bytes: Vec<u8>) -> Self {
+        self.emulator_stdin = Some(bytes);
         self
     }
 
@@ -225,6 +234,7 @@ impl DebugSessionBuilder {
             let timeline = make_timeline(self.with_timeline);
             let mut debugger = crate::debug::EmulatorBackend::new();
             debugger.set_ttd_recording(self.emulator_ttd_interval);
+            debugger.set_stdin(self.emulator_stdin);
             if let Some(arc) = &timeline {
                 debugger.set_timeline(arc.clone());
             }
@@ -288,6 +298,7 @@ impl DebugSession {
             with_timeline: false,
             use_emulator: false,
             emulator_ttd_interval: 0,
+            emulator_stdin: None,
             #[cfg(target_os = "linux")]
             rr: None,
         }
@@ -345,7 +356,7 @@ mod tests {
     #[test]
     fn emulator_backend_records_each_execution_stop() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-emulator/testdata/x64_concolic_branch_sys.elf");
+            .join("../fission-emulator/fixtures/x64_concolic_branch_sys.elf");
         let mut session = DebugSession::new().with_emulator().with_timeline().build();
         session
             .launch(path.to_str().expect("fixture path"), &[])

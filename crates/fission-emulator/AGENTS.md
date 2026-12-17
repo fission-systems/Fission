@@ -55,6 +55,8 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 | Task | Location |
 |---|---|
 | Implement a P-Code opcode | `src/pcode/eval.rs` |
+| `CPOOLREF` (JVM/Dalvik constant pool) | `Evaluator::cpool_handle` in `src/pcode/eval.rs`; the lookup is `fission_loader::loader::cpool::resolve_cpool` (in the loader, not `fission-cspec`: the emulator must not reach the decompiler side, `fission-fuzz` `dependency_boundary`) (ADR 0030). Returns a nonzero handle for a constant `ref`; anything it cannot know is left unwritten and counted in `unimplemented_opcodes`, never `0` |
+| JVM / Dalvik machine description | `ArchInfo::jvm` / `ArchInfo::dalvik` (`src/arch/mod.rs`), `JvmCc` / `DalvikCc`; oracle `tests/integration/jvm_dalvik_machine.rs`. Constant-pool `CallOther`s (`invoke*`, `ldc`, `getstatic`...) are not expanded yet (ADR 0031), so methods that use them do not run |
 | Block execution, userops (CallOther), dead-op skipping | `src/interp.rs` |
 | Block cache / SMC invalidation | `src/block_cache.rs`, `interp.rs` (`smc_write`) |
 | Guest page map / mmap / brk | `src/pcode/page_map.rs`, `src/os/linux/syscall.rs` |

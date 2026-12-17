@@ -12,6 +12,7 @@
 //! execution happens only inside the sandbox (`sandbox.rs`).
 
 mod case;
+mod corpus;
 mod csource;
 mod json;
 mod mutate;
@@ -25,7 +26,7 @@ use case::{Arch, CaseSpec, Compiler, Opt, Profile, Verdict};
 use json::Json;
 use pipeline::{CaseResult, Settings, Source};
 use sandbox::{Limits, Sandbox};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -53,6 +54,9 @@ only. See docs/SEMANTIC_FUZZ.md and ADR 0026.
   cargo xtask semantic-fuzz report [--run DIR]
   cargo xtask semantic-fuzz self-test [--cases N] [--seed S] [--mutants K]
         [--compiler gcc|clang] [--opt O2]
+  cargo xtask semantic-fuzz corpus [--corpus DIR]
+  cargo xtask semantic-fuzz corpus-add --case ID --name NAME [--note TEXT]
+        [--source FILE | --program NAME] [--corpus DIR]
 
 Options for every command:
   --out DIR              results (default target/semantic-fuzz)
@@ -73,7 +77,14 @@ profile scalar. A run never reports success for a case it could not test:
 Unsupported, Timeout, InvalidTestCase and InfrastructureFailure are counted
 apart from Equivalent. Exit status is 1 when any case shows a behavioral
 difference (SemanticMismatch, ReconstructedExecutionFailure, Timeout) or an
-infrastructure failure.";
+infrastructure failure.
+
+`corpus` replays the regression corpus (xtask/semantic-fuzz-corpus): an
+entry that expects Equivalent and now gives anything else, or an
+infrastructure failure, exits 1; a known defect that now passes or fails
+differently is printed but does not. `corpus-add` adds a case's
+minimized.c (or --source FILE, or --program NAME already in the corpus,
+replayed under another case's build) with the verdict it gives now.";
 
 /// Options shared by every command.
 #[derive(Clone, Debug)]
@@ -127,6 +138,17 @@ enum Command {
         compiler: Compiler,
         opt: Opt,
     },
+    Corpus {
+        dir: PathBuf,
+    },
+    CorpusAdd {
+        dir: PathBuf,
+        case: CaseSpec,
+        name: String,
+        note: String,
+        source: Option<PathBuf>,
+        program: Option<String>,
+    },
     /// The C-Reduce predicate (`minimize` writes the script that calls it).
     Interesting {
         case: CaseSpec,
@@ -146,6 +168,10 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
+fn corpus_dir(value: Option<String>) -> PathBuf {
+    value.map_or_else(|| repo_root().join(corpus::DIR), PathBuf::from)
+}
+
 fn list<T>(value: &str, parse: impl Fn(&str) -> Option<T>, what: &str) -> Result<Vec<T>, String> {
     value
         .split(',')
@@ -157,7 +183,7 @@ impl Options {
     pub fn parse(args: &[String]) -> Result<Options, String> {
         let Some(command) = args.first() else {
             return Err(
-                "semantic-fuzz needs a command: run, reproduce, minimize, report or self-test"
+                "semantic-fuzz needs a command: run, reproduce, minimize, report, self-test, corpus or corpus-add"
                     .into(),
             );
         };
@@ -298,6 +324,17 @@ impl Options {
                     None => Opt::O2,
                 },
             },
+            "corpus" => Command::Corpus {
+                dir: corpus_dir(take("--corpus")),
+            },
+            "corpus-add" => Command::CorpusAdd {
+                dir: corpus_dir(take("--corpus")),
+                case: case(take("--case"))?,
+                name: take("--name").ok_or("--name NAME is required")?,
+                note: take("--note").unwrap_or_default(),
+                source: take("--source").map(PathBuf::from),
+                program: take("--program"),
+            },
             "interesting" => Command::Interesting {
                 case: case(take("--case"))?,
                 expect: {
@@ -344,6 +381,23 @@ pub fn run(options: &Options) -> ExitCode {
             *jobs,
             *compiler,
             *opt,
+        ),
+        Command::Corpus { dir } => corpus_check(&options.common, dir),
+        Command::CorpusAdd {
+            dir,
+            case,
+            name,
+            note,
+            source,
+            program,
+        } => corpus_add(
+            &options.common,
+            dir,
+            *case,
+            name,
+            note,
+            source.as_deref(),
+            program.as_deref(),
         ),
         Command::Interesting {
             case,
@@ -781,9 +835,82 @@ fn interesting(
 /// Compiles `source` with UBSan under gcc and plainly under clang, at -O0,
 /// runs both in the sandbox and returns their common stdout, or `None` when
 /// either fails or they disagree.
+/// Diagnostics that mark a reduced program as undefined or invalid C even
+/// where UBSan sees nothing at run time: falling off a non-void function,
+/// a call through a declaration without a prototype (which can pass the
+/// wrong number of arguments), an ordered comparison of a pointer with an
+/// integer, an integer constant with no type, an implicit declaration, a
+/// read of an uninitialized variable, a `printf` argument that does not
+/// match its format. Every Csmith original passes; C-Reduce's candidates
+/// often do not.
+pub const STRICT_C_FLAGS: &[&str] = &[
+    "-fsyntax-only",
+    "-std=c11",
+    "-pedantic-errors",
+    "-Werror=strict-prototypes",
+    "-Werror=return-type",
+    "-Werror=implicit-function-declaration",
+    "-Werror=implicit-int",
+    "-Werror=int-conversion",
+    "-Werror=incompatible-pointer-types",
+    "-Werror=uninitialized",
+    "-Werror=format",
+];
+
+/// gcc and clang both accept `source` as strict C11 (the Csmith headers are
+/// system headers, so their own extensions do not count).
+fn strict_c(settings: &Settings, source: &Path, dir: &Path) -> Result<(), String> {
+    strict_c_with(
+        settings.tools.gcc.as_deref(),
+        settings.tools.clang.as_deref(),
+        &settings.tools.csmith_include,
+        source,
+        dir,
+        settings.tool_timeout,
+    )
+}
+
+fn strict_c_with(
+    gcc: Option<&Path>,
+    clang: Option<&Path>,
+    csmith_include: &Path,
+    source: &Path,
+    dir: &Path,
+    timeout: Duration,
+) -> Result<(), String> {
+    for (compiler, clang) in [(gcc, false), (clang, true)] {
+        let compiler = compiler.ok_or("strict C check needs gcc and clang")?;
+        let mut args: Vec<String> = STRICT_C_FLAGS.iter().map(|s| s.to_string()).collect();
+        if clang {
+            args.push("-Werror=sometimes-uninitialized".into());
+            args.push("-Werror=deprecated-non-prototype".into());
+        } else {
+            args.push("-Werror=old-style-definition".into());
+        }
+        args.extend([
+            "-isystem".into(),
+            csmith_include.display().to_string(),
+            source.display().to_string(),
+        ]);
+        let out = process::run(compiler, &args, dir, timeout, 1 << 16);
+        if !out.status.success() {
+            return Err(format!(
+                "{}: {}",
+                compiler.display(),
+                out.stderr_text()
+                    .lines()
+                    .find(|line| line.contains("error"))
+                    .unwrap_or("")
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn ub_guard(settings: &Settings, source: &Path, dir: &Path) -> Option<Vec<u8>> {
     let sandbox = settings.sandbox.as_ref()?;
     fs::create_dir_all(dir).ok()?;
+    strict_c(settings, source, dir).ok()?;
     let include = format!("-I{}", settings.tools.csmith_include.display());
     let mut outputs = Vec::new();
     let builds = [
@@ -944,6 +1071,181 @@ fn shell_quote(text: &str) -> String {
     }
 }
 
+/// Replays every corpus entry and compares its verdict with the recorded one.
+fn corpus_check(common: &Common, dir: &Path) -> Result<ExitCode, String> {
+    let manifest = dir.join(corpus::MANIFEST);
+    let text =
+        fs::read_to_string(&manifest).map_err(|e| format!("read {}: {e}", manifest.display()))?;
+    let entries = corpus::parse_manifest(&text)?;
+    if entries.is_empty() {
+        return Err(format!("{} has no entries", manifest.display()));
+    }
+    let (settings, provenance) = settings(common)?;
+    let out = common.out.join("corpus");
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut failed = false;
+    let mut lines = Vec::new();
+    // A program that is not strict C proves nothing about the decompiler.
+    let programs: BTreeSet<&str> = entries.iter().map(|e| e.program.as_str()).collect();
+    let scratch = out.join("strict-c");
+    fs::create_dir_all(&scratch).map_err(|e| format!("create {}: {e}", scratch.display()))?;
+    for program in programs {
+        let source = dir.join(format!("{program}.c"));
+        if let Err(error) = strict_c(&settings, &source, &scratch) {
+            failed = true;
+            let line = format!("invalid   {program}.c is not strict C: {error}");
+            println!("{line}");
+            lines.push(line);
+        }
+    }
+    for entry in &entries {
+        let source = dir.join(format!("{}.c", entry.program));
+        if !source.is_file() {
+            return Err(format!("{} is missing", source.display()));
+        }
+        let case_dir = out.join(&entry.name);
+        let result = pipeline::run_case(&settings, entry.case, &case_dir, &Source::File(source));
+        let outcome = corpus::classify(entry.expect, result.verdict);
+        failed |= outcome.fails_check();
+        *counts
+            .entry(outcome.to_string().to_lowercase())
+            .or_default() += 1;
+        let record = result
+            .to_json(&settings_json(&settings))
+            .field("corpus_entry", entry.name.as_str())
+            .field("expected", entry.expect.name())
+            .field("outcome", outcome.to_string().to_lowercase())
+            .field("provenance", provenance.to_json());
+        write(&case_dir.join("case.json"), &record.render())?;
+        let mut line = format!(
+            "{outcome:<9} {}: expected {}, got {}",
+            entry.name, entry.expect, result.verdict
+        );
+        if result.verdict != entry.expect && !result.detail.is_empty() {
+            line.push_str(&format!(" ({})", first_line(&result.detail, 160)));
+        }
+        if outcome == corpus::Outcome::Fixed {
+            line.push_str(&format!(
+                "\n          fixed: change its expect to Equivalent in {}",
+                manifest.display()
+            ));
+        }
+        println!("{line}");
+        lines.push(line);
+    }
+    let tally: Vec<String> = counts.iter().map(|(k, v)| format!("{k} {v}")).collect();
+    let summary = format!("corpus: {} entries: {}", entries.len(), tally.join(", "));
+    println!("{summary}");
+    lines.push(summary);
+    write(&out.join("summary.txt"), &(lines.join("\n") + "\n"))?;
+    Ok(if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+/// Adds a minimized case (or `--source FILE`, or a `--program` already in
+/// the corpus) to the corpus with the verdict it gives now.
+#[allow(clippy::too_many_arguments)]
+fn corpus_add(
+    common: &Common,
+    dir: &Path,
+    spec: CaseSpec,
+    name: &str,
+    note: &str,
+    source: Option<&Path>,
+    program: Option<&str>,
+) -> Result<ExitCode, String> {
+    if !corpus::valid_name(name) {
+        return Err(format!(
+            "`{name}` is not a corpus name (lower-case letters, digits, - and _)"
+        ));
+    }
+    let manifest = dir.join(corpus::MANIFEST);
+    let text = fs::read_to_string(&manifest).unwrap_or_default();
+    let entries = corpus::parse_manifest(&text)?;
+    if entries.iter().any(|entry| entry.name == name) {
+        return Err(format!("{name} is already in {}", manifest.display()));
+    }
+    if source.is_some() && program.is_some() {
+        return Err("give --source or --program, not both".into());
+    }
+    if let Some(program) = program
+        && !corpus::valid_name(program)
+    {
+        return Err(format!("`{program}` is not a corpus program name"));
+    }
+    let from = match (source, program) {
+        (Some(path), _) => path.to_path_buf(),
+        (None, Some(program)) => dir.join(format!("{program}.c")),
+        (None, None) => case_dir(common, &spec.id()).join("minimized.c"),
+    };
+    // The compilers run in a scratch directory, so a relative path must not
+    // reach them as given.
+    let from = std::path::absolute(&from).map_err(|e| format!("{}: {e}", from.display()))?;
+    if !from.is_file() {
+        return Err(format!(
+            "no {} (run `minimize --case {}` first, or pass --source)",
+            from.display(),
+            spec.id()
+        ));
+    }
+    let settings = base_settings(common)?;
+    let scratch = common.out.join("corpus").join(name);
+    fs::create_dir_all(&scratch).map_err(|e| format!("create {}: {e}", scratch.display()))?;
+    strict_c(&settings, &from, &scratch).map_err(|e| {
+        format!(
+            "{} is not strict C ({e}); minimize it again",
+            from.display()
+        )
+    })?;
+    let result = pipeline::run_case(&settings, spec, &scratch, &Source::File(from.clone()));
+    if matches!(
+        result.verdict,
+        Verdict::InfrastructureFailure | Verdict::Unsupported | Verdict::InvalidTestCase
+    ) {
+        return Err(format!(
+            "{} gives {} here, so it cannot be an entry: {}",
+            from.display(),
+            result.verdict,
+            result.detail
+        ));
+    }
+    let entry = corpus::Entry {
+        name: name.to_string(),
+        program: program.unwrap_or(name).to_string(),
+        case: spec,
+        expect: result.verdict,
+        note: note.to_string(),
+    };
+    fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    if program.is_none() {
+        let to = dir.join(format!("{name}.c"));
+        if to.exists() {
+            return Err(format!("{} already exists", to.display()));
+        }
+        // C-Reduce leaves trailing blanks; the corpus is checked-in source.
+        let text =
+            fs::read_to_string(&from).map_err(|e| format!("read {}: {e}", from.display()))?;
+        let trimmed: Vec<&str> = text.lines().map(str::trim_end).collect();
+        write(&to, &(trimmed.join("\n") + "\n"))?;
+    }
+    let mut text = if text.is_empty() {
+        format!("{}\n", corpus::HEADER)
+    } else {
+        text
+    };
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&entry.line());
+    text.push('\n');
+    write(&manifest, &text)?;
+    println!("added {name}: {} ({})", result.verdict, spec.id());
+    Ok(ExitCode::SUCCESS)
+}
+
 fn report_command(common: &Common, run: Option<&Path>) -> Result<ExitCode, String> {
     let run_dir = match run {
         Some(dir) => dir.to_path_buf(),
@@ -1082,6 +1384,53 @@ mod tests {
     }
 
     #[test]
+    fn corpus_commands_parse() {
+        let options = parse(&["corpus"]).unwrap();
+        let Command::Corpus { dir } = options.command else {
+            panic!("not corpus")
+        };
+        assert!(dir.ends_with(corpus::DIR));
+        let options = parse(&[
+            "corpus-add",
+            "--case",
+            "scalar-868405494-gcc-O2-x86_64-unstripped",
+            "--name",
+            "sign-extend",
+            "--note",
+            "a note",
+        ])
+        .unwrap();
+        let Command::CorpusAdd {
+            case,
+            name,
+            note,
+            source,
+            ..
+        } = options.command
+        else {
+            panic!("not corpus-add")
+        };
+        assert_eq!(case.opt, Opt::O2);
+        assert_eq!(name, "sign-extend");
+        assert_eq!(note, "a note");
+        assert_eq!(source, None);
+        assert!(parse(&["corpus-add", "--name", "x"]).is_err());
+        assert!(parse(&["corpus", "--cases", "3"]).is_err());
+    }
+
+    #[test]
+    fn the_checked_in_corpus_parses_and_has_its_programs() {
+        let dir = repo_root().join(corpus::DIR);
+        let text = fs::read_to_string(dir.join(corpus::MANIFEST)).unwrap();
+        let entries = corpus::parse_manifest(&text).unwrap();
+        assert!(!entries.is_empty());
+        for entry in entries {
+            let source = dir.join(format!("{}.c", entry.program));
+            assert!(source.is_file(), "{} is missing", source.display());
+        }
+    }
+
+    #[test]
     fn reproduce_takes_a_case_id_that_is_the_whole_recipe() {
         let options = parse(&[
             "reproduce",
@@ -1151,5 +1500,73 @@ mod tests {
     fn shell_quoting_leaves_plain_words_alone() {
         assert_eq!(shell_quote("/a/b-c_d.e"), "/a/b-c_d.e");
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
+    }
+
+    #[test]
+    #[ignore = "needs gcc, clang and Csmith's headers"]
+    fn the_strict_c_check_refuses_what_ubsan_misses_and_accepts_the_corpus() {
+        let gcc = tools::which("gcc").expect("gcc");
+        let clang = tools::which("clang").expect("clang");
+        let csmith = tools::which("csmith").expect("csmith");
+        let include = tools::csmith_include(&csmith).expect("csmith.h");
+        let dir = std::env::temp_dir().join(format!("sf-strict-c-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let check = |name: &str, body: &str| {
+            let path = dir.join(format!("{name}.c"));
+            fs::write(&path, format!("#include \"csmith.h\"\n{body}\n")).unwrap();
+            strict_c_with(
+                Some(&gcc),
+                Some(&clang),
+                &include,
+                &path,
+                &dir,
+                Duration::from_secs(60),
+            )
+        };
+        let refused = [
+            (
+                "falls-off",
+                "int f(void) { } int main(void) { return f(); }",
+            ),
+            (
+                "no-prototype",
+                "int f(); int main(void) { return f(); } int f(int x) { return x; }",
+            ),
+            (
+                "pointer-compare",
+                "int main(void) { return safe_add_func_int64_t_s_s > 1; }",
+            ),
+            (
+                "printf-format",
+                "int64_t f; int main(void) { printf(\"%d\\n\", f); }",
+            ),
+            ("uninitialized", "int main(void) { int x; return x; }"),
+        ];
+        for (name, body) in refused {
+            assert!(check(name, body).is_err(), "{name} was accepted");
+        }
+        assert_eq!(
+            check(
+                "fine",
+                "int f(int x) { return x; } int main(void) { printf(\"%d\\n\", f(1)); }"
+            ),
+            Ok(())
+        );
+        let corpus = repo_root().join("xtask/semantic-fuzz-corpus");
+        for entry in fs::read_dir(&corpus).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "c") {
+                let result = strict_c_with(
+                    Some(&gcc),
+                    Some(&clang),
+                    &include,
+                    &path,
+                    &dir,
+                    Duration::from_secs(60),
+                );
+                assert_eq!(result, Ok(()), "{}", path.display());
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

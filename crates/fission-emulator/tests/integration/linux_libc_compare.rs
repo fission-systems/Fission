@@ -27,7 +27,7 @@ const FIXTURES: [&str; 2] = ["x64_static_printf_malloc.elf", "aarch64_dyn_import
 
 fn linux_emulator(fixture: &str) -> Emulator {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();

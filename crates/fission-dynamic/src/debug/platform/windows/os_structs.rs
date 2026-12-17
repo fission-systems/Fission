@@ -55,6 +55,10 @@ pub fn read_peb(process: HANDLE) -> Result<PebInfo, String> {
         inherited_from_unique_process_id: 0,
     };
     let mut return_length: u32 = 0;
+    // SAFETY: `pbi` is a live local whose `#[repr(C)]` layout is that of the 64-bit
+    // PROCESS_BASIC_INFORMATION (48 bytes; this code assumes an x64 host, as its PEB offsets do),
+    // and the size passed is its size, so the kernel writes only inside it; `return_length` is a
+    // live local. The status is checked before `pbi` is used.
     let status = unsafe {
         NtQueryInformationProcess(
             process,
@@ -111,6 +115,7 @@ pub fn read_teb(process: HANDLE, thread_id: u32) -> Result<TebInfo, String> {
         base_priority: i32,
     }
 
+    // SAFETY: OpenThread takes no pointers, and a failure is returned as an error.
     let h_thread = unsafe {
         windows::Win32::System::Threading::OpenThread(
             windows::Win32::System::Threading::THREAD_QUERY_INFORMATION,
@@ -130,6 +135,10 @@ pub fn read_teb(process: HANDLE, thread_id: u32) -> Result<TebInfo, String> {
         base_priority: 0,
     };
     let mut return_length: u32 = 0;
+    // SAFETY: `h_thread` is an `OwnedHandle`, open until the end of this function; `tbi` is a live
+    // local whose `#[repr(C)]` layout is that of the 64-bit THREAD_BASIC_INFORMATION (48 bytes),
+    // and the size passed is its size; `return_length` is a live local. The status is checked
+    // before `tbi` is used.
     let status = unsafe {
         NtQueryInformationThread(
             h_thread.0,

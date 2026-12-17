@@ -2868,3 +2868,348 @@ fn lower_block_terminator_and_stmts_short_circuit_when_join_web_aborted() {
         ))
     );
 }
+
+fn reg(offset: u64, size: u32) -> Varnode {
+    Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    }
+}
+
+fn uniq(offset: u64, size: u32) -> Varnode {
+    Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    }
+}
+
+fn pop(
+    seq: u32,
+    address: u64,
+    opcode: PcodeOpcode,
+    output: Option<Varnode>,
+    inputs: Vec<Varnode>,
+) -> PcodeOp {
+    PcodeOp {
+        seq_num: seq,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    }
+}
+
+fn expr_reads_memory(expr: &PreHirExpr) -> bool {
+    match expr {
+        PreHirExpr::Load { .. } => true,
+        PreHirExpr::Cast { expr, .. } | PreHirExpr::Unary { expr, .. } => expr_reads_memory(expr),
+        PreHirExpr::Binary { lhs, rhs, .. } => expr_reads_memory(lhs) || expr_reads_memory(rhs),
+        _ => false,
+    }
+}
+
+/// `mov eax, [p]; lea edx, [rax-1]; mov [p], edx; <test|cmp> eax, 0; j<cc>`
+/// (`while (n-- > 0)` at -O0, #1976). `eax` is a snapshot of `[p]` taken
+/// before the store, so the branch must test that snapshot. The terminator is
+/// lowered before the block's statements name it, which used to re-read `[p]`
+/// after the store: the loop tested the decremented value.
+fn post_decrement_branch_cond(use_cmp: bool, with_view: bool) -> PreHirExpr {
+    let (eax, rax, edx, rdi) = (reg(0, 4), reg(0, 8), reg(0x10, 4), reg(56, 8));
+    let (loaded, stored, minus_one) = (uniq(0x100, 4), uniq(0x108, 4), uniq(0x110, 8));
+    let (sf, zf, of) = (reg(0x207, 1), reg(0x206, 1), reg(0x20b, 1));
+    let tested = uniq(0x118, 4);
+    let mut ops = vec![
+        pop(
+            0,
+            0x1000,
+            PcodeOpcode::Load,
+            Some(loaded.clone()),
+            vec![Varnode::constant(3, 4), rdi.clone()],
+        ),
+        pop(
+            1,
+            0x1000,
+            PcodeOpcode::Copy,
+            Some(eax.clone()),
+            vec![loaded],
+        ),
+        pop(
+            2,
+            0x1000,
+            PcodeOpcode::IntZExt,
+            Some(rax.clone()),
+            vec![eax.clone()],
+        ),
+        pop(
+            3,
+            0x1003,
+            PcodeOpcode::IntAdd,
+            Some(minus_one.clone()),
+            vec![rax, Varnode::constant(-1, 8)],
+        ),
+        pop(
+            4,
+            0x1003,
+            PcodeOpcode::SubPiece,
+            Some(edx.clone()),
+            vec![minus_one, Varnode::constant(0, 4)],
+        ),
+        pop(
+            5,
+            0x1006,
+            PcodeOpcode::Copy,
+            Some(stored.clone()),
+            vec![edx],
+        ),
+        pop(
+            6,
+            0x1006,
+            PcodeOpcode::Store,
+            None,
+            vec![Varnode::constant(3, 4), rdi, stored],
+        ),
+        pop(
+            7,
+            0x1009,
+            PcodeOpcode::Copy,
+            Some(of.clone()),
+            vec![Varnode::constant(0, 1)],
+        ),
+    ];
+    if !with_view {
+        // x86-32: no `rax = zext(eax)`; `lea edx, [eax - 1]` reads eax itself.
+        ops.remove(2);
+        ops[2] = pop(
+            3,
+            0x1003,
+            PcodeOpcode::IntAdd,
+            Some(reg(0x10, 4)),
+            vec![reg(0, 4), Varnode::constant(-1, 4)],
+        );
+        ops.remove(3);
+    }
+    let (lhs, rhs) = if use_cmp {
+        (eax.clone(), Varnode::constant(0, 4))
+    } else {
+        ops.push(pop(
+            8,
+            0x1009,
+            PcodeOpcode::IntAnd,
+            Some(tested.clone()),
+            vec![eax.clone(), eax],
+        ));
+        (tested, Varnode::constant(0, 4))
+    };
+    ops.extend([
+        pop(
+            9,
+            0x1009,
+            PcodeOpcode::IntSLess,
+            Some(sf.clone()),
+            vec![lhs.clone(), rhs.clone()],
+        ),
+        pop(
+            10,
+            0x1009,
+            PcodeOpcode::IntEqual,
+            Some(zf.clone()),
+            vec![lhs, rhs],
+        ),
+        pop(
+            11,
+            0x100b,
+            PcodeOpcode::BoolNegate,
+            Some(uniq(0x120, 1)),
+            vec![zf],
+        ),
+        pop(
+            12,
+            0x100b,
+            PcodeOpcode::IntEqual,
+            Some(uniq(0x128, 1)),
+            vec![of, sf],
+        ),
+        pop(
+            13,
+            0x100b,
+            PcodeOpcode::BoolAnd,
+            Some(uniq(0x130, 1)),
+            vec![uniq(0x120, 1), uniq(0x128, 1)],
+        ),
+        pop(
+            14,
+            0x100b,
+            PcodeOpcode::CBranch,
+            None,
+            vec![Varnode::constant(0x2000, 8), uniq(0x130, 1)],
+        ),
+    ]);
+    let block = |index, start_address, successors, ops| PcodeBasicBlock {
+        index,
+        start_address,
+        successors,
+        ops,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![
+            block(0, 0x1000, vec![1, 2], ops),
+            block(1, 0x100d, Vec::new(), Vec::new()),
+            block(2, 0x2000, Vec::new(), Vec::new()),
+        ],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        image_base: 0x1000,
+        sections: vec![(0x1000, 0x3000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let (_, cond) = builder
+        .lower_cbranch_condition_for_block(0)
+        .expect("lower post-decrement branch condition");
+    cond
+}
+
+#[test]
+fn post_decrement_test_branch_reads_the_snapshot_not_the_rewritten_slot() {
+    let cond = post_decrement_branch_cond(false, true);
+    assert!(
+        !expr_reads_memory(&cond),
+        "the branch re-reads [p] after `mov [p], edx`: {cond:?}"
+    );
+}
+
+#[test]
+fn post_decrement_cmp_branch_reads_the_snapshot_not_the_rewritten_slot() {
+    let cond = post_decrement_branch_cond(true, true);
+    assert!(
+        !expr_reads_memory(&cond),
+        "the branch re-reads [p] after `mov [p], edx`: {cond:?}"
+    );
+}
+
+/// `cmp rdx, rcx; mov rcx, rsi; jl` (clang -O1 schedules the update of a
+/// loop-carried `j` after its test, #1976). The flags describe the old `rcx`;
+/// the recovered predicate `rdx < rcx` would name it after the `mov`.
+fn compare_then_overwrite_cond(overwrite_rcx: bool) -> PreHirExpr {
+    let (rdx, rcx, rsi) = (reg(0x10, 8), reg(8, 8), reg(0x30, 8));
+    let (lhs, diff) = (uniq(0x81c00, 8), uniq(0x81e00, 8));
+    let (sf, of) = (reg(0x207, 1), reg(0x20b, 1));
+    let mut ops = vec![
+        pop(0, 0x1000, PcodeOpcode::Copy, Some(lhs.clone()), vec![rdx]),
+        pop(
+            1,
+            0x1000,
+            PcodeOpcode::IntSBorrow,
+            Some(of.clone()),
+            vec![lhs.clone(), rcx.clone()],
+        ),
+        pop(
+            2,
+            0x1000,
+            PcodeOpcode::IntSub,
+            Some(diff.clone()),
+            vec![lhs, rcx.clone()],
+        ),
+        pop(
+            3,
+            0x1000,
+            PcodeOpcode::IntSLess,
+            Some(sf.clone()),
+            vec![diff, Varnode::constant(0, 8)],
+        ),
+    ];
+    if overwrite_rcx {
+        ops.push(pop(4, 0x1003, PcodeOpcode::Copy, Some(rcx), vec![rsi]));
+    }
+    ops.extend([
+        pop(
+            5,
+            0x1006,
+            PcodeOpcode::IntNotEqual,
+            Some(uniq(0x25a00, 1)),
+            vec![of, sf],
+        ),
+        pop(
+            6,
+            0x1006,
+            PcodeOpcode::CBranch,
+            None,
+            vec![Varnode::constant(0x2000, 8), uniq(0x25a00, 1)],
+        ),
+    ]);
+    let block = |index, start_address, successors, ops| PcodeBasicBlock {
+        index,
+        start_address,
+        successors,
+        ops,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![
+            block(0, 0x1000, vec![1, 2], ops),
+            block(1, 0x1008, Vec::new(), Vec::new()),
+            block(2, 0x2000, Vec::new(), Vec::new()),
+        ],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        image_base: 0x1000,
+        sections: vec![(0x1000, 0x3000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder
+        .lower_cbranch_condition_for_block(0)
+        .expect("lower compare-then-overwrite branch condition")
+        .1
+}
+
+#[test]
+fn compare_operand_overwritten_before_the_branch_is_read_from_the_flags() {
+    // The compare's operands are not rewritten: the predicate names them.
+    assert!(
+        matches!(
+            compare_then_overwrite_cond(false),
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                ..
+            }
+        ),
+        "an intact compare must still recover `lhs < rhs`"
+    );
+    // `rcx` is rewritten before the jump: the name would hold the new value.
+    assert!(
+        !matches!(
+            compare_then_overwrite_cond(true),
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                ..
+            }
+        ),
+        "the branch names `rcx` after `mov rcx, rsi`"
+    );
+}
+
+/// The x86-32 shape of the same loop (#1976): the copy of the load is the
+/// register's latest write, with no widening view after it.
+#[test]
+fn post_decrement_branch_without_a_view_reads_the_snapshot() {
+    for use_cmp in [false, true] {
+        let cond = post_decrement_branch_cond(use_cmp, false);
+        assert!(
+            !expr_reads_memory(&cond),
+            "the branch re-reads [p] after the store (cmp={use_cmp}): {cond:?}"
+        );
+    }
+}

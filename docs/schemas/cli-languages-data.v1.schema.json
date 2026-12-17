@@ -25,6 +25,35 @@
         "description": "The ID's first part, or the whole ID when it does not have four parts.",
         "type": "string"
       },
+      "registers": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "name",
+            "offset",
+            "size"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "offset": {
+              "type": "integer"
+            },
+            "size": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "return_offset": {
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "size": {
         "description": "Address size in bits; 0 when the ID does not give a number.",
         "type": "integer"

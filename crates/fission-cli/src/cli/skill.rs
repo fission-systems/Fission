@@ -1,6 +1,6 @@
 //! `fission_cli skill`: the agent usage guide, compiled into the binary.
 //!
-//! The text is `skills/fission/SKILL.md`, so the guide an agent reads is the one
+//! The text is `crates/fission-cli/SKILL.md`, so the guide an agent reads is the one
 //! that shipped with the build it is about to drive. The tests below hold the
 //! guide to the CLI: every command and flag it shows must exist, so a renamed
 //! flag fails here instead of in an agent's session.
@@ -28,7 +28,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// The guide, as written in the repository.
-pub const SKILL_MD: &str = include_str!("../../../../skills/fission/SKILL.md");
+pub const SKILL_MD: &str = include_str!("../../SKILL.md");
 
 /// The directory the guide is installed under, inside a skills directory.
 pub const INSTALL_DIR_NAME: &str = "fission";
@@ -490,7 +490,7 @@ mod tests {
 
     #[test]
     fn every_command_and_flag_in_the_guide_exists() {
-        let (count, errors) = invocation_errors("skills/fission/SKILL.md", SKILL_MD);
+        let (count, errors) = invocation_errors("crates/fission-cli/SKILL.md", SKILL_MD);
         assert!(
             count >= 20,
             "the guide should show many invocations, parsed only {count}"

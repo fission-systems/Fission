@@ -218,9 +218,21 @@ jobs:
             "$work/fission-x86_64-unknown-linux-gnu/bin/fission_cli" resources status --json) \
             | python3 scripts/release/check_identity.py status --tag "$TAG" --sha "$SHA" --version "$version"
       - name: Attest the verified archives, CLI and manifests
+        id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: "dist/*"
+      # The same attestation, as a release asset: `gh attestation verify
+      # <asset> --bundle fission-<tag>.sigstore.json` then works offline, and
+      # tools that read release assets (OpenSSF Scorecard) see the provenance.
+      # It is not in SHA256SUMS: it attests the files SHA256SUMS lists.
+      - name: Attach the attestation bundle
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          test -s "$BUNDLE"
+          cp "$BUNDLE" "dist/fission-${TAG}.sigstore.json"
       - name: Create or verify tag and populate draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -254,6 +266,16 @@ jobs:
           cmp dist/SHA256SUMS attached/SHA256SUMS
           cmp dist/release.json attached/release.json
           gh release edit "$TAG" --draft=false
+      # Only once the release is public: release-downstream.yml reads this
+      # (the attached release.json) to hand the release to the other
+      # repositories. It never gates or reorders the release.
+      - name: Release identity for downstream targets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-identity
+          path: dist/release.json
+          if-no-files-found: error
+          retention-days: 90
 
   # Sentry release + commit tracking, once the GitHub Release is public.
   # The name is what fission_cli's opt-in telemetry reports when
@@ -295,7 +317,7 @@ jobs:
           sparse-checkout: |
             scripts/release
             packaging/container
-            crates/fission-sleigh/testdata
+            crates/fission-sleigh/fixtures
           sparse-checkout-cone-mode: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -337,7 +359,7 @@ jobs:
           docker run --rm --pull always "${ref}" --version | grep -F "${TAG}"
           docker run --rm -e FISSION_BUILD_TAG -v "$PWD:/src:ro" --entrypoint sh "${ref}" \
             /src/scripts/release/smoke_installed.sh /usr/local/bin/fission_cli \
-            /src/crates/fission-sleigh/testdata/a64_csel_select.so /usr/local/share/fission
+            /src/crates/fission-sleigh/fixtures/a64_csel_select.so /usr/local/share/fission
 
   sentry-release:
     name: Sentry release and commits

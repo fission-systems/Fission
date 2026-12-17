@@ -9,8 +9,9 @@
 #
 #   fission-<target>/
 #     bin/fission_cli[.exe]
-#     bin/fission-install-resources[.ps1]   optional: installs the FID databases
-#     resources.lock                         pins the FID archive the installer fetches
+#     bin/fission-install-resources[.ps1]   installs the resources resources.lock pins
+#                                            (optional ones, such as fid, only when named)
+#     resources.lock                         pins the archives the installer fetches
 #     LICENSE NOTICE README.md THIRD_PARTY.md
 #
 # `fission_cli resources notices` prints the licences and notices of the
