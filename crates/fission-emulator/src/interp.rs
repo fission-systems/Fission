@@ -1743,7 +1743,10 @@ impl Emulator {
             .inputs
             .iter()
             .map(|vn| {
-                (any_symbolic && !vn.is_constant && vn.size > 8)
+                (any_symbolic
+                    && !vn.is_constant
+                    && vn.size > 8
+                    && u64::from(vn.size) <= crate::shadow_ops::MAX_OPERAND_BYTES)
                     .then(|| {
                         self.state
                             .read_space_readonly(vn.space_id, vn.offset, vn.size as usize)
@@ -4180,6 +4183,44 @@ mod tests {
             assert_eq!(emu.state.get_shadow_memory(reg, out + i), None, "byte {i}");
         }
         assert!(emu.metrics.shadow_width_truncations > before);
+    }
+
+    /// A unary float op on a 10-byte x87 value, and a cast that writes one
+    /// (`fild`), have no expression here: the output is concrete and the
+    /// truncation counted, not a 64-bit float on ten bytes.
+    #[test]
+    fn a_ten_byte_float_unop_or_cast_is_left_concrete_and_counted() {
+        let (mut emu, reg, _ram, x, _x_expr) = run_setup();
+        let (src, out) = (0xA00u64, 0xA40u64);
+        emu.state.write_space(reg, src, &[0; 10]).unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, src + i, x);
+        }
+        for (opcode, in_size) in [
+            (PcodeOpcode::FloatNeg, 10),
+            (PcodeOpcode::FloatInt2Float, 8),
+        ] {
+            for i in 0..10 {
+                emu.state.set_shadow_memory(reg, out + i, x);
+            }
+            let before = emu.metrics.shadow_width_truncations;
+            step_symbolic(
+                &mut emu,
+                &run_op(
+                    opcode,
+                    Some(run_vn(reg, out, 10)),
+                    vec![run_vn(reg, src, in_size)],
+                ),
+            );
+            for i in 0..10 {
+                assert_eq!(
+                    emu.state.get_shadow_memory(reg, out + i),
+                    None,
+                    "{opcode:?} byte {i}"
+                );
+            }
+            assert!(emu.metrics.shadow_width_truncations > before, "{opcode:?}");
+        }
     }
 
     /// `mov al, 5` then `movzx eax, ah`: AH is still byte 1 of the old RAX

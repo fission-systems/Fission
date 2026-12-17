@@ -295,9 +295,9 @@ pub struct SimulationManager {
   pointer or branch target, and each operand of a binary or unary op, is the
   operand's whole value at its own width, built from its bytes as they were
   before the op, not byte 0's node (`div r64` divides 16 bytes; `pxor xmm1,
-  xmm0` reads the XMM1 it overwrites). A float operand wider than eight
-  bytes (x87's 10) has no expression, so its output is left concrete and the
-  truncation counted. A run is counted back at most 64 bytes, so the
+  xmm0` reads the XMM1 it overwrites). A float wider than eight bytes (an
+  x87 operand, or the x87 register a cast such as `fild` writes) has no
+  expression, so the output is left concrete and the truncation counted. A run is counted back at most 64 bytes, so the
   interpreter never lets one grow longer (a block of one value is sliced
   past that). Not covered: writes made outside an op's output (HLE calls,
   syscalls, the x87 status word) do not fix the run after them.

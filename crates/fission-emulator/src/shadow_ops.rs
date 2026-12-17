@@ -811,18 +811,6 @@ pub(crate) fn resize_expression(
     resize_bv(expr, width)
 }
 
-/// `val` zero-extended to `width` bits, in 64-bit limbs: the solver's pure
-/// bit-vector constants stop at 64 bits.
-fn wide_const(val: u64, width: u32) -> fission_solver::SymExpr {
-    use fission_solver::SymExpr;
-    if width <= 64 {
-        return SymExpr::new_const(val, width);
-    }
-    let mut bytes = vec![0u8; width.div_ceil(8) as usize];
-    bytes[..8].copy_from_slice(&val.to_le_bytes());
-    SymExpr::new_bv_from_le_bytes(&bytes, width).unwrap_or_else(|| SymExpr::new_const(val, width))
-}
-
 fn resize_bv(expr: fission_solver::SymExpr, width: u32) -> fission_solver::SymExpr {
     use fission_solver::SymExpr;
     let width = width.max(1);
@@ -830,7 +818,10 @@ fn resize_bv(expr: fission_solver::SymExpr, width: u32) -> fission_solver::SymEx
     if current == width {
         expr
     } else if current < width {
-        SymExpr::Concat(Box::new(wide_const(0, width - current)), Box::new(expr))
+        SymExpr::Concat(
+            Box::new(SymExpr::new_const(0, width - current)),
+            Box::new(expr),
+        )
     } else {
         SymExpr::Extract {
             expr: Box::new(expr),
@@ -895,11 +886,11 @@ fn guard_zero_divisor(
             (1u64 << size) - 1
         };
         if *val & mask == 0 {
-            return wide_const(0, width);
+            return SymExpr::new_const(0, width);
         }
         return operation;
     }
-    let zero = wide_const(0, width);
+    let zero = SymExpr::new_const(0, width);
     SymExpr::Ite {
         cond: Box::new(SymExpr::new_eq(divisor.clone(), zero.clone())),
         t: Box::new(zero),
@@ -1040,8 +1031,8 @@ pub(crate) fn shadow_binop_values(
     }
     let a_width_bits = crate::bit_width_from_byte_size((a_size as u32).max(1));
     let b_width_bits = crate::bit_width_from_byte_size((b_size as u32).max(1));
-    let a_expr = a_expr.unwrap_or_else(|| wide_const(a_val, a_width_bits));
-    let b_expr = b_expr.unwrap_or_else(|| wide_const(b_val, b_width_bits));
+    let a_expr = a_expr.unwrap_or_else(|| SymExpr::new_const(a_val, a_width_bits));
+    let b_expr = b_expr.unwrap_or_else(|| SymExpr::new_const(b_val, b_width_bits));
     let new_expr = match op_kind {
         x if x == SymBinOpKind::Add as u32 => SymExpr::new_add(a_expr, b_expr),
         x if x == SymBinOpKind::Sub as u32 => SymExpr::new_sub(a_expr, b_expr),
@@ -1154,8 +1145,10 @@ pub(crate) fn shadow_unop_values(
         }
         return;
     };
+    // Floats are modelled at 4 and 8 bytes: an x87 operand, or an x87
+    // register a cast writes (`fild`), has no expression.
     let is_float = op_kind >= SymUnOpKind::FloatNeg as u32;
-    if a_size > MAX_OPERAND_BYTES || (is_float && a_size > 8) {
+    if a_size > MAX_OPERAND_BYTES || (is_float && (a_size > 8 || dst_sz > 8)) {
         emu.metrics.note_shadow_width_truncation();
         for i in 0..n {
             emu.state.clear_shadow_memory(dst_sp, dst_off + i);
@@ -1168,7 +1161,9 @@ pub(crate) fn shadow_unop_values(
         crate::bit_width_from_byte_size((dst_sz as u32).clamp(1, MAX_OPERAND_BYTES as u32));
     let new_expr = match op_kind {
         x if x == SymUnOpKind::Not as u32 => SymExpr::new_not(a_expr),
-        x if x == SymUnOpKind::Neg as u32 => SymExpr::new_sub(wide_const(0, a_width_bits), a_expr),
+        x if x == SymUnOpKind::Neg as u32 => {
+            SymExpr::new_sub(SymExpr::new_const(0, a_width_bits), a_expr)
+        }
         x if x == SymUnOpKind::BoolNot as u32 => SymExpr::new_eq(a_expr, SymExpr::new_const(0, 1)),
         x if x == SymUnOpKind::PopCount as u32 => {
             let input = resize_bv(a_expr, a_width_bits);
@@ -1214,7 +1209,7 @@ pub(crate) fn shadow_unop_values(
             // A fresh leaf (`new_float_var` gives it its own id), named
             // after where it is written.
             let name = format!("fsym_{op_kind}_{dst_sp}_{dst_off:#x}");
-            let out_width_bits = crate::bit_width_from_byte_size((dst_sz as u32).clamp(1, 8));
+            let out_width_bits = crate::bit_width_from_byte_size((dst_sz as u32).max(1));
             SymExpr::new_float_var(&name, out_width_bits)
         }
         _ => a_expr,
