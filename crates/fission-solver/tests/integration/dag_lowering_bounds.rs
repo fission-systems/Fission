@@ -191,7 +191,11 @@ fn explicit_lowering_and_validation_budgets_prevent_unbounded_work_and_false_ver
     // and compute exact SAT/UNSAT semantics.
     let mul = SymExpr::Mul(Box::new(x.clone()), Box::new(y.clone()));
     let sat_formula = SymExpr::Eq(Box::new(mul.clone()), Box::new(SymExpr::new_const(6, 32)));
-    let unsat_formula = SymExpr::Neq(Box::new(mul.clone()), Box::new(mul.clone()));
+    let one = SymExpr::new_const(1, 32);
+    let unsat_formula = SymExpr::Eq(
+        Box::new(SymExpr::Add(Box::new(mul.clone()), Box::new(one))),
+        Box::new(mul.clone()),
+    );
 
     let mut mul_aig = AigManager::new();
     assert!(eval_aig_eq_sat(&mut mul_aig, &sat_formula));

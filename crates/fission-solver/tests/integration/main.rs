@@ -62,6 +62,7 @@ mod unsat_cores;
 mod validation_budget_follows_lowering_budget;
 mod validation_reference_model;
 mod wide_bitvectors;
+mod word_simplify;
 
 #[test]
 fn every_file_is_a_module() {

@@ -8,6 +8,7 @@ pub mod preprocess;
 pub mod record;
 pub mod sat;
 pub mod simd;
+pub mod simplify;
 pub mod smtlib;
 pub mod solver;
 pub mod theory;

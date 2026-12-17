@@ -232,6 +232,41 @@ fn main() {
         black_box(out.len());
     });
 
+    // A raw word-level formula whose constant-condition ite has a large dead
+    // branch; word-level simplification should lower only the live branch.
+    let sx = SymExpr::new_var("sx", 8);
+    let sy = SymExpr::new_var("sy", 8);
+    let live = SymExpr::Eq(
+        Box::new(SymExpr::Add(
+            Box::new(sx.clone()),
+            Box::new(SymExpr::new_const(1, 8)),
+        )),
+        Box::new(SymExpr::new_const(3, 8)),
+    );
+    let mut dead = sy.clone();
+    for i in 0..32 {
+        dead = SymExpr::Xor(
+            Box::new(SymExpr::Add(
+                Box::new(dead),
+                Box::new(SymExpr::new_const(i, 8)),
+            )),
+            Box::new(sx.clone()),
+        );
+    }
+    let dead = SymExpr::Eq(Box::new(dead), Box::new(SymExpr::new_const(7, 8)));
+    let simplifiable = SymExpr::Ite {
+        cond: Box::new(SymExpr::Const { val: 1, size: 1 }),
+        t: Box::new(live),
+        f: Box::new(dead),
+    };
+    measure("solver_check_sat_simplifiable_8bit", 500, || {
+        let mut solver = Solver::new();
+        solver.assert(simplifiable.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+
     // A tiny direct CDCL problem: 8 variables, a satisfiable chain of binary
     // clauses plus a 3-clause contradiction only when the last unit is added.
     let clauses: Vec<Vec<Lit>> = vec![

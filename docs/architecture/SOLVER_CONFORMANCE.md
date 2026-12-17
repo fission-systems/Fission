@@ -930,8 +930,17 @@ gap covers, not by effort.
   `quick-release`, alternating A/B/A/B/A/B): p50 1.40-1.44 ms for the
   30-check script with a fresh solver per check vs 0.163-0.165 ms reused,
   about 8.6x faster.
+- A local word-level simplifier (`src/simplify.rs`) runs before AIG lowering:
+  equal-width 1..=64-bit BV identities, constant folds, nested constants,
+  shifts, comparisons, extracts, concat and constant-condition `Ite` are
+  removed (arrays and FP nodes are left untouched; no clone when nothing
+  changes, depth cap 64 for iterative lowering's deep chains). It measured
+  about 7.3x p50 faster on a synthetic 8-bit constant-condition `Ite` with a
+  dead branch (`solver_check_sat_simplifiable_8bit`, 304-311 us vs
+  41.9-42.2 us, `quick-release`, alternating runs), with existing tiny
+  SAT/UNSAT cases within run spread.
 - No tactic pipeline equivalent to z3's simplifier, no word-level rewriting
-  beyond the lowering, no halving of the remaining 512-bit/2M-AIG caps and no
-  parallel or cube-and-conquer search; speed against z3 has not been measured
-  as a whole (only per operation).
+  beyond that local pass and lowering, no change to the remaining 512-bit/2M-AIG
+  caps, and no parallel or cube-and-conquer search; speed against z3 has not
+  been measured as a whole (only per operation).
 - No interpolation, quantifier elimination, Horn clauses or model counting.
