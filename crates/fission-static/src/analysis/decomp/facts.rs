@@ -9,7 +9,7 @@ use fission_analysis_db::{
     SnapshotIntegrityIssue, SnapshotPublication, SymbolKind,
 };
 use fission_cspec::{infer_entry_register_param_arity, register_model_for_language};
-use fission_knowledge::{BinaryTargetFacts, FissionKnowledge, consumer_context_from_binary_facts};
+use fission_knowledge::FissionKnowledge;
 use fission_loader::loader::LoadedBinary;
 use fission_loader::loader::types::{
     DwarfFrameBase, DwarfFunctionInfo, InferredFieldInfo, InferredTypeInfo, PdbFunctionInfo,
@@ -581,25 +581,8 @@ impl FactStore {
     /// not need SLEIGH decoding and runs for single-function and batch
     /// decompilation alike. Ambiguous code with several symbol names is left
     /// unnamed rather than guessing.
-    fn fkb_context_for_binary(binary: &LoadedBinary) -> Option<fission_knowledge::ConsumerContext> {
-        let inner = binary.inner();
-        let architecture = inner.architecture.as_ref();
-        let facts = BinaryTargetFacts {
-            format: &inner.format,
-            arch_spec: &inner.arch_spec,
-            processor: architecture.map(|value| value.processor.as_str()),
-            bitness: architecture.map_or_else(
-                || Some(if inner.is_64bit { 64 } else { 32 }),
-                |value| Some(value.bitness),
-            ),
-            endian: architecture.map(|value| value.endian.as_str()),
-            abi: architecture.and_then(|value| value.abi.as_deref()),
-        };
-        consumer_context_from_binary_facts(&facts)
-    }
-
     fn ingest_functiondb_matches(&mut self, binary: &LoadedBinary) {
-        let fkb_knowledge = FissionKnowledge::from_env().and_then(Result::ok);
+        let fkb_knowledge = FissionKnowledge::from_env_cached();
         let paths = fission_core::PATHS.all_function_database_paths();
         let (databases, _errors) = if paths.is_empty() {
             (Vec::new(), Vec::new())
@@ -609,7 +592,7 @@ impl FactStore {
         if fkb_knowledge.is_none() && databases.is_empty() {
             return;
         }
-        self.ingest_reconciled_functiondb_matches(binary, fkb_knowledge.as_ref(), &databases);
+        self.ingest_reconciled_functiondb_matches(binary, fkb_knowledge.as_deref(), &databases);
     }
 
     fn collect_functiondb_name_candidates(
@@ -619,7 +602,7 @@ impl FactStore {
         databases: &[FunctionDatabase],
     ) -> std::collections::BTreeMap<u64, std::collections::BTreeSet<String>> {
         let fkb = knowledge.and_then(|resolver| {
-            Self::fkb_context_for_binary(binary).map(|context| (resolver, context))
+            crate::analysis::decomp::fkb_consumer_context(binary).map(|context| (resolver, context))
         });
         let mut seen = HashSet::new();
         let mut candidates = std::collections::BTreeMap::new();
@@ -678,11 +661,7 @@ impl FactStore {
                 continue;
             }
             let chosen = names.iter().next().expect("one candidate");
-            let Some(function) = binary
-                .functions
-                .iter()
-                .find(|function| function.address == address)
-            else {
+            let Some(function) = binary.function_at_exact(address) else {
                 continue;
             };
             if !function.name_is_generic() && function.name != *chosen {
@@ -1801,18 +1780,31 @@ mod tests {
         ambiguous_store.ingest_functiondb_matches_with_databases(&binary, &[ambiguous]);
         assert_eq!(ambiguous_store.resolved_name(0x401100), None);
     }
-    #[test]
-    fn fkb_knowledge_restores_an_unnamed_function() {
-        let code: [u8; 11] = [
-            0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
-        ];
+    fn synthetic_linux_elf(code: &[u8], name: &str) -> LoadedBinary {
+        use fission_core::architecture::ArchitectureDescriptor;
+
         let mut bytes = vec![0xCCu8; 0x1000];
-        bytes[0x100..0x100 + code.len()].copy_from_slice(&code);
-        let mut binary = LoadedBinaryBuilder::new("fkb.bin".to_string(), DataBuffer::Heap(bytes))
-            .format("ELF")
+        bytes[..16].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let note: [u8; 32] = [
+            0x04, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, b'G', b'N',
+            b'U', 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+        ];
+        bytes[0x80..0xA0].copy_from_slice(&note);
+        bytes[0x100..0x100 + code.len()].copy_from_slice(code);
+        let mut binary = LoadedBinaryBuilder::new(name.to_string(), DataBuffer::Heap(bytes))
+            .format("ELF64")
             .image_base(0x400000)
             .entry_point(0x401100)
             .arch_spec("x86:LE:64:default")
+            .architecture(ArchitectureDescriptor::new(
+                "x86",
+                "little",
+                64,
+                "default",
+                Some("gcc".to_string()),
+                "synthetic",
+            ))
             .is_64bit(true)
             .add_section(SectionInfo {
                 name: ".text".to_string(),
@@ -1824,14 +1816,33 @@ mod tests {
                 is_readable: true,
                 is_writable: false,
             })
+            .add_section(SectionInfo {
+                name: ".note.ABI-tag".to_string(),
+                virtual_address: 0x400080,
+                virtual_size: 32,
+                file_offset: 0x80,
+                file_size: 32,
+                is_executable: false,
+                is_readable: true,
+                is_writable: false,
+            })
+            .add_function(FunctionInfo {
+                address: 0x401100,
+                size: code.len() as u64,
+                kind: Some("code".to_string()),
+                ..Default::default()
+            })
             .build()
             .expect("synthetic binary");
-        binary.functions = vec![FunctionInfo {
-            address: 0x401100,
-            size: code.len() as u64,
-            kind: Some("code".to_string()),
-            ..Default::default()
-        }];
+        binary
+    }
+
+    #[test]
+    fn fkb_knowledge_restores_an_unnamed_function() {
+        let code: [u8; 11] = [
+            0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
+        ];
+        let binary = synthetic_linux_elf(&code, "fkb.bin");
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../fission-knowledge/tests/fixtures/mini-generation");
         let knowledge = FissionKnowledge::open(&fixture).expect("mini FKB generation");
@@ -1843,38 +1854,27 @@ mod tests {
             Some(FactProvenance::StrongFunctionDb)
         );
     }
+
+    #[test]
+    fn fkb_knowledge_restores_linked_function_using_relocations() {
+        let linked: [u8; 11] = [
+            0x55, 0x48, 0x89, 0xE5, 0xB8, 0x3C, 0x12, 0x00, 0x00, 0x5D, 0xC3,
+        ];
+        let binary = synthetic_linux_elf(&linked, "fkb-linked.bin");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-knowledge/tests/fixtures/mini-generation");
+        let knowledge = FissionKnowledge::open(&fixture).expect("mini FKB generation");
+        let mut store = FactStore::default();
+        store.ingest_fkb_matches_with_knowledge(&binary, &knowledge);
+        assert_eq!(store.resolved_name(0x401100), Some("restored_fkb_name"));
+    }
+
     #[test]
     fn fkb_and_legacy_functiondb_name_conflict_is_not_restored() {
         let code: [u8; 11] = [
             0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
         ];
-        let mut bytes = vec![0xCCu8; 0x1000];
-        bytes[0x100..0x100 + code.len()].copy_from_slice(&code);
-        let mut binary =
-            LoadedBinaryBuilder::new("fkb-conflict.bin".to_string(), DataBuffer::Heap(bytes))
-                .format("ELF")
-                .image_base(0x400000)
-                .entry_point(0x401100)
-                .arch_spec("x86:LE:64:default")
-                .is_64bit(true)
-                .add_section(SectionInfo {
-                    name: ".text".to_string(),
-                    virtual_address: 0x401000,
-                    virtual_size: 0x1000,
-                    file_offset: 0,
-                    file_size: 0x1000,
-                    is_executable: true,
-                    is_readable: true,
-                    is_writable: false,
-                })
-                .build()
-                .expect("synthetic binary");
-        binary.functions = vec![FunctionInfo {
-            address: 0x401100,
-            size: code.len() as u64,
-            kind: Some("code".to_string()),
-            ..Default::default()
-        }];
+        let binary = synthetic_linux_elf(&code, "fkb-conflict.bin");
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../fission-knowledge/tests/fixtures/mini-generation");
         let knowledge = FissionKnowledge::open(&fixture).expect("mini FKB generation");

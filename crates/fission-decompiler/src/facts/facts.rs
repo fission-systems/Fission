@@ -270,8 +270,7 @@ pub(crate) fn build_nir_type_context(
             function_hints = Some(well_known);
         } else if let Some(typedb_hints) = target_ref
             .filter(|tr| function_is_library_function(tr, fact_store, address))
-            .and_then(|tr| crate::typedb::prototype_for_symbol(&tr.symbol))
-            .map(crate::typedb::prototype_hints)
+            .and_then(|tr| crate::typedb::prototype_hints_for_symbol(binary, &tr.symbol))
         {
             function_hints = Some(typedb_hints);
         } else if let Some(go_hints) = get_go_function_hints(name, binary) {
@@ -827,6 +826,9 @@ fn build_nir_struct_type_hints(binary: &LoadedBinary) -> HashMap<String, NirStru
                     })
                     .collect(),
             });
+    }
+    for hint in crate::typedb::fkb_aggregate_hints(binary) {
+        struct_types.entry(hint.name.clone()).or_insert(hint);
     }
     for record in crate::typedb::aggregate_records() {
         let Some(hint) = crate::typedb::aggregate_hint(record) else {
@@ -3221,13 +3223,17 @@ fn build_nir_function_hints(
     // just typed.
     let chosen = nir_hints_from_user_signature(binary, address);
     let debug_hints = merge_nir_function_hints(chosen, debug_hints.as_ref());
-    let typedb_hints = typedb_function_hints(fact_store, address);
+    let typedb_hints = typedb_function_hints(binary, fact_store, address);
     let debug_hints = merge_nir_function_hints(debug_hints, typedb_hints.as_ref());
 
     merge_nir_function_hints(debug_hints, fact_store.structuring_hints(address))
 }
 
-fn typedb_function_hints(fact_store: &FactStore, address: u64) -> Option<NirFunctionHints> {
+fn typedb_function_hints(
+    binary: &LoadedBinary,
+    fact_store: &FactStore,
+    address: u64,
+) -> Option<NirFunctionHints> {
     let fact = fact_store.chosen_name_fact(address)?;
     if !matches!(
         fact.provenance,
@@ -3239,8 +3245,7 @@ fn typedb_function_hints(fact_store: &FactStore, address: u64) -> Option<NirFunc
     ) {
         return None;
     }
-    let prototype = crate::typedb::prototype_for_symbol(&fact.name)?;
-    Some(crate::typedb::prototype_hints(prototype))
+    crate::typedb::prototype_hints_for_symbol(binary, &fact.name)
 }
 
 /// Resolve register-resident DWARF locals (`DW_OP_reg*` for the whole

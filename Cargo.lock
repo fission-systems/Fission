@@ -655,6 +655,7 @@ dependencies = [
  "fission-analysis-db",
  "fission-analysis-protocol",
  "fission-core",
+ "fission-knowledge",
  "fission-loader",
  "fission-midend-core",
  "fission-midend-normalize",
@@ -761,7 +762,7 @@ dependencies = [
 [[package]]
 name = "fission-kb"
 version = "0.1.0"
-source = "git+https://github.com/fission-systems/fission-data?rev=aabaa8af3f8051125025c3e18d3ac4112520f93a#aabaa8af3f8051125025c3e18d3ac4112520f93a"
+source = "git+https://github.com/fission-systems/fission-data?rev=3c341c5e7c5e3a2672a2bef887092b7586ffb9dc#3c341c5e7c5e3a2672a2bef887092b7586ffb9dc"
 dependencies = [
  "flate2",
  "serde",
@@ -774,7 +775,6 @@ name = "fission-knowledge"
 version = "1.2.0"
 dependencies = [
  "fission-kb",
- "fission-util",
 ]
 
 [[package]]

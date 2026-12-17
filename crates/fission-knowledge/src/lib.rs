@@ -4,30 +4,20 @@
 //! parse FPK2/generation artifacts directly. `FISSION_FKB_GENERATION` points at
 //! a generation directory containing `generation.json`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use fission_kb::error::Error as KbError;
-use fission_kb::resolver::{
-    FunctionFingerprint, FunctionMatch, KnowledgeResolver, ResolvedLayout, TypeResolution,
-};
+use fission_kb::resolver::{FunctionFingerprint, FunctionMatch, KnowledgeResolver};
+pub use fission_kb::resolver::{ResolvedLayout, TypeResolution};
 pub use fission_kb::target::{ConsumerContext, TargetContext};
-use fission_util::sha256::sha256;
 
 /// Environment variable selecting the installed/workspace FKB generation.
 pub const FKB_GENERATION_ENV: &str = "FISSION_FKB_GENERATION";
 
 pub struct FissionKnowledge {
     resolver: KnowledgeResolver,
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = sha256(bytes);
-    let mut output = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(output, "{byte:02x}");
-    }
-    output
 }
 
 impl FissionKnowledge {
@@ -47,27 +37,46 @@ impl FissionKnowledge {
         Some(Self::open(&PathBuf::from(value)))
     }
 
+    /// Load from `FISSION_FKB_GENERATION` once per generation directory.
+    ///
+    /// Decompilation queries prototypes and aggregates repeatedly; reopening
+    /// and re-verifying the whole generation for every function would dominate
+    /// the run. Absent, empty, or invalid configuration means no FKB resource.
+    pub fn from_env_cached() -> Option<Arc<Self>> {
+        let value = std::env::var_os(FKB_GENERATION_ENV)?;
+        if value.is_empty() {
+            return None;
+        }
+        let path = PathBuf::from(value);
+        static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<FissionKnowledge>>>> = OnceLock::new();
+        let mut cache = CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .ok()?;
+        if let Some(existing) = cache.get(&path) {
+            return Some(Arc::clone(existing));
+        }
+        let opened = Arc::new(Self::open(&path).ok()?);
+        cache.insert(path, Arc::clone(&opened));
+        Some(opened)
+    }
+
     pub fn resolver(&self) -> &KnowledgeResolver {
         &self.resolver
     }
 
     /// Identify function implementation candidates from raw function bytes.
+    ///
+    /// The resolver checks the raw code hash first and, for linked bytes whose
+    /// relocation fields were resolved, normalizes those byte ranges using
+    /// each candidate's own relocation descriptors before comparing the
+    /// normalized hash.
     pub fn identify_function_bytes(
         &self,
         bytes: &[u8],
         context: &ConsumerContext,
     ) -> Result<Vec<FunctionMatch>, KbError> {
-        // Raw function bytes only provide the raw code hash. Relocation
-        // normalization requires a caller-supplied relocation mask and must
-        // supply normalized_code_sha256 separately.
-        let digest = sha256_hex(bytes);
-        let fingerprint = FunctionFingerprint {
-            code_sha256: Some(digest),
-            normalized_code_sha256: None,
-            size: u64::try_from(bytes.len()).ok(),
-            symbol: None,
-        };
-        let mut matches = self.resolver.identify_function(&fingerprint, context)?;
+        let mut matches = self.resolver.identify_function_bytes(bytes, context)?;
         matches.retain(FunctionMatch::is_analysis_usable);
         Ok(matches)
     }
@@ -113,6 +122,19 @@ impl FissionKnowledge {
         }
         Ok(resolution)
     }
+
+    /// Resolve all analysis-usable struct/union aggregates for the target.
+    pub fn resolve_aggregates(
+        &self,
+        context: &ConsumerContext,
+    ) -> Result<Vec<TypeResolution>, KbError> {
+        let mut resolutions = self.resolver.resolve_aggregates(context)?;
+        resolutions.retain_mut(|value| {
+            value.layouts.retain(ResolvedLayout::is_analysis_usable);
+            !value.layouts.is_empty()
+        });
+        Ok(resolutions)
+    }
 }
 
 /// Build an x86-64 Linux System V target context for the current FKB fixture.
@@ -141,22 +163,110 @@ pub struct BinaryTargetFacts<'a> {
     pub processor: Option<&'a str>,
     pub bitness: Option<u8>,
     pub endian: Option<&'a str>,
+    /// Target ABI/compiler-spec evidence from the loader. `None` or an
+    /// unrecognised value means the target cannot be classified safely.
     pub abi: Option<&'a str>,
+    /// Target OS evidence. For ELF this must be derived from the ELF OSABI
+    /// and/or the GNU ABI tag note, not assumed from the format alone.
+    pub os: Option<&'a str>,
+    /// Positive source-language detection; `None` means no language-specific
+    /// marker was found. Any non-C marker defers FKB application.
+    pub language: Option<&'a str>,
 }
 
-/// Build an FKB ConsumerContext from loaded binary facts. Returns None when the
-/// target/ABI combination cannot be determined for FKB applicability matching;
-/// callers must defer FKB knowledge application in that case.
+/// Determine whether an ELF image is positively identified as Linux.
+///
+/// `ELFOSABI_LINUX`/GNU is explicit. The SYSV (0) value is shared with
+/// bare-metal and other ELF images, so it is accepted only when the
+/// `.note.ABI-tag` section carries a GNU ABI tag whose OS is Linux (0).
+/// FreeBSD, OpenBSD, standalone/embedded and unknown ABI tags fail closed.
+pub fn elf_linux_os(data: &[u8], note_abi_tag: Option<&[u8]>) -> Option<&'static str> {
+    if data.len() < 16 || &data[..4] != b"\x7fELF" {
+        return None;
+    }
+    let little = match data[5] {
+        1 => true,
+        2 => false,
+        _ => return None,
+    };
+    match data[7] {
+        3 => Some("linux"),
+        0 => note_abi_tag
+            .filter(|note| note_contains_gnu_linux_abi(note, little))
+            .map(|_| "linux"),
+        _ => None,
+    }
+}
+
+fn read_note_u32(note: &[u8], offset: usize, little: bool) -> Option<u32> {
+    let bytes: [u8; 4] = note.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
+    Some(if little {
+        u32::from_le_bytes(bytes)
+    } else {
+        u32::from_be_bytes(bytes)
+    })
+}
+
+fn note_contains_gnu_linux_abi(note: &[u8], little: bool) -> bool {
+    let mut offset = 0usize;
+    while offset.checked_add(12).is_some_and(|end| end <= note.len()) {
+        let Some(namesz) = read_note_u32(note, offset, little) else {
+            return false;
+        };
+        let Some(descsz) = read_note_u32(note, offset + 4, little) else {
+            return false;
+        };
+        let Some(note_type) = read_note_u32(note, offset + 8, little) else {
+            return false;
+        };
+        let (Ok(namesz), Ok(descsz)) = (usize::try_from(namesz), usize::try_from(descsz)) else {
+            return false;
+        };
+        let name_start = offset + 12;
+        let Some(name_end) = name_start.checked_add(namesz) else {
+            return false;
+        };
+        let Some(name) = note.get(name_start..name_end) else {
+            return false;
+        };
+        let aligned_name = (namesz + 3) & !3;
+        let Some(desc_start) = name_start.checked_add(aligned_name) else {
+            return false;
+        };
+        if note_type == 1 && (name == b"GNU\0" || name == b"GNU") && descsz >= 4 {
+            if let Some(os) = read_note_u32(note, desc_start, little) {
+                return os == 0;
+            }
+            return false;
+        }
+        let aligned_desc = (descsz + 3) & !3;
+        let Some(next) = desc_start.checked_add(aligned_desc) else {
+            return false;
+        };
+        if next <= offset {
+            return false;
+        }
+        offset = next;
+    }
+    false
+}
+
+/// Build a fail-closed FKB ConsumerContext from loaded binary facts.
+///
+/// FKB currently ships verified C knowledge for Linux x86-64 ELF only.
+/// Unknown OS/ABI/language evidence, non-ELF formats, and other architecture
+/// combinations return `None` so callers defer knowledge application instead
+/// of guessing a target.
 pub fn consumer_context_from_binary_facts(
     facts: &BinaryTargetFacts<'_>,
 ) -> Option<ConsumerContext> {
-    let format = facts.format.trim().to_ascii_uppercase();
-    let (binary_format, os) = match format.as_str() {
-        value if value.starts_with("ELF") => ("elf", "linux"),
-        value if value.starts_with("PE") => ("pe", "windows"),
-        value if value.starts_with("MACH-O") || value.starts_with("MACHO") => ("macho", "darwin"),
-        _ => return None,
-    };
+    if !facts.format.trim().eq_ignore_ascii_case("ELF64") {
+        return None;
+    }
+    let os = facts.os?.trim().to_ascii_lowercase();
+    if os != "linux" {
+        return None;
+    }
     let arch_spec_parts: Vec<&str> = facts.arch_spec.split(':').collect();
     let spec_processor = arch_spec_parts.first().copied().unwrap_or("");
     let spec_bits = arch_spec_parts
@@ -178,45 +288,34 @@ pub fn consumer_context_from_binary_facts(
         "BE" | "BIG" => "big",
         _ => return None,
     };
-    let architecture = match (processor.as_str(), bitness) {
-        (p, 64) if p.starts_with("x86") || p == "amd64" => "x86_64",
-        (p, 32) if p.starts_with("x86") => "x86",
-        (p, 64) if p == "aarch64" || p == "arm64" => "aarch64",
-        (p, 32) if p.starts_with("arm") => "arm",
-        (p, 64) if p.starts_with("riscv") => "riscv64",
-        _ => return None,
-    };
-    let data_model = if bitness == 64 {
-        if architecture == "x86_64" && os == "windows" {
-            "LLP64"
-        } else {
-            "LP64"
-        }
-    } else if bitness == 32 {
-        "ILP32"
-    } else {
+    if bitness != 64
+        || endianness != "little"
+        || !(processor.starts_with("x86") || processor == "amd64")
+    {
         return None;
+    }
+    let language = match facts
+        .language
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        None => "c",
+        Some(value) if value.eq_ignore_ascii_case("c") => "c",
+        Some(_) => return None,
     };
-    let abi_ref = match (architecture, os, bitness) {
-        ("x86_64", "linux", 64) => "abi:sysv-amd64",
-        ("x86_64", "windows", 64) => "abi:ms-x64",
-        ("x86_64", "darwin", 64) => "abi:darwin-x86_64",
-        ("aarch64", "linux", 64) => "abi:aapcs64",
-        ("aarch64", "darwin", 64) => "abi:darwin-arm64",
-        ("arm", "linux", 32) => "abi:aapcs32",
-        ("x86", "linux", 32) => "abi:sysv-i386",
-        ("x86", "windows", 32) => "abi:ms-x86",
-        ("riscv64", "linux", 64) => "abi:lp64d",
+    let abi = facts.abi?.trim().to_ascii_lowercase();
+    let abi_ref = match abi.as_str() {
+        "gcc" | "clang" | "sysv" | "sysv-amd64" => "abi:sysv-amd64",
         _ => return None,
     };
     let target = TargetContext {
-        architecture: architecture.to_owned(),
-        os: os.to_owned(),
-        binary_format: binary_format.to_owned(),
-        endianness: endianness.to_owned(),
-        pointer_width: u64::from(bitness),
-        data_model: data_model.to_owned(),
+        architecture: "x86_64".to_owned(),
+        os: "linux".to_owned(),
+        binary_format: "elf".to_owned(),
+        endianness: "little".to_owned(),
+        pointer_width: 64,
+        data_model: "LP64".to_owned(),
         abi_ref: abi_ref.to_owned(),
     };
-    Some(ConsumerContext::new("c", target))
+    Some(ConsumerContext::new(language, target))
 }
