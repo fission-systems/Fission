@@ -192,6 +192,9 @@ pub struct Solver {
 
     bv_theory: crate::theory::bitvector::BvTheorySolver,
     array_theory: crate::theory::array::ArrayTheory,
+    /// Linear arithmetic decided inside the search; set only while
+    /// [`crate::arith::check_sat`] runs.
+    arith_hook: Option<crate::arith::ArithHook>,
     sat: crate::sat::SatSolver,
     /// How many leading assertions are validated into `identity` and lowered
     /// into the backend. Only `assert` advances it; only a rebuild lowers it.
@@ -289,6 +292,7 @@ impl Solver {
             nodes: HashMap::new(),
             bv_theory: Self::fresh_bv_theory(crate::aig::LoweringBudget::default()),
             array_theory: crate::theory::array::ArrayTheory::new(),
+            arith_hook: None,
             sat,
             lowered_assertions: 0,
             identity: VarSortEnv::new(),
@@ -745,6 +749,25 @@ impl Solver {
         Ok(assumptions)
     }
 
+    /// The SAT literal of a one-bit expression, once it is lowered. `None`
+    /// when lowering cannot give one (it folded to a constant, or it is not
+    /// supported).
+    pub(crate) fn literal_of(&mut self, expr: &SymExpr) -> Option<Lit> {
+        if self.sync_backend().is_err() {
+            return None;
+        }
+        match self.bv_theory.lower_to_literal(expr, &mut self.sat) {
+            LoweredAssumption::Literal(lit) => Some(lit),
+            _ => None,
+        }
+    }
+
+    /// Install (or remove) the arithmetic theory that the next queries run
+    /// inside the search.
+    pub(crate) fn set_arith_hook(&mut self, hook: Option<crate::arith::ArithHook>) {
+        self.arith_hook = hook;
+    }
+
     /// Why the most recent query answered `Unknown`; `None` if it reached a
     /// verdict. `eval`, `min`, `max`, `is_true` and `is_false` are built from
     /// queries, so after one of them this describes the last query it made.
@@ -1109,8 +1132,19 @@ impl Solver {
             }
 
             // 3. Solve pure boolean SAT problem under query-scoped assumptions only.
+            let mut combined;
+            let theory: &mut dyn crate::theory::Theory = match self.arith_hook.as_mut() {
+                Some(arith) => {
+                    combined = CombinedTheory {
+                        array: &mut self.array_theory,
+                        arith,
+                    };
+                    &mut combined
+                }
+                None => &mut self.array_theory,
+            };
             match self.sat.solve_with_remaining_budget(
-                Some(&mut self.array_theory),
+                Some(theory),
                 &query_assumptions,
                 &mut remaining_conflicts,
             ) {
@@ -1858,5 +1892,28 @@ mod configuration_survives_rebuilds {
             assert_eq!(solver.is_true(&c), truth, "{val}");
             assert_eq!(solver.is_false(&c), !truth, "{val}");
         }
+    }
+}
+
+/// The array theory and the arithmetic theory, asked in turn.
+struct CombinedTheory<'a> {
+    array: &'a mut crate::theory::array::ArrayTheory,
+    arith: &'a mut crate::arith::ArithHook,
+}
+
+impl crate::theory::Theory for CombinedTheory<'_> {
+    fn check(&mut self, assignments: &[Lit]) -> crate::theory::TheoryStatus {
+        match self.array.check(assignments) {
+            crate::theory::TheoryStatus::Satisfied => self.arith.check(assignments),
+            lemmas => lemmas,
+        }
+    }
+
+    fn propagate(&mut self, assignments: &[Lit]) -> Vec<Vec<Lit>> {
+        let array = self.array.propagate(assignments);
+        if !array.is_empty() {
+            return array;
+        }
+        self.arith.propagate(assignments)
     }
 }
