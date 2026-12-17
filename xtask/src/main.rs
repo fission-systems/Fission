@@ -22,6 +22,7 @@ mod preflight;
 mod remote;
 mod semantic_fuzz;
 mod workflow;
+mod workspace;
 
 use std::process::ExitCode;
 
@@ -32,6 +33,10 @@ usage: cargo xtask preflight [--fast] [--full] [--debug | --release] [--base REF
        cargo xtask remote [--os linux|macos|windows] [--artifact PATH]... [--keep]
                           [--] <cargo arguments...>
        cargo xtask semantic-fuzz <run|reproduce|minimize|report|self-test> [...]
+       cargo xtask deps [-p PACKAGE]
+       cargo xtask audit [--strict]
+       cargo xtask stats
+       cargo xtask codegen workspace-catalog [--check]
        cargo xtask docs check [--base REF | --anchors-only]
        cargo xtask dist <plan|pack> --target TRIPLE --binary FILE --out NEW_DIR
        cargo xtask resources <list|check|verify> [...]
@@ -87,6 +92,11 @@ that is not one of them (or after `--`) is cargo's.
   cargo xtask remote nextest run -p fission-pcode
   cargo xtask remote --os windows -- check -p fission-cli
 
+deps / audit / stats / codegen:
+Inspect declared workspace dependencies, architecture policy and tracked Rust
+source counts; render or check the deterministic workspace catalog.
+Uses the existing Python 3 toolchain; no automatic source rewrites.
+
 docs / dist / resources / coverage:
 Check documentation, plan or explicitly package an existing binary, inspect
 resource pins and verify local archives, or summarize existing LCOV evidence.
@@ -99,6 +109,9 @@ End-to-end semantic differential testing with Csmith (Linux). See
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some(command @ ("deps" | "audit" | "stats" | "codegen")) => {
+            workspace::run(command, &args[1..])
+        }
         Some(command @ ("docs" | "dist" | "resources" | "coverage")) => {
             delivery::run(command, &args[1..])
         }
