@@ -280,10 +280,15 @@ pub struct SimulationManager {
   constraint: a fork whose replay misses its target stays unverified.
   Symbolic indirect branch/call/return targets use the same bound and fork
   into every enumerated target.
-- The symbolic shadow keeps a value's whole expression on each of its bytes;
-  a LOAD, SUBPIECE or PIECE builds the slice or join it reads
+- The symbolic shadow keeps a value's whole expression on each of its bytes
+  (a widening writes the widened value, at the output's width); a LOAD of up
+  to eight bytes, SUBPIECE or PIECE builds the slice or join it reads
   (`Extract`/`Concat`), and a shift count wider than the value saturates at
-  the value's width.
+  the value's width. A byte's slice is found from its place in the run of
+  bytes sharing its node, which is exact for a value written whole and read
+  whole or in part; a run broken by a partial overwrite or a mid-value copy
+  can still give a wrong slice (a per-byte (node, index) record would make
+  it exact).
 - String HLE (`strcmp`, `strncmp`, `memcmp`, `strlen`) builds symbolic return
   expressions when shadow is present; `strcpy`/`strcat`/`memcpy` already copy
   per-byte shadow.

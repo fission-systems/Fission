@@ -115,6 +115,18 @@ pub(crate) fn shadow_load(
         }
         return;
     }
+    // Wider than eight bytes (a vector load), the bytes are carried across
+    // one by one, each keeping its own node; a byte that is concrete in
+    // memory stays concrete in the destination.
+    if n > 8 {
+        for i in 0..n {
+            match emu.state.get_shadow_memory(mem_sp, addr.wrapping_add(i)) {
+                Some(node) => emu.state.set_shadow_memory(dst_sp, dst_off + i, node),
+                None => emu.state.clear_shadow_memory(dst_sp, dst_off + i),
+            }
+        }
+        return;
+    }
     // The loaded value is built from the bytes it spans: a byte can hold a
     // byte expression (a symbolic-pointer store) or a slice of a wider value
     // (a load of part of it), not only the whole of one same-sized value.
@@ -204,11 +216,19 @@ pub(crate) fn shadow_store(
         emu.invalidate_control_reconvergence_for_write(mem_sp, addr, size);
         return;
     }
+    // Each byte of the value carries its own node across: repeating byte 0's
+    // node would turn a value whose low byte alone was written (`mov al`)
+    // into copies of that byte, and drop a symbolic byte after a concrete
+    // byte 0.
     for i in 0..n {
-        if let Some(id) = node {
-            emu.state.set_shadow_memory(mem_sp, addr + i, id);
+        let byte = if val_sp == 0 {
+            None
         } else {
-            emu.state.clear_shadow_memory(mem_sp, addr + i);
+            emu.state.get_shadow_memory(val_sp, val_off + i)
+        };
+        match byte {
+            Some(id) => emu.state.set_shadow_memory(mem_sp, addr + i, id),
+            None => emu.state.clear_shadow_memory(mem_sp, addr + i),
         }
     }
 }
@@ -654,6 +674,14 @@ fn apply_symbolic_store_plan(emu: &mut Emulator, mem_sp: u64, plan: &SymbolicSto
     }
 }
 
+/// `expr` at `width` bits: zero-extended or cut down to its low bits.
+pub(crate) fn resize_expression(
+    expr: fission_solver::SymExpr,
+    width: u32,
+) -> fission_solver::SymExpr {
+    resize_bv(expr, width)
+}
+
 fn resize_bv(expr: fission_solver::SymExpr, width: u32) -> fission_solver::SymExpr {
     use fission_solver::SymExpr;
     let width = width.max(1);
@@ -824,15 +852,18 @@ pub(crate) fn shadow_binop(
         x if x == SymBinOpKind::Slt as u32 => SymExpr::new_slt(a_expr, b_expr),
         x if x == SymBinOpKind::Sle as u32 => SymExpr::new_sle(a_expr, b_expr),
         x if x == SymBinOpKind::Shl as u32 => {
-            let (a, b) = aligned_shift_operands(a_expr, b_expr, a_width_bits);
+            let (a, b) =
+                aligned_shift_operands(a_expr, resize_bv(b_expr, b_width_bits), a_width_bits);
             SymExpr::Shl(Box::new(a), Box::new(b))
         }
         x if x == SymBinOpKind::Lshr as u32 => {
-            let (a, b) = aligned_shift_operands(a_expr, b_expr, a_width_bits);
+            let (a, b) =
+                aligned_shift_operands(a_expr, resize_bv(b_expr, b_width_bits), a_width_bits);
             SymExpr::Lshr(Box::new(a), Box::new(b))
         }
         x if x == SymBinOpKind::Ashr as u32 => {
-            let (a, b) = aligned_shift_operands(a_expr, b_expr, a_width_bits);
+            let (a, b) =
+                aligned_shift_operands(a_expr, resize_bv(b_expr, b_width_bits), a_width_bits);
             SymExpr::Ashr(Box::new(a), Box::new(b))
         }
         // P-code division/remainder evaluate to 0 when the divisor is 0;
@@ -1441,6 +1472,53 @@ mod tests {
     }
 
     #[test]
+    fn a_concrete_address_store_carries_each_bytes_own_node() {
+        use fission_solver::{SatResult, SymExpr};
+        let mut emu = test_emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        let ram = emu.state.ram_space();
+        let base = 0x1000_0000u64;
+        emu.state.page_map.map_region(
+            base,
+            0x1000,
+            crate::pcode::page_map::prot::VALID | crate::pcode::page_map::prot::RW,
+            true,
+        );
+        // A register whose low byte alone is symbolic (`mov al, [input]`).
+        let b = emu.solver.register_var("b".to_string(), 8);
+        let b_expr = emu.solver.nodes().get(&b).unwrap().clone();
+        emu.state.set_shadow_memory(SCRATCH, 64, b);
+        for i in 1..4 {
+            emu.state.clear_shadow_memory(SCRATCH, 64 + i);
+        }
+        emu.state
+            .write_space(ram, base, &[0x11, 0x22, 0x33, 0x44])
+            .unwrap();
+        shadow_store(&mut emu, ram, base, 4, SCRATCH, 64, 0, 0, 0, None);
+        shadow_load(&mut emu, SCRATCH, 0, 4, ram, base, 0, 0, 0, None);
+        let loaded = emu
+            .solver
+            .nodes()
+            .get(&emu.state.get_shadow_memory(SCRATCH, 0).expect("loaded"))
+            .unwrap()
+            .clone();
+        // The upper three bytes are the register's concrete bytes, not
+        // copies of the symbolic low byte.
+        assert_eq!(
+            emu.solver
+                .check_sat_with_oracle(
+                    None,
+                    &[
+                        SymExpr::new_eq(b_expr, SymExpr::new_const(0x11, 8)),
+                        SymExpr::new_neq(loaded, SymExpr::new_const(0x4433_2211, 32)),
+                    ]
+                )
+                .unwrap(),
+            SatResult::Unsat
+        );
+    }
+
+    #[test]
     fn a_shift_count_wider_than_the_value_is_not_cut_down() {
         use fission_solver::{SatResult, SymExpr};
         let mut emu = test_emulator();
@@ -1492,6 +1570,61 @@ mod tests {
                     .unwrap(),
                 SatResult::Unsat,
                 "{kind:?}"
+            );
+            // A one-byte count register (CL) whose shadow is its full
+            // register's 64-bit node counts with its own byte: RCX =
+            // 2^32 + 2 shifts by 2, not past the width.
+            let c = emu.solver.register_var("c".to_string(), 64);
+            let c_expr = emu.solver.nodes().get(&c).unwrap().clone();
+            emu.state.set_shadow_memory(SCRATCH, 48, c);
+            shadow_binop(
+                &mut emu,
+                SCRATCH,
+                8,
+                4,
+                SCRATCH,
+                16,
+                0x10,
+                4,
+                SCRATCH,
+                48,
+                2,
+                1,
+                kind as u32,
+            );
+            let by_cl = emu
+                .solver
+                .nodes()
+                .get(
+                    &emu.state
+                        .get_shadow_memory(SCRATCH, 8)
+                        .expect("shift by cl"),
+                )
+                .unwrap()
+                .clone();
+            assert_eq!(
+                emu.solver
+                    .check_sat_with_oracle(
+                        None,
+                        &[
+                            SymExpr::new_eq(x_expr.clone(), SymExpr::new_const(0x10, 32)),
+                            SymExpr::new_eq(c_expr, SymExpr::new_const(0x1_0000_0002, 64)),
+                            SymExpr::new_neq(
+                                by_cl,
+                                SymExpr::new_const(
+                                    if matches!(kind, SymBinOpKind::Shl) {
+                                        0x40
+                                    } else {
+                                        4
+                                    },
+                                    32,
+                                ),
+                            ),
+                        ]
+                    )
+                    .unwrap(),
+                SatResult::Unsat,
+                "{kind:?} by CL"
             );
             // A count below the width still shifts.
             assert_eq!(
