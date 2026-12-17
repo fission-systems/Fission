@@ -38,6 +38,12 @@
 //!     keyed `<tag>\x1f<symbol>`. `go-merge` turns those into the shipped
 //!     `go.fn.fpk` / `go.ty.fpk`.
 //!
+//! repack_signatures enum-groups --metadata <enums.json> [--constants <flat.json>] [--output <out.json>]
+//!     Builds `win32/enum_groups.json` from win32metadata's
+//!     `generation/WinSDK/enums.json` (pin `d31cac66...`); `--constants` is the
+//!     flat `{name: value}` table `autoPopulate` groups draw from. Runs the
+//!     self-test first and writes nothing if it fails.
+//!
 //! repack_signatures wdk-extract <wdk-dir> [--skip-names <file>...] --output <out.txt>
 //!     Extracts WDK prototypes from angr's `procedures/definitions/wdk/*.json`
 //!     into `name|return_type|param:type,...` text (`--output -` is stdout).
@@ -46,7 +52,7 @@
 //! ```
 
 use fission_signatures::fpk::{self, FpkReader};
-use fission_signatures::regen::{exports, golang, ordinals, text_pack, wdk};
+use fission_signatures::regen::{enum_groups, exports, golang, ordinals, text_pack, wdk};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -228,6 +234,36 @@ fn wdk_extract(dir: &Path, skip_files: &[String], output: &str) {
             "Wrote {} new signatures across {} libraries -> {output}",
             out.total, out.libraries
         );
+    }
+}
+
+fn enum_groups_cmd(metadata: &Path, constants: Option<&Path>, output: Option<&Path>) {
+    let read = |p: &Path| {
+        std::fs::read_to_string(p).unwrap_or_else(|e| die(format!("{}: {e}", p.display())))
+    };
+    let metadata: serde_json::Value = serde_json::from_str(&read(metadata))
+        .unwrap_or_else(|e| die(format!("{}: {e}", metadata.display())));
+    let constants = constants
+        .map(|p| enum_groups::parse_constants(&read(p)).unwrap_or_else(|e| die(e)))
+        .unwrap_or_default();
+    let table = enum_groups::build(&metadata, &constants).unwrap_or_else(|e| die(e));
+    let (groups, flagged, members, methods) = table.summary();
+    eprintln!(
+        "[+] {groups} groups ({flagged} flag sets), {members} members, \
+         {methods} methods with parameter mappings"
+    );
+    let (failures, lines) = enum_groups::self_test(&table);
+    for line in lines {
+        eprintln!("{line}");
+    }
+    if failures > 0 {
+        eprintln!("[!] {failures} checks failed");
+        std::process::exit(1);
+    }
+    if let Some(output) = output {
+        let text = table.render().unwrap_or_else(|e| die(e));
+        std::fs::write(output, text).unwrap_or_else(|e| die(format!("{}: {e}", output.display())));
+        eprintln!("[+] Wrote {}", output.display());
     }
 }
 
@@ -414,9 +450,31 @@ fn main() -> ExitCode {
             let output = output.unwrap_or_else(|| die("wdk-extract needs --output"));
             wdk_extract(Path::new(&args[1]), &skip, &output);
         }
+        Some("enum-groups") if args.len() >= 3 => {
+            let (mut metadata, mut constants, mut output) = (None, None, None);
+            let mut rest = args[1..].iter();
+            while let Some(arg) = rest.next() {
+                let slot = match arg.as_str() {
+                    "--metadata" => &mut metadata,
+                    "--constants" => &mut constants,
+                    "--output" | "-o" => &mut output,
+                    other => die(format!("unexpected argument {other:?}")),
+                };
+                *slot = Some(
+                    rest.next()
+                        .unwrap_or_else(|| die(format!("{arg} needs a path"))),
+                );
+            }
+            let metadata = metadata.unwrap_or_else(|| die("enum-groups needs --metadata"));
+            enum_groups_cmd(
+                Path::new(metadata),
+                constants.map(Path::new),
+                output.map(Path::new),
+            );
+        }
         _ => {
             eprintln!(
-                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]\n       repack_signatures pack-exports <symbols-dir> <out.fpk>\n       repack_signatures pack-golang <snapshot-dir> <out-dir>\n       repack_signatures wdk-extract <wdk-dir> [--skip-names <file>...] --output <out.txt>"
+                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]\n       repack_signatures pack-exports <symbols-dir> <out.fpk>\n       repack_signatures pack-golang <snapshot-dir> <out-dir>\n       repack_signatures wdk-extract <wdk-dir> [--skip-names <file>...] --output <out.txt>\n       repack_signatures enum-groups --metadata <enums.json> [--constants <flat-constants.json>] [--output <out.json>]"
             );
             return ExitCode::from(2);
         }
