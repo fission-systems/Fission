@@ -1,0 +1,141 @@
+name: Free CI repair
+
+on:
+  schedule:
+    - cron: "11,41 * * * *"
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Optional owner PR number"
+        required: false
+        type: string
+
+permissions: {}
+concurrency:
+  group: free-ci-repair
+  cancel-in-progress: false
+
+jobs:
+  select:
+    if: >-
+      github.repository == 'fission-systems/Fission' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.triggering_actor == 'sjkim1127')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      actions: read
+    outputs:
+      head: ${{ steps.select.outputs.head }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Select failed current PR head
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_PR: ${{ inputs.pr }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_PR" ]; then
+            [[ "$INPUT_PR" =~ ^[1-9][0-9]*$ ]] || exit 1
+            python3 scripts/ci/free_ci_fix.py select --meta "$RUNNER_TEMP/meta.json" --pr "$INPUT_PR"
+          else
+            python3 scripts/ci/free_ci_fix.py select --meta "$RUNNER_TEMP/meta.json"
+          fi
+          if [ -f "$RUNNER_TEMP/meta.json" ]; then
+            head=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["head"])' "$RUNNER_TEMP/meta.json")
+            [[ "$head" =~ ^[a-f0-9]{40}$ ]] || exit 1
+            echo "head=$head" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.select.outputs.head != ''
+        with:
+          name: free-ci-fix-meta
+          path: ${{ runner.temp }}/meta.json
+          retention-days: 1
+          if-no-files-found: error
+
+  repair:
+    needs: select
+    if: needs.select.outputs.head != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: trusted
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.select.outputs.head }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: free-ci-fix-meta
+          path: ${{ runner.temp }}/input
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: rustfmt
+      - name: Install OpenCode
+        run: npm install --global --no-fund --no-audit opencode-ai@1.19.5
+      - name: Generate and check bounded repair
+        env:
+          SEED: ${{ github.run_number }}
+        run: |
+          python3 trusted/scripts/ci/free_ci_fix.py repair \
+            --meta "$RUNNER_TEMP/input/meta.json" --root "$GITHUB_WORKSPACE/candidate" \
+            --result "$RUNNER_TEMP/result.json" --seed "$SEED"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: free-ci-fix-candidate
+          path: ${{ runner.temp }}/result.json
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: [select, repair]
+    if: needs.repair.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: free-ci-fix-meta
+          path: ${{ runner.temp }}/input
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: free-ci-fix-candidate
+          path: ${{ runner.temp }}/output
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: rustfmt
+      - name: Validate and report or push deterministic formatting
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_TOKEN: ${{ secrets.REVIEW_BOT_PUSH_TOKEN }}
+          AUTO_PUSH: ${{ vars.FREE_CI_FIX_AUTO_PUSH }}
+        run: |
+          python3 scripts/ci/free_ci_fix.py publish \
+            --meta "$RUNNER_TEMP/input/meta.json" --result "$RUNNER_TEMP/output/result.json" \
+            --root "$GITHUB_WORKSPACE" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
