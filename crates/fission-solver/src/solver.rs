@@ -221,6 +221,10 @@ pub struct Solver {
     range_enabled: bool,
     /// Whether each fresh backend uses abstract-analysis-guided adaptive lowering.
     adaptive_lowering_enabled: bool,
+    /// Whether scoped modular linear equation solving runs before lowering.
+    equation_solving_enabled: bool,
+    /// Persistent-assertion equation substitutions and query-local clones.
+    equation_scope: crate::equations::EquationScope,
     /// Lemma cap for every array theory this solver builds.
     max_array_lemmas: usize,
     /// Why the most recent query was `Unknown`, if it was.
@@ -302,16 +306,27 @@ impl Solver {
     /// Build a solver with known-bits and range analysis configured directly,
     /// without a post-construction backend rebuild.
     pub fn with_abstract_analysis(known_bits: bool, range: bool) -> Self {
-        Self::with_modes(known_bits, range, true)
+        Self::with_modes(known_bits, range, true, true)
     }
 
     /// Build a solver with adaptive lowering enabled or disabled from the
     /// start (known-bits and range analysis stay enabled).
     pub fn with_adaptive_lowering_enabled(enabled: bool) -> Self {
-        Self::with_modes(true, true, enabled)
+        Self::with_modes(true, true, enabled, true)
     }
 
-    fn with_modes(known_bits: bool, range: bool, adaptive_lowering: bool) -> Self {
+    /// Build a solver with word-level modular equation solving enabled or
+    /// disabled from the start.
+    pub fn with_equation_solving_enabled(enabled: bool) -> Self {
+        Self::with_modes(true, true, true, enabled)
+    }
+
+    fn with_modes(
+        known_bits: bool,
+        range: bool,
+        adaptive_lowering: bool,
+        equation_solving: bool,
+    ) -> Self {
         let sat = crate::sat::SatSolver::new();
         let restart_unit = sat.restart_unit();
         let mut solver = Self {
@@ -333,6 +348,8 @@ impl Solver {
             known_bits_enabled: known_bits,
             range_enabled: range,
             adaptive_lowering_enabled: adaptive_lowering,
+            equation_solving_enabled: equation_solving,
+            equation_scope: crate::equations::EquationScope::default(),
             max_array_lemmas: crate::theory::array::ArrayTheory::new().max_lemmas(),
             last_unknown: None,
             query_epoch: 0,
@@ -456,6 +473,27 @@ impl Solver {
         self.adaptive_lowering_enabled
     }
 
+    /// Enable or disable scoped modular linear equation solving. Changing the
+    /// setting rebuilds the backend so assertions and cached lowerings stay in
+    /// one mode; the equation scope is reset with the rebuild.
+    pub fn set_equation_solving_enabled(&mut self, enabled: bool) {
+        if self.equation_solving_enabled == enabled {
+            return;
+        }
+        self.equation_solving_enabled = enabled;
+        self.rebuild_backend();
+    }
+
+    #[must_use]
+    pub fn equation_solving_enabled(&self) -> bool {
+        self.equation_solving_enabled
+    }
+
+    #[must_use]
+    pub fn equation_stats(&self) -> crate::equations::EquationStats {
+        self.equation_scope.stats()
+    }
+
     /// Cap the array-axiom lemmas one array theory may emit. Reaching the cap
     /// makes the answer `Unknown`, never `Sat`: a withheld axiom lets a read
     /// differ from a write it aliases. Kept across backend rebuilds.
@@ -572,6 +610,7 @@ impl Solver {
         self.sat.set_restart_unit(self.restart_unit);
         self.lowered_assertions = 0;
         self.has_false_assertion = false;
+        self.equation_scope = crate::equations::EquationScope::default();
         self.persistent_error = None;
         self.identity = VarSortEnv::new();
         self.identity
@@ -656,12 +695,27 @@ impl Solver {
                 return Err(err);
             }
             self.lowered_assertions += 1;
-            let expr = &self.assertions[index];
-            if matches!(expr, SymExpr::Const { val: 0, size: 1 }) {
+            let original = self.assertions[index].clone();
+            let rewritten = if self.equation_solving_enabled {
+                self.equation_scope.rewrite_constraint(&original)
+            } else {
+                original.clone()
+            };
+            if matches!(original, SymExpr::Const { val: 0, size: 1 }) {
                 self.has_false_assertion = true;
             }
-            self.bv_theory.assert_expr(expr);
-            self.array_theory.add_expr(expr);
+            if rewritten != original {
+                match rewritten {
+                    SymExpr::Const { val: 0, size: 1 } => {
+                        self.has_false_assertion = true;
+                        continue;
+                    }
+                    SymExpr::Const { val: 1, size: 1 } => continue,
+                    _ => {}
+                }
+            }
+            self.bv_theory.assert_expr(&rewritten);
+            self.array_theory.add_expr(&rewritten);
             for lemma in self.array_theory.take_lemmas() {
                 self.bv_theory.assert_expr(&lemma);
             }
@@ -830,13 +884,27 @@ impl Solver {
         if !self.bv_theory.unsupported().is_empty() {
             return Err(SatResult::Unknown);
         }
-        let assumptions = self.lower_temporary_expressions(extra)?;
-        if extra
+        let scoped_extra: Vec<SymExpr> = if self.equation_solving_enabled {
+            let mut scope = self.equation_scope.clone();
+            let mut rewritten = Vec::with_capacity(extra.len());
+            for expression in extra {
+                let constraint = scope.rewrite_constraint(expression);
+                if matches!(constraint, SymExpr::Const { val: 0, size: 1 }) {
+                    return Err(SatResult::Unsat);
+                }
+                rewritten.push(constraint);
+            }
+            rewritten
+        } else {
+            extra.to_vec()
+        };
+        let assumptions = self.lower_temporary_expressions(&scoped_extra)?;
+        if scoped_extra
             .iter()
             .any(|expr| self.array_theory.has_new_terms(expr))
         {
             let mut array_theory = self.array_theory.clone();
-            for expr in extra {
+            for expr in &scoped_extra {
                 array_theory.add_expr(expr);
             }
             if array_theory.budget_exceeded() {

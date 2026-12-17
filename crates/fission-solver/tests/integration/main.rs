@@ -28,6 +28,7 @@ mod constructor_folds;
 mod dag_lowering_bounds;
 mod dag_lowering_review_fixes;
 mod drat_checker_contract;
+mod equation_solving;
 mod folding_agrees_with_lowering;
 mod fp_const_folding_semantics;
 mod fp_extended80;
