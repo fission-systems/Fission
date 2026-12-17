@@ -26,10 +26,15 @@
 //!     262144 bytes, one record per DLL). The inputs are merged in the order
 //!     given and the first one to define an ordinal wins; the shipped file is
 //!     `x86_ordinals.json` then `arm_ordinals.json`.
+//!
+//! repack_signatures pack-exports <symbols-dir> <out.fpk>
+//!     Packs Ghidra's `symbols/*/*.exports` (`win16`, `win32`, `win64`) into the
+//!     shipped `ghidra_exports.fpk`: one `<dll>|<ordinal>:<name>,...` record per
+//!     DLL, zstd row blocks of 65536 bytes.
 //! ```
 
 use fission_signatures::fpk::{self, FpkReader};
-use fission_signatures::regen::{ordinals, text_pack};
+use fission_signatures::regen::{exports, ordinals, text_pack};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -153,6 +158,30 @@ fn pack_ordinals(output: &Path, inputs: &[String]) {
         .collect();
     let merged = ordinals::merge_sources(&sources);
     let image = ordinals::pack(&merged);
+    let reader = FpkReader::from_bytes(image.clone())
+        .unwrap_or_else(|e| die(format!("packed image does not re-open: {e}")));
+    std::fs::write(output, &image).unwrap_or_else(|e| die(format!("{}: {e}", output.display())));
+    println!(
+        "{}: {} DLLs, {} blocks, {} bytes",
+        output.display(),
+        reader.record_count(),
+        reader.block_count(),
+        image.len()
+    );
+}
+
+fn pack_exports(dir: &Path, output: &Path) {
+    let files = exports::read_dir(dir).unwrap_or_else(|e| die(format!("{}: {e}", dir.display())));
+    let (image, table, warnings) = exports::pack_files(&files);
+    for warning in &warnings {
+        eprintln!("[!] {warning}");
+    }
+    eprintln!(
+        "[+] {} files, {} DLLs, {} exports",
+        files.len(),
+        table.dll_count(),
+        table.export_count()
+    );
     let reader = FpkReader::from_bytes(image.clone())
         .unwrap_or_else(|e| die(format!("packed image does not re-open: {e}")));
     std::fs::write(output, &image).unwrap_or_else(|e| die(format!("{}: {e}", output.display())));
@@ -319,9 +348,12 @@ fn main() -> ExitCode {
         Some("pack-ordinals") if args.len() >= 3 => {
             pack_ordinals(Path::new(&args[1]), &args[2..]);
         }
+        Some("pack-exports") if args.len() == 3 => {
+            pack_exports(Path::new(&args[1]), Path::new(&args[2]));
+        }
         _ => {
             eprintln!(
-                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]"
+                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]\n       repack_signatures pack-exports <symbols-dir> <out.fpk>"
             );
             return ExitCode::from(2);
         }
