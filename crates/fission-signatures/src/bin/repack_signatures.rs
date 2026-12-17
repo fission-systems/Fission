@@ -31,10 +31,16 @@
 //!     Packs Ghidra's `symbols/*/*.exports` (`win16`, `win32`, `win64`) into the
 //!     shipped `ghidra_exports.fpk`: one `<dll>|<ordinal>:<name>,...` record per
 //!     DLL, zstd row blocks of 65536 bytes.
+//!
+//! repack_signatures pack-golang <snapshot-dir> <out-dir>
+//!     Packs every `go1.*.json` Go API snapshot (Ghidra's go-api-parser output)
+//!     into `<out-dir>/go1.X.0.{fn,ty}.fpk`: pipe-text, zlib, 64 KiB blocks,
+//!     keyed `<tag>\x1f<symbol>`. `go-merge` turns those into the shipped
+//!     `go.fn.fpk` / `go.ty.fpk`.
 //! ```
 
 use fission_signatures::fpk::{self, FpkReader};
-use fission_signatures::regen::{exports, ordinals, text_pack};
+use fission_signatures::regen::{exports, golang, ordinals, text_pack};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -194,6 +200,17 @@ fn pack_exports(dir: &Path, output: &Path) {
     );
 }
 
+fn pack_golang(dir: &Path, out: &Path) {
+    let done = golang::pack_dir(dir, out).unwrap_or_else(|e| die(e));
+    if done.is_empty() {
+        die(format!("no go1.*.json in {}", dir.display()));
+    }
+    for p in &done {
+        eprintln!("[+] {}: {} funcs, {} types", p.stem, p.funcs, p.types);
+    }
+    println!("{}: {} snapshots packed", out.display(), done.len());
+}
+
 fn minor_of(path: &Path) -> Option<u32> {
     let name = path.file_name()?.to_str()?;
     name.strip_prefix("go1.")?.split('.').next()?.parse().ok()
@@ -329,6 +346,9 @@ fn main() -> ExitCode {
                 block_arg(&args, 64 * 1024),
             );
         }
+        Some("pack-golang") if args.len() == 3 => {
+            pack_golang(Path::new(&args[1]), Path::new(&args[2]));
+        }
         Some("pack-text") if args.len() >= 5 && args[3] == "--kind" => {
             pack_text_file(Path::new(&args[1]), Path::new(&args[2]), &args[4]);
         }
@@ -353,7 +373,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]\n       repack_signatures pack-exports <symbols-dir> <out.fpk>"
+                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]\n       repack_signatures pack-exports <symbols-dir> <out.fpk>\n       repack_signatures pack-golang <snapshot-dir> <out-dir>"
             );
             return ExitCode::from(2);
         }

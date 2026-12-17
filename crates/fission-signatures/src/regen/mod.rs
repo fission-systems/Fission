@@ -2,6 +2,7 @@
 //! from their source inputs (ADR 0022 step 4). One module per script family.
 
 pub mod exports;
+pub mod golang;
 pub mod ordinals;
 pub mod py_json;
 pub mod text_pack;
