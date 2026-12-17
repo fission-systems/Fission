@@ -1298,7 +1298,9 @@ fn pinned_partial_solver() -> (Solver, SymExpr, SymExpr, SymExpr) {
         lsb: 0,
         size: 8,
     };
-    let mut solver = Solver::new();
+    // Keep the partial-lowering scenario independent of the solver's own
+    // equation substitution pass.
+    let mut solver = Solver::with_equation_solving_enabled(false);
     solver.assert(SymExpr::Eq(b(x.clone()), b(c(0x1234, 16))));
     solver.assert(SymExpr::Eq(b(y.clone()), b(c(0x0abc, 16))));
     solver.assert(SymExpr::Eq(b(low), b(c(0xf0, 8))));

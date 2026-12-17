@@ -37,14 +37,14 @@ const MAX_AFFINE_OPS: usize = 256;
 /// implementations before materializing gates. It estimates AND gates, carry
 /// depth and temporary bit allocations; lower is better.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CircuitCost {
-    and_gates: u64,
-    carry_depth: u32,
-    alloc_bits: u64,
+pub(crate) struct CircuitCost {
+    pub(crate) and_gates: u64,
+    pub(crate) carry_depth: u32,
+    pub(crate) alloc_bits: u64,
 }
 
 impl CircuitCost {
-    const fn new(and_gates: u64, carry_depth: u32, alloc_bits: u64) -> Self {
+    pub(crate) const fn new(and_gates: u64, carry_depth: u32, alloc_bits: u64) -> Self {
         Self {
             and_gates,
             carry_depth,
@@ -52,14 +52,14 @@ impl CircuitCost {
         }
     }
 
-    fn score(self) -> u64 {
+    pub(crate) fn score(self) -> u64 {
         self.and_gates
             .saturating_mul(4)
             .saturating_add(u64::from(self.carry_depth).saturating_mul(2))
             .saturating_add(self.alloc_bits / 64)
     }
 
-    fn better_than(self, other: Self) -> bool {
+    pub(crate) fn better_than(self, other: Self) -> bool {
         (
             self.score(),
             self.and_gates,
@@ -73,7 +73,7 @@ impl CircuitCost {
         )
     }
 
-    fn add(self, other: Self) -> Self {
+    pub(crate) fn add(self, other: Self) -> Self {
         Self {
             and_gates: self.and_gates.saturating_add(other.and_gates),
             carry_depth: self.carry_depth.saturating_add(other.carry_depth),
@@ -1326,7 +1326,7 @@ impl AigManager {
         )
     }
 
-    fn constant_mul_negate_cost(width: usize) -> CircuitCost {
+    pub(crate) fn constant_mul_negate_cost(width: usize) -> CircuitCost {
         let w = width as u64;
         CircuitCost::new(w.saturating_mul(7), w.min(u64::from(u32::MAX)) as u32, w)
     }
@@ -1335,7 +1335,7 @@ impl AigManager {
         Self::constant_mul_negate_cost(width)
     }
 
-    fn constant_mul_best_cost(value: u64, width: usize) -> CircuitCost {
+    pub(crate) fn constant_mul_best_cost(value: u64, width: usize) -> CircuitCost {
         let mask = if width >= 64 {
             u64::MAX
         } else {
@@ -4763,7 +4763,7 @@ fn clone_sym_from_children(expr: &SymExpr, mut kids: [Option<Box<SymExpr>>; 4]) 
     }
 }
 
-fn sym_child_at<'a>(expr: &'a SymExpr, index: u8) -> Option<&'a SymExpr> {
+pub(crate) fn sym_child_at<'a>(expr: &'a SymExpr, index: u8) -> Option<&'a SymExpr> {
     match (expr, index) {
         (SymExpr::FpEval { mode, .. }, 0) => Some(mode.as_ref()),
         (SymExpr::FpEval { a, .. }, 1) => Some(a.as_ref()),

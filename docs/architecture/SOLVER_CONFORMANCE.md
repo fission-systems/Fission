@@ -1079,6 +1079,44 @@ gap covers, not by effort.
   300 mixed-width, 150 array, 5,710 sat/1,194 unsat incremental, and 200 wide
   cases (199 agree, 1 conflict-budget give-up); `FISSION_DIFF_ADAPTIVE=0` runs
   the same differential with adaptive lowering off.
+- Word-level modular equation solving (`src/equations.rs`) runs before AIG
+  lowering for pure `1..=64`-bit same-width equalities and query assumptions.
+  `Eq` sides normalize as affine forms over `Z / 2^w Z` (`Add`/`Sub`, constant
+  `Mul`; arbitrary pure nonlinear subterms remain opaque atoms, so odd factors
+  or solvable even factors around products are specialized). A common power of
+  two either proves contradiction (gcd does not divide the constant) or is
+  divided out, leaving an odd pivot solved with Newton-doubling
+  `odd_modular_inverse`; `3x = 15 (mod 2^32)` becomes `x = 5` and
+  `6x = 15` becomes `Unsat` without lowering gates. Pivot choice compares the
+  estimated RHS `CircuitCost` across odd candidates and prefers coefficient
+  `+/-1` variables over a heavy inverse coefficient. Even solvable equations
+  become low-bit equalities with high bits free. Full-width variable pivots
+  become definitions `x = rhs` retained as equivalent assertions after a
+  direct/transitive occurs check (cyclic relations are kept as equivalent
+  assertions but not registered as substitutions), and `EquationScope`
+  propagates them through later persistent assertions and a cloned query-local
+  scope used for assumptions (no leakage across queries; assertion edits and
+  rebuilds reset it). Top-level Boolean `And` conjunctions flatten iteratively
+  under a bounded total-node cap; public normalization validates malformed
+  `Extract`/width/`Concat` inputs through an iterative width cache and returns
+  `None`/`NotLinear` on invalid or over-budget shapes. Array/FP/wide/non-pure
+  shapes are unchanged. Models remain exact because every solved relation is
+  equivalent and retained: tests evaluate every original assertion and system
+  under the published model, cover odd/even/signed-width small exhaustive
+  solvability, 32-bit examples, multi-variable systems, nonlinear product
+  coefficients, conjunction solving, scoped assumption propagation without
+  leakage, assertion-edit reset, occurs-check rejection, malformed inputs,
+  bounded deep/wide walks, and full small solution-set enumeration with equation
+  solving ON/OFF. `cargo test -p fission-solver` passes 453 tests / 23 ignored;
+  the z3 differential has 0 disagreements on 500 random, 300 mixed-width, 150
+  array, 5,710 sat/1,194 unsat incremental, and 200 wide cases (199 agree, 1
+  conflict-budget give-up). `equation_odd_on_solver_32bit` measured p50
+  11.8-12.3 us vs 55.1-55.8 us off (about 4.6x faster), 63 vs 276 AIG/CNF
+  variables; `equation_system_on_solver_32bit` measured 60.8-62.3 us vs
+  107.9-109.9 us off (about 1.76x), 306 vs 559 variables; even `2x = 6` stayed
+  near parity (12.0-12.7 us vs 12.2-12.3 us off, 61 vs 62 variables) because
+  adaptive constant shifting was already near optimal. Benchmark-process max
+  RSS was about 6.21 MB.
 - No tactic pipeline equivalent to z3's simplifier, no word-level rewriting
   beyond that local pass and lowering, no change to the remaining 512-bit/2M-AIG
   caps, and no parallel or cube-and-conquer search; speed against z3 has not
