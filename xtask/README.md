@@ -44,3 +44,41 @@ artifact, create a Git tag, publish, package or dispatch a workflow.
 Run focused xtask tests using `cargo nextest run -p xtask` and follow the
 repository's shared-machine and CI validation policy. These development tools
 are not a substitute for the product's semantic verification or release CI.
+
+## Unified command interface
+
+```sh
+cargo xtask commands --json
+cargo xtask help preflight
+cargo xtask plan -- preflight --plan --base origin/main
+cargo xtask record --out target/xtask-check -- deps -p fission-solver
+```
+
+The registry is the source of truth for top-level routing and concise help.
+Detailed native help is available through `help NAME`; existing subcommand
+parsers and native result formats are preserved. The generic plan is a routing
+preview, not argument validation or a promise that a task can execute. Use the
+owning command's plan/validation for detailed checks.
+
+The versioned [control-plane JSON schema](control-plane.schema.json) describes
+command discovery, the routing preview and optional execution records. The
+recorder accepts only selected local inspection/check commands, not remote
+jobs, cleanup, package creation, workload execution or benchmark measurement.
+It preserves argv boundaries and child process exit status. A new directory
+is required. It writes manifest.json, stdout.log, stderr.log and result.json;
+a missing result means an incomplete record. Logs and arguments may contain
+local paths or user-provided data; keep records local and review before sharing.
+The manifest records the checkout commit and dirty status at launch, not an
+attestation of inputs or the child binary. The final result is published by
+renaming a temporary file after child exit. There is no timeout or background
+execution.
+
+Exit codes: the common dispatcher uses 2 for invalid top-level arguments and
+1 for recorder infrastructure failure; the child exit code is propagated when
+representable, with raw status retained. Existing commands keep their original
+semantics, including advisory coverage outcomes. An exited_zero record means
+process exit zero, not semantic correctness, full CI success or a validated
+benchmark. No automatic upload, merge, installation or publication is added.
+
+See [workspace inspection](WORKSPACE.md), [delivery tooling](DELIVERY.md),
+[lifecycle tooling](LIFECYCLE.md) and [microbenchmarks](../docs/BENCHMARK_MICRO.md).
