@@ -6,7 +6,7 @@
 //! declarations, definitions, sorts, and the facts the reader generates
 //! about them. The ignored test compares verdicts with z3 on random
 //! incremental scripts (`FISSION_Z3`).
-use fission_solver::smtlib::{parse_incremental_script, parse_script};
+use fission_solver::smtlib::{parse_incremental_script, parse_script, run_script};
 use fission_solver::{SatResult, Solver};
 
 fn solve(check: &fission_solver::smtlib::Check) -> SatResult {
@@ -287,6 +287,27 @@ fn check_sat_assuming_holds_for_its_check_only() {
     );
     assert!(parse_incremental_script("(check-sat-assuming (nope))").is_err());
     assert!(parse_incremental_script("(check-sat-assuming)").is_err());
+}
+
+#[test]
+fn repeated_and_extended_checks_keep_their_verdicts_when_the_solver_is_reused() {
+    let out = run_script(
+        "(declare-const x (_ BitVec 8))
+         (assert (bvult x #x10))
+         (check-sat)
+         (check-sat-assuming ((bvult x #x04)))
+         (check-sat)
+         (push)
+         (assert (bvugt x #x20))
+         (check-sat)
+         (pop)
+         (check-sat)
+         (assert (= x #x05))
+         (check-sat)
+         (check-sat)",
+    )
+    .unwrap();
+    assert_eq!(out, ["sat", "sat", "sat", "unsat", "sat", "sat", "sat"]);
 }
 
 #[test]

@@ -2,10 +2,13 @@
 //! `check-sat`, `get-model`, `get-value`, `get-info` and `echo`, one response
 //! per command, in script order.
 //!
-//! Every check is answered by a fresh [`Solver`] from the problem the reader
-//! made of it ([`super::Check`]), and the commands that follow it read that
-//! solver's model until the next check. A model is a model of the whole
-//! check, including the axioms the reader generated for it.
+//! A check reuses the previous [`Solver`] when its problem extends the
+//! previous check's assertion list and declarations (so learned clauses and
+//! lowering stay warm across `check-sat` and `push`); otherwise it starts a
+//! fresh [`Solver`] from the problem the reader made of it
+//! ([`super::Check`]). The commands that follow a check read its solver's
+//! model until the next check. A model is a model of the whole check,
+//! including the axioms the reader generated for it.
 //!
 //! What is not printed, said plainly instead of dropped: arrays and functions
 //! are not part of a model here (a comment line in `get-model` names them),
@@ -16,7 +19,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use super::read::{parse_incremental_script, Check, ReadError, Step, ValueSort, ValueTerm};
 use crate::arith::{self, ArithModel, ArithProblem, Q};
-use crate::ast::{Sort, SymExpr};
+use crate::ast::{Sort, SymExpr, SymNodeId};
 use crate::{SatResult, Solver};
 
 /// The responses of a script, one per command that prints.
@@ -55,23 +58,46 @@ pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
     }
     let mut out = Vec::new();
     let mut last: Option<Last> = None;
+    let mut solver = Solver::new();
+    let mut cached_declarations: BTreeMap<String, (SymNodeId, SymExpr)> = BTreeMap::new();
+    let mut cached_assertions: Vec<SymExpr> = Vec::new();
+    let mut can_reuse = false;
     for (at, step) in script.steps.iter().enumerate() {
         match step {
             Step::Check(index) => {
                 let check = &script.checks[*index];
-                let mut solver = Solver::new();
+                let slots_here = slots.get(index).map(Vec::as_slice).unwrap_or_default();
+                let has_assignment = assignment_checks.contains(index);
+                let extendable = can_reuse
+                    && check.assertions.len() >= cached_assertions.len()
+                    && check.assertions[..cached_assertions.len()] == cached_assertions[..]
+                    && cached_declarations.iter().all(|(name, (_, var))| {
+                        check.declarations.get(name) == Some(var)
+                    });
+                if !extendable {
+                    solver = Solver::new();
+                    cached_declarations.clear();
+                    cached_assertions.clear();
+                }
                 let mut declared = BTreeMap::new();
                 for (name, var) in &check.declarations {
-                    declared.insert(name.clone(), solver.register_node(var.clone()));
+                    if let Some((id, _)) = cached_declarations.get(name) {
+                        declared.insert(name.clone(), *id);
+                    } else {
+                        let id = solver.register_node(var.clone());
+                        declared.insert(name.clone(), id);
+                        cached_declarations.insert(name.clone(), (id, var.clone()));
+                    }
                 }
-                for assertion in &check.assertions {
+                for assertion in &check.assertions[cached_assertions.len()..] {
                     solver.assert(assertion.clone());
                 }
+                cached_assertions = check.assertions.clone();
                 // What reading the `get-value` / `eval` terms added to the
                 // arithmetic.
                 let mut problem = check.arith.clone();
                 let mut values = BTreeMap::new();
-                for &(step_at, term) in slots.get(index).map(Vec::as_slice).unwrap_or_default() {
+                for &(step_at, term) in slots_here {
                     let value_term = match &script.steps[step_at] {
                         Step::GetValue(terms) => &terms[term],
                         Step::Eval(term) => term,
@@ -88,7 +114,7 @@ pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
                     values.insert((step_at, term), (solver.register_node(var), width));
                 }
                 let mut assignments = BTreeMap::new();
-                if assignment_checks.contains(index) {
+                if has_assignment {
                     for (name, expr) in &check.named_bools {
                         let var = SymExpr::new_var(&format!("get-assignment!{name}"), 1);
                         solver.assert(SymExpr::Eq(Box::new(var.clone()), Box::new(expr.clone())));
@@ -105,8 +131,14 @@ pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
                     }
                     .to_owned(),
                 );
+                // A reused search must be over exactly the base assertions:
+                // get-value variables, helper axioms or arithmetic splits
+                // added another assertion, so the next check gets a fresh
+                // solver.
+                can_reuse = slots_here.is_empty()
+                    && !has_assignment
+                    && solver.assertions().len() == cached_assertions.len();
                 last = Some(Last {
-                    solver,
                     verdict,
                     check: *index,
                     declared,
@@ -119,25 +151,31 @@ pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
             }
             Step::Invalidate => last = None,
             Step::Echo(text) => out.push(text.clone()),
-            Step::GetInfo(key) => out.push(get_info(key, last.as_ref())),
+            Step::GetInfo(key) => out.push(get_info(key, last.as_ref(), &solver)),
             Step::InfoText(text) => out.push(text.clone()),
             Step::GetOption(value) => out.push(value.clone()),
             Step::ModelUnavailable => out.push(not_available()),
             Step::GetModel => out.push(match last.as_mut() {
-                Some(last) if last.verdict == SatResult::Sat => get_model(last, &script.checks),
+                Some(last) if last.verdict == SatResult::Sat => {
+                    get_model(last, &script.checks, &solver)
+                }
                 _ => not_available(),
             }),
             Step::GetValue(terms) => out.push(match last.as_mut() {
-                Some(last) if last.verdict == SatResult::Sat => get_value(last, at, terms),
+                Some(last) if last.verdict == SatResult::Sat => {
+                    get_value(last, at, terms, &solver)
+                }
                 _ => not_available(),
             }),
             Step::Eval(term) => out.push(match last.as_mut() {
-                Some(last) if last.verdict == SatResult::Sat => eval_value(last, at, term),
+                Some(last) if last.verdict == SatResult::Sat => {
+                    eval_value(last, at, term, &solver)
+                }
                 _ => not_available(),
             }),
             Step::Simplify(text) => out.push(text.clone()),
             Step::GetAssignment => out.push(match last.as_ref() {
-                Some(last) if last.verdict == SatResult::Sat => get_assignment(last),
+                Some(last) if last.verdict == SatResult::Sat => get_assignment(last, &solver),
                 _ => not_available(),
             }),
             Step::GetAssertions(texts) => out.push(if texts.is_empty() {
@@ -186,7 +224,6 @@ pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
 }
 
 struct Last {
-    solver: Solver,
     verdict: SatResult,
     check: usize,
     /// The registered variable of each declared constant.
@@ -285,7 +322,7 @@ fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('"', "\"\""))
 }
 
-fn get_info(key: &str, last: Option<&Last>) -> String {
+fn get_info(key: &str, last: Option<&Last>, solver: &Solver) -> String {
     match key {
         ":name" => "(:name \"fission-solver\")".to_owned(),
         ":version" => format!("(:version {})", quoted(env!("CARGO_PKG_VERSION"))),
@@ -295,7 +332,7 @@ fn get_info(key: &str, last: Option<&Last>) -> String {
                 .and_then(|last| {
                     last.reason
                         .clone()
-                        .or_else(|| last.solver.last_unknown().map(|r| format!("{r:?}")))
+                        .or_else(|| solver.last_unknown().map(|r| format!("{r:?}")))
                 })
                 .unwrap_or_default();
             format!("(:reason-unknown {})", quoted(&reason))
@@ -410,7 +447,7 @@ fn width_of_expr(expr: &SymExpr) -> u32 {
     }
 }
 
-fn get_model(last: &mut Last, checks: &[Check]) -> String {
+fn get_model(last: &mut Last, checks: &[Check], solver: &Solver) -> String {
     let check = &checks[last.check];
     let mut lines = Vec::new();
     for (name, sort) in &check.sorts {
@@ -421,7 +458,7 @@ fn get_model(last: &mut Last, checks: &[Check]) -> String {
         let bytes = last
             .declared
             .get(name)
-            .and_then(|id| value_bytes(&last.solver, *id, width));
+            .and_then(|id| value_bytes(solver, *id, width));
         let value = match bytes {
             Some(bytes) => format_value(sort, &bytes, last),
             None => "; no value".to_owned(),
@@ -489,7 +526,13 @@ fn format_number(value: Q, real: bool) -> String {
     }
 }
 
-fn value_text(last: &mut Last, at: usize, index: usize, term: &ValueTerm) -> Option<String> {
+fn value_text(
+    last: &mut Last,
+    at: usize,
+    index: usize,
+    term: &ValueTerm,
+    solver: &Solver,
+) -> Option<String> {
     if let Some(poly) = &term.poly {
         let value = if poly.is_constant() {
             Some(poly.constant)
@@ -503,14 +546,14 @@ fn value_text(last: &mut Last, at: usize, index: usize, term: &ValueTerm) -> Opt
     let bytes = last
         .values
         .get(&(at, index))
-        .and_then(|(id, width)| value_bytes(&last.solver, *id, *width))?;
+        .and_then(|(id, width)| value_bytes(solver, *id, *width))?;
     Some(format_value(&term.sort, &bytes, last))
 }
 
-fn get_value(last: &mut Last, at: usize, terms: &[ValueTerm]) -> String {
+fn get_value(last: &mut Last, at: usize, terms: &[ValueTerm], solver: &Solver) -> String {
     let mut pairs = Vec::new();
     for (index, term) in terms.iter().enumerate() {
-        let Some(value) = value_text(last, at, index, term) else {
+        let Some(value) = value_text(last, at, index, term, solver) else {
             return "(error \"the value of this term is not available\")".to_owned();
         };
         pairs.push(format!("({} {value})", term.text));
@@ -518,17 +561,17 @@ fn get_value(last: &mut Last, at: usize, terms: &[ValueTerm]) -> String {
     format!("({})", pairs.join("\n "))
 }
 
-fn eval_value(last: &mut Last, at: usize, term: &ValueTerm) -> String {
-    match value_text(last, at, 0, term) {
+fn eval_value(last: &mut Last, at: usize, term: &ValueTerm, solver: &Solver) -> String {
+    match value_text(last, at, 0, term, solver) {
         Some(value) => value,
         None => "(error \"the value of this term is not available\")".to_owned(),
     }
 }
 
-fn get_assignment(last: &Last) -> String {
+fn get_assignment(last: &Last, solver: &Solver) -> String {
     let mut pairs = Vec::new();
     for (name, (id, width)) in &last.assignments {
-        let Some(bytes) = value_bytes(&last.solver, *id, *width) else {
+        let Some(bytes) = value_bytes(solver, *id, *width) else {
             return "(error \"the assignment is not available\")".to_owned();
         };
         let value = if bit(&bytes, 0) { "true" } else { "false" };

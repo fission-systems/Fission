@@ -915,10 +915,20 @@ gap covers, not by effort.
   inside their congruence axioms, `declare-sort` with more
   than 2^20 ground terms, 4,096 nested scopes.
 
-**Engine** (deferred by choice: features first)
-- Every `check-sat` of an incremental script is solved by a fresh `Solver`: no
-  learned clauses or lowering is carried over a `push`/`pop`.
+**Engine**
+- An incremental script reuses one `Solver` across consecutive checks when the
+  next check's assertion list is an extension (prefix) of the previous one and
+  every previously declared symbol is unchanged; appended assertions,
+  repeated checks and `check-sat-assuming` keep learned clauses and lowered
+  AIG/CNF warm. Any other change (a `pop` shrink, replace, reset, or an extra
+  get-value/assignment/helper/split assertion added by a check) starts a fresh
+  `Solver` from the check's complete problem. Measured on the synthetic
+  `smtlib_run_script_incremental_30_checks` throughput case (same machine,
+  `quick-release`, alternating A/B/A/B/A/B): p50 1.40-1.44 ms for the
+  30-check script with a fresh solver per check vs 0.163-0.165 ms reused,
+  about 8.6x faster.
 - No tactic pipeline equivalent to z3's simplifier, no word-level rewriting
-  beyond the lowering, no parallel or cube-and-conquer search; speed against z3
-  has not been measured as a whole (only per operation).
+  beyond the lowering, no halving of the remaining 512-bit/2M-AIG caps and no
+  parallel or cube-and-conquer search; speed against z3 has not been measured
+  as a whole (only per operation).
 - No interpolation, quantifier elimination, Horn clauses or model counting.
