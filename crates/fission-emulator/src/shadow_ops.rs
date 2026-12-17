@@ -11,9 +11,13 @@ use crate::core::Emulator;
 /// [`crate::metrics::EmulatorMetrics`].
 pub(crate) const MAX_SHADOW_BYTES: usize = 64;
 
-/// Apply per-byte shadow propagation from a pre-write source snapshot onto `dst`.
+/// Apply per-byte shadow propagation from a pre-write source snapshot onto
+/// `dst` (COPY and CAST).
 ///
-/// One rule for copy, cast, width extension, overlap and constant clearing.
+/// Each output byte takes its own source byte's node; a concrete source byte
+/// leaves its output byte concrete (filling it from byte 0 would give it a
+/// value the machine does not have), and output bytes past the source are
+/// concrete.
 pub(crate) fn apply_shadow_copy_from_snapshot(
     emu: &mut Emulator,
     dst_sp: u64,
@@ -21,7 +25,6 @@ pub(crate) fn apply_shadow_copy_from_snapshot(
     dst_sz: u64,
     src_snapshot: Option<&[Option<u32>]>,
     src_sz: u64,
-    extend_high: bool,
 ) {
     if dst_sp == 0 {
         return;
@@ -32,28 +35,14 @@ pub(crate) fn apply_shadow_copy_from_snapshot(
         emu.metrics.note_shadow_width_truncation();
     }
     let n = (dst_sz as usize).min(MAX_SHADOW_BYTES);
-    match src_snapshot {
-        None => {
-            for i in 0..n {
-                emu.state.clear_shadow_memory(dst_sp, dst_off + i as u64);
-            }
-        }
-        Some(snap) => {
-            let first = snap.first().copied().flatten();
-            let src_limit = (src_sz as usize).min(n);
-            for i in 0..n {
-                let node = if i < src_limit {
-                    snap.get(i).copied().flatten().or(first)
-                } else if extend_high {
-                    first
-                } else {
-                    None
-                };
-                match node {
-                    Some(id) => emu.state.set_shadow_memory(dst_sp, dst_off + i as u64, id),
-                    None => emu.state.clear_shadow_memory(dst_sp, dst_off + i as u64),
-                }
-            }
+    let src_limit = (src_sz as usize).min(n);
+    for i in 0..n {
+        let node = src_snapshot
+            .filter(|_| i < src_limit)
+            .and_then(|snap| snap.get(i).copied().flatten());
+        match node {
+            Some(id) => emu.state.set_shadow_memory(dst_sp, dst_off + i as u64, id),
+            None => emu.state.clear_shadow_memory(dst_sp, dst_off + i as u64),
         }
     }
 }
