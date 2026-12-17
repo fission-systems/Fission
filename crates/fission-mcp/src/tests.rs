@@ -2,9 +2,9 @@ use super::*;
 use crate::process::read_output;
 use crate::protocol::{request_id_in_prefix, tail};
 use serde_json::json;
-use std::io::{self, Read};
 #[cfg(unix)]
 use std::io::Write;
+use std::io::{self, Read};
 use std::process::Command;
 use std::time::Instant;
 
