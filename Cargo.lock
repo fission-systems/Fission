@@ -564,6 +564,7 @@ dependencies = [
  "fission-signatures",
  "fission-sleigh",
  "fission-static",
+ "fission-sym",
  "fission-util",
  "fission-wasm",
  "jemallocator",
@@ -965,6 +966,20 @@ dependencies = [
  "rayon",
  "regex",
  "rustc-hash",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "fission-sym"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "fission-emulator",
+ "fission-loader",
+ "fission-sleigh",
+ "fission-solver",
  "serde",
  "serde_json",
  "tracing",

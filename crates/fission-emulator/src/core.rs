@@ -1,8 +1,8 @@
 use crate::arch::ArchInfo;
+use crate::concolic::GuestRuntimeState;
 use crate::os::env::{HleResult, OsEnvironment};
 use crate::pcode::state::MachineState;
 use crate::snapshot::EmulatorSnapshot;
-use crate::sym::GuestRuntimeState;
 use crate::trace::{ExecutionTrace, TraceEntry};
 use anyhow::Result;
 use fission_loader::loader::LoadedBinary;
@@ -1243,6 +1243,48 @@ impl Emulator {
 
     pub fn shadow_mode(&self) -> crate::observe::ShadowMode {
         self.shadow_mode
+    }
+
+    /// Restore a machine-state checkpoint that carries no full guest-runtime
+    /// snapshot (a manually built simulation state, not a
+    /// [`crate::concolic::ConcolicPathState`]).
+    ///
+    /// Validates the active OS environment's concolic snapshot capability,
+    /// preserves host hooks, flushes stale cached blocks, clears transient
+    /// fault/termination metadata, and leaves global telemetry/budgets alone.
+    pub fn restore_machine_checkpoint(
+        &mut self,
+        machine_state: &MachineState,
+        pc: u64,
+        step_index: u64,
+        vfs: Option<&crate::os::vfs::SimVFS>,
+        stdin_buffer: Option<&[u8]>,
+    ) -> Result<()> {
+        let _ = self.os.capture_concolic_state()?;
+        let hooks = std::mem::take(&mut self.state.hooks);
+        self.state = machine_state.clone();
+        self.state.hooks = hooks;
+        self.state.normalize_host_reg_file();
+        self.block_cache.flush_all();
+
+        self.pc = pc;
+        self.inst_count = step_index;
+        if let Some(vfs) = vfs {
+            self.vfs = vfs.clone();
+        }
+        self.stdin_buffer = stdin_buffer.map(<[u8]>::to_vec);
+        self.pc_override = None;
+        self.exit_code = None;
+        self.exit_signal = None;
+        self.last_fault = None;
+        self.memory_fault = None;
+        self.memory_fault_guest = None;
+        self.halt_requested = false;
+        self.task_switch_requested = false;
+        self.pcode_budget_pc = None;
+        self.insn_checkpoint.clear();
+        self.blocked_syscall_events.clear();
+        Ok(())
     }
 
     /// Declare a range of guest memory as untrusted input.
@@ -5715,7 +5757,7 @@ mod tests {
     /// address, and an address decodes differently in the other mode.
     #[test]
     fn restoring_a_checkpoint_in_another_isa_mode_flushes_kept_translations() {
-        use crate::sym::state::ConcolicPathState;
+        use crate::concolic::ConcolicPathState;
         use fission_sleigh::runtime::PackedContextOverride;
         let mut emu = fixture_emulator();
         let genuine = emu.decode_context;

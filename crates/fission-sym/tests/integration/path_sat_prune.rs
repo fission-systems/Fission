@@ -6,14 +6,14 @@ use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
 use fission_emulator::core::Emulator;
 use fission_emulator::os::LinuxEnv;
-use fission_emulator::sym::SimulationManager;
-use fission_emulator::sym::state::SimState;
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 use fission_solver::SymExpr;
+use fission_sym::{SimState, SimulationManager};
 
 fn mini_emu() -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux_x64_hello_sys.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-emulator/fixtures/linux_x64_hello_sys.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
@@ -231,7 +231,7 @@ fn path_sat_eq_var_two_consts_contradiction() {
 /// filed this reachable path under `unsat`.
 #[test]
 fn path_feasibility_keeps_an_undecided_path_out_of_unsat() {
-    use fission_emulator::sym::PathFeasibility;
+    use fission_sym::PathFeasibility;
 
     let emu = mini_emu();
     let ms = emu.state.clone();
@@ -288,7 +288,7 @@ fn path_feasibility_keeps_an_undecided_path_out_of_unsat() {
 /// undecided.
 #[test]
 fn path_feasibility_reports_a_spent_conflict_budget_as_undecided() {
-    use fission_emulator::sym::PathFeasibility;
+    use fission_sym::PathFeasibility;
 
     let emu = mini_emu();
     let ms = emu.state.clone();

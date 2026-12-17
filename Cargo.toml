@@ -30,6 +30,7 @@ members = [
     "crates/fission-sleigh/specs",
     "crates/fission-slacomp",
     "crates/fission-emulator",
+    "crates/fission-sym",
     "crates/fission-fuzz",
     "crates/fission-solver",
     "crates/fission-dir",

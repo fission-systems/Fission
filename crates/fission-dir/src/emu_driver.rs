@@ -545,7 +545,7 @@ const FRAME_BELOW: u64 = 1 << 20;
 
 /// The guest-visible state a run can change that lives on the [`Emulator`]
 /// rather than in its [`MachineState`], as it stood when the harness was
-/// built. [`fission_emulator::sym::state::ConcolicPathState`] is the complete
+/// built. [`fission_emulator::ConcolicPathState`] is the complete
 /// checkpoint; the harness keeps its own machine-state baseline (it re-bases
 /// it for scratch buffers and register blocks) and its own block-cache
 /// policy, so it restores only these alongside.

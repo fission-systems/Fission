@@ -1,4 +1,4 @@
-use crate::sym::state::SimState;
+use crate::state::SimState;
 use std::collections::HashMap;
 
 /// An exploration technique for the Simulation Manager.
@@ -8,7 +8,7 @@ pub trait ExplorationTechnique: Send + Sync {
     fn setup(&mut self, _stashes: &mut HashMap<String, Vec<SimState>>) {}
 
     /// Optional hook with emulator access to register breakpoints, watchpoints, etc.
-    fn setup_emulator(&mut self, _emu: &mut crate::core::Emulator) {}
+    fn setup_emulator(&mut self, _emu: &mut fission_emulator::core::Emulator) {}
 
     /// Called right after the standard step loop.
     /// Can move states between stashes.
@@ -93,7 +93,7 @@ impl ExplorationTechnique for DirectedSearch {
         stashes.insert("active".to_string(), next_active);
     }
 
-    fn setup_emulator(&mut self, emu: &mut crate::core::Emulator) {
+    fn setup_emulator(&mut self, emu: &mut fission_emulator::core::Emulator) {
         emu.set_breakpoint(self.target);
         for &addr in &self.avoid {
             emu.set_breakpoint(addr);

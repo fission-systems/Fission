@@ -30,11 +30,15 @@ fission-emulator
   │   ├── linux/       — Linux syscall HLE (read, write, mmap, brk, exit, ...)
   │   ├── windows/     — Windows HLE stubs
   │   └── bare_metal/  — No-OS / embedded HLE
-  ├── sym/
-  │   └── mod.rs       — SymbolicExecutor: TTD-backed concolic path exploration
+  ├── concolic.rs      — Full guest-state checkpoint (ConcolicPathState, GuestRuntimeState)
   ├── trace.rs         — TraceLog: recorded emulator events
   ├── snapshot.rs      — Lightweight snapshot helpers
   └── loader.rs        — Binary loading bridge for the emulator
+
+fission-sym
+  ├── manager.rs       — SimulationManager / SymbolicExecutor, path feasibility, solve_inputs
+  ├── state.rs         — SimState / SimStateHistory (path constraints + checkpoint)
+  └── exploration.rs   — ExplorationTechnique, DFS, DirectedSearch
 ```
 
 ### CLI Integration
@@ -130,9 +134,15 @@ fission-solver            — Pure-Rust SMT/Constraint engine
   └── solver.rs           — Solver: node registry, path conditions, bit-blasted SAT checks
 
 fission-emulator          — Concrete + Symbolic execution
+  ├── concolic.rs         — ConcolicPathState / GuestRuntimeState checkpoints
   └── pcode/
       ├── state.rs        — MachineState: shadow_memory (taint map)
       └── eval.rs         — Evaluator: taint propagation per P-Code opcode
+
+fission-sym               — Concolic path exploration
+  ├── manager.rs          — SimulationManager (alias SymbolicExecutor)
+  ├── state.rs            — SimState: path constraints + emulator checkpoint
+  └── exploration.rs      — DFS / DirectedSearch techniques
 ```
 
 ### `SymExpr` AST Nodes
@@ -206,44 +216,52 @@ Concolic (concrete + symbolic) execution combines real execution with symbolic s
 
 ### How It Works
 
-1. The emulator runs normally in **concrete mode**, recording TTD snapshots along the way.
-2. Every `CBranch` (conditional branch) P-Code instruction emits a `SymBranch` event containing:
-   - The TTD step index at the branch point
-   - The current PC value
-   - Whether the branch was taken or not
-   - The alternate target (address or relative P-Code index)
-3. After the current path terminates, the `SymbolicExecutor` pops unexplored branches from a queue.
-4. It rewinds the emulator to the snapshot closest to the branch step via `ttd_seek()`.
-5. It forces the PC (or P-Code index) to the **alternate** target and resumes execution.
-6. This continues until the exploration queue is empty.
+1. `SimulationManager` (`crates/fission-sym/src/manager.rs`, also exported as
+   `SymbolicExecutor`) starts from a `SimState` holding path constraints and
+   a full `ConcolicPathState` snapshot of the emulator.
+2. Each `step` restores the state, runs until the next symbolic `CBranch` or
+   halt, and reads the `SymBranch` event (`step_index`, `pc`, taken side,
+   `condition_node`, alternate target).
+3. The branch condition becomes two path constraints. The concrete and
+   alternate states are forked from the pre-branch snapshot, with the
+   alternate PC set to the event's alternate target.
+4. Each fork is checked with `solver.check_sat_with_oracle`:
+   - `Sat` → `active`
+   - `Unsat` → `unsat` (pruned)
+   - `Unknown` / solver error / panic → `undecided` (kept, not explored)
+5. Techniques such as `DFS` and `DirectedSearch` route states between
+   stashes (`active`, `deferred`, `found`, `avoid`). `report` lists found and
+   deadended states with the solver model (`solve_inputs`) for their path
+   constraints.
 
 ```
 Path 1:  [A] → [B] → [D] → halt        (branch at B taken = true)
-Rewind to B
+Fork at B from its snapshot
 Path 2:  [A] → [B] → [C] → [E] → halt  (branch at B taken = false)
 ```
 
 ### `SymbolicExecutor`
 
-The `SymbolicExecutor` (`sym/mod.rs`) is the exploration driver:
+The public-facing `SymbolicExecutor` in `fission-sym` is
+`SimulationManager`:
 
 ```rust
-pub struct SymbolicExecutor {
+pub struct SimulationManager {
     pub emu: Emulator,
-    pub queue: Vec<SymBranch>,  // unexplored branch events
+    pub stashes: HashMap<String, Vec<SimState>>,
+    pub techniques: Vec<Box<dyn ExplorationTechnique>>,
+    pub max_steps: u64,
+    ...
 }
 ```
 
-It calls `emu.run()` in a loop, drains `emu.sym_events` into the queue, and rewinds to the next unexplored branch. Each new execution path may reveal additional branches, which are added to the queue.
+### Current limits
 
-### Future: Full Symbolic Mode
-
-The current implementation is **concolic scaffolding**: it explores paths by forcing PC values, but does not yet invert branch conditions symbolically via the `Solver`. The planned evolution:
-
-1. When a `CBranch` is encountered and a taint variable is used in the branch condition, add the negated constraint `!condition` to `solver.assertions`.
-2. Call `solver.check_sat()` to verify the alternate path is feasible.
-3. Use `solver.get_value(var_id)` to obtain a concrete input that triggers the alternate path.
-4. Replay with that concrete input instead of forcing PC.
-
-The pure-Rust solver now has a DPLL/CDCL bit-blasting core. Alternate-path
-inversion and replay remain follow-up work in `SymbolicExecutor`.
+- The solver model is extracted for each state in `solve_inputs`/`report`;
+  the alternate fork's concrete register/memory values are not rewritten from
+  that model and the solved input is not replayed.
+- `Unknown` paths are not explored, so unsupported operations or budgets can
+  leave a path `undecided` rather than reached.
+- Symbolic semantics still live in `fission-emulator`: only the operations
+  wired into `interp.rs`/`shadow_ops.rs` propagate expressions, and HLE calls
+  are concrete except for the explicit stdin marking paths.
