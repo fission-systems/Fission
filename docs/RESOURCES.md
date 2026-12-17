@@ -10,7 +10,7 @@ Everything the decompiler loads at runtime is a **`.fpk`** — a sorted-record c
 
 That split is what makes this tree committable at all — 156M tracked instead of ~570M — and committing it is the point. The previous arrangement downloaded a `fission-utils.tar.gz` bundle from an `assets-v*` release tag; that bundle silently diverged from the tree it claimed to mirror, and no one could see it because git did not track either side.
 
-**Regenerating a `.fpk` requires `source/`.** Repopulate it from the release bundle or the upstream projects in [`THIRD_PARTY.md`](https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md), run the relevant packer in [`scripts/`](https://github.com/fission-systems/Fission/tree/main/scripts) (or `cargo run --bin pack_fid`), and commit the resulting `.fpk`.
+**Regenerating a `.fpk` requires `source/`.** Repopulate it from the release bundle or the upstream projects in [`THIRD_PARTY.md`](https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md), run the relevant `repack_signatures` subcommand (or `cargo run --bin pack_fid`; `crates/fission-signatures/README.md` lists them), and commit the resulting `.fpk`.
 
 ## Release packaging
 

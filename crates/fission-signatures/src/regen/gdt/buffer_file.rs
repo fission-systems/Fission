@@ -104,8 +104,9 @@ pub fn read_string(buf: &[u8], off: usize) -> (Option<String>, usize) {
 /// (`read_gdt_buffer_file`): skips the Java `ObjectInputStream` header and the
 /// ZIP local file header, then inflates the raw DEFLATE stream.
 ///
-/// Like the oracle, a damaged or truncated stream yields what inflated before
-/// the damage, not an error; [`BufferFile::parse`] then rejects what is left.
+/// A damaged or truncated stream yields what inflated before the damage, not
+/// an error. This differs from the oracle on a mid-stream error: Rust keeps the
+/// output already inflated, the oracle drops the failing 64 KiB chunk; [`BufferFile::parse`] then rejects what is left.
 pub fn read_gdt_buffer_file(data: &[u8]) -> Result<Vec<u8>, GdtError> {
     if data.get(..2) != Some(&[0xac, 0xed][..]) {
         return Err(GdtError::NotJavaStream);

@@ -363,7 +363,7 @@ impl WindowsStructures {
 
     fn load() -> Result<Self, WinTypesError> {
         // The packed corpus is the merge of all six JSON sources, done once by
-        // scripts/pack_structures.py. When it is there the sources are not
+        // `repack_signatures pack-structures`. When it is there the sources are not
         // (they live in the unshipped `utils/source/`), so this is the normal
         // path and the JSON merge below is the fallback for a source tree.
         if let Some(packed) = PackedStructures::open() {
@@ -452,10 +452,12 @@ impl WindowsStructures {
         }
         if let Some(mac_json) = try_read_mac_typeinfo_json("mac_osx_structures.json") {
             // mac_osx.gdt has no 64-bit sibling archive (a legacy Mac OS X
-            // 10.9-era 32-bit-only source) -- these entries carry size_64=0
-            // (see `repack_signatures merge-struct-widths`'s inputs for this file),
+            // 10.9-era 32-bit-only source) -- these entries carry size_64=0,
             // which candidate_struct_name/infer_struct_name_from_offsets
-            // already treat as "never matches" rather than a wrong guess.
+            // already treat as "never matches" rather than a wrong guess. The
+            // step that zeroed the 64-bit fields is unrecorded: `repack_signatures
+            // gdt-structs mac_osx.gdt` writes size_64 = size_32, so its output
+            // needs size_64/offset_64 cleared before it matches the shipped records.
             merge_json_struct_defs(&mut structures, "mac_osx_structures.json", &mac_json, false);
         }
 

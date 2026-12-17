@@ -175,7 +175,7 @@ pub fn records(merged: &Tables) -> Vec<String> {
 }
 
 /// The shipped `ordinals.fpk`: zstd row blocks of [`PACK_BLOCK`], keyed by
-/// the DLL name. Records pass through the same line filter as `fpk_pack.py`'s
+/// the DLL name. Records pass through the same line filter as the retired `fpk_pack.py`'s
 /// text input.
 pub fn pack(merged: &Tables) -> Vec<u8> {
     let text = records(merged).join("\n");

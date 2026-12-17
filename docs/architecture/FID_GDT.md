@@ -16,7 +16,7 @@ It hasn't been checked against any other version.*
 The core design split: FID gets a full native reader + hasher because it's matched at decompile time
 against those 57 databases depending on detected compiler/language — that needs to be fast and robust.
 GDT doesn't need any of that: it's a small, fixed, known-ahead-of-time set of archives, so it's extracted
-**offline once** by a Python script into plain JSON/packed tables, and there is no runtime `.gdt` parser
+**offline once** by `repack_signatures` into plain JSON/packed tables, and there is no runtime `.gdt` parser
 in Fission at all. Different problems, different amount of investment.
 
 ## FID — three layers

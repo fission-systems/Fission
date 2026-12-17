@@ -499,7 +499,9 @@ pub fn type_to_str(t: Option<&Py>, depth: usize) -> String {
     }
 }
 
-/// One library's `(name, line)` entries, in file order.
+/// One library's `(name, line)` entries, in the order the entries are visited
+/// (`serde_json` maps are key-sorted, not in file order; the caller sorts, so
+/// the output does not depend on it).
 pub fn extract_library(json_text: &str) -> Result<Vec<(String, String)>, String> {
     let data: Value = serde_json::from_str(json_text).map_err(|e| e.to_string())?;
     let mut results = Vec::new();

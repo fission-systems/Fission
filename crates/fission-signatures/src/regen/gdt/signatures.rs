@@ -1,8 +1,14 @@
 //! Function signatures from a Ghidra `.gdt` archive, as pipe text.
 //!
-//! This restores the signature extractor that produced the shipped
-//! `*_signatures.fpk` packs (formerly `scripts/gdt_extract_signatures.py`, no
-//! longer tracked). Each output record is `name|return_type|param:type,...`;
+//! This restores the retired `scripts/gdt_extract_signatures.py` (no longer
+//! tracked). It is NOT the extractor behind the shipped `generic_clib`,
+//! `generic_clib_64`, `mac_osx` and `win_api` signature packs: those came from a
+//! later, untracked extractor (PR #2631 records the evidence: level 2 is
+//! identical on the same input, but the shipped packs hold about 6,000 records
+//! per generic pack with resolved types where this scan prints `int`, eight
+//! hand-added contracts, and for `mac_osx` a curated 3,801-record subset of
+//! 46,781). Do not regenerate those packs with this scan until the owner
+//! decides how they are produced. Each output record is `name|return_type|param:type,...`;
 //! a function with no parameter record is `name|return_type|void`.
 //!
 //! The extractor is a heuristic scan, kept exactly as it was: it does not
@@ -32,8 +38,9 @@
 //!   [`fallback_string_scan`] supplies `name|int|void` lines from a plain scan
 //!   for length-prefixed identifiers.
 //!
-//! Level-3 note: Ghidra versions differ in their archives, so a pack built from
-//! another version's `.gdt` differs by names. The scan itself is unchanged.
+//! Provenance note: the scan itself is unchanged from the retired script; the
+//! shipped packs differ from its output because of the later extractor above,
+//! not because of Ghidra archive versions.
 
 use std::collections::{BTreeSet, HashMap};
 
