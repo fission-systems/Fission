@@ -336,6 +336,21 @@ impl std::fmt::Debug for ConcolicPathState {
 }
 
 impl ConcolicPathState {
+    /// Deterministic digest of the concrete machine state, PC, step index and
+    /// stdin buffer. Used by state-merging techniques to group states that
+    /// reconverged with the same concrete machine state.
+    pub fn content_digest(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        if let Ok(bytes) = bincode::serialize(&self.machine_state) {
+            bytes.hash(&mut hasher);
+        }
+        self.pc.hash(&mut hasher);
+        self.step_index.hash(&mut hasher);
+        self.stdin_buffer.hash(&mut hasher);
+        hasher.finish()
+    }
+
     /// Capture a complete, isolated checkpoint of all guest-visible state from `emu`.
     pub fn capture(emu: &Emulator) -> Result<Self> {
         let runtime = GuestRuntimeState::capture(emu)?;

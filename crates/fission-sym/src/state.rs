@@ -42,6 +42,8 @@ impl std::fmt::Debug for SimState {
 pub struct SimStateHistory {
     /// The list of branch constraints that were taken to reach this state.
     pub constraints: Vec<SymExpr>,
+    /// Branch PCs visited on this path, in order, for loop-detection techniques.
+    pub branch_pcs: Vec<u64>,
 }
 
 impl SimState {
@@ -110,6 +112,72 @@ impl SimState {
         target_pc: u64,
     ) -> Result<Self> {
         let mut path_state = ConcolicPathState::capture(emu)?;
+        path_state.pc = target_pc;
+        path_state.halt_requested = false;
+        path_state.exit_code = None;
+        path_state.exit_signal = None;
+
+        let mut history = self.history.clone();
+        history.constraints.push(constraint);
+
+        Ok(Self {
+            step_index: path_state.step_index,
+            pc: target_pc,
+            history,
+            machine_state: path_state.machine_state.clone(),
+            vfs: Some(path_state.vfs.clone()),
+            stdin_buffer: path_state.stdin_buffer.clone(),
+            path_state: Some(path_state),
+        })
+    }
+
+    /// Merge two states that reconverged with the same concrete machine state.
+    ///
+    /// The concrete checkpoint is kept from `self`; path constraints become
+    /// the disjunction of both paths, and branch histories are unioned.
+    /// Returns `None` when the PC, step, or concrete checkpoint differs.
+    /// The digest covers machine RAM/registers/shadows, PC, step and stdin;
+    /// OS/VFS differences are not part of this minimal merge check.
+    pub fn merge_identical(&self, other: &SimState) -> Option<SimState> {
+        if self.pc != other.pc || self.step_index != other.step_index {
+            return None;
+        }
+        let (Some(a), Some(b)) = (&self.path_state, &other.path_state) else {
+            return None;
+        };
+        if a.content_digest() != b.content_digest() {
+            return None;
+        }
+        let path_expr = |history: &SimStateHistory| -> SymExpr {
+            let mut iter = history.constraints.iter().cloned();
+            let Some(first) = iter.next() else {
+                return SymExpr::new_const(1, 1);
+            };
+            iter.fold(first, |acc, constraint| {
+                SymExpr::And(Box::new(acc), Box::new(constraint))
+            })
+        };
+        let merged_constraint = SymExpr::Or(
+            Box::new(path_expr(&self.history)),
+            Box::new(path_expr(&other.history)),
+        );
+        let mut merged = self.clone();
+        merged.history.constraints = vec![merged_constraint];
+        for pc in &other.history.branch_pcs {
+            if !merged.history.branch_pcs.contains(pc) {
+                merged.history.branch_pcs.push(*pc);
+            }
+        }
+        Some(merged)
+    }
+
+    /// Fork from this state's already captured checkpoint instead of the
+    /// emulator's current state. The checkpoint is cloned and its PC changed
+    /// to `target_pc`; halt/exit metadata is cleared on the fork.
+    pub fn fork_from_checkpoint(&self, constraint: SymExpr, target_pc: u64) -> Result<Self> {
+        let Some(mut path_state) = self.path_state.clone() else {
+            anyhow::bail!("cannot fork a SimState without a captured ConcolicPathState");
+        };
         path_state.pc = target_pc;
         path_state.halt_requested = false;
         path_state.exit_code = None;

@@ -507,6 +507,19 @@ pub struct SymbolicExploreReport {
     pub deadended: Vec<ExploredStateReport>,
     /// States left out of `found`/`deadended` because of the report's cap.
     pub omitted: usize,
+    /// Counts of exploration outcomes/failure reasons observed by the manager.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reasons: BTreeMap<String, usize>,
+    /// Forks whose solver model was replayed from the pre-step checkpoint.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub replay_successes: u64,
+    /// Forks that used the forced-PC fallback instead of a successful replay.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub replay_fallbacks: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// One explored state.

@@ -1200,6 +1200,49 @@ impl Emulator {
                     if self.halt_requested {
                         return Ok(InterpExit::Halt);
                     }
+                    if matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic)
+                        && matches!(
+                            op.opcode,
+                            PcodeOpcode::BranchInd | PcodeOpcode::CallInd | PcodeOpcode::Return
+                        )
+                        && let Some(limit) = self.symbolic_address_limit()
+                        && let target_vn = &op.inputs[0]
+                        && !target_vn.is_constant
+                        && let Some(node) = self
+                            .state
+                            .get_shadow_memory(target_vn.space_id, target_vn.offset)
+                        && let Some(expr) = self.solver.nodes().get(&node).cloned()
+                    {
+                        let report = self.solver.eval_detailed(&expr, limit.saturating_add(1));
+                        if matches!(
+                            report.termination,
+                            fission_solver::solver::EvalTermination::Exhausted
+                        ) && report.values.len() <= limit
+                        {
+                            let mut targets = report.values;
+                            if !targets.contains(&addr) {
+                                targets.push(addr);
+                            }
+                            targets.sort_unstable();
+                            targets.dedup();
+                            if targets.len() >= 2 && targets.len() <= limit {
+                                let branch_pc = self.pc;
+                                self.sym_events.push(crate::core::SymBranch {
+                                    step_index: self.inst_count,
+                                    pc: branch_pc,
+                                    condition_val_taken: true,
+                                    condition_node: Some(node),
+                                    alt_rel_idx: None,
+                                    alt_addr: Some(addr),
+                                    indirect_targets: targets,
+                                    target_node: Some(node),
+                                });
+                                if self.concolic_stop_on_branch {
+                                    self.sym_stop_requested = true;
+                                }
+                            }
+                        }
+                    }
                     return Ok(InterpExit::Branch(addr));
                 }
                 StepResult::CBranch {
@@ -1244,6 +1287,8 @@ impl Emulator {
                                     condition_node: Some(node),
                                     alt_rel_idx: None,
                                     alt_addr: Some(alt_addr),
+                                    indirect_targets: Vec::new(),
+                                    target_node: None,
                                 });
                                 if self.concolic_stop_on_branch {
                                     self.sym_stop_requested = true;
@@ -1527,6 +1572,59 @@ impl Emulator {
             }
         }
         let value = |k: usize| snapshot.values.get(k).copied().unwrap_or(0);
+
+        // SubPiece/Piece move whole bytes; carry the per-byte shadow snapshot
+        // straight into the corresponding output bytes. The input snapshot
+        // preserves both input values and the shadow before any overlap.
+        if matches!(op.opcode, PcodeOpcode::SubPiece | PcodeOpcode::Piece) {
+            let Some(out) = op.output.as_ref().filter(|o| !o.is_constant) else {
+                return;
+            };
+            let out_size = (out.size as usize).min(crate::shadow_ops::MAX_SHADOW_BYTES);
+            for i in 0..out_size {
+                let node = match op.opcode {
+                    PcodeOpcode::SubPiece => {
+                        let start = usize::try_from(value(1)).unwrap_or(usize::MAX);
+                        snapshot
+                            .shadows
+                            .first()
+                            .and_then(|shadows| shadows.get(start.saturating_add(i)))
+                            .copied()
+                            .flatten()
+                    }
+                    PcodeOpcode::Piece => {
+                        let low_size = op.inputs.get(1).map_or(0, |vn| vn.size as usize);
+                        if i < low_size {
+                            snapshot
+                                .shadows
+                                .get(1)
+                                .and_then(|shadows| shadows.get(i))
+                                .copied()
+                                .flatten()
+                        } else {
+                            snapshot
+                                .shadows
+                                .first()
+                                .and_then(|shadows| shadows.get(i - low_size))
+                                .copied()
+                                .flatten()
+                        }
+                    }
+                    _ => None,
+                };
+                match node {
+                    Some(node) => {
+                        self.state
+                            .set_shadow_memory(out.space_id, out.offset + i as u64, node)
+                    }
+                    None => self
+                        .state
+                        .clear_shadow_memory(out.space_id, out.offset + i as u64),
+                }
+            }
+            return;
+        }
+
         match op.opcode {
             PcodeOpcode::Load => {
                 if let Some(out) = &op.output {
@@ -1544,6 +1642,10 @@ impl Emulator {
                             if in1.is_constant { 0 } else { in1.space_id },
                             if in1.is_constant { 0 } else { in1.offset },
                             in1.size as u64,
+                            snapshot
+                                .shadows
+                                .get(1)
+                                .and_then(|shadows| shadows.first().copied().flatten()),
                         );
                     }
                 }
@@ -1563,9 +1665,14 @@ impl Emulator {
                         in2.size as u64,
                         if in2.is_constant { 0 } else { in2.space_id },
                         if in2.is_constant { 0 } else { in2.offset },
+                        value(2),
                         if in1.is_constant { 0 } else { in1.space_id },
                         if in1.is_constant { 0 } else { in1.offset },
                         in1.size as u64,
+                        snapshot
+                            .shadows
+                            .get(1)
+                            .and_then(|shadows| shadows.first().copied().flatten()),
                     );
                 }
             }
@@ -1575,6 +1682,13 @@ impl Emulator {
             | PcodeOpcode::IntAnd
             | PcodeOpcode::IntOr
             | PcodeOpcode::IntXor
+            | PcodeOpcode::IntLeft
+            | PcodeOpcode::IntRight
+            | PcodeOpcode::IntSRight
+            | PcodeOpcode::IntDiv
+            | PcodeOpcode::IntSDiv
+            | PcodeOpcode::IntRem
+            | PcodeOpcode::IntSRem
             | PcodeOpcode::IntEqual
             | PcodeOpcode::IntNotEqual
             | PcodeOpcode::IntLess
@@ -1606,6 +1720,13 @@ impl Emulator {
                             PcodeOpcode::IntAnd => SymBinOpKind::And as u32,
                             PcodeOpcode::IntOr => SymBinOpKind::Or as u32,
                             PcodeOpcode::IntXor => SymBinOpKind::Xor as u32,
+                            PcodeOpcode::IntLeft => SymBinOpKind::Shl as u32,
+                            PcodeOpcode::IntRight => SymBinOpKind::Lshr as u32,
+                            PcodeOpcode::IntSRight => SymBinOpKind::Ashr as u32,
+                            PcodeOpcode::IntDiv => SymBinOpKind::Udiv as u32,
+                            PcodeOpcode::IntSDiv => SymBinOpKind::Sdiv as u32,
+                            PcodeOpcode::IntRem => SymBinOpKind::Urem as u32,
+                            PcodeOpcode::IntSRem => SymBinOpKind::Srem as u32,
                             PcodeOpcode::IntEqual => SymBinOpKind::Eq as u32,
                             PcodeOpcode::IntNotEqual => SymBinOpKind::Neq as u32,
                             PcodeOpcode::IntLess => SymBinOpKind::Ult as u32,
@@ -1650,6 +1771,8 @@ impl Emulator {
             PcodeOpcode::IntNegate
             | PcodeOpcode::Int2Comp
             | PcodeOpcode::BoolNegate
+            | PcodeOpcode::PopCount
+            | PcodeOpcode::LzCount
             | PcodeOpcode::FloatNeg
             | PcodeOpcode::FloatAbs
             | PcodeOpcode::FloatSqrt
@@ -1668,6 +1791,8 @@ impl Emulator {
                             PcodeOpcode::IntNegate => SymUnOpKind::Not as u32,
                             PcodeOpcode::Int2Comp => SymUnOpKind::Neg as u32,
                             PcodeOpcode::BoolNegate => SymUnOpKind::BoolNot as u32,
+                            PcodeOpcode::PopCount => SymUnOpKind::PopCount as u32,
+                            PcodeOpcode::LzCount => SymUnOpKind::LzCount as u32,
                             PcodeOpcode::FloatNeg => SymUnOpKind::FloatNeg as u32,
                             PcodeOpcode::FloatAbs => SymUnOpKind::FloatAbs as u32,
                             PcodeOpcode::FloatSqrt => SymUnOpKind::FloatSqrt as u32,

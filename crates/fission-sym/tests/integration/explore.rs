@@ -67,6 +67,26 @@ fn solve_inputs_names_the_byte_that_takes_each_branch() {
     assert_eq!(inputs.len(), 1, "{inputs:?}");
     assert!(inputs[0].name.starts_with("stdin_"));
     assert_eq!(inputs[0].value, u64::from(b'A'));
+    assert!(
+        mgr.replay_successes >= 1,
+        "a solved fork should be replayed from its checkpoint"
+    );
+    let input_addr = inputs[0]
+        .name
+        .rsplit_once('_')
+        .and_then(|(_, addr)| addr.parse::<u64>().ok())
+        .expect("stdin address");
+    let mut found_memory = found[0].machine_state.clone();
+    let ram = found_memory.ram_space();
+    assert_eq!(
+        found_memory.read_space(ram, input_addr, 1).unwrap()[0],
+        b'A',
+        "replay installs the solver model's concrete byte"
+    );
+    assert!(
+        found_memory.get_shadow_memory(ram, input_addr).is_some(),
+        "replay preserves the symbolic shadow on the input byte"
+    );
 
     // A path the solver cannot satisfy has no inputs -- not the last
     // query's model under this path's name.
@@ -80,6 +100,81 @@ fn solve_inputs_names_the_byte_that_takes_each_branch() {
     let report = mgr.report(8);
     assert_eq!(report.found.len(), 1);
     assert_eq!(report.stashes.get("found"), Some(&1));
+    assert!(report.replay_successes >= 1);
+}
+
+/// A symbolic indirect jump is forked into every bounded target the solver
+/// enumerated, not just its concrete target.
+#[test]
+fn manager_forks_symbolic_indirect_targets() {
+    use fission_emulator::observe::ShadowMode;
+    use fission_emulator::os::BareMetalEnv;
+    use fission_emulator::pcode::page_map::prot;
+
+    const CODE: u64 = 0x1000_0000;
+    const STACK_TOP: u64 = 0x2000_0000;
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-emulator/fixtures/x64_static_printf_malloc.elf");
+    let binary = LoadedBinary::from_file(&fixture).expect("fixture");
+    let spec = binary.load_spec().expect("load_spec").clone();
+    let sleigh =
+        RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&spec).expect("frontend");
+    let sleigh = sleigh.into_iter().next().expect("sleigh");
+    let arch =
+        ArchInfo::from_language_id(spec.pair.language_id.as_str(), Some(&binary)).expect("arch");
+    let mut state = MachineState::new();
+    let ram = state.ram_space();
+    state
+        .page_map
+        .map_region(CODE, 0x1000, prot::VALID | prot::RX, true);
+    state
+        .page_map
+        .map_region(STACK_TOP - 0x10000, 0x10000, prot::VALID | prot::RW, true);
+    let enforce = std::mem::replace(&mut state.enforce_page_faults, false);
+    state
+        .write_space(ram, CODE, &[0xFF, 0xE0])
+        .expect("jmp rax");
+    state.enforce_page_faults = enforce;
+    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(BareMetalEnv::new()))
+        .expect("emulator");
+    emu.pc = CODE;
+    emu.write_register_u64("RSP", STACK_TOP - 0x2000).unwrap();
+    emu.set_shadow_mode(ShadowMode::Symbolic);
+
+    let target_a = CODE + 0x40;
+    let target_b = CODE + 0x80;
+    let p = emu.solver.register_var("p".to_string(), 64);
+    let p_expr = emu.solver.nodes().get(&p).unwrap().clone();
+    let constraint = fission_solver::SymExpr::Or(
+        Box::new(fission_solver::SymExpr::new_eq(
+            p_expr.clone(),
+            fission_solver::SymExpr::new_const(target_a, 64),
+        )),
+        Box::new(fission_solver::SymExpr::new_eq(
+            p_expr,
+            fission_solver::SymExpr::new_const(target_b, 64),
+        )),
+    );
+    emu.write_register_u64("RAX", target_a).unwrap();
+    let (space, offset, size) = *emu
+        .register_map
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("RAX"))
+        .map(|(_, location)| location)
+        .expect("RAX");
+    for i in 0..u64::from(size) {
+        emu.state.set_shadow_memory(space, offset + i, p);
+    }
+
+    let mut mgr = SimulationManager::new(emu).with_max_steps(1);
+    mgr.stashes.get_mut("active").unwrap()[0]
+        .history
+        .constraints
+        .push(constraint);
+    mgr.step().expect("step");
+    let mut pcs: Vec<u64> = mgr.stashes["active"].iter().map(|s| s.pc).collect();
+    pcs.sort_unstable();
+    assert_eq!(pcs, vec![target_a, target_b], "{:?}", mgr.stashes);
 }
 
 /// Verify SimState snapshots and isolates VFS and stdin_buffer.

@@ -262,13 +262,26 @@ pub struct SimulationManager {
 }
 ```
 
-### Current limits
+### Current behavior and limits
 
-- The solver model is extracted for each state in `solve_inputs`/`report`;
-  the alternate fork's concrete register/memory values are not rewritten from
-  that model and the solved input is not replayed.
+- `SimulationManager` solves each feasible fork and replays it from the
+  pre-step checkpoint with the solver model's input bytes installed (shadow is
+  preserved and Linux/Windows read paths apply replay overrides). If replay
+  does not stop at the same branch side/target, it falls back to the forced-PC
+  fork and records the fallback in `replay_fallbacks`/`reasons`.
+- `SymbolicAddressPolicy` (default `Concretize { max_targets: 16 }`) handles
+  symbolic LOAD/STORE addresses by enumerating bounded solver candidates and
+  building ITE memory expressions; too many candidates fall back to the
+  concrete address. Symbolic indirect branch/call/return targets use the same
+  bound and fork into every enumerated target.
+- String HLE (`strcmp`, `strncmp`, `memcmp`, `strlen`) builds symbolic return
+  expressions when shadow is present; `strcpy`/`strcat`/`memcpy` already copy
+  per-byte shadow.
 - `Unknown` paths are not explored, so unsupported operations or budgets can
   leave a path `undecided` rather than reached.
-- Symbolic semantics still live in `fission-emulator`: only the operations
-  wired into `interp.rs`/`shadow_ops.rs` propagate expressions, and HLE calls
-  are concrete except for the explicit stdin marking paths.
+- Symbolic semantics still live in `fission-emulator`: operations not wired
+  into `interp.rs`/`shadow_ops.rs` propagate concretely, and most HLE calls
+  other than the ones above remain concrete. Full static veritesting and
+  disk-backed state spilling are not implemented; `Veritesting` merges
+  identical concrete checkpoints and `Spiller` is an in-memory active-state
+  cap.

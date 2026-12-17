@@ -755,6 +755,19 @@ fn more_tool_definitions(binary: &Value, read_only: &Value) -> Vec<Value> {
                         Some(MAX_SANDBOX_SYM_STEPS),
                     ),
                 ),
+                (
+                    "sym_argv",
+                    flag_property(
+                        "With sym_explore: treat Linux ELF argv[1..] strings as symbolic",
+                    ),
+                ),
+                (
+                    "sym_ranges",
+                    list_property(
+                        "With sym_explore: guest memory ranges ADDR:SIZE to mark symbolic",
+                        16,
+                    ),
+                ),
             ],
             &["binary"],
             &emulated_nondeterministic,

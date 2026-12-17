@@ -886,7 +886,15 @@ fission_cli sandbox ./crackme.elf --stdin-mock X --sym-explore \
 Inputs are named `stdin_<address>` after the buffer byte they were read into,
 in read order; `inputs: null` means the solver found the path unsatisfiable or
 could not decide. `--sym-max-steps` bounds the rounds (default 64); at most 64
-states are listed, and the rest are counted in `omitted`.
+states are listed, and the rest are counted in `omitted`. The report also
+carries `reasons` (outcome/failure counters such as `solver_unknown` or
+`replay_fallback`) and `replay_successes` / `replay_fallbacks` when non-zero.
+
+Additional symbolic inputs for `--sym-explore`:
+
+- `--sym-argv`: Linux ELF `argv[1..]` strings are symbolic.
+- `--sym-range ADDR:SIZE` (repeatable): mark a guest memory range symbolic,
+  for example a loaded file buffer at a known address.
 
 ### Time travel and snapshots
 

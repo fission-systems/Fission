@@ -34,6 +34,13 @@ pub struct SimulationManager {
     pub max_steps: u64,
     /// How many `step()` calls have completed in this explore session.
     pub steps_taken: u64,
+    /// Distinct solver models that were replayed from the pre-step checkpoint.
+    pub replay_successes: u64,
+    /// Forks that fell back to a forced alternate PC because a model could
+    /// not be replayed (no model, concrete-only path, or replay divergence).
+    pub replay_fallbacks: u64,
+    /// Outcome/failure reason counts for the report.
+    pub reasons: std::collections::BTreeMap<String, usize>,
 }
 
 impl SimulationManager {
@@ -82,7 +89,14 @@ impl SimulationManager {
             techniques: Vec::new(),
             max_steps: 64,
             steps_taken: 0,
+            replay_successes: 0,
+            replay_fallbacks: 0,
+            reasons: std::collections::BTreeMap::new(),
         }
+    }
+
+    fn note_reason(&mut self, reason: &str) {
+        *self.reasons.entry(reason.to_string()).or_insert(0) += 1;
     }
 
     pub fn with_max_steps(mut self, n: u64) -> Self {
@@ -144,14 +158,25 @@ impl SimulationManager {
             state.restore_into(&mut self.emu)?;
 
             // Run until the next symbolic branch or halt (Phase D gate).
+            // The solver sees this path's conditions while symbolic
+            // addresses/indirect targets are evaluated during the run.
+            self.emu.solver.clear_assertions();
+            for constraint in &state.history.constraints {
+                self.emu
+                    .solver
+                    .try_assert(constraint.clone())
+                    .map_err(|error| anyhow::anyhow!("path constraint is invalid: {error}"))?;
+            }
             self.emu.sym_events.clear();
             self.emu.sym_stop_requested = false;
             self.emu.halt_requested = false;
             let run_result = self.emu.run();
+            self.emu.solver.clear_assertions();
             // Clear stop so subsequent forks can run again.
             self.emu.sym_stop_requested = false;
 
             if run_result.is_err() {
+                self.note_reason("run_error");
                 next_deadended.push(
                     SimState::capture_from_emulator(&self.emu)?.with_history(state.history.clone()),
                 );
@@ -160,54 +185,130 @@ impl SimulationManager {
 
             let branches = std::mem::take(&mut self.emu.sym_events);
             let Some(branch) = branches.into_iter().next() else {
+                self.note_reason("no_symbolic_branch");
                 next_deadended.push(
                     SimState::capture_from_emulator(&self.emu)?.with_history(state.history.clone()),
                 );
                 continue;
             };
-            let Some(cond_node) = branch.condition_node else {
-                next_deadended.push(
-                    SimState::capture_from_emulator(&self.emu)?.with_history(state.history.clone()),
-                );
-                continue;
-            };
-            let Some(cond_expr) = self.emu.solver.nodes().get(&cond_node).cloned() else {
-                next_deadended.push(
-                    SimState::capture_from_emulator(&self.emu)?.with_history(state.history.clone()),
-                );
-                continue;
-            };
-
-            let true_expr = cond_expr.clone();
-            let false_expr = SymExpr::Eq(
-                Box::new(cond_expr),
-                Box::new(SymExpr::Const { val: 0, size: 1 }),
-            );
-
-            let concrete_pc = self.emu.pc;
-            let alt_pc = branch.alt_addr.unwrap_or(concrete_pc);
-
-            let (concrete_constraint, alt_constraint) = if branch.condition_val_taken {
-                (true_expr, false_expr)
+            let forks: Vec<(SymExpr, u64, bool)> = if !branch.indirect_targets.is_empty() {
+                let Some(node) = branch.target_node.or(branch.condition_node) else {
+                    next_deadended.push(
+                        SimState::capture_from_emulator(&self.emu)?
+                            .with_history(state.history.clone()),
+                    );
+                    continue;
+                };
+                let Some(target_expr) = self.emu.solver.nodes().get(&node).cloned() else {
+                    next_deadended.push(
+                        SimState::capture_from_emulator(&self.emu)?
+                            .with_history(state.history.clone()),
+                    );
+                    continue;
+                };
+                let width = target_expr.get_bit_width();
+                branch
+                    .indirect_targets
+                    .iter()
+                    .map(|&target| {
+                        (
+                            SymExpr::new_eq(target_expr.clone(), SymExpr::new_const(target, width)),
+                            target,
+                            true,
+                        )
+                    })
+                    .collect()
             } else {
-                (false_expr, true_expr)
+                let Some(cond_node) = branch.condition_node else {
+                    next_deadended.push(
+                        SimState::capture_from_emulator(&self.emu)?
+                            .with_history(state.history.clone()),
+                    );
+                    continue;
+                };
+                let Some(cond_expr) = self.emu.solver.nodes().get(&cond_node).cloned() else {
+                    next_deadended.push(
+                        SimState::capture_from_emulator(&self.emu)?
+                            .with_history(state.history.clone()),
+                    );
+                    continue;
+                };
+
+                let true_expr = cond_expr.clone();
+                let false_expr = SymExpr::Eq(
+                    Box::new(cond_expr),
+                    Box::new(SymExpr::Const { val: 0, size: 1 }),
+                );
+                let concrete_pc = self.emu.pc;
+                let alt_pc = branch.alt_addr.unwrap_or(concrete_pc);
+                let (concrete_constraint, alt_constraint) = if branch.condition_val_taken {
+                    (true_expr, false_expr)
+                } else {
+                    (false_expr, true_expr)
+                };
+                vec![
+                    (concrete_constraint, concrete_pc, branch.condition_val_taken),
+                    (alt_constraint, alt_pc, !branch.condition_val_taken),
+                ]
             };
 
-            let concrete_state =
-                state.fork_from_emulator(&self.emu, concrete_constraint, concrete_pc)?;
-            let alt_state = state.fork_from_emulator(&self.emu, alt_constraint, alt_pc)?;
+            let post_branch =
+                SimState::capture_from_emulator(&self.emu)?.with_history(state.history.clone());
+            let branch_pc = branch.pc;
+            let mut path_constraints = state.history.constraints.clone();
 
             // Prune only what the solver proved impossible. A path it could
             // not decide is kept, but not explored: exploring it would let a
             // technique report a target reached on a path nobody showed to
             // exist.
-            for st in [concrete_state, alt_state] {
-                match self.path_feasibility(&st) {
-                    PathFeasibility::Feasible => next_active.push(st),
-                    PathFeasibility::Infeasible => next_unsat.push(st),
+            for (constraint, target_pc, expected_taken) in forks {
+                let mut fallback =
+                    post_branch.fork_from_checkpoint(constraint.clone(), target_pc)?;
+                let feasibility = self.path_feasibility(&fallback);
+                match feasibility {
+                    PathFeasibility::Feasible => {
+                        path_constraints.truncate(state.history.constraints.len());
+                        path_constraints.push(constraint.clone());
+                        let mut history = state.history.clone();
+                        history.constraints.push(constraint);
+                        history.branch_pcs.push(branch_pc);
+                        let model = self.solve_constraints_for(&state, &path_constraints);
+                        let replay = match model.as_deref() {
+                            Some(inputs) if !inputs.is_empty() => self.replay_from_checkpoint(
+                                &state,
+                                &history,
+                                inputs,
+                                branch.pc,
+                                expected_taken,
+                                target_pc,
+                            )?,
+                            _ => None,
+                        };
+                        if let Some(replayed) = replay {
+                            self.replay_successes = self.replay_successes.saturating_add(1);
+                            next_active.push(replayed);
+                        } else {
+                            self.replay_fallbacks = self.replay_fallbacks.saturating_add(1);
+                            self.note_reason("replay_fallback");
+                            fallback.history = history;
+                            next_active.push(fallback);
+                        }
+                    }
+                    PathFeasibility::Infeasible => {
+                        self.note_reason("path_infeasible");
+                        next_unsat.push(fallback);
+                    }
                     PathFeasibility::Undecided(reason) => {
-                        tracing::warn!(pc = st.pc, %reason, "path feasibility undecided");
-                        next_undecided.push(st);
+                        let category = if reason.contains("panicked") {
+                            "solver_panic"
+                        } else if reason.starts_with("solver error") {
+                            "solver_error"
+                        } else {
+                            "solver_unknown"
+                        };
+                        self.note_reason(category);
+                        tracing::warn!(pc = fallback.pc, %reason, "path feasibility undecided");
+                        next_undecided.push(fallback);
                     }
                 }
             }
@@ -267,9 +368,17 @@ impl SimulationManager {
     /// read from standard input -- in order of the address in the name, so
     /// stdin bytes come out in the order the program read them.
     pub fn solve_inputs(&mut self, state: &SimState) -> Option<Vec<SolvedInput>> {
+        self.solve_constraints_for(state, &state.history.constraints)
+    }
+
+    fn solve_constraints_for(
+        &mut self,
+        state: &SimState,
+        constraints: &[SymExpr],
+    ) -> Option<Vec<SolvedInput>> {
         let mut vars: std::collections::BTreeMap<fission_solver::SymNodeId, String> =
             Default::default();
-        for constraint in &state.history.constraints {
+        for constraint in constraints {
             constraint.visit_preorder(&mut |expr| {
                 if let SymExpr::Var { id, name, .. } = expr {
                     vars.insert(*id, name.clone());
@@ -282,7 +391,7 @@ impl SimulationManager {
         let solved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.emu
                 .solver
-                .check_sat_with_oracle(Some(&state.machine_state), &state.history.constraints)
+                .check_sat_with_oracle(Some(&state.machine_state), constraints)
         }));
         if !matches!(solved, Ok(Ok(fission_solver::SatResult::Sat))) {
             return None;
@@ -297,6 +406,87 @@ impl SimulationManager {
         inputs.sort_by_key(|input| (input_order(&input.name), input.name.clone()));
         Some(inputs)
     }
+
+    /// Restore the pre-step checkpoint, install the solver-model input
+    /// values without clearing their symbolic shadows, and execute again.
+    /// The replay is accepted only when it stops at the same branch, on the
+    /// expected side, and at the expected target PC.
+    fn replay_from_checkpoint(
+        &mut self,
+        state: &SimState,
+        history: &crate::state::SimStateHistory,
+        inputs: &[SolvedInput],
+        expected_branch_pc: u64,
+        expected_taken: bool,
+        expected_target_pc: u64,
+    ) -> Result<Option<SimState>> {
+        state.restore_into(&mut self.emu)?;
+        let injected = inject_model_inputs(&mut self.emu, inputs)?;
+        if injected == 0 {
+            return Ok(None);
+        }
+        self.emu.solver.clear_assertions();
+        for constraint in &history.constraints {
+            self.emu
+                .solver
+                .try_assert(constraint.clone())
+                .map_err(|error| anyhow::anyhow!("replay constraint is invalid: {error}"))?;
+        }
+        self.emu.sym_events.clear();
+        self.emu.sym_stop_requested = false;
+        self.emu.halt_requested = false;
+        let run = self.emu.run();
+        self.emu.clear_symbolic_input_overrides();
+        self.emu.solver.clear_assertions();
+        self.emu.sym_stop_requested = false;
+        if run.is_err() {
+            return Ok(None);
+        }
+        let branches = std::mem::take(&mut self.emu.sym_events);
+        let Some(replayed) = branches.into_iter().next() else {
+            return Ok(None);
+        };
+        if replayed.pc != expected_branch_pc
+            || replayed.condition_val_taken != expected_taken
+            || self.emu.pc != expected_target_pc
+        {
+            return Ok(None);
+        }
+        let child = SimState::capture_from_emulator(&self.emu)?.with_history(history.clone());
+        Ok(Some(child))
+    }
+}
+
+/// Install solved input bytes into guest RAM while preserving the symbolic
+/// variable shadow on each byte. Inputs are named `{prefix}_{address}`.
+fn inject_model_inputs(emu: &mut Emulator, inputs: &[SolvedInput]) -> Result<usize> {
+    let ram = emu.state.ram_space();
+    let mut overrides = std::collections::BTreeMap::new();
+    let mut injected = 0usize;
+    for input in inputs {
+        let Some(addr) = model_input_address(&input.name) else {
+            continue;
+        };
+        emu.state
+            .write_space_preserving_shadow(ram, addr, &[input.value as u8])?;
+        overrides.insert(addr, input.value as u8);
+        injected += 1;
+    }
+    emu.set_symbolic_input_overrides(overrides);
+    Ok(injected)
+}
+
+fn model_input_address(name: &str) -> Option<u64> {
+    let (prefix, suffix) = name.rsplit_once('_')?;
+    let address_text = suffix.strip_prefix("0x").unwrap_or(suffix);
+    let radix = if suffix.starts_with("0x") { 16 } else { 10 };
+    let address = u64::from_str_radix(address_text, radix).ok()?;
+    let known_source = prefix == "stdin"
+        || prefix == "stdin_console"
+        || prefix == "sym"
+        || prefix.starts_with("argv")
+        || prefix.starts_with("file");
+    known_source.then_some(address)
 }
 
 impl SimulationManager {
@@ -348,6 +538,9 @@ impl SimulationManager {
             found,
             deadended,
             omitted,
+            reasons: self.reasons.clone(),
+            replay_successes: self.replay_successes,
+            replay_fallbacks: self.replay_fallbacks,
         }
     }
 }

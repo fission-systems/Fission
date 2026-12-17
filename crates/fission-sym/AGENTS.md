@@ -14,9 +14,10 @@ Everything that executes guest code or defines symbolic semantics stays in
 `fission-emulator`:
 
 - p-code interpreter and symbolic shadow propagation (`interp.rs`,
-  `shadow_ops.rs`)
+  `shadow_ops.rs`), including shifts/div/rem/bit ops and symbolic addresses
 - shadow memory and solver registration (`pcode/state.rs`, `core.rs`)
-- OS HLE input marking (`os/linux`, `os/windows`)
+- OS HLE input marking and symbolic HLE return helpers (`os/linux`, `os/windows`)
+- symbolic indirect branch/call target enumeration (`core.rs`, `interp.rs`)
 - full guest-state checkpoints: `ConcolicPathState` / `GuestRuntimeState`
   (`crates/fission-emulator/src/concolic.rs`)
 
@@ -36,7 +37,15 @@ Dependency direction is one-way: `fission-sym` → `fission-emulator` →
    restores `ConcolicPathState` via the emulator; manual `SimState::new` states
    use `Emulator::restore_machine_checkpoint` and must still clear transient
    fault/termination metadata.
-5. **No production `.unwrap()`** on guest-dependent paths.
+5. **Prefer replay over forcing a PC.** A feasible fork is replayed from the
+   pre-step checkpoint with the solver model's input bytes installed
+   (preserving shadows and applying input read overrides). If replay does not
+   stop at the expected branch side/target, fall back to the forced-PC fork
+   and count it in `replay_fallbacks`/`reasons`.
+6. **Solver path constraints are live only during a run.** `step` asserts the
+   state's path constraints into the emulator solver before `emu.run()` and
+   clears them afterwards; symbolic addresses/indirect targets use them.
+7. **No production `.unwrap()`** on guest-dependent paths.
 
 ## Testing
 

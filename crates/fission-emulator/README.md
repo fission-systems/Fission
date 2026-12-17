@@ -39,6 +39,11 @@ The crate root re-exports the types most callers need:
 - `concolic`: the full guest-state checkpoint primitive (`ConcolicPathState`,
   `GuestRuntimeState`). Concolic path exploration itself lives in the
   `fission-sym` crate.
+- Symbolic-execution hooks: `Emulator::symbolize_range` (mark any guest range
+  symbolic), `Emulator::set_symbolic_address_policy`
+  (`SymbolicAddressPolicy`, default `Concretize { max_targets: 16 }`),
+  `Emulator::write_return_val_symbolic` (symbolic HLE return values), and
+  `Emulator::set_symbolic_input_overrides` (replay-time read values).
 - `softfloat`, `float_ops`: IEEE 754 on raw bits; no guest value goes through
   the host FPU.
 

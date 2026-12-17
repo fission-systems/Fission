@@ -1064,6 +1064,19 @@ impl MachineState {
         self.write_space_impl(space_id, addr, data, true)
     }
 
+    /// Write concrete bytes without clearing or changing the per-byte shadow.
+    ///
+    /// Used by concolic replay to install solver-model input values while
+    /// keeping the symbolic variables attached to those bytes.
+    pub fn write_space_preserving_shadow(
+        &mut self,
+        space_id: u64,
+        addr: u64,
+        data: &[u8],
+    ) -> Result<()> {
+        self.write_space_impl(space_id, addr, data, false)
+    }
+
     /// Restore the concrete component of a TTD snapshot. Shadow changes are
     /// restored separately from their ordered deltas, and the restore itself
     /// must not append to the guest's trace.

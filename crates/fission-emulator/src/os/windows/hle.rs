@@ -2121,7 +2121,8 @@ fn handle_lstrcat_a(emu: &mut Emulator) -> Result<()> {
 fn handle_lstrlen_a(emu: &mut Emulator) -> Result<()> {
     let src = emu.read_arg(0)?;
     let s = read_string(emu, src)?;
-    emu.write_return_val(s.len() as u64)?;
+    let symbolic = crate::os::linux::libc::symbolic_strlen(emu, src);
+    crate::os::linux::libc::write_symbolic_or_concrete_return(emu, s.len() as u64, symbolic)?;
     Ok(())
 }
 
@@ -2301,7 +2302,9 @@ fn handle_strcmp(emu: &mut Emulator, limit: Option<u64>) -> Result<()> {
             break;
         }
     }
-    emu.write_return_val(result as u64)
+    let limit = (limit != u64::MAX).then_some(limit);
+    let symbolic = crate::os::linux::libc::symbolic_compare(emu, a, b, limit, true);
+    crate::os::linux::libc::write_symbolic_or_concrete_return(emu, result as u64, symbolic)
 }
 
 /// `strrchr(s, c)` -- the *last* occurrence, which is what a path split uses.
@@ -2445,7 +2448,8 @@ fn handle_memcmp(emu: &mut Emulator) -> Result<()> {
         .zip(right.iter())
         .find_map(|(l, r)| (l != r).then(|| *l as i64 - *r as i64))
         .unwrap_or(0);
-    emu.write_return_val(result as u64)
+    let symbolic = crate::os::linux::libc::symbolic_compare(emu, a, b, Some(n as u64), false);
+    crate::os::linux::libc::write_symbolic_or_concrete_return(emu, result as u64, symbolic)
 }
 
 /// `GetConsoleScreenBufferInfo(handle, &info)` -- an eighty-column console,
