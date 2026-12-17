@@ -15,10 +15,21 @@
 //! repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines
 //!     Packs a line-oriented text file: zlib, 64 KiB blocks, records sorted by
 //!     their key. Blank lines and lines starting with `#` are dropped.
+//!
+//! repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]
+//!     Merges RetDec's per-DLL `.ord` tables (`support/ordinals/{x86,arm}`)
+//!     into one `{dll: {ordinal: name}}` JSON: sorted keys, compact, ASCII.
+//!     Writes to stdout (with a newline) when `--output` is absent or `-`.
+//!
+//! repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]
+//!     Packs ordinal JSONs into the shipped `ordinals.fpk` (zstd row blocks of
+//!     262144 bytes, one record per DLL). The inputs are merged in the order
+//!     given and the first one to define an ordinal wins; the shipped file is
+//!     `x86_ordinals.json` then `arm_ordinals.json`.
 //! ```
 
 use fission_signatures::fpk::{self, FpkReader};
-use fission_signatures::regen::text_pack;
+use fission_signatures::regen::{ordinals, text_pack};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -105,6 +116,48 @@ fn pack_text_file(input: &Path, output: &Path, kind: &str) {
     std::fs::write(output, &image).unwrap_or_else(|e| die(format!("{}: {e}", output.display())));
     println!(
         "{}: {} records, {} blocks, {} bytes",
+        output.display(),
+        reader.record_count(),
+        reader.block_count(),
+        image.len()
+    );
+}
+
+fn ordinals_extract(dir: &Path, output: Option<&Path>, verbose: bool) {
+    let (tables, n_files, n_entries) =
+        ordinals::extract_dir(dir).unwrap_or_else(|e| die(format!("{}: {e}", dir.display())));
+    if verbose {
+        eprintln!("[+] {n_files} DLLs, {n_entries} ordinal entries");
+    }
+    let json = ordinals::tables_to_json(&tables);
+    match output {
+        None => println!("{json}"),
+        Some(path) => {
+            std::fs::write(path, json).unwrap_or_else(|e| die(format!("{}: {e}", path.display())));
+            eprintln!(
+                "Wrote {n_files} DLLs / {n_entries} entries -> {}",
+                path.display()
+            );
+        }
+    }
+}
+
+fn pack_ordinals(output: &Path, inputs: &[String]) {
+    let sources: Vec<ordinals::Tables> = inputs
+        .iter()
+        .map(|path| {
+            let text =
+                std::fs::read_to_string(path).unwrap_or_else(|e| die(format!("{path}: {e}")));
+            ordinals::tables_from_json(&text).unwrap_or_else(|e| die(format!("{path}: {e}")))
+        })
+        .collect();
+    let merged = ordinals::merge_sources(&sources);
+    let image = ordinals::pack(&merged);
+    let reader = FpkReader::from_bytes(image.clone())
+        .unwrap_or_else(|e| die(format!("packed image does not re-open: {e}")));
+    std::fs::write(output, &image).unwrap_or_else(|e| die(format!("{}: {e}", output.display())));
+    println!(
+        "{}: {} DLLs, {} blocks, {} bytes",
         output.display(),
         reader.record_count(),
         reader.block_count(),
@@ -250,9 +303,25 @@ fn main() -> ExitCode {
         Some("pack-text") if args.len() >= 5 && args[3] == "--kind" => {
             pack_text_file(Path::new(&args[1]), Path::new(&args[2]), &args[4]);
         }
+        Some("ordinals-extract") if args.len() >= 2 => {
+            let rest = &args[2..];
+            let output = rest
+                .iter()
+                .position(|a| a == "--output" || a == "-o")
+                .map(|i| {
+                    rest.get(i + 1)
+                        .unwrap_or_else(|| die("--output needs a path"))
+                });
+            let output = output.filter(|p| *p != "-").map(Path::new);
+            let verbose = rest.iter().any(|a| a == "-v" || a == "--verbose");
+            ordinals_extract(Path::new(&args[1]), output, verbose);
+        }
+        Some("pack-ordinals") if args.len() >= 3 => {
+            pack_ordinals(Path::new(&args[1]), &args[2..]);
+        }
         _ => {
             eprintln!(
-                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines"
+                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]"
             );
             return ExitCode::from(2);
         }
