@@ -262,6 +262,8 @@ impl BvTheorySolver {
         sat: &SatSolver,
         expr: &SymExpr,
     ) -> (u64, bool) {
+        let simplified = crate::simplify::simplify_opt(expr);
+        let expr = simplified.as_deref().unwrap_or(expr);
         let width = match expr.get_sort() {
             crate::ast::Sort::BitVector(width) | crate::ast::Sort::Float(width)
                 if (1..=64).contains(&width) =>

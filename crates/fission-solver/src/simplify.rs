@@ -12,10 +12,44 @@
 
 use crate::ast::{Sort, SymExpr};
 
+/// Rewrite bounds. Exhausting either stops the whole pass (returning the
+/// original tree) rather than continuing with a deep or expensive subtree.
+const MAX_REWRITE_DEPTH: usize = 64;
+const MAX_REWRITE_VISITS: usize = 16_384;
+
+struct RewriteBudget {
+    visits: usize,
+    limit: usize,
+}
+
+impl RewriteBudget {
+    fn visit(&mut self) -> bool {
+        if self.visits >= self.limit {
+            return false;
+        }
+        self.visits += 1;
+        true
+    }
+}
+
+enum Simplified {
+    Unchanged,
+    Changed(Box<SymExpr>),
+    Stop,
+}
+
 /// Simplify `expr`, returning a new tree only when a rule fired; `None` means
-/// the input is already in simplified form.
+/// the input is already in simplified form (or the rewrite budget stopped the
+/// pass, keeping the original tree).
 pub(crate) fn simplify_opt(expr: &SymExpr) -> Option<Box<SymExpr>> {
-    simplify_node(expr, 0)
+    let mut budget = RewriteBudget {
+        visits: 0,
+        limit: MAX_REWRITE_VISITS,
+    };
+    match simplify_node(expr, 0, &mut budget) {
+        Simplified::Changed(expr) => Some(expr),
+        Simplified::Unchanged | Simplified::Stop => None,
+    }
 }
 
 /// Simplify a bitvector expression at the word level.
@@ -83,25 +117,48 @@ fn signed(value: u64, width: u32) -> i128 {
 
 fn binary(
     depth: usize,
+    budget: &mut RewriteBudget,
     a: &SymExpr,
     b: &SymExpr,
     rule: fn(&SymExpr, &SymExpr) -> Option<SymExpr>,
     make: fn(Box<SymExpr>, Box<SymExpr>) -> SymExpr,
-) -> Option<Box<SymExpr>> {
-    let ca = simplify_node(a, depth + 1);
-    let cb = simplify_node(b, depth + 1);
-    let ar = ca.as_deref().unwrap_or(a);
-    let br = cb.as_deref().unwrap_or(b);
+) -> Simplified {
+    let ca = simplify_node(a, depth + 1, budget);
+    let cb = simplify_node(b, depth + 1, budget);
+    let ar = match &ca {
+        Simplified::Changed(expr) => expr.as_ref(),
+        Simplified::Unchanged => a,
+        Simplified::Stop => return Simplified::Stop,
+    };
+    let br = match &cb {
+        Simplified::Changed(expr) => expr.as_ref(),
+        Simplified::Unchanged => b,
+        Simplified::Stop => return Simplified::Stop,
+    };
     if let Some(result) = rule(ar, br) {
-        return Some(Box::new(result));
+        return Simplified::Changed(Box::new(result));
     }
-    if ca.is_none() && cb.is_none() {
-        return None;
+    let changed_a = match ca {
+        Simplified::Changed(expr) => Some(expr),
+        Simplified::Unchanged => None,
+        Simplified::Stop => return Simplified::Stop,
+    };
+    let changed_b = match cb {
+        Simplified::Changed(expr) => Some(expr),
+        Simplified::Unchanged => None,
+        Simplified::Stop => return Simplified::Stop,
+    };
+    if changed_a.is_none() && changed_b.is_none() {
+        return Simplified::Unchanged;
     }
-    Some(Box::new(make(
-        Box::new(ca.map(|boxed| *boxed).unwrap_or_else(|| a.clone())),
-        Box::new(cb.map(|boxed| *boxed).unwrap_or_else(|| b.clone())),
+    Simplified::Changed(Box::new(make(
+        changed_a.unwrap_or_else(|| Box::new(a.clone())),
+        changed_b.unwrap_or_else(|| Box::new(b.clone())),
     )))
+}
+
+fn no_rule(_: &SymExpr, _: &SymExpr) -> Option<SymExpr> {
+    None
 }
 
 fn simplify_add(a: &SymExpr, b: &SymExpr) -> Option<SymExpr> {
@@ -459,19 +516,30 @@ fn apply_extract(inner: &SymExpr, lsb: u32, size: u32) -> Option<SymExpr> {
     None
 }
 
-fn simplify_node(expr: &SymExpr, depth: usize) -> Option<Box<SymExpr>> {
-    // Lowering and validation are iterative for very deep chains; keep this
-    // optional rewrite from consuming a small caller stack or cloning a deep
-    // unchanged subtree just to cross it.
-    if depth >= 64 {
-        return None;
+fn valid_bv_width(expr: &SymExpr) -> Option<u32> {
+    match expr.get_sort() {
+        Sort::BitVector(width) if (1..=64).contains(&width) => Some(width),
+        _ => None,
+    }
+}
+
+fn valid_extract(inner: &SymExpr, lsb: u32, size: u32) -> bool {
+    let Some(source_width) = valid_bv_width(inner) else {
+        return false;
+    };
+    (1..=64).contains(&size) && lsb.checked_add(size).is_some_and(|end| end <= source_width)
+}
+
+fn simplify_node(expr: &SymExpr, depth: usize, budget: &mut RewriteBudget) -> Simplified {
+    if depth >= MAX_REWRITE_DEPTH || !budget.visit() {
+        return Simplified::Stop;
     }
     match expr {
-        SymExpr::Const { .. }
-        | SymExpr::Var { .. }
-        // Keep array terms and floating-point operations intact: the array
-        // theory and FP lowering have their own exact term identities.
-        | SymExpr::ArraySelect { .. }
+        SymExpr::Const { .. } | SymExpr::Var { .. } => Simplified::Unchanged,
+        // Keep array terms and floating-point operations intact: stop rather
+        // than calling `get_sort`/`clone` through a subtree this pass does not
+        // own, so a deep array or FP chain can never overflow a small stack.
+        SymExpr::ArraySelect { .. }
         | SymExpr::ArrayStore { .. }
         | SymExpr::FAdd(..)
         | SymExpr::FSub(..)
@@ -487,15 +555,16 @@ fn simplify_node(expr: &SymExpr, depth: usize) -> Option<Box<SymExpr>> {
         | SymExpr::FIsNan(..)
         | SymExpr::FConvert { .. }
         | SymExpr::FpEval { .. }
-        | SymExpr::FpBitcast { .. } => None,
-        SymExpr::Add(a, b) => binary(depth, a, b, simplify_add, SymExpr::Add),
-        SymExpr::Sub(a, b) => binary(depth, a, b, simplify_sub, SymExpr::Sub),
-        SymExpr::Mul(a, b) => binary(depth, a, b, simplify_mul, SymExpr::Mul),
-        SymExpr::And(a, b) => binary(depth, a, b, simplify_and, SymExpr::And),
-        SymExpr::Or(a, b) => binary(depth, a, b, simplify_or, SymExpr::Or),
-        SymExpr::Xor(a, b) => binary(depth, a, b, simplify_xor, SymExpr::Xor),
+        | SymExpr::FpBitcast { .. } => Simplified::Stop,
+        SymExpr::Add(a, b) => binary(depth, budget, a, b, simplify_add, SymExpr::Add),
+        SymExpr::Sub(a, b) => binary(depth, budget, a, b, simplify_sub, SymExpr::Sub),
+        SymExpr::Mul(a, b) => binary(depth, budget, a, b, simplify_mul, SymExpr::Mul),
+        SymExpr::And(a, b) => binary(depth, budget, a, b, simplify_and, SymExpr::And),
+        SymExpr::Or(a, b) => binary(depth, budget, a, b, simplify_or, SymExpr::Or),
+        SymExpr::Xor(a, b) => binary(depth, budget, a, b, simplify_xor, SymExpr::Xor),
         SymExpr::Shl(a, b) => binary(
             depth,
+            budget,
             a,
             b,
             |a, b| simplify_shift(Shift::Left, a, b),
@@ -503,6 +572,7 @@ fn simplify_node(expr: &SymExpr, depth: usize) -> Option<Box<SymExpr>> {
         ),
         SymExpr::Lshr(a, b) => binary(
             depth,
+            budget,
             a,
             b,
             |a, b| simplify_shift(Shift::LogicalRight, a, b),
@@ -510,87 +580,232 @@ fn simplify_node(expr: &SymExpr, depth: usize) -> Option<Box<SymExpr>> {
         ),
         SymExpr::Ashr(a, b) => binary(
             depth,
+            budget,
             a,
             b,
             |a, b| simplify_shift(Shift::ArithmeticRight, a, b),
             SymExpr::Ashr,
         ),
-        SymExpr::Eq(a, b) => binary(depth, a, b, |a, b| simplify_compare(Compare::Eq, a, b), SymExpr::Eq),
-        SymExpr::Neq(a, b) => {
-            binary(depth, a, b, |a, b| simplify_compare(Compare::Neq, a, b), SymExpr::Neq)
-        }
-        SymExpr::Ult(a, b) => {
-            binary(depth, a, b, |a, b| simplify_compare(Compare::Ult, a, b), SymExpr::Ult)
-        }
-        SymExpr::Ule(a, b) => {
-            binary(depth, a, b, |a, b| simplify_compare(Compare::Ule, a, b), SymExpr::Ule)
-        }
-        SymExpr::Slt(a, b) => {
-            binary(depth, a, b, |a, b| simplify_compare(Compare::Slt, a, b), SymExpr::Slt)
-        }
-        SymExpr::Sle(a, b) => {
-            binary(depth, a, b, |a, b| simplify_compare(Compare::Sle, a, b), SymExpr::Sle)
-        }
-        SymExpr::Sgt(a, b) => {
-            binary(depth, a, b, |a, b| simplify_compare(Compare::Sgt, a, b), SymExpr::Sgt)
-        }
-        SymExpr::Udiv(..)
-        | SymExpr::Urem(..)
-        | SymExpr::Sdiv(..)
-        | SymExpr::Srem(..)
-        | SymExpr::Smod(..) => None,
-        SymExpr::Concat(a, b) => binary(depth, a, b, simplify_concat, SymExpr::Concat),
+        SymExpr::Eq(a, b) => binary(
+            depth,
+            budget,
+            a,
+            b,
+            |a, b| simplify_compare(Compare::Eq, a, b),
+            SymExpr::Eq,
+        ),
+        SymExpr::Neq(a, b) => binary(
+            depth,
+            budget,
+            a,
+            b,
+            |a, b| simplify_compare(Compare::Neq, a, b),
+            SymExpr::Neq,
+        ),
+        SymExpr::Ult(a, b) => binary(
+            depth,
+            budget,
+            a,
+            b,
+            |a, b| simplify_compare(Compare::Ult, a, b),
+            SymExpr::Ult,
+        ),
+        SymExpr::Ule(a, b) => binary(
+            depth,
+            budget,
+            a,
+            b,
+            |a, b| simplify_compare(Compare::Ule, a, b),
+            SymExpr::Ule,
+        ),
+        SymExpr::Slt(a, b) => binary(
+            depth,
+            budget,
+            a,
+            b,
+            |a, b| simplify_compare(Compare::Slt, a, b),
+            SymExpr::Slt,
+        ),
+        SymExpr::Sle(a, b) => binary(
+            depth,
+            budget,
+            a,
+            b,
+            |a, b| simplify_compare(Compare::Sle, a, b),
+            SymExpr::Sle,
+        ),
+        SymExpr::Sgt(a, b) => binary(
+            depth,
+            budget,
+            a,
+            b,
+            |a, b| simplify_compare(Compare::Sgt, a, b),
+            SymExpr::Sgt,
+        ),
+        SymExpr::Udiv(a, b) => binary(depth, budget, a, b, no_rule, SymExpr::Udiv),
+        SymExpr::Urem(a, b) => binary(depth, budget, a, b, no_rule, SymExpr::Urem),
+        SymExpr::Sdiv(a, b) => binary(depth, budget, a, b, no_rule, SymExpr::Sdiv),
+        SymExpr::Srem(a, b) => binary(depth, budget, a, b, no_rule, SymExpr::Srem),
+        SymExpr::Smod(a, b) => binary(depth, budget, a, b, no_rule, SymExpr::Smod),
+        SymExpr::Concat(a, b) => binary(depth, budget, a, b, simplify_concat, SymExpr::Concat),
         SymExpr::Extract {
             expr: inner,
             lsb,
             size,
         } => {
-            let changed = simplify_node(inner, depth + 1);
-            let inner_ref = changed.as_deref().unwrap_or(inner.as_ref());
-            if let Some(result) = apply_extract(inner_ref, *lsb, *size) {
-                return Some(Box::new(result));
+            let changed = simplify_node(inner, depth + 1, budget);
+            let inner_ref = match &changed {
+                Simplified::Changed(expr) => expr.as_ref(),
+                Simplified::Unchanged => inner.as_ref(),
+                Simplified::Stop => return Simplified::Stop,
+            };
+            if valid_extract(inner_ref, *lsb, *size) {
+                if let Some(result) = apply_extract(inner_ref, *lsb, *size) {
+                    return Simplified::Changed(Box::new(result));
+                }
             }
-            changed.map(|inner| {
-                Box::new(SymExpr::Extract {
+            match changed {
+                Simplified::Changed(inner) => Simplified::Changed(Box::new(SymExpr::Extract {
                     expr: inner,
                     lsb: *lsb,
                     size: *size,
-                })
-            })
+                })),
+                Simplified::Unchanged => Simplified::Unchanged,
+                Simplified::Stop => Simplified::Stop,
+            }
         }
         SymExpr::Ite { cond, t, f } => {
-            let cc = simplify_node(cond, depth + 1);
-            let ct = simplify_node(t, depth + 1);
-            let cf = simplify_node(f, depth + 1);
-            let cr = cc.as_deref().unwrap_or(cond.as_ref());
-            let tr = ct.as_deref().unwrap_or(t.as_ref());
-            let fr = cf.as_deref().unwrap_or(f.as_ref());
+            // Simplify the condition first: a constant selects one branch, and
+            // the dead branch need not be traversed or cloned.
+            let cc = simplify_node(cond, depth + 1, budget);
+            let cr = match &cc {
+                Simplified::Changed(expr) => expr.as_ref(),
+                Simplified::Unchanged => cond.as_ref(),
+                Simplified::Stop => return Simplified::Stop,
+            };
+            if !width_is(cr, 1) {
+                return Simplified::Unchanged;
+            }
             if let Some(bit) = const_value(cr, 1) {
-                return Some(Box::new(if bit & 1 == 1 {
-                    tr.clone()
-                } else {
-                    fr.clone()
-                }));
+                let live = if bit & 1 == 1 { t.as_ref() } else { f.as_ref() };
+                let changed = simplify_node(live, depth + 1, budget);
+                let live_ref = match &changed {
+                    Simplified::Changed(expr) => expr.as_ref(),
+                    Simplified::Unchanged => live,
+                    Simplified::Stop => return Simplified::Stop,
+                };
+                if valid_bv_width(live_ref).is_none() {
+                    return Simplified::Unchanged;
+                }
+                return match changed {
+                    Simplified::Changed(expr) => Simplified::Changed(expr),
+                    Simplified::Unchanged => Simplified::Changed(Box::new(live.clone())),
+                    Simplified::Stop => Simplified::Stop,
+                };
+            }
+            let ct = simplify_node(t, depth + 1, budget);
+            let cf = simplify_node(f, depth + 1, budget);
+            if matches!(ct, Simplified::Stop) || matches!(cf, Simplified::Stop) {
+                return Simplified::Stop;
+            }
+            let tr = match &ct {
+                Simplified::Changed(expr) => expr.as_ref(),
+                Simplified::Unchanged => t.as_ref(),
+                Simplified::Stop => return Simplified::Stop,
+            };
+            let fr = match &cf {
+                Simplified::Changed(expr) => expr.as_ref(),
+                Simplified::Unchanged => f.as_ref(),
+                Simplified::Stop => return Simplified::Stop,
+            };
+            let (Some(tw), Some(fw)) = (valid_bv_width(tr), valid_bv_width(fr)) else {
+                return Simplified::Unchanged;
+            };
+            if tw != fw {
+                return Simplified::Unchanged;
             }
             if tr == fr {
-                return Some(Box::new(tr.clone()));
+                return Simplified::Changed(Box::new(tr.clone()));
             }
-            if width_is(cr, 1) {
-                if let (Some(1), Some(0)) = (const_value(tr, 1), const_value(fr, 1)) {
-                    return Some(Box::new(cr.clone()));
-                }
-                if let (Some(0), Some(1)) = (const_value(tr, 1), const_value(fr, 1)) {
-                    return Some(Box::new(SymExpr::new_not(cr.clone())));
-                }
+            if let (Some(1), Some(0)) = (const_value(tr, 1), const_value(fr, 1)) {
+                return Simplified::Changed(Box::new(cr.clone()));
             }
-            if cc.is_none() && ct.is_none() && cf.is_none() {
-                return None;
+            if let (Some(0), Some(1)) = (const_value(tr, 1), const_value(fr, 1)) {
+                let mask = bv_const(1, 1);
+                let inverted = simplify_xor(cr, &mask)
+                    .unwrap_or_else(|| SymExpr::Xor(Box::new(cr.clone()), Box::new(mask)));
+                return Simplified::Changed(Box::new(inverted));
             }
-            Some(Box::new(SymExpr::Ite {
-                cond: cc.unwrap_or_else(|| Box::new(cond.as_ref().clone())),
-                t: ct.unwrap_or_else(|| Box::new(t.as_ref().clone())),
-                f: cf.unwrap_or_else(|| Box::new(f.as_ref().clone())),
+            if matches!(cc, Simplified::Unchanged)
+                && matches!(ct, Simplified::Unchanged)
+                && matches!(cf, Simplified::Unchanged)
+            {
+                return Simplified::Unchanged;
+            }
+            let cond_box = match cc {
+                Simplified::Changed(expr) => expr,
+                Simplified::Unchanged => Box::new(cond.as_ref().clone()),
+                Simplified::Stop => return Simplified::Stop,
+            };
+            let t_box = match ct {
+                Simplified::Changed(expr) => expr,
+                Simplified::Unchanged => Box::new(t.as_ref().clone()),
+                Simplified::Stop => return Simplified::Stop,
+            };
+            let f_box = match cf {
+                Simplified::Changed(expr) => expr,
+                Simplified::Unchanged => Box::new(f.as_ref().clone()),
+                Simplified::Stop => return Simplified::Stop,
+            };
+            Simplified::Changed(Box::new(SymExpr::Ite {
+                cond: cond_box,
+                t: t_box,
+                f: f_box,
             }))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visit_budget_stop_keeps_the_original() {
+        let x = SymExpr::new_var("x", 8);
+        let expr = SymExpr::Add(Box::new(x.clone()), Box::new(SymExpr::new_const(0, 8)));
+        let mut budget = RewriteBudget {
+            visits: 0,
+            limit: 1,
+        };
+        assert!(matches!(
+            simplify_node(&expr, 0, &mut budget),
+            Simplified::Stop
+        ));
+        assert_eq!(simplify_expr(&expr), x);
+    }
+
+    #[test]
+    fn depth_stop_keeps_the_original_without_touching_deep_children() {
+        let mut deep = SymExpr::new_var("x", 8);
+        for _ in 0..300 {
+            deep = SymExpr::Add(Box::new(deep), Box::new(SymExpr::new_const(1, 8)));
+        }
+        let wrapped = SymExpr::And(
+            Box::new(SymExpr::Eq(
+                Box::new(deep.clone()),
+                Box::new(SymExpr::new_const(0, 8)),
+            )),
+            Box::new(SymExpr::Const { val: 1, size: 1 }),
+        );
+        let mut budget = RewriteBudget {
+            visits: 0,
+            limit: MAX_REWRITE_VISITS,
+        };
+        assert!(matches!(
+            simplify_node(&wrapped, 0, &mut budget),
+            Simplified::Stop
+        ));
+        assert_eq!(simplify_expr(&wrapped), wrapped);
     }
 }

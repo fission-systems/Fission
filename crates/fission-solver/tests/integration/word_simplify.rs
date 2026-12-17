@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 
 use fission_solver::simplify::simplify_expr;
-use fission_solver::{SatResult, Solver, SymExpr};
+use fission_solver::{ModelValue, SatResult, Solver, SymExpr};
 
 fn c(val: u64, size: u32) -> SymExpr {
     SymExpr::Const { val, size }
@@ -162,7 +162,7 @@ fn bv(rng: &mut Rng, vars: &[SymExpr], width: u32, depth: u32) -> SymExpr {
         };
     }
     let operand = |rng: &mut Rng| Box::new(bv(rng, vars, width, depth - 1));
-    match rng.below(10) {
+    match rng.below(12) {
         0 => SymExpr::Add(operand(rng), operand(rng)),
         1 => SymExpr::Sub(operand(rng), operand(rng)),
         2 => SymExpr::Mul(operand(rng), operand(rng)),
@@ -172,6 +172,11 @@ fn bv(rng: &mut Rng, vars: &[SymExpr], width: u32, depth: u32) -> SymExpr {
         6 => SymExpr::Shl(operand(rng), Box::new(c(rng.below(6), width))),
         7 => SymExpr::Lshr(operand(rng), Box::new(c(rng.below(6), width))),
         8 => SymExpr::Ashr(operand(rng), Box::new(c(rng.below(6), width))),
+        9 | 10 => SymExpr::Extract {
+            expr: Box::new(SymExpr::Concat(operand(rng), operand(rng))),
+            lsb: rng.below(u64::from(width) + 1) as u32,
+            size: width,
+        },
         _ => SymExpr::Ite {
             cond: Box::new(bool_expr(rng, vars, width, depth - 1)),
             t: operand(rng),
@@ -294,34 +299,270 @@ fn eval(expr: &SymExpr, env: &HashMap<u32, u64>) -> u64 {
                 eval(f, env)
             }
         }
+        SymExpr::Concat(a, b) => {
+            let low_width = width(b);
+            (eval(a, env) << low_width) | eval(b, env)
+        }
+        SymExpr::Extract { expr, lsb, size } => (eval(expr, env) >> lsb) & mask(*size),
         other => panic!("unexpected generated node {other:?}"),
     }
 }
 
 #[test]
 fn simplification_preserves_every_assignment() {
-    let vars = vec![SymExpr::new_var("x", 4), SymExpr::new_var("y", 4)];
-    let mut rng = Rng(0x1234_5678_9abc_def1);
-    for case in 0..300 {
-        let expr = bool_expr(&mut rng, &vars, 4, 3);
+    for (width, cases, depth) in [(1u32, 120u32, 3u32), (4, 300, 3)] {
+        let vars = vec![SymExpr::new_var("x", width), SymExpr::new_var("y", width)];
+        let mut rng = Rng(0x1234_5678_9abc_def1 ^ u64::from(width));
+        let limit = 1u64 << width;
+        for case in 0..cases {
+            let expr = bool_expr(&mut rng, &vars, width, depth);
+            let simplified = simplify_expr(&expr);
+            let twice = simplify_expr(&simplified);
+            assert_eq!(twice, simplified, "idempotence case {case} width {width}");
+            for x in 0..limit {
+                for y in 0..limit {
+                    let mut env = HashMap::new();
+                    for (index, var) in vars.iter().enumerate() {
+                        let SymExpr::Var { id, .. } = var else {
+                            unreachable!()
+                        };
+                        env.insert(*id, if index == 0 { x } else { y });
+                    }
+                    assert_eq!(
+                        eval(&expr, &env),
+                        eval(&simplified, &env),
+                        "case {case} width {width} at x={x}, y={y}\noriginal={expr:?}\nsimplified={simplified:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn constant_folding_covers_widths_and_extremes() {
+    let mut rng = Rng(0xfeed_beef_1234_5678);
+    for width in [1u32, 8, 16, 32, 64] {
+        let all = mask(width);
+        let sign = 1u64 << (width - 1);
+        let values = [0, 1, all, sign, sign - 1, sign.wrapping_add(1) & all];
+        for _ in 0..120 {
+            let va = values[rng.below(values.len() as u64) as usize] ^ (rng.next() & all);
+            let amount = values[rng.below(values.len() as u64) as usize] & all;
+            let operands = [c(va & all, width), c(amount, width)];
+            let a = operands[rng.below(2) as usize].clone();
+            let b = operands[rng.below(2) as usize].clone();
+            let candidate = match rng.below(16) {
+                0 => SymExpr::Add(Box::new(a), Box::new(b)),
+                1 => SymExpr::Sub(Box::new(a), Box::new(b)),
+                2 => SymExpr::Mul(Box::new(a), Box::new(b)),
+                3 => SymExpr::And(Box::new(a), Box::new(b)),
+                4 => SymExpr::Or(Box::new(a), Box::new(b)),
+                5 => SymExpr::Xor(Box::new(a), Box::new(b)),
+                6 => SymExpr::Shl(Box::new(a), Box::new(c(amount, width))),
+                7 => SymExpr::Lshr(Box::new(a), Box::new(c(amount, width))),
+                8 => SymExpr::Ashr(Box::new(a), Box::new(c(amount, width))),
+                9 => SymExpr::Eq(Box::new(a), Box::new(b)),
+                10 => SymExpr::Neq(Box::new(a), Box::new(b)),
+                11 => SymExpr::Ult(Box::new(a), Box::new(b)),
+                12 => SymExpr::Ule(Box::new(a), Box::new(b)),
+                13 => SymExpr::Slt(Box::new(a), Box::new(b)),
+                14 => SymExpr::Sle(Box::new(a), Box::new(b)),
+                _ => SymExpr::Sgt(Box::new(a), Box::new(b)),
+            };
+            let simplified = simplify_expr(&candidate);
+            let env = HashMap::new();
+            assert_eq!(
+                eval(&candidate, &env),
+                eval(&simplified, &env),
+                "width {width} original={candidate:?} simplified={simplified:?}"
+            );
+            assert!(
+                matches!(simplified, SymExpr::Const { .. }),
+                "constant expression did not fold at width {width}: {candidate:?}"
+            );
+        }
+    }
+    // Signed minimum/maximum boundaries at 64 bits.
+    let min = c(1u64 << 63, 64);
+    let max = c((1u64 << 63) - 1, 64);
+    assert_eq!(
+        simplify_expr(&SymExpr::Slt(Box::new(min.clone()), Box::new(max.clone()))),
+        c(1, 1)
+    );
+    assert_eq!(
+        simplify_expr(&SymExpr::Sgt(Box::new(min), Box::new(max))),
+        c(0, 1)
+    );
+}
+
+#[test]
+fn extract_and_concat_complex_forms_match_their_definitions() {
+    let x = SymExpr::new_var("x", 8);
+    let y = SymExpr::new_var("y", 8);
+    let z = SymExpr::new_var("z", 4);
+    let concat = SymExpr::Concat(Box::new(x.clone()), Box::new(y.clone()));
+    let nested = SymExpr::Extract {
+        expr: Box::new(SymExpr::Concat(
+            Box::new(SymExpr::Extract {
+                expr: Box::new(concat.clone()),
+                lsb: 4,
+                size: 4,
+            }),
+            Box::new(SymExpr::Concat(
+                Box::new(z.clone()),
+                Box::new(SymExpr::new_const(5, 4)),
+            )),
+        )),
+        lsb: 2,
+        size: 6,
+    };
+    let expressions = [
+        concat,
+        SymExpr::Extract {
+            expr: Box::new(SymExpr::Concat(Box::new(x.clone()), Box::new(y.clone()))),
+            lsb: rng_lsb(),
+            size: 4,
+        },
+        nested,
+    ];
+    for expr in expressions {
         let simplified = simplify_expr(&expr);
-        for x in 0..16u64 {
-            for y in 0..16u64 {
+        for xv in 0..16u64 {
+            for yv in 0..8u64 {
                 let mut env = HashMap::new();
-                for (index, var) in vars.iter().enumerate() {
+                for (var, value) in [(&x, xv), (&y, yv), (&z, (xv ^ yv) & 0xf)] {
                     let SymExpr::Var { id, .. } = var else {
                         unreachable!()
                     };
-                    env.insert(*id, if index == 0 { x } else { y });
+                    env.insert(*id, value);
                 }
                 assert_eq!(
                     eval(&expr, &env),
                     eval(&simplified, &env),
-                    "case {case} at x={x}, y={y}\noriginal={expr:?}\nsimplified={simplified:?}"
+                    "original={expr:?} simplified={simplified:?}"
                 );
             }
         }
     }
+}
+
+fn rng_lsb() -> u32 {
+    4
+}
+
+#[test]
+fn wide_and_foreign_expressions_are_left_untouched() {
+    for width in [65u32, 128, 300, 512] {
+        let x = SymExpr::new_var("wide", width);
+        let zero = SymExpr::new_const(0, width);
+        let one = SymExpr::new_const(1, width);
+        for expr in [
+            SymExpr::Add(Box::new(x.clone()), Box::new(zero.clone())),
+            SymExpr::And(Box::new(x.clone()), Box::new(x.clone())),
+            SymExpr::Xor(Box::new(x.clone()), Box::new(x.clone())),
+            SymExpr::Extract {
+                expr: Box::new(x.clone()),
+                lsb: 0,
+                size: width,
+            },
+            SymExpr::Ite {
+                cond: Box::new(SymExpr::Const { val: 1, size: 1 }),
+                t: Box::new(x.clone()),
+                f: Box::new(zero.clone()),
+            },
+            SymExpr::Eq(Box::new(x.clone()), Box::new(one)),
+        ] {
+            assert_eq!(simplify_expr(&expr), expr, "width {width}");
+        }
+    }
+    let array = SymExpr::new_array_var("a", 2, 2);
+    let index = SymExpr::new_const(0, 2);
+    let select = SymExpr::ArraySelect {
+        array: Box::new(array.clone()),
+        index: Box::new(index),
+    };
+    assert_eq!(simplify_expr(&select), select);
+    let float = SymExpr::new_float_var("f", 32);
+    let other = SymExpr::new_float_var("g", 32);
+    let fadd = SymExpr::FAdd(Box::new(float.clone()), Box::new(other.clone()));
+    assert_eq!(simplify_expr(&fadd), fadd);
+    let array_ite = SymExpr::Ite {
+        cond: Box::new(SymExpr::Const { val: 1, size: 1 }),
+        t: Box::new(array.clone()),
+        f: Box::new(array),
+    };
+    assert_eq!(simplify_expr(&array_ite), array_ite);
+}
+
+#[test]
+fn deep_expression_shapes_stay_within_the_small_stack_budget() {
+    std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(|| {
+            // Deep Extract chain.
+            let v = SymExpr::new_var("v", 8);
+            let mut deep_extract = v.clone();
+            for _ in 0..1800 {
+                deep_extract = SymExpr::Extract {
+                    expr: Box::new(deep_extract),
+                    lsb: 0,
+                    size: 8,
+                };
+            }
+            let mut solver = Solver::new();
+            solver.assert(SymExpr::Eq(Box::new(deep_extract), Box::new(v)));
+            assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
+
+            // Deep Concat chain up to a 501-bit vector.
+            let mut deep_concat = SymExpr::Const { val: 0, size: 1 };
+            for _ in 0..500 {
+                deep_concat = SymExpr::Concat(
+                    Box::new(SymExpr::Const { val: 0, size: 1 }),
+                    Box::new(deep_concat),
+                );
+            }
+            let mut solver = Solver::new();
+            solver.assert(SymExpr::Eq(
+                Box::new(deep_concat),
+                Box::new(SymExpr::new_const(0, 501)),
+            ));
+            assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
+
+            // Deep Ite chain.
+            let p = SymExpr::new_var("p", 1);
+            let mut deep_ite = SymExpr::Const { val: 1, size: 1 };
+            for _ in 0..1800 {
+                deep_ite = SymExpr::Ite {
+                    cond: Box::new(p.clone()),
+                    t: Box::new(deep_ite),
+                    f: Box::new(SymExpr::Const { val: 0, size: 1 }),
+                };
+            }
+            let mut solver = Solver::new();
+            solver.assert(deep_ite);
+            assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
+
+            // A deep chain under a top-level rewrite candidate: the depth stop
+            // must abort the whole rewrite without cloning or comparing it.
+            let mut deep_add = SymExpr::new_var("w", 8);
+            for _ in 0..1800 {
+                deep_add = SymExpr::Add(Box::new(deep_add), Box::new(SymExpr::new_const(1, 8)));
+            }
+            let wrapped = SymExpr::And(
+                Box::new(SymExpr::Eq(
+                    Box::new(deep_add),
+                    Box::new(SymExpr::new_const(0, 8)),
+                )),
+                Box::new(SymExpr::Const { val: 1, size: 1 }),
+            );
+            let mut solver = Solver::new();
+            solver.assert(wrapped);
+            assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
+        })
+        .expect("spawn small-stack thread")
+        .join()
+        .expect("deep simplification must stay within the rewrite budget");
 }
 
 #[test]
@@ -345,9 +586,15 @@ fn simplified_expressions_reach_aig_lowering() {
         t: Box::new(live.clone()),
         f: Box::new(dead),
     };
+    let original = dead_branch.clone();
     let mut simplified = Solver::new();
     simplified.assert(dead_branch);
     assert_eq!(simplified.check_sat().unwrap(), SatResult::Sat);
+    assert_eq!(
+        simplified.eval_in_model(&original),
+        Some(ModelValue::Assigned(1)),
+        "the published model must satisfy the original assertion too"
+    );
     let mut plain = Solver::new();
     plain.assert(live);
     assert_eq!(plain.check_sat().unwrap(), SatResult::Sat);

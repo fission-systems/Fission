@@ -933,11 +933,15 @@ gap covers, not by effort.
 - A local word-level simplifier (`src/simplify.rs`) runs before AIG lowering:
   equal-width 1..=64-bit BV identities, constant folds, nested constants,
   shifts, comparisons, extracts, concat and constant-condition `Ite` are
-  removed (arrays and FP nodes are left untouched; no clone when nothing
-  changes, depth cap 64 for iterative lowering's deep chains). It measured
-  about 7.3x p50 faster on a synthetic 8-bit constant-condition `Ite` with a
-  dead branch (`solver_check_sat_simplifiable_8bit`, 304-311 us vs
-  41.9-42.2 us, `quick-release`, alternating runs), with existing tiny
+  removed (array/FP nodes stop the pass untouched; no clone when nothing
+  changes; a rewrite budget stops the whole pass at depth 64 or 16,384
+  visited nodes and keeps the original, so deep chains cannot reach
+  `get_sort`/comparison/clone/extract past the budget; a constant condition
+  processes only its live branch). The same normalization runs on model
+  evaluation, so the original assertion is true in the published model. It
+  measured about 10.8x p50 faster on a synthetic 8-bit constant-condition `Ite`
+  with a dead branch (`solver_check_sat_simplifiable_8bit`, 296-297 us vs
+  27.5-27.6 us, `quick-release`, alternating runs), with existing tiny
   SAT/UNSAT cases within run spread.
 - No tactic pipeline equivalent to z3's simplifier, no word-level rewriting
   beyond that local pass and lowering, no change to the remaining 512-bit/2M-AIG
