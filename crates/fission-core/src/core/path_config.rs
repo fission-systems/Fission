@@ -694,7 +694,7 @@ impl PathConfig {
     }
 
     /// JSON file under the Rust typeinfo corpus (e.g. `rust_structures.json`,
-    /// extracted from `rust-common.gdt` via `scripts/gdt_extract_structs.py`).
+    /// extracted from `rust-common.gdt` via `repack_signatures gdt-structs`).
     pub fn get_rust_typeinfo_json_path(&self, filename: &str) -> Option<PathBuf> {
         self.get_typeinfo_json_path_in("rust", filename)
     }

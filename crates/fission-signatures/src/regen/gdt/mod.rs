@@ -4,7 +4,8 @@
 //! DEFLATE stream, and inside it Ghidra's `BufferFile` database. [`buffer_file`]
 //! decompresses and walks that database; the extractors read its records.
 //! [`enums`] is the enum-constant extractor (the retired
-//! `scripts/gdt_extract_enums.py`).
+//! `scripts/gdt_extract_enums.py`) and [`structs`] the struct-layout extractor
+//! (the retired `scripts/gdt_extract_structs.py`).
 //!
 //! This module also holds the record helpers the extractors share: the
 //! Data Type ID layout ([`split_kind`], `KIND_*`) and the key decoder
@@ -12,6 +13,7 @@
 
 pub mod buffer_file;
 pub mod enums;
+pub mod structs;
 
 /// Why a `.gdt` archive or its buffer file could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

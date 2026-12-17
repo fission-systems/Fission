@@ -60,6 +60,12 @@ impl NodeType {
     }
 }
 
+/// Big-endian `i16` at `off`, if it is in range.
+pub fn i16_at(buf: &[u8], off: usize) -> Option<i16> {
+    let bytes = buf.get(off..off.checked_add(2)?)?;
+    Some(i16::from_be_bytes(bytes.try_into().ok()?))
+}
+
 /// Big-endian `i32` at `off`, if it is in range (`_i32`).
 pub fn i32_at(buf: &[u8], off: usize) -> Option<i32> {
     let bytes = buf.get(off..off.checked_add(4)?)?;

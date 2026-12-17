@@ -110,6 +110,13 @@ impl Writer {
     }
 }
 
+/// `json.dumps(s)` for a string: quoted, `ensure_ascii` escapes.
+pub fn quote(s: &str) -> String {
+    let mut out = String::new();
+    string(s, &mut out);
+    out
+}
+
 fn string(s: &str, out: &mut String) {
     use std::fmt::Write;
     out.push('"');
