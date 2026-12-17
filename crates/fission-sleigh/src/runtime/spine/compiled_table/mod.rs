@@ -253,8 +253,9 @@ pub(crate) fn decode_instruction_and_lift_in_window_tracked<'a>(
     )?;
     details.pending_context_commits = pending_context_commits;
     details.userops = compiled.userops.clone();
-    let instruction =
+    let mut instruction =
         decoded_instruction_from_state(compiled, address, bytes, &ctx, &decoded, true)?;
+    refine_flow_from_emitted_ops(compiled, &mut instruction, &ops);
     Ok((instruction, ops, decoded_length, details))
 }
 
@@ -294,7 +295,9 @@ fn lift_existing_bound_instruction_with_details(
     )?;
     details.pending_context_commits = pending_context_commits;
     details.userops = compiled.userops.clone();
-    let instruction = decoded_instruction_from_state(compiled, address, bytes, &ctx, state, true)?;
+    let mut instruction =
+        decoded_instruction_from_state(compiled, address, bytes, &ctx, state, true)?;
+    refine_flow_from_emitted_ops(compiled, &mut instruction, &ops);
     Ok((instruction, ops, decoded_length, details))
 }
 
@@ -807,6 +810,104 @@ pub(crate) fn apply_pending_commits_to_context(
     Ok(())
 }
 
+/// Refine a decoded instruction's flow description from the p-code it
+/// actually emitted. Some languages (Hexagon) place every flow op in a named
+/// `<<FLOW>>` section that is emitted through CROSSBUILD at the packet tail;
+/// the matched constructor tree alone then reports no flow even though the
+/// instruction's p-code contains the CALL/RETURN/branch. The emitted p-code is
+/// the authority for what executing this instruction does.
+fn refine_flow_from_emitted_ops(
+    compiled: &CompiledFrontend,
+    instruction: &mut DecodedInstruction,
+    ops: &[PcodeOp],
+) {
+    if instruction.flow_kind != DecodedFlowKind::None {
+        return;
+    }
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Rank {
+        None,
+        Jump,
+        ConditionalJump,
+        Call,
+        Return,
+    }
+    let mut flow = Rank::None;
+    let mut direct_target = None;
+    for op in ops {
+        let candidate = match op.opcode {
+            PcodeOpcode::Call | PcodeOpcode::CallInd => Rank::Call,
+            PcodeOpcode::Return => Rank::Return,
+            PcodeOpcode::BranchInd => Rank::Jump,
+            PcodeOpcode::Branch | PcodeOpcode::CBranch => {
+                let Some(target) = op.inputs.first() else {
+                    continue;
+                };
+                // Relative p-code branches inside an instruction carry a
+                // constant delta; an inter-instruction target is an address
+                // varnode (or a constant code address). A predication guard
+                // that jumps to `inst_next` is not control flow either.
+                if target.is_constant || op.inputs.is_empty() {
+                    continue;
+                }
+                if direct_op_target(compiled, target)
+                    == Some(instruction.address.wrapping_add(instruction.length as u64))
+                {
+                    continue;
+                }
+                if op.opcode == PcodeOpcode::CBranch {
+                    Rank::ConditionalJump
+                } else {
+                    Rank::Jump
+                }
+            }
+            _ => continue,
+        };
+        if candidate >= Rank::Call && direct_target.is_none() {
+            direct_target = op
+                .inputs
+                .first()
+                .and_then(|target| direct_op_target(compiled, target));
+        }
+        if candidate > flow {
+            flow = candidate;
+        }
+    }
+    let flow_kind = match flow {
+        Rank::None => return,
+        Rank::Jump => DecodedFlowKind::Jump,
+        Rank::ConditionalJump => DecodedFlowKind::ConditionalJump,
+        Rank::Call => DecodedFlowKind::Call,
+        Rank::Return => DecodedFlowKind::Return,
+    };
+    instruction.flow_kind = flow_kind;
+    if instruction.direct_target.is_none() {
+        instruction.direct_target = direct_target;
+    }
+    if flow_kind == DecodedFlowKind::Call {
+        instruction.deferred_call_prefix = true;
+    }
+}
+
+fn direct_op_target(compiled: &CompiledFrontend, target: &Varnode) -> Option<u64> {
+    if target.is_constant {
+        if target.offset != 0 {
+            Some(target.offset)
+        } else if target.constant_val >= 0 {
+            Some(target.constant_val as u64)
+        } else {
+            None
+        }
+    } else if target.space_id == 0
+        || target.space_id == compiled.sla_register_space_index
+        || target.space_id == compiled.sla_unique_space_index
+    {
+        None
+    } else {
+        Some(target.offset)
+    }
+}
+
 fn decoded_instruction_from_state(
     compiled: &CompiledFrontend,
     address: u64,
@@ -851,6 +952,7 @@ fn decoded_instruction_from_state(
         direct_target,
         references,
         pending_context_commits,
+        deferred_call_prefix: false,
     })
 }
 

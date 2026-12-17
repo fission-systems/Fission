@@ -445,13 +445,17 @@ impl<'c> CompiledTableEmitter<'c> {
         memory_base: u64,
         flow: FlowEmitOptions,
     ) -> Self {
-        let uniqbase = compiled.sla_uniqbase;
+        let unique_seed =
+            RuntimePcodeEmitter::unique_seed_for_address(compiled.sla_uniqmask, address);
+        let mut emitter = RuntimePcodeEmitter::new(address, compiled.sla_uniqbase);
+        emitter.set_unique_offset(unique_seed);
+        emitter.set_unique_space_index(compiled.sla_unique_space_index);
         Self {
             compiled,
             memory_window,
             memory_base,
             address,
-            emitter: RuntimePcodeEmitter::new(address, uniqbase),
+            emitter,
             built_operands: std::collections::BTreeSet::new(),
             exported_build_varnodes: std::collections::BTreeMap::new(),
             unique_space_index: compiled.sla_unique_space_index,
@@ -1138,7 +1142,8 @@ impl<'c> CompiledTableEmitter<'c> {
                 // the enclosing instruction address on emitted ops so CFG
                 // construction attributes packet flow to that instruction
                 // instead of splitting it onto an earlier packet word.
-                self.emitter.set_emit_context(saved_emit.0, unique_seed);
+                self.emitter
+                    .set_emit_context(saved_emit.0, saved_emit.1, unique_seed);
                 self.inst_start_address = target_pc;
                 self.inst_next_address = Some(
                     target_pc
@@ -1155,7 +1160,8 @@ impl<'c> CompiledTableEmitter<'c> {
                 self.crossbuild_depth -= 1;
                 self.exported_build_varnodes = saved_exported;
                 self.built_operands = saved_built;
-                self.emitter.set_emit_context(saved_emit.0, saved_emit.1);
+                self.emitter
+                    .set_emit_context(saved_emit.0, saved_emit.1, saved_emit.2);
                 self.inst_start_address = saved_inst_start;
                 self.inst_next_address = saved_inst_next;
                 emit_result
@@ -1201,7 +1207,8 @@ impl<'c> CompiledTableEmitter<'c> {
                         let saved_exported = std::mem::take(&mut self.exported_build_varnodes);
                         let saved_inst_start = self.inst_start_address;
                         let saved_inst_next = self.inst_next_address;
-                        self.emitter.set_emit_context(slot_pc, unique_seed);
+                        self.emitter
+                            .set_emit_context(slot_pc, saved_emit.1, unique_seed);
                         self.inst_start_address = slot_pc;
                         self.inst_next_address = Some(
                             slot_pc
@@ -1220,7 +1227,8 @@ impl<'c> CompiledTableEmitter<'c> {
                         );
                         self.exported_build_varnodes = saved_exported;
                         self.built_operands = saved_built;
-                        self.emitter.set_emit_context(saved_emit.0, saved_emit.1);
+                        self.emitter
+                            .set_emit_context(saved_emit.0, saved_emit.1, saved_emit.2);
                         self.inst_start_address = saved_inst_start;
                         self.inst_next_address = saved_inst_next;
                         inner?;

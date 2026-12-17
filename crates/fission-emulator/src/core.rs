@@ -295,6 +295,11 @@ pub struct Emulator {
     /// compiled before the breakpoint existed runs straight through it.
     /// Use [`Self::set_breakpoint`] / [`Self::clear_breakpoint`].
     breakpoints: std::collections::BTreeSet<u64>,
+    /// Call sites intercepted only when their instruction's p-code reaches the
+    /// `CALL` op, after parallel-prefix work earlier in the same instruction.
+    pub(crate) prefix_call_sites: std::collections::BTreeSet<u64>,
+    /// Set when the interpreter stopped just before such a call op.
+    pub(crate) pending_prefix_call_stop: Option<u64>,
     /// Bounded static postdominator proofs used to end control-taint scopes.
     control_reconvergence_cache: std::collections::HashMap<(u64, u64, u64), Option<u64>>,
 
@@ -767,6 +772,8 @@ impl Emulator {
             current_insn_pc: 0,
             current_insn_len: 0,
             breakpoints: std::collections::BTreeSet::new(),
+            prefix_call_sites: std::collections::BTreeSet::new(),
+            pending_prefix_call_stop: None,
             control_reconvergence_cache: std::collections::HashMap::new(),
             halt_requested: false,
             strict_hle: false,
@@ -1996,6 +2003,12 @@ impl Emulator {
     }
 
     /// Set or clear the optional allowlist of guest code addresses permitted during a run.
+    /// Call sites whose stub breakpoint is deferred until the instruction's
+    /// p-code reaches its `CALL` op (parallel packet prefix work runs first).
+    pub fn set_prefix_call_sites(&mut self, sites: std::collections::BTreeSet<u64>) {
+        self.prefix_call_sites = sites;
+    }
+
     pub fn set_allowed_code_pcs(&mut self, allowed: Option<Arc<std::collections::BTreeSet<u64>>>) {
         self.allowed_code_pcs = allowed
             .filter(|allowed| !allowed.is_empty())
@@ -4668,6 +4681,11 @@ impl Emulator {
                 self.pc = pc_override.unwrap_or(pc);
                 Ok(!self.halt_requested)
             }
+            InterpExit::PrefixCall(site) => {
+                self.pc = site;
+                self.pending_prefix_call_stop = Some(site);
+                Ok(false)
+            }
             InterpExit::Halt => {
                 // Leave `pc` just past the instruction that halted. It used to
                 // be past the last instruction of the slice that ran, which
@@ -4779,6 +4797,7 @@ impl Emulator {
                 && !self.ttd_replaying
                 && !self.seek_is_settling()
                 && self.is_breakpoint(self.pc)
+                && !self.prefix_call_sites.contains(&self.pc)
             {
                 break RunOutcome::HitBreakpoint(self.pc);
             }
@@ -4935,6 +4954,9 @@ impl Emulator {
             }
 
             if !self.run_instruction()? {
+                if let Some(site) = self.pending_prefix_call_stop.take() {
+                    break RunOutcome::HitBreakpoint(site);
+                }
                 // `run_instruction` returns `Ok(!self.halt_requested)`
                 // (see its doc), so `Ok(false)` means EITHER a genuine
                 // execution failure OR a clean halt set *during* this call --

@@ -1921,6 +1921,7 @@ impl EmulatorHarness {
         self.emu.set_allowed_code_pcs(
             (!allowed_code_pcs.is_empty()).then(|| Arc::clone(&allowed_code_pcs)),
         );
+        self.emu.set_prefix_call_sites(flow.prefix_calls.clone());
 
         let desired_breakpoints: BTreeSet<u64> =
             flow.calls.keys().chain(&flow.tail_jumps).copied().collect();

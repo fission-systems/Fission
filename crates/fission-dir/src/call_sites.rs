@@ -32,6 +32,10 @@ pub struct MachineFlow {
     /// Direct jumps to an address outside the function: tail calls. The
     /// callee's return is this function's return.
     pub tail_jumps: BTreeSet<u64>,
+    /// Call sites whose p-code has non-flow work before its `CALL` op
+    /// (parallel packet siblings, named flow sections): a stub must let the
+    /// instruction run up to the call op instead of stopping before it.
+    pub prefix_calls: BTreeSet<u64>,
     /// The start of every instruction the decode reached. Execution anywhere
     /// else -- a switch case the single decode did not resolve, an indirect
     /// tail jump -- is code the stubs know nothing about.
@@ -134,6 +138,7 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
         .map(|insn| insn.address)
         .collect();
     let mut calls = BTreeMap::new();
+    let mut prefix_calls = BTreeSet::new();
     let mut tail_jumps = BTreeSet::new();
     let mut delay_slots = BTreeMap::new();
     for insn in &decoded.instructions {
@@ -167,6 +172,9 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
                     );
                 };
                 calls.insert(insn.address, continuation);
+                if insn.deferred_call_prefix {
+                    prefix_calls.insert(insn.address);
+                }
                 if let Some(slot) = delay_slot {
                     delay_slots.insert(insn.address, slot);
                 }
@@ -189,6 +197,7 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
         fp_abi_registers(binary)?.and_then(|abi| fp_boundary_operation(&decoded.function, &abi));
     Ok(MachineFlow {
         calls,
+        prefix_calls,
         tail_jumps,
         instructions,
         delay_slots,

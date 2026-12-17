@@ -34,6 +34,8 @@ pub enum InterpExit {
     Branch(u64),
     /// The block ran off its end.
     FallThrough(u64),
+    /// Stopped just before a `CALL` op at a deferred prefix call site.
+    PrefixCall(u64),
     /// The guest asked to stop (`exit` HLE, halt).
     Halt,
 }
@@ -1232,6 +1234,9 @@ impl Emulator {
                     }
                     if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
                         let site = self.current_instruction_pc();
+                        if self.prefix_call_sites.contains(&site) {
+                            return Ok(InterpExit::PrefixCall(site));
+                        }
                         let return_address = self.current_instruction_fallthrough();
                         self.note_call(site, return_address, addr);
                     } else {

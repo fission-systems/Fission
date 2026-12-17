@@ -876,14 +876,78 @@ impl<'a> PreviewBuilder<'a> {
         let ret_vn = self
             .narrow_zero_extended_primary_return_source(block, ret_op_idx, &ret_vn)
             .unwrap_or(ret_vn);
-        self.with_lowering_site(
+        let scratch_wide = self.primary_return_def_is_scratch_wide_pair(&ret_vn);
+        let expr = self.with_lowering_site(
             LoweringSite {
                 block_idx,
                 op_idx: term_idx,
             },
             |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
-        )
-        .map(Some)
+        )?;
+        Ok(Some(if scratch_wide {
+            self.truncate_wide_primary_return_expr(expr, &ret_vn)
+        } else {
+            expr
+        }))
+    }
+
+    /// A register pair write (`R1R0`) at the primary return location is only
+    /// a wide return if every return path defines the full pair. When some
+    /// return path defines just the single-word return slot, a wider write on
+    /// another path is an instruction side effect (for example a jump-table
+    /// `combine` that also writes the high scratch word); the source value
+    /// returned is the low word.
+    fn primary_return_def_is_scratch_wide_pair(&self, ret_vn: &Varnode) -> bool {
+        if self.options.is_64bit {
+            return false;
+        }
+        let slot = self.options.pointer_size;
+        if slot == 0 || ret_vn.size <= slot || ret_vn.size != slot.saturating_mul(2) {
+            return false;
+        }
+        let mut saw_narrow = false;
+        for block in &self.pcode.blocks {
+            let Some(term_idx) = self.block_terminator_index(block) else {
+                continue;
+            };
+            if block.ops.get(term_idx).map(|op| op.opcode) != Some(PcodeOpcode::Return) {
+                continue;
+            }
+            if let Some((_, vn)) = self.last_primary_return_def_after_barrier(block, term_idx)
+                && vn.size <= slot
+            {
+                saw_narrow = true;
+                break;
+            }
+        }
+        saw_narrow
+    }
+
+    /// Project the ABI return-width word out of a wider pair expression.
+    fn truncate_wide_primary_return_expr(&self, expr: PreHirExpr, ret_vn: &Varnode) -> PreHirExpr {
+        let slot_bits = self.options.pointer_size * 8;
+        let slot_ty = NirType::Int {
+            bits: slot_bits,
+            signed: false,
+        };
+        let expr = if self.options.is_big_endian {
+            let wide_ty = NirType::Int {
+                bits: ret_vn.size * 8,
+                signed: false,
+            };
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shr,
+                lhs: Box::new(expr),
+                rhs: Box::new(PreHirExpr::Const(i64::from(slot_bits), wide_ty.clone())),
+                ty: wide_ty,
+            }
+        } else {
+            expr
+        };
+        PreHirExpr::Cast {
+            ty: slot_ty,
+            expr: Box::new(expr),
+        }
     }
 
     fn narrow_zero_extended_primary_return_source(
@@ -1483,15 +1547,20 @@ impl<'a> PreviewBuilder<'a> {
                 }
                 return Ok(Some(expr));
             }
-            let expr = self
-                .with_lowering_site(
-                    LoweringSite {
-                        block_idx: idx,
-                        op_idx: term_idx,
-                    },
-                    |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
-                )
-                .map(Some)?;
+            let scratch_wide = self.primary_return_def_is_scratch_wide_pair(&ret_vn);
+            let expr = self.with_lowering_site(
+                LoweringSite {
+                    block_idx: idx,
+                    op_idx: term_idx,
+                },
+                |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
+            )?;
+            let expr = if scratch_wide {
+                self.truncate_wide_primary_return_expr(expr, &ret_vn)
+            } else {
+                expr
+            };
+            let expr = Some(expr);
             if preview_builder_diag_enabled() {
                 eprintln!(
                     "[DIAG] return recovery: block={} path=local_primary_def op_idx={} source={:?} expr={:?}",
@@ -2943,12 +3012,17 @@ impl<'a> PreviewBuilder<'a> {
         &mut self,
         vn: &Varnode,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        if self.options.is_64bit
-            && !matches!(
-                self.options.calling_convention,
-                CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64
-            )
-        {
+        // The flag-pattern recognizers and `lower_flag_tested_value` snapshot
+        // rules describe x86 `test`/`cmp` flags. Other ABIs have direct
+        // compare p-code that the ordinary expression lowering already
+        // handles; running this path there bypasses reaching definitions
+        // (for example a predicate-register copy into a branch condition).
+        if !matches!(
+            self.options.calling_convention,
+            CallingConvention::WindowsX64
+                | CallingConvention::SystemVAmd64
+                | CallingConvention::X86_32
+        ) {
             return Ok(None);
         }
 

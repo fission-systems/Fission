@@ -566,6 +566,33 @@ fn resolve_instruction_local_branch_target_index(
                 })
                 .map(|(idx, _)| idx)
         })
+        .or_else(|| {
+            // CROSSBUILD lifts earlier instruction phases into the packet's
+            // final word. A relative branch emitted with the tail's address
+            // can target an op in a later block; sequence numbers are global,
+            // so resolve the owning block by the target op's sequence.
+            pcode
+                .blocks
+                .iter()
+                .enumerate()
+                .find(|(_, block)| {
+                    // A block whose start address is shared with another
+                    // block (a synthetic duplicate-start join) is not a
+                    // distinct branch destination; only a unique block can
+                    // be the target of a lifted relative branch.
+                    pcode
+                        .blocks
+                        .iter()
+                        .filter(|other| other.start_address == block.start_address)
+                        .count()
+                        == 1
+                        && block
+                            .ops
+                            .iter()
+                            .any(|candidate| candidate.seq_num == target_seq)
+                })
+                .map(|(idx, _)| idx)
+        })
 }
 
 /// Format a human-readable label for a block identified by `address`.
