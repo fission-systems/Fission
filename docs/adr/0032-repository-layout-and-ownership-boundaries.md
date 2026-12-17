@@ -116,7 +116,7 @@ out of scope here; their clean-up is a follow-up.
 | `benchmark/` | removed, or moved with the tool that reads it | the pull request re-confirms that nothing reads it; removal needs the owner's yes and updates `AGENTS.md` |
 | `utils/` | `MANIFEST.md` → `docs/RESOURCES.md`; regeneration inputs and packers → `fission-data` | the path contract (`PathConfig`, CI actions, change classification) moves in the same pull request |
 | completed research in `docs/` (`proposals/`, `re-needs/`, finished `validation/`) | `fission-research` | links from ADRs and current docs are rewritten to stable URLs in the same pull request |
-| `scripts/repipe/` | `fission-research` | a research tool, not a product component; its tests move with it and run there |
+| `scripts/repipe/` | `fission-research` | a research tool, not a product component; its tests move with it and run there. `docs/re-needs/` (the records it writes, and which its sandbox denies by path) and its runbook `docs/RE_FRICTION_LOOP.md` move with it in the same pull request |
 
 Resource generation belongs to `fission-data`: that repository already
 publishes the FID packs `resources.lock` pins, and owning the packers too
