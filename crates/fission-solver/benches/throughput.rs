@@ -378,7 +378,7 @@ fn main() {
     });
     measure("adaptive_lowering_off_16bit", 200, || {
         let mut aig = AigManager::new();
-        aig.set_adaptive_lowering_enabled(false);
+        assert!(aig.set_adaptive_lowering_enabled(false));
         let bits = aig.lower_expr(&ad_lower_query);
         assert_eq!(bits.len(), 1);
         black_box((
@@ -394,7 +394,7 @@ fn main() {
     });
     measure_alloc("adaptive_lowering_off_alloc", 200, || {
         let mut aig = AigManager::new();
-        aig.set_adaptive_lowering_enabled(false);
+        assert!(aig.set_adaptive_lowering_enabled(false));
         let bits = aig.lower_expr(&ad_lower_query);
         black_box((bits, aig.node_count()));
     });

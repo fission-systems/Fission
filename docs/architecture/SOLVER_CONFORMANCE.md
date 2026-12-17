@@ -1020,8 +1020,11 @@ gap covers, not by effort.
 - Adaptive lowering (`src/aig.rs`) turns cached known bits/ranges into smaller
   circuits for pure 1..=64-bit bitvectors only; wide (>64), FP and array terms
   keep the plain fallback and leave adaptive counters untouched. The default-on
-  pass (`AigManager::set_adaptive_lowering_enabled`, `Solver::
-  with_adaptive_lowering_enabled` / `set_adaptive_lowering_enabled`) performs:
+  pass (`AigManager::set_adaptive_lowering_enabled` accepts a change only on a
+  pristine manager and returns false once populated, keeping direct
+  `BvTheorySolver` AIG/CNF/model state consistent; `Solver::
+  with_adaptive_lowering_enabled` / `set_adaptive_lowering_enabled` construct
+  directly or rebuild) performs:
   known-bit output substitution (fixed bits become constants and known sum
   bits skip mux/adder gates), effective-width Add/Sub/Mul (Add stops at
   `max(effective widths)+1`, Sub computes the low effective span and fills the
@@ -1036,7 +1039,11 @@ gap covers, not by effort.
   is UNSAT/agrees, including alias-cache-off and assumption-only lifecycles.
   Tests cover random 2/3/4/8-bit terms in both affine modes, exhaustive
   1..=4-bit shapes, 8/16/32/64-bit boundaries, wide fallback, targeted
-  reduction/metrics, and original-assertion model evaluation. On the 16-bit
+  reduction/metrics, original-assertion model evaluation, a 16-combination
+  adaptive/affine/known-bits/range matrix checked by an independent concrete
+  AST interpreter, and 64-bit dense constant multiplication/complement
+  boundaries. Direct `BvTheorySolver` use rejects post-CNF mode changes; the
+  `FISSION_DIFF_ADAPTIVE=0` differential switch covers the plain mode. On the 16-bit
   `x * 255` query the adaptive circuit lowered to 172 AIG/CNF variables and 420
   clauses vs 655 and 1,869 off; a masked 8-bit comparator lowered to 29
   nodes/21 variables/39 clauses vs 39/31/69. `adaptive_lowering_on_16bit` p50

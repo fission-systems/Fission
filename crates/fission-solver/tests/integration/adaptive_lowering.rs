@@ -8,7 +8,9 @@
 use fission_solver::aig::{AigLit, AigManager};
 use fission_solver::cnf::CnfBuilder;
 use fission_solver::sat::SatSolver;
+use fission_solver::theory::bitvector::BvTheorySolver;
 use fission_solver::{SatResult, Solver, SymExpr};
+use std::collections::HashMap;
 
 struct Rng(u64);
 impl Rng {
@@ -194,7 +196,7 @@ fn adaptive_lowering_agrees_with_plain_lowering_on_random_terms() {
             totals.comparator_narrowings += stats.comparator_narrowings;
             totals.constant_multiplications += stats.constant_multiplications;
             totals.adaptive_lowering_hits += stats.adaptive_lowering_hits;
-            aig.set_adaptive_lowering_enabled(false);
+            aig.set_adaptive_lowering_enabled_for_tests(false);
             let plain = aig.lower_expr(&expr);
             assert!(aig.unsupported().is_empty(), "case {cases}: {expr:?}");
             assert!(
@@ -214,7 +216,7 @@ fn metrics(
     affine: bool,
 ) -> (usize, u32, usize, fission_solver::aig::LoweringStats) {
     let mut aig = AigManager::new();
-    aig.set_adaptive_lowering_enabled(adaptive);
+    assert!(aig.set_adaptive_lowering_enabled(adaptive));
     aig.set_modular_affine_enabled(affine);
     let bits = aig.lower_expr(expr);
     assert!(!bits.is_empty());
@@ -380,10 +382,29 @@ fn adaptive_lowering_is_cache_and_scope_independent_and_wide_fallback_stays_put(
     aig.set_dag_alias_limit(0);
     let adaptive = aig.lower_expr(&expr);
     let before = aig.dag_node_count();
-    aig.set_adaptive_lowering_enabled(false);
+    // The production switch refuses a populated manager; use the test-only
+    // miter hook to compare the two circuits in this manager.
+    assert!(!aig.set_adaptive_lowering_enabled(false));
+    assert!(aig.adaptive_lowering_enabled());
+    aig.set_adaptive_lowering_enabled_for_tests(false);
     let plain = aig.lower_expr(&expr);
     assert_eq!(aig.dag_node_count(), before);
     assert!(!can_differ(&mut aig, &adaptive, &plain));
+    let mut fresh_off = AigManager::new();
+    assert!(fresh_off.set_adaptive_lowering_enabled(false));
+    assert!(!fresh_off.adaptive_lowering_enabled());
+    assert!(fresh_off.set_adaptive_lowering_enabled(false));
+
+    // Direct BvTheorySolver use also refuses a mode switch after CNF/model
+    // publication; the solver wrapper is the supported rebuild path.
+    let mut bv = BvTheorySolver::new();
+    let query = SymExpr::Eq(b(expr.clone()), b(c(1, 1)));
+    bv.assert_expr(&query);
+    let mut sat = SatSolver::new();
+    assert!(bv.load_into_sat(&mut sat));
+    assert!(sat.solve());
+    assert!(!bv.aig.set_adaptive_lowering_enabled(false));
+    assert!(bv.aig.adaptive_lowering_enabled());
 
     // Wide bitvectors are outside the pure 1..=64 adaptive contract: adaptive
     // counters stay untouched and the fallback lowering is unchanged.
@@ -396,7 +417,8 @@ fn adaptive_lowering_is_cache_and_scope_independent_and_wide_fallback_stays_put(
     assert_eq!(stats.adaptive_lowering_hits, 0, "{stats:?}");
     assert_eq!(stats.known_bit_substitutions, 0, "{stats:?}");
     let wide_count = wide_on.node_count();
-    wide_on.set_adaptive_lowering_enabled(false);
+    assert!(!wide_on.set_adaptive_lowering_enabled(false));
+    wide_on.set_adaptive_lowering_enabled_for_tests(false);
     let wide_plain = wide_on.lower_expr(&wide);
     assert_eq!(wide_on.node_count(), wide_count);
     assert!(!can_differ(&mut wide_on, &wide_bits, &wide_plain));
@@ -440,7 +462,7 @@ fn adaptive_lowering_matches_plain_on_small_and_boundary_widths() {
             aig.set_modular_affine_enabled(affine);
             let adaptive = aig.lower_expr(expr);
             assert!(aig.unsupported().is_empty(), "{expr:?}");
-            aig.set_adaptive_lowering_enabled(false);
+            aig.set_adaptive_lowering_enabled_for_tests(false);
             let plain = aig.lower_expr(expr);
             assert!(
                 !can_differ(&mut aig, &adaptive, &plain),
@@ -506,6 +528,340 @@ fn adaptive_lowering_matches_plain_on_small_and_boundary_widths() {
         }
         if width <= 16 {
             check(&SymExpr::Mul(b(x), b(c(15, width))));
+        }
+    }
+}
+
+fn bv_width(expr: &SymExpr) -> u32 {
+    match expr.get_sort() {
+        fission_solver::Sort::BitVector(width) => width,
+        other => panic!("expected bitvector, got {other:?}"),
+    }
+}
+
+fn concrete_mask(width: u32) -> u64 {
+    if width >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << width) - 1
+    }
+}
+
+fn concrete_signed(value: u64, width: u32) -> i128 {
+    let value = i128::from(value & concrete_mask(width));
+    let sign = 1i128 << (width - 1);
+    if value & sign != 0 {
+        value - (1i128 << width)
+    } else {
+        value
+    }
+}
+
+fn concrete_wrap_signed(value: i128, width: u32) -> u64 {
+    (value as u64) & concrete_mask(width)
+}
+
+/// Independent concrete interpreter for the bitvector AST used by tests.
+fn eval_concrete(expr: &SymExpr, env: &HashMap<u32, u64>) -> u64 {
+    match expr {
+        SymExpr::Const { val, size } => val & concrete_mask(*size),
+        SymExpr::Var { id, .. } => env[id] & concrete_mask(bv_width(expr)),
+        SymExpr::Add(a, bb) => {
+            let w = bv_width(expr);
+            (eval_concrete(a, env).wrapping_add(eval_concrete(bb, env))) & concrete_mask(w)
+        }
+        SymExpr::Sub(a, bb) => {
+            let w = bv_width(expr);
+            (eval_concrete(a, env).wrapping_sub(eval_concrete(bb, env))) & concrete_mask(w)
+        }
+        SymExpr::Mul(a, bb) => {
+            let w = bv_width(expr);
+            (eval_concrete(a, env).wrapping_mul(eval_concrete(bb, env))) & concrete_mask(w)
+        }
+        SymExpr::Udiv(a, bb) => {
+            let w = bv_width(expr);
+            let x = eval_concrete(a, env);
+            let y = eval_concrete(bb, env);
+            if y == 0 {
+                concrete_mask(w)
+            } else {
+                (x / y) & concrete_mask(w)
+            }
+        }
+        SymExpr::Urem(a, bb) => {
+            let x = eval_concrete(a, env);
+            let y = eval_concrete(bb, env);
+            if y == 0 {
+                x
+            } else {
+                x % y
+            }
+        }
+        SymExpr::Sdiv(a, bb) => {
+            let w = bv_width(expr);
+            let x = concrete_signed(eval_concrete(a, env), w);
+            let y = concrete_signed(eval_concrete(bb, env), w);
+            if y == 0 {
+                if x < 0 {
+                    1
+                } else {
+                    concrete_mask(w)
+                }
+            } else {
+                concrete_wrap_signed(x / y, w)
+            }
+        }
+        SymExpr::Srem(a, bb) => {
+            let w = bv_width(expr);
+            let x = concrete_signed(eval_concrete(a, env), w);
+            let y = concrete_signed(eval_concrete(bb, env), w);
+            if y == 0 {
+                eval_concrete(a, env)
+            } else {
+                concrete_wrap_signed(x % y, w)
+            }
+        }
+        SymExpr::Smod(a, bb) => {
+            let w = bv_width(expr);
+            let x = concrete_signed(eval_concrete(a, env), w);
+            let y = concrete_signed(eval_concrete(bb, env), w);
+            if y == 0 {
+                eval_concrete(a, env)
+            } else {
+                let r = x % y;
+                let result = if r == 0 {
+                    0
+                } else if (x < 0) != (y < 0) {
+                    r + y
+                } else {
+                    r
+                };
+                concrete_wrap_signed(result, w)
+            }
+        }
+        SymExpr::And(a, bb) => eval_concrete(a, env) & eval_concrete(bb, env),
+        SymExpr::Or(a, bb) => eval_concrete(a, env) | eval_concrete(bb, env),
+        SymExpr::Xor(a, bb) => eval_concrete(a, env) ^ eval_concrete(bb, env),
+        SymExpr::Shl(a, bb) => {
+            let w = bv_width(a);
+            let amount = eval_concrete(bb, env);
+            if amount >= u64::from(w) {
+                0
+            } else {
+                (eval_concrete(a, env) << amount as u32) & concrete_mask(w)
+            }
+        }
+        SymExpr::Lshr(a, bb) => {
+            let w = bv_width(a);
+            let amount = eval_concrete(bb, env);
+            if amount >= u64::from(w) {
+                0
+            } else {
+                eval_concrete(a, env) >> amount as u32
+            }
+        }
+        SymExpr::Ashr(a, bb) => {
+            let w = bv_width(a);
+            let amount = eval_concrete(bb, env);
+            let value = concrete_signed(eval_concrete(a, env), w);
+            if amount >= u64::from(w) {
+                if value < 0 {
+                    concrete_mask(w)
+                } else {
+                    0
+                }
+            } else {
+                concrete_wrap_signed(value >> amount as u32, w)
+            }
+        }
+        SymExpr::Eq(a, bb) => u64::from(eval_concrete(a, env) == eval_concrete(bb, env)),
+        SymExpr::Neq(a, bb) => u64::from(eval_concrete(a, env) != eval_concrete(bb, env)),
+        SymExpr::Ult(a, bb) => u64::from(eval_concrete(a, env) < eval_concrete(bb, env)),
+        SymExpr::Ule(a, bb) => u64::from(eval_concrete(a, env) <= eval_concrete(bb, env)),
+        SymExpr::Slt(a, bb) => {
+            let w = bv_width(a);
+            u64::from(
+                concrete_signed(eval_concrete(a, env), w)
+                    < concrete_signed(eval_concrete(bb, env), w),
+            )
+        }
+        SymExpr::Sle(a, bb) => {
+            let w = bv_width(a);
+            u64::from(
+                concrete_signed(eval_concrete(a, env), w)
+                    <= concrete_signed(eval_concrete(bb, env), w),
+            )
+        }
+        SymExpr::Sgt(a, bb) => {
+            let w = bv_width(a);
+            u64::from(
+                concrete_signed(eval_concrete(a, env), w)
+                    > concrete_signed(eval_concrete(bb, env), w),
+            )
+        }
+        SymExpr::Ite { cond, t, f } => {
+            if eval_concrete(cond, env) & 1 == 1 {
+                eval_concrete(t, env)
+            } else {
+                eval_concrete(f, env)
+            }
+        }
+        SymExpr::Extract { expr, lsb, size } => {
+            (eval_concrete(expr, env) >> lsb) & concrete_mask(*size)
+        }
+        SymExpr::Concat(a, bb) => {
+            let low = bv_width(bb);
+            (eval_concrete(a, env) << low) | eval_concrete(bb, env)
+        }
+        other => panic!("no concrete evaluator for {other:?}"),
+    }
+}
+
+fn implication_for_assignment(
+    expr: &SymExpr,
+    vars: &[SymExpr],
+    env: &HashMap<u32, u64>,
+) -> SymExpr {
+    let width = bv_width(expr);
+    let mut pins: Option<SymExpr> = None;
+    for var in vars {
+        let SymExpr::Var { id, .. } = var else {
+            panic!("test variable must be a Var");
+        };
+        let pin = SymExpr::Eq(
+            b((*var).clone()),
+            b(c(env[id] & concrete_mask(bv_width(var)), bv_width(var))),
+        );
+        pins = Some(match pins {
+            None => pin,
+            Some(prev) => SymExpr::And(b(prev), b(pin)),
+        });
+    }
+    let pins = pins.expect("at least one variable");
+    let expected = eval_concrete(expr, env);
+    let equality = SymExpr::Eq(b(expr.clone()), b(c(expected, width)));
+    SymExpr::Or(b(SymExpr::Neq(b(pins), b(c(1, 1)))), b(equality))
+}
+
+fn assert_implication_sat(
+    implication: &SymExpr,
+    adaptive: bool,
+    affine: bool,
+    known_bits: bool,
+    range: bool,
+) {
+    let mut aig = AigManager::new();
+    assert!(aig.set_adaptive_lowering_enabled(adaptive));
+    aig.set_modular_affine_enabled(affine);
+    assert!(aig.set_known_bits_enabled(known_bits));
+    assert!(aig.set_range_enabled(range));
+    let mut bv = BvTheorySolver {
+        aig,
+        cnf: CnfBuilder::new(),
+    };
+    bv.assert_expr(implication);
+    let mut sat = SatSolver::new();
+    assert!(bv.load_into_sat(&mut sat), "implication trivially false");
+    assert!(
+        sat.solve(),
+        "concrete interpreter result violated (adaptive={adaptive}, affine={affine}, known={known_bits}, range={range}): {implication:?}"
+    );
+}
+
+#[test]
+fn adaptive_config_matrix_matches_independent_concrete_interpreter() {
+    let x = SymExpr::new_var("cix", 3);
+    let y = SymExpr::new_var("ciy", 3);
+    let b = |e| Box::new(e);
+    let expr = SymExpr::Mul(
+        b(SymExpr::Xor(
+            b(SymExpr::Add(
+                b(SymExpr::Ite {
+                    cond: b(SymExpr::Ult(
+                        b(SymExpr::And(b(x.clone()), b(c(5, 3)))),
+                        b(SymExpr::Or(b(y.clone()), b(c(1, 3)))),
+                    )),
+                    t: b(SymExpr::Add(b(x.clone()), b(c(1, 3)))),
+                    f: b(SymExpr::Sub(b(y.clone()), b(c(2, 3)))),
+                }),
+                b(SymExpr::Shl(b(x.clone()), b(c(1, 3)))),
+            )),
+            b(y.clone()),
+        )),
+        b(c(3, 3)),
+    );
+    let vars = vec![x.clone(), y.clone()];
+    let SymExpr::Var { id: xid, .. } = &x else {
+        unreachable!()
+    };
+    let SymExpr::Var { id: yid, .. } = &y else {
+        unreachable!()
+    };
+    let mut conjunction: Option<SymExpr> = None;
+    for xv in 0..8u64 {
+        for yv in 0..8u64 {
+            let mut env = HashMap::new();
+            env.insert(*xid, xv);
+            env.insert(*yid, yv);
+            let implication = implication_for_assignment(&expr, &vars, &env);
+            conjunction = Some(match conjunction {
+                None => implication,
+                Some(prev) => SymExpr::And(b(prev), b(implication)),
+            });
+        }
+    }
+    let conjunction = conjunction.unwrap();
+    for adaptive in [true, false] {
+        for affine in [true, false] {
+            for known_bits in [true, false] {
+                for range in [true, false] {
+                    assert_implication_sat(&conjunction, adaptive, affine, known_bits, range);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn adaptive_64bit_dense_constant_multiplication_matches_concrete_interpreter() {
+    let x = SymExpr::new_var("dense_x", 64);
+    let SymExpr::Var { id: xid, .. } = &x else {
+        unreachable!()
+    };
+    let constants = [
+        u64::MAX,
+        0xffff_ffff_ffff_fff0,
+        0x7fff_ffff_ffff_ffff,
+        0x5555_5555_5555_5555,
+    ];
+    let inputs = [
+        0u64,
+        1,
+        u64::MAX,
+        0x8000_0000_0000_0001,
+        0xdead_beef_cafe_babe,
+    ];
+    let mut conjunction: Option<SymExpr> = None;
+    for constant in constants {
+        let product = SymExpr::Mul(b(x.clone()), b(c(constant, 64)));
+        for input in inputs {
+            let mut env = HashMap::new();
+            env.insert(*xid, input);
+            let implication = implication_for_assignment(&product, std::slice::from_ref(&x), &env);
+            assert_eq!(
+                eval_concrete(&product, &env),
+                input.wrapping_mul(constant) & u64::MAX
+            );
+            conjunction = Some(match conjunction {
+                None => implication,
+                Some(prev) => SymExpr::And(b(prev), b(implication)),
+            });
+        }
+    }
+    let conjunction = conjunction.unwrap();
+    for adaptive in [true, false] {
+        for affine in [true, false] {
+            assert_implication_sat(&conjunction, adaptive, affine, true, true);
         }
     }
 }

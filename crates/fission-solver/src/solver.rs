@@ -344,13 +344,13 @@ impl Solver {
         };
         let known_applied = solver.bv_theory.aig.set_known_bits_enabled(known_bits);
         let range_applied = solver.bv_theory.aig.set_range_enabled(range);
-        solver
+        let adaptive_applied = solver
             .bv_theory
             .aig
             .set_adaptive_lowering_enabled(adaptive_lowering);
         debug_assert!(
-            known_applied && range_applied,
-            "a fresh backend accepts either analysis mode"
+            known_applied && range_applied && adaptive_applied,
+            "a fresh backend accepts every lowering mode"
         );
         solver
     }
@@ -556,12 +556,13 @@ impl Solver {
             .aig
             .set_known_bits_enabled(self.known_bits_enabled);
         let range_applied = self.bv_theory.aig.set_range_enabled(self.range_enabled);
-        self.bv_theory
+        let adaptive_applied = self
+            .bv_theory
             .aig
             .set_adaptive_lowering_enabled(self.adaptive_lowering_enabled);
         debug_assert!(
-            known_applied && range_applied,
-            "a fresh backend accepts either analysis mode"
+            known_applied && range_applied && adaptive_applied,
+            "a fresh backend accepts every lowering mode"
         );
         self.array_theory = self.fresh_array_theory();
         let analysis_profiling = self.sat.analysis_profiling();

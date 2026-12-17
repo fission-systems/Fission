@@ -1358,6 +1358,31 @@ mod tests {
         assert_eq!(refined.range(), existing.range());
         assert!(!refined.contains(6) && !refined.contains(9));
 
+        // A genuinely bit-constrained KnownBits value maps to [3, 11]. The
+        // exact intersection with Wrapped(10,5) is [3,5] union [10,11]; its
+        // circular hull [3,11] would re-introduce the excluded gap [6,9], so
+        // refinement must keep the existing wrapped range instead.
+        let mut known_zero = BitMask::ZERO;
+        known_zero.set(2, true);
+        let mut known_one = BitMask::ZERO;
+        known_one.set(0, true);
+        known_one.set(1, true);
+        let known = KnownBits::from_masks(4, known_zero, known_one).unwrap();
+        let constrained_range = RangeValue::from_known_bits(&known).unwrap();
+        assert_eq!(
+            constrained_range.range(),
+            ModularRange::Interval {
+                lower: 3,
+                upper: 11
+            }
+        );
+        assert!(existing.intersect(&constrained_range).is_none());
+        let (refined_known, refined_range) = refine_pair(Some(known), Some(existing));
+        assert_eq!(refined_known.unwrap(), known);
+        let refined_range = refined_range.unwrap();
+        assert_eq!(refined_range.range(), existing.range());
+        assert!(!refined_range.contains(6) && !refined_range.contains(9));
+
         let interval = RangeValue::from_interval(2, 8, 4).unwrap();
         let other = RangeValue::from_interval(6, 12, 4).unwrap();
         let intersection = interval.intersect(&other).unwrap();

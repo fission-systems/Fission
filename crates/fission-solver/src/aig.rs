@@ -435,10 +435,29 @@ impl AigManager {
         self.modular_affine_enabled
     }
 
-    /// Enable or disable abstract-analysis-guided adaptive lowering. Changing
-    /// the mode clears only memoized lowered bits; the canonical expression
-    /// DAG and its analysis caches are unaffected.
-    pub fn set_adaptive_lowering_enabled(&mut self, enabled: bool) {
+    /// Enable or disable abstract-analysis-guided adaptive lowering. Like
+    /// the analysis switches, the mode is fixed once this manager has interned
+    /// or lowered anything: changing it on a populated manager could reintroduce
+    /// different AIG literals alongside an existing SAT model/CNF. Returns true
+    /// when the requested mode is in force (including a no-op); construct a
+    /// fresh manager (or rebuild a `Solver`) to switch modes.
+    pub fn set_adaptive_lowering_enabled(&mut self, enabled: bool) -> bool {
+        if self.adaptive_lowering_enabled == enabled {
+            return true;
+        }
+        if !self.is_pristine() {
+            return false;
+        }
+        self.adaptive_lowering_enabled = enabled;
+        true
+    }
+
+    /// Test-only mode switch for ON/OFF miter comparisons in one manager.
+    /// Production callers must use [`Self::set_adaptive_lowering_enabled`] or a
+    /// rebuilt `Solver`: rewriting literals after CNF/model publication is not
+    /// a supported lifecycle.
+    #[doc(hidden)]
+    pub fn set_adaptive_lowering_enabled_for_tests(&mut self, enabled: bool) {
         if self.adaptive_lowering_enabled != enabled {
             self.adaptive_lowering_enabled = enabled;
             self.dag_lowered.clear();
@@ -4476,7 +4495,7 @@ mod tests {
         assert_eq!(aig.lowering_stats().known_bit_substitutions, 4);
         assert_eq!(aig.node_count(), before);
 
-        aig.set_adaptive_lowering_enabled(false);
+        aig.set_adaptive_lowering_enabled_for_tests(false);
         let mut untouched = vec![unknown; 8];
         aig.apply_adaptive_known_bits(root, &mut untouched);
         assert!(untouched.iter().all(|&bit| bit == unknown));
