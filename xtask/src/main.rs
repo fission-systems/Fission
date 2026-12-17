@@ -23,6 +23,7 @@ mod cleanup;
 mod developer;
 mod json;
 mod workspace;
+mod delivery;
 mod preflight;
 mod remote;
 mod semantic_fuzz;
@@ -107,6 +108,7 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some(command @ ("doctor" | "tidy" | "release")) => developer::dispatch(command, &args[1..]),
         Some(command @ ("deps" | "audit" | "stats" | "codegen")) => workspace::run(command, &args[1..]),
+        Some(command @ ("docs" | "dist" | "resources" | "coverage")) => delivery::run(command, &args[1..]),
         Some("bench") => bench::dispatch(&args[1..]),
         Some("preflight") => match preflight::Options::parse(&args[1..]) {
             Ok(options) => preflight::run(&options),
