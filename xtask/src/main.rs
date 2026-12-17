@@ -20,6 +20,7 @@
 
 mod bench;
 mod cleanup;
+mod delivery;
 mod json;
 mod preflight;
 mod remote;
@@ -36,6 +37,10 @@ usage: cargo xtask preflight [--fast] [--full] [--debug | --release] [--base REF
                           [--] <cargo arguments...>
        cargo xtask semantic-fuzz <run|reproduce|minimize|report|self-test> [...]
        cargo xtask bench [--list] [-p PACKAGE] [--profile PROFILE] [--repeat N] [--jobs N] [--out DIR]
+       cargo xtask docs check [--base REF | --anchors-only]
+       cargo xtask dist <plan|pack> --target TRIPLE --binary FILE --out NEW_DIR
+       cargo xtask resources <list|check|verify> [...]
+       cargo xtask coverage summary --lcov FILE --threshold PERCENT [--crate NAME] [--format text|json]
 
 preflight:
 
@@ -91,6 +96,11 @@ bench:
 Run workspace microbenchmarks and collect JSON, CSV and raw logs.
 See `cargo xtask bench --help` and docs/BENCHMARK_MICRO.md.
 
+docs / dist / resources / coverage:
+Check documentation, plan or explicitly package an existing binary, inspect
+resource pins and verify local archives, or summarize existing LCOV evidence.
+No resource installation, remote dispatch or release publication.
+
 semantic-fuzz:
 End-to-end semantic differential testing with Csmith (Linux). See
 `cargo xtask semantic-fuzz help` and docs/SEMANTIC_FUZZ.md.";
@@ -105,6 +115,9 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        Some(command @ ("docs" | "dist" | "resources" | "coverage")) => {
+            delivery::run(command, &args[1..])
+        }
         Some("preflight") => match preflight::Options::parse(&args[1..]) {
             Ok(options) => preflight::run(&options),
             Err(message) => {
