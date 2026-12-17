@@ -999,7 +999,9 @@ gap covers, not by effort.
   KnownBits-to-Range fallback sharpens bitwise operations, and one bounded
   bidirectional reduced-product pass (`REDUCED_PRODUCT_ROUNDS = 1`) refines
   cached known bits with range-derived bits and then narrows the range with the
-  refined known-bits bounds. Singleton ranges fold pure 1..=64-bit
+  refined known-bits bounds only when the circular-hull candidate stays a
+  subset of both inputs; wrapped zero-extension keeps the `[0, 2^w-1]` interval
+  hull so new high zero bits are retained. Singleton ranges fold pure 1..=64-bit
   comparisons/results to constants while preserving original width; FP/array/
   wide (>64) shapes return `None` and keep existing lowering. `AigManager`
   only allows mode changes while pristine; `Solver` rebuilds on any range-mode

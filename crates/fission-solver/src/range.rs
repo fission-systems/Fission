@@ -276,7 +276,36 @@ impl RangeValue {
         Some(true)
     }
 
-    /// Conservative intersection of two same-width ranges.
+    /// True when every concrete value in `self` is also in `other`.
+    #[must_use]
+    pub fn is_subset_of(&self, other: &Self) -> Option<bool> {
+        if self.width != other.width {
+            return None;
+        }
+        let (mine, my_count) = self.pieces();
+        let (theirs, their_count) = other.pieces();
+        if my_count == 0 {
+            return Some(true);
+        }
+        if their_count == 0 {
+            return Some(false);
+        }
+        let contained = |lower: u64, upper: u64| {
+            theirs
+                .iter()
+                .take(their_count)
+                .any(|&(other_lower, other_upper)| other_lower <= lower && upper <= other_upper)
+        };
+        Some(
+            mine.iter()
+                .take(my_count)
+                .all(|&(lower, upper)| contained(lower, upper)),
+        )
+    }
+
+    /// Intersection of two same-width ranges. Returns `None` when the exact
+    /// intersection needs more pieces than one modular range can represent
+    /// (or when no sound representable result stays a subset of both inputs).
     #[must_use]
     pub fn intersect(&self, other: &Self) -> Option<Self> {
         if self.width != other.width {
@@ -292,14 +321,20 @@ impl RangeValue {
                 let upper = a.1.min(b.1);
                 if lower <= upper {
                     if count >= list.len() {
-                        return Self::full(self.width);
+                        return None;
                     }
                     list[count] = (lower, upper);
                     count += 1;
                 }
             }
         }
-        Self::from_pieces(self.width, list, count)
+        let candidate = Self::from_pieces(self.width, list, count)?;
+        if candidate.is_subset_of(self) == Some(true) && candidate.is_subset_of(other) == Some(true)
+        {
+            Some(candidate)
+        } else {
+            None
+        }
     }
 
     #[must_use]
@@ -351,7 +386,9 @@ impl RangeValue {
             ModularRange::Empty => Self::empty(width),
             ModularRange::Full => Self::from_interval(0, width_last(self.width), width),
             ModularRange::Interval { lower, upper } => Self::from_interval(lower, upper, width),
-            ModularRange::Wrapped { lower, upper } => Self::from_wrapped(lower, upper, width),
+            // Zero-extension keeps every value below 2^self.width; the
+            // wrapped pieces' interval hull preserves those new high zero bits.
+            ModularRange::Wrapped { .. } => Self::from_interval(0, width_last(self.width), width),
         }
     }
 
@@ -1309,6 +1346,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn intersection_never_widens_the_existing_range() {
+        let existing = RangeValue::from_wrapped(10, 5, 4).unwrap();
+        let known_range = RangeValue::from_interval(3, 12, 4).unwrap();
+        assert!(existing.intersect(&known_range).is_none());
+        let (_, refined) = refine_pair(Some(known_range.to_known_bits().unwrap()), Some(existing));
+        let refined = refined.unwrap();
+        assert_eq!(refined.range(), existing.range());
+        assert!(!refined.contains(6) && !refined.contains(9));
+
+        let interval = RangeValue::from_interval(2, 8, 4).unwrap();
+        let other = RangeValue::from_interval(6, 12, 4).unwrap();
+        let intersection = interval.intersect(&other).unwrap();
+        assert_eq!(
+            intersection.range(),
+            ModularRange::Interval { lower: 6, upper: 8 }
+        );
+        assert_eq!(intersection.is_subset_of(&interval), Some(true));
+        assert_eq!(intersection.is_subset_of(&other), Some(true));
+    }
+
+    #[test]
+    fn wrapped_zero_extension_uses_the_low_interval_hull() {
+        let wrapped = RangeValue::from_wrapped(14, 1, 4).unwrap();
+        let extended = wrapped.zero_extend(8).unwrap();
+        assert_eq!(extended.width(), 8);
+        assert_eq!(
+            extended.range(),
+            ModularRange::Interval {
+                lower: 0,
+                upper: 15
+            }
+        );
+        for value in [0, 1, 14, 15] {
+            assert!(extended.contains(value));
+        }
+        assert!(!extended.contains(16));
+        assert!(!extended.contains(255));
     }
 
     #[test]
