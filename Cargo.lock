@@ -1013,6 +1013,7 @@ dependencies = [
  "fission-analysis-db",
  "fission-core",
  "fission-cspec",
+ "fission-knowledge",
  "fission-loader",
  "fission-midend-core",
  "fission-pcode-ir",

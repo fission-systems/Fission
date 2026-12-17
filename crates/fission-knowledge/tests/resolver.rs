@@ -4,6 +4,36 @@ use fission_kb::resolver::FunctionFingerprint;
 use fission_knowledge::{FKB_GENERATION_ENV, FissionKnowledge, c_consumer_context};
 
 #[test]
+fn recovers_fixture_function_layout_and_prototype() {
+    let generation = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mini-generation");
+    let knowledge = FissionKnowledge::open(&generation).unwrap();
+    let context = c_consumer_context();
+    let code: [u8; 11] = [
+        0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
+    ];
+    let matches = knowledge.identify_function_bytes(&code, &context).unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].symbol_name.as_deref(), Some("restored_fkb_name"));
+    assert!(matches[0].dataset_id.ends_with("/O2"));
+    assert!(matches[0].is_analysis_usable());
+    let resolution = knowledge
+        .resolve_type("mini_struct", &context)
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolution.kind, "struct");
+    assert_eq!(resolution.layouts[0].size, Some(16));
+    let prototype = knowledge
+        .resolve_prototype("mini_add", &context)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        prototype.layouts[0].return_type_canonical.as_deref(),
+        Some("i32")
+    );
+    assert_eq!(prototype.layouts[0].parameters.len(), 1);
+}
+
+#[test]
 fn recovers_real_zlib_function_and_types_when_generation_configured() {
     let Ok(generation) = std::env::var(FKB_GENERATION_ENV) else {
         // Optional resource: the integration check runs when a generation is provided.

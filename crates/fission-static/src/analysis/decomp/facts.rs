@@ -9,6 +9,7 @@ use fission_analysis_db::{
     SnapshotIntegrityIssue, SnapshotPublication, SymbolKind,
 };
 use fission_cspec::{infer_entry_register_param_arity, register_model_for_language};
+use fission_knowledge::FissionKnowledge;
 use fission_loader::loader::LoadedBinary;
 use fission_loader::loader::types::{
     DwarfFrameBase, DwarfFunctionInfo, InferredFieldInfo, InferredTypeInfo, PdbFunctionInfo,
@@ -581,6 +582,9 @@ impl FactStore {
     /// decompilation alike. Ambiguous code with several symbol names is left
     /// unnamed rather than guessing.
     fn ingest_functiondb_matches(&mut self, binary: &LoadedBinary) {
+        if let Some(Ok(knowledge)) = FissionKnowledge::from_env() {
+            self.ingest_fkb_matches_with_knowledge(binary, &knowledge);
+        }
         let paths = fission_core::PATHS.all_function_database_paths();
         if paths.is_empty() {
             return;
@@ -590,6 +594,58 @@ impl FactStore {
             return;
         }
         self.ingest_functiondb_matches_with_databases(binary, &databases);
+    }
+
+    fn ingest_fkb_matches_with_knowledge(
+        &mut self,
+        binary: &LoadedBinary,
+        knowledge: &FissionKnowledge,
+    ) {
+        let context = fission_knowledge::c_consumer_context();
+        let mut seen = HashSet::new();
+        let mut matches = Vec::new();
+        for function in &binary.functions {
+            if function.is_import || function.is_export || function.size == 0 {
+                continue;
+            }
+            if !seen.insert(function.address) {
+                continue;
+            }
+            if self.pdb_functions.contains_key(&function.address) {
+                continue;
+            }
+            let Ok(size) = usize::try_from(function.size) else {
+                continue;
+            };
+            let Some(bytes) = binary.view_executable_bytes(function.address, size) else {
+                continue;
+            };
+            if bytes.len() != size {
+                continue;
+            }
+            let Ok(candidates) = knowledge.identify_function_bytes(bytes, &context) else {
+                continue;
+            };
+            let mut names: Vec<String> = Vec::new();
+            for candidate in candidates {
+                if let Some(name) = candidate.symbol_name {
+                    if !names.iter().any(|existing| existing == &name) {
+                        names.push(name);
+                    }
+                }
+            }
+            if names.len() != 1 {
+                continue;
+            }
+            let chosen = &names[0];
+            if !function.name_is_generic() && function.name != *chosen {
+                continue;
+            }
+            matches.push((function.address, chosen.clone()));
+        }
+        for (address, name) in matches {
+            self.ingest_name_fact(address, name, FactProvenance::StrongFunctionDb);
+        }
     }
 
     fn ingest_functiondb_matches_with_databases(
@@ -1732,6 +1788,48 @@ mod tests {
         let mut ambiguous_store = FactStore::default();
         ambiguous_store.ingest_functiondb_matches_with_databases(&binary, &[ambiguous]);
         assert_eq!(ambiguous_store.resolved_name(0x401100), None);
+    }
+    #[test]
+    fn fkb_knowledge_restores_an_unnamed_function() {
+        let code: [u8; 11] = [
+            0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
+        ];
+        let mut bytes = vec![0xCCu8; 0x1000];
+        bytes[0x100..0x100 + code.len()].copy_from_slice(&code);
+        let mut binary = LoadedBinaryBuilder::new("fkb.bin".to_string(), DataBuffer::Heap(bytes))
+            .format("ELF")
+            .image_base(0x400000)
+            .entry_point(0x401100)
+            .arch_spec("x86:LE:64:default")
+            .is_64bit(true)
+            .add_section(SectionInfo {
+                name: ".text".to_string(),
+                virtual_address: 0x401000,
+                virtual_size: 0x1000,
+                file_offset: 0,
+                file_size: 0x1000,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .build()
+            .expect("synthetic binary");
+        binary.functions = vec![FunctionInfo {
+            address: 0x401100,
+            size: code.len() as u64,
+            kind: Some("code".to_string()),
+            ..Default::default()
+        }];
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-knowledge/tests/fixtures/mini-generation");
+        let knowledge = FissionKnowledge::open(&fixture).expect("mini FKB generation");
+        let mut store = FactStore::default();
+        store.ingest_fkb_matches_with_knowledge(&binary, &knowledge);
+        assert_eq!(store.resolved_name(0x401100), Some("restored_fkb_name"));
+        assert_eq!(
+            store.chosen_name_fact(0x401100).map(|fact| fact.provenance),
+            Some(FactProvenance::StrongFunctionDb)
+        );
     }
 
     fn inferred_type(
