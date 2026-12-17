@@ -82,11 +82,40 @@ as a required synthetic benchmark.
 Throughput, allocation and sampled-scaling rows preserve their original
 statistical meanings: for instance, static scaling reports a sample median,
 not an invented p95. Units are normalized to nanoseconds, operations/second
-and allocation counters. The runner does not yet compute a baseline diff,
-measure peak RSS, hash executables, control CPU affinity, or impose per-target
-timeouts. Do not treat command wall time as per-case latency. The existing
+and allocation counters. The runner does not yet measure peak RSS, hash executables, control CPU
+affinity, or impose per-target timeouts. Do not treat command wall time as per-case latency. The existing
 noise/repetition guidance below still applies. Run full sweeps on an
 appropriately provisioned machine, not concurrently with other heavy builds.
+
+### Validate and compare baselines
+
+```bash
+cargo xtask bench validate target/microbench/base
+cargo xtask bench diff target/microbench/base target/microbench/head --threshold 5
+```
+
+Validation requires a complete successful target/repetition matrix. It reparses
+each raw stdout log and checks normalized measurements against summary.json
+and results.csv. Missing logs, duplicate or missing runs, failed commands and
+inconsistent measurements are errors. This is a consistency check, not
+cryptographic attestation.
+
+Comparison outputs JSON with per-metric min, median and max across repetitions,
+percentage change (null for a nonzero head over a zero baseline), and a
+classification. Clean worktrees, matching profile, recorded host properties,
+toolchain, target plan, build jobs and exact case/metric sets are required.
+Reports using the optional PE corpus are rejected because corpus identity is
+not yet recorded. Matching recorded host properties do not prove identical
+machines or load.
+
+A regression/improvement candidate requires at least three repetitions per
+side, nonoverlapping observed ranges in the relevant direction, and a median
+change at or above the threshold (default 5%). A zero-to-nonzero change in an
+allocation metric has no finite percentage; nonoverlapping observations can
+still be flagged. Iteration, sample and deallocation counts are diagnostic.
+Overlapping observations are inconclusive, not evidence of equivalence.
+The diff command is informational, not a statistical significance test or a CI
+performance gate. Use repeated alternating base/head runs to confirm candidates.
 
 ## Methodology
 

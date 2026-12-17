@@ -98,13 +98,7 @@ End-to-end semantic differential testing with Csmith (Linux). See
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("bench") => match bench::Options::parse(&args[1..]) {
-            Ok(options) => bench::run(&options),
-            Err(message) => {
-                eprintln!("error: {message}\n\n{}", bench::USAGE);
-                ExitCode::from(2)
-            }
-        },
+        Some("bench") => bench::dispatch(&args[1..]),
         Some("preflight") => match preflight::Options::parse(&args[1..]) {
             Ok(options) => preflight::run(&options),
             Err(message) => {
