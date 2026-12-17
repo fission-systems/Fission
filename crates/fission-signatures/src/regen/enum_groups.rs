@@ -8,7 +8,7 @@
 //! it. An item with `autoPopulate` has no member list of its own; it takes
 //! every constant of a flat `{name: value}` table whose name starts with one of
 //! the `|`-separated prefixes of its `filter`. That table comes from
-//! `gdt_extract_enums` (a Ghidra `.gdt` archive's enum constants).
+//! `repack_signatures gdt-enums` (a Ghidra `.gdt` archive's enum constants).
 //!
 //! Python semantics kept exactly:
 //! - `parse_value`: a JSON integer passes through (`true` is 1, as `bool` is an

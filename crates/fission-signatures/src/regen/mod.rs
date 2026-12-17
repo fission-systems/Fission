@@ -3,6 +3,7 @@
 
 pub mod enum_groups;
 pub mod exports;
+pub mod gdt;
 pub mod golang;
 pub mod ordinals;
 pub mod py_json;

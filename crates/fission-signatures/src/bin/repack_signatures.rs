@@ -44,6 +44,13 @@
 //!     flat `{name: value}` table `autoPopulate` groups draw from. Runs the
 //!     self-test first and writes nothing if it fails.
 //!
+//! repack_signatures gdt-enums <archive.gdt> [--output <flat.json>] [--groups-output <groups.json>] [--self-test]
+//!     Extracts the enum constants of a Ghidra `.gdt` archive: `--output` is the
+//!     flat `{name: value}` table (what `enum-groups --constants` reads),
+//!     `--groups-output` is `{group: [{name, value}]}`. Either output (or
+//!     `--self-test`) first checks nine documented Windows constants and exits
+//!     1, writing nothing, on any mismatch.
+//!
 //! repack_signatures wdk-extract <wdk-dir> [--skip-names <file>...] --output <out.txt>
 //!     Extracts WDK prototypes from angr's `procedures/definitions/wdk/*.json`
 //!     into `name|return_type|param:type,...` text (`--output -` is stdout).
@@ -52,6 +59,7 @@
 //! ```
 
 use fission_signatures::fpk::{self, FpkReader};
+use fission_signatures::regen::gdt::{buffer_file::BufferFile, enums as gdt_enums};
 use fission_signatures::regen::{enum_groups, exports, golang, ordinals, text_pack, wdk};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -267,6 +275,41 @@ fn enum_groups_cmd(metadata: &Path, constants: Option<&Path>, output: Option<&Pa
     }
 }
 
+fn gdt_enums_cmd(gdt: &Path, output: Option<&Path>, groups_output: Option<&Path>, check: bool) {
+    let archive = std::fs::read(gdt).unwrap_or_else(|e| die(format!("{}: {e}", gdt.display())));
+    let bf =
+        BufferFile::from_gdt(&archive).unwrap_or_else(|e| die(format!("{}: {e}", gdt.display())));
+    let groups = gdt_enums::extract_enums(&bf);
+    let flat = groups.flatten();
+    eprintln!(
+        "[+] {} enums ({} with more than one member), {} distinct constants",
+        groups.len(),
+        groups.multi_member(),
+        flat.len()
+    );
+    if check || output.is_some() || groups_output.is_some() {
+        let (failures, lines) = gdt_enums::self_test(&flat);
+        for line in lines {
+            eprintln!("{line}");
+        }
+        if failures > 0 {
+            eprintln!("[!] {failures} documented constants did not match");
+            std::process::exit(1);
+        }
+    }
+    let write = |path: &Path, text: String| {
+        std::fs::write(path, text).unwrap_or_else(|e| die(format!("{}: {e}", path.display())));
+    };
+    if let Some(path) = output {
+        write(path, gdt_enums::render_flat(&flat));
+        eprintln!("[+] Wrote {} constants -> {}", flat.len(), path.display());
+    }
+    if let Some(path) = groups_output {
+        write(path, groups.render());
+        eprintln!("[+] Wrote {} groups -> {}", groups.len(), path.display());
+    }
+}
+
 fn minor_of(path: &Path) -> Option<u32> {
     let name = path.file_name()?.to_str()?;
     name.strip_prefix("go1.")?.split('.').next()?.parse().ok()
@@ -450,6 +493,31 @@ fn main() -> ExitCode {
             let output = output.unwrap_or_else(|| die("wdk-extract needs --output"));
             wdk_extract(Path::new(&args[1]), &skip, &output);
         }
+        Some("gdt-enums") if args.len() >= 2 => {
+            let (mut output, mut groups_output, mut check) = (None, None, false);
+            let mut rest = args[2..].iter();
+            while let Some(arg) = rest.next() {
+                let slot = match arg.as_str() {
+                    "--self-test" => {
+                        check = true;
+                        continue;
+                    }
+                    "--output" | "-o" => &mut output,
+                    "--groups-output" => &mut groups_output,
+                    other => die(format!("unexpected argument {other:?}")),
+                };
+                *slot = Some(
+                    rest.next()
+                        .unwrap_or_else(|| die(format!("{arg} needs a path"))),
+                );
+            }
+            gdt_enums_cmd(
+                Path::new(&args[1]),
+                output.map(Path::new),
+                groups_output.map(Path::new),
+                check,
+            );
+        }
         Some("enum-groups") if args.len() >= 3 => {
             let (mut metadata, mut constants, mut output) = (None, None, None);
             let mut rest = args[1..].iter();
@@ -474,7 +542,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]\n       repack_signatures pack-exports <symbols-dir> <out.fpk>\n       repack_signatures pack-golang <snapshot-dir> <out-dir>\n       repack_signatures wdk-extract <wdk-dir> [--skip-names <file>...] --output <out.txt>\n       repack_signatures enum-groups --metadata <enums.json> [--constants <flat-constants.json>] [--output <out.json>]"
+                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]\n       repack_signatures pack-exports <symbols-dir> <out.fpk>\n       repack_signatures pack-golang <snapshot-dir> <out-dir>\n       repack_signatures wdk-extract <wdk-dir> [--skip-names <file>...] --output <out.txt>\n       repack_signatures enum-groups --metadata <enums.json> [--constants <flat-constants.json>] [--output <out.json>]\n       repack_signatures gdt-enums <archive.gdt> [--output <flat.json>] [--groups-output <groups.json>] [--self-test]"
             );
             return ExitCode::from(2);
         }
