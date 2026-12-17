@@ -932,23 +932,34 @@ gap covers, not by effort.
   about 8.6x faster.
 - A local word-level simplifier (`src/simplify.rs`) runs inside the persistent
   hash-consed expression DAG owned by `AigManager` (`src/expr_dag.rs`): the DAG
-  stores canonical simplified nodes and raw-op aliases, so repeated lowerings
-  reuse the rewritten result without re-walking rules or cloning a tree.
-  Equal-width 1..=64-bit BV identities, constant folds, nested constants,
-  shifts, comparisons, extracts, concat and constant-condition `Ite` are
-  removed; array/FP operation nodes are never rewritten (their pure BV children
-  use the same canonical DAG). A literal-constant `Ite` skips its dead branch
-  before interning. All walks are iterative under the lowering budget's depth,
-  visit, unique-node and AIG limits, with node-id equality instead of recursive
-  structural comparison; the public `simplify_expr` materializes through a
-  bounded iterative rebuild. The same normalization runs on model evaluation,
-  so the original assertion is true in the published model. It measured about
-  10.9x p50 faster on a synthetic 8-bit constant-condition `Ite` with a dead
-  branch (`solver_check_sat_simplifiable_8bit`, 302-309 us vs 27.5-28.3 us,
+  stores canonical simplified nodes and a separately bounded alias table for
+  raw ops rewritten to them, so repeated lowerings reuse the rewritten result
+  without re-walking rules or cloning a tree. Equal-width 1..=64-bit BV
+  identities, constant folds, nested constants, shifts, comparisons, extracts,
+  concat and constant-condition `Ite` are removed; array/FP operation nodes are
+  never rewritten (their pure BV children use the same canonical DAG). Every
+  rewrite preserves the original sort and bit width: mixed-width native `Ite`
+  has the wider branch's width, and selecting a narrower branch is refused
+  rather than changing the result width or a parent `Concat` value. A
+  literal-constant (or simplified-constant) `Ite` skips its dead branch before
+  interning only when a bounded width check proves the selected branch preserves
+  the result width; otherwise both branches are interned and the full Ite is
+  lowered with zero-extension. All walks are iterative under the lowering
+  budget's depth, visit, unique-node and AIG limits, with node-id equality
+  instead of recursive structural comparison; public `simplify_expr`
+  materializes through a bounded iterative rebuild and falls back to an
+  iterative clone. `ArraySelect` AIG bits are keyed by canonical `DagNodeId` and
+  `get_array_select_bits` resolves raw expressions through canonical keys and
+  rewrite aliases, so equivalent raw index forms share model bits. The same
+  normalization runs on model evaluation, so the original assertion is true in
+  the published model. It measured about 10.9x p50 faster on a synthetic 8-bit
+  constant-condition `Ite` with a dead branch
+  (`solver_check_sat_simplifiable_8bit`, 302-309 us vs 27.5-28.8 us,
   `quick-release`, alternating runs), with existing tiny SAT/UNSAT cases
   within a few percent. The cached-lowering microbenchmark
-  `bv_lower_cached_simplifiable_8bit` measured p50 458 ns with the previous
-  tree simplifier vs 375 ns with the persistent DAG (about 1.22x faster).
+  `bv_lower_cached_simplifiable_8bit` measured p50 458-500 ns with the
+  previous tree simplifier vs 416-417 ns with the persistent DAG (about
+  1.1-1.2x faster).
 - No tactic pipeline equivalent to z3's simplifier, no word-level rewriting
   beyond that local pass and lowering, no change to the remaining 512-bit/2M-AIG
   caps, and no parallel or cube-and-conquer search; speed against z3 has not

@@ -98,6 +98,12 @@ pub struct LoweringStats {
     pub lowered_cache_hits: u64,
     /// Number of local word-level rewrites applied while interning.
     pub word_rewrite_hits: u64,
+    /// Number of raw-op interning hits served by a cached rewrite alias.
+    pub rewrite_cache_hits: u64,
+    /// Number of constant-condition `Ite` dead branches elided before
+    /// interning (not counted in `word_rewrite_hits` because no raw alias can
+    /// be formed without the dead branch node).
+    pub ite_branch_elisions: u64,
     /// Unique nodes whose sort/width was computed and memoized.
     pub width_inference_visits: u64,
     /// Distinct AIG nodes (`Var` + `And`) pushed into `self.nodes`.
@@ -198,7 +204,7 @@ pub struct AigManager {
     /// Sort recorded for each AST variable ID to catch conflicting ID/sort aliasing.
     var_sorts: HashMap<u32, Sort>,
     /// Maps ArraySelect nodes to their vector of AIG literals
-    array_select_map: HashMap<SymExpr, Vec<AigLit>>,
+    array_select_map: HashMap<DagNodeId, Vec<AigLit>>,
     /// Query/manager-local persistent hash-consed expression DAG (never shared
     /// across solvers), canonicalized by the word-level rewrite rules.
     expr_dag: ExprDag,
@@ -307,6 +313,12 @@ impl AigManager {
     #[must_use]
     pub fn dag_node_count(&self) -> usize {
         self.expr_dag.len()
+    }
+
+    /// Number of cached raw-op rewrite aliases in this manager's DAG.
+    #[must_use]
+    pub fn dag_alias_count(&self) -> usize {
+        self.expr_dag.alias_len()
     }
 
     /// Enable or disable the width-preserving modular affine normalization pilot.
@@ -423,7 +435,79 @@ impl AigManager {
     }
 
     pub fn get_array_select_bits(&self, expr: &SymExpr) -> Option<&Vec<AigLit>> {
-        self.array_select_map.get(expr)
+        if !matches!(expr, SymExpr::ArraySelect { .. }) {
+            return None;
+        }
+        let id = self.canonical_dag_id(expr)?;
+        self.array_select_map.get(&id)
+    }
+
+    /// Resolve a raw `SymExpr` to its canonical DAG node without mutating the
+    /// DAG, using only canonical keys and rewrite aliases already interned.
+    fn canonical_dag_id(&self, root: &SymExpr) -> Option<DagNodeId> {
+        struct Frame<'a> {
+            expr: &'a SymExpr,
+            next_child: u8,
+            children: [Option<DagNodeId>; 4],
+        }
+        let mut stack = vec![Frame {
+            expr: root,
+            next_child: 0,
+            children: [None, None, None, None],
+        }];
+        loop {
+            let frame = stack.last_mut()?;
+            let cur = frame.expr;
+            if frame.next_child == 0 {
+                let leaf = match cur {
+                    SymExpr::Const { val, size } => Some(DagOp::Const {
+                        val: *val,
+                        size: *size,
+                    }),
+                    SymExpr::Var { id, name, sort } => Some(DagOp::Var {
+                        id: *id,
+                        name: name.clone(),
+                        sort: sort.clone(),
+                    }),
+                    _ => None,
+                };
+                if let Some(op) = leaf {
+                    let id = self.expr_dag.lookup(&op)?;
+                    stack.pop();
+                    if let Some(parent) = stack.last_mut() {
+                        let slot = usize::from(parent.next_child.checked_sub(1)?);
+                        parent.children[slot] = Some(id);
+                    } else {
+                        return Some(id);
+                    }
+                    continue;
+                }
+            }
+            if let Some(child) = sym_child_at(cur, frame.next_child) {
+                frame.next_child += 1;
+                stack.push(Frame {
+                    expr: child,
+                    next_child: 0,
+                    children: [None, None, None, None],
+                });
+                continue;
+            }
+            let done = stack.pop()?;
+            let (op, _, _) = self.build_dag_node_fields(
+                done.expr,
+                done.children[0],
+                done.children[1],
+                done.children[2],
+                done.children[3],
+            );
+            let id = self.expr_dag.lookup(&op)?;
+            if let Some(parent) = stack.last_mut() {
+                let slot = usize::from(parent.next_child.checked_sub(1)?);
+                parent.children[slot] = Some(id);
+            } else {
+                return Some(id);
+            }
+        }
     }
 
     /// Add an AND gate, returning the literal. Applies structural hashing.
@@ -883,7 +967,7 @@ impl AigManager {
         self.aig_base = self.nodes.len();
         self.note_log.clear();
 
-        let mut select_exprs: HashMap<DagNodeId, &SymExpr> = HashMap::new();
+        let mut select_exprs: HashMap<DagNodeId, Vec<&SymExpr>> = HashMap::new();
         let root_id = match self.intern_expr_iterative(expr, &mut select_exprs) {
             Ok(id) => id,
             Err(kind) => {
@@ -919,7 +1003,7 @@ impl AigManager {
         self.dag_base = self.expr_dag.len();
         self.aig_base = self.nodes.len();
         self.note_log.clear();
-        let mut select_exprs: HashMap<DagNodeId, &SymExpr> = HashMap::new();
+        let mut select_exprs: HashMap<DagNodeId, Vec<&SymExpr>> = HashMap::new();
         self.intern_expr_iterative(expr, &mut select_exprs)
     }
 
@@ -1010,9 +1094,15 @@ impl AigManager {
         sort: Sort,
         is_pure_bv: bool,
     ) -> Result<DagNodeId, LoweringBudgetKind> {
-        if let Some(id) = self.expr_dag.lookup(&op) {
-            self.stats.dag_cache_hits += 1;
-            return Ok(id);
+        match self.expr_dag.lookup_with_alias(&op) {
+            Some((id, is_alias)) => {
+                self.stats.dag_cache_hits += 1;
+                if is_alias {
+                    self.stats.rewrite_cache_hits += 1;
+                }
+                return Ok(id);
+            }
+            None => {}
         }
         if let Some(rewrite) = crate::simplify::rewrite_dag_op(&self.expr_dag, &op) {
             self.stats.word_rewrite_hits += 1;
@@ -1100,7 +1190,7 @@ impl AigManager {
     fn intern_expr_iterative<'a>(
         &mut self,
         root: &'a SymExpr,
-        select_exprs: &mut HashMap<DagNodeId, &'a SymExpr>,
+        select_exprs: &mut HashMap<DagNodeId, Vec<&'a SymExpr>>,
     ) -> Result<DagNodeId, LoweringBudgetKind> {
         self.intern_expr_iterative_mode(root, select_exprs, true)
     }
@@ -1108,7 +1198,7 @@ impl AigManager {
     fn intern_expr_iterative_mode<'a>(
         &mut self,
         root: &'a SymExpr,
-        select_exprs: &mut HashMap<DagNodeId, &'a SymExpr>,
+        select_exprs: &mut HashMap<DagNodeId, Vec<&'a SymExpr>>,
         simplify: bool,
     ) -> Result<DagNodeId, LoweringBudgetKind> {
         struct Frame<'a> {
@@ -1222,20 +1312,37 @@ impl AigManager {
             }
 
             // A constant-condition `Ite` selects one branch. Wait for the
-            // live branch node, then skip the dead branch before interning it.
-            // If the live branch is not a 1..=64-bit BV (arrays/FP/wide terms
-            // keep the original Ite shape), replay the skipped branch.
+            // live branch node, then skip the dead branch before interning it
+            // only when the bounded width check proves the selected branch
+            // preserves the original Ite result width. If the live branch is
+            // not a pure 1..=64-bit BV, is narrower than the dead branch, or
+            // the dead branch's width is unknown, replay both branches so the
+            // original Ite lowers with the correct zero-extension.
             if simplify && matches!(cur, SymExpr::Ite { .. }) {
-                let live_is_bv = |id: DagNodeId| {
-                    matches!(
-                        self.expr_dag.node(id).sort,
-                        Sort::BitVector(width) if (1..=64).contains(&width)
-                    )
+                let live_bv_width = |id: DagNodeId| {
+                    let node = self.expr_dag.node(id);
+                    if !node.is_pure_bv {
+                        return None;
+                    }
+                    match node.sort {
+                        Sort::BitVector(width) if (1..=64).contains(&width) => Some(width),
+                        _ => None,
+                    }
+                };
+                let branch_fits_ite_width = |live: DagNodeId, dead: &SymExpr| {
+                    let Some(live_width) = live_bv_width(live) else {
+                        return false;
+                    };
+                    sym_expr_bv_width(dead).is_some_and(|dead_width| dead_width <= live_width)
                 };
                 match frame.ite_selected {
                     Some(1) if frame.next_child == 2 => {
                         if let Some(live) = frame.children[1] {
-                            if live_is_bv(live) {
+                            let dead = match cur {
+                                SymExpr::Ite { f, .. } => f.as_ref(),
+                                _ => unreachable!("Ite frame has Ite expr"),
+                            };
+                            if branch_fits_ite_width(live, dead) {
                                 frame.ite_selected = None;
                                 frame.ite_result = Some(live);
                                 frame.next_child = u8::MAX;
@@ -1246,7 +1353,11 @@ impl AigManager {
                     }
                     Some(2) if frame.next_child == 3 => {
                         if let Some(live) = frame.children[2] {
-                            if live_is_bv(live) {
+                            let dead = match cur {
+                                SymExpr::Ite { t, .. } => t.as_ref(),
+                                _ => unreachable!("Ite frame has Ite expr"),
+                            };
+                            if branch_fits_ite_width(live, dead) {
                                 frame.ite_selected = None;
                                 frame.ite_result = Some(live);
                                 frame.next_child = u8::MAX;
@@ -1277,98 +1388,7 @@ impl AigManager {
                 }
             }
 
-            let next_child_expr = match (cur, frame.next_child) {
-                (SymExpr::FpEval { mode, .. }, 0) => Some(mode.as_ref()),
-                (SymExpr::FpEval { a, .. }, 1) => Some(a.as_ref()),
-                (SymExpr::FpEval { b: Some(b), .. }, 2) => Some(b.as_ref()),
-                (SymExpr::FpEval { c: Some(c), .. }, 3) => Some(c.as_ref()),
-                (
-                    SymExpr::FNeg(a)
-                    | SymExpr::FAbs(a)
-                    | SymExpr::FSqrt(a)
-                    | SymExpr::FIsNan(a)
-                    | SymExpr::FConvert { expr: a, .. }
-                    | SymExpr::FpBitcast { expr: a, .. }
-                    | SymExpr::Extract { expr: a, .. },
-                    0,
-                ) => Some(a.as_ref()),
-                (
-                    SymExpr::Add(a, _)
-                    | SymExpr::Sub(a, _)
-                    | SymExpr::Mul(a, _)
-                    | SymExpr::Udiv(a, _)
-                    | SymExpr::Urem(a, _)
-                    | SymExpr::Sdiv(a, _)
-                    | SymExpr::Srem(a, _)
-                    | SymExpr::Smod(a, _)
-                    | SymExpr::And(a, _)
-                    | SymExpr::Or(a, _)
-                    | SymExpr::Xor(a, _)
-                    | SymExpr::Shl(a, _)
-                    | SymExpr::Lshr(a, _)
-                    | SymExpr::Ashr(a, _)
-                    | SymExpr::Eq(a, _)
-                    | SymExpr::Neq(a, _)
-                    | SymExpr::Ult(a, _)
-                    | SymExpr::Ule(a, _)
-                    | SymExpr::Slt(a, _)
-                    | SymExpr::Sle(a, _)
-                    | SymExpr::Sgt(a, _)
-                    | SymExpr::FAdd(a, _)
-                    | SymExpr::FSub(a, _)
-                    | SymExpr::FMul(a, _)
-                    | SymExpr::FDiv(a, _)
-                    | SymExpr::FEq(a, _)
-                    | SymExpr::FNeq(a, _)
-                    | SymExpr::FLt(a, _)
-                    | SymExpr::FLe(a, _)
-                    | SymExpr::Concat(a, _),
-                    0,
-                )
-                | (SymExpr::Ite { cond: a, .. }, 0)
-                | (SymExpr::ArraySelect { array: a, .. }, 0)
-                | (SymExpr::ArrayStore { array: a, .. }, 0) => Some(a.as_ref()),
-                (
-                    SymExpr::Add(_, b)
-                    | SymExpr::Sub(_, b)
-                    | SymExpr::Mul(_, b)
-                    | SymExpr::Udiv(_, b)
-                    | SymExpr::Urem(_, b)
-                    | SymExpr::Sdiv(_, b)
-                    | SymExpr::Srem(_, b)
-                    | SymExpr::Smod(_, b)
-                    | SymExpr::And(_, b)
-                    | SymExpr::Or(_, b)
-                    | SymExpr::Xor(_, b)
-                    | SymExpr::Shl(_, b)
-                    | SymExpr::Lshr(_, b)
-                    | SymExpr::Ashr(_, b)
-                    | SymExpr::Eq(_, b)
-                    | SymExpr::Neq(_, b)
-                    | SymExpr::Ult(_, b)
-                    | SymExpr::Ule(_, b)
-                    | SymExpr::Slt(_, b)
-                    | SymExpr::Sle(_, b)
-                    | SymExpr::Sgt(_, b)
-                    | SymExpr::FAdd(_, b)
-                    | SymExpr::FSub(_, b)
-                    | SymExpr::FMul(_, b)
-                    | SymExpr::FDiv(_, b)
-                    | SymExpr::FEq(_, b)
-                    | SymExpr::FNeq(_, b)
-                    | SymExpr::FLt(_, b)
-                    | SymExpr::FLe(_, b)
-                    | SymExpr::Concat(_, b),
-                    1,
-                )
-                | (SymExpr::Ite { t: b, .. }, 1)
-                | (SymExpr::ArraySelect { index: b, .. }, 1)
-                | (SymExpr::ArrayStore { index: b, .. }, 1) => Some(b.as_ref()),
-                (SymExpr::Ite { f: c, .. }, 2) | (SymExpr::ArrayStore { value: c, .. }, 2) => {
-                    Some(c.as_ref())
-                }
-                _ => None,
-            };
+            let next_child_expr = sym_child_at(cur, frame.next_child);
 
             if let Some(child_expr) = next_child_expr {
                 frame.next_child += 1;
@@ -1385,7 +1405,7 @@ impl AigManager {
 
             let done = stack.pop().expect("active frame");
             let node_id = if let Some(live) = done.ite_result {
-                self.stats.word_rewrite_hits += 1;
+                self.stats.ite_branch_elisions += 1;
                 live
             } else {
                 let c0 = done.children[0];
@@ -1396,7 +1416,7 @@ impl AigManager {
                 self.push_interned_dag_node(op, sort, pure, simplify)?
             };
             if matches!(done.expr, SymExpr::ArraySelect { .. }) {
-                select_exprs.entry(node_id).or_insert(done.expr);
+                select_exprs.entry(node_id).or_default().push(done.expr);
             }
             if let Some(parent) = stack.last_mut() {
                 let slot = (parent.next_child - 1) as usize;
@@ -1628,7 +1648,7 @@ impl AigManager {
     fn lower_dag_iterative<'a>(
         &mut self,
         root_id: DagNodeId,
-        select_exprs: &HashMap<DagNodeId, &'a SymExpr>,
+        select_exprs: &HashMap<DagNodeId, Vec<&'a SymExpr>>,
     ) -> Vec<AigLit> {
         enum Phase<'a> {
             Enter {
@@ -1953,7 +1973,7 @@ impl AigManager {
     fn finish_dag_node(
         &mut self,
         id: DagNodeId,
-        select_exprs: &HashMap<DagNodeId, &SymExpr>,
+        select_exprs: &HashMap<DagNodeId, Vec<&SymExpr>>,
     ) -> Vec<AigLit> {
         let op = self.expr_dag.node(id).op.clone();
         let bits_of =
@@ -1966,7 +1986,9 @@ impl AigManager {
 
         match op {
             DagOp::ArraySelect { array, index } => {
-                let select_expr = select_exprs.get(&id).copied();
+                let select_expr = select_exprs
+                    .get(&id)
+                    .and_then(|exprs| exprs.first().copied());
                 if let Some(sel) = select_expr {
                     let SymExpr::ArraySelect {
                         array: arr_expr,
@@ -2028,20 +2050,15 @@ impl AigManager {
                         self.note_unsupported(gap);
                     }
                 }
-                if let Some(sel) = select_expr {
-                    if let Some(bits) = self.array_select_map.get(sel) {
-                        return bits.clone();
-                    }
-                    let size = sort_bit_width(&self.expr_dag.node(id).sort).clamp(1, 64);
-                    let bits = self.fresh_bits(size as usize);
-                    if self.call_budget_exceeded.is_none() {
-                        self.array_select_map.insert(sel.clone(), bits.clone());
-                    }
-                    bits
-                } else {
-                    let size = sort_bit_width(&self.expr_dag.node(id).sort).clamp(1, 64);
-                    self.fresh_bits(size as usize)
+                if let Some(bits) = self.array_select_map.get(&id) {
+                    return bits.clone();
                 }
+                let size = sort_bit_width(&self.expr_dag.node(id).sort).clamp(1, 64);
+                let bits = self.fresh_bits(size as usize);
+                if self.call_budget_exceeded.is_none() {
+                    self.array_select_map.insert(id, bits.clone());
+                }
+                bits
             }
             DagOp::And(a, b) => {
                 let a_bits = bits_of(&self.dag_lowered, a);
@@ -2783,6 +2800,316 @@ fn const_to_bits(val: u64, size: u32) -> Vec<AigLit> {
             }
         })
         .collect()
+}
+
+/// Clone an arbitrary expression tree iteratively. Used as the bounded public
+/// simplifier fallback so a deep tree never recurses through `SymExpr::clone`.
+pub(crate) fn clone_sym_expr_iterative(root: &SymExpr) -> SymExpr {
+    struct Frame<'a> {
+        expr: &'a SymExpr,
+        next_child: u8,
+        children: [Option<Box<SymExpr>>; 4],
+    }
+    let mut stack = vec![Frame {
+        expr: root,
+        next_child: 0,
+        children: [None, None, None, None],
+    }];
+    loop {
+        let frame = stack.last_mut().expect("clone stack has a frame");
+        if let Some(child) = sym_child_at(frame.expr, frame.next_child) {
+            frame.next_child += 1;
+            stack.push(Frame {
+                expr: child,
+                next_child: 0,
+                children: [None, None, None, None],
+            });
+            continue;
+        }
+        let done = stack.pop().expect("clone stack has a frame");
+        let cloned = clone_sym_from_children(done.expr, done.children);
+        if let Some(parent) = stack.last_mut() {
+            let slot = usize::from(parent.next_child.checked_sub(1).expect("child pushed"));
+            parent.children[slot] = Some(Box::new(cloned));
+        } else {
+            return cloned;
+        }
+    }
+}
+
+fn clone_sym_from_children(expr: &SymExpr, mut kids: [Option<Box<SymExpr>>; 4]) -> SymExpr {
+    let take = |kids: &mut [Option<Box<SymExpr>>; 4], index: usize| {
+        kids[index].take().expect("child cloned before parent")
+    };
+    match expr {
+        SymExpr::Const { val, size } => SymExpr::Const {
+            val: *val,
+            size: *size,
+        },
+        SymExpr::Var { id, name, sort } => SymExpr::Var {
+            id: *id,
+            name: name.clone(),
+            sort: sort.clone(),
+        },
+        SymExpr::Add(..) => SymExpr::Add(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Sub(..) => SymExpr::Sub(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Mul(..) => SymExpr::Mul(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Udiv(..) => SymExpr::Udiv(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Urem(..) => SymExpr::Urem(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Sdiv(..) => SymExpr::Sdiv(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Srem(..) => SymExpr::Srem(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Smod(..) => SymExpr::Smod(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::And(..) => SymExpr::And(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Or(..) => SymExpr::Or(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Xor(..) => SymExpr::Xor(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Shl(..) => SymExpr::Shl(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Lshr(..) => SymExpr::Lshr(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Ashr(..) => SymExpr::Ashr(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Eq(..) => SymExpr::Eq(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Neq(..) => SymExpr::Neq(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Ult(..) => SymExpr::Ult(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Ule(..) => SymExpr::Ule(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Slt(..) => SymExpr::Slt(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Sle(..) => SymExpr::Sle(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::Sgt(..) => SymExpr::Sgt(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::FAdd(..) => SymExpr::FAdd(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::FSub(..) => SymExpr::FSub(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::FMul(..) => SymExpr::FMul(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::FDiv(..) => SymExpr::FDiv(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::FNeg(..) => SymExpr::FNeg(take(&mut kids, 0)),
+        SymExpr::FAbs(..) => SymExpr::FAbs(take(&mut kids, 0)),
+        SymExpr::FSqrt(..) => SymExpr::FSqrt(take(&mut kids, 0)),
+        SymExpr::FEq(..) => SymExpr::FEq(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::FNeq(..) => SymExpr::FNeq(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::FLt(..) => SymExpr::FLt(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::FLe(..) => SymExpr::FLe(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::FIsNan(..) => SymExpr::FIsNan(take(&mut kids, 0)),
+        SymExpr::FConvert { conversion, .. } => SymExpr::FConvert {
+            expr: take(&mut kids, 0),
+            conversion: *conversion,
+        },
+        SymExpr::FpEval { op, flags, .. } => SymExpr::FpEval {
+            op: *op,
+            mode: take(&mut kids, 0),
+            a: take(&mut kids, 1),
+            b: kids[2].take(),
+            c: kids[3].take(),
+            flags: *flags,
+        },
+        SymExpr::FpBitcast { to_float, .. } => SymExpr::FpBitcast {
+            expr: take(&mut kids, 0),
+            to_float: *to_float,
+        },
+        SymExpr::Ite { .. } => SymExpr::Ite {
+            cond: take(&mut kids, 0),
+            t: take(&mut kids, 1),
+            f: take(&mut kids, 2),
+        },
+        SymExpr::Extract { lsb, size, .. } => SymExpr::Extract {
+            expr: take(&mut kids, 0),
+            lsb: *lsb,
+            size: *size,
+        },
+        SymExpr::Concat(..) => SymExpr::Concat(take(&mut kids, 0), take(&mut kids, 1)),
+        SymExpr::ArraySelect { .. } => SymExpr::ArraySelect {
+            array: take(&mut kids, 0),
+            index: take(&mut kids, 1),
+        },
+        SymExpr::ArrayStore { .. } => SymExpr::ArrayStore {
+            array: take(&mut kids, 0),
+            index: take(&mut kids, 1),
+            value: take(&mut kids, 2),
+        },
+    }
+}
+
+fn sym_child_at<'a>(expr: &'a SymExpr, index: u8) -> Option<&'a SymExpr> {
+    match (expr, index) {
+        (SymExpr::FpEval { mode, .. }, 0) => Some(mode.as_ref()),
+        (SymExpr::FpEval { a, .. }, 1) => Some(a.as_ref()),
+        (SymExpr::FpEval { b: Some(b), .. }, 2) => Some(b.as_ref()),
+        (SymExpr::FpEval { c: Some(c), .. }, 3) => Some(c.as_ref()),
+        (
+            SymExpr::FNeg(a)
+            | SymExpr::FAbs(a)
+            | SymExpr::FSqrt(a)
+            | SymExpr::FIsNan(a)
+            | SymExpr::FConvert { expr: a, .. }
+            | SymExpr::FpBitcast { expr: a, .. }
+            | SymExpr::Extract { expr: a, .. },
+            0,
+        ) => Some(a.as_ref()),
+        (
+            SymExpr::Add(a, _)
+            | SymExpr::Sub(a, _)
+            | SymExpr::Mul(a, _)
+            | SymExpr::Udiv(a, _)
+            | SymExpr::Urem(a, _)
+            | SymExpr::Sdiv(a, _)
+            | SymExpr::Srem(a, _)
+            | SymExpr::Smod(a, _)
+            | SymExpr::And(a, _)
+            | SymExpr::Or(a, _)
+            | SymExpr::Xor(a, _)
+            | SymExpr::Shl(a, _)
+            | SymExpr::Lshr(a, _)
+            | SymExpr::Ashr(a, _)
+            | SymExpr::Eq(a, _)
+            | SymExpr::Neq(a, _)
+            | SymExpr::Ult(a, _)
+            | SymExpr::Ule(a, _)
+            | SymExpr::Slt(a, _)
+            | SymExpr::Sle(a, _)
+            | SymExpr::Sgt(a, _)
+            | SymExpr::FAdd(a, _)
+            | SymExpr::FSub(a, _)
+            | SymExpr::FMul(a, _)
+            | SymExpr::FDiv(a, _)
+            | SymExpr::FEq(a, _)
+            | SymExpr::FNeq(a, _)
+            | SymExpr::FLt(a, _)
+            | SymExpr::FLe(a, _)
+            | SymExpr::Concat(a, _),
+            0,
+        )
+        | (SymExpr::Ite { cond: a, .. }, 0)
+        | (SymExpr::ArraySelect { array: a, .. }, 0)
+        | (SymExpr::ArrayStore { array: a, .. }, 0) => Some(a.as_ref()),
+        (
+            SymExpr::Add(_, b)
+            | SymExpr::Sub(_, b)
+            | SymExpr::Mul(_, b)
+            | SymExpr::Udiv(_, b)
+            | SymExpr::Urem(_, b)
+            | SymExpr::Sdiv(_, b)
+            | SymExpr::Srem(_, b)
+            | SymExpr::Smod(_, b)
+            | SymExpr::And(_, b)
+            | SymExpr::Or(_, b)
+            | SymExpr::Xor(_, b)
+            | SymExpr::Shl(_, b)
+            | SymExpr::Lshr(_, b)
+            | SymExpr::Ashr(_, b)
+            | SymExpr::Eq(_, b)
+            | SymExpr::Neq(_, b)
+            | SymExpr::Ult(_, b)
+            | SymExpr::Ule(_, b)
+            | SymExpr::Slt(_, b)
+            | SymExpr::Sle(_, b)
+            | SymExpr::Sgt(_, b)
+            | SymExpr::FAdd(_, b)
+            | SymExpr::FSub(_, b)
+            | SymExpr::FMul(_, b)
+            | SymExpr::FDiv(_, b)
+            | SymExpr::FEq(_, b)
+            | SymExpr::FNeq(_, b)
+            | SymExpr::FLt(_, b)
+            | SymExpr::FLe(_, b)
+            | SymExpr::Concat(_, b),
+            1,
+        )
+        | (SymExpr::Ite { t: b, .. }, 1)
+        | (SymExpr::ArraySelect { index: b, .. }, 1)
+        | (SymExpr::ArrayStore { index: b, .. }, 1) => Some(b.as_ref()),
+        (SymExpr::Ite { f: c, .. }, 2) | (SymExpr::ArrayStore { value: c, .. }, 2) => {
+            Some(c.as_ref())
+        }
+        _ => None,
+    }
+}
+
+/// Iterative width estimate for a native `SymExpr` branch, used only to
+/// decide whether selecting a constant `Ite`'s live branch preserves the
+/// original result width without traversing a dead branch recursively.
+/// Returns `None` for shapes whose width cannot be established quickly.
+fn sym_expr_bv_width(root: &SymExpr) -> Option<u32> {
+    const MAX_SCAN_VISITS: usize = 4096;
+    enum Task<'a> {
+        Visit(&'a SymExpr),
+        Max,
+        Sum,
+        IteMax,
+    }
+    let mut tasks = vec![Task::Visit(root)];
+    let mut values: Vec<u32> = Vec::new();
+    let mut visits = 0usize;
+    while let Some(task) = tasks.pop() {
+        match task {
+            Task::Visit(cur) => {
+                visits += 1;
+                if visits > MAX_SCAN_VISITS {
+                    return None;
+                }
+                match cur {
+                    SymExpr::Const { size, .. } => values.push(*size),
+                    SymExpr::Var {
+                        sort: Sort::BitVector(width),
+                        ..
+                    } => values.push(*width),
+                    SymExpr::Extract { size, .. } => values.push(*size),
+                    SymExpr::Eq(..)
+                    | SymExpr::Neq(..)
+                    | SymExpr::Ult(..)
+                    | SymExpr::Ule(..)
+                    | SymExpr::Slt(..)
+                    | SymExpr::Sle(..)
+                    | SymExpr::Sgt(..)
+                    | SymExpr::FEq(..)
+                    | SymExpr::FNeq(..)
+                    | SymExpr::FLt(..)
+                    | SymExpr::FLe(..)
+                    | SymExpr::FIsNan(..) => values.push(1),
+                    SymExpr::Add(a, b)
+                    | SymExpr::Sub(a, b)
+                    | SymExpr::Mul(a, b)
+                    | SymExpr::Udiv(a, b)
+                    | SymExpr::Urem(a, b)
+                    | SymExpr::And(a, b)
+                    | SymExpr::Or(a, b)
+                    | SymExpr::Xor(a, b) => {
+                        tasks.push(Task::Max);
+                        tasks.push(Task::Visit(b.as_ref()));
+                        tasks.push(Task::Visit(a.as_ref()));
+                    }
+                    SymExpr::Sdiv(a, _)
+                    | SymExpr::Srem(a, _)
+                    | SymExpr::Smod(a, _)
+                    | SymExpr::Shl(a, _)
+                    | SymExpr::Lshr(a, _)
+                    | SymExpr::Ashr(a, _) => {
+                        tasks.push(Task::Visit(a.as_ref()));
+                    }
+                    SymExpr::Concat(a, b) => {
+                        tasks.push(Task::Sum);
+                        tasks.push(Task::Visit(b.as_ref()));
+                        tasks.push(Task::Visit(a.as_ref()));
+                    }
+                    SymExpr::Ite { t, f, .. } => {
+                        tasks.push(Task::IteMax);
+                        tasks.push(Task::Visit(f.as_ref()));
+                        tasks.push(Task::Visit(t.as_ref()));
+                    }
+                    _ => return None,
+                }
+            }
+            Task::Max => {
+                let b = values.pop()?;
+                let a = values.pop()?;
+                values.push(a.max(b));
+            }
+            Task::Sum => {
+                let b = values.pop()?;
+                let a = values.pop()?;
+                values.push(a.checked_add(b)?);
+            }
+            Task::IteMax => {
+                let f = values.pop()?;
+                let t = values.pop()?;
+                values.push(t.max(f));
+            }
+        }
+    }
+    values.pop()
 }
 
 fn dag_child_at(op: &DagOp, index: u8) -> Option<DagNodeId> {

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use fission_solver::aig::AigManager;
 use fission_solver::simplify::simplify_expr;
-use fission_solver::{ModelValue, SatResult, Solver, SymExpr};
+use fission_solver::{ModelValue, SatResult, Solver, Sort, SymExpr};
 
 fn c(val: u64, size: u32) -> SymExpr {
     SymExpr::Const { val, size }
@@ -588,20 +588,28 @@ fn persistent_dag_reuses_canonical_rewrites_across_lowerings() {
     let stats = aig.lowering_stats();
     assert!(stats.word_rewrite_hits > 0);
     let nodes = aig.dag_node_count();
+    let aliases = aig.dag_alias_count();
+    assert!(aliases > 0);
     let unique = stats.unique_subexpressions;
     let rewrites = stats.word_rewrite_hits;
     let hits = stats.dag_cache_hits;
+    let rewrite_hits = stats.rewrite_cache_hits;
 
     let second = aig.lower_expr(&expr);
     assert_eq!(second, first);
     let stats = aig.lowering_stats();
     assert_eq!(aig.dag_node_count(), nodes);
+    assert_eq!(aig.dag_alias_count(), aliases);
     assert_eq!(stats.unique_subexpressions, unique);
     assert_eq!(
         stats.word_rewrite_hits, rewrites,
         "the cached raw alias must skip the rule on a second lowering"
     );
     assert!(stats.dag_cache_hits > hits);
+    assert!(
+        stats.rewrite_cache_hits > rewrite_hits,
+        "the second lowering must report the raw rewrite alias hit"
+    );
 
     // The canonical result is already in the same DAG; lowering it directly
     // adds no node and runs no rule.
@@ -646,13 +654,28 @@ fn a_literal_constant_ite_skips_dead_branch_interning() {
         plain.dag_node_count() + 1,
         "only the constant condition node is extra; the dead branch must not be interned"
     );
-    assert!(with_ite.lowering_stats().word_rewrite_hits > 0);
+    let first_stats = with_ite.lowering_stats();
+    assert!(first_stats.ite_branch_elisions > 0);
+    let _ = with_ite.lower_expr(&ite);
+    let second_stats = with_ite.lowering_stats();
+    assert_eq!(
+        second_stats.word_rewrite_hits, first_stats.word_rewrite_hits,
+        "early branch elision is not a cached rewrite-rule hit"
+    );
+    assert!(
+        second_stats.ite_branch_elisions > first_stats.ite_branch_elisions,
+        "a repeated early-selected Ite counts another branch elision"
+    );
+    assert_eq!(
+        second_stats.rewrite_cache_hits, first_stats.rewrite_cache_hits,
+        "the early-selected Ite does not create a raw rewrite alias"
+    );
 
     // A condition that simplifies to a constant also selects the live branch
     // without interning the dead branch.
     let p = SymExpr::new_var("p", 1);
     let simplified_cond_ite = SymExpr::Ite {
-        cond: Box::new(SymExpr::Xor(Box::new(p.clone()), Box::new(p))),
+        cond: Box::new(SymExpr::Xor(Box::new(p.clone()), Box::new(p.clone()))),
         t: Box::new(dead),
         f: Box::new(live),
     };
@@ -714,7 +737,132 @@ fn simplified_expressions_reach_aig_lowering() {
             .bv_theory()
             .aig
             .lowering_stats()
-            .word_rewrite_hits
+            .ite_branch_elisions
             > 0
     );
+}
+
+#[test]
+fn mixed_width_ite_rewrites_preserve_the_original_result_width() {
+    // Native Ite branches may differ in width: the result is the wider
+    // branch's width, zero-extending the narrower branch.
+    let false_selects_narrow = SymExpr::Ite {
+        cond: Box::new(c(0, 1)),
+        t: Box::new(c(0, 8)),
+        f: Box::new(c(1, 4)),
+    };
+    assert_eq!(
+        simplify_expr(&false_selects_narrow).get_sort(),
+        Sort::BitVector(8)
+    );
+    let mut aig = AigManager::new();
+    assert_eq!(aig.lower_expr(&false_selects_narrow).len(), 8);
+
+    // concat(0xA, ite(false, 0:8, 1:4)) is 0xA01 (12 bits), not 0xA1 (8 bits).
+    let concat = SymExpr::Concat(Box::new(c(0xa, 4)), Box::new(false_selects_narrow.clone()));
+    let mut solver = Solver::new();
+    solver.assert(SymExpr::Eq(
+        Box::new(concat.clone()),
+        Box::new(c(0xa01, 12)),
+    ));
+    assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
+    let mut solver = Solver::new();
+    solver.assert(SymExpr::Eq(Box::new(concat.clone()), Box::new(c(0xa1, 12))));
+    assert_eq!(solver.check_sat().unwrap(), SatResult::Unsat);
+
+    // Selecting the wider branch is width-preserving and may still fold.
+    let true_selects_wide = SymExpr::Ite {
+        cond: Box::new(c(1, 1)),
+        t: Box::new(c(1, 8)),
+        f: Box::new(c(0, 4)),
+    };
+    assert_eq!(simplify_expr(&true_selects_wide), c(1, 8));
+
+    // The branch that becomes constant through simplification follows the
+    // same width-preserving rule.
+    let p = SymExpr::new_var("p", 1);
+    let simplified_cond = SymExpr::Ite {
+        cond: Box::new(SymExpr::Xor(Box::new(p.clone()), Box::new(p.clone()))),
+        t: Box::new(c(0, 8)),
+        f: Box::new(c(1, 4)),
+    };
+    let simplified = simplify_expr(&simplified_cond);
+    assert_eq!(simplified.get_sort(), Sort::BitVector(8));
+    let mixed_concat = SymExpr::Concat(Box::new(c(0xa, 4)), Box::new(simplified_cond));
+    let mut solver = Solver::new();
+    solver.assert(SymExpr::Eq(Box::new(mixed_concat), Box::new(c(0xa01, 12))));
+    assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
+
+    let simplified_cond_wide_live = SymExpr::Ite {
+        cond: Box::new(SymExpr::Xor(Box::new(p.clone()), Box::new(p.clone()))),
+        t: Box::new(c(0, 4)),
+        f: Box::new(c(1, 8)),
+    };
+    assert_eq!(simplify_expr(&simplified_cond_wide_live), c(1, 8));
+
+    // A nonconstant condition with mixed-width branches keeps the full Ite
+    // and its maximal branch width.
+    let symbolic = SymExpr::Ite {
+        cond: Box::new(p),
+        t: Box::new(c(0, 8)),
+        f: Box::new(c(1, 4)),
+    };
+    assert_eq!(simplify_expr(&symbolic).get_sort(), Sort::BitVector(8));
+}
+
+#[test]
+fn canonical_array_select_bits_are_shared_by_equivalent_raw_expressions() {
+    let mem = SymExpr::new_array_var("mem", 8, 8);
+    let x = SymExpr::new_var("x", 8);
+    let raw_select = SymExpr::ArraySelect {
+        array: Box::new(mem.clone()),
+        index: Box::new(SymExpr::Add(Box::new(x.clone()), Box::new(c(0, 8)))),
+    };
+    let simple_select = SymExpr::ArraySelect {
+        array: Box::new(mem),
+        index: Box::new(x),
+    };
+
+    for (first, second) in [(&raw_select, &simple_select), (&simple_select, &raw_select)] {
+        let mut aig = AigManager::new();
+        let first_bits = aig.lower_expr(first);
+        let second_bits = aig.lower_expr(second);
+        assert_eq!(first_bits, second_bits);
+        assert_eq!(aig.get_array_select_bits(first), Some(&first_bits));
+        assert_eq!(aig.get_array_select_bits(second), Some(&second_bits));
+    }
+
+    // Model extraction resolves both raw registered selects to the shared
+    // canonical AIG bits.
+    let mut solver = Solver::new();
+    let raw_id = solver.register_node(raw_select.clone());
+    let simple_id = solver.register_node(simple_select.clone());
+    solver.assert(SymExpr::Eq(Box::new(simple_select), Box::new(c(42, 8))));
+    solver.assert(SymExpr::Eq(Box::new(raw_select), Box::new(c(42, 8))));
+    assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
+    assert_eq!(solver.get_value(simple_id), Some(42));
+    assert_eq!(solver.get_value(raw_id), Some(42));
+}
+
+#[test]
+fn simplify_expr_fallback_clones_deep_trees_iteratively() {
+    std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(|| {
+            let mut deep = SymExpr::new_var("v", 8);
+            for _ in 0..2050 {
+                deep = SymExpr::Extract {
+                    expr: Box::new(deep),
+                    lsb: 0,
+                    size: 8,
+                };
+            }
+            let result = simplify_expr(&deep);
+            assert_eq!(result.get_bit_width(), 8);
+            drop(result);
+            drop(deep);
+        })
+        .expect("spawn small-stack thread")
+        .join()
+        .expect("iterative fallback clone must stay within a small stack");
 }

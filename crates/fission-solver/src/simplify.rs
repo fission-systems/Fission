@@ -61,8 +61,8 @@ pub fn simplify_expr(expr: &crate::ast::SymExpr) -> crate::ast::SymExpr {
     match aig.intern_simplified_root(expr) {
         Ok(root) => aig
             .materialize_dag_root(root)
-            .unwrap_or_else(|| expr.clone()),
-        Err(_) => expr.clone(),
+            .unwrap_or_else(|| crate::aig::clone_sym_expr_iterative(expr)),
+        Err(_) => crate::aig::clone_sym_expr_iterative(expr),
     }
 }
 
@@ -593,12 +593,23 @@ pub(crate) fn rewrite_dag_op(dag: &ExprDag, op: &DagOp) -> Option<Rewrite> {
             if !width_is(dag, cond, 1) {
                 return None;
             }
-            if let Some(bit) = const_value(dag, cond, 1) {
-                let live = if bit & 1 == 1 { t } else { f };
-                return pure_width(dag, live).map(|_| Rewrite::Existing(live));
-            }
             let tw = pure_width(dag, t)?;
             let fw = pure_width(dag, f)?;
+            if let Some(bit) = const_value(dag, cond, 1) {
+                // Native Ite branches may differ in width; the result is the
+                // wider branch's width. Selecting the wider (or equal-width)
+                // live branch preserves the original sort and bits, while a
+                // narrower live branch would need an explicit zero-extension.
+                let (live, live_width, other_width) = if bit & 1 == 1 {
+                    (t, tw, fw)
+                } else {
+                    (f, fw, tw)
+                };
+                if live_width < other_width {
+                    return None;
+                }
+                return Some(Rewrite::Existing(live));
+            }
             if tw != fw {
                 return None;
             }

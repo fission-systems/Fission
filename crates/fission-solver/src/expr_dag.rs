@@ -1,15 +1,21 @@
 //! Persistent hash-consed expression DAG shared by word-level simplification
 //! and AIG lowering.
 //!
-//! The DAG stores canonical simplified nodes; `canonical` also maps raw
-//! operand keys that were rewritten to an existing node id, so repeated
-//! lowerings do not re-run rewrite rules on the same tree shape. Node ids are
-//! local to one [`ExprDag`] and children always precede their parents.
+//! The DAG stores canonical simplified nodes. Raw operand keys that were
+//! rewritten are kept in a separately bounded alias table, so repeated
+//! lowerings reuse the canonical result without re-running rewrite rules. Node
+//! ids are local to one [`ExprDag`] and children always precede their parents.
 
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
 use crate::ast::Sort;
 use crate::validate::{DagNodeId, DagOp};
+
+/// Default bound on cached raw-op rewrite aliases in one manager. Canonical
+/// nodes remain valid if the bound is reached; new aliases are simply not
+/// cached, so the memory cost stays bounded without changing semantics.
+pub(crate) const DEFAULT_MAX_DAG_ALIASES: usize = 250_000;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ExprDagNode {
@@ -20,12 +26,26 @@ pub(crate) struct ExprDagNode {
 
 /// Query/manager-local, hash-consed expression DAG. It is never shared across
 /// solvers; ids are only meaningful with the originating DAG.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct ExprDag {
     nodes: Vec<ExprDagNode>,
-    /// Canonical node op keys, plus aliases from raw ops that were rewritten
-    /// to a different canonical node id.
+    /// Canonical node op keys (one per node).
     canonical: HashMap<DagOp, DagNodeId>,
+    /// Raw ops that rewrote to a different canonical node, bounded by
+    /// `alias_limit`. Stopping alias insertion only loses a cache entry.
+    aliases: HashMap<DagOp, DagNodeId>,
+    alias_limit: usize,
+}
+
+impl Default for ExprDag {
+    fn default() -> Self {
+        Self {
+            nodes: Vec::new(),
+            canonical: HashMap::new(),
+            aliases: HashMap::new(),
+            alias_limit: DEFAULT_MAX_DAG_ALIASES,
+        }
+    }
 }
 
 impl ExprDag {
@@ -33,8 +53,20 @@ impl ExprDag {
         Self::default()
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_alias_limit(alias_limit: usize) -> Self {
+        Self {
+            alias_limit,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.nodes.len()
+    }
+
+    pub(crate) fn alias_len(&self) -> usize {
+        self.aliases.len()
     }
 
     pub(crate) fn node(&self, id: DagNodeId) -> &ExprDagNode {
@@ -46,7 +78,19 @@ impl ExprDag {
     }
 
     pub(crate) fn lookup(&self, op: &DagOp) -> Option<DagNodeId> {
-        self.canonical.get(op).copied()
+        self.canonical
+            .get(op)
+            .or_else(|| self.aliases.get(op))
+            .copied()
+    }
+
+    /// Like [`Self::lookup`], also reporting whether the hit came from a raw
+    /// rewrite alias rather than a canonical node key.
+    pub(crate) fn lookup_with_alias(&self, op: &DagOp) -> Option<(DagNodeId, bool)> {
+        if let Some(id) = self.canonical.get(op) {
+            return Some((*id, false));
+        }
+        self.aliases.get(op).map(|id| (*id, true))
     }
 
     /// Insert a canonical node. Returns `None` if the id space would wrap past
@@ -66,7 +110,49 @@ impl ExprDag {
     }
 
     /// Record that `raw` is equivalent to the already-canonical `result`.
-    pub(crate) fn alias(&mut self, raw: DagOp, result: DagNodeId) {
-        self.canonical.entry(raw).or_insert(result);
+    /// Returns false when the alias is already present, the key is canonical,
+    /// or the alias table is at its configured bound.
+    pub(crate) fn alias(&mut self, raw: DagOp, result: DagNodeId) -> bool {
+        if self.aliases.len() >= self.alias_limit || self.canonical.contains_key(&raw) {
+            return false;
+        }
+        match self.aliases.entry(raw) {
+            Entry::Vacant(slot) => {
+                slot.insert(result);
+                true
+            }
+            Entry::Occupied(_) => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aliases_are_bounded_and_do_not_hide_canonical_nodes() {
+        let mut dag = ExprDag::with_alias_limit(2);
+        let x = dag
+            .insert(DagOp::Const { val: 1, size: 8 }, Sort::BitVector(8), true)
+            .expect("fits");
+        let raw = |n| DagOp::Const { val: n, size: 8 };
+        assert!(dag.alias(raw(10), x));
+        assert!(dag.alias(raw(11), x));
+        assert!(!dag.alias(raw(12), x), "the alias table is full");
+        assert_eq!(dag.alias_len(), 2);
+        assert_eq!(dag.lookup_with_alias(&raw(10)), Some((x, true)));
+        assert_eq!(
+            dag.lookup_with_alias(&DagOp::Const { val: 1, size: 8 }),
+            Some((x, false))
+        );
+
+        let y = dag
+            .insert(DagOp::Const { val: 2, size: 8 }, Sort::BitVector(8), true)
+            .expect("fits");
+        assert_eq!(
+            dag.lookup_with_alias(&DagOp::Const { val: 2, size: 8 }),
+            Some((y, false))
+        );
     }
 }
