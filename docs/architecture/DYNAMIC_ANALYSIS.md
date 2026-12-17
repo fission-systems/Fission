@@ -285,14 +285,17 @@ pub struct SimulationManager {
   to eight bytes, SUBPIECE or PIECE builds the slice or join it reads
   (`Extract`/`Concat`), and a shift count wider than the value saturates at
   the value's width. A byte's slice is found from its place in the run of
-  bytes sharing its node. The interpreter keeps that place right: a copy,
-  store, vector LOAD or vector ZEXT that starts inside a value, or would join
-  a run of the same value next to it, writes those bytes as 8-bit slices,
-  and a run that crosses the end of an op's output or a store's target is
-  split into slices before the write. A write made outside the interpreter
-  (an HLE call or a syscall writing part of a value) does not split the run,
-  so the bytes after it can still be read as the wrong slice; a per-byte
-  (node, index) record would make that exact too.
+  bytes sharing its node, counted modulo the value's size. The interpreter
+  keeps that place right: a copy, store or load that would land a value's
+  bytes out of phase with a run of the same node next to them (`AH` out of
+  RAX, `movdqu xmm0, [m+4]`, two stores of one value four bytes apart)
+  writes them as 8-bit slices, an aligned move (`mov rcx, rax`) keeps the
+  node, and a run right after an op's output or a store's target that the
+  write moved gets the slices it had (`mov al, 5`, then `AH`). A symbolic
+  pointer or branch target is the operand's whole value, built from its
+  bytes, not byte 0's node. Not covered: writes made outside an op's output
+  (HLE calls, syscalls, the x87 status word) do not fix the run after them,
+  and runs longer than 64 bytes are counted only that far.
 - String HLE (`strcmp`, `strncmp`, `memcmp`, `strlen`) builds symbolic return
   expressions when shadow is present; `strcpy`/`strcat`/`memcpy` already copy
   per-byte shadow.
