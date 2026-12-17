@@ -1,6 +1,7 @@
 //! Regenerating the packed resources under `crates/fission-resources/data/`
 //! from their source inputs (ADR 0022 step 4). One module per script family.
 
+pub mod exports;
 pub mod ordinals;
 pub mod py_json;
 pub mod text_pack;
