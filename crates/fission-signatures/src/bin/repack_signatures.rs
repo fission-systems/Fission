@@ -51,6 +51,16 @@
 //!     `--self-test`) first checks nine documented Windows constants and exits
 //!     1, writing nothing, on any mismatch.
 //!
+//! repack_signatures gdt-structs <archive.gdt> [--output <structures.json>]
+//!     Extracts the struct layouts of a Ghidra `.gdt` archive as `structures.json`
+//!     records (`--output -` or none is stdout). One archive has one pointer
+//!     width, so each record repeats it in `size_32` and `size_64`.
+//!
+//! repack_signatures merge-struct-widths <32-bit.json> <64-bit.json> [--output <out.json>]
+//!     Merges a 32-bit and a 64-bit `gdt-structs` extraction into one dual-width
+//!     file, keeping the structs and fields both describe (for example
+//!     `generic_clib` + `generic_clib_64`, or `windows_vs12_32` + `windows_vs12_64`).
+//!
 //! repack_signatures wdk-extract <wdk-dir> [--skip-names <file>...] --output <out.txt>
 //!     Extracts WDK prototypes from angr's `procedures/definitions/wdk/*.json`
 //!     into `name|return_type|param:type,...` text (`--output -` is stdout).
@@ -59,8 +69,9 @@
 //! ```
 
 use fission_signatures::fpk::{self, FpkReader};
-use fission_signatures::regen::gdt::{buffer_file::BufferFile, enums as gdt_enums};
+use fission_signatures::regen::gdt::{buffer_file::BufferFile, enums as gdt_enums, structs};
 use fission_signatures::regen::{enum_groups, exports, golang, ordinals, text_pack, wdk};
+use fission_signatures::regen::{struct_layout, struct_merge};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -272,6 +283,49 @@ fn enum_groups_cmd(metadata: &Path, constants: Option<&Path>, output: Option<&Pa
         let text = table.render().unwrap_or_else(|e| die(e));
         std::fs::write(output, text).unwrap_or_else(|e| die(format!("{}: {e}", output.display())));
         eprintln!("[+] Wrote {}", output.display());
+    }
+}
+
+fn gdt_structs_cmd(gdt: &Path, output: Option<&Path>) {
+    let archive = std::fs::read(gdt).unwrap_or_else(|e| die(format!("{}: {e}", gdt.display())));
+    let bf =
+        BufferFile::from_gdt(&archive).unwrap_or_else(|e| die(format!("{}: {e}", gdt.display())));
+    let layouts = structs::extract(&bf);
+    let text = struct_layout::render(&layouts);
+    match output {
+        None => println!("{text}"),
+        Some(path) if path == Path::new("-") => println!("{text}"),
+        Some(path) => {
+            std::fs::write(path, text + "\n")
+                .unwrap_or_else(|e| die(format!("{}: {e}", path.display())));
+            eprintln!("Wrote {} structs -> {}", layouts.len(), path.display());
+        }
+    }
+}
+
+fn merge_struct_widths_cmd(json_32: &Path, json_64: &Path, output: Option<&Path>) {
+    let load = |path: &Path| {
+        let text = std::fs::read_to_string(path)
+            .unwrap_or_else(|e| die(format!("{}: {e}", path.display())));
+        struct_layout::parse(&text).unwrap_or_else(|e| die(format!("{}: {e}", path.display())))
+    };
+    let (a32, a64) = (load(json_32), load(json_64));
+    let (merged, skipped) = struct_merge::merge_counted(&a32, &a64);
+    if skipped > 0 {
+        eprintln!("[+] skipped {skipped} structs with mismatched field sets between widths");
+    }
+    let text = struct_layout::render(&merged);
+    match output {
+        None => println!("{text}"),
+        Some(path) if path == Path::new("-") => println!("{text}"),
+        Some(path) => {
+            std::fs::write(path, text).unwrap_or_else(|e| die(format!("{}: {e}", path.display())));
+            eprintln!(
+                "Wrote {} dual-width structs -> {}",
+                merged.len(),
+                path.display()
+            );
+        }
     }
 }
 
@@ -518,6 +572,42 @@ fn main() -> ExitCode {
                 check,
             );
         }
+        Some("gdt-structs") if args.len() >= 2 => {
+            let mut output = None;
+            let mut rest = args[2..].iter();
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--output" | "-o" => {
+                        output = Some(
+                            rest.next()
+                                .unwrap_or_else(|| die(format!("{arg} needs a path"))),
+                        );
+                    }
+                    other => die(format!("unexpected argument {other:?}")),
+                }
+            }
+            gdt_structs_cmd(Path::new(&args[1]), output.map(Path::new));
+        }
+        Some("merge-struct-widths") if args.len() >= 3 => {
+            let mut output = None;
+            let mut rest = args[3..].iter();
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--output" | "-o" => {
+                        output = Some(
+                            rest.next()
+                                .unwrap_or_else(|| die(format!("{arg} needs a path"))),
+                        );
+                    }
+                    other => die(format!("unexpected argument {other:?}")),
+                }
+            }
+            merge_struct_widths_cmd(
+                Path::new(&args[1]),
+                Path::new(&args[2]),
+                output.map(Path::new),
+            );
+        }
         Some("enum-groups") if args.len() >= 3 => {
             let (mut metadata, mut constants, mut output) = (None, None, None);
             let mut rest = args[1..].iter();
@@ -542,7 +632,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]\n       repack_signatures pack-exports <symbols-dir> <out.fpk>\n       repack_signatures pack-golang <snapshot-dir> <out-dir>\n       repack_signatures wdk-extract <wdk-dir> [--skip-names <file>...] --output <out.txt>\n       repack_signatures enum-groups --metadata <enums.json> [--constants <flat-constants.json>] [--output <out.json>]\n       repack_signatures gdt-enums <archive.gdt> [--output <flat.json>] [--groups-output <groups.json>] [--self-test]"
+                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]\n       repack_signatures pack-exports <symbols-dir> <out.fpk>\n       repack_signatures pack-golang <snapshot-dir> <out-dir>\n       repack_signatures wdk-extract <wdk-dir> [--skip-names <file>...] --output <out.txt>\n       repack_signatures enum-groups --metadata <enums.json> [--constants <flat-constants.json>] [--output <out.json>]\n       repack_signatures gdt-enums <archive.gdt> [--output <flat.json>] [--groups-output <groups.json>] [--self-test]\n       repack_signatures gdt-structs <archive.gdt> [--output <structures.json>]\n       repack_signatures merge-struct-widths <32-bit.json> <64-bit.json> [--output <out.json>]"
             );
             return ExitCode::from(2);
         }
