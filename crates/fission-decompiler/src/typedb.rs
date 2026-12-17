@@ -81,16 +81,40 @@ pub fn aggregate_hint(record: &TypeDbRecord) -> Option<crate::NirStructTypeHint>
     })
 }
 
+fn layout_semantics_equal(left: &ResolvedLayout, right: &ResolvedLayout) -> bool {
+    left.size == right.size
+        && left.alignment == right.alignment
+        && left.fields == right.fields
+        && left.enumerators == right.enumerators
+        && left.parameters == right.parameters
+        && left.return_type == right.return_type
+        && left.return_type_canonical == right.return_type_canonical
+        && left.variadic == right.variadic
+        && left.underlying_type == right.underlying_type
+}
+
 fn usable_layout(resolution: &TypeResolution) -> Option<&ResolvedLayout> {
-    resolution
+    let layouts = resolution
         .layouts
         .iter()
         .filter(|layout| layout.is_analysis_usable())
-        .min_by(|left, right| {
-            left.dataset_id
-                .cmp(&right.dataset_id)
-                .then(left.entity_id.cmp(&right.entity_id))
-        })
+        .collect::<Vec<_>>();
+    let chosen = layouts.iter().copied().min_by(|left, right| {
+        left.dataset_id
+            .cmp(&right.dataset_id)
+            .then(left.entity_id.cmp(&right.entity_id))
+    })?;
+    // Multiple shards/builds may carry the same ABI layout (O0/O2/Os). Use it
+    // only when every candidate agrees semantically; otherwise the target
+    // build is not known here, so defer rather than guess.
+    if layouts
+        .iter()
+        .all(|layout| layout_semantics_equal(chosen, layout))
+    {
+        Some(chosen)
+    } else {
+        None
+    }
 }
 
 pub fn fkb_prototype_hints_from_resolution(
@@ -362,5 +386,46 @@ mod tests {
         assert_eq!(hint.fields[0].type_name, "int");
         assert_eq!(hint.fields[0].offset, 0);
         assert_eq!(hint.fields[0].size, 4);
+    }
+    #[test]
+    fn fkb_type_hints_reject_semantically_ambiguous_layouts() {
+        let generation = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-knowledge/tests/fixtures/mini-generation");
+        let knowledge = FissionKnowledge::open(&generation).unwrap();
+        let context = fission_knowledge::c_consumer_context();
+
+        let aggregate = knowledge
+            .resolve_type("mini_struct", &context)
+            .unwrap()
+            .expect("mini_struct resolves");
+        // Duplicate identical layouts from another build are unambiguous.
+        let mut identical = aggregate.clone();
+        let mut duplicate = identical.layouts[0].clone();
+        duplicate.dataset_id = "phase1/mini/1/linux-x86_64-gcc-13.3.0/O0".to_owned();
+        duplicate.entity_id = "typelayout:mini:duplicate".to_owned();
+        identical.layouts.push(duplicate);
+        assert!(fkb_aggregate_hint_from_resolution(&identical).is_some());
+
+        // Different size or fields must defer application.
+        let mut conflicting = aggregate;
+        let mut changed = conflicting.layouts[0].clone();
+        changed.dataset_id = "phase1/mini/1/linux-x86_64-gcc-13.3.0/O0".to_owned();
+        changed.entity_id = "typelayout:mini:conflict".to_owned();
+        changed.size = Some(32);
+        conflicting.layouts.push(changed);
+        assert!(fkb_aggregate_hint_from_resolution(&conflicting).is_none());
+
+        let prototype = knowledge
+            .resolve_prototype("mini_add", &context)
+            .unwrap()
+            .expect("mini_add resolves");
+        assert!(fkb_prototype_hints_from_resolution(&prototype).is_some());
+        let mut conflicting_prototype = prototype;
+        let mut changed = conflicting_prototype.layouts[0].clone();
+        changed.dataset_id = "phase1/mini/1/linux-x86_64-gcc-13.3.0/O0".to_owned();
+        changed.entity_id = "typelayout:mini:prototype-conflict".to_owned();
+        changed.return_type = Some("unsigned long".to_owned());
+        conflicting_prototype.layouts.push(changed);
+        assert!(fkb_prototype_hints_from_resolution(&conflicting_prototype).is_none());
     }
 }

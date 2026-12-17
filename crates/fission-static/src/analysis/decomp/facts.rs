@@ -654,6 +654,15 @@ impl FactStore {
         databases: &[FunctionDatabase],
     ) {
         let candidates = self.collect_functiondb_name_candidates(binary, knowledge, databases);
+        // Build our own address lookup once rather than relying on
+        // `LoadedBinary`'s derived index: callers/tests that construct or
+        // mutate `binary.functions` directly may not refresh that index. This
+        // is still O(F) once + O(1) per candidate, not O(F^2).
+        let functions_by_address = binary
+            .functions
+            .iter()
+            .map(|function| (function.address, function))
+            .collect::<HashMap<u64, &_>>();
         for (address, names) in candidates {
             // Legacy FunctionDB and FKB candidates are reconciled as one set:
             // disagreement is a conflict and name restoration is deferred.
@@ -661,7 +670,7 @@ impl FactStore {
                 continue;
             }
             let chosen = names.iter().next().expect("one candidate");
-            let Some(function) = binary.function_at_exact(address) else {
+            let Some(function) = functions_by_address.get(&address).copied() else {
                 continue;
             };
             if !function.name_is_generic() && function.name != *chosen {
