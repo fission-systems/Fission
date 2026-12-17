@@ -789,11 +789,19 @@
          <lastmod>2026-12-17</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/superpowers/plans/2026-12-17-rust-resource-packers/</loc>
+         <lastmod>2026-12-17</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-16-python-output-design/</loc>
          <lastmod>2026-12-17</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-16-studio-debugger-design/</loc>
+         <lastmod>2026-12-17</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-17-rust-resource-packers-design/</loc>
          <lastmod>2026-12-17</lastmod>
     </url>
     <url>
