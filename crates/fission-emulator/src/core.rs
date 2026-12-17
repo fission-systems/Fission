@@ -4282,10 +4282,44 @@ impl Emulator {
                 pending,
                 &flow_masks,
             );
-            let (pcode_ops, inst_len, details) = self
+            let decode_error = |error: anyhow::Error| {
+                anyhow::anyhow!("Decode/lift failed at 0x{:X}: {:#}", cur, error)
+            };
+            let (pcode_ops, inst_len, details) = match self
                 .sleigh
                 .decode_and_lift_with_context_override(&bytes_vec, cur, decode_context)
-                .map_err(|e| anyhow::anyhow!("Decode/lift failed at 0x{:X}: {:#}", cur, e))?;
+            {
+                Ok(decoded) => decoded,
+                Err(first_error) => {
+                    // A CROSSBUILD decode may read words earlier in the same
+                    // instruction packet (Hexagon). Retry with a window that
+                    // includes the preceding bytes of the current page; if
+                    // that cannot help, keep the original decode error.
+                    let page_base = cur & !0xFFF;
+                    if cur == page_base {
+                        return Err(decode_error(first_error));
+                    }
+                    let window_base = cur.saturating_sub(16).max(page_base);
+                    let retry = (|| -> Result<_> {
+                        let window_len = usize::try_from(cur - window_base + 16)
+                            .map_err(|_| anyhow::anyhow!("decode window length overflow"))?;
+                        let window = self.state.read_space(ram, window_base, window_len)?;
+                        let instruction_offset = usize::try_from(cur - window_base)
+                            .map_err(|_| anyhow::anyhow!("decode instruction offset overflow"))?;
+                        self.sleigh.decode_and_lift_in_window_with_context_override(
+                            &window[instruction_offset..],
+                            cur,
+                            &window,
+                            window_base,
+                            decode_context,
+                        )
+                    })();
+                    match retry {
+                        Ok(decoded) => decoded,
+                        Err(_) => return Err(decode_error(first_error)),
+                    }
+                }
+            };
 
             let mut queued_commit = false;
             for &(target_addr, word_index, mask, value) in &details.pending_context_commits {

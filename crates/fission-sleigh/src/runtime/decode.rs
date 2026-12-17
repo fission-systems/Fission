@@ -386,6 +386,31 @@ impl RuntimeSleighFrontend {
 
     /// Decode the instruction at `address` starting at byte 0 of
     /// `instruction_bytes`, while p-code emission may read the wider
+    /// `window_bytes` rooted at `window_base` (for example a packet's earlier
+    /// words in a CROSSBUILD target). Returns only the p-code, length and
+    /// execution details.
+    pub fn decode_and_lift_in_window_with_context_override(
+        &self,
+        instruction_bytes: &[u8],
+        address: u64,
+        window_bytes: &[u8],
+        window_base: u64,
+        context_override: Option<PackedContextOverride>,
+    ) -> Result<(Vec<PcodeOp>, u64, RuntimeExecutionDetails)> {
+        let (_instruction, ops, len, details) = self
+            .decode_instruction_and_lift_reading_in_window(
+                instruction_bytes,
+                address,
+                window_bytes,
+                window_base,
+                context_override,
+                None,
+            )?;
+        Ok((ops, len, details))
+    }
+
+    /// Decode the instruction at `address` starting at byte 0 of
+    /// `instruction_bytes`, while p-code emission may read the wider
     /// `window_bytes` rooted at `window_base` (CROSSBUILD packet targets and
     /// delay-slot instructions earlier than the current instruction).
     #[allow(clippy::too_many_arguments)]

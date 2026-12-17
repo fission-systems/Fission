@@ -39,6 +39,7 @@ mod format_c;
 mod from_image;
 mod fuzz_support;
 mod guest_faults;
+mod hexagon_packet_window;
 mod hle_coverage_smoke;
 mod hle_runtime_guard;
 mod imported_elf_oracles;

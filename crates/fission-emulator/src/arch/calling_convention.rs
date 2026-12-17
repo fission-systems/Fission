@@ -1205,6 +1205,36 @@ impl CallingConvention for LoongArch32Cc {
     }
 }
 
+/// Qualcomm Hexagon 32-bit ABI (`R0`–`R5` arguments, `R1R0` pair return,
+/// link in `LR`/`R31`).
+pub struct HexagonCc;
+impl CallingConvention for HexagonCc {
+    fn wide_return_regs(&self, endian: Endianness) -> Option<[&'static str; 2]> {
+        Some(match endian {
+            Endianness::Little => ["R0", "R1"],
+            Endianness::Big => ["R1", "R0"],
+        })
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13",
+            "R14", "R15", "R28",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3", "R4", "R5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("LR")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
 /// SPARC 64-bit V9 ABI (`o0`–`o5`, return in `o0`, link in `o7`)
 pub struct Sparc64Cc;
 impl CallingConvention for Sparc64Cc {

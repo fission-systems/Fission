@@ -860,12 +860,14 @@ impl NirRenderOptions {
             } else {
                 CallingConvention::X86_32
             }
-        } else if fission_core::architecture::is_promoted_imported_language(sleigh_language) {
-            // The imported processors promoted out of compile-only have no
-            // ABI table of their own here and rely on their `.cspec`. Every
-            // other language without a table above (SPARC, Hexagon, ...) keeps
-            // the format's x86-64 fallback it had before them; moving those
-            // needs a before/after `decomp`/`verify` measurement of its own.
+        } else if lang_upper.starts_with("HEXAGON:")
+            || fission_core::architecture::is_promoted_imported_language(sleigh_language)
+        {
+            // The imported processors promoted out of compile-only and
+            // Hexagon have no ABI table of their own here and rely on their
+            // `.cspec`. Every other language without a table above (SPARC, ...)
+            // keeps the format's x86-64 fallback it had before them; moving
+            // those needs a before/after `decomp`/`verify` measurement of its own.
             CallingConvention::Generic
         } else if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
             CallingConvention::SystemVAmd64
@@ -1626,7 +1628,7 @@ mod resource_limits_tests {
     }
 
     #[test]
-    fn from_loaded_binary_uses_generic_cc_only_for_promoted_imported_processors() {
+    fn from_loaded_binary_uses_generic_cc_for_cspec_driven_languages() {
         use fission_core::architecture::{ArchitectureDescriptor, BinaryLoadSpec};
         use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
 
@@ -1686,6 +1688,7 @@ mod resource_limits_tests {
             ("nanoMIPS:LE:32:default", false, false),
             ("nanoMIPS:BE:32:default", false, true),
             ("PDP-11:LE:16:default", false, false),
+            ("Hexagon:LE:32:default", false, false),
             // Promoted siblings, each listed in `executable-imported-entries.txt`.
             ("MMIX:BE:64:default", true, true),
             ("21264:LE:64:nt", true, false),
@@ -1738,7 +1741,6 @@ mod resource_limits_tests {
         // imported processors) keep the format's fallback.
         for (lang_id, is_64bit, is_be) in [
             ("sparc:BE:64:default", true, true),
-            ("Hexagon:LE:32:default", false, false),
             // Siblings of a promoted entry that no oracle has run.
             ("sh2:BE:32:default", false, true),
         ] {
