@@ -21,6 +21,7 @@ members = [
     "crates/fission-presentation",
     "crates/fission-decompiler",
     "crates/fission-signatures",
+    "crates/fission-knowledge",
     "crates/fission-static",
     "crates/fission-dynamic",
     "crates/fission-ttd",

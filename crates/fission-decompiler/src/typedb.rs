@@ -4,7 +4,10 @@
 //! struct/union layout hints for aggregate field-name recovery.
 
 use fission_core::resources::ResourceProvider;
+use fission_knowledge::{FissionKnowledge, ResolvedLayout, TypeResolution};
+use fission_loader::loader::LoadedBinary;
 use fission_signatures::typedb::{TypeDatabase, TypeDbRecord, discover_type_databases};
+use serde_json::Value;
 use std::sync::LazyLock;
 
 static TYPE_DATABASES: LazyLock<Vec<TypeDatabase>> = LazyLock::new(|| {
@@ -76,6 +79,168 @@ pub fn aggregate_hint(record: &TypeDbRecord) -> Option<crate::NirStructTypeHint>
         size,
         fields,
     })
+}
+
+fn layout_semantics_equal(left: &ResolvedLayout, right: &ResolvedLayout) -> bool {
+    left.size == right.size
+        && left.alignment == right.alignment
+        && left.fields == right.fields
+        && left.enumerators == right.enumerators
+        && left.parameters == right.parameters
+        && left.return_type == right.return_type
+        && left.return_type_canonical == right.return_type_canonical
+        && left.variadic == right.variadic
+        && left.underlying_type == right.underlying_type
+}
+
+fn usable_layout(resolution: &TypeResolution) -> Option<&ResolvedLayout> {
+    let layouts = resolution
+        .layouts
+        .iter()
+        .filter(|layout| layout.is_analysis_usable())
+        .collect::<Vec<_>>();
+    let chosen = layouts.iter().copied().min_by(|left, right| {
+        left.dataset_id
+            .cmp(&right.dataset_id)
+            .then(left.entity_id.cmp(&right.entity_id))
+    })?;
+    // Multiple shards/builds may carry the same ABI layout (O0/O2/Os). Use it
+    // only when every candidate agrees semantically; otherwise the target
+    // build is not known here, so defer rather than guess.
+    if layouts
+        .iter()
+        .all(|layout| layout_semantics_equal(chosen, layout))
+    {
+        Some(chosen)
+    } else {
+        None
+    }
+}
+
+pub fn fkb_prototype_hints_from_resolution(
+    resolution: &TypeResolution,
+) -> Option<crate::NirFunctionHints> {
+    use crate::NirFunctionHints;
+    let layout = usable_layout(resolution)?;
+    let mut param_names = Vec::with_capacity(layout.parameters.len());
+    let mut param_type_names = std::collections::HashMap::new();
+    for (index, parameter) in layout.parameters.iter().enumerate() {
+        let name = parameter
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let type_name = parameter
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        param_names.push(name);
+        if !type_name.is_empty() {
+            param_type_names.insert(index, type_name);
+        }
+    }
+    let return_type_name = layout
+        .return_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    let variadic_fixed_arity = layout.variadic.then_some(layout.parameters.len());
+    if param_names.is_empty()
+        && param_type_names.is_empty()
+        && return_type_name.is_none()
+        && variadic_fixed_arity.is_none()
+    {
+        return None;
+    }
+    Some(NirFunctionHints {
+        param_names,
+        param_type_names,
+        variadic_fixed_arity,
+        return_type_name,
+        ..Default::default()
+    })
+}
+
+pub fn fkb_aggregate_hint_from_resolution(
+    resolution: &TypeResolution,
+) -> Option<crate::NirStructTypeHint> {
+    use crate::{NirStructFieldHint, NirStructTypeHint};
+    if !matches!(resolution.kind.as_str(), "struct" | "union")
+        || resolution.qualified_name.is_empty()
+    {
+        return None;
+    }
+    let layout = usable_layout(resolution)?;
+    let size = u32::try_from(layout.size?).ok()?;
+    let fields: Vec<NirStructFieldHint> = layout
+        .fields
+        .iter()
+        .filter_map(|field| {
+            let name = field.get("name")?.as_str()?;
+            if name.is_empty() {
+                return None;
+            }
+            let type_name = field
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let offset = u32::try_from(field.get("offset")?.as_u64()?).ok()?;
+            let size = u32::try_from(field.get("size")?.as_u64()?).ok()?;
+            Some(NirStructFieldHint {
+                name: name.to_owned(),
+                type_name,
+                offset,
+                size,
+            })
+        })
+        .collect();
+    (!fields.is_empty()).then(|| NirStructTypeHint {
+        name: resolution.qualified_name.clone(),
+        size,
+        fields,
+    })
+}
+
+pub fn fkb_prototype_hints(binary: &LoadedBinary, symbol: &str) -> Option<crate::NirFunctionHints> {
+    let knowledge = FissionKnowledge::from_env_cached()?;
+    let context = fission_static::analysis::decomp::fkb_consumer_context(binary)?;
+    let resolution = knowledge
+        .resolve_prototype(symbol, &context)
+        .ok()
+        .flatten()?;
+    fkb_prototype_hints_from_resolution(&resolution)
+}
+
+pub fn fkb_aggregate_hints(binary: &LoadedBinary) -> Vec<crate::NirStructTypeHint> {
+    let Some(knowledge) = FissionKnowledge::from_env_cached() else {
+        return Vec::new();
+    };
+    let Some(context) = fission_static::analysis::decomp::fkb_consumer_context(binary) else {
+        return Vec::new();
+    };
+    let Ok(resolutions) = knowledge.resolve_aggregates(&context) else {
+        return Vec::new();
+    };
+    resolutions
+        .iter()
+        .filter_map(fkb_aggregate_hint_from_resolution)
+        .collect()
+}
+
+/// FKB prototypes take precedence when configured, falling back to legacy
+/// FPK TypeDB tables.
+pub fn prototype_hints_for_symbol(
+    binary: &LoadedBinary,
+    symbol: &str,
+) -> Option<crate::NirFunctionHints> {
+    if let Some(hints) = fkb_prototype_hints(binary, symbol) {
+        return Some(hints);
+    }
+    prototype_for_symbol(symbol).map(prototype_hints)
 }
 
 #[cfg(test)]
@@ -182,5 +347,85 @@ mod tests {
         assert_eq!(hint.fields[1].type_name, "unsigned char*");
         assert_eq!(hint.fields[1].offset, 8);
         assert_eq!(hint.fields[1].size, 8);
+    }
+    #[test]
+    fn converts_fkb_prototype_and_struct_resolution_to_hints() {
+        let generation = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-knowledge/tests/fixtures/mini-generation");
+        let knowledge = FissionKnowledge::open(&generation).unwrap();
+        let context = fission_knowledge::c_consumer_context();
+
+        let prototype = knowledge
+            .resolve_prototype("mini_add", &context)
+            .unwrap()
+            .expect("mini_add resolves");
+        let hints = fkb_prototype_hints_from_resolution(&prototype).expect("prototype hints");
+        assert_eq!(hints.return_type_name.as_deref(), Some("int"));
+        assert_eq!(hints.param_names, ["a"]);
+        assert_eq!(
+            hints.param_type_names.get(&0).map(String::as_str),
+            Some("int")
+        );
+        assert_eq!(hints.variadic_fixed_arity, None);
+
+        let aggregates = knowledge.resolve_aggregates(&context).unwrap();
+        assert!(
+            aggregates
+                .iter()
+                .any(|item| item.qualified_name == "mini_struct")
+        );
+        let resolution = knowledge
+            .resolve_type("mini_struct", &context)
+            .unwrap()
+            .expect("mini_struct resolves");
+        let hint = fkb_aggregate_hint_from_resolution(&resolution).expect("aggregate hint");
+        assert_eq!(hint.name, "mini_struct");
+        assert_eq!(hint.size, 16);
+        assert_eq!(hint.fields.len(), 1);
+        assert_eq!(hint.fields[0].name, "first");
+        assert_eq!(hint.fields[0].type_name, "int");
+        assert_eq!(hint.fields[0].offset, 0);
+        assert_eq!(hint.fields[0].size, 4);
+    }
+    #[test]
+    fn fkb_type_hints_reject_semantically_ambiguous_layouts() {
+        let generation = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-knowledge/tests/fixtures/mini-generation");
+        let knowledge = FissionKnowledge::open(&generation).unwrap();
+        let context = fission_knowledge::c_consumer_context();
+
+        let aggregate = knowledge
+            .resolve_type("mini_struct", &context)
+            .unwrap()
+            .expect("mini_struct resolves");
+        // Duplicate identical layouts from another build are unambiguous.
+        let mut identical = aggregate.clone();
+        let mut duplicate = identical.layouts[0].clone();
+        duplicate.dataset_id = "phase1/mini/1/linux-x86_64-gcc-13.3.0/O0".to_owned();
+        duplicate.entity_id = "typelayout:mini:duplicate".to_owned();
+        identical.layouts.push(duplicate);
+        assert!(fkb_aggregate_hint_from_resolution(&identical).is_some());
+
+        // Different size or fields must defer application.
+        let mut conflicting = aggregate;
+        let mut changed = conflicting.layouts[0].clone();
+        changed.dataset_id = "phase1/mini/1/linux-x86_64-gcc-13.3.0/O0".to_owned();
+        changed.entity_id = "typelayout:mini:conflict".to_owned();
+        changed.size = Some(32);
+        conflicting.layouts.push(changed);
+        assert!(fkb_aggregate_hint_from_resolution(&conflicting).is_none());
+
+        let prototype = knowledge
+            .resolve_prototype("mini_add", &context)
+            .unwrap()
+            .expect("mini_add resolves");
+        assert!(fkb_prototype_hints_from_resolution(&prototype).is_some());
+        let mut conflicting_prototype = prototype;
+        let mut changed = conflicting_prototype.layouts[0].clone();
+        changed.dataset_id = "phase1/mini/1/linux-x86_64-gcc-13.3.0/O0".to_owned();
+        changed.entity_id = "typelayout:mini:prototype-conflict".to_owned();
+        changed.return_type = Some("unsigned long".to_owned());
+        conflicting_prototype.layouts.push(changed);
+        assert!(fkb_prototype_hints_from_resolution(&conflicting_prototype).is_none());
     }
 }
