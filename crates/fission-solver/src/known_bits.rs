@@ -188,12 +188,27 @@ impl BitMask {
 /// below `width`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct KnownBits {
-    pub width: u32,
-    pub known_zero: BitMask,
-    pub known_one: BitMask,
+    width: u32,
+    known_zero: BitMask,
+    known_one: BitMask,
 }
 
 impl KnownBits {
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    #[must_use]
+    pub const fn known_zero(&self) -> BitMask {
+        self.known_zero
+    }
+
+    #[must_use]
+    pub const fn known_one(&self) -> BitMask {
+        self.known_one
+    }
+
     /// A value with no known bits.
     #[must_use]
     pub fn unknown(width: u32) -> Option<Self> {

@@ -608,7 +608,7 @@ fn known_compare(dag: &ExprDag, kind: Compare, a: DagNodeId, b: DagNodeId) -> Op
     let width = equal_bv_width(dag, a, b)?;
     let ka = dag.known_bits(a)?;
     let kb = dag.known_bits(b)?;
-    if ka.width != width || kb.width != width {
+    if ka.width() != width || kb.width() != width {
         return None;
     }
     let truth = match kind {
@@ -697,10 +697,10 @@ fn known_compare(dag: &ExprDag, kind: Compare, a: DagNodeId, b: DagNodeId) -> Op
 
 fn fold_known_result(known: Option<&crate::known_bits::KnownBits>) -> Option<Rewrite> {
     let known = known?;
-    if known.width > 64 || !known.is_constant() {
+    if known.width() > 64 || !known.is_constant() {
         return None;
     }
-    Some(bv_const(known.constant_u64_value()?, known.width))
+    Some(bv_const(known.constant_u64_value()?, known.width()))
 }
 
 /// Known-bits rewrites run only for pure 1..=64-bit shapes so array/FP/wide

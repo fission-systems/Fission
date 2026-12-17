@@ -329,10 +329,33 @@ impl AigManager {
     }
 
     /// Enable or disable context-independent known-bits analysis and its
-    /// word-level rewrites. Disabling does no analysis work; semantics are
-    /// identical either way.
-    pub fn set_known_bits_enabled(&mut self, enabled: bool) {
-        self.expr_dag.set_known_bits_enabled(enabled);
+    /// word-level rewrites. The mode is fixed once this manager has interned
+    /// or lowered anything; changing it then returns false and leaves the
+    /// current mode untouched, preserving the canonical-lookup contract.
+    /// Construct a fresh manager (or rebuild a `Solver`) to switch modes.
+    pub fn set_known_bits_enabled(&mut self, enabled: bool) -> bool {
+        if self.known_bits_enabled() == enabled {
+            return true;
+        }
+        if !self.is_pristine() {
+            return false;
+        }
+        self.expr_dag.set_known_bits_enabled(enabled)
+    }
+
+    fn is_pristine(&self) -> bool {
+        self.nodes.is_empty()
+            && self.var_map.is_empty()
+            && self.var_sorts.is_empty()
+            && self.array_select_map.is_empty()
+            && self.expr_dag.len() == 0
+            && self.expr_dag.alias_len() == 0
+            && self.dag_lowered.is_empty()
+            && self.unsupported.is_empty()
+            && self.note_log.is_empty()
+            && self.last_cnf_node == 0
+            && self.fp_minmax_zero_sign.is_empty()
+            && self.stats == LoweringStats::default()
     }
 
     #[must_use]

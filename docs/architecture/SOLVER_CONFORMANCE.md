@@ -974,8 +974,14 @@ gap covers, not by effort.
   restricted to pure 1..=64-bit shapes and preserve sort/width: fully known
   results and impossible equality/range comparisons become constants before
   AIG lowering. `AigManager`/`Solver` expose an enable/disable switch (default
-  on; disabled clears caches and does no analysis work) for A/B testing;
-  incremental and push/pop checks preserve semantics with either setting. Tests
+  on; disabled does no analysis work) for A/B testing; `AigManager` accepts a
+  mode change only while pristine and returns false once it has interned or
+  lowered anything (keeping canonical lookup independent of post-population
+  mode changes), while `Solver` always rebuilds its backend on a mode change,
+  including assumption-only DAG/CNF/array state, and
+  `Solver::with_known_bits_enabled` constructs directly in either mode.
+  `KnownBits` fields are private with validated constructors/getters.
+  Incremental and push/pop checks preserve semantics with either setting. Tests
   cover exhaustive 1..=4-bit soundness, sampled 8/16/32/64-bit soundness,
   512-bit masks/shifts, alias-cache independence, AIG/CNF reduction, and the z3
   differential (including 500 random formulas and 500 incremental scripts).

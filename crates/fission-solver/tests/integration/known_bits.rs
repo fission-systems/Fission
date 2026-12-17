@@ -118,16 +118,16 @@ fn eval(expr: &SymExpr, env: &HashMap<u32, u64>) -> u64 {
 }
 
 fn assert_sound(kb: &KnownBits, concrete: u64, label: &str) {
-    for bit in 0..kb.width {
+    for bit in 0..kb.width() {
         let value = (concrete >> bit) & 1 == 1;
-        if kb.known_zero.bit(bit) {
+        if kb.known_zero().bit(bit) {
             assert!(!value, "{label}: bit {bit} claimed zero but was one");
         }
-        if kb.known_one.bit(bit) {
+        if kb.known_one().bit(bit) {
             assert!(value, "{label}: bit {bit} claimed one but was zero");
         }
         assert!(
-            !(kb.known_zero.bit(bit) && kb.known_one.bit(bit)),
+            !(kb.known_zero().bit(bit) && kb.known_one().bit(bit)),
             "{label}: bit {bit} both zero and one"
         );
     }
@@ -179,7 +179,7 @@ fn known_bits_transfer_is_sound_on_every_small_assignment() {
         for expr in expressions {
             let kb =
                 analyze_known_bits(&expr).unwrap_or_else(|| panic!("no known bits for {expr:?}"));
-            assert_eq!(kb.width, expr_width(&expr));
+            assert_eq!(kb.width(), expr_width(&expr));
             for xv in 0..limit {
                 for yv in 0..limit {
                     let mut env = HashMap::new();
@@ -242,7 +242,7 @@ fn known_bits_transfer_is_sound_at_width_boundaries() {
         ];
         for expr in exprs {
             let kb = analyze_known_bits(&expr).expect("known bits");
-            assert_eq!(kb.width, width);
+            assert_eq!(kb.width(), width);
             for _ in 0..128 {
                 let xv = next() & all;
                 let yv = next() & all;
@@ -270,10 +270,10 @@ fn known_bits_propagates_expected_masks_and_carries() {
 
     let masked = analyze_known_bits(&SymExpr::And(b(x.clone()), b(c(0x0f, 8)))).unwrap();
     assert_eq!(
-        masked.known_zero,
+        masked.known_zero(),
         fission_solver::known_bits::BitMask::from_u64(0xf0)
     );
-    assert!(!masked.known_one.any());
+    assert!(!masked.known_one().any());
 
     let ranged = analyze_known_bits(&SymExpr::Or(
         b(SymExpr::And(b(x.clone()), b(c(0x0f, 8)))),
@@ -281,11 +281,11 @@ fn known_bits_propagates_expected_masks_and_carries() {
     ))
     .unwrap();
     assert_eq!(
-        ranged.known_one,
+        ranged.known_one(),
         fission_solver::known_bits::BitMask::from_u64(0x80)
     );
     assert_eq!(
-        ranged.known_zero,
+        ranged.known_zero(),
         fission_solver::known_bits::BitMask::from_u64(0x70)
     );
 
@@ -295,7 +295,7 @@ fn known_bits_propagates_expected_masks_and_carries() {
     ))
     .unwrap();
     assert_eq!(
-        shl.known_zero,
+        shl.known_zero(),
         fission_solver::known_bits::BitMask::from_u64(0x0f)
     );
 
@@ -305,7 +305,7 @@ fn known_bits_propagates_expected_masks_and_carries() {
     ))
     .unwrap();
     assert_eq!(
-        lshr.known_zero,
+        lshr.known_zero(),
         fission_solver::known_bits::BitMask::from_u64(0xf0)
     );
 
@@ -318,11 +318,11 @@ fn known_bits_propagates_expected_masks_and_carries() {
     ))
     .unwrap();
     assert_eq!(
-        ashr.known_zero,
+        ashr.known_zero(),
         fission_solver::known_bits::BitMask::from_u64(0xc4)
     );
     assert_eq!(
-        ashr.known_one,
+        ashr.known_one(),
         fission_solver::known_bits::BitMask::from_u64(0x38)
     );
 
@@ -336,7 +336,7 @@ fn known_bits_propagates_expected_masks_and_carries() {
     })
     .unwrap();
     assert_eq!(
-        extracted.known_zero,
+        extracted.known_zero(),
         fission_solver::known_bits::BitMask::from_u64(0xf0)
     );
 
@@ -345,13 +345,13 @@ fn known_bits_propagates_expected_masks_and_carries() {
         b(c(2, 4)),
     ))
     .unwrap();
-    assert_eq!(add.width, 8);
+    assert_eq!(add.width(), 8);
     assert_eq!(
-        add.known_zero,
+        add.known_zero(),
         fission_solver::known_bits::BitMask::from_u64(0xfc)
     );
     assert_eq!(
-        add.known_one,
+        add.known_one(),
         fission_solver::known_bits::BitMask::from_u64(0x02)
     );
 
@@ -361,7 +361,7 @@ fn known_bits_propagates_expected_masks_and_carries() {
     ))
     .unwrap();
     assert_eq!(
-        sub.known_one,
+        sub.known_one(),
         fission_solver::known_bits::BitMask::from_u64(0xfe)
     );
 
@@ -371,7 +371,7 @@ fn known_bits_propagates_expected_masks_and_carries() {
     ))
     .unwrap();
     assert_eq!(
-        mul.known_zero,
+        mul.known_zero(),
         fission_solver::known_bits::BitMask::from_u64(0x0f)
     );
 
@@ -383,7 +383,7 @@ fn known_bits_propagates_expected_masks_and_carries() {
     })
     .unwrap();
     assert_eq!(
-        ite.known_zero,
+        ite.known_zero(),
         fission_solver::known_bits::BitMask::from_u64(0xf0)
     );
 }
@@ -507,7 +507,7 @@ fn known_bits_model_lookup_and_alias_cache_are_independent() {
             aig.set_dag_alias_limit(limit);
             let kb = aig.known_bits_of(&ranged).expect("known bits available");
             assert_eq!(
-                kb.known_one,
+                kb.known_one(),
                 fission_solver::known_bits::BitMask::from_u64(0x80)
             );
             let bits = aig.lower_expr(&condition);
@@ -569,10 +569,10 @@ fn known_bits_wide_512_analysis_keeps_masks() {
     let wide = SymExpr::new_var("wide", 512);
     let and = SymExpr::And(Box::new(wide), Box::new(mask_value));
     let kb = analyze_known_bits(&and).expect("512-bit known bits");
-    assert_eq!(kb.width, 512);
+    assert_eq!(kb.width(), 512);
     for bit in 0..512 {
-        assert_eq!(kb.known_zero.bit(bit), (4..8).contains(&bit), "bit {bit}");
-        assert!(!kb.known_one.bit(bit), "bit {bit}");
+        assert_eq!(kb.known_zero().bit(bit), (4..8).contains(&bit), "bit {bit}");
+        assert!(!kb.known_one().bit(bit), "bit {bit}");
     }
 }
 
@@ -609,4 +609,87 @@ fn known_bits_preserves_incremental_and_push_pop_semantics() {
     let script = "(declare-const x (_ BitVec 8))(push 1)(assert (bvult (bvor (bvand x #x0f) #x80) #x80))(check-sat)(pop 1)(check-sat)";
     let out = fission_solver::smtlib::run_script(script).expect("incremental script runs");
     assert_eq!(out, ["unsat", "sat"]);
+}
+
+#[test]
+fn known_bits_mode_change_requires_a_pristine_manager() {
+    let mem = SymExpr::new_array_var("mem", 8, 8);
+    let x = SymExpr::new_var("x", 8);
+    let b = |e| Box::new(e);
+    // The outer AND is folded to zero only by known-bits analysis.
+    let index = SymExpr::And(b(SymExpr::And(b(x), b(c(0x0f, 8)))), b(c(0xf0, 8)));
+    let select = SymExpr::ArraySelect {
+        array: b(mem),
+        index: b(index),
+    };
+
+    let mut aig = AigManager::new();
+    assert!(aig.set_known_bits_enabled(true));
+    aig.set_dag_alias_limit(0);
+    let bits = aig.lower_expr(&select);
+    assert!(aig.known_bits_enabled());
+    assert!(
+        !aig.set_known_bits_enabled(false),
+        "a populated manager must refuse a mode change"
+    );
+    assert!(aig.known_bits_enabled());
+    let before = (
+        aig.dag_node_count(),
+        aig.dag_alias_count(),
+        aig.node_count(),
+    );
+    assert_eq!(
+        aig.get_array_select_bits(&select),
+        Some(&bits),
+        "canonical lookup must remain cache/mode independent"
+    );
+    assert_eq!(
+        (
+            aig.dag_node_count(),
+            aig.dag_alias_count(),
+            aig.node_count()
+        ),
+        before
+    );
+
+    let mut disabled = AigManager::new();
+    assert!(disabled.set_known_bits_enabled(false));
+    assert!(!disabled.known_bits_enabled());
+    let _ = disabled.lower_expr(&select);
+    assert!(!disabled.set_known_bits_enabled(true));
+    assert!(!disabled.known_bits_enabled());
+}
+
+#[test]
+fn known_bits_toggle_rebuilds_an_assumption_only_backend() {
+    let mem = SymExpr::new_array_var("mem", 8, 8);
+    let index = SymExpr::new_var("index", 8);
+    let read = SymExpr::ArraySelect {
+        array: Box::new(mem),
+        index: Box::new(index),
+    };
+    let assumption = SymExpr::Eq(Box::new(read), Box::new(c(42, 8)));
+
+    let mut solver = Solver::new();
+    assert_eq!(
+        solver
+            .check_sat_with_oracle(None, std::slice::from_ref(&assumption))
+            .unwrap(),
+        SatResult::Sat
+    );
+    assert!(solver.bv_theory().aig.dag_node_count() > 0);
+    solver.set_known_bits_enabled(false);
+    assert!(!solver.known_bits_enabled());
+    assert!(!solver.bv_theory().aig.known_bits_enabled());
+    assert_eq!(
+        solver.bv_theory().aig.dag_node_count(),
+        0,
+        "assumption-only DAG/AIG/CNF/array state must be rebuilt"
+    );
+    assert_eq!(
+        solver
+            .check_sat_with_oracle(None, std::slice::from_ref(&assumption))
+            .unwrap(),
+        SatResult::Sat
+    );
 }

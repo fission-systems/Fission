@@ -302,8 +302,7 @@ fn main() {
         black_box((verdict, solver.bv_theory().aig.node_count()));
     });
     measure("known_bits_off_solver_8bit", 100, || {
-        let mut solver = Solver::new();
-        solver.set_known_bits_enabled(false);
+        let mut solver = Solver::with_known_bits_enabled(false);
         solver.assert(kb_query.clone());
         let verdict = solver.check_sat().expect("query solves");
         assert_eq!(verdict, SatResult::Sat);

@@ -83,27 +83,19 @@ impl ExprDag {
         self.known_bits_enabled
     }
 
-    /// Enable or disable known-bits analysis on this DAG. Enabling recomputes
-    /// cached values for existing canonical nodes; disabling drops them and
-    /// stops future analysis work. Semantics never depend on the setting.
-    pub(crate) fn set_known_bits_enabled(&mut self, enabled: bool) {
+    /// Enable or disable known-bits analysis on this DAG. The mode is fixed
+    /// once any canonical node or alias exists: changing it on a populated DAG
+    /// could make canonical lookup disagree with how nodes were interned.
+    /// Returns true when the requested mode is in force (including no-op).
+    pub(crate) fn set_known_bits_enabled(&mut self, enabled: bool) -> bool {
         if self.known_bits_enabled == enabled {
-            return;
+            return true;
+        }
+        if !self.nodes.is_empty() || !self.canonical.is_empty() || !self.aliases.is_empty() {
+            return false;
         }
         self.known_bits_enabled = enabled;
-        if enabled {
-            for index in 0..self.nodes.len() {
-                let computed = {
-                    let node = &self.nodes[index];
-                    crate::known_bits::analyze_op(self, &node.op)
-                };
-                self.nodes[index].known_bits = computed;
-            }
-        } else {
-            for node in &mut self.nodes {
-                node.known_bits = None;
-            }
-        }
+        true
     }
 
     pub(crate) fn known_bits(&self, id: DagNodeId) -> Option<KnownBits> {

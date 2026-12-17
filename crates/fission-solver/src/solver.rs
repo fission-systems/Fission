@@ -286,9 +286,15 @@ fn array_sort_widths(sort: &Sort) -> Option<(u32, u32)> {
 
 impl Solver {
     pub fn new() -> Self {
+        Self::with_known_bits_enabled(true)
+    }
+
+    /// Build a solver with context-independent known-bits analysis enabled or
+    /// disabled from the start (without a post-construction backend rebuild).
+    pub fn with_known_bits_enabled(enabled: bool) -> Self {
         let sat = crate::sat::SatSolver::new();
         let restart_unit = sat.restart_unit();
-        Self {
+        let mut solver = Self {
             assertions: Vec::new(),
             model: HashMap::new(),
             nodes: HashMap::new(),
@@ -304,7 +310,7 @@ impl Solver {
             conflict_budget: None,
             restart_unit,
             lowering_budget: crate::aig::LoweringBudget::default(),
-            known_bits_enabled: true,
+            known_bits_enabled: enabled,
             max_array_lemmas: crate::theory::array::ArrayTheory::new().max_lemmas(),
             last_unknown: None,
             query_epoch: 0,
@@ -313,7 +319,10 @@ impl Solver {
             published_model: None,
             nodes_revision: 0,
             declared_var_sorts: None,
-        }
+        };
+        let applied = solver.bv_theory.aig.set_known_bits_enabled(enabled);
+        debug_assert!(applied, "a fresh backend accepts either analysis mode");
+        solver
     }
 
     fn fresh_bv_theory(
@@ -376,11 +385,7 @@ impl Solver {
             return;
         }
         self.known_bits_enabled = enabled;
-        if self.assertions.is_empty() && self.lowered_assertions == 0 && self.nodes.is_empty() {
-            self.bv_theory.aig.set_known_bits_enabled(enabled);
-        } else {
-            self.rebuild_backend();
-        }
+        self.rebuild_backend();
     }
 
     #[must_use]
