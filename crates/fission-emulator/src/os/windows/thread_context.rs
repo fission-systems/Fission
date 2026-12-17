@@ -68,13 +68,36 @@ pub fn is_current_thread_pseudo_handle(handle: u64, pointer_size: u8) -> bool {
     handle & mask == !1u64 & mask
 }
 
+/// The address `offset` bytes into the guest structure at `base`, if the
+/// `len` bytes there fit below the end of the address space.
+fn guest_range(base: u64, offset: u64, len: usize) -> Option<u64> {
+    let start = base.checked_add(offset)?;
+    start.checked_add(len as u64)?;
+    Some(start)
+}
+
+/// The `GetLastError` code `GetThreadContext` leaves for a failed status:
+/// `ERROR_NOACCESS` for a fault on the `CONTEXT`, `ERROR_CALL_NOT_IMPLEMENTED`
+/// for a request the emulator does not answer.
+pub fn last_error_for(status: u32) -> u32 {
+    match status {
+        STATUS_ACCESS_VIOLATION => 998,
+        _ => 120,
+    }
+}
+
 /// Read `ContextFlags` from the guest's `CONTEXT` and answer. `context` is the
 /// guest address of the structure.
 pub fn get_context(emu: &mut Emulator, context: u64) -> Result<u32> {
     let is_64bit = emu.arch.pointer_size == 8;
     let ram = emu.state.ram_space();
     let flags_at = if is_64bit { 0x30 } else { 0 };
-    let Ok(raw) = emu.state.read_space(ram, context + flags_at, 4) else {
+    // `context` comes from the guest: a range that runs past the end of the
+    // address space is a fault, not an addition that panics or wraps.
+    let Some(flags_addr) = guest_range(context, flags_at, 4) else {
+        return Ok(STATUS_ACCESS_VIOLATION);
+    };
+    let Ok(raw) = emu.state.read_space(ram, flags_addr, 4) else {
         return Ok(STATUS_ACCESS_VIOLATION);
     };
     let flags = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
@@ -87,10 +110,10 @@ pub fn get_context(emu: &mut Emulator, context: u64) -> Result<u32> {
             Ok(STATUS_NOT_IMPLEMENTED)
         }
         Request::DebugRegistersOnly { offset, len } => {
-            match emu
-                .state
-                .write_space(ram, context + offset, &vec![0u8; len])
-            {
+            let Some(registers) = guest_range(context, offset, len) else {
+                return Ok(STATUS_ACCESS_VIOLATION);
+            };
+            match emu.state.write_space(ram, registers, &vec![0u8; len]) {
                 Ok(()) => Ok(STATUS_SUCCESS),
                 Err(_) => Ok(STATUS_ACCESS_VIOLATION),
             }

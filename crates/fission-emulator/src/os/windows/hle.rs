@@ -733,7 +733,8 @@ impl OsEnvironment for WindowsEnv {
                     emu.write_return_val(u64::from(status))?;
                 } else {
                     if status != 0 {
-                        emu.win_last_error = 120; // ERROR_CALL_NOT_IMPLEMENTED
+                        emu.win_last_error =
+                            crate::os::windows::thread_context::last_error_for(status);
                     }
                     emu.write_return_val(u64::from(status == 0))?;
                 }
@@ -3441,6 +3442,40 @@ mod get_context_tests {
             0xC000_0002
         );
         assert_eq!(emu.metrics.hle_miss_total(), before + 3);
+    }
+
+    /// A `CONTEXT` pointer at the top of the address space is a fault: the
+    /// offset added to it does not panic or wrap into low memory.
+    #[test]
+    fn a_context_at_the_top_of_the_address_space_is_an_access_violation() {
+        let mut emu = emulator();
+        let env = WindowsEnv::new();
+        for ctx in [u64::MAX, u64::MAX - 0x30, u64::MAX - 0x50] {
+            assert_eq!(
+                call(&mut emu, &env, "NtGetContextThread", !1u64, ctx),
+                0xC000_0005,
+                "{ctx:#x}"
+            );
+        }
+    }
+
+    /// `GetThreadContext` on a `CONTEXT` it cannot read leaves
+    /// `ERROR_NOACCESS`; a request it does not answer leaves
+    /// `ERROR_CALL_NOT_IMPLEMENTED`.
+    #[test]
+    fn get_thread_context_sets_the_last_error_for_its_failure() {
+        let mut emu = emulator();
+        let env = WindowsEnv::new();
+        assert_eq!(
+            call(&mut emu, &env, "GetThreadContext", !1u64, 0x7000_0000),
+            0
+        );
+        assert_eq!(emu.win_last_error, 998);
+        assert_eq!(call(&mut emu, &env, "GetThreadContext", !1u64, u64::MAX), 0);
+        assert_eq!(emu.win_last_error, 998);
+        context_with_flags(&mut emu, 0x0010_001F);
+        assert_eq!(call(&mut emu, &env, "GetThreadContext", !1u64, BUF), 0);
+        assert_eq!(emu.win_last_error, 120);
     }
 
     #[test]
