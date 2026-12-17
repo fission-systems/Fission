@@ -34,7 +34,6 @@ crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1002610 ground_t
 crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1002be0 ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1002ef0 ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x10032c0 ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1003bfe ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x10045b9 ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x10046d8 ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x100492e ground_truth #1549 untriaged: added with the manifest entry, see the PR
