@@ -20,8 +20,7 @@
 - Shipped bytes under `crates/fission-resources/data/` do not change in any task. If a task would change them, stop and ask the owner.
 - Equality bar:
   - Text and JSON outputs: identical bytes.
-  - zstd packs (codec `0x0002`): identical bytes.
-  - zlib packs (codec `0x0001`): equal kind, codec, record count, block count, block first-keys, and decompressed block bytes. The compressed bytes may differ.
+  - Packs, zstd or zlib: equal kind, codec, record count, block count, block first-keys, and decompressed block bytes. A pack the Rust writer reproduces byte for byte is checked at that stronger bar (Task 1's `Bytes` class). The shipped zstd packs are not byte-reproducible with this crate's libzstd, so they are judged on content (ruling, 2026-12-17).
 - A Python script is deleted in the same PR that shows its parity. `scripts/fpk_pack.py` is deleted last (Task 11).
 - Every PR body carries:
   - the parity commands;
@@ -35,7 +34,7 @@
 
 ## Review Focus
 
-1. **Text input with CRLF line endings or whitespace-only lines.** `fpk_pack.py` keeps a trailing `\r`, drops lines where `strip()` is empty, and drops lines starting with `#`. The Rust reader must do exactly that. Task 1 pins it with a test.
+1. **Text input with CRLF, lone CR, or whitespace-only lines.** `fpk_pack.py` reads in Python text mode (universal newlines): `\r\n` and a lone `\r` both end a line and neither survives. It then drops lines where `strip()` is empty and lines starting with `#`. The Rust reader must do exactly that. Task 1 pins it with a test.
 2. **Records with equal keys.** The sort must be stable, so equal-key records keep their input order, as Python's `sorted` does. Task 1 pins it.
 3. **Non-ASCII names.** Keys sort by UTF-8 bytes, which is code-point order, as Python sorts `str`. JSON output escapes non-ASCII as `\uXXXX` (`ensure_ascii=True`), with surrogate pairs above U+FFFF. Task 1 pins the sort and Task 6 the escaping.
 4. **Empty input and a single record longer than the block target.**
@@ -80,17 +79,17 @@ The Python oracle for each task:
   - `pub fn pack_keyed(records: &[String], kind: u16, codec: u16, key: RecordKey, block_target: usize, keep_key_runs: bool) -> Vec<u8>`. The existing `pack`, `pack_with`, `pack_with_locators` and `pack_keeping_key_runs` delegate to it with `RecordKey::PipeField(_)`, and their output is unchanged.
   - `impl FpkReader { pub fn block_keys(&self) -> Vec<&str> }`
   - `pub fn content_matches(a: &FpkReader, b: &FpkReader) -> Result<(), String>`. It compares kind, codec, record count, block count, block keys and each `block_at(i)`, and its `Err` names the first difference.
-  - `reregen::text_pack::records_from_text(text: &str) -> Vec<String>`
-  - `reregen::text_pack::KIND_PIPE_TEXT: u16 = 1`, `KIND_JSON_LINES: u16 = 2`
-  - `reregen::text_pack::pack_text(text: &str, kind: u16) -> Vec<u8>`. This is exactly `fpk_pack.py`: codec zlib, block target 64 KiB, key by kind, no key runs.
+  - `regen::text_pack::records_from_text(text: &str) -> Vec<String>`
+  - `regen::text_pack::KIND_PIPE_TEXT: u16 = 1`, `KIND_JSON_LINES: u16 = 2`
+  - `regen::text_pack::pack_text(text: &str, kind: u16) -> Vec<u8>`. This is exactly `fpk_pack.py`: codec zlib, block target 64 KiB, key by kind, no key runs.
   - CLI: `repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines`
 
 - [ ] **Step 1: Write the failing unit tests** in `regen/text_pack.rs`.
 
 ```rust
 #[test] fn input_filter_matches_fpk_pack_py() {
-    let text = "# c\n\n  \nb|1\r\na|2\n#x\n";
-    assert_eq!(records_from_text(text), vec!["b|1\r".to_string(), "a|2".to_string()]);
+    let text = "# c\n\n  \nb|1\r\na|2\rc|3\n#x\n";
+    assert_eq!(records_from_text(text), vec!["b|1".to_string(), "a|2".to_string(), "c|3".to_string()]);
 }
 #[test] fn equal_keys_keep_input_order() {
     let img = pack_text("k|2\nk|1\na|0\n", KIND_PIPE_TEXT);
@@ -121,7 +120,7 @@ The Python oracle for each task:
 
 - [ ] **Step 2: Run them and confirm they fail.**
   - Run: `cargo nextest run -p fission-signatures text_pack`
-  - Expected: compile error, because `reregen::text_pack` does not exist.
+  - Expected: compile error, because `regen::text_pack` does not exist.
 
 - [ ] **Step 3: Implement the generic writer and the text packing.** Implement `RecordKey`, `pack_keyed`, `block_keys`, `content_matches`, `records_from_text` and `pack_text`.
   - `pack_grouped`'s key closure becomes a match on `RecordKey`.
@@ -177,7 +176,7 @@ Every task in this group follows the same shape. The Python script is the behavi
 - **Step 1, tests first.** Write unit tests over synthetic inputs built in code: a few header lines, a tiny JSON, a hand-built buffer. Each test pins one rule the Python script applies. Run them, see them fail to compile, implement, see them pass.
 - **Step 2, level 2 parity.** Run the Python oracle and the Rust subcommand on the same pinned inputs, into `target/resource-inputs/out/{py,rs}/`.
   - Intermediate text or JSON: compare with `cmp`. Expected: no output.
-  - Packs: compare with `content_matches`, or identical bytes for zstd outputs after the same `repack_signatures zstd`/`go-merge` step that produced the shipped file.
+  - Packs: compare with `content_matches`, after the same `repack_signatures zstd`/`go-merge` step that produced the shipped file (bytes where Task 1 classed the shipped pack `Bytes`).
 - **Step 3, level 3.** Run the Rust pipeline end to end and compare the result with the shipped file (same bar).
   - A difference whose cause is input git does not record is reported in the PR and the shipped file is left alone.
   - Any other difference is a port bug.
@@ -186,20 +185,20 @@ Every task in this group follows the same shape. The Python script is the behavi
 
 | Task | Module | Subcommand(s) | Deletes | Output it must reproduce | Notes |
 |---|---|---|---|---|---|
-| 2 | `reregen::ordinals` | `ordinals-extract`, `pack-ordinals` | `retdec_ordinals_extract.py`, `pack_ordinals.py` | `*_ordinals.json` (bytes), then `ordinals/ordinals.fpk` | `pack_ordinals.py`'s default input dir is stale; the subcommand takes the input dir explicitly |
-| 3 | `reregen::exports` | `pack-exports` | `pack_ghidra_exports.py` | `ordinals/ghidra_exports.fpk` | input: Ghidra `symbols/{win32,win64}/*.exports` |
-| 4 | `reregen::golang` | `pack-golang` | `pack_golang_typeinfo.py` | `go1.X.{fn,ty}.fpk` intermediates; after `go-merge`, `go.fn.fpk`/`go.ty.fpk` (bytes) | the default dir is stale; take it explicitly |
-| 5 | `reregen::wdk` | `wdk-extract` | `angr_wdk_extract_signatures.py` | `wdk_signatures.txt` (bytes), then the pack via `pack-text` | `--skip-names` takes the two signature files, as now |
-| 6 | `reregen::enum_groups` + `reregen::py_json` | `enum-groups` | `win32_enum_groups.py` | `win32/enum_groups.json` (bytes) | see below |
-| 7 | `reregen::gdt::{buffer_file, enums}` | `gdt-enums` | `gdt_extract_enums.py` | enum JSON (bytes) | see below |
-| 8 | `reregen::gdt::structs`, `reregen::struct_merge` | `gdt-structs`, `merge-struct-widths` | `gdt_extract_structs.py`, `merge_gdt_struct_widths.py` | per-archive `*_structures.json` and merged JSON (bytes) | consumes the Task 7 reader |
-| 9 | `reregen::gdt::signatures` | `gdt-signatures` | none (the script is not tracked) | `*_signatures.txt` (bytes) for `generic_clib`, `generic_clib_64`, `windows_vs12_32/64`, `mac_osx` | see below |
-| 10 | `reregen::phnt` | `phnt-structs` | `phnt_extract_structs.py` | `phnt_structures.json` (bytes) | see below |
+| 2 | `regen::ordinals` | `ordinals-extract`, `pack-ordinals` | `retdec_ordinals_extract.py`, `pack_ordinals.py` | `*_ordinals.json` (bytes), then `ordinals/ordinals.fpk` | `pack_ordinals.py`'s default input dir is stale; the subcommand takes the input dir explicitly |
+| 3 | `regen::exports` | `pack-exports` | `pack_ghidra_exports.py` | `ordinals/ghidra_exports.fpk` | input: Ghidra `symbols/{win32,win64}/*.exports` |
+| 4 | `regen::golang` | `pack-golang` | `pack_golang_typeinfo.py` | `go1.X.{fn,ty}.fpk` intermediates; after `go-merge`, `go.fn.fpk`/`go.ty.fpk` (content) | the default dir is stale; take it explicitly |
+| 5 | `regen::wdk` | `wdk-extract` | `angr_wdk_extract_signatures.py` | `wdk_signatures.txt` (bytes), then the pack via `pack-text` | `--skip-names` takes the two signature files, as now |
+| 6 | `regen::enum_groups` + `regen::py_json` | `enum-groups` | `win32_enum_groups.py` | `win32/enum_groups.json` (bytes) | see below |
+| 7 | `regen::gdt::{buffer_file, enums}` | `gdt-enums` | `gdt_extract_enums.py` | enum JSON (bytes) | see below |
+| 8 | `regen::gdt::structs`, `regen::struct_merge` | `gdt-structs`, `merge-struct-widths` | `gdt_extract_structs.py`, `merge_gdt_struct_widths.py` | per-archive `*_structures.json` and merged JSON (bytes) | consumes the Task 7 reader |
+| 9 | `regen::gdt::signatures` | `gdt-signatures` | none (the script is not tracked) | `*_signatures.txt` (bytes) for `generic_clib`, `generic_clib_64`, `windows_vs12_32/64`, `mac_osx` | see below |
+| 10 | `regen::phnt` | `phnt-structs` | `phnt_extract_structs.py` | `phnt_structures.json` (bytes) | see below |
 
 **Interfaces each task adds** (later tasks use these names):
 
 - **Task 6:**
-  - `reregen::py_json::to_string(value: &serde_json::Value, indent: Option<usize>, sort_keys: bool) -> String` reproduces Python `json.dumps` with `ensure_ascii=True` and default separators: `", "`/`": "` without indent, `","`/`": "` with indent.
+  - `regen::py_json::to_string(value: &serde_json::Value, indent: Option<usize>, sort_keys: bool) -> String` reproduces Python `json.dumps` with `ensure_ascii=True` and default separators: `", "`/`": "` without indent, `","`/`": "` with indent.
   - Tests:
     - `"é"` → `"é"`;
     - U+1F600 → `"😀"`;
@@ -210,22 +209,22 @@ Every task in this group follows the same shape. The Python script is the behavi
   - Task 6 also finds and records the win32metadata pin and the producer of `--constants <flat-constants.json>`. If the producer cannot be found, the PR runs level 2 on a reconstructed input, reports level 3 as not reproducible, and does not block.
   - Task 6 also adds `enum_groups.json` to the round-trip gate: parse it with `serde_json`, re-serialize it with `py_json::to_string` (with the script's indent and `sort_keys`), and require identical bytes.
 - **Task 7:**
-  - `reregen::gdt::buffer_file::BufferFile::parse(bytes: &[u8]) -> Result<BufferFile, GdtError>`
+  - `regen::gdt::buffer_file::BufferFile::parse(bytes: &[u8]) -> Result<BufferFile, GdtError>`
   - `BufferFile::leaves(&self) -> impl Iterator<Item = Leaf<'_>>`, where `Leaf` exposes the node type (`LONGKEY_VAR_REC`, `LONGKEY_FIXED_REC`) and its records as `(key: i64, bytes: &[u8])`.
   - It ports `read_gdt_buffer_file`, `walk_all_leaves`, `read_string`, `_i32` and `_i64` from the `5c5d1e288^` signature script.
   - The raw-deflate (`zlib` wbits −15) decompression uses `flate2::read::DeflateDecoder`.
   - Tests build a two-leaf buffer by hand.
 - **Task 8:**
-  - `reregen::gdt::structs::extract(bf: &BufferFile) -> Vec<StructLayout>`
-  - `reregen::struct_merge::merge(a32: &[StructLayout], a64: &[StructLayout]) -> Vec<StructLayout>`
+  - `regen::gdt::structs::extract(bf: &BufferFile) -> Vec<StructLayout>`
+  - `regen::struct_merge::merge(a32: &[StructLayout], a64: &[StructLayout]) -> Vec<StructLayout>`
   - `StructLayout` carries the `structures.json` shape from the script's docstring: `name`, `size_32`, `size_64`, and `fields` with `name`, `type_name`, `offset_*` and `size_*`.
   - Task 10 emits the same type.
 - **Task 9:**
-  - `reregen::gdt::signatures::extract(bf: &BufferFile) -> Vec<String>` gives pipe-text records, `name|return_type|param:type,...`.
+  - `regen::gdt::signatures::extract(bf: &BufferFile) -> Vec<String>` gives pipe-text records, `name|return_type|param:type,...`.
   - The oracle is a heuristic buffer scan. Port its scan as is, and do not "fix" it in this PR.
   - Level 3 against `win_api_signatures.fpk` is reported. The Ghidra version behind the shipped pack is not recorded, so a difference there is expected and is not a port bug unless level 2 also differs.
 - **Task 10:**
-  - `reregen::phnt::extract(include_dir: &Path, base_types: &Path) -> Vec<StructLayout>`
+  - `regen::phnt::extract(include_dir: &Path, base_types: &Path) -> Vec<StructLayout>`
   - It ports the MSVC layout calculator.
   - Tests:
     - natural alignment;
@@ -251,7 +250,7 @@ Every task in this group follows the same shape. The Python script is the behavi
   - `StructLayout` (Task 8);
   - `pack_keyed` with `RecordKey::JsonName` (Task 1);
   - `py_json::to_string` (Task 6).
-- Produces: `reregen::structures::pack(corpus_dir: &Path) -> (Vec<u8> /*structures.fpk*/, Vec<u8> /*structures.bysize.fpk*/)`. It ports `pack_structures.py` exactly, including its record JSON spelling and its by-size key format.
+- Produces: `regen::structures::pack(corpus_dir: &Path) -> (Vec<u8> /*structures.fpk*/, Vec<u8> /*structures.bysize.fpk*/)`. It ports `pack_structures.py` exactly, including its record JSON spelling and its by-size key format.
 
 - [ ] **Step 1:** Write unit tests for the record spelling and the by-size key, then implement them (same red-green as above).
 - [ ] **Step 2:** Run level 2 on the struct corpus. The corpus is the Task 8 and Task 10 outputs plus the older `structures.json` base, which only exists inside the shipped pack. Reconstruct that base by reading `structures.fpk` and removing the records the extractors produce, and say so in the PR.

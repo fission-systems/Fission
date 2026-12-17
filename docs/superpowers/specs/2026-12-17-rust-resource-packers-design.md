@@ -181,7 +181,7 @@ when generation moves.
 
 The easiest port goes first; each PR is independent and verified on its own.
 
-1. `reregen::text_pack` plus the level 1 repack test over all shipped packs. It
+1. `regen::text_pack` plus the level 1 repack test over all shipped packs. It
    replaces the Python cross-check test. `fpk_pack.py` stays until PR 11,
    because the remaining Python packers import it.
 2. `retdec_ordinals_extract` + `pack_ordinals`.
@@ -228,7 +228,10 @@ The easiest port goes first; each PR is independent and verified on its own.
 ## Settled while writing (author's calls, open to correction)
 
 - The zlib packs are judged on decoded content and layout, not bytes. Bytes are
-  required for zstd packs and for every text or JSON output (level 1, above).
+  required for every text or JSON output (level 1, above).
+- Task 1 found the shipped zstd packs are not byte-reproducible with this
+  crate's libzstd either (same blocks and text, different frames), so they too
+  are judged on content; any pack Rust does reproduce exactly is held to bytes.
 - JSON parity uses a hand-written writer for Python's format.
 - The `structures.fpk` keying mode is added to the shared writer, with an
   unchanged layout.
