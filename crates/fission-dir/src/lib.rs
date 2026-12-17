@@ -71,9 +71,10 @@ pub use eval::{
     interpret_prehir, interpret_prehir_with_memory, interpret_prehir_with_state, prehir_free_names,
 };
 pub use ground_truth::{
-    AdmissibleCase, BUDGET_STOP_RUNS, CallComparisonKind, ConcreteObservationScope,
-    ConcreteWitness, GroundTruthDenominators, GroundTruthReport, Grounding, MemoryComparisonKind,
-    StubSummary, TerminationKind, WitnessKind, check_admissible_case, check_ground_truth,
+    AdmissibleCase, BUDGET_STOP_RUNS, ConcreteObservationScope, ConcreteWitness,
+    GroundTruthDenominators, GroundTruthRelationReport, GroundTruthRelationVerdict,
+    GroundTruthReport, Grounding, SamplingEvidenceClass, SamplingEvidenceSummary, StubSummary,
+    TerminationKind, WitnessKind, check_admissible_case, check_ground_truth,
     check_ground_truth_report, check_ground_truth_with,
 };
 pub use initial_state::{

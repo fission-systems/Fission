@@ -498,9 +498,13 @@ fn a_sink_reached_only_in_a_signal_handler_is_caused_by_the_fault_selector() {
 
 #[test]
 fn a_solver_that_cannot_decide_is_reported_as_unknown_not_as_no_cause() {
+    // The carry's joint query needs search. The conjunction of byte
+    // comparisons in `joint_and_deny` does not: the solver decides it
+    // without a single conflict, so a zero budget cannot starve it.
+    //
     // Positive control: with its default budget the solver finds the
-    // conjunction's joint witness.
-    let (found, _) = run("joint_and_deny", &small());
+    // carry's joint witness.
+    let (found, _) = run("carry", &small());
     assert!(
         matches!(found.joint, JointStatus::JointWitness { .. }),
         "{:?}",
@@ -513,7 +517,7 @@ fn a_solver_that_cannot_decide_is_reported_as_unknown_not_as_no_cause() {
         max_pairs: 0,
         ..small()
     };
-    let (unknown, _) = run("joint_and_deny", &starved);
+    let (unknown, _) = run("carry", &starved);
     assert!(
         matches!(unknown.joint, JointStatus::SolverUnknown { .. }),
         "{:?}",

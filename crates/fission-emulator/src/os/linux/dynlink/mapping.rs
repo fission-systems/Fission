@@ -17,6 +17,9 @@ pub(super) struct MappedInterp {
     pub(super) bias: u64,
     pub(super) entry: u64,
     pub(super) max_end: u64,
+    /// Blake3 of the file the image was mapped from. Empty when the image
+    /// came from bytes rather than a host file (see [`map_interpreter`]).
+    pub(super) blake3: String,
 }
 
 /// Map a host ELF interpreter into guest RAM at `preferred_base` (PIE-friendly).
@@ -29,14 +32,16 @@ pub(super) fn map_interpreter(
     let interp_bin =
         LoadedBinary::from_file(path).with_context(|| format!("load interp {}", path.display()))?;
     let data = interp_bin.inner().data.as_slice();
-    map_elf64_segments(
+    let mut mapped = map_elf64_segments(
         state,
         data,
         preferred_base,
         expected_machine,
         &path.display().to_string(),
         None,
-    )
+    )?;
+    mapped.blake3 = interp_bin.hash.clone();
+    Ok(mapped)
 }
 
 pub(super) fn map_elf64_segments(
@@ -174,5 +179,6 @@ pub(super) fn map_elf64_segments(
         bias,
         entry: e_entry.saturating_add(bias),
         max_end,
+        blake3: String::new(),
     })
 }
