@@ -219,12 +219,19 @@ Concolic (concrete + symbolic) execution combines real execution with symbolic s
 1. `SimulationManager` (`crates/fission-sym/src/manager.rs`, also exported as
    `SymbolicExecutor`) starts from a `SimState` holding path constraints and
    a full `ConcolicPathState` snapshot of the emulator.
-2. Each `step` restores the state, runs until the next symbolic `CBranch` or
-   halt, and reads the `SymBranch` event (`step_index`, `pc`, taken side,
-   `condition_node`, alternate target).
-3. The branch condition becomes two path constraints. The concrete and
-   alternate states are forked from the pre-branch snapshot, with the
-   alternate PC set to the event's alternate target.
+2. Each `step` restores the state's checkpoint, then runs `emu.run()` until
+   the next symbolic `CBranch` or halt. For a `CBranch`, the gate stops at the
+   next run-loop boundary after the branch executes, so the concrete machine
+   state (including `emu.pc`) reflects the taken side; the `SymBranch` event
+   records `step_index`, branch `pc`, taken side, `condition_node` and the
+   alternate target.
+3. The branch condition becomes two path constraints. `fork_from_emulator`
+   captures a fresh `ConcolicPathState` from the emulator **at that
+   post-branch stop** (not a pre-branch snapshot), clears the halt/exit
+   metadata, and returns two sibling states that share that concrete machine
+   state: the concrete fork keeps `emu.pc`, and the alternate fork sets its PC
+   to the event's alternate target. The solver model is not written back into
+   either state's concrete registers or memory here.
 4. Each fork is checked with `solver.check_sat_with_oracle`:
    - `Sat` → `active`
    - `Unsat` → `unsat` (pruned)
@@ -236,7 +243,7 @@ Concolic (concrete + symbolic) execution combines real execution with symbolic s
 
 ```
 Path 1:  [A] → [B] → [D] → halt        (branch at B taken = true)
-Fork at B from its snapshot
+Fork at B from the post-branch stop state (PC differs; concrete state shared)
 Path 2:  [A] → [B] → [C] → [E] → halt  (branch at B taken = false)
 ```
 

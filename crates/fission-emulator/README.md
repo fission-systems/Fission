@@ -47,6 +47,24 @@ Used by `fission-cli` (`sandbox`, `debug` and the dynamic commands),
 debug backend), `fission-fuzz`, `fission-causal`, `fission-quotient`,
 `fission-sym` and `fission-analysis-kernel`.
 
+## Migrating from `fission_emulator::sym`
+
+Concolic exploration moved out of this crate into `fission-sym`; the
+checkpoint primitive stays here. Downstream Rust callers should update their
+imports as follows:
+
+| Old path | New path |
+|---|---|
+| `fission_emulator::sym::SimulationManager` / `SymbolicExecutor` | `fission_sym::SimulationManager` / `SymbolicExecutor` |
+| `fission_emulator::sym::SimState`, `SimStateHistory` | `fission_sym::SimState`, `SimStateHistory` (`fission_sym::state`) |
+| `fission_emulator::sym::PathFeasibility`, `SolvedInput` | `fission_sym::PathFeasibility`, `SolvedInput` |
+| `fission_emulator::sym::exploration::{ExplorationTechnique, DFS, DirectedSearch}` | `fission_sym::exploration::{...}` |
+| `fission_emulator::sym::{ConcolicPathState, GuestRuntimeState, CONCOLIC_PATH_STATE_VERSION}` | `fission_emulator::{ConcolicPathState, GuestRuntimeState, CONCOLIC_PATH_STATE_VERSION}` (also `fission_emulator::concolic::...`; re-exported by `fission_sym`) |
+
+The sandbox report DTOs (`SymbolicExploreReport`, `ExploredStateReport`,
+`SolvedInputReport`) remain in `fission_emulator::metrics` (and at the crate
+root) because they are part of the emulator's metrics contract.
+
 ## Features
 
 `softfloat` has no effect: float p-code ops always run on the pure-Rust

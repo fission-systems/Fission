@@ -1,6 +1,9 @@
 //! Microbenchmarks for `fission-sym`: simulation-state construction,
-//! path-constraint accumulation, and exploration-technique stash routing on
-//! synthetic states (no files or external fixtures).
+//! path-constraint accumulation, state cloning, and exploration-technique
+//! stash routing on synthetic states (no files or external fixtures).
+//!
+//! Setup and teardown are outside the timed/allocation windows; see
+//! [`measure_with_setup`] and [`measure_alloc_with_setup`].
 //!
 //! Run with: `cargo bench --profile quick-release -p fission-sym --bench throughput`
 
@@ -52,48 +55,89 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
+fn report_timing(name: &str, iters: usize, samples_ns: &mut [u128]) {
+    samples_ns.sort_unstable();
+    let total_ns: u128 = samples_ns.iter().sum();
+    let min_ns = samples_ns[0];
+    let p50_ns = samples_ns[samples_ns.len() / 2];
+    let p95_ns = samples_ns[(samples_ns.len() * 95) / 100];
+    let mean_ns = total_ns / iters as u128;
+    let ops_per_sec = if total_ns == 0 {
+        0.0
+    } else {
+        (iters as f64) / (total_ns as f64 / 1_000_000_000.0)
+    };
+    println!(
+        "{name:<38} iters={iters:<6} mean={mean_ns:>7}ns  p50={p50_ns:>7}ns  p95={p95_ns:>7}ns  min={min_ns:>7}ns  ({ops_per_sec:>10.1} ops/s)"
+    );
+}
+
 fn measure(name: &str, iters: usize, mut f: impl FnMut()) {
     for _ in 0..iters.min(50) {
         f();
     }
     let mut samples_ns = Vec::with_capacity(iters);
-    let total_start = Instant::now();
     for _ in 0..iters {
         let start = Instant::now();
         f();
         samples_ns.push(start.elapsed().as_nanos());
+        black_box(());
     }
-    let total = total_start.elapsed();
-    samples_ns.sort_unstable();
-    let min_ns = samples_ns[0];
-    let p50_ns = samples_ns[samples_ns.len() / 2];
-    let p95_ns = samples_ns[(samples_ns.len() * 95) / 100];
-    let mean_ns = total.as_nanos() / iters as u128;
-    let ops_per_sec = (iters as f64) / total.as_secs_f64();
-    println!(
-        "{name:<36} iters={iters:<6} mean={mean_ns:>7}ns  p50={p50_ns:>7}ns  p95={p95_ns:>7}ns  min={min_ns:>7}ns  ({ops_per_sec:>10.1} ops/s)"
-    );
+    report_timing(name, iters, &mut samples_ns);
 }
 
-fn measure_alloc(name: &str, iters: usize, mut f: impl FnMut()) {
+/// Time only `f(&mut input)`; `setup` runs before the timer for every
+/// iteration (and during warm-up), so fixture construction is excluded.
+fn measure_with_setup<S>(
+    name: &str,
+    iters: usize,
+    mut setup: impl FnMut() -> S,
+    mut f: impl FnMut(&mut S),
+) {
+    for _ in 0..iters.min(50) {
+        let mut input = setup();
+        f(&mut input);
+    }
+    let mut samples_ns = Vec::with_capacity(iters);
+    for _ in 0..iters {
+        let mut input = setup();
+        let start = Instant::now();
+        f(&mut input);
+        samples_ns.push(start.elapsed().as_nanos());
+        black_box(input);
+    }
+    report_timing(name, iters, &mut samples_ns);
+}
+
+/// Count allocations only inside `f(&mut input)`; `setup` and the drop of
+/// `input` happen outside the counter snapshots.
+fn measure_alloc_with_setup<S>(
+    name: &str,
+    iters: usize,
+    mut setup: impl FnMut() -> S,
+    mut f: impl FnMut(&mut S),
+) {
     for _ in 0..iters.min(20) {
-        f();
+        let mut input = setup();
+        f(&mut input);
     }
     let mut calls = 0u128;
     let mut bytes = 0u128;
     let mut deallocs = 0u128;
     for _ in 0..iters {
+        let mut input = setup();
         let c0 = ALLOC_CALLS.load(Ordering::Relaxed);
         let b0 = ALLOC_BYTES.load(Ordering::Relaxed);
         let d0 = DEALLOC_CALLS.load(Ordering::Relaxed);
-        f();
-        black_box(());
+        f(&mut input);
+        black_box(&input);
         calls += ALLOC_CALLS.load(Ordering::Relaxed).saturating_sub(c0) as u128;
         bytes += ALLOC_BYTES.load(Ordering::Relaxed).saturating_sub(b0) as u128;
         deallocs += DEALLOC_CALLS.load(Ordering::Relaxed).saturating_sub(d0) as u128;
+        drop(input);
     }
     println!(
-        "{name:<36} iters={iters:<6} allocs/op={:>8.2}  bytes/op={:>10.1}  deallocs/op={:>8.2}",
+        "{name:<38} iters={iters:<6} allocs/op={:>8.2}  bytes/op={:>10.1}  deallocs/op={:>8.2}",
         calls as f64 / iters as f64,
         bytes as f64 / iters as f64,
         deallocs as f64 / iters as f64
@@ -135,34 +179,43 @@ fn stash_with(count: usize, target: u64) -> HashMap<String, Vec<SimState>> {
 
 fn main() {
     println!("fission-sym throughput (synthetic states)");
-    for count in [1usize, 16, 256, 4096] {
-        measure(&format!("state.with_constraint/{count}"), 200, || {
+    for count in [1usize, 16, 64, 256] {
+        measure(&format!("state_with_constraints/{count}"), 50, || {
             black_box(state_with_constraints(count));
         });
     }
     for count in [1usize, 64, 1024] {
-        measure_alloc(&format!("SimState::clone/{count}"), 200, || {
-            let state = state_with_constraints(count);
-            black_box(state);
-        });
+        let state = state_with_constraints(count);
+        measure_alloc_with_setup(
+            &format!("SimState::clone/{count}"),
+            200,
+            || (),
+            |_| {
+                black_box(state.clone());
+            },
+        );
     }
     const TARGET: u64 = 0x4000a2;
     let mut directed = DirectedSearch::new(TARGET, vec![TARGET.wrapping_sub(4)]);
     let mut dfs = DFS;
-    for count in [8usize, 256, 4096] {
-        measure(&format!("DirectedSearch::step/{count}"), 500, || {
-            let mut stashes = stash_with(count, TARGET);
-            directed.step(&mut stashes);
-            black_box(stashes);
-        });
-        measure(&format!("DFS::step/{count}"), 500, || {
-            let mut stashes = stash_with(count, TARGET);
-            dfs.step(&mut stashes);
-            black_box(stashes);
-        });
+    for count in [8usize, 64, 256] {
+        measure_with_setup(
+            &format!("DirectedSearch::step/{count}"),
+            200,
+            || stash_with(count, TARGET),
+            |stashes| directed.step(black_box(stashes)),
+        );
+        measure_with_setup(
+            &format!("DFS::step/{count}"),
+            200,
+            || stash_with(count, TARGET),
+            |stashes| dfs.step(black_box(stashes)),
+        );
     }
-    let mut stashes = stash_with(64, TARGET);
-    measure_alloc("DirectedSearch::step/64", 500, || {
-        directed.step(&mut stashes);
-    });
+    measure_alloc_with_setup(
+        "DirectedSearch::step/64",
+        200,
+        || stash_with(64, TARGET),
+        |stashes| directed.step(stashes),
+    );
 }

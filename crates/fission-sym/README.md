@@ -17,6 +17,15 @@ symbolic propagation, OS HLE input marking) and the full guest-state
 checkpoint primitive (`fission_emulator::ConcolicPathState` /
 `GuestRuntimeState`). This crate only drives exploration over that engine.
 
+## Migration from `fission_emulator::sym`
+
+`SimulationManager`/`SymbolicExecutor`, `SimState`, `PathFeasibility`,
+`SolvedInput`, and the exploration techniques now live under `fission_sym`.
+`ConcolicPathState`, `GuestRuntimeState` and `CONCOLIC_PATH_STATE_VERSION`
+moved to the emulator crate root (`fission_emulator::...`), and are also
+re-exported here for convenience. The full old-to-new path table is in
+[`crates/fission-emulator/README.md`](../fission-emulator/README.md#migrating-from-fission_emulatorsym).
+
 ## Who uses it
 
 `fission-cli`'s `sandbox --sym-explore` (`--find`, `--avoid`,
