@@ -5,7 +5,7 @@
 **Related:** [ADR 0004](0004-die-as-detector-resource.md) (DIE is a detector
 resource), [ADR 0005](0005-ghidra-reference-boundary.md) /
 [ADR 0017](0017-ghidra-is-not-an-oracle.md) (Ghidra data is reference input),
-`utils/MANIFEST.md` (why `utils/` was committed)
+`docs/RESOURCES.md` (formerly `utils/MANIFEST.md`; why `utils/` was committed)
 
 ## Context
 
