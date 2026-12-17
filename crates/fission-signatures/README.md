@@ -36,7 +36,7 @@ Re-exported from `src/lib.rs`:
 
 Binaries in `src/bin/`: `pack_fid` (`.fidbf` to `.fpk`, decoding every
 table back before it is written), `repack_signatures` (re-pack embedded
-tables; `zstd`, `go-merge`, `pack-text`, `ordinals-extract`, `pack-ordinals`, `pack-exports`, `pack-golang`, `wdk-extract`, `enum-groups`, `gdt-enums`, `gdt-structs`, `merge-struct-widths`) and `export_win_api`.
+tables; `zstd`, `go-merge`, `pack-text`, `ordinals-extract`, `pack-ordinals`, `pack-exports`, `pack-golang`, `wdk-extract`, `enum-groups`, `gdt-enums`, `gdt-structs`, `gdt-signatures`, `merge-struct-widths`) and `export_win_api`.
 
 Used by `fission-cli`, `fission-decompiler`, `fission-loader`,
 `fission-midend-normalize`, `fission-pcode`, `fission-quotient` and

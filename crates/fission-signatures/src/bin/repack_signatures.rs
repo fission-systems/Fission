@@ -56,6 +56,14 @@
 //!     records (`--output -` or none is stdout). One archive has one pointer
 //!     width, so each record repeats it in `size_32` and `size_64`.
 //!
+//! repack_signatures gdt-signatures <archive.gdt> [--output <out.txt>] [--fallback-only]
+//!     Extracts function signatures from a Ghidra `.gdt` archive as
+//!     `name|return_type|param:type,...` text, one sorted record per line
+//!     (`--output -` or none is stdout). The scan is heuristic and runs as the
+//!     retired extractor did; `--fallback-only` skips the B-tree pass and lists
+//!     bare `name|int|void` identifiers. `pack-text --kind pipe-text` then makes a
+//!     `*_signatures.fpk`. (The old `--verbose` flag is dropped.)
+//!
 //! repack_signatures merge-struct-widths <32-bit.json> <64-bit.json> [--output <out.json>]
 //!     Merges a 32-bit and a 64-bit `gdt-structs` extraction into one dual-width
 //!     file, keeping the structs and fields both describe (for example
@@ -69,7 +77,9 @@
 //! ```
 
 use fission_signatures::fpk::{self, FpkReader};
-use fission_signatures::regen::gdt::{buffer_file::BufferFile, enums as gdt_enums, structs};
+use fission_signatures::regen::gdt::{
+    buffer_file::BufferFile, enums as gdt_enums, signatures as gdt_signatures, structs,
+};
 use fission_signatures::regen::{enum_groups, exports, golang, ordinals, text_pack, wdk};
 use fission_signatures::regen::{struct_layout, struct_merge};
 use std::collections::BTreeMap;
@@ -299,6 +309,26 @@ fn gdt_structs_cmd(gdt: &Path, output: Option<&Path>) {
             std::fs::write(path, text + "\n")
                 .unwrap_or_else(|e| die(format!("{}: {e}", path.display())));
             eprintln!("Wrote {} structs -> {}", layouts.len(), path.display());
+        }
+    }
+}
+
+fn gdt_signatures_cmd(gdt: &Path, output: Option<&Path>, fallback_only: bool) {
+    let archive = std::fs::read(gdt).unwrap_or_else(|e| die(format!("{}: {e}", gdt.display())));
+    let bf =
+        BufferFile::from_gdt(&archive).unwrap_or_else(|e| die(format!("{}: {e}", gdt.display())));
+    let sigs = if fallback_only {
+        gdt_signatures::fallback_string_scan(&bf)
+    } else {
+        gdt_signatures::extract(&bf)
+    };
+    let text: String = sigs.iter().map(|line| format!("{line}\n")).collect();
+    match output {
+        None => print!("{text}"),
+        Some(path) if path == Path::new("-") => print!("{text}"),
+        Some(path) => {
+            std::fs::write(path, text).unwrap_or_else(|e| die(format!("{}: {e}", path.display())));
+            eprintln!("Wrote {} signatures -> {}", sigs.len(), path.display());
         }
     }
 }
@@ -588,6 +618,24 @@ fn main() -> ExitCode {
             }
             gdt_structs_cmd(Path::new(&args[1]), output.map(Path::new));
         }
+        Some("gdt-signatures") if args.len() >= 2 => {
+            let mut output = None;
+            let mut fallback_only = false;
+            let mut rest = args[2..].iter();
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--output" | "-o" => {
+                        output = Some(
+                            rest.next()
+                                .unwrap_or_else(|| die(format!("{arg} needs a path"))),
+                        );
+                    }
+                    "--fallback-only" => fallback_only = true,
+                    other => die(format!("unexpected argument {other:?}")),
+                }
+            }
+            gdt_signatures_cmd(Path::new(&args[1]), output.map(Path::new), fallback_only);
+        }
         Some("merge-struct-widths") if args.len() >= 3 => {
             let mut output = None;
             let mut rest = args[3..].iter();
@@ -632,7 +680,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]\n       repack_signatures pack-exports <symbols-dir> <out.fpk>\n       repack_signatures pack-golang <snapshot-dir> <out-dir>\n       repack_signatures wdk-extract <wdk-dir> [--skip-names <file>...] --output <out.txt>\n       repack_signatures enum-groups --metadata <enums.json> [--constants <flat-constants.json>] [--output <out.json>]\n       repack_signatures gdt-enums <archive.gdt> [--output <flat.json>] [--groups-output <groups.json>] [--self-test]\n       repack_signatures gdt-structs <archive.gdt> [--output <structures.json>]\n       repack_signatures merge-struct-widths <32-bit.json> <64-bit.json> [--output <out.json>]"
+                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]\n       repack_signatures pack-exports <symbols-dir> <out.fpk>\n       repack_signatures pack-golang <snapshot-dir> <out-dir>\n       repack_signatures wdk-extract <wdk-dir> [--skip-names <file>...] --output <out.txt>\n       repack_signatures enum-groups --metadata <enums.json> [--constants <flat-constants.json>] [--output <out.json>]\n       repack_signatures gdt-enums <archive.gdt> [--output <flat.json>] [--groups-output <groups.json>] [--self-test]\n       repack_signatures gdt-structs <archive.gdt> [--output <structures.json>]\n       repack_signatures gdt-signatures <archive.gdt> [--output <out.txt>] [--fallback-only]\n       repack_signatures merge-struct-widths <32-bit.json> <64-bit.json> [--output <out.json>]"
             );
             return ExitCode::from(2);
         }
