@@ -69,3 +69,155 @@ fn packed_tables_answer_what_the_source_database_answers() {
     }
     assert_eq!(checked, 4);
 }
+
+// ---------------------------------------------------------------------------
+// Shipped-pack round-trip gate (ADR 0022 step 4).
+//
+// Every `.fpk` compiled into the binary must be reproducible from its own
+// records with the settings written down here. A new pack without a row fails
+// the gate rather than being skipped, so nothing ships that the Rust writers
+// cannot regenerate.
+// ---------------------------------------------------------------------------
+
+use fission_signatures::fpk::{FpkReader, RecordKey, content_matches, pack_keyed};
+
+/// What "reproduced" means for a pack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class {
+    /// The repacked image is identical, byte for byte.
+    Bytes,
+    /// Same kind, codec, records, blocks and block keys; compressed bytes may
+    /// differ. Used where the shipped pack came from another compressor build
+    /// (Python's zlib; a different libzstd).
+    Content,
+}
+
+/// File name, class, key, block target, keep key runs.
+type Setting = (&'static str, Class, RecordKey, usize, bool);
+
+const P0: RecordKey = RecordKey::PipeField(0);
+const SHIPPED: &[Setting] = &[
+    // zstd
+    ("ghidra_exports.fpk", Class::Content, P0, 65536, false),
+    ("ordinals.fpk", Class::Content, P0, 262144, false),
+    ("go.fn.fpk", Class::Content, P0, 65536, true),
+    ("go.ty.fpk", Class::Content, P0, 65536, true),
+    // zlib. `die_signatures` holds JSON records but is packed as pipe text
+    // (kind 1), keyed by everything before the first `|`.
+    ("die_signatures.fpk", Class::Bytes, P0, 65536, false),
+    (
+        "generic_clib_64_signatures.fpk",
+        Class::Bytes,
+        P0,
+        65536,
+        false,
+    ),
+    (
+        "generic_clib_signatures.fpk",
+        Class::Bytes,
+        P0,
+        65536,
+        false,
+    ),
+    ("mac_osx_signatures.fpk", Class::Content, P0, 65536, false),
+    ("ntoskrnl_signatures.fpk", Class::Content, P0, 65536, false),
+    ("structures.bysize.fpk", Class::Content, P0, 65536, false),
+    (
+        "structures.fpk",
+        Class::Content,
+        RecordKey::JsonName,
+        65536,
+        false,
+    ),
+    ("wdk_signatures.fpk", Class::Content, P0, 65536, false),
+    ("win_api_signatures.fpk", Class::Content, P0, 65536, false),
+];
+
+/// Repack every `(path, bytes)` pack from its own records and compare.
+/// Errors name the pack and the first difference.
+fn check_packs(table: &[Setting], packs: &[(&str, &[u8])]) -> Result<(), String> {
+    let mut seen = vec![false; table.len()];
+    for (path, bytes) in packs {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let Some(row) = table.iter().position(|s| s.0 == name) else {
+            return Err(format!(
+                "{path}: no entry in SHIPPED; add its class and settings"
+            ));
+        };
+        seen[row] = true;
+        let (_, class, key, block, runs) = table[row];
+        let original = FpkReader::from_bytes(bytes.to_vec()).map_err(|e| format!("{path}: {e}"))?;
+        let records = original.read_all().map_err(|e| format!("{path}: {e}"))?;
+        let codec = u16::from_le_bytes([bytes[6], bytes[7]]);
+        let image = pack_keyed(&records, original.kind(), codec, key, block, runs);
+        match class {
+            Class::Bytes if image != *bytes => {
+                return Err(format!("{path}: repacked bytes differ"));
+            }
+            Class::Bytes => {}
+            Class::Content => {
+                let again = FpkReader::from_bytes(image).map_err(|e| format!("{path}: {e}"))?;
+                content_matches(&original, &again).map_err(|e| format!("{path}: {e}"))?;
+            }
+        }
+    }
+    if let Some(row) = seen.iter().position(|s| !s) {
+        return Err(format!("{}: in SHIPPED but not embedded", table[row].0));
+    }
+    Ok(())
+}
+
+#[test]
+fn every_shipped_pack_repacks_from_its_own_records() {
+    let files: Vec<_> = fission_core::resources::embedded_files()
+        .filter_map(|f| match f {
+            fission_core::resources::ResourceFile::Embedded { path, bytes }
+                if path.ends_with(".fpk") =>
+            {
+                Some((path, bytes))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(files.len(), SHIPPED.len(), "pack count");
+    if let Err(e) = check_packs(SHIPPED, &files) {
+        panic!("{e}");
+    }
+}
+
+#[test]
+fn a_pack_without_a_class_fails_the_gate() {
+    let image = pack_keyed(
+        &["a|1".to_string()],
+        1,
+        fission_signatures::fpk::CODEC_ZLIB,
+        P0,
+        65536,
+        false,
+    );
+    let err = check_packs(SHIPPED, &[("x/new_pack.fpk", &image)]).unwrap_err();
+    assert!(err.contains("new_pack.fpk"), "{err}");
+    // And a row whose pack is gone fails too.
+    let err = check_packs(&SHIPPED[..1], &[]).unwrap_err();
+    assert!(err.contains("not embedded"), "{err}");
+}
+
+#[test]
+fn the_gate_detects_a_wrong_key() {
+    let (path, bytes) = fission_core::resources::embedded_files()
+        .find_map(|f| match f {
+            fission_core::resources::ResourceFile::Embedded { path, bytes }
+                if path.ends_with("/structures.fpk") =>
+            {
+                Some((path, bytes))
+            }
+            _ => None,
+        })
+        .expect("structures.fpk is embedded");
+    let wrong: &[Setting] = &[("structures.fpk", Class::Content, P0, 65536, false)];
+    let err = check_packs(wrong, &[(path, bytes)]).unwrap_err();
+    assert!(
+        err.contains("structures.fpk") && err.contains("block count"),
+        "{err}"
+    );
+}
