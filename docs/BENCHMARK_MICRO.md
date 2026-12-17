@@ -1,6 +1,6 @@
 # Crate microbenchmarks
 
-Every workspace crate under `crates/` ships a standalone,
+Every workspace package (including `xtask`) ships a standalone,
 zero-extra-dependency benchmark target named for what it measures
 ([ADR 0029](adr/0029-standard-crate-layout.md)): `[[bench]] harness = false`,
 one of `throughput`, `latency`, `scaling`, `allocation`, `memory`,
@@ -42,7 +42,9 @@ from repository fixtures.
 
 - Inputs are constructed in code in the benchmark process. Benchmarks never
   reference the repository `benchmark/` corpus or read the tested crate's
-  production fixtures.
+  production fixtures. The knowledge resolver uses its existing tiny synthetic
+  test generation for verified FPK2 lookups; query inputs are constructed in
+  code, and opening the generation is excluded from warm-query timings.
 - Setup runs before the measured closure. Warmup runs first, then each sample
   is timed separately; iteration counts are fixed per case and chosen so the
   target runs in a few seconds.

@@ -20,9 +20,9 @@ mod cleanup;
 mod preflight;
 mod remote;
 mod semantic_fuzz;
-mod workflow;
 
 use std::process::ExitCode;
+use xtask::workflow;
 
 const USAGE: &str = "\
 usage: cargo xtask preflight [--fast] [--full] [--debug | --release] [--base REF]
