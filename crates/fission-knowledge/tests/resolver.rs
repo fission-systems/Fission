@@ -92,7 +92,7 @@ fn recovers_real_zlib_function_and_types_when_generation_configured() {
 #[test]
 fn consumer_context_is_derived_from_loaded_binary_facts() {
     let linux = consumer_context_from_binary_facts(&BinaryTargetFacts {
-        format: "ELF",
+        format: "ELF64",
         arch_spec: "x86:LE:64:default",
         processor: Some("x86"),
         bitness: Some(64),

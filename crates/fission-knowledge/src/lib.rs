@@ -152,9 +152,9 @@ pub fn consumer_context_from_binary_facts(
 ) -> Option<ConsumerContext> {
     let format = facts.format.trim().to_ascii_uppercase();
     let (binary_format, os) = match format.as_str() {
-        "ELF" => ("elf", "linux"),
-        "PE" | "PE32" | "PE32+" => ("pe", "windows"),
-        "MACH-O" | "MACHO" => ("macho", "darwin"),
+        value if value.starts_with("ELF") => ("elf", "linux"),
+        value if value.starts_with("PE") => ("pe", "windows"),
+        value if value.starts_with("MACH-O") || value.starts_with("MACHO") => ("macho", "darwin"),
         _ => return None,
     };
     let arch_spec_parts: Vec<&str> = facts.arch_spec.split(':').collect();
