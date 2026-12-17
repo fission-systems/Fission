@@ -1970,7 +1970,7 @@ the corpus is.</p>
 records live in the exact same <code>LocalBufferFile</code> B-tree format as FID (composite/component/pointer/
 array/enum, keyed by a 64-bit Data-Type-ID whose top byte is <code>DataTypeManagerDB</code>'s kind tag), so it's the
 same format knowledge, but there's no reason to carry a runtime reader for ~10 archives that never change
-per-run. A one-shot Python script (<code>gdt_extract_structs.py</code> / <code>_signatures.py</code> / <code>_enums.py</code>) walks the
+per-run. A one-shot tool (<code>repack_signatures gdt-structs</code> / <code>gdt-enums</code>, in <code>fission-signatures</code>) walks the
 tree once and emits <code>structures.json</code> / <code>base_types.json</code> / packed <code>.fpk</code> signature tables; Rust just
 loads those. <strong>36MB</strong> of source <code>.gdt</code> (windows_vs12 32/64, mac_osx, rust-common, generic_clib 32/64,
 golang 1.15–1.25) compresses to about <strong>8.5MB</strong> of derived data, and that's what feeds type/prototype
