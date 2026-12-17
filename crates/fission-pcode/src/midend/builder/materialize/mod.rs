@@ -1897,6 +1897,26 @@ impl<'a> PreviewBuilder<'a> {
         false
     }
 
+    /// Hardware name for an exact `(offset, size)` register variant only.
+    /// [`Self::sla_hw_name`] falls back to a larger covering register when
+    /// the requested sub-register does not exist (for example the high half
+    /// of a big-endian AArch64 `x8`, where no 4-byte register sits at the
+    /// parent's offset). Synthesizing a lane assignment from that fallback
+    /// would emit `x8 = x8 >> 32` and clobber the parent binding itself.
+    fn exact_register_name(&self, offset: u64, size: u32) -> Option<String> {
+        let namer = self.register_namer();
+        if let Some(map) = namer.sla_map.as_ref()
+            && let Some(name) = map.get(&(offset, size))
+        {
+            return Some(name.clone());
+        }
+        namer
+            .model
+            .as_ref()
+            .and_then(|model| model.exact_name_for(offset, size))
+            .map(str::to_string)
+    }
+
     /// Keep the disjoint half-register bindings of a wide register pair in
     /// sync with a materialized wide assignment, when the function also
     /// accesses those halves as narrower registers.
@@ -1927,13 +1947,13 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             output.offset + u64::from(half_size)
         };
-        let Some(low_name) = self.sla_hw_name(low_offset, half_size) else {
+        let Some(low_name) = self.exact_register_name(low_offset, half_size) else {
             return Vec::new();
         };
-        let Some(high_name) = self.sla_hw_name(high_offset, half_size) else {
+        let Some(high_name) = self.exact_register_name(high_offset, half_size) else {
             return Vec::new();
         };
-        if low_name.eq_ignore_ascii_case(&high_name) {
+        if low_name.eq_ignore_ascii_case(&high_name) || low_name.eq_ignore_ascii_case(wide_name) {
             return Vec::new();
         }
         let accessed = |offset: u64| {
