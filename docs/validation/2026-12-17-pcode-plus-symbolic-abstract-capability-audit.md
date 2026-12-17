@@ -1,12 +1,13 @@
 # P-code+ P0-1D: Symbolic / abstract capability audit
 
 P-code+ P0-1D maps the statically referenced UserOp rows from P0-1B to the
-existing symbolic, concolic, abstract-interpretation, NIR/HIR, optimizer, DIR,
-and solver owners. It is an audit tool only: it adds no IR, registry, crate,
-solver encoding, or production backend behavior. Concrete backend capability
-from P0-1C is not read or inherited; every backend is classified independently
-from its own source path and records its own implementation status,
-verification status, and mechanism.
+existing symbolic, concolic, abstract-interpretation, NIR/HIR lowering,
+raw P-code optimizer, NIR/HIR normalization optimizer, DIR, and solver owners.
+It is an audit tool only: it adds no IR, registry, crate, solver encoding, or
+production backend behavior. Concrete backend capability from P0-1C is not read
+or inherited; every backend is classified independently from its own source
+path and records its own implementation status, verification status, mechanism,
+and source evidence.
 
 The input is the P0-1B CALLOTHER reference report (schema version 1, produced
 by `callother_reference_audit` at P0-1B revision
@@ -28,21 +29,45 @@ re-extract templates.
 | Symbolic execution | `fission-emulator/src/interp.rs`, `shadow_ops.rs`, `pcode/eval.rs`, `core.rs` | CallOther expression conversion, output shadow effect, concrete dispatch path, special vector/x87/trap behavior |
 | Concolic execution | `fission-emulator/src/interp.rs`, `shadow_ops.rs`, `concolic.rs`; `fission-sym/src/manager.rs`, `state.rs` | Concrete result symbolic propagation, path-constraint behavior, `ConcolicPathState` snapshot coverage |
 | Abstract interpretation | `fission-midend-prehir/src/vsa/transfer.rs`, `solver.rs`; `fission-pcode/src/midend/vsa/mod.rs`; P-code `known_bits`/`cond_const` | Value/range, state/effect transfer, conservative top/havoc behavior |
-| NIR/HIR | `fission-pcode/src/midend/builder/expr/call.rs`, `materialize/mod.rs`, `cfg.rs`, `orchestrate.rs`; `fission-midend-prehir/src/ir/convert.rs` | Opaque call preservation, cspec empty-fixup stripping, NEON fused lowering, preserved target/args/type |
-| Optimizer | `fission-pcode-ir/src/pcode/optimizer/...`; `fission-decompiler/src/rendering/render.rs`; `fission-midend-normalize/src/...` | Opaque elimination/reordering safety, barrier behavior, verified-registry activation |
+| NIR/HIR lowering | `fission-pcode/src/midend/builder/expr/call.rs`, `materialize/mod.rs`, `cfg.rs`, `orchestrate.rs`; `fission-midend-prehir/src/ir/convert.rs` | Opaque call structure, conditional structural marker elision, cspec empty-fixup candidate prepass, NEON fused lowering |
+| Raw P-code optimizer | `fission-decompiler/src/rendering/render.rs`; `fission-pcode-ir/src/pcode/optimizer/...` | Barrier/removal behavior on raw lifted P-code before the NIR/HIR builder stage |
+| NIR/HIR normalization optimizer | `fission-pcode/src/midend/orchestrate.rs`; `fission-midend-normalize/src/...`; `fission-midend-structuring/src/guarded_tail/pure_hir.rs` | Side-effect/purity handling and hoisting/removal policy after NIR/HIR lowering |
 | DIR | `fission-dir/src/lower_sym/...`, `symbolic/...`, `eval/interpreter.rs`, `formal/expr.rs`, `emu_driver.rs`, `ground_truth.rs` | Opaque call events, refusal paths, unknown/unsupported verification propagation |
-| Solver | `fission-solver/src/ast.rs`, `solver.rs`, `lib.rs` | Whether intrinsic semantics has a constraint representation/lowering |
+| Solver | `fission-solver/src/ast.rs`, `solver.rs`, `lib.rs` | Whether intrinsic semantics has a constraint lowering and whether a new solver node would be required |
+
+### Pipeline stage order
+
+The audit records the production stage order explicitly rather than conflating
+raw P-code optimization with NIR/HIR normalization:
+
+1. **Raw P-code optimizer** — `render_nir_request` in
+   `crates/fission-decompiler/src/rendering/render.rs` parses lifted P-code,
+   builds the optimizer through `optimizer_for_request`, and runs
+   `PcodeOptimizer::optimize` before entering the NIR renderer. Production
+   `production_intrinsic_capabilities()` has no `Verified` entries, so no
+   intrinsic registry is attached. Cspec empty-fixup stripping and builder
+   CallOther lowering have not happened yet at this stage.
+2. **NIR/HIR lowering** — `render_mlil_preview_with_binary_and_context_output`
+   / `orchestrate.rs` runs `without_callother_noops`, then
+   `fold_abi_proven_local_branches`, landing-pad/CFG preparation,
+   `PreviewBuilder::build_hir` / `lower_callother`, and materializer structural
+   marker handling.
+3. **NIR/HIR normalization optimizer** — after `build_hir`, the same path runs
+   `normalize_hir_function_with_context_and_facts`, structuring, and
+   `prehir_stmts_to_hir_stmts`. Normalization side-effect/purity checks treat
+   non-intrinsic calls conservatively; they are a distinct stage from the raw
+   P-code optimizer.
 
 Per-row output has one compact record per backend:
 
 - `implementation_status`: `full`, `partial`, `unsupported`,
-  `architectural_trap`, or `unknown`. Here `full` means the backend
-  independently models the UserOp semantics completely in its domain and is
-  not claimed for any row. `partial` means structural preservation, barrier,
-  obligation, or propagation exists but not complete UserOp semantics.
-  `unsupported` means no semantic model exists (conservative top, cleared
-  shadow, refusal, or no intrinsic node). `architectural_trap` records an
-  explicit trap path before semantic dispatch.
+  `architectural_trap`, or `unknown`. `full` means the backend independently
+  models the UserOp semantics completely in its domain and is not claimed for
+  any row. `partial` means structural preservation, barrier, obligation, or
+  propagation exists but not complete UserOp semantics. `unsupported` means no
+  semantic model exists (conservative top, cleared shadow, refusal, or no
+  intrinsic node). `architectural_trap` records an explicit trap path before
+  semantic dispatch.
 - `verification_status`: always `unverified` in this audit. No runtime or
   independent oracle verification is claimed; `runtime_observed` is null on
   every row and `oracle_verified_rows` is 0.
@@ -75,22 +100,32 @@ audit, and the tool refuses a dirty tracked tree and records its HEAD revision
 as `audit_revision`.
 
 The tool parses embedded `.cspec` files for empty `<callotherfixup>` bodies to
-classify the cspec-noop caveat: `280` cspec files parsed and `0` unparsed;
-empty fixup names discovered are `bank_ram`, `getFieldCallOther`,
-`getStaticCallOther`, `invokedynamicCallOther`, `invokeinterfaceCallOther`,
-`invokespecialCallOther`, `invokestaticCallOther`, `invokevirtualCallOther`,
-`ldc2_wCallOther`, `ldcCallOther`, `ldc_wCallOther`, `moveRangeToIV`,
-`multianewarrayCallOther`, `putFieldCallOther`, `putStaticCallOther`, and
-`x87CheckPending`. Per-language cspec resolution is not part of the static
-P0-1B row key, so this caveat is recorded without claiming per-site stripping.
+discover a global cspec-noop candidate name set: `280` cspec files parsed and
+`0` unparsed; empty fixup names discovered are `bank_ram`,
+`getFieldCallOther`, `getStaticCallOther`, `invokedynamicCallOther`,
+`invokeinterfaceCallOther`, `invokespecialCallOther`, `invokestaticCallOther`,
+`invokevirtualCallOther`, `ldc2_wCallOther`, `ldcCallOther`,
+`ldc_wCallOther`, `moveRangeToIV`, `multianewarrayCallOther`,
+`putFieldCallOther`, `putStaticCallOther`, and `x87CheckPending`.
 
-## All-language baseline (audit revision `d60291548`)
+The `33` rows whose UserOp name is in that global set are **candidate rows
+only, not confirmed-eliminated rows**. The report records
+`cspec_empty_fixup_candidate_group` with `row_count: 33`,
+`confirmed_eliminated_rows: 0`, and the required application criteria:
+`processor`, `language_id`, `compiler_specification`, `userop_identity`, and
+`operand_output_shape`. Processor, language ID, and UserOp identity are
+available in the P0-1B row key; compiler specification and operand/output shape
+are unresolved from the static row. No per-site stripping claim is made.
+
+## All-language baseline (audit revision `4740c95e4`)
 
 Input: P0-1B report at `eb52eb4ad`, SHA-256
 `91d0070fde505fe96b3fcebd2d34137075839704f92e4534a2665bd1cd1069ae`,
 scope `all_canonical_languages`, 52,752 rows, 49,115 statically referenced
-rows classified. The full output is about 112 MB and is intentionally not
-checked in; regenerate it with the command above.
+rows classified. Report schema version is `2` (raw P-code optimizer and NIR/HIR
+normalization optimizer are separate backends). The full output is about
+126 MB and is intentionally not checked in; regenerate it with the command
+above.
 
 ### Implementation status by backend
 
@@ -99,8 +134,9 @@ checked in; regenerate it with the command above.
 | Symbolic execution | 0 | 0 | 49,109 | 6 | 0 | 49,115 |
 | Concolic execution | 0 | 0 | 49,109 | 6 | 0 | 49,115 |
 | Abstract interpretation (PreHIR VSA) | 0 | 0 | 49,115 | 0 | 0 | 49,115 |
-| NIR/HIR preservation | 0 | 49,115 | 0 | 0 | 0 | 49,115 |
-| Optimizer | 0 | 49,115 | 0 | 0 | 0 | 49,115 |
+| NIR/HIR lowering | 0 | 49,115 | 0 | 0 | 0 | 49,115 |
+| Raw P-code optimizer | 0 | 49,115 | 0 | 0 | 0 | 49,115 |
+| NIR/HIR normalization optimizer | 0 | 49,115 | 0 | 0 | 0 | 49,115 |
 | DIR | 0 | 49,115 | 0 | 0 | 0 | 49,115 |
 | Solver | 0 | 0 | 49,115 | 0 | 0 | 49,115 |
 
@@ -120,14 +156,15 @@ checked in; regenerate it with the command above.
 | Symbolic | `interpreter_trap_before_dispatch` | 6 |
 | Concolic | `interpreter_trap_before_path_constraint` | 6 |
 | Abstract | `prehir_call_top` | 49,115 |
-| NIR/HIR | `opaque_call_preserved` | 49,072 |
-| NIR/HIR | `opaque_call_with_cspec_noop_strip` | 33 |
-| NIR/HIR | `neon_fpmul_binary_lowering` | 10 |
-| Optimizer | `conservative_opaque_barrier` | 49,072 |
-| Optimizer | `prepass_strip_or_opaque_barrier` | 33 |
-| Optimizer | `binary_or_opaque_barrier` | 10 |
+| NIR/HIR lowering | `opaque_call_or_structural_elision` | 49,072 |
+| NIR/HIR lowering | `opaque_call_or_cspec_fixup_candidate_elision` (candidate group) | 33 |
+| NIR/HIR lowering | `neon_fpmul_binary_lowering` | 10 |
+| Raw P-code optimizer | `conservative_opaque_barrier` | 49,115 |
+| NIR/HIR normalization optimizer | `call_side_effect_barrier` | 49,072 |
+| NIR/HIR normalization optimizer | `prepass_absence_or_call_side_effect_barrier` (candidate group) | 33 |
+| NIR/HIR normalization optimizer | `binary_or_call_side_effect_barrier` | 10 |
 | DIR | `opaque_call_event_and_concrete_refusal` | 49,072 |
-| DIR | `opaque_call_event_or_cspec_prepass_strip` | 33 |
+| DIR | `opaque_call_event_or_cspec_fixup_candidate_absence` (candidate group) | 33 |
 | DIR | `binary_or_opaque_call_event` | 10 |
 | Solver | `no_intrinsic_constraint_node` | 49,115 |
 
@@ -162,34 +199,40 @@ checked in; regenerate it with the command above.
   `cond_const` clears tracked bytes; `cond_const` is a research prototype not
   wired into production. Conservative top is sound only as an unknown
   over-approximation, not an implemented UserOp semantics.
-- **NIR/HIR preserves opaque call structure, not typed UserOp semantics.**
-  `lower_callother` emits `PreHirExpr::Call` with target equal to the UserOp
-  name (or `__pcodeop_<id>`/`__pcodeop_unknown` when unresolved), lowered
-  arguments, and a width-derived result type (or a packed FP vector type for
-  matching x86 VEX geometry); `prehir_expr_to_hir_expr` preserves this
+- **NIR/HIR preserves call structure conditionally, not typed UserOp
+  semantics.** `lower_callother` emits `PreHirExpr::Call` with target equal to
+  the UserOp name (or `__pcodeop_<id>`/`__pcodeop_unknown` when unresolved),
+  lowered arguments, and a width-derived result type (or packed FP vector type
+  for matching x86 VEX geometry); `prehir_expr_to_hir_expr` preserves this
   Call. No intrinsic declaration/effect contract is attached, and
-  `CallOrigin` is `None` for CallOther. 49,072 rows use the generic mechanism;
-  33 rows have a name appearing in an embedded empty cspec fixup where
-  `without_callother_noops` may strip a no-output occurrence before builder
-  lowering (`opaque_call_with_cspec_noop_strip`); 10 `NEON_fpmuladd`/
-  `NEON_fpmulsub` rows use `neon_fpmul_binary_lowering` (Mul followed by
-  Add/Sub only when three args and output size 2/4/8 match, otherwise opaque
-  call). Static rows do not carry per-site shape/cspec identity, so all
-  NIR/HIR rows are `partial`; structural call-adjacent markers and guarded-trap
-  markers may also be elided by the materializer on matching instruction
-  patterns.
-- **Optimizer handling is conservative barrier safety, not UserOp
-  optimization.** Production `optimizer_for_request` uses
-  `production_intrinsic_capabilities()` which has no verified entries
-  (`any_verified() == false`), so the intrinsic registry is not attached;
-  dead-code elimination keeps every `CallOther` barrier, CSE clears
-  availability on `CallOther`, copy-propagation/subvariable-flow paths refuse
-  crossing it, and `known_bits`/`cond_const` havoc/clear on unknown
-  `CallOther`. NIR/HIR cleanup treats non-intrinsic calls as side-effecting
-  and LICM treats them non-pure. The intrinsic-aware DCE path exists only for a
-  `Verified` pure proof registry and is inactive in production; the three
-  per-row mechanisms distinguish opaque barrier, cspec prepass strip, and
-  NEON binary-or-barrier.
+  `CallOrigin` is `None` for CallOther. 49,072 generic rows use
+  `opaque_call_or_structural_elision`: materializer helpers
+  `callother_is_same_instruction_call_marker` and
+  `callother_is_guarded_trap_marker` can elide matching no-output structural
+  markers, so structure preservation is conditional per site. 33 candidate
+  rows use `opaque_call_or_cspec_fixup_candidate_elision`: the global cspec
+  empty-fixup candidate name set can cause early `without_callother_noops`
+  cleanup of a matching no-output op when the resolved cspec declares it, but
+  no row is confirmed stripped because compiler spec and output shape are
+  unresolved. 10 `NEON_fpmuladd`/`NEON_fpmulsub` rows use
+  `neon_fpmul_binary_lowering` (Mul followed by Add/Sub only when three args
+  and output size 2/4/8 match, otherwise opaque call). All NIR/HIR rows are
+  `partial`.
+- **Raw P-code optimization and NIR/HIR normalization are distinct stages.**
+  The raw P-code optimizer runs first in `render_nir_request` on lifted
+  P-code, before cspec no-op stripping, builder CallOther lowering, and NIR/HIR
+  normalization. With production capabilities having no `Verified` entries,
+  the intrinsic registry is not attached, DCE/CSE/copy-propagation/
+  subvariable-flow decisions keep every `CallOther` as a conservative barrier,
+  and all 49,115 rows share `conservative_opaque_barrier`; intrinsic-aware DCE
+  exists only for a `Verified` pure-proof registry and is inactive in
+  production. The separate NIR/HIR normalization optimizer runs after
+  `build_hir` and `normalize_hir_function_with_context_and_facts`: non-intrinsic
+  Calls (including opaque UserOp Calls) are classified side-effecting/non-pure
+  by cleanup/LICM/SCCP/pruning, giving `call_side_effect_barrier` for 49,072
+  rows; the candidate and NEON rows are separately recorded as conditional
+  prepass-absence/binary paths. No UserOp semantic contract is consulted in
+  either stage.
 - **DIR propagates unknown/unsupported states but does not model UserOps.**
   Symbolic lowering treats a generic non-intrinsic Call as an opaque
   `SymbolicCall` event with a shared unconstrained 64-bit return value; a
@@ -200,14 +243,20 @@ checked in; regenerate it with the command above.
   has `origin: None`, so it has no machine call instruction. Formal p-code
   export rejects `CallOther` as Unsupported. Concrete ground truth merges
   `unhandled_userops`, `hle_misses`, and `unknown_syscalls` into unanswered
-  counts and treats reached runs as non-verdicts. These are propagation and
-  refusal paths (`partial`), not UserOp semantics.
-- **Solver has no intrinsic constraint representation.**
-  `SymExpr` provides bitvector/float/array expressions and solver theories,
-  but has no `CallOther`, UserOp, or intrinsic node and no
-  `IntrinsicDeclaration`-to-constraint lowering API. All 49,115 rows are
-  `unsupported` with `mechanism_present: false`; no new solver encoding or
-  registry is created here.
+  counts and treats reached runs as non-verdicts. The 33 cspec-candidate rows
+  only note possible prepass absence; no row is confirmed stripped. These are
+  propagation and refusal paths (`partial`), not UserOp semantics.
+- **Solver has no intrinsic constraint lowering; a new solver AST/IR node is
+  not required for expressible semantics.** `SymExpr` provides
+  BitVector/FloatingPoint/Array expressions and solver theories but has no
+  CallOther/UserOp/intrinsic node and no `IntrinsicDeclaration`-to-constraint
+  lowering API. All 49,115 rows are currently `unsupported` with
+  `mechanism_present: false`. The report records
+  `new_solver_ast_node_required_for_expressible_semantics: false` and
+  `existing_bitvector_float_array_ast_sufficient_for_expressible_semantics:
+  true`; what is absent is a shared semantic definition plus per-backend
+  lowering contract (P0-3), not a new solver AST node for operations expressible
+  in those existing sorts. No solver encoding or registry is created here.
 
 ## Limitations and next stages
 
@@ -216,18 +265,19 @@ checked in; regenerate it with the command above.
   backend/row pairs remain `verification_status = unverified`; P0-1E is still
   pending.
 - Concrete P0-1C capability is deliberately disconnected: a concrete handler
-  existing for a UserOp never promotes symbolic, concolic, abstract,
-  optimizer, DIR, or solver status in this report.
+  existing for a UserOp never promotes symbolic, concolic, abstract, optimizer,
+  DIR, or solver status in this report.
 - Static P0-1B rows do not resolve per-site operand widths/shapes, resolved
-  cspec identity, or constructor decision-tree reachability. The NIR/HIR,
-  optimizer, and DIR special mechanisms are therefore `partial` with explicit
-  caveats rather than site-level claims.
-- No IR, registry, solver encoding, or production behavior is introduced;
-  the audit only documents the existing backend gaps and safe structural paths.
+  compiler specification/cspec identity, or constructor decision-tree
+  reachability. The NIR/HIR, optimizer, and DIR special mechanisms are
+  therefore `partial` with explicit limitations; the 33 cspec rows are a
+  candidate group with 0 confirmed eliminations.
+- No IR, registry, solver encoding, or production behavior is introduced; the
+  audit documents existing gaps, stage ordering, and safe conservative paths.
 
 ## Validation
 
-Run on audit revision `d60291548`:
+Run on audit revision `4740c95e4`:
 
 ```sh
 cargo fmt --all --check
@@ -241,16 +291,19 @@ cargo run --locked -p fission-dir --example \
 ```
 
 Results: formatting check passed; 7 example unit tests passed; clippy passed
-with warnings denied; the full audit completed at revision `d60291548` against
-the P0-1B report at `eb52eb4ad` (49,115 referenced rows, 112 MB output).
-Input integrity validation verified all 449 language mappings, 436 extracted
-SLA fingerprints, 52,752 table IDs/rows and 50 typed-declaration rows against
-current tables/registries, with 0 missing rows, 0 name/registration mismatches,
-0 typed-declaration mismatches, 0 duplicate keys, and 0 table errors. The
-bounded `--language x86:LE:64:default` smoke run classified 1,694 referenced
-rows from 1,715 input rows: symbolic and concolic each had `unsupported`
-1,693 and `architectural_trap` 1 (1,249 generic calls, 443 vector rows, 1 x87
-check, 1 trap); abstract `unsupported` 1,694; NIR/HIR/optimizer/DIR `partial`
-1,694 (1,693 generic, 1 cspec-empty-fixup name); solver `unsupported` 1,694.
-Full-workspace nextest/doctest and FreshBench sweeps were not run for this
-audit-only change.
+with warnings denied; the full audit completed at revision `4740c95e4` against
+the P0-1B report at `eb52eb4ad` (49,115 referenced rows, 126 MB output,
+schema version 2). Input integrity validation verified all 449 language
+mappings, 436 extracted SLA fingerprints, 52,752 table IDs/rows and 50
+typed-declaration rows against current tables/registries, with 0 missing rows,
+0 name/registration mismatches, 0 typed-declaration mismatches, 0 duplicate
+keys, and 0 table errors. The bounded `--language x86:LE:64:default` smoke run
+classified 1,694 referenced rows from 1,715 input rows: symbolic and concolic
+each had `unsupported` 1,693 and `architectural_trap` 1 (1,249 generic calls,
+443 vector rows, 1 x87 check, 1 trap); abstract `unsupported` 1,694; NIR/HIR
+lowering `partial` 1,694 (1,693 `opaque_call_or_structural_elision` + 1 cspec
+candidate); raw P-code optimizer `partial` 1,694 (`conservative_opaque_barrier`
+1,694); NIR/HIR normalization optimizer `partial` 1,694 (1,693
+`call_side_effect_barrier` + 1 candidate prepass path); DIR `partial` 1,694
+(1,693 generic + 1 candidate path); solver `unsupported` 1,694. Full-workspace
+nextest/doctest and FreshBench sweeps were not run for this audit-only change.
