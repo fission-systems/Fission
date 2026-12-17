@@ -213,6 +213,25 @@ fn main() {
         black_box(verdict);
     });
 
+    // Thirty repeated checks of one nontrivial query: the incremental runner
+    // reuses the solver when the assertion list extends, so this tracks the
+    // cost of keeping lowered clauses warm across check-sat commands.
+    let mut incremental_script = String::from(
+        "(declare-const x (_ BitVec 16))(declare-const y (_ BitVec 16))
+         (assert (bvult x #x1000))
+         (assert (= (bvadd x y) #x1234))
+         (assert (distinct x y))\n",
+    );
+    for _ in 0..30 {
+        incremental_script.push_str("(check-sat)\n");
+    }
+    measure("smtlib_run_script_incremental_30_checks", 20, || {
+        let out = fission_solver::smtlib::run_script(black_box(&incremental_script))
+            .expect("the incremental script runs");
+        assert!(out.iter().all(|line| line == "sat"));
+        black_box(out.len());
+    });
+
     // A tiny direct CDCL problem: 8 variables, a satisfiable chain of binary
     // clauses plus a 3-clause contradiction only when the last unit is added.
     let clauses: Vec<Vec<Lit>> = vec![
