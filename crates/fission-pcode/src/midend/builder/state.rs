@@ -139,6 +139,9 @@ pub(crate) struct PreviewBuilder<'a> {
     pub(crate) used_param_local_names: HashSet<String>,
     pub(crate) temp_next_id: u32,
     pub(crate) materialized_vns: HashMap<MaterializedVarnodeKey, String>,
+    /// Definitions named by a read that arrived before their statement did (a
+    /// terminator is lowered ahead of its block); the statement keeps the name.
+    pub(crate) early_named_definitions: HashSet<MaterializedVarnodeKey>,
     /// Def-sites currently being expanded by
     /// `try_lower_materialized_output_rhs`. Predecessor-value recovery can
     /// route from a join back through a loop predecessor to the same
@@ -342,6 +345,11 @@ pub(crate) struct PreviewBuilder<'a> {
     /// the hot varnode-lowering path (per-op, potentially per candidate
     /// region-proof attempt during structuring).
     pub(crate) register_namer_cache: std::cell::OnceCell<crate::midend::cspec::RegisterNamer>,
+    /// Whether every write to a pspec `<incidentalcopy>` register in `pcode`
+    /// only moves another such register's value (see
+    /// `incidental_copy_registers_only_rotate`). Fixed for the builder's
+    /// lifetime, like `register_namer_cache`.
+    pub(crate) incidental_copy_rotation_cache: std::cell::OnceCell<bool>,
     /// Per varnode, the first op in each block of `pcode` that kills its
     /// definition (`first_output_redefinition_in_block_from(block, 0, ..)`).
     /// `pcode` is borrowed immutably for the builder's lifetime, so an entry

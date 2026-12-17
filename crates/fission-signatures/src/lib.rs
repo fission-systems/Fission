@@ -4,7 +4,7 @@
 //! Ghidra-style Function ID and type/signature facts.
 //!
 //! **Data ownership:** canonical imported/generated WinAPI/type/FID/signature
-//! files live under the repository signatures directory (see [`utils/MANIFEST.md`](../../../utils/MANIFEST.md)). This crate reads them at
+//! files live under the repository signatures directory (see [`docs/RESOURCES.md`](../../../docs/RESOURCES.md)). This crate reads them at
 //! runtime via [`fission_core::resources::ResourceProvider`] / [`fission_core::PATHS`]; do not add duplicate corpora under
 //! `crates/fission-signatures/data/` (CI-enforced).
 
@@ -27,11 +27,14 @@ pub mod fid;
 pub mod fidbf;
 pub mod flirt;
 pub mod fpk;
+pub mod functiondb;
 pub mod ghidra_patterns;
 pub mod golang_typeinfo;
 pub mod import_flat;
 pub mod ordinals;
 pub mod provider;
+pub mod regen;
+pub mod typedb;
 pub mod win_constants;
 pub mod win_types;
 mod xml_lite;

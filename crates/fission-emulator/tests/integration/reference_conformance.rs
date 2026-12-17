@@ -35,7 +35,7 @@ fn make_emulator_from(fixture: &str) -> Emulator {
     // The ELF is a repository-owned, safe test fixture. Its code is not run by
     // these tests; loading it supplies the normal register and stack spaces.
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     let binary = LoadedBinary::from_file(&path).expect("load test ELF");
     let mut state = MachineState::new();

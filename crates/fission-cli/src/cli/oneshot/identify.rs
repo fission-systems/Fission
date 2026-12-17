@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use fission_decompiler::fid::{FidIdentifier, load_fid_databases};
+use fission_decompiler::functiondb::{FunctionDbIdentification, FunctionDbIdentifier};
 use fission_loader::loader::LoadedBinary;
 use fission_static::analysis::decomp::facts::{FactStore, FlirtIdentification, FlirtScan};
 use serde_json::{Value, json};
@@ -32,6 +33,20 @@ fn report_no_fid_databases(flirt_searched: bool) {
     crate::cli::contract::emit_child_warning(NO_FID_DATABASES_CODE, &message);
 }
 
+fn functiondb_value(m: &FunctionDbIdentification) -> Value {
+    json!({
+        "name": m.name,
+        "library_family": m.library_family,
+        "library_version": m.library_version,
+        "object": m.object,
+        "dataset": m.dataset,
+        "source_file": m.source_file,
+        "source_line": m.source_line,
+        "binding": m.binding,
+        "normalized_code_sha256": m.normalized_code_sha256,
+    })
+}
+
 /// One FLIRT match as `identify` prints it.
 fn flirt_row(m: &FlirtIdentification, binary: &LoadedBinary) -> Value {
     json!({
@@ -48,6 +63,7 @@ fn flirt_row(m: &FlirtIdentification, binary: &LoadedBinary) -> Value {
 
 pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<()> {
     let databases = load_fid_databases(binary);
+    let functiondb = FunctionDbIdentifier::load();
     let Some(identifier) = FidIdentifier::new(binary, &databases) else {
         bail!(
             "FID identification is not available for this binary (no register model or SLEIGH frontend for its language)"
@@ -61,7 +77,7 @@ pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<(
     // Only once identification is possible does "no database" matter: it is
     // the reason a zero-match result below carries no information. A FLIRT
     // search is not an FID one, so the warning stays when only that was made.
-    if databases.is_empty() {
+    if databases.is_empty() && functiondb.is_empty() {
         report_no_fid_databases(flirt_searched);
     }
 
@@ -69,6 +85,9 @@ pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<(
 
     if let Some(address) = cli.identify_function {
         let result = identifier.identify(address);
+        let functiondb_matches = functiondb.identify(binary, address);
+        let functiondb_nodes: Vec<Value> =
+            functiondb_matches.iter().map(functiondb_value).collect();
         let flirt_here: Vec<&FlirtIdentification> = flirt
             .matches
             .iter()
@@ -105,6 +124,13 @@ pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<(
                     }),
                 },
             };
+            if let Some(object) = payload.as_object_mut() {
+                object.insert(
+                    "functiondb_matched".to_string(),
+                    json!(!functiondb_matches.is_empty()),
+                );
+                object.insert("functiondb_matches".to_string(), json!(functiondb_nodes));
+            }
             if flirt_searched {
                 payload["flirt"] = match flirt_here.first() {
                     Some(m) => json!({
@@ -145,6 +171,14 @@ pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<(
                     .context("write identify no-match")?,
             },
         }
+        for m in &functiondb_matches {
+            writeln!(
+                stdout,
+                "  functiondb: {} ({}-{}) {} {}:{}",
+                m.name, m.library_family, m.library_version, m.object, m.source_file, m.source_line
+            )
+            .context("write identify functiondb match")?;
+        }
         if flirt_searched {
             match flirt_here.first() {
                 Some(m) => writeln!(
@@ -160,6 +194,9 @@ pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<(
     }
 
     let mut matches = Vec::new();
+    let mut functiondb_matches = Vec::new();
+    let mut functiondb_considered = 0usize;
+    let mut functiondb_seen = std::collections::HashSet::new();
     let mut attempted = 0usize;
     for func in &binary.functions {
         if func.is_import {
@@ -168,6 +205,12 @@ pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<(
         attempted += 1;
         if let Some(m) = identifier.identify(func.address) {
             matches.push((func.address, func.name.clone(), m));
+        }
+        if func.size > 0 && functiondb_seen.insert(func.address) {
+            functiondb_considered += 1;
+            for found in functiondb.identify(binary, func.address) {
+                functiondb_matches.push((func.address, func.name.clone(), found));
+            }
         }
     }
 
@@ -187,10 +230,26 @@ pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<(
                 })
             })
             .collect();
+        let functiondb_nodes: Vec<_> = functiondb_matches
+            .iter()
+            .map(|(addr, fission_name, m)| {
+                let mut node = functiondb_value(m);
+                if let Some(object) = node.as_object_mut() {
+                    object.insert("address".to_string(), json!(format!("0x{:x}", addr)));
+                    object.insert("fission_name".to_string(), json!(fission_name));
+                }
+                node
+            })
+            .collect();
         let mut payload = json!({
             "functions_considered": attempted,
             "functions_matched": matches.len(),
             "matches": nodes,
+            "functiondb_considered": functiondb_considered,
+            "functiondb_matched": functiondb_matches.len(),
+            "functiondb_matches": functiondb_nodes,
+            "functiondb_databases": functiondb.database_count(),
+            "functiondb_functions": functiondb.function_count(),
         });
         if flirt_searched {
             payload["flirt"] = flirt_json(&flirt, binary);
@@ -207,6 +266,15 @@ pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<(
         matches.len()
     )
     .context("write identify header")?;
+    if !functiondb_matches.is_empty() {
+        writeln!(
+            stdout,
+            "functiondb: functions_considered={} functions_matched={}",
+            functiondb_considered,
+            functiondb_matches.len()
+        )
+        .context("write functiondb header")?;
+    }
     for (addr, fission_name, m) in &matches {
         writeln!(
             stdout,
@@ -214,6 +282,21 @@ pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<(
             addr, fission_name, m.name, m.library_family, m.score, m.full_hash
         )
         .context("write identify match")?;
+    }
+    for (addr, fission_name, m) in &functiondb_matches {
+        writeln!(
+            stdout,
+            "  0x{:012x}  {}  ->  {} ({}-{}) functiondb {} {}:{}",
+            addr,
+            fission_name,
+            m.name,
+            m.library_family,
+            m.library_version,
+            m.object,
+            m.source_file,
+            m.source_line
+        )
+        .context("write identify functiondb match")?;
     }
     if flirt_searched {
         writeln!(

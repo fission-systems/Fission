@@ -1,19 +1,24 @@
 // Smoke test of the fission-wasm module under node's WASI, with no
 // directory preopened: every resource comes from inside the module.
 //
-//   node crates/fission-wasm/tests/node/smoke.mjs <fission_wasm.wasm> <fixture.elf> [go.elf]
+//   node crates/fission-wasm/tests/node/smoke.mjs <fission_wasm.wasm> <fixture.elf> [go.elf] [compress.elf]
 //
-// Runs the sequences `tests/contract.rs` runs natively: load, info, list,
+// Runs the sequences `tests/integration.rs` runs natively: load, info, list,
 // disasm, decomp, verify, then an emulator session that calls sum_bytes(buf, 5)
 // with a breakpoint, a single step, a reverse step and register/memory
 // reads, then the project (`db.*`) and patch ops. Also logs every
 // filesystem call the module makes: none may reach for a resource or a
 // cache (those are compiled in or kept in memory), and none may write.
 //
-// With a third argument (crates/fission-loader/testdata/go_hello_linux_amd64.elf),
+// With a third argument (crates/fission-loader/fixtures/go_hello_linux_amd64.elf),
 // also loads that Go binary: the studio page must offer its functions, which
 // carry no `kind`, and a second `verify` of one function must reuse what the
 // first built and answer the same.
+//
+// With a fourth argument (crates/fission-emulator/fixtures/compress_o2_stripped.elf),
+// also runs the debugger acceptance sequence: a 1,500-byte argument crashes the
+// program with SIGSEGV, the watched saved-return slot is reverse-continued to
+// the write that clobbered it, and that write is `strcpy`'s.
 //
 // Prints a sha256 of every list, decomp and verify response, timing fields
 // left out, so two builds can be compared for identical output from their logs.
@@ -24,9 +29,9 @@ import { join } from "node:path";
 import { WASI } from "node:wasi";
 import assert from "node:assert/strict";
 
-const [wasmPath, fixturePath, goPath] = process.argv.slice(2);
+const [wasmPath, fixturePath, goPath, compressPath] = process.argv.slice(2);
 if (!wasmPath || !fixturePath) {
-  console.error("usage: smoke.mjs <fission_wasm.wasm> <fixture.elf> [go.elf]");
+  console.error("usage: smoke.mjs <fission_wasm.wasm> <fixture.elf> [go.elf] [compress.elf]");
   process.exit(2);
 }
 
@@ -222,6 +227,32 @@ if (goPath) {
     `go: ${offered.length} functions offered; verify main.main ${tier.category}, ` +
       `${Math.round(firstMs)} ms then ${Math.round(lastMs)} ms`,
   );
+}
+
+if (compressPath) {
+  call({ op: "load", name: "compress.elf" }, new Uint8Array(readFileSync(compressPath)));
+  call({ op: "emu.create", args: ["A".repeat(1500)] });
+  const crashed = call({ op: "emu.continue", budget: 5_000_000 });
+  assert.equal(crashed.result.stop, "signal:11");
+  const registers = call({ op: "emu.read_regs" }).result.registers;
+  // The faulting `ret` popped the clobbered return address into the pc; the
+  // slot it came from is the eight bytes below the stack pointer.
+  assert.equal(registers.pc, "0x4141414141414141");
+  const slot = "0x" + (BigInt(registers.rsp) - 8n).toString(16);
+  const trace = call({ op: "emu.backtrace" }).result;
+  assert.equal(trace.action, "backtrace");
+  assert.ok(trace.total >= 1);
+  const watch = call({ op: "emu.set_watchpoint", address: slot, size: 8 });
+  assert.equal(watch.result.kind, "write");
+  const found = call({ op: "emu.reverse_continue" });
+  assert.equal(found.result.outcome, "hit");
+  assert.equal(found.result.hit.procedure, "strcpy");
+  assert.equal(found.result.pc, found.result.hit.pc);
+  assert.ok(call({ op: "emu.maps" }).result.mappings.length >= 2);
+  const partial = call({ op: "emu.read_mem", address: 0, size: 4, partial: true });
+  assert.equal(partial.result.bytes, "????????");
+  assert.equal(call({ op: "emu.remove_watchpoint", address: slot }).result.action, "remove_memory_breakpoint");
+  console.log(`compress: SIGSEGV, slot ${slot} last written by ${found.result.hit.procedure} at ${found.result.hit.pc}`);
 }
 
 if (process.env.FISSION_WASM_LOG_FS) {

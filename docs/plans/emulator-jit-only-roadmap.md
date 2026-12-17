@@ -209,13 +209,13 @@ cargo nextest run -p fission-emulator
 #   zig cc -target x86_64-linux-musl -O0 -o /tmp/fission-emu-test/hello_linux_x64 hello.c
 #   FISSION_SMOKE_ELF=/tmp/fission-emu-test/hello_linux_x64 cargo nextest run -p fission-emulator --run-ignored only smoke_optional
 cargo check -p fission-cli
-./target/release/fission_cli sandbox crates/fission-emulator/testdata/linux_x64_hello_sys.elf \
+./target/release/fission_cli sandbox crates/fission-emulator/fixtures/linux_x64_hello_sys.elf \
   --max-inst 64 --json --fail-on-budget --max-unimpl-events 0 --max-unimpl-kinds 0
 
 # SRD capture + offline owner-layered delta:
-./target/release/fission_cli sandbox crates/fission-emulator/testdata/x64_static_printf_malloc.elf \
+./target/release/fission_cli sandbox crates/fission-emulator/fixtures/x64_static_printf_malloc.elf \
   --max-inst 512 --srd-out /tmp/srd_a.json --srd-label budget_512 --srd-mallocng
-./target/release/fission_cli sandbox crates/fission-emulator/testdata/x64_static_printf_malloc.elf \
+./target/release/fission_cli sandbox crates/fission-emulator/fixtures/x64_static_printf_malloc.elf \
   --max-inst 2500 --srd-out /tmp/srd_b.json --srd-label budget_2500 --srd-mallocng
 ./target/release/fission_cli sandbox --srd-diff /tmp/srd_a.json /tmp/srd_b.json
 ```

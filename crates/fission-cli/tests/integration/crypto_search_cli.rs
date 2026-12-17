@@ -273,7 +273,7 @@ fn section_restricts_where_crypto_looks() {
 fn an_image_without_known_constants_has_no_crypto_rows() {
     let dwarf5 = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-loader/testdata/x64_dwarf5_strx.elf"
+        "/../fission-loader/fixtures/x64_dwarf5_strx.elf"
     );
     let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
         .args(["search", dwarf5, "--crypto", "--json", "--no-db"])

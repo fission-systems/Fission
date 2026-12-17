@@ -64,14 +64,17 @@ impl std::error::Error for FissionError {
 
 // Convenience constructors
 impl FissionError {
+    /// Create a loader error from the given message.
     pub fn loader(msg: impl Into<String>) -> Self {
         FissionError::Loader(msg.into())
     }
 
+    /// Create a decompiler error from the given message.
     pub fn decompiler(msg: impl Into<String>) -> Self {
         FissionError::Decompiler(msg.into())
     }
 
+    /// Create a disassembler error from the given message.
     pub fn disassembler(msg: impl Into<String>) -> Self {
         FissionError::Disassembler(msg.into())
     }

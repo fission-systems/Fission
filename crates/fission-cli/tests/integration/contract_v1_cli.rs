@@ -127,7 +127,7 @@ fn output_path_failures_are_not_reported_as_input_errors() {
     ));
     std::fs::create_dir_all(root.join("existing-directory")).expect("output directory");
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-dir/testdata/ground_truth_fixture.elf");
+        .join("../fission-dir/fixtures/ground_truth_fixture.elf");
     let fixture = fixture.to_str().expect("utf-8 fixture path");
     let existing_directory = root.join("existing-directory");
     let missing_parent = root.join("missing-parent").join("out.c");
@@ -268,7 +268,7 @@ fn a_file_that_is_not_an_executable_is_an_unsupported_input_with_exit_3() {
 
 fn switch_fixture() -> String {
     format!(
-        "{}/../fission-sleigh/testdata/x64_pie_relative_switch.elf",
+        "{}/../fission-sleigh/fixtures/x64_pie_relative_switch.elf",
         env!("CARGO_MANIFEST_DIR")
     )
 }

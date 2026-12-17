@@ -6,16 +6,19 @@
 pub mod arch;
 pub mod block;
 pub mod block_cache;
+pub mod call_stack;
 mod control_flow;
 pub mod core;
 pub mod float_ops;
 mod fp_environment;
 pub mod interp;
+pub mod launch;
 pub mod loader;
 pub mod metrics;
 pub mod observe;
 pub mod os;
 pub mod pcode;
+pub mod reverse;
 mod shadow_ops;
 pub mod snapshot;
 pub mod softfloat;
@@ -32,6 +35,7 @@ pub(crate) const fn bit_width_from_byte_size(byte_size: u32) -> u32 {
 }
 
 pub use arch::{ArchInfo, Endianness};
+pub use call_stack::{CallFrame, FrameOrigin};
 pub use core::{Emulator, GuestTrap, RunOutcome, TtdSeekIncomplete, TtdSeekRefused};
 pub use metrics::{
     BudgetReport, CoverageReport, EmulatorMetrics, ExploredStateReport, MachineStateReport,

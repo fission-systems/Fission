@@ -25,6 +25,7 @@ mod callee_saved_home_spill;
 mod calling_convention;
 mod clamp_dump;
 mod cross_pass_validation;
+mod declared_width;
 mod entry_param_promotion;
 mod lane_web;
 mod line_provenance;
@@ -34,6 +35,7 @@ mod normalize_defuse;
 mod normalize_flag_recovery;
 mod normalize_slots;
 mod out_param_reload;
+mod register_read_width;
 mod relative_branch_targets;
 mod signum_struct;
 mod snapshot_printer;
@@ -154,6 +156,18 @@ fn configure_options_for_abi(options: &mut MlilPreviewOptions, abi: CallingConve
             options.pe_x64_only = false;
         }
         CallingConvention::Mips64 => {
+            options.is_64bit = true;
+            options.pointer_size = 8;
+            options.format = "ELF64".to_string();
+            options.pe_x64_only = false;
+        }
+        CallingConvention::RiscV32 => {
+            options.is_64bit = false;
+            options.pointer_size = 4;
+            options.format = "ELF".to_string();
+            options.pe_x64_only = false;
+        }
+        CallingConvention::RiscV64 => {
             options.is_64bit = true;
             options.pointer_size = 8;
             options.format = "ELF64".to_string();

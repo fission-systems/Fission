@@ -157,25 +157,7 @@ impl Grounding {
     }
 }
 
-/// How external memory effects are compared in concrete ground-truth checks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemoryComparisonKind {
-    /// Final written byte states agree across all addresses outside the audited
-    /// private stack frame exclusion, plus the full extent of every frame
-    /// object whose address escaped (returned, stored, passed to a callee, or
-    /// received as an input) and whose bounds are known. A frame address with
-    /// no known bounding object makes the run inconclusive instead of being
-    /// compared over a guessed window. Intermediate write order is not
-    /// enforced.
-    FinalStateOutsideExcludedFrame,
-}
-
-/// How stubbed callee invocations are compared in concrete ground-truth checks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallComparisonKind {
-    /// Ordered call sequence, instruction sites, and argument widths/values agree.
-    OrderedTrace,
-}
+pub use crate::product::{CallComparisonKind, MemoryComparisonKind};
 
 /// Explicit declaration of what one concrete verification run checks and what
 /// effects lie outside its oracle.
@@ -219,11 +201,16 @@ impl ConcreteObservationScope {
     pub fn to_product_scope(&self) -> ObservationScope {
         ObservationScope {
             return_value: self.return_value_checked,
+            return_bits: Some(self.return_bits),
             exit_kind: self.exit_kind_checked,
+            callee_saved: self.callee_saved_checked,
             live_out_locations: Vec::new(),
             memory_ranges: Vec::new(),
             calls: CallObservation::TypedEffects,
+            memory_comparison: Some(self.memory_comparison),
+            call_comparison: Some(self.call_comparison),
             traps: self.traps_and_faults_checked,
+            unsupported_effects: self.unsupported_effects.clone(),
         }
     }
 }
@@ -385,6 +372,65 @@ pub struct AdmissibleCase<'a> {
     pub initial_memory: &'a [(u64, u8)],
 }
 
+/// Classification of the evidence behind one concrete ground-truth verdict:
+/// how much of the agreement rests on native-admissible execution versus a
+/// synthetic model (lazy/seeded memory or stubbed calls).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SamplingEvidenceClass {
+    /// No run agreed yet (diverged, suspect, inconclusive, or unsupported).
+    None,
+    /// Every agreeing run was classified `NativeAdmissible`.
+    NativeAdmissibleOnly,
+    /// Agreeing runs are a mix of native-admissible and synthetic-model runs.
+    Mixed,
+    /// Every agreeing run used the synthetic model (no native-admissible run).
+    SyntheticModelOnly,
+}
+
+impl SamplingEvidenceClass {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::NativeAdmissibleOnly => "native_admissible_only",
+            Self::Mixed => "mixed",
+            Self::SyntheticModelOnly => "synthetic_model_only",
+        }
+    }
+}
+
+/// Structured native/synthetic split for one concrete report so automated
+/// consumers do not have to recover it from the aggregate agreement count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SamplingEvidenceSummary {
+    pub native_admissible_agreements: usize,
+    pub synthetic_model_agreements: usize,
+    pub class: SamplingEvidenceClass,
+}
+
+/// One independently reported equivalence relation in the decompile pipeline:
+/// machine -> HIR, machine -> PreHIR, and PreHIR -> HIR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroundTruthRelationVerdict {
+    /// The relation agreed on every checked run.
+    Equivalent { checked: usize },
+    /// At least one recorded witness diverges for this relation.
+    Diverged { witnessed: usize, checked: usize },
+    /// The relation was not established (partial/skipped evaluations or
+    /// recovered-prototype uncertainty).
+    Inconclusive { checked: usize, reason: String },
+    /// The tier could not run this relation at all.
+    Unsupported { reason: String },
+}
+
+/// Separate stage-relation verdicts for one concrete ground-truth suite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroundTruthRelationReport {
+    pub machine_to_hir: GroundTruthRelationVerdict,
+    pub machine_to_prehir: GroundTruthRelationVerdict,
+    pub prehir_to_hir: GroundTruthRelationVerdict,
+}
+
 /// Audited concrete verification report preserving denominators, policy, scope,
 /// assumptions, unresolved effects, and native-vs-synthetic witnesses.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -437,6 +483,160 @@ impl GroundTruthReport {
         self.denominators.synthetic_model_runs
     }
 
+    /// Structured split of agreement evidence by execution admissibility.
+    #[must_use]
+    pub fn sampling_evidence_summary(&self) -> SamplingEvidenceSummary {
+        let native = self.denominators.native_admissible_runs;
+        let synthetic = self.denominators.synthetic_model_runs;
+        let class = match (native, synthetic) {
+            (0, 0) => SamplingEvidenceClass::None,
+            (_, 0) => SamplingEvidenceClass::NativeAdmissibleOnly,
+            (0, _) => SamplingEvidenceClass::SyntheticModelOnly,
+            _ => SamplingEvidenceClass::Mixed,
+        };
+        SamplingEvidenceSummary {
+            native_admissible_agreements: native,
+            synthetic_model_agreements: synthetic,
+            class,
+        }
+    }
+
+    /// Report the three pipeline equivalence relations independently so a
+    /// missing PreHIR evaluation is not hidden inside a Machine<->HIR
+    /// agreement (and the layer where a semantic loss first appears is
+    /// visible).
+    #[must_use]
+    pub fn relation_report(&self) -> GroundTruthRelationReport {
+        let checked = self.denominators.checked_runs;
+        let skipped = self.denominators.prehir_skipped_runs;
+        let skipped_reason = || {
+            format!(
+                "PreHIR could not evaluate {skipped} of {checked} checked run(s); only the \
+                 HIR side was checked against the machine"
+            )
+        };
+        let prehir_verdict = |bad: usize| -> GroundTruthRelationVerdict {
+            if bad > 0 {
+                GroundTruthRelationVerdict::Diverged {
+                    witnessed: bad,
+                    checked,
+                }
+            } else if skipped > 0 {
+                GroundTruthRelationVerdict::Inconclusive {
+                    checked: checked.saturating_sub(skipped),
+                    reason: skipped_reason(),
+                }
+            } else {
+                GroundTruthRelationVerdict::Equivalent { checked }
+            }
+        };
+        match &self.outcome {
+            VerifyOutcome::Equivalent { .. } => {
+                let machine_to_prehir = if skipped == 0 {
+                    GroundTruthRelationVerdict::Equivalent { checked }
+                } else {
+                    GroundTruthRelationVerdict::Inconclusive {
+                        checked: checked.saturating_sub(skipped),
+                        reason: skipped_reason(),
+                    }
+                };
+                GroundTruthRelationReport {
+                    machine_to_hir: GroundTruthRelationVerdict::Equivalent { checked },
+                    machine_to_prehir: machine_to_prehir.clone(),
+                    prehir_to_hir: machine_to_prehir,
+                }
+            }
+            VerifyOutcome::Diverged(divergences) => {
+                let mut hir_bad = 0usize;
+                let mut prehir_bad = 0usize;
+                let mut cross_bad = 0usize;
+                for divergence in divergences {
+                    let detail_is_hir = divergence
+                        .detail
+                        .as_deref()
+                        .is_some_and(|d| d.starts_with("hir:"));
+                    let detail_is_prehir = divergence
+                        .detail
+                        .as_deref()
+                        .is_some_and(|d| d.starts_with("prehir:"));
+                    let hir_diff = detail_is_hir
+                        || matches!(
+                            (divergence.hir_result, divergence.emulator_result),
+                            (Some(hir), Some(machine)) if hir != machine
+                        );
+                    let prehir_diff = detail_is_prehir
+                        || matches!(
+                            (divergence.prehir_result, divergence.emulator_result),
+                            (Some(prehir), Some(machine)) if prehir != machine
+                        );
+                    let cross_diff = hir_diff
+                        || prehir_diff
+                        || matches!(
+                            (divergence.prehir_result, divergence.hir_result),
+                            (Some(prehir), Some(hir)) if prehir != hir
+                        );
+                    hir_bad += usize::from(hir_diff);
+                    prehir_bad += usize::from(prehir_diff);
+                    cross_bad += usize::from(cross_diff);
+                }
+                let machine_to_hir = if hir_bad > 0 {
+                    GroundTruthRelationVerdict::Diverged {
+                        witnessed: hir_bad,
+                        checked,
+                    }
+                } else {
+                    GroundTruthRelationVerdict::Equivalent { checked }
+                };
+                let prehir_to_hir = if cross_bad > 0 {
+                    GroundTruthRelationVerdict::Diverged {
+                        witnessed: cross_bad,
+                        checked,
+                    }
+                } else {
+                    prehir_verdict(0)
+                };
+                GroundTruthRelationReport {
+                    machine_to_hir,
+                    machine_to_prehir: prehir_verdict(prehir_bad),
+                    prehir_to_hir,
+                }
+            }
+            VerifyOutcome::Suspect(suspects) => {
+                let reason = suspects
+                    .first()
+                    .and_then(|s| s.detail.clone())
+                    .unwrap_or_else(|| "recovered callee prototype mismatch".to_string());
+                let verdict = GroundTruthRelationVerdict::Inconclusive { checked, reason };
+                GroundTruthRelationReport {
+                    machine_to_hir: verdict.clone(),
+                    machine_to_prehir: verdict.clone(),
+                    prehir_to_hir: verdict,
+                }
+            }
+            VerifyOutcome::Inconclusive { reason } => {
+                let verdict = GroundTruthRelationVerdict::Inconclusive {
+                    checked,
+                    reason: reason.clone(),
+                };
+                GroundTruthRelationReport {
+                    machine_to_hir: verdict.clone(),
+                    machine_to_prehir: verdict.clone(),
+                    prehir_to_hir: verdict,
+                }
+            }
+            VerifyOutcome::Unsupported(reason) => {
+                let verdict = GroundTruthRelationVerdict::Unsupported {
+                    reason: reason.to_string(),
+                };
+                GroundTruthRelationReport {
+                    machine_to_hir: verdict.clone(),
+                    machine_to_prehir: verdict.clone(),
+                    prehir_to_hir: verdict,
+                }
+            }
+        }
+    }
+
     /// Project this concrete report into the canonical DIR [`AssuranceReport`]
     /// contract. Sampled concrete passes NEVER claim `Universal` or
     /// `Conditional` proof; they project strictly to `EvidenceStrength::Traces`
@@ -467,6 +667,19 @@ impl GroundTruthReport {
                         self.denominators.skipped_emulator_errors,
                     ),
                 });
+                if self.denominators.synthetic_model_runs > 0 {
+                    unresolved.push(UnresolvedEffect {
+                        kind: UnresolvedEffectKind::Environment,
+                        description: format!(
+                            "{} of {} agreeing trace(s) are SyntheticModel execution (lazy/seeded \
+                             memory or stubbed calls), not native-admissible execution; {} are \
+                             native-admissible",
+                            self.denominators.synthetic_model_runs,
+                            checked,
+                            self.denominators.native_admissible_runs,
+                        ),
+                    });
+                }
                 AssuranceReport::new(
                     foundation,
                     scope,
@@ -630,6 +843,7 @@ fn prefix_call_difference(
     tail_jumps: &BTreeSet<u64>,
     repeated_tail_call_unknown: &mut Option<String>,
     suspect: &mut Option<String>,
+    prototype_uncertainty: &mut Option<String>,
 ) -> Option<String> {
     [("hir", hir), ("prehir", prehir)]
         .into_iter()
@@ -643,6 +857,7 @@ fn prefix_call_difference(
                 tail_jumps,
                 repeated_tail_call_unknown,
                 suspect,
+                prototype_uncertainty,
             )
         })
 }
@@ -1067,6 +1282,7 @@ fn run_ground_truth_suite(
     let mut first_unknown_frame_memory: Option<String> = None;
     let mut unobserved_stack_argument_runs = 0usize;
     let mut first_emulator_error: Option<String> = None;
+    let mut recovered_prototype_uncertainty: Option<String> = None;
 
     let strict_native = matches!(suite, RunSuiteKind::NativeCase(_));
     // Runs that ended Unknown because a step budget ran out on either side.
@@ -1080,7 +1296,7 @@ fn run_ground_truth_suite(
     let unextended_param = hir
         .params
         .iter()
-        .any(|p| crate::initial_state::is_extended_narrow(&p.ty));
+        .any(|p| crate::initial_state::is_extended_narrow_for_abi(&p.ty, hir.calling_convention));
 
     for run_idx in 0..=planned_runs {
         if let Some(pending) = unextended_pending.take() {
@@ -1127,7 +1343,12 @@ fn run_ground_truth_suite(
                         Some(i) if unextended => {
                             state.argument_word_unextended(slot, &hir.params[i].ty, slot_bits)
                         }
-                        Some(i) => state.argument_word(slot, &hir.params[i].ty, slot_bits),
+                        Some(i) => state.argument_word_for_abi(
+                            slot,
+                            &hir.params[i].ty,
+                            slot_bits,
+                            hir.calling_convention,
+                        ),
                         None => state.argument_word(slot, &NirType::Unknown, slot_bits),
                     })
                     .collect();
@@ -1339,6 +1560,7 @@ fn run_ground_truth_suite(
                         &prehir_args,
                         &World {
                             address_bits: Some(slot_bits),
+                            big_endian: prehir.is_big_endian,
                             image: image_slice,
                             bound: &bound,
                             backing: Some(&backing),
@@ -1361,6 +1583,7 @@ fn run_ground_truth_suite(
                     &args,
                     &World {
                         address_bits: Some(slot_bits),
+                        big_endian: hir.is_big_endian,
                         image: image_slice,
                         bound: &bound,
                         backing: Some(&backing),
@@ -1487,10 +1710,24 @@ fn run_ground_truth_suite(
             tls: tls.as_ref(),
             grounding,
         });
+        // What a callee may write is decided from the arguments the printed
+        // call passes, on both sides. The machine's argument registers past
+        // that arity hold whatever the function left there, not a value it
+        // passes: a stale one that happens to point at a byte the function
+        // stored made the stub overwrite it on the machine side only, and the
+        // comparison then reported a divergence the decompiled code did not
+        // have.
+        let tree_call_arity: Vec<usize> = hir_r
+            .as_ref()
+            .map(|run| run.calls.iter().map(|call| call.args.len()).collect())
+            .unwrap_or_default();
         let stub_writes = |n: usize, c_args: &[u64]| -> Vec<(u64, u8)> {
+            let passed = tree_call_arity
+                .get(n)
+                .map_or(c_args, |&arity| &c_args[..arity.min(c_args.len())]);
             state_call_effects
                 .as_ref()
-                .map_or_else(Vec::new, |eff| eff.writes(n, c_args))
+                .map_or_else(Vec::new, |eff| eff.writes(n, passed))
         };
         let stub = if state_opt.is_some() {
             CallStub {
@@ -1528,6 +1765,7 @@ fn run_ground_truth_suite(
                             &flow.tail_jumps,
                             &mut prefix_tail_call_unknown,
                             &mut prefix_suspect,
+                            &mut recovered_prototype_uncertainty,
                         );
                         let hir_ret = hir_r.as_ref().ok().and_then(|r| r.ret).map(norm);
                         let prehir_ret = prehir_r.as_ref().ok().and_then(|r| r.ret).map(norm);
@@ -1941,6 +2179,7 @@ fn run_ground_truth_suite(
                 &flow.tail_jumps,
                 &mut prefix_tail_call_unknown,
                 &mut prefix_suspect,
+                &mut recovered_prototype_uncertainty,
             );
             let emulator_val = machine_ret.map(|raw| norm(raw as i64));
             let hir_val = hir_r.as_ref().ok().and_then(|r| r.ret).map(norm);
@@ -2238,18 +2477,15 @@ fn run_ground_truth_suite(
                  register pair; whether the machine returned a second word is not known, so the \
                  return width is unresolved"
             ))
-        } else if let (false, Some(pair), Some([_, high])) = (
-            wide_return,
-            machine.return_pair,
-            harness.wide_return_registers(),
-        ) && pair.high != pair.high_at_entry
+        } else if let (false, Some(pair)) = (wide_return, machine.return_pair)
+            && pair.companion != pair.companion_at_entry
         {
             Some(format!(
-                "the tree returns {return_bits} bits but the machine left `{high}`, the high \
-                 half of the return location, at {:#x} (entry {:#x}); a dropped high half and a \
+                "the tree returns {return_bits} bits but the machine left `{}`, the companion \
+                 word of the return location, at {:#x} (entry {:#x}); a dropped half and a \
                  scratch register are indistinguishable from one function, so the return width \
                  is unresolved",
-                pair.high, pair.high_at_entry
+                pair.companion_name, pair.companion, pair.companion_at_entry
             ))
         } else if let Some(raw) = machine_ret.filter(|&raw| {
             !wide_return
@@ -2299,6 +2535,7 @@ fn run_ground_truth_suite(
                 &flow.tail_jumps,
                 &mut repeated_tail_call_unknown,
                 &mut suspect,
+                &mut recovered_prototype_uncertainty,
             )
             .or_else(|| {
                 (run.ended_in_no_return != ended_in_noreturn).then(|| {
@@ -2684,6 +2921,14 @@ fn run_ground_truth_suite(
             description: format!(
                 "{} run(s) had unobserved stack call arguments; the stubs only observe integer argument registers",
                 unobserved_stack_argument_runs,
+            ),
+        });
+    }
+    if let Some(detail) = recovered_prototype_uncertainty {
+        unresolved_effects.push(UnresolvedEffect {
+            kind: UnresolvedEffectKind::ExternalCall,
+            description: format!(
+                "a recovered-prototype call argument matched only under the ABI width-extension allowance (callee parameter type is not independently known): {detail}"
             ),
         });
     }
@@ -3181,6 +3426,7 @@ fn compare_calls(
     tail_jumps: &BTreeSet<u64>,
     repeated_tail_call_unknown: &mut Option<String>,
     suspect: &mut Option<String>,
+    prototype_uncertainty: &mut Option<String>,
 ) -> Option<String> {
     for (n, observed) in machine.iter().enumerate() {
         let Some(call) = calls.get(n) else {
@@ -3216,19 +3462,42 @@ fn compare_calls(
                 observed.site
             ));
         }
+        let declared_callee = declared.contains(&call.target);
         for (i, (value, bits)) in call.args.iter().zip(&call.arg_bits).enumerate() {
             let Some(raw) = observed.args.get(i) else {
                 break;
             };
             let bits = (*bits).clamp(1, 64);
-            if !argument_matches(*value, bits, *raw) {
+            let exact = argument_matches_exact(*value, bits, *raw);
+            let extension_matched = argument_abi_extension_matches(*value, bits, *raw);
+            // A declared prototype is compared strictly at the argument's
+            // declared width. A recovered prototype may have the wrong
+            // parameter type, so the ABI width-extension allowance remains,
+            // but any match that relies on it is recorded as unresolved.
+            let matched = if declared_callee {
+                exact
+            } else {
+                if !exact && extension_matched {
+                    prototype_uncertainty.get_or_insert_with(|| {
+                        format!(
+                            "{side}: call #{n} ({}) argument {i} is {:#x} at {} bits, machine passed {:#x}; matched only by the recovered-prototype ABI extension allowance",
+                            call.target,
+                            mask_to_width(*value as u64, bits),
+                            bits,
+                            mask_to_width(*raw, bits),
+                        )
+                    });
+                }
+                exact || extension_matched
+            };
+            if !matched {
                 let difference = format!(
                     "{side}: call #{n} ({}) argument {i} is {:#x}, machine passed {:#x}",
                     call.target,
                     mask_to_width(*value as u64, bits),
                     mask_to_width(*raw, bits)
                 );
-                if declared.contains(&call.target) {
+                if declared_callee {
                     return Some(difference);
                 }
                 suspect.get_or_insert(difference);
@@ -3247,17 +3516,18 @@ fn compare_calls(
     None
 }
 
-/// Whether the tree's argument `value` (declared `bits` wide) is what the
-/// machine passed in a register holding `raw`.
-///
-/// Compared at the tree's width, with one allowance: a 32-bit value the
-/// machine wrote with a 32-bit move has its upper half zeroed, while the tree
-/// may carry the same int sign- or zero-extended to 64 bits. A callee taking
-/// an `int` sees the same argument either way, and without its prototype the
-/// two cannot be told apart, so that pair is not called a difference.
-fn argument_matches(value: i64, bits: u32, raw: u64) -> bool {
-    if mask_to_width(value as u64, bits) == mask_to_width(raw, bits) {
-        return true;
+/// Exact agreement at the argument's declared width (`bits`).
+fn argument_matches_exact(value: i64, bits: u32, raw: u64) -> bool {
+    mask_to_width(value as u64, bits) == mask_to_width(raw, bits)
+}
+
+/// The ABI allowance for a recovered prototype: a 32-bit value the machine
+/// wrote with a 32-bit move has its upper half zeroed, while the tree may
+/// carry the same int sign- or zero-extended to 64 bits. A callee taking an
+/// `int` sees the same argument either way, but a 64-bit callee would not.
+fn argument_abi_extension_matches(value: i64, bits: u32, raw: u64) -> bool {
+    if argument_matches_exact(value, bits, raw) {
+        return false;
     }
     let low = value as u64 & 0xffff_ffff;
     bits > 32

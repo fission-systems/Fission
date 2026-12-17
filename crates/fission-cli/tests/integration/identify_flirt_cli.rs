@@ -1,4 +1,4 @@
-//! `identify` and IDA FLIRT `.sig` files (ADR 0027).
+//! `identify` and IDA FLIRT `.sig` files (ADR 0033).
 //!
 //! `identify` reports what the FID databases name. A `.sig` file the user
 //! supplies with `--signature-path` adds a separate `flirt` block that says
@@ -20,7 +20,7 @@ const FUNCTION: [u8; 32] = [
 
 fn fixture() -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-decompiler/testdata/fid_program_stripped.elf")
+        .join("../fission-decompiler/fixtures/fid_program_stripped.elf")
         .to_string_lossy()
         .into_owned()
 }

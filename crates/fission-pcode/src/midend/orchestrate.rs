@@ -67,10 +67,6 @@ pub(crate) fn render_mechanical_preview_with_context(
         .expect("a successful render records its mechanical print"))
 }
 
-pub fn test_refine_partitions(accesses: &[(i64, u32)]) -> Vec<(i64, u32)> {
-    super::builder::test_refine_partitions(accesses)
-}
-
 /// Typed result for one successful NIR/MLIL render.
 ///
 /// The legacy render functions still return only their primary code for API
@@ -125,6 +121,10 @@ pub fn build_raw_hir(
     binary: Option<&LoadedBinary>,
     type_context: Option<&PreviewTypeContext>,
 ) -> Result<super::PreHirFunction, MlilPreviewError> {
+    let without_noops = super::cfg::without_callother_noops(pcode, options);
+    let pcode = without_noops.as_ref().unwrap_or(pcode);
+    let folded = super::cfg::fold_abi_proven_local_branches(pcode, binary, options);
+    let pcode = folded.as_ref().unwrap_or(pcode);
     let prepared = super::cfg::with_landing_pad_entry_definitions(pcode, binary, options);
     let (pcode, options) = match &prepared {
         Some((pcode, options)) => (pcode, options),
@@ -259,6 +259,10 @@ fn render_mlil_preview_with_binary_and_context_output(
     if let Some(type_context) = type_context {
         effective_options.function_type_aliases = type_context.function_type_aliases.clone();
     }
+    let without_noops = super::cfg::without_callother_noops(pcode, &effective_options);
+    let pcode = without_noops.as_ref().unwrap_or(pcode);
+    let folded = super::cfg::fold_abi_proven_local_branches(pcode, binary, &effective_options);
+    let pcode = folded.as_ref().unwrap_or(pcode);
     let landing_pads =
         super::cfg::with_landing_pad_entry_definitions(pcode, binary, &effective_options);
     let (pcode, options) = match &landing_pads {
@@ -714,7 +718,7 @@ fn render_mlil_preview_with_binary_and_context_output(
     // default. A language this build cannot print is an error, not C.
     let (rendered, line_mappings) =
         crate::render::render_final_surface(&printed_hir, options, type_context, &definitions)
-            .map_err(|_| MlilPreviewError::UnsupportedPattern("output language not available"))?;
+            .map_err(crate::render::RenderSurfaceError::into_preview_error)?;
     #[cfg(test)]
     MECHANICAL_PRINT.with(|slot| {
         *slot.borrow_mut() = Some(
