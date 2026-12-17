@@ -123,9 +123,7 @@ pub(crate) fn shadow_load(
     match value {
         Some(value) => {
             let node = value.intern(emu);
-            for i in 0..n {
-                emu.state.set_shadow_memory(dst_sp, dst_off + i, node);
-            }
+            carry_shadow_bytes(emu, dst_sp, dst_off, &vec![Some(node); n as usize], 0);
         }
         None => {
             for i in 0..n {
@@ -339,12 +337,15 @@ pub(crate) fn shadow_run_lead(
 /// is how many bytes before the span share its first node (see
 /// [`shadow_run_lead`]).
 ///
-/// A byte keeps its node as it is unless that would put it in a run where
-/// it is read from the wrong place in its value; such a byte gets its own
-/// 8-bit slice instead. That is the first run when it starts before the
-/// span (`AH` out of RAX) or when the byte before `dst` holds the same
-/// node (a store four bytes after a store of the same value). A run of the
-/// last node that follows `dst` gets its slices first, for the same reason.
+/// A byte's slice is read from its place in its run, counted modulo the
+/// value's size. The span's first run keeps its node only if it lands in
+/// `dst` at the place it had: after as many bytes of the same node before
+/// `dst` as it had before the span, modulo the value's size (`mov rcx, rax`
+/// next to RAX lands in phase; `AH` out of RAX, or a store four bytes after
+/// a store of the same value, does not). Otherwise each of its bytes gets
+/// its own 8-bit slice. Runs after the first start at their own first byte
+/// and land in phase. (A run just past `dst` whose place the write moves is
+/// split by the caller; see `Emulator::apply_symbolic_shadow_to_op`.)
 pub(crate) fn carry_shadow_bytes(
     emu: &mut Emulator,
     dst_sp: u64,
@@ -352,24 +353,23 @@ pub(crate) fn carry_shadow_bytes(
     nodes: &[Option<u32>],
     lead: usize,
 ) {
-    let Some(&last) = nodes.last() else {
-        return;
+    let first = nodes.first().copied().flatten();
+    let first_run = match first {
+        Some(node) => {
+            let value_bytes = emu
+                .solver
+                .nodes()
+                .get(&node)
+                .map_or(1, |expr| expr.get_bit_width().div_ceil(8).max(1) as usize);
+            let before = shadow_run_lead(emu, dst_sp, dst_off, first);
+            if before % value_bytes == lead % value_bytes {
+                0
+            } else {
+                nodes.iter().take_while(|n| **n == first).count()
+            }
+        }
+        None => 0,
     };
-    let end = dst_off.wrapping_add(nodes.len() as u64);
-    if last.is_some() && emu.state.get_shadow_memory(dst_sp, end) == last {
-        split_run_at(emu, dst_sp, end);
-    }
-    let first = nodes[0];
-    let joins_before = first.is_some()
-        && dst_off
-            .checked_sub(1)
-            .is_some_and(|prev| emu.state.get_shadow_memory(dst_sp, prev) == first);
-    let first_run = if lead > 0 || joins_before {
-        nodes.iter().take_while(|n| **n == first).count()
-    } else {
-        0
-    };
-    let first_run = if first.is_some() { first_run } else { 0 };
     let slices = byte_expressions(emu, &nodes[..first_run], &[], lead);
     for (i, node) in nodes.iter().enumerate() {
         let at = dst_off + i as u64;
@@ -384,55 +384,89 @@ pub(crate) fn carry_shadow_bytes(
     }
 }
 
-/// Give the run of bytes starting at `at` that share a value wider than a
-/// byte each its own 8-bit slice, read from where the run sits now.
-///
-/// A byte's slice is found by its place in its run, so a write that
-/// changes the bytes before a run moves where its bytes are read from.
-/// Splitting the run first keeps the values (it is the same bytes), so it
-/// can be done ahead of the write.
-pub(crate) fn split_run_at(emu: &mut Emulator, space_id: u64, at: u64) {
-    let Some(node) = emu.state.get_shadow_memory(space_id, at) else {
-        return;
-    };
-    if emu
-        .solver
-        .nodes()
-        .get(&node)
-        .is_none_or(|expr| expr.get_bit_width() <= 8)
-    {
+/// The value width, in bytes, of a node wider than one byte.
+fn wide_node_bytes(emu: &Emulator, node: u32) -> Option<usize> {
+    let width = emu.solver.nodes().get(&node)?.get_bit_width();
+    (width > 8).then(|| width.div_ceil(8) as usize)
+}
+
+/// A run of one value's bytes that starts right after a write, with where
+/// it sat before the write (see [`watch_run_after_write`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RunAfterWrite {
+    space_id: u64,
+    at: u64,
+    node: u32,
+    lead: usize,
+}
+
+/// Before a write of `[start, start + len)`: note the run of a wide value
+/// that starts right after it, if any, and where it sits. Its bytes are
+/// read from their place in the run, which counts back over the bytes the
+/// write changes; [`fix_run_after_write`] puts them back in place.
+pub(crate) fn watch_run_after_write(
+    emu: &Emulator,
+    space_id: u64,
+    start: u64,
+    len: u64,
+) -> Option<RunAfterWrite> {
+    if len == 0 {
+        return None;
+    }
+    let at = start.wrapping_add(len);
+    let node = emu.state.get_shadow_memory(space_id, at)?;
+    wide_node_bytes(emu, node)?;
+    let lead = shadow_run_lead(emu, space_id, at, Some(node));
+    Some(RunAfterWrite {
+        space_id,
+        at,
+        node,
+        lead,
+    })
+}
+
+/// After the write: if the watched run would now be read from another
+/// place in its value, give each of its bytes the 8-bit slice it had.
+pub(crate) fn fix_run_after_write(emu: &mut Emulator, run: RunAfterWrite) {
+    if emu.state.get_shadow_memory(run.space_id, run.at) != Some(run.node) {
         return;
     }
-    let lead = shadow_run_lead(emu, space_id, at, Some(node));
+    let Some(value_bytes) = wide_node_bytes(emu, run.node) else {
+        return;
+    };
+    let now = shadow_run_lead(emu, run.space_id, run.at, Some(run.node));
+    if now % value_bytes == run.lead % value_bytes {
+        return;
+    }
     let mut nodes = Vec::new();
     while nodes.len() < MAX_SHADOW_BYTES
         && emu
             .state
-            .get_shadow_memory(space_id, at.wrapping_add(nodes.len() as u64))
-            == Some(node)
+            .get_shadow_memory(run.space_id, run.at.wrapping_add(nodes.len() as u64))
+            == Some(run.node)
     {
-        nodes.push(Some(node));
+        nodes.push(Some(run.node));
     }
-    let slices = byte_expressions(emu, &nodes, &[], lead);
+    let slices = byte_expressions(emu, &nodes, &[], run.lead);
     for (i, slice) in slices.into_iter().enumerate() {
         let id = emu.solver.register_node(slice);
         emu.state
-            .set_shadow_memory(space_id, at.wrapping_add(i as u64), id);
+            .set_shadow_memory(run.space_id, run.at.wrapping_add(i as u64), id);
     }
 }
 
-/// Before a write of `[start, start + len)`: split a run that crosses the
-/// write's end (see [`split_run_at`]), since the write changes the bytes
-/// the rest of the run counts back over.
-pub(crate) fn split_run_crossing_end(emu: &mut Emulator, space_id: u64, start: u64, len: u64) {
-    if len == 0 {
-        return;
-    }
-    let end = start.wrapping_add(len);
-    let after = emu.state.get_shadow_memory(space_id, end);
-    if after.is_some() && emu.state.get_shadow_memory(space_id, end.wrapping_sub(1)) == after {
-        split_run_at(emu, space_id, end);
-    }
+/// The node of an operand's whole value, from its per-byte shadow: the
+/// node itself when the operand is exactly one value, else built from its
+/// bytes. `None` when no byte of it is symbolic.
+pub(crate) fn operand_node(
+    emu: &mut Emulator,
+    space_id: u64,
+    offset: u64,
+    size: usize,
+) -> Option<u32> {
+    let (nodes, concrete, lead) = shadow_span(emu, space_id, offset, size.min(8))?;
+    let value = span_value(emu, &nodes, &concrete, lead)?;
+    Some(value.intern(emu))
 }
 
 /// The 8-bit expression of each byte of a span, in address order, from its
