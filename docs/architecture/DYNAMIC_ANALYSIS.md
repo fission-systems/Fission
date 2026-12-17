@@ -293,9 +293,10 @@ pub struct SimulationManager {
   node, and a run right after an op's output or a store's target that the
   write moved gets the slices it had (`mov al, 5`, then `AH`). A symbolic
   pointer or branch target is the operand's whole value, built from its
-  bytes, not byte 0's node. Not covered: writes made outside an op's output
-  (HLE calls, syscalls, the x87 status word) do not fix the run after them,
-  and runs longer than 64 bytes are counted only that far.
+  bytes, not byte 0's node. A run is counted back at most 64 bytes, so the
+  interpreter never lets one grow longer (a block of one value is sliced
+  past that). Not covered: writes made outside an op's output (HLE calls,
+  syscalls, the x87 status word) do not fix the run after them.
 - String HLE (`strcmp`, `strncmp`, `memcmp`, `strlen`) builds symbolic return
   expressions when shadow is present; `strcpy`/`strcat`/`memcpy` already copy
   per-byte shadow.

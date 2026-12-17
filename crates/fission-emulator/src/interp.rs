@@ -3815,6 +3815,112 @@ mod tests {
         assert!(shadow_is_concrete(&mut emu, &x_expr, reg, out, 4));
     }
 
+    /// Ten 8-byte stores of one value in a row (`rep stosq`), and eight
+    /// in a row then one just before them: each lands in phase with its
+    /// neighbour, but a run is counted back only so far, so every part of
+    /// the block still reads as the value's own bytes.
+    #[test]
+    fn a_long_block_of_one_value_reads_back_everywhere() {
+        for order in [
+            (0..10u64).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 0],
+        ] {
+            a_block_of_one_value_reads_back(&order);
+        }
+    }
+
+    fn a_block_of_one_value_reads_back(order: &[u64]) {
+        let (mut emu, reg, ram, x, x_expr) = run_setup();
+        let (rax, rdx, m) = (0x900u64, 0x940u64, 0x1000_0100u64);
+        emu.state
+            .write_space(reg, rax, &RUN_X.to_le_bytes())
+            .unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, rax + i, x);
+        }
+        let end = 8 * (order.iter().max().unwrap() + 1);
+        for &k in order {
+            step_symbolic(
+                &mut emu,
+                &run_op(
+                    PcodeOpcode::Store,
+                    None,
+                    vec![
+                        constant(ram as i64, 8),
+                        constant((m + 8 * k) as i64, 8),
+                        run_vn(reg, rax, 8),
+                    ],
+                ),
+            );
+        }
+        for at in (0..end).step_by(4) {
+            step_symbolic(
+                &mut emu,
+                &run_op(
+                    PcodeOpcode::Load,
+                    Some(run_vn(reg, rdx, 4)),
+                    vec![constant(ram as i64, 8), constant((m + at) as i64, 8)],
+                ),
+            );
+            assert!(
+                shadow_is_concrete(&mut emu, &x_expr, reg, rdx, 4),
+                "stores {order:?}, load at m+{at}"
+            );
+        }
+    }
+
+    /// A LOAD through a pointer held as its eight byte slices reads every
+    /// target, not only the one byte 0 alone can name.
+    #[test]
+    fn a_symbolic_load_takes_the_pointers_whole_value() {
+        use fission_solver::{SatResult, SymExpr};
+        let (mut emu, reg, ram, _x, _x_expr) = run_setup();
+        emu.set_symbolic_address_policy(crate::core::SymbolicAddressPolicy::Concretize {
+            max_targets: 4,
+        });
+        let base = 0x1000_0010u64;
+        emu.state.write_space(ram, base, &[0xAA]).unwrap();
+        emu.state.write_space(ram, base + 0x100, &[0xBB]).unwrap();
+        let p = emu.solver.register_var("p".to_string(), 64);
+        let p_expr = emu.solver.nodes().get(&p).unwrap().clone();
+        let at = |addr: u64| SymExpr::new_eq(p_expr.clone(), SymExpr::new_const(addr, 64));
+        emu.solver
+            .try_assert(SymExpr::Or(Box::new(at(base)), Box::new(at(base + 0x100))))
+            .unwrap();
+        let (rax, rdx) = (0x900u64, 0x940u64);
+        emu.state
+            .write_space(reg, rax, &base.to_le_bytes())
+            .unwrap();
+        for i in 0..8 {
+            let slice = emu.solver.register_node(SymExpr::Extract {
+                expr: Box::new(p_expr.clone()),
+                lsb: (i * 8) as u32,
+                size: 8,
+            });
+            emu.state.set_shadow_memory(reg, rax + i, slice);
+        }
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::Load,
+                Some(run_vn(reg, rdx, 1)),
+                vec![constant(ram as i64, 8), run_vn(reg, rax, 8)],
+            ),
+        );
+        assert_eq!(emu.state.read_space(reg, rdx, 1).unwrap(), [0xAA]);
+        let loaded = node_expr(&emu, reg, rdx);
+        assert_eq!(
+            sat(
+                &mut emu,
+                &[
+                    at(base + 0x100),
+                    SymExpr::new_neq(loaded, SymExpr::new_const(0xBB, 8))
+                ]
+            ),
+            SatResult::Unsat
+        );
+    }
+
     /// `mov al, 5` then `movzx eax, ah`: AH is still byte 1 of the old RAX
     /// after a write to the byte before it.
     #[test]

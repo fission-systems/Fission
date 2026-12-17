@@ -213,6 +213,50 @@ fn a_symbolic_indirect_jump_records_candidate_targets() {
     assert_eq!(event.target_node, Some(p));
 }
 
+/// The same jump with RAX holding the target's eight byte slices: the
+/// targets come from the whole value, not from byte 0 alone.
+#[test]
+fn a_symbolic_indirect_jump_takes_the_targets_whole_value() {
+    use fission_solver::SymExpr;
+    let mut emu = machine(&[0xFF, 0xE0]); // jmp rax
+    emu.concolic_stop_on_branch = true;
+    let target_a = CODE + 0x40;
+    let target_b = CODE + 0x80;
+    let p = emu.solver.register_var("p".to_string(), 64);
+    let p_expr = emu.solver.nodes().get(&p).unwrap().clone();
+    emu.solver
+        .try_assert(SymExpr::Or(
+            Box::new(SymExpr::new_eq(
+                p_expr.clone(),
+                SymExpr::new_const(target_a, 64),
+            )),
+            Box::new(SymExpr::new_eq(
+                p_expr.clone(),
+                SymExpr::new_const(target_b, 64),
+            )),
+        ))
+        .unwrap();
+    emu.write_register_u64("RAX", target_a).unwrap();
+    let &(space, offset, size) = emu
+        .register_map
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("RAX"))
+        .map(|(_, location)| location)
+        .expect("RAX");
+    for i in 0..u64::from(size) {
+        let slice = emu.solver.register_node(SymExpr::Extract {
+            expr: Box::new(p_expr.clone()),
+            lsb: (i * 8) as u32,
+            size: 8,
+        });
+        emu.state.set_shadow_memory(space, offset + i, slice);
+    }
+    let outcome = emu.resume().expect("run");
+    assert_eq!(outcome, RunOutcome::SymGate);
+    assert_eq!(emu.sym_events.len(), 1);
+    assert_eq!(emu.sym_events[0].indirect_targets, vec![target_a, target_b]);
+}
+
 /// ```text
 /// 00: 48 BB 00 00 00 70 00 00 00 00  movabs rbx, 0x70000000
 /// 0a: 48 8B 03                       mov rax, [rbx]          ; LOAD

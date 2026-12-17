@@ -362,10 +362,13 @@ pub(crate) fn carry_shadow_bytes(
                 .get(&node)
                 .map_or(1, |expr| expr.get_bit_width().div_ceil(8).max(1) as usize);
             let before = shadow_run_lead(emu, dst_sp, dst_off, first);
-            if before % value_bytes == lead % value_bytes {
+            let run = nodes.iter().take_while(|n| **n == first).count();
+            // A run is counted back at most `MAX_SHADOW_BYTES`: one that
+            // would grow past that (`rep stosq` of one value) is sliced.
+            if before % value_bytes == lead % value_bytes && before + run <= MAX_SHADOW_BYTES {
                 0
             } else {
-                nodes.iter().take_while(|n| **n == first).count()
+                run
             }
         }
         None => 0,
@@ -435,9 +438,6 @@ pub(crate) fn fix_run_after_write(emu: &mut Emulator, run: RunAfterWrite) {
         return;
     };
     let now = shadow_run_lead(emu, run.space_id, run.at, Some(run.node));
-    if now % value_bytes == run.lead % value_bytes {
-        return;
-    }
     let mut nodes = Vec::new();
     while nodes.len() < MAX_SHADOW_BYTES
         && emu
@@ -446,6 +446,11 @@ pub(crate) fn fix_run_after_write(emu: &mut Emulator, run: RunAfterWrite) {
             == Some(run.node)
     {
         nodes.push(Some(run.node));
+    }
+    // In phase and still within what a run is counted back over: the
+    // bytes read as they did.
+    if now % value_bytes == run.lead % value_bytes && now + nodes.len() <= MAX_SHADOW_BYTES {
+        return;
     }
     let slices = byte_expressions(emu, &nodes, &[], run.lead);
     for (i, slice) in slices.into_iter().enumerate() {
