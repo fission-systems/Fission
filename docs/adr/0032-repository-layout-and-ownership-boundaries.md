@@ -115,7 +115,7 @@ out of scope here; their clean-up is a follow-up.
 | `bench/` | `crates/fission-emulator/benches/differential/` | not Cargo bench targets; a subdirectory without `main.rs` is not auto-discovered |
 | `benchmark/` | removed, or moved with the tool that reads it | the pull request re-confirms that nothing reads it; removal needs the owner's yes and updates `AGENTS.md` |
 | `utils/` | `MANIFEST.md` → `docs/RESOURCES.md`; regeneration inputs and packers → `fission-data` | the path contract (`PathConfig`, CI actions, change classification) moves in the same pull request |
-| completed research in `docs/` (`proposals/`, `re-needs/`, finished `validation/`) | `fission-research` | links from ADRs and current docs are rewritten to stable URLs in the same pull request |
+| completed research in `docs/` (`proposals/`, `re-needs/`, finished `validation/`) | `fission-research` | links from ADRs and current docs are rewritten to stable URLs in the same pull request. Rule applied (owner, 2026-12-17): proposals dated before 2026-12-01 that no product source cites, and validation records no current file cites |
 | `scripts/repipe/` | `fission-research` | a research tool, not a product component; its tests move with it and run there |
 
 Resource generation belongs to `fission-data`: that repository already
