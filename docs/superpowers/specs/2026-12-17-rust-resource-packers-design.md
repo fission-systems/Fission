@@ -1,7 +1,7 @@
 # Rust resource packers (ADR 0022, migration step 4)
 
 **Date:** 2026-12-17
-**Status:** draft, awaiting the owner's approval
+**Status:** the owner answered the open questions (2026-12-17)
 **Related:** [ADR 0022](../../adr/0022-one-binary-embedded-resources.md) Decision 5
 and migration step 4; [ADR 0032](../../adr/0032-repository-layout-and-ownership-boundaries.md)
 Decision 4 (`utils/` row: regeneration inputs and packers move to `fission-data`)
@@ -214,24 +214,16 @@ The easiest port goes first; each PR is independent and verified on its own.
 ## Decided by the owner
 
 - 2026-12-17: approach C, Rust first in Fission, then the move.
+- 2026-12-17: port the `win_api_signatures` extractor; download parity inputs locally.
 
-## Open for the owner
+## Answered by the owner (2026-12-17)
 
-1. **`win_api_signatures`.** It is the largest signature pack and today no
-   tracked tool can rebuild it. The choice is between two options:
-   - Port its extractor (PR 9). This is recommended: it makes the data
-     regenerable, which is the point of the move. Its oracle is a heuristic
-     buffer scan from `5c5d1e288^`, and the Ghidra version behind the shipped
-     pack is not recorded. Level 2 is therefore the claim, and level 3 may
-     differ for reasons other than the port.
-   - Declare it frozen data like `base_types.json`, and drop PR 9. PRs 7
-     and 8 still need the BufferFile reader. Their level 2 then runs the old
-     signature module only as the library the Python struct and enum
-     extractors import.
-2. **Downloads for parity.** Level 2 needs Ghidra 12.0.4 data files from the
-   release archive (about 400 MB once) and the other pinned sources, fetched
-   on this Mac. The alternative is to run level 2 on a GitHub runner through
-   `cargo xtask remote`.
+1. **`win_api_signatures`: port its extractor (PR 9).** Its oracle is the
+   heuristic buffer scan from `5c5d1e288^`. The Ghidra version behind the
+   shipped pack is not recorded, so level 2 is the claim; a level 3
+   difference is reported, not fixed.
+2. **Parity inputs are downloaded on this Mac**, once, into gitignored
+   scratch under `target/`, and reused.
 
 ## Settled while writing (author's calls, open to correction)
 
