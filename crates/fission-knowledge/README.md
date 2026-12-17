@@ -13,3 +13,11 @@ Target contexts fail closed: only Linux x86-64 ELF64 C binaries with explicit
 OS/ABI evidence (ELF Linux OSABI or GNU Linux ABI-tag note, and a known
 compiler-spec ABI) receive FKB knowledge; unsupported or ambiguous targets and
 positive non-C language markers defer application.
+
+Resolver matches and type/layout resolutions carry `KnowledgeProvenance` with
+generation identity/manifest digest, entity/record ids, original shard claim
+and record digests, evidence/attestation refs, target context, and trust
+decision. Decompilation JSON emits `knowledge_provenance` records with
+candidate/eligible/applied/rejected/ambiguous/superseded status and application
+location; set `FISSION_KNOWLEDGE_PROVENANCE=0` to disable collection/output
+without changing analysis.

@@ -63,6 +63,7 @@ pub mod disasm;
 pub mod facts;
 pub mod fid;
 pub mod functiondb;
+pub mod knowledge;
 pub mod orchestration;
 pub mod pipeline;
 pub mod rendering;
@@ -95,6 +96,9 @@ pub use fission_static::utils;
 pub use pipeline::adapters::{NativeDecompilerBackend, NativeDecompilerSource};
 
 pub use context::DecompContext;
+pub use fission_knowledge::{
+    KnowledgeClaimProvenance, KnowledgeKind, KnowledgeProvenance, KnowledgeRecord, KnowledgeStatus,
+};
 pub use orchestration::engine::{
     NirEngineMode, NirRoutingDecision, NirRoutingResolver, NirSelection, NirSource, NirSurfaceKind,
     NirWorkerRequest, NirWorkerResponse, PreviewEngineMode, PreviewRoutingDecision,

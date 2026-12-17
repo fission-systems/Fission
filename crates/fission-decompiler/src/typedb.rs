@@ -4,7 +4,10 @@
 //! struct/union layout hints for aggregate field-name recovery.
 
 use fission_core::resources::ResourceProvider;
-use fission_knowledge::{FissionKnowledge, ResolvedLayout, TypeResolution};
+use fission_knowledge::{
+    FKB_SOURCE, FissionKnowledge, KnowledgeProvenance, LEGACY_TYPEDB_SOURCE, ResolvedLayout,
+    TypeResolution,
+};
 use fission_loader::loader::LoadedBinary;
 use fission_signatures::typedb::{TypeDatabase, TypeDbRecord, discover_type_databases};
 use serde_json::Value;
@@ -93,35 +96,91 @@ fn layout_semantics_equal(left: &ResolvedLayout, right: &ResolvedLayout) -> bool
         && left.underlying_type == right.underlying_type
 }
 
-fn usable_layout(resolution: &TypeResolution) -> Option<&ResolvedLayout> {
-    let layouts = resolution
+/// One selected FKB type hint together with the original claim provenance.
+#[derive(Debug, Clone)]
+pub struct FkbHintSelection<T> {
+    pub hints: T,
+    pub provenance: KnowledgeProvenance,
+    pub structural_provenance: KnowledgeProvenance,
+}
+
+/// Outcome of resolving FKB type knowledge for a consumer target.
+#[derive(Debug, Clone)]
+pub enum KnowledgeResolution<T> {
+    Resolved(T),
+    NotFound,
+    Ambiguous {
+        reason: String,
+        candidates: Vec<KnowledgeProvenance>,
+    },
+    Rejected {
+        reason: String,
+        candidates: Vec<KnowledgeProvenance>,
+    },
+}
+
+enum LayoutSelection<'a> {
+    Selected(&'a ResolvedLayout),
+    NotFound,
+    Ambiguous {
+        reason: String,
+        candidates: Vec<KnowledgeProvenance>,
+    },
+    Rejected {
+        reason: String,
+        candidates: Vec<KnowledgeProvenance>,
+    },
+}
+
+fn select_usable_layout(resolution: &TypeResolution) -> LayoutSelection<'_> {
+    let usable = resolution
         .layouts
         .iter()
         .filter(|layout| layout.is_analysis_usable())
         .collect::<Vec<_>>();
-    let chosen = layouts.iter().copied().min_by(|left, right| {
-        left.dataset_id
-            .cmp(&right.dataset_id)
-            .then(left.entity_id.cmp(&right.entity_id))
-    })?;
+    if usable.is_empty() {
+        if resolution.layouts.is_empty() {
+            return LayoutSelection::NotFound;
+        }
+        return LayoutSelection::Rejected {
+            reason: "no analysis-usable layout under consumer trust policy".to_owned(),
+            candidates: resolution
+                .layouts
+                .iter()
+                .map(|layout| layout.provenance.clone())
+                .collect(),
+        };
+    }
+    let chosen = usable
+        .iter()
+        .copied()
+        .min_by(|left, right| {
+            left.dataset_id
+                .cmp(&right.dataset_id)
+                .then(left.entity_id.cmp(&right.entity_id))
+        })
+        .expect("non-empty usable layouts");
     // Multiple shards/builds may carry the same ABI layout (O0/O2/Os). Use it
     // only when every candidate agrees semantically; otherwise the target
     // build is not known here, so defer rather than guess.
-    if layouts
+    if usable
         .iter()
         .all(|layout| layout_semantics_equal(chosen, layout))
     {
-        Some(chosen)
+        LayoutSelection::Selected(chosen)
     } else {
-        None
+        LayoutSelection::Ambiguous {
+            reason: "conflicting layout semantics across build shards".to_owned(),
+            candidates: usable
+                .iter()
+                .map(|layout| layout.provenance.clone())
+                .collect(),
+        }
     }
 }
 
-pub fn fkb_prototype_hints_from_resolution(
-    resolution: &TypeResolution,
-) -> Option<crate::NirFunctionHints> {
+fn prototype_hints_for_layout(layout: &ResolvedLayout) -> Option<crate::NirFunctionHints> {
     use crate::NirFunctionHints;
-    let layout = usable_layout(resolution)?;
     let mut param_names = Vec::with_capacity(layout.parameters.len());
     let mut param_type_names = std::collections::HashMap::new();
     for (index, parameter) in layout.parameters.iter().enumerate() {
@@ -164,8 +223,18 @@ pub fn fkb_prototype_hints_from_resolution(
     })
 }
 
-pub fn fkb_aggregate_hint_from_resolution(
+pub fn fkb_prototype_hints_from_resolution(
     resolution: &TypeResolution,
+) -> Option<crate::NirFunctionHints> {
+    match select_usable_layout(resolution) {
+        LayoutSelection::Selected(layout) => prototype_hints_for_layout(layout),
+        _ => None,
+    }
+}
+
+fn aggregate_hint_for_layout(
+    resolution: &TypeResolution,
+    layout: &ResolvedLayout,
 ) -> Option<crate::NirStructTypeHint> {
     use crate::{NirStructFieldHint, NirStructTypeHint};
     if !matches!(resolution.kind.as_str(), "struct" | "union")
@@ -173,7 +242,6 @@ pub fn fkb_aggregate_hint_from_resolution(
     {
         return None;
     }
-    let layout = usable_layout(resolution)?;
     let size = u32::try_from(layout.size?).ok()?;
     let fields: Vec<NirStructFieldHint> = layout
         .fields
@@ -205,42 +273,193 @@ pub fn fkb_aggregate_hint_from_resolution(
     })
 }
 
+pub fn fkb_aggregate_hint_from_resolution(
+    resolution: &TypeResolution,
+) -> Option<crate::NirStructTypeHint> {
+    match select_usable_layout(resolution) {
+        LayoutSelection::Selected(layout) => aggregate_hint_for_layout(resolution, layout),
+        _ => None,
+    }
+}
+
+pub fn fkb_prototype_resolution(
+    binary: &LoadedBinary,
+    symbol: &str,
+) -> KnowledgeResolution<FkbHintSelection<crate::NirFunctionHints>> {
+    let Some(knowledge) = FissionKnowledge::from_env_cached() else {
+        return KnowledgeResolution::NotFound;
+    };
+    let Some(context) = fission_static::analysis::decomp::fkb_consumer_context(binary) else {
+        return KnowledgeResolution::NotFound;
+    };
+    let resolution = match knowledge.resolve_prototype_unfiltered(symbol, &context) {
+        Ok(Some(resolution)) => resolution,
+        Ok(None) => return KnowledgeResolution::NotFound,
+        Err(error) => {
+            return KnowledgeResolution::Rejected {
+                reason: format!("FKB prototype resolution failed: {error}"),
+                candidates: Vec::new(),
+            };
+        }
+    };
+    match select_usable_layout(&resolution) {
+        LayoutSelection::Selected(layout) => {
+            let Some(hints) = prototype_hints_for_layout(layout) else {
+                return KnowledgeResolution::NotFound;
+            };
+            KnowledgeResolution::Resolved(FkbHintSelection {
+                hints,
+                provenance: layout.provenance.clone(),
+                structural_provenance: resolution.provenance,
+            })
+        }
+        LayoutSelection::NotFound => KnowledgeResolution::NotFound,
+        LayoutSelection::Ambiguous { reason, candidates } => {
+            KnowledgeResolution::Ambiguous { reason, candidates }
+        }
+        LayoutSelection::Rejected { reason, candidates } => {
+            KnowledgeResolution::Rejected { reason, candidates }
+        }
+    }
+}
+
 pub fn fkb_prototype_hints(binary: &LoadedBinary, symbol: &str) -> Option<crate::NirFunctionHints> {
-    let knowledge = FissionKnowledge::from_env_cached()?;
-    let context = fission_static::analysis::decomp::fkb_consumer_context(binary)?;
-    let resolution = knowledge
-        .resolve_prototype(symbol, &context)
-        .ok()
-        .flatten()?;
-    fkb_prototype_hints_from_resolution(&resolution)
+    match fkb_prototype_resolution(binary, symbol) {
+        KnowledgeResolution::Resolved(selected) => Some(selected.hints),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FkbAggregateIssue {
+    pub name: Option<String>,
+    pub reason: String,
+    pub candidates: Vec<KnowledgeProvenance>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FkbAggregateHintSet {
+    pub resolved: Vec<FkbHintSelection<crate::NirStructTypeHint>>,
+    pub ambiguous: Vec<FkbAggregateIssue>,
+    pub rejected: Vec<FkbAggregateIssue>,
+}
+
+pub fn fkb_aggregate_hint_set(binary: &LoadedBinary) -> FkbAggregateHintSet {
+    let mut set = FkbAggregateHintSet::default();
+    let Some(knowledge) = FissionKnowledge::from_env_cached() else {
+        return set;
+    };
+    let Some(context) = fission_static::analysis::decomp::fkb_consumer_context(binary) else {
+        return set;
+    };
+    let Ok(resolutions) = knowledge.resolve_aggregates_unfiltered(&context) else {
+        return set;
+    };
+    for resolution in resolutions {
+        if !matches!(resolution.kind.as_str(), "struct" | "union") {
+            continue;
+        }
+        match select_usable_layout(&resolution) {
+            LayoutSelection::Selected(layout) => {
+                if let Some(hints) = aggregate_hint_for_layout(&resolution, layout) {
+                    set.resolved.push(FkbHintSelection {
+                        hints,
+                        provenance: layout.provenance.clone(),
+                        structural_provenance: resolution.provenance,
+                    });
+                }
+            }
+            LayoutSelection::NotFound => {}
+            LayoutSelection::Ambiguous { reason, candidates } => {
+                set.ambiguous.push(FkbAggregateIssue {
+                    name: Some(resolution.qualified_name),
+                    reason,
+                    candidates,
+                });
+            }
+            LayoutSelection::Rejected { reason, candidates } => {
+                set.rejected.push(FkbAggregateIssue {
+                    name: Some(resolution.qualified_name),
+                    reason,
+                    candidates,
+                });
+            }
+        }
+    }
+    set
 }
 
 pub fn fkb_aggregate_hints(binary: &LoadedBinary) -> Vec<crate::NirStructTypeHint> {
-    let Some(knowledge) = FissionKnowledge::from_env_cached() else {
-        return Vec::new();
-    };
-    let Some(context) = fission_static::analysis::decomp::fkb_consumer_context(binary) else {
-        return Vec::new();
-    };
-    let Ok(resolutions) = knowledge.resolve_aggregates(&context) else {
-        return Vec::new();
-    };
-    resolutions
-        .iter()
-        .filter_map(fkb_aggregate_hint_from_resolution)
+    fkb_aggregate_hint_set(binary)
+        .resolved
+        .into_iter()
+        .map(|selected| selected.hints)
         .collect()
 }
 
+/// Distinguishes a missing FKB prototype (legacy fallback allowed) from an
+/// ambiguous or rejected FKB result (fallback does not mask the conflict).
+#[derive(Debug, Clone)]
+pub enum PrototypeHintOutcome {
+    Resolved {
+        hints: crate::NirFunctionHints,
+        source: &'static str,
+        provenance: Option<KnowledgeProvenance>,
+        structural_provenance: Option<KnowledgeProvenance>,
+    },
+    NotFound,
+    Ambiguous {
+        reason: String,
+        candidates: Vec<KnowledgeProvenance>,
+    },
+    Rejected {
+        reason: String,
+        candidates: Vec<KnowledgeProvenance>,
+    },
+}
+
+impl PrototypeHintOutcome {
+    pub fn into_hints(self) -> Option<crate::NirFunctionHints> {
+        match self {
+            Self::Resolved { hints, .. } => Some(hints),
+            _ => None,
+        }
+    }
+}
+
+pub fn prototype_hint_outcome(binary: &LoadedBinary, symbol: &str) -> PrototypeHintOutcome {
+    match fkb_prototype_resolution(binary, symbol) {
+        KnowledgeResolution::Resolved(selected) => PrototypeHintOutcome::Resolved {
+            hints: selected.hints,
+            source: FKB_SOURCE,
+            provenance: Some(selected.provenance),
+            structural_provenance: Some(selected.structural_provenance),
+        },
+        KnowledgeResolution::Ambiguous { reason, candidates } => {
+            PrototypeHintOutcome::Ambiguous { reason, candidates }
+        }
+        KnowledgeResolution::Rejected { reason, candidates } => {
+            PrototypeHintOutcome::Rejected { reason, candidates }
+        }
+        KnowledgeResolution::NotFound => match prototype_for_symbol(symbol) {
+            Some(record) => PrototypeHintOutcome::Resolved {
+                hints: prototype_hints(record),
+                source: LEGACY_TYPEDB_SOURCE,
+                provenance: None,
+                structural_provenance: None,
+            },
+            None => PrototypeHintOutcome::NotFound,
+        },
+    }
+}
+
 /// FKB prototypes take precedence when configured, falling back to legacy
-/// FPK TypeDB tables.
+/// FPK TypeDB tables only when FKB has no prototype for the symbol.
 pub fn prototype_hints_for_symbol(
     binary: &LoadedBinary,
     symbol: &str,
 ) -> Option<crate::NirFunctionHints> {
-    if let Some(hints) = fkb_prototype_hints(binary, symbol) {
-        return Some(hints);
-    }
-    prototype_for_symbol(symbol).map(prototype_hints)
+    prototype_hint_outcome(binary, symbol).into_hints()
 }
 
 #[cfg(test)]
@@ -427,5 +646,43 @@ mod tests {
         changed.return_type = Some("unsigned long".to_owned());
         conflicting_prototype.layouts.push(changed);
         assert!(fkb_prototype_hints_from_resolution(&conflicting_prototype).is_none());
+    }
+    #[test]
+    fn layout_selection_distinguishes_not_found_ambiguous_and_rejected() {
+        let generation = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-knowledge/tests/fixtures/mini-generation");
+        let knowledge = FissionKnowledge::open(&generation).unwrap();
+        let context = fission_knowledge::c_consumer_context();
+        let resolution = knowledge
+            .resolve_type("mini_struct", &context)
+            .unwrap()
+            .expect("mini_struct resolves");
+
+        let mut empty = resolution.clone();
+        empty.layouts.clear();
+        assert!(matches!(
+            select_usable_layout(&empty),
+            LayoutSelection::NotFound
+        ));
+
+        let mut conflicting = resolution.clone();
+        let mut changed = conflicting.layouts[0].clone();
+        changed.dataset_id = "phase1/mini/1/linux-x86_64-gcc-13.3.0/O0".to_owned();
+        changed.entity_id = "typelayout:mini:conflict".to_owned();
+        changed.size = Some(32);
+        conflicting.layouts.push(changed);
+        assert!(matches!(
+            select_usable_layout(&conflicting),
+            LayoutSelection::Ambiguous { .. }
+        ));
+
+        let mut rejected = resolution;
+        for layout in &mut rejected.layouts {
+            layout.trust.consumer_policy = "blocked".to_owned();
+        }
+        assert!(matches!(
+            select_usable_layout(&rejected),
+            LayoutSelection::Rejected { .. }
+        ));
     }
 }

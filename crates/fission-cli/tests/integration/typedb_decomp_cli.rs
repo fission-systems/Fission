@@ -16,6 +16,7 @@ fn cli_with_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
         .env_remove("FISSION_CONTRACT")
         .env_remove("FISSION_SIGNATURE_PATH")
         .env_remove("FISSION_FKB_GENERATION")
+        .env_remove("FISSION_KNOWLEDGE_PROVENANCE")
         .envs(envs.iter().copied())
         .output()
         .expect("run fission_cli")
@@ -212,6 +213,10 @@ fn decomp_uses_typedb_prototypes_and_struct_field_hints() {
         code.contains("head->next") && code.contains("next;") && code.contains("value;"),
         "TypeDB struct field hints not applied:\n{code}"
     );
+    assert!(
+        body[0].get("knowledge_provenance").is_none(),
+        "legacy-only run must keep the existing JSON shape"
+    );
 }
 
 /// Same `list_len` fixture and expected reconstruction as the legacy TypeDB
@@ -253,4 +258,116 @@ fn decomp_uses_fkb_prototypes_and_struct_field_hints() {
         code.contains("head->next") && code.contains("next;") && code.contains("value;"),
         "FKB struct field hints not applied:\n{code}"
     );
+
+    let records = body[0]["knowledge_provenance"]
+        .as_array()
+        .expect("FKB run emits knowledge_provenance");
+    let find = |kind: &str, status: &str, name: &str| {
+        records
+            .iter()
+            .find(|record| {
+                record["kind"] == kind && record["status"] == status && record["name"] == name
+            })
+            .unwrap_or_else(|| panic!("missing {kind}/{status}/{name} record: {records:?}"))
+    };
+    for (kind, name) in [
+        ("function_name", "list_len"),
+        ("prototype", "list_len"),
+        ("struct_fields", "node"),
+    ] {
+        let candidate = find(kind, "candidate", name);
+        assert_eq!(candidate["source"], "fkb");
+        assert!(candidate.get("provenance").is_some());
+    }
+    let prototype = find("prototype", "applied", "list_len");
+    assert_eq!(prototype["location"], "function_signature");
+    let provenance = &prototype["provenance"];
+    assert!(
+        provenance["generation_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("phase1/mini/"))
+    );
+    assert_eq!(
+        provenance["generation_manifest_sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert!(
+        provenance["entity_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("typelayout:")
+    );
+    assert_eq!(provenance["claims"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        provenance["claims"][0]["claim_sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert_eq!(
+        provenance["claims"][0]["record_sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert!(!provenance["evidence_refs"].as_array().unwrap().is_empty());
+    assert!(
+        !provenance["attestation_refs"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!provenance["target_context"].as_array().unwrap().is_empty());
+    assert_eq!(provenance["trust"]["verification"], "tested");
+    assert_eq!(provenance["trust"]["consumer_policy"], "strong_hint");
+    assert!(
+        prototype["structural_provenance"]["entity_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("typedef:"))
+    );
+
+    let struct_fields = find("struct_fields", "applied", "node");
+    assert_eq!(struct_fields["location"], "struct_fields:node");
+    assert!(
+        struct_fields["provenance"]["claims"]
+            .as_array()
+            .unwrap()
+            .len()
+            == 1
+    );
+    assert!(
+        struct_fields["structural_provenance"]["claims"]
+            .as_array()
+            .unwrap()
+            .len()
+            == 1
+    );
+
+    // Provenance collection is observational: disabling it must not change
+    // the decompiled code, and must omit the new JSON field.
+    let disabled = cli_with_env(
+        &[
+            "--resource-root",
+            &root_arg,
+            "--no-db",
+            "decomp",
+            &fixture_arg,
+            "--addr",
+            "0x2014b0",
+            "--json",
+        ],
+        &[
+            ("FISSION_FKB_GENERATION", &generation_arg),
+            ("FISSION_KNOWLEDGE_PROVENANCE", "0"),
+        ],
+    );
+    assert_eq!(disabled.status.code(), Some(0), "{disabled:?}");
+    let disabled_body = json(&disabled);
+    assert_eq!(disabled_body[0]["code"], body[0]["code"]);
+    assert!(disabled_body[0].get("knowledge_provenance").is_none());
 }
