@@ -409,7 +409,7 @@ impl WindowsStructures {
         }
 
         // phnt_structures.json is computed (not looked up) from System
-        // Informer's phnt C headers by scripts/phnt_extract_structs.py,
+        // Informer's phnt C headers by `repack_signatures phnt-structs`,
         // which independently applies MSVC's struct-layout algorithm to
         // undocumented NT structs the win32 corpus above doesn't have.
         // Merged additive-only: a handful of names that DO already exist in
