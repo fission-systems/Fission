@@ -88,7 +88,7 @@ Within C, there were three choices for where the code lives:
 
 ### Code layout
 
-- `crates/fission-signatures/src/gen/`, as library modules:
+- `crates/fission-signatures/src/regen/`, as library modules:
   - `text_pack`: the `fpk_pack.py` behaviour, line-oriented records to `.fpk`.
   - `ordinals`, `exports`, `golang`, `structures`: the four packers.
   - `gdt/`: one reader for Ghidra's packed BufferFile databases, shared by the
@@ -181,7 +181,7 @@ when generation moves.
 
 The easiest port goes first; each PR is independent and verified on its own.
 
-1. `gen::text_pack` plus the level 1 repack test over all shipped packs. It
+1. `reregen::text_pack` plus the level 1 repack test over all shipped packs. It
    replaces the Python cross-check test. `fpk_pack.py` stays until PR 11,
    because the remaining Python packers import it.
 2. `retdec_ordinals_extract` + `pack_ordinals`.
@@ -237,7 +237,7 @@ The easiest port goes first; each PR is independent and verified on its own.
 
 ## Left to the builder
 
-- Subcommand names, module boundaries inside `gen/`, and the exact place of
+- Subcommand names, module boundaries inside `regen/`, and the exact place of
   each test file under the crate's test purposes.
 - How the repack test discovers which shipped packs came from Python.
   Options are a list in the test, or the pack's kind field.
