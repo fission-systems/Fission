@@ -20,6 +20,7 @@
 
 mod bench;
 mod cleanup;
+mod developer;
 mod json;
 mod preflight;
 mod remote;
@@ -29,7 +30,10 @@ use std::process::ExitCode;
 use xtask::workflow;
 
 const USAGE: &str = "\
-usage: cargo xtask preflight [--fast] [--full] [--debug | --release] [--base REF]
+usage: cargo xtask preflight [--plan] [--fast] [--full] [--debug | --release] [--base REF]
+       cargo xtask doctor
+       cargo xtask tidy [--strict-layout]
+       cargo xtask release check --tag vX.Y.Z
        cargo xtask cleanup [--apply] [--include-main-target] [--min-age-hours N]
                            [--base REF] [--no-gh] [--hints DIR | --no-hints]
        cargo xtask remote [--os linux|macos|windows] [--artifact PATH]... [--keep]
@@ -42,6 +46,7 @@ preflight:
 Runs the CI Fast Gate checks for the commits on this branch, with CI's own
 commands (scripts/ci/*.sh, scripts/check/*.sh and the workflow files).
 
+  --plan       print selected checks without executing them
   --fast       skip nextest, doctests and optional-feature suites
   --full       check the whole workspace, as a workflow_dispatch run does
                (clippy uses the --workspace command main pushes run)
@@ -49,7 +54,8 @@ commands (scripts/ci/*.sh, scripts/check/*.sh and the workflow files).
   --release    test in the release profile
   --base REF   compare against REF instead of origin/main (no fetch is done)
 
-Exit status is non-zero when any check fails; every selected check runs.
+In execution mode every selected check runs; exit status is non-zero on failure.
+Plan mode prints the checks but does not validate them.
 
 cleanup:
 Lists stale build output (`target`, `target-*` in the main checkout and in
@@ -98,6 +104,7 @@ End-to-end semantic differential testing with Csmith (Linux). See
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some(command @ ("doctor" | "tidy" | "release")) => developer::dispatch(command, &args[1..]),
         Some("bench") => bench::dispatch(&args[1..]),
         Some("preflight") => match preflight::Options::parse(&args[1..]) {
             Ok(options) => preflight::run(&options),
