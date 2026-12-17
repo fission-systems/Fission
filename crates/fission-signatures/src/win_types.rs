@@ -363,7 +363,7 @@ impl WindowsStructures {
 
     fn load() -> Result<Self, WinTypesError> {
         // The packed corpus is the merge of all six JSON sources, done once by
-        // scripts/pack_structures.py. When it is there the sources are not
+        // `repack_signatures pack-structures`. When it is there the sources are not
         // (they live in the unshipped `utils/source/`), so this is the normal
         // path and the JSON merge below is the fallback for a source tree.
         if let Some(packed) = PackedStructures::open() {

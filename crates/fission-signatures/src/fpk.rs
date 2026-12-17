@@ -1,7 +1,7 @@
 //! Reader for `.fpk`: a sparse index over independently compressed blocks.
 //!
-//! Written by [`crate::regen::text_pack`] and the packers beside it (and, until
-//! it is retired, by `scripts/fpk_pack.py`). The point is lazy reads. Parsing
+//! Written by [`crate::regen::text_pack`] and the packers beside it (the
+//! retired `scripts/fpk_pack.py` wrote the same format). The point is lazy reads. Parsing
 //! `win_api_signatures.txt` costs ~120ms of the ~160ms every process spends
 //! loading resource data, and compressing the file whole would only add a
 //! decompress in front of that same parse. Sorting the records into ~64KB
