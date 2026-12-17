@@ -3,6 +3,7 @@ pub mod aig;
 pub mod arith;
 pub mod ast;
 pub mod cnf;
+pub mod equations;
 mod expr_dag;
 pub mod known_bits;
 pub mod oracle;

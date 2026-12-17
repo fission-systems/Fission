@@ -719,7 +719,7 @@ fn simplified_expressions_reach_aig_lowering() {
         Some(ModelValue::Assigned(1)),
         "the published model must satisfy the original assertion too"
     );
-    let mut plain = Solver::new();
+    let mut plain = Solver::with_equation_solving_enabled(false);
     plain.assert(live);
     assert_eq!(plain.check_sat().unwrap(), SatResult::Sat);
     assert_eq!(
