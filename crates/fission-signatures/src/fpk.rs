@@ -1,6 +1,7 @@
 //! Reader for `.fpk`: a sparse index over independently compressed blocks.
 //!
-//! Written by [`crate::regen::text_pack`] and the packers beside it. The point is lazy reads. Parsing
+//! Written by [`crate::regen::text_pack`] and the packers beside it (and, until
+//! it is retired, by `scripts/fpk_pack.py`). The point is lazy reads. Parsing
 //! `win_api_signatures.txt` costs ~120ms of the ~160ms every process spends
 //! loading resource data, and compressing the file whole would only add a
 //! decompress in front of that same parse. Sorting the records into ~64KB
@@ -425,8 +426,8 @@ impl FpkReader {
     /// scan pays for every line of a ~64KB block on each of them.
     ///
     /// Only for row-layout tables sorted by their first `|` field, which is
-    /// what [`pack`] writes: the
-    /// search relies on that order inside the block.
+    /// what [`pack`] and [`crate::regen::text_pack::pack_text`] with pipe-text
+    /// write: the search relies on that order inside the block.
     pub fn first_record_for(&self, key: &str) -> Result<Option<String>, FpkError> {
         let Some(index) = self.block_index_for(key) else {
             return Ok(None);

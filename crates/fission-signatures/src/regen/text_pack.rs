@@ -1,5 +1,6 @@
-//! Line-oriented text to `.fpk`: the behaviour of the retired
-//! `scripts/fpk_pack.py`.
+//! Line-oriented text to `.fpk`: the Rust counterpart of
+//! `scripts/fpk_pack.py`, which the remaining Python packers still import
+//! until they are ported.
 
 #[cfg(test)]
 use crate::fpk::FpkReader;
@@ -13,7 +14,7 @@ pub const KIND_JSON_LINES: u16 = 2;
 /// The records of a text input, in file order.
 ///
 /// Lines end at `\n`, `\r\n` or a lone `\r`, and the terminator is not kept:
-/// the retired script read the file in Python text mode, whose universal
+/// `fpk_pack.py` reads the file in Python text mode, whose universal
 /// newlines do the same. A line is then dropped when it is empty after
 /// trimming whitespace or starts with `#`.
 pub fn records_from_text(text: &str) -> Vec<String> {
