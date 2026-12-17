@@ -1,7 +1,7 @@
 use crate::exploration::ExplorationTechnique;
 use crate::state::SimState;
 use anyhow::Result;
-use fission_emulator::core::Emulator;
+use fission_emulator::core::{Emulator, RunOutcome};
 use fission_solver::{SatResult, SymExpr};
 use std::collections::HashMap;
 
@@ -154,6 +154,8 @@ impl SimulationManager {
         let mut next_undecided = Vec::new();
         let mut next_errored = Vec::new();
         let mut next_unverified = Vec::new();
+        let mut next_length_limited = Vec::new();
+        let mut next_budget_limited = Vec::new();
 
         for state in active_states {
             // Restore the full versioned path snapshot (RAM, registers, OS state,
@@ -186,18 +188,60 @@ impl SimulationManager {
             self.emu.sym_events.clear();
             self.emu.sym_stop_requested = false;
             self.emu.halt_requested = false;
-            let run_result = self.emu.run();
+            let run_result = self.emu.resume();
+            let gate_stopped = self.emu.sym_stop_requested;
             self.emu.max_inst = original_max_inst;
             self.emu.solver.clear_assertions();
             // Clear stop so subsequent forks can run again.
             self.emu.sym_stop_requested = false;
 
-            if run_result.is_err() {
-                self.note_reason("run_error");
-                next_errored.push(
-                    SimState::capture_from_emulator(&self.emu)?.with_history(state.history.clone()),
-                );
-                continue;
+            let outcome = match run_result {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    self.note_reason("run_error");
+                    tracing::warn!(%error, "symbolic state run failed");
+                    next_errored.push(
+                        SimState::capture_from_emulator(&self.emu)?
+                            .with_history(state.history.clone()),
+                    );
+                    continue;
+                }
+            };
+            match outcome {
+                RunOutcome::SymGate => {}
+                RunOutcome::HitBreakpoint(_) if gate_stopped && !self.emu.sym_events.is_empty() => {
+                }
+                RunOutcome::HitBudget => {
+                    let stopped = SimState::capture_from_emulator(&self.emu)?
+                        .with_history(state.history.clone());
+                    if path_limit.is_some() {
+                        self.note_reason("length_limit");
+                        next_length_limited.push(stopped);
+                    } else {
+                        self.note_reason("budget_hit");
+                        next_budget_limited.push(stopped);
+                    }
+                    continue;
+                }
+                other => {
+                    let reason = match other {
+                        RunOutcome::Halted | RunOutcome::ProcessExited => "exited",
+                        RunOutcome::HitBreakpoint(_) => "breakpoint",
+                        RunOutcome::HitWatchpoint(_) => "watchpoint",
+                        RunOutcome::Interrupted => "interrupted",
+                        RunOutcome::LoopExit => "loop_exit",
+                        RunOutcome::Returned => "returned",
+                        RunOutcome::Stepped => "stepped",
+                        RunOutcome::Unimplemented { .. } => "unimplemented",
+                        RunOutcome::SymGate | RunOutcome::HitBudget => unreachable!(),
+                    };
+                    self.note_reason(reason);
+                    next_deadended.push(
+                        SimState::capture_from_emulator(&self.emu)?
+                            .with_history(state.history.clone()),
+                    );
+                    continue;
+                }
             }
 
             let branches = std::mem::take(&mut self.emu.sym_events);
@@ -356,6 +400,14 @@ impl SimulationManager {
             .entry("unverified".to_string())
             .or_default()
             .extend(next_unverified);
+        self.stashes
+            .entry("length_limited".to_string())
+            .or_default()
+            .extend(next_length_limited);
+        self.stashes
+            .entry("budget_limited".to_string())
+            .or_default()
+            .extend(next_budget_limited);
 
         let mut techniques = std::mem::take(&mut self.techniques);
         for tech in techniques.iter_mut() {
@@ -473,12 +525,17 @@ impl SimulationManager {
         self.emu.sym_events.clear();
         self.emu.sym_stop_requested = false;
         self.emu.halt_requested = false;
-        let run = self.emu.run();
+        let run = self.emu.resume();
+        let stop_requested = self.emu.sym_stop_requested;
         self.emu.max_inst = original_max_inst;
         self.emu.clear_symbolic_input_overrides();
         self.emu.solver.clear_assertions();
         self.emu.sym_stop_requested = false;
-        if run.is_err() {
+        let gate_stopped = matches!(&run, Ok(RunOutcome::SymGate))
+            || (matches!(&run, Ok(RunOutcome::HitBreakpoint(_)))
+                && stop_requested
+                && !self.emu.sym_events.is_empty());
+        if !gate_stopped {
             return Ok(None);
         }
         let branches = std::mem::take(&mut self.emu.sym_events);

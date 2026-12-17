@@ -127,11 +127,26 @@ pub trait OsEnvironment: Send + Sync {
     }
 
     /// The content of a snapshot [`Self::capture_concolic_state`] produced,
-    /// as deterministic text, for tests that compare two machines. An
-    /// environment with private state overrides it; the default says only
-    /// that the snapshot is opaque.
+    /// as deterministic text, for tests that compare two machines. This is a
+    /// diagnostic description, not an equality contract. An environment with
+    /// private state overrides it; the default says only that the snapshot is
+    /// opaque.
     fn describe_concolic_state(&self, _snapshot: &(dyn std::any::Any + Send + Sync)) -> String {
         "opaque".to_string()
+    }
+
+    /// Whether two captured OS snapshots are semantically equal.
+    ///
+    /// The default is fail-closed: an opaque snapshot has no proven equality
+    /// contract, so state-merging callers must not treat two independently
+    /// captured snapshots as interchangeable. Implementations that can prove
+    /// complete equality may override this.
+    fn concolic_states_equal(
+        &self,
+        _a: &(dyn std::any::Any + Send + Sync),
+        _b: &(dyn std::any::Any + Send + Sync),
+    ) -> bool {
+        false
     }
 
     /// Restore private OS-layer mutable state from a snapshot produced by

@@ -49,12 +49,17 @@ Dependency direction is one-way: `fission-sym` → `fission-emulator` →
    clears them afterwards; symbolic addresses/indirect targets use them.
 7. **State merging requires full exact guest-state equality.** `merge_identical`
    compares every machine address space/page/shadow/register byte plus all
-   runtime fields, VFS contents and OS snapshot descriptions; it never trusts a
-   hash. Merged states invalidate the linear branch-PC history
-   (`branch_history_valid = false`) so loop heuristics ignore it.
+   runtime fields and VFS contents; OS snapshots must be the same shared Arc
+   or pass an explicit `OsEnvironment::concolic_states_equal` contract, and
+   opaque snapshots are excluded fail-closed. Diagnostic descriptions are
+   never treated as equality proofs. Merged states invalidate the linear
+   branch-PC history (`branch_history_valid = false`) so loop heuristics ignore
+   it.
 8. **`LengthLimiter` is a hard instruction budget.** While installed, the
-   manager clamps `emu.max_inst` for each path run; states reaching the budget
-   are parked in `length_limited` instead of running past it.
+   manager clamps `emu.max_inst` for each path run; the manager uses
+   `Emulator::resume()` and classifies `RunOutcome` directly, parking budget
+   stops in `length_limited` (limiter active) or `budget_limited` (bare
+   `max_inst`), while normal exits/breakpoints stay in `deadended`.
 9. **`Veritesting` is a bounded eager-merge experiment, not full static
    veritesting.** Its `max_steps` bounds the number of merge rounds actually
    attempted (`rounds_used`).

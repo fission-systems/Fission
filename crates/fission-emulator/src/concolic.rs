@@ -303,9 +303,7 @@ impl GuestRuntimeState {
         let os_equal = match (&self.os_state, &other.os_state) {
             (None, None) => true,
             (Some(a), Some(b)) => {
-                Arc::ptr_eq(a, b)
-                    || emu.os.describe_concolic_state(a.as_ref())
-                        == emu.os.describe_concolic_state(b.as_ref())
+                Arc::ptr_eq(a, b) || emu.os.concolic_states_equal(a.as_ref(), b.as_ref())
             }
             _ => false,
         };

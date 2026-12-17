@@ -79,6 +79,14 @@ fn state_merger_requires_full_guest_state_equality_bounds_veritesting_and_invali
     right.history.constraints.push(var_b);
     right.history.branch_pcs = vec![0x400];
 
+    // Independently captured OS snapshots are opaque: even with equal
+    // diagnostic descriptions they are excluded from merging fail-closed.
+    let independent = SimState::capture_from_emulator(&emu).expect("independent capture");
+    assert!(
+        left.merge_identical(&independent, &emu).is_none(),
+        "opaque OS snapshots without a proven equality contract must not merge"
+    );
+
     // A full guest-state difference (VFS policy) refuses the merge.
     let mut differing = right.clone();
     differing

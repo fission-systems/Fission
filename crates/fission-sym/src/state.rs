@@ -152,13 +152,16 @@ impl SimState {
         })
     }
 
-    /// Merge two states that reconverged with the same concrete machine state.
+    /// Merge two states that reconverged with the same complete guest state.
     ///
     /// The concrete checkpoint is kept from `self`; path constraints become
-    /// the disjunction of both paths, and branch histories are unioned.
-    /// Returns `None` when the PC, step, or concrete checkpoint differs.
-    /// The digest covers machine RAM/registers/shadows, PC, step and stdin;
-    /// OS/VFS differences are not part of this minimal merge check.
+    /// the disjunction of both paths. Returns `None` unless both states are
+    /// replay-verified and `ConcolicPathState::exact_eq` proves equality of
+    /// every machine address-space page/shadow/register/unique byte, runtime
+    /// field, VFS content, and a semantically equal OS snapshot (shared Arc or
+    /// an explicit `OsEnvironment::concolic_states_equal` contract; opaque
+    /// OS snapshots are excluded fail-closed). Merged states invalidate the
+    /// linear branch-PC history because it no longer describes one path.
     pub fn merge_identical(&self, other: &SimState, emu: &Emulator) -> Option<SimState> {
         if self.pc != other.pc || self.step_index != other.step_index {
             return None;

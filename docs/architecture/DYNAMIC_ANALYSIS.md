@@ -285,7 +285,10 @@ pub struct SimulationManager {
   into `interp.rs`/`shadow_ops.rs` propagate concretely, and most HLE calls
   other than the ones above remain concrete. Full static veritesting and
   disk-backed state spilling are not implemented: `StateMerger` merges only
-  states whose complete guest checkpoints compare equal (invalidating linear
+  states whose complete guest checkpoints compare equal (opaque OS snapshots
+  are excluded unless shared or explicitly certified by
+  `OsEnvironment::concolic_states_equal`; merged states invalidate linear
   branch history), `Veritesting` is a bounded eager-merge experiment whose
   `max_steps` bounds merge rounds, `LengthLimiter` enforces a hard per-path
-  instruction budget, and `Spiller` is an in-memory active-state cap.
+  instruction budget classified from `RunOutcome` (`length_limited` /
+  `budget_limited`), and `Spiller` is an in-memory active-state cap.

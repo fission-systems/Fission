@@ -209,6 +209,31 @@ fn length_limiter_enforces_a_hard_path_instruction_budget() {
             state.step_index
         );
     }
+    let report = mgr.report(8);
+    assert!(report.stashes.get("length_limited").copied().unwrap_or(0) >= 1);
+    assert_eq!(mgr.stash_len("deadended"), 0);
+    assert!(
+        report.reasons.get("length_limit").copied().unwrap_or(0) >= 1,
+        "{:?}",
+        report.reasons
+    );
+}
+
+#[test]
+fn instruction_budget_without_a_limiter_technique_is_classified_as_budget_limited() {
+    let emu = load_emu(b"A", true).unwrap_or_else(|e| panic!("{e:#}"));
+    let mut mgr = SimulationManager::new(emu).with_max_steps(1);
+    mgr.emu.max_inst = Some(5);
+    mgr.step().unwrap_or_else(|e| panic!("step: {e:#}"));
+    assert_eq!(mgr.stash_len("budget_limited"), 1, "{:?}", mgr.stashes);
+    assert_eq!(mgr.stash_len("deadended"), 0, "{:?}", mgr.stashes);
+    let report = mgr.report(8);
+    assert_eq!(report.stashes.get("budget_limited"), Some(&1));
+    assert!(
+        report.reasons.get("budget_hit").copied().unwrap_or(0) >= 1,
+        "{:?}",
+        report.reasons
+    );
 }
 
 /// Verify SimState snapshots and isolates VFS and stdin_buffer.
