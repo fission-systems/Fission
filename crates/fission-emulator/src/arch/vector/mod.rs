@@ -79,12 +79,36 @@ pub(crate) fn answer_vector_userop_checked(
     if let Some(result) = x86::answer_packed_fp(emu, &name, op, &out) {
         return result.map(|()| true);
     }
-    Ok(if name.starts_with("NEON_") {
+    let r = if name.starts_with("NEON_") {
         aarch64::answer(emu, &name, op, &out)
     } else {
         x86::refuse_unmodelled_flush_mode(emu, &name, op)?;
         x86::answer(emu, &name, op, &out)
-    })
+    };
+    if !r {
+        propagate_operand_fault(emu, op)?;
+    }
+    Ok(r)
+}
+
+/// A memory operand the guest cannot read is a guest fault, not an op nothing
+/// answers.
+///
+/// The `answer` functions read their operands with `read_bytes` and report any
+/// failure as "not handled", which the interpreter counts as an unanswered
+/// userop and runs past. For a SIMD instruction whose memory operand is a
+/// direct RAM varnode (`pmulhuw xmm0, [mem]`), an unmapped or unreadable
+/// address is exactly that failure: the CPU raises #PF, and so must the run.
+/// Checked only after an op went unanswered, so the common path pays nothing.
+fn propagate_operand_fault(emu: &mut Emulator, op: &PcodeOp) -> anyhow::Result<()> {
+    let ram = emu.state.ram_space();
+    for vn in op.inputs.iter().skip(1) {
+        if !vn.is_constant && vn.space_id == ram && vn.size > 0 {
+            emu.state
+                .read_space(vn.space_id, vn.offset, vn.size as usize)?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn read_bytes(

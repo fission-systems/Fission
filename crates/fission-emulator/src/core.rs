@@ -432,6 +432,8 @@ pub struct Emulator {
     pending_attempted_insn: Option<(crate::observe::CodeRevisionId, u64, u32)>,
     /// Execution deadline, after which run loops halt with `RunOutcome::Interrupted`.
     pub deadline: Option<std::time::Instant>,
+    /// What an unmodelled userop / opcode / HLE procedure does to the run.
+    pub contract: crate::contract::ExecutionContract,
     /// Monotonic event ID generator for behavior attempt/completion correlation.
     pub(crate) next_behavior_event_id: u64,
     /// Blocked syscall attempt IDs keyed by guest task ID so resumption can
@@ -784,6 +786,7 @@ impl Emulator {
             active_block_revision: None,
             pending_attempted_insn: None,
             deadline: None,
+            contract: crate::contract::ExecutionContract::default(),
             next_behavior_event_id: 1,
             blocked_syscall_events: BTreeMap::new(),
         };
@@ -2438,6 +2441,33 @@ impl Emulator {
     pub fn with_deadline(mut self, deadline: Option<std::time::Instant>) -> Self {
         self.deadline = deadline;
         self
+    }
+
+    /// Choose what the run does when it meets something the engine does not
+    /// model. See [`crate::contract`].
+    pub fn with_contract(mut self, contract: crate::contract::ExecutionContract) -> Self {
+        self.contract = contract;
+        self
+    }
+
+    /// Stop with [`crate::contract::UnsupportedExecution`] if the contract is
+    /// strict and the run has recorded an unmodelled event.
+    ///
+    /// Cheap on the permissive path (one comparison), so it is called after
+    /// every rare event that can record one rather than per instruction.
+    pub(crate) fn enforce_contract(&mut self) -> Result<()> {
+        if self.contract != crate::contract::ExecutionContract::Strict {
+            return Ok(());
+        }
+        if let Some((kind, name)) = crate::contract::first_unsupported(&self.metrics) {
+            let pc = self.current_instruction_pc();
+            if self.metrics.exit_reason.is_none() {
+                self.metrics.exit_reason = Some(format!("unsupported:{}:{name}", kind.as_str()));
+            }
+            self.metrics.stop_pc = pc;
+            return Err(crate::contract::UnsupportedExecution { kind, name, pc }.into());
+        }
+        Ok(())
     }
 
     /// Let console reads with no mock reach the host's standard input.
@@ -4866,6 +4896,7 @@ impl Emulator {
                 // stub touches, as a block's hit does not end it either.
                 let settling = self.seek_is_settling();
                 let result = self.dispatch_hle_observed(magic, &func_name)?;
+                self.enforce_contract()?;
 
                 match result {
                     HleResult::Deadlock => {
@@ -4942,7 +4973,9 @@ impl Emulator {
                 continue;
             }
 
-            if !self.run_instruction()? {
+            let ran = self.run_instruction()?;
+            self.enforce_contract()?;
+            if !ran {
                 // `run_instruction` returns `Ok(!self.halt_requested)`
                 // (see its doc), so `Ok(false)` means EITHER a genuine
                 // execution failure OR a clean halt set *during* this call --

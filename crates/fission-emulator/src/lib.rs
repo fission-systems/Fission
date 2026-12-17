@@ -8,6 +8,7 @@ pub mod block;
 pub mod block_cache;
 pub mod call_stack;
 pub mod concolic;
+pub mod contract;
 mod control_flow;
 pub mod core;
 pub mod float_ops;
@@ -37,6 +38,7 @@ pub(crate) const fn bit_width_from_byte_size(byte_size: u32) -> u32 {
 pub use arch::{ArchInfo, Endianness};
 pub use call_stack::{CallFrame, FrameOrigin};
 pub use concolic::{CONCOLIC_PATH_STATE_VERSION, ConcolicPathState, GuestRuntimeState};
+pub use contract::{ExecutionContract, UnsupportedExecution, UnsupportedKind};
 pub use core::{
     Emulator, GuestTrap, RunOutcome, SymbolicAddressPolicy, TtdSeekIncomplete, TtdSeekRefused,
 };

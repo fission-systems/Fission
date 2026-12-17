@@ -373,6 +373,17 @@ const CURATED: &[(&str, &[u8])] = &[
         "vfmsubadd213ps xmm2, xmm6, xmm9",
         &[0xc4, 0xc2, 0x49, 0xa7, 0xd1],
     ),
+    // #1807: a VEX.128 scalar op keeps SRC1's lanes above the scalar (SDM:
+    // DEST[127:64] <- SRC1[127:64]); the lift zeroed them. VSQRT* also takes
+    // the root of SRC2, not SRC1. `vvvv` is xmm3, so SRC1 != DEST here.
+    ("vaddsd xmm2, xmm3, xmm4", &[0xc5, 0xe3, 0x58, 0xd4]),
+    ("vaddss xmm2, xmm3, xmm4", &[0xc5, 0xe2, 0x58, 0xd4]),
+    ("vsubsd xmm2, xmm3, xmm4", &[0xc5, 0xe3, 0x5c, 0xd4]),
+    ("vsubss xmm2, xmm3, xmm4", &[0xc5, 0xe2, 0x5c, 0xd4]),
+    ("vmulsd xmm2, xmm3, xmm4", &[0xc5, 0xe3, 0x59, 0xd4]),
+    ("vmulss xmm2, xmm3, xmm4", &[0xc5, 0xe2, 0x59, 0xd4]),
+    ("vsqrtsd xmm2, xmm3, xmm4", &[0xc5, 0xe3, 0x51, 0xd4]),
+    ("vsqrtss xmm2, xmm3, xmm4", &[0xc5, 0xe2, 0x51, 0xd4]),
     ("minss xmm0, xmm1", &[0xf3, 0x0f, 0x5d, 0xc1]),
     ("maxss xmm0, xmm1", &[0xf3, 0x0f, 0x5f, 0xc1]),
     ("minsd xmm0, xmm1", &[0xf2, 0x0f, 0x5d, 0xc1]),

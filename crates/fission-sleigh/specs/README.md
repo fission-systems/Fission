@@ -142,6 +142,7 @@ and logged here.
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 physical tag fields, logical ST rotation and TOP/status preservation; unchanged source reproduced both pinned streams before recompilation | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-arithmetic-control-context...feat/x87-physical-stack-state) |
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 checked simple pushes and register/extended stores, deferred pending-stack-fault checks; both previous streams reproduced before modification | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-physical-stack-state...feat/x87-stack-fault-delivery) |
 | 2026-12-16 | `x86/x86`, `x86/x86-64` | x87 tag of a stored value written as `zext(!valid) * (2 - zext(zero))` instead of `2 - 2*zext(valid) - zext(zero)`: equal for every value (valid and zero exclude each other), but visibly never 3 (empty) to the decompiler's non-relational analysis; both previous streams reproduced before modification | #2301 |
+| 2026-12-18 | `x86/x86`, `x86/x86-64` | VEX scalar `VADD/VSUB/VMUL{SS,SD}` keep SRC1's upper lanes instead of zeroing them (#1807); `VSQRT{SS,SD}` take the root of SRC2 and the upper lanes of SRC1 (SDM; the source had them swapped); the full golden run failed on exactly these two entries and passed the other 379, and the unchanged source reproduced the x86-64 digest first | this change |
 
 ## Local deviations from upstream Ghidra 12.2
 

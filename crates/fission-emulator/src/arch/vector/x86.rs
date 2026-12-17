@@ -104,6 +104,12 @@ pub(super) fn is_known(name: &str) -> bool {
                 | "pblendw"
                 | "blendps"
                 | "blendpd"
+                | "pblendvb"
+                | "blendvps"
+                | "blendvpd"
+                | "vpblendvb_avx"
+                | "vblendvps_avx"
+                | "vblendvpd_avx"
                 | "dpps"
                 | "dppd"
                 | "extractps"
@@ -466,6 +472,9 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
         "pblendw" => blend(emu, op, out, 2),
         "blendps" => blend(emu, op, out, 4),
         "blendpd" => blend(emu, op, out, 8),
+        "pblendvb" | "vpblendvb_avx" => blendv(emu, op, out, 1),
+        "blendvps" | "vblendvps_avx" => blendv(emu, op, out, 4),
+        "blendvpd" | "vblendvpd_avx" => blendv(emu, op, out, 8),
         "dpps" => {
             let (Ok(dst), Ok(src), Some(imm)) = (
                 read_bytes(emu, op, 1),
@@ -641,6 +650,41 @@ fn blend(emu: &mut Emulator, op: &PcodeOp, out: &Varnode, esize: usize) -> bool 
         }
     }
     write_sse_result(emu, out, &out_bytes, UpperBitsPolicy::PreserveUpper)
+}
+
+/// `PBLENDVB` / `BLENDVPS` / `BLENDVPD` and their VEX forms: each element of
+/// the result is `b`'s where the mask element's most significant bit is set,
+/// `a`'s otherwise (SDM, Vol. 2 `BLENDVPS`; the legacy forms read the mask from
+/// XMM0, the VEX ones from the register named by imm8[7:4]).
+fn blendv_bytes(a: &[u8], b: &[u8], mask: &[u8], esize: usize) -> Option<Vec<u8>> {
+    if esize == 0
+        || a.is_empty()
+        || a.len() % esize != 0
+        || a.len() != b.len()
+        || a.len() != mask.len()
+    {
+        return None;
+    }
+    let mut out = a.to_vec();
+    for lane in 0..a.len() / esize {
+        let top = lane * esize + esize - 1;
+        if mask[top] & 0x80 != 0 {
+            out[lane * esize..=top].copy_from_slice(&b[lane * esize..=top]);
+        }
+    }
+    Some(out)
+}
+
+fn blendv(emu: &mut Emulator, op: &PcodeOp, out: &Varnode, esize: usize) -> bool {
+    let (Ok(a), Ok(b), Ok(mask)) = (
+        read_bytes(emu, op, 1),
+        read_bytes(emu, op, 2),
+        read_bytes(emu, op, 3),
+    ) else {
+        return false;
+    };
+    blendv_bytes(&a, &b, &mask, esize)
+        .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
 }
 
 fn resolve_round_mode(emu: &mut Emulator, imm: u64) -> u8 {
@@ -1575,5 +1619,49 @@ mod tests {
             .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
             .collect();
         assert_eq!(got, vec![0.0, 9.0, 0.0, 4.0]);
+    }
+}
+
+#[cfg(test)]
+mod blendv_tests {
+    use super::blendv_bytes;
+
+    #[test]
+    fn byte_blend_selects_by_each_mask_byte_msb() {
+        let a: Vec<u8> = (0..16).collect();
+        let b: Vec<u8> = (100..116).collect();
+        let mut mask = vec![0u8; 16];
+        mask[1] = 0x80;
+        mask[7] = 0xff;
+        mask[8] = 0x7f; // MSB clear: keeps `a`
+        let out = blendv_bytes(&a, &b, &mask, 1).unwrap();
+        assert_eq!(out[1], 101);
+        assert_eq!(out[7], 107);
+        assert_eq!(out[8], 8);
+        assert_eq!(out[0], 0);
+    }
+
+    #[test]
+    fn dword_and_qword_blend_use_only_the_top_bit_of_the_element() {
+        let a = vec![0xAAu8; 16];
+        let b = vec![0xBBu8; 16];
+        // Element 1 (dword): byte 7 holds its MSB. Low bytes of the mask are ignored.
+        let mut mask = vec![0xffu8; 16];
+        for i in [3usize, 11, 15] {
+            mask[i] = 0x00;
+        }
+        let out = blendv_bytes(&a, &b, &mask, 4).unwrap();
+        assert_eq!(&out[0..4], &[0xAA; 4]);
+        assert_eq!(&out[4..8], &[0xBB; 4]);
+        assert_eq!(&out[8..12], &[0xAA; 4]);
+        let out = blendv_bytes(&a, &b, &mask, 8).unwrap();
+        assert_eq!(&out[0..8], &[0xBB; 8]);
+        assert_eq!(&out[8..16], &[0xAA; 8]);
+    }
+
+    #[test]
+    fn mismatched_widths_are_refused() {
+        assert!(blendv_bytes(&[0; 16], &[0; 16], &[0; 8], 4).is_none());
+        assert!(blendv_bytes(&[0; 15], &[0; 15], &[0; 15], 4).is_none());
     }
 }

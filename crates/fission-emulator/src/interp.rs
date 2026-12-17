@@ -1128,6 +1128,7 @@ impl Emulator {
             }
             if let Some(opcode) = unimplemented {
                 self.metrics.note_unimplemented(opcode);
+                self.enforce_contract()?;
             }
             if let Some((addr, size)) = smc_write {
                 for page in self.state.exec_pages_written(addr, size as usize) {
@@ -1342,12 +1343,14 @@ impl Emulator {
                                 .cloned()
                                 .unwrap_or_else(|| format!("userop_{userop_id}"));
                             self.metrics.note_unhandled_userop(&name);
+                            self.enforce_contract()?;
                         }
                         idx += 1;
                         continue;
                     }
                     let site = self.pc;
                     self.call_other(userop_id, &input_vals, output_size)?;
+                    self.enforce_contract()?;
                     if let Some(out) = flat[idx].output.clone() {
                         // The userop's data result, not its control result
                         // (halt, jump, continue): AArch64's
