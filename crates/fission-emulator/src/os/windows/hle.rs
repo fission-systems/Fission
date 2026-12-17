@@ -3367,7 +3367,6 @@ mod concolic_state_tests {
     }
 }
 
-
 #[cfg(test)]
 mod get_context_tests {
     use super::heap_realloc_tests::emulator;
