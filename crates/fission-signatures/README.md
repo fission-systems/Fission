@@ -30,11 +30,13 @@ Re-exported from `src/lib.rs`:
   and `import_flat::symbol_for_win_api_database_lookup`: Windows API facts.
 - `ghidra_patterns` (`GhidraFuncPattern`, `load_ghidra_patterns`),
   `ordinals` (`OrdinalDatabase`), `golang_typeinfo`.
+- `regen` (`ordinals`, `py_json`, `text_pack`): regenerating the packed
+  resources from their source inputs, behind the `repack_signatures` binary.
 - `prelude`: the common imports.
 
 Binaries in `src/bin/`: `pack_fid` (`.fidbf` to `.fpk`, decoding every
 table back before it is written), `repack_signatures` (re-pack embedded
-tables) and `export_win_api`.
+tables; `zstd`, `go-merge`, `pack-text`, `ordinals-extract`, `pack-ordinals`) and `export_win_api`.
 
 Used by `fission-cli`, `fission-decompiler`, `fission-loader`,
 `fission-midend-normalize`, `fission-pcode`, `fission-quotient` and

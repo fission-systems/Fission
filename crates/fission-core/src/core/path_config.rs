@@ -675,7 +675,7 @@ impl PathConfig {
 
     /// JSON file under the DLL-ordinal-export-name corpus (e.g.
     /// `x86_ordinals.json`, extracted from RetDec's vendored ordinal tables
-    /// via `scripts/retdec_ordinals_extract.py`).
+    /// via `repack_signatures ordinals-extract`).
     pub fn get_ordinals_json_path(&self, filename: &str) -> Option<PathBuf> {
         if let Some(ref base) = self.signatures_base {
             let path = base.join("ordinals").join(filename);
