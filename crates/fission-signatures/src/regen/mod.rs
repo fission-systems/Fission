@@ -6,3 +6,4 @@ pub mod golang;
 pub mod ordinals;
 pub mod py_json;
 pub mod text_pack;
+pub mod wdk;

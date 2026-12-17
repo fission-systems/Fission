@@ -37,10 +37,16 @@
 //!     into `<out-dir>/go1.X.0.{fn,ty}.fpk`: pipe-text, zlib, 64 KiB blocks,
 //!     keyed `<tag>\x1f<symbol>`. `go-merge` turns those into the shipped
 //!     `go.fn.fpk` / `go.ty.fpk`.
+//!
+//! repack_signatures wdk-extract <wdk-dir> [--skip-names <file>...] --output <out.txt>
+//!     Extracts WDK prototypes from angr's `procedures/definitions/wdk/*.json`
+//!     into `name|return_type|param:type,...` text (`--output -` is stdout).
+//!     A skip file is an `FPK1` pack or a text file; its names are left out.
+//!     `pack-text --kind pipe-text` then makes `wdk_signatures.fpk`.
 //! ```
 
 use fission_signatures::fpk::{self, FpkReader};
-use fission_signatures::regen::{exports, golang, ordinals, text_pack};
+use fission_signatures::regen::{exports, golang, ordinals, text_pack, wdk};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -211,6 +217,20 @@ fn pack_golang(dir: &Path, out: &Path) {
     println!("{}: {} snapshots packed", out.display(), done.len());
 }
 
+fn wdk_extract(dir: &Path, skip_files: &[String], output: &str) {
+    let skip = wdk::load_skip_names(skip_files).unwrap_or_else(|e| die(e));
+    let out = wdk::render_dir(dir, &skip).unwrap_or_else(|e| die(e));
+    if output == "-" {
+        println!("{}", out.text);
+    } else {
+        std::fs::write(output, &out.text).unwrap_or_else(|e| die(format!("{output}: {e}")));
+        eprintln!(
+            "Wrote {} new signatures across {} libraries -> {output}",
+            out.total, out.libraries
+        );
+    }
+}
+
 fn minor_of(path: &Path) -> Option<u32> {
     let name = path.file_name()?.to_str()?;
     name.strip_prefix("go1.")?.split('.').next()?.parse().ok()
@@ -371,9 +391,32 @@ fn main() -> ExitCode {
         Some("pack-exports") if args.len() == 3 => {
             pack_exports(Path::new(&args[1]), Path::new(&args[2]));
         }
+        Some("wdk-extract") if args.len() >= 4 => {
+            let mut skip = Vec::new();
+            let mut output = None;
+            let mut rest = args[2..].iter();
+            let mut in_skip = false;
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--skip-names" => in_skip = true,
+                    "--output" | "-o" => {
+                        in_skip = false;
+                        output = Some(
+                            rest.next()
+                                .unwrap_or_else(|| die("--output needs a path"))
+                                .clone(),
+                        );
+                    }
+                    other if in_skip && !other.starts_with("--") => skip.push(other.to_owned()),
+                    other => die(format!("unexpected argument {other:?}")),
+                }
+            }
+            let output = output.unwrap_or_else(|| die("wdk-extract needs --output"));
+            wdk_extract(Path::new(&args[1]), &skip, &output);
+        }
         _ => {
             eprintln!(
-                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]\n       repack_signatures pack-exports <symbols-dir> <out.fpk>\n       repack_signatures pack-golang <snapshot-dir> <out-dir>"
+                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]\n       repack_signatures pack-exports <symbols-dir> <out.fpk>\n       repack_signatures pack-golang <snapshot-dir> <out-dir>\n       repack_signatures wdk-extract <wdk-dir> [--skip-names <file>...] --output <out.txt>"
             );
             return ExitCode::from(2);
         }

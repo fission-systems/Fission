@@ -528,7 +528,7 @@ impl PathConfig {
 
     /// `wdk_signatures.txt` (pipe-separated Windows Driver Kit kernel-mode API
     /// signatures, extracted from angr's vendored WDK prototype JSON via
-    /// `scripts/angr_wdk_extract_signatures.py`), if present.
+    /// `repack_signatures wdk-extract`), if present.
     pub fn get_wdk_signatures_path(&self) -> Option<PathBuf> {
         if let Some(path) = self.signature_table_path("wdk_signatures.txt", "typeinfo/win32") {
             return Some(path);
