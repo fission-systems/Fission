@@ -64,6 +64,15 @@
 //!     bare `name|int|void` identifiers. `pack-text --kind pipe-text` then makes a
 //!     `*_signatures.fpk`. (The old `--verbose` flag is dropped.)
 //!
+//! repack_signatures phnt-structs <include-dir> <base_types.json> [--output <out.json>]
+//!     Computes struct layouts for 32- and 64-bit pointers from System
+//!     Informer's phnt headers (`<include-dir>/*.h`; the pinned set is tag
+//!     `v3.2.25011.2103`) and writes `structures.json` records (`--output -` or
+//!     none is stdout; a file gets no trailing newline, as before). It applies
+//!     MSVC natural alignment itself and skips any struct it cannot resolve with
+//!     confidence. `base_types.json` seeds and overrides the primitive sizes.
+//!     (The old `--verbose` flag is dropped.)
+//!
 //! repack_signatures merge-struct-widths <32-bit.json> <64-bit.json> [--output <out.json>]
 //!     Merges a 32-bit and a 64-bit `gdt-structs` extraction into one dual-width
 //!     file, keeping the structs and fields both describe (for example
@@ -80,7 +89,7 @@ use fission_signatures::fpk::{self, FpkReader};
 use fission_signatures::regen::gdt::{
     buffer_file::BufferFile, enums as gdt_enums, signatures as gdt_signatures, structs,
 };
-use fission_signatures::regen::{enum_groups, exports, golang, ordinals, text_pack, wdk};
+use fission_signatures::regen::{enum_groups, exports, golang, ordinals, phnt, text_pack, wdk};
 use fission_signatures::regen::{struct_layout, struct_merge};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -308,6 +317,25 @@ fn gdt_structs_cmd(gdt: &Path, output: Option<&Path>) {
         Some(path) => {
             std::fs::write(path, text + "\n")
                 .unwrap_or_else(|e| die(format!("{}: {e}", path.display())));
+            eprintln!("Wrote {} structs -> {}", layouts.len(), path.display());
+        }
+    }
+}
+
+fn phnt_structs_cmd(include_dir: &Path, base_types: &Path, output: Option<&Path>) {
+    if !include_dir.is_dir() {
+        eprintln!(
+            "warning: {} is not a directory; no headers",
+            include_dir.display()
+        );
+    }
+    let layouts = phnt::extract(include_dir, base_types).unwrap_or_else(|e| die(e.to_string()));
+    let text = struct_layout::render(&layouts);
+    match output {
+        None => println!("{text}"),
+        Some(path) if path == Path::new("-") => println!("{text}"),
+        Some(path) => {
+            std::fs::write(path, text).unwrap_or_else(|e| die(format!("{}: {e}", path.display())));
             eprintln!("Wrote {} structs -> {}", layouts.len(), path.display());
         }
     }
@@ -636,6 +664,26 @@ fn main() -> ExitCode {
             }
             gdt_signatures_cmd(Path::new(&args[1]), output.map(Path::new), fallback_only);
         }
+        Some("phnt-structs") if args.len() >= 3 => {
+            let mut output = None;
+            let mut rest = args[3..].iter();
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--output" | "-o" => {
+                        output = Some(
+                            rest.next()
+                                .unwrap_or_else(|| die(format!("{arg} needs a path"))),
+                        );
+                    }
+                    other => die(format!("unexpected argument {other:?}")),
+                }
+            }
+            phnt_structs_cmd(
+                Path::new(&args[1]),
+                Path::new(&args[2]),
+                output.map(Path::new),
+            );
+        }
         Some("merge-struct-widths") if args.len() >= 3 => {
             let mut output = None;
             let mut rest = args[3..].iter();
@@ -680,7 +728,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]\n       repack_signatures pack-exports <symbols-dir> <out.fpk>\n       repack_signatures pack-golang <snapshot-dir> <out-dir>\n       repack_signatures wdk-extract <wdk-dir> [--skip-names <file>...] --output <out.txt>\n       repack_signatures enum-groups --metadata <enums.json> [--constants <flat-constants.json>] [--output <out.json>]\n       repack_signatures gdt-enums <archive.gdt> [--output <flat.json>] [--groups-output <groups.json>] [--self-test]\n       repack_signatures gdt-structs <archive.gdt> [--output <structures.json>]\n       repack_signatures gdt-signatures <archive.gdt> [--output <out.txt>] [--fallback-only]\n       repack_signatures merge-struct-widths <32-bit.json> <64-bit.json> [--output <out.json>]"
+                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]\n       repack_signatures pack-text <input> <out.fpk> --kind pipe-text|json-lines\n       repack_signatures ordinals-extract <ord-dir> [--output <out.json>] [-v]\n       repack_signatures pack-ordinals <out.fpk> <first.json> [<next.json>...]\n       repack_signatures pack-exports <symbols-dir> <out.fpk>\n       repack_signatures pack-golang <snapshot-dir> <out-dir>\n       repack_signatures wdk-extract <wdk-dir> [--skip-names <file>...] --output <out.txt>\n       repack_signatures enum-groups --metadata <enums.json> [--constants <flat-constants.json>] [--output <out.json>]\n       repack_signatures gdt-enums <archive.gdt> [--output <flat.json>] [--groups-output <groups.json>] [--self-test]\n       repack_signatures gdt-structs <archive.gdt> [--output <structures.json>]\n       repack_signatures gdt-signatures <archive.gdt> [--output <out.txt>] [--fallback-only]\n       repack_signatures phnt-structs <include-dir> <base_types.json> [--output <out.json>]\n       repack_signatures merge-struct-widths <32-bit.json> <64-bit.json> [--output <out.json>]"
             );
             return ExitCode::from(2);
         }
