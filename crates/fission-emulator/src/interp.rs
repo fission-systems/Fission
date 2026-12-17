@@ -1021,14 +1021,23 @@ impl Emulator {
             // output over the varnode holding its own address (`RAX = *RAX`);
             // the loaded value has to be read after.
             let pending_mem = if self.observe.mem {
+                // Only RAM is guest memory. A LOAD/STORE can name another
+                // space (SPARC's register-window stores use the register
+                // space); reporting those would look like RAM writes at the
+                // register-space offset.
+                let ram = self.state.ram_space();
+                let is_ram = op
+                    .inputs
+                    .first()
+                    .is_some_and(|space| space.is_constant && space.constant_val as u64 == ram);
                 match op.opcode {
-                    PcodeOpcode::Load => Some((
+                    PcodeOpcode::Load if is_ram => Some((
                         self.varnode_value(&op.inputs[1]),
                         op.output.as_ref().map_or(0, |o| o.size),
                         false,
                         0,
                     )),
-                    PcodeOpcode::Store => Some((
+                    PcodeOpcode::Store if is_ram => Some((
                         self.varnode_value(&op.inputs[1]),
                         op.inputs[2].size,
                         true,

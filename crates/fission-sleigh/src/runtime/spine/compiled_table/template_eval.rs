@@ -208,14 +208,26 @@ pub(super) fn emit_pcode_for_state_with_bytes_tracked(
         decoded.constructor_template.num_labels,
         &decoded.constructor_template.ops,
     )?;
-    // If the template uses InstNext2 (delay-slot architectures), pre-decode the
-    // delay-slot instruction to get its actual length.
-    if (uses_inst_next2(&decoded.constructor_template.ops)
-        || uses_delay_slot_indirect(&decoded.constructor_template.ops))
+    // If the template uses InstNext2 (skip-next / delay-slot architectures),
+    // or emits delay-slot instructions inline (`delayslot`), pre-decode the
+    // next instruction(s) to get the actual byte length(s). Ghidra sets the
+    // instruction's `naddr` (`inst_next`) past every delay-slot instruction.
+    let delay_directive_bytes = delay_slot_directive_bytes(&decoded.constructor_template.ops)?;
+    let mut delay_slot_total = 0u32;
+    if (uses_inst_next2(&decoded.constructor_template.ops) || delay_directive_bytes.is_some())
         && !memory_window.is_empty()
     {
-        emitter.precompute_delay_slot_length(decoded.length)?;
+        delay_slot_total =
+            emitter.precompute_delay_slot_length(decoded.length, delay_directive_bytes)?;
     }
+    let inst_length = u64::try_from(decoded.length)
+        .map_err(|_| anyhow!("decoded instruction length exceeds u64"))?;
+    emitter.inst_next_address = Some(
+        address
+            .checked_add(inst_length)
+            .and_then(|next| next.checked_add(u64::from(delay_slot_total)))
+            .ok_or_else(|| anyhow!("InstNext address overflowed"))?,
+    );
     let mut details = RuntimeTemplateEvaluator::new(&mut emitter)
         .emit(&compiled.entry_id, decoded)
         .map_err(|err| template_emit_error(compiled, err))?;
@@ -258,6 +270,14 @@ fn indirect_placeholder_delay_bytes(op: &CompiledOpTpl) -> Result<u32> {
 fn uses_delay_slot_indirect(ops: &[CompiledOpTpl]) -> bool {
     ops.iter()
         .any(|op| op.opcode == CompiledOpTplOpcode::DelaySlotIndirect)
+}
+
+/// Byte count declared by a constructor's `delayslot` directive, if it has one.
+fn delay_slot_directive_bytes(ops: &[CompiledOpTpl]) -> Result<Option<u32>> {
+    ops.iter()
+        .find(|op| op.opcode == CompiledOpTplOpcode::DelaySlotIndirect)
+        .map(indirect_placeholder_delay_bytes)
+        .transpose()
 }
 
 /// Returns true if the template contains an InstNext2 constant, meaning this
@@ -372,6 +392,16 @@ pub(super) struct CompiledTableEmitter<'c> {
     /// Pre-computed delay slot instruction length in bytes (first slot only).
     /// Used for `InstNext2 = inst_next + delay_slot_length`.
     delay_slot_length: Option<u32>,
+    /// Ghidra `ParserContext::getAddr()` for the constructor being emitted:
+    /// the root instruction address, or a delay-slot instruction's own
+    /// address while its p-code is emitted inline. A CROSSBUILD keeps the
+    /// parent instruction's address (`ParserWalker::getAddr` with cross context).
+    inst_start_address: u64,
+    /// Ghidra `ParserContext::getNaddr()` for the constructor being emitted:
+    /// the address after the instruction, including all of a delayed
+    /// instruction's delay-slot bytes. `None` falls back to state length for
+    /// direct emitter tests that do not set `flow.instruction_length`.
+    inst_next_address: Option<u64>,
     /// Bytes of delay-slot instructions emitted inline into this instruction's
     /// p-code (`DelaySlotIndirect`), reported as
     /// [`RuntimeExecutionDetails::delay_slot_bytes`].
@@ -421,6 +451,8 @@ impl<'c> CompiledTableEmitter<'c> {
             next_label_base: 0,
             pending_label_refs: Vec::new(),
             delay_slot_length: None,
+            inst_start_address: address,
+            inst_next_address: None,
             delay_slot_bytes: 0,
             flow,
             pcode_build_secnum: -1,
@@ -437,37 +469,70 @@ impl<'c> CompiledTableEmitter<'c> {
         }
     }
 
-    /// Pre-compute the delay slot instruction length. Called from the emit wrapper
-    /// when instruction bytes are available, so `resolve_const_value(InstNext2)` can
-    /// return `inst_next + delay_slot_length` without needing `CompiledFrontend` again.
-    fn precompute_delay_slot_length(&mut self, inst_length: usize) -> Result<()> {
+    /// Pre-compute the delay slot instruction length (first slot, for
+    /// `InstNext2 = inst_next + delay_slot_length`). Called from the emit
+    /// wrapper when instruction bytes are available. When the constructor has
+    /// a `delayslot` directive, walks all of its slot instructions and returns
+    /// their total byte count for the root `inst_next` (`naddr`), matching
+    /// Ghidra's `Sleigh::oneInstruction`.
+    fn precompute_delay_slot_length(
+        &mut self,
+        inst_length: usize,
+        delay_total: Option<u32>,
+    ) -> Result<u32> {
         self.note_window_read();
-        let inst_next_address = self
+        let base = self
             .address
             .checked_add(
                 u64::try_from(inst_length)
                     .map_err(|_| anyhow!("delay-slot instruction length exceeds u64"))?,
             )
             .ok_or_else(|| anyhow!("delay-slot InstNext address overflowed"))?;
-        let inst_next_offset =
-            inst_next_address
-                .checked_sub(self.memory_base)
-                .ok_or_else(|| {
-                    anyhow!(
-                    "delay-slot instruction at 0x{inst_next_address:x} precedes memory base 0x{:x}",
+        let mut fall_offset = u64::try_from(inst_length)
+            .map_err(|_| anyhow!("delay-slot instruction length exceeds u64"))?;
+        let mut byte_count = 0u32;
+        let mut first = true;
+        loop {
+            if let Some(total) = delay_total {
+                if byte_count >= total {
+                    break;
+                }
+            } else if !first {
+                break;
+            }
+            let slot_address = self
+                .address
+                .checked_add(fall_offset)
+                .ok_or_else(|| anyhow!("delay-slot instruction address overflowed"))?;
+            let slot_offset = slot_address.checked_sub(self.memory_base).ok_or_else(|| {
+                anyhow!(
+                    "delay-slot instruction at 0x{slot_address:x} precedes memory base 0x{:x}",
                     self.memory_base
                 )
-                })?;
-        let inst_next_offset = usize::try_from(inst_next_offset)
-            .map_err(|_| anyhow!("delay-slot memory offset exceeds usize"))?;
-        let len = decode_instruction_length(
-            self.compiled,
-            self.memory_window,
-            inst_next_address,
-            inst_next_offset,
-        )?;
-        self.delay_slot_length = Some(len);
-        Ok(())
+            })?;
+            let slot_offset = usize::try_from(slot_offset)
+                .map_err(|_| anyhow!("delay-slot memory offset exceeds usize"))?;
+            let len = decode_instruction_length(
+                self.compiled,
+                self.memory_window,
+                slot_address,
+                slot_offset,
+            )?;
+            if first {
+                self.delay_slot_length = Some(len);
+                first = false;
+                if delay_total.is_none() {
+                    break;
+                }
+            }
+            fall_offset = fall_offset
+                .checked_add(u64::from(len))
+                .ok_or_else(|| anyhow!("delay-slot fallthrough offset overflowed"))?;
+            byte_count = byte_count
+                .checked_add(len)
+                .ok_or_else(|| anyhow!("delay-slot byte count overflowed"))?;
+        }
+        Ok(if delay_total.is_some() { byte_count } else { 0 })
     }
 
     fn truncate_to_pointer_size(
@@ -1091,7 +1156,15 @@ impl<'c> CompiledTableEmitter<'c> {
                         let saved_emit = self.emitter.emit_context();
                         let saved_built = std::mem::take(&mut self.built_operands);
                         let saved_exported = std::mem::take(&mut self.exported_build_varnodes);
+                        let saved_inst_start = self.inst_start_address;
+                        let saved_inst_next = self.inst_next_address;
                         self.emitter.set_emit_context(slot_pc, unique_seed);
+                        self.inst_start_address = slot_pc;
+                        self.inst_next_address = Some(
+                            slot_pc
+                                .checked_add(u64::from(slot_len))
+                                .ok_or_else(|| anyhow!("delay-slot InstNext overflowed"))?,
+                        );
                         let inner = self.with_label_scope(
                             slot_state.constructor_template.num_labels,
                             &slot_state.constructor_template.ops,
@@ -1105,6 +1178,8 @@ impl<'c> CompiledTableEmitter<'c> {
                         self.exported_build_varnodes = saved_exported;
                         self.built_operands = saved_built;
                         self.emitter.set_emit_context(saved_emit.0, saved_emit.1);
+                        self.inst_start_address = saved_inst_start;
+                        self.inst_next_address = saved_inst_next;
                         inner?;
                         fall_offset = fall_offset
                             .checked_add(u64::from(slot_len))
@@ -1753,13 +1828,16 @@ impl<'c> CompiledTableEmitter<'c> {
                 u64::try_from(*value).map_err(|_| anyhow!("positive integer ConstTpl exceeds u64"))
             }
             CompiledConstTpl::Integer { value, .. } => Ok(i64_to_u64_bits(*value)),
-            CompiledConstTpl::InstStart => Ok(self.address),
-            CompiledConstTpl::InstNext => {
-                let fall_offset = self.inst_next_fall_offset(state)?;
-                self.address
-                    .checked_add(fall_offset)
-                    .ok_or_else(|| anyhow!("InstNext address overflowed"))
-            }
+            CompiledConstTpl::InstStart => Ok(self.inst_start_address),
+            CompiledConstTpl::InstNext => match self.inst_next_address {
+                Some(next) => Ok(next),
+                None => {
+                    let fall_offset = self.inst_next_fall_offset(state)?;
+                    self.inst_start_address
+                        .checked_add(fall_offset)
+                        .ok_or_else(|| anyhow!("InstNext address overflowed"))
+                }
+            },
             CompiledConstTpl::SpaceId(space) => Ok(space.index),
             CompiledConstTpl::Handle {
                 handle_index,
@@ -1794,11 +1872,15 @@ impl<'c> CompiledTableEmitter<'c> {
                 // `inst_next` = address of the instruction after the current one.
                 // `delay_slot_length` = actual length of the instruction in the delay slot,
                 // pre-decoded in `precompute_delay_slot_length`.
-                let fall_offset = self.inst_next_fall_offset(state)?;
-                let inst_next = self
-                    .address
-                    .checked_add(fall_offset)
-                    .ok_or_else(|| anyhow!("InstNext2 base address overflowed"))?;
+                let inst_next = match self.inst_next_address {
+                    Some(next) => next,
+                    None => {
+                        let fall_offset = self.inst_next_fall_offset(state)?;
+                        self.inst_start_address
+                            .checked_add(fall_offset)
+                            .ok_or_else(|| anyhow!("InstNext2 base address overflowed"))?
+                    }
+                };
                 let delay_len = self
                     .delay_slot_length
                     .ok_or_else(|| anyhow!("InstNext2 requires decoded delay-slot length"))?;

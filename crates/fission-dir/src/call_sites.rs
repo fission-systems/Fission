@@ -36,6 +36,12 @@ pub struct MachineFlow {
     /// else -- a switch case the single decode did not resolve, an indirect
     /// tail jump -- is code the stubs know nothing about.
     pub instructions: BTreeSet<u64>,
+    /// Delay-slot byte range `(start, end)` for each stubbed call or tail jump
+    /// whose instruction carries one (MIPS/SPARC/SH/...). A stub intercepts
+    /// the call before its p-code runs, so the driver executes the delay-slot
+    /// instruction first: arguments and side effects placed in the slot are
+    /// part of the call, not skipped with the link/return setup.
+    pub delay_slots: BTreeMap<u64, (u64, u64)>,
     /// The first machine operation that moves FP/vector state across the
     /// function boundary under the binary's ABI: a read of an FP/vector
     /// argument register before the function writes it, or a write of an
@@ -129,7 +135,19 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
         .collect();
     let mut calls = BTreeMap::new();
     let mut tail_jumps = BTreeSet::new();
+    let mut delay_slots = BTreeMap::new();
     for insn in &decoded.instructions {
+        let flow_len = decoded
+            .instruction_lengths
+            .get(&insn.address)
+            .copied()
+            .unwrap_or(insn.length as u64);
+        let delay_slot = (flow_len > insn.length as u64).then(|| {
+            (
+                insn.address.wrapping_add(insn.length as u64),
+                insn.address.wrapping_add(flow_len),
+            )
+        });
         match insn.flow_kind {
             DecodedFlowKind::Call => {
                 let proven_no_return = noreturn_sites.contains(&insn.address)
@@ -149,6 +167,9 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
                     );
                 };
                 calls.insert(insn.address, continuation);
+                if let Some(slot) = delay_slot {
+                    delay_slots.insert(insn.address, slot);
+                }
             }
             DecodedFlowKind::Jump => {
                 if insn
@@ -156,6 +177,9 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
                     .is_some_and(|target| !instructions.contains(&target))
                 {
                     tail_jumps.insert(insn.address);
+                    if let Some(slot) = delay_slot {
+                        delay_slots.insert(insn.address, slot);
+                    }
                 }
             }
             _ => {}
@@ -167,6 +191,7 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
         calls,
         tail_jumps,
         instructions,
+        delay_slots,
         fp_boundary_site,
     })
 }

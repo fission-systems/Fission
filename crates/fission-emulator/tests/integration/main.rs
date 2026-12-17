@@ -75,6 +75,7 @@ mod smoke_linux_hello;
 mod smoke_pe_exit;
 mod smoke_printf_malloc;
 mod snapshot_validation;
+mod sparc_window_semantics;
 mod srd_semantic_replay;
 mod static_crt_profile;
 mod symbolic_in_place;

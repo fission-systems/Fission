@@ -8905,3 +8905,52 @@ fn pspec_tracked_register_resolves_as_constant() {
         .expect("lower tracked register");
     assert_eq!(expr, PreHirExpr::Const(0, type_from_size(size, false)));
 }
+
+/// A partial read of a big-endian 64-bit parameter register (SPARC64 `%o0`'s
+/// low 32-bit half at offset +4) names the parameter with the lane cast
+/// instead of creating an uninitialized hardware-named local.
+#[test]
+fn partial_big_endian_register_param_read_names_the_parameter_lane() {
+    let pcode = pcode_function(vec![block_at(0x1000, 0, vec![])]);
+    let mut options = test_options();
+    options.pe_x64_only = false;
+    options.format = "ELF64".to_string();
+    options.is_big_endian = true;
+    options.calling_convention = CallingConvention::Generic;
+    options.cspec_param_offsets = Some(vec![0x40]);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.entry_arity = 1;
+
+    let low = builder
+        .partial_register_param_expr(&register(0x44, 4))
+        .expect("low half of %o0 maps to the parameter");
+    assert_eq!(
+        low,
+        PreHirExpr::Cast {
+            ty: type_from_size(4, false),
+            expr: Box::new(PreHirExpr::Var("param_1".to_string())),
+        }
+    );
+
+    let high = builder
+        .partial_register_param_expr(&register(0x40, 4))
+        .expect("high half of %o0 maps to the parameter");
+    assert_eq!(
+        high,
+        PreHirExpr::Cast {
+            ty: type_from_size(4, false),
+            expr: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shr,
+                lhs: Box::new(PreHirExpr::Var("param_1".to_string())),
+                rhs: Box::new(PreHirExpr::Const(
+                    32,
+                    NirType::Int {
+                        bits: 64,
+                        signed: false,
+                    },
+                )),
+                ty: type_from_size(8, false),
+            }),
+        }
+    );
+}
