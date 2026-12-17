@@ -217,6 +217,8 @@ pub struct Solver {
     lowering_budget: crate::aig::LoweringBudget,
     /// Whether each fresh backend computes context-independent known bits.
     known_bits_enabled: bool,
+    /// Whether each fresh backend computes context-independent modular ranges.
+    range_enabled: bool,
     /// Lemma cap for every array theory this solver builds.
     max_array_lemmas: usize,
     /// Why the most recent query was `Unknown`, if it was.
@@ -286,12 +288,18 @@ fn array_sort_widths(sort: &Sort) -> Option<(u32, u32)> {
 
 impl Solver {
     pub fn new() -> Self {
-        Self::with_known_bits_enabled(true)
+        Self::with_abstract_analysis(true, true)
     }
 
     /// Build a solver with context-independent known-bits analysis enabled or
-    /// disabled from the start (without a post-construction backend rebuild).
+    /// disabled from the start (range analysis stays enabled).
     pub fn with_known_bits_enabled(enabled: bool) -> Self {
+        Self::with_abstract_analysis(enabled, true)
+    }
+
+    /// Build a solver with known-bits and range analysis configured directly,
+    /// without a post-construction backend rebuild.
+    pub fn with_abstract_analysis(known_bits: bool, range: bool) -> Self {
         let sat = crate::sat::SatSolver::new();
         let restart_unit = sat.restart_unit();
         let mut solver = Self {
@@ -310,7 +318,8 @@ impl Solver {
             conflict_budget: None,
             restart_unit,
             lowering_budget: crate::aig::LoweringBudget::default(),
-            known_bits_enabled: enabled,
+            known_bits_enabled: known_bits,
+            range_enabled: range,
             max_array_lemmas: crate::theory::array::ArrayTheory::new().max_lemmas(),
             last_unknown: None,
             query_epoch: 0,
@@ -320,8 +329,12 @@ impl Solver {
             nodes_revision: 0,
             declared_var_sorts: None,
         };
-        let applied = solver.bv_theory.aig.set_known_bits_enabled(enabled);
-        debug_assert!(applied, "a fresh backend accepts either analysis mode");
+        let known_applied = solver.bv_theory.aig.set_known_bits_enabled(known_bits);
+        let range_applied = solver.bv_theory.aig.set_range_enabled(range);
+        debug_assert!(
+            known_applied && range_applied,
+            "a fresh backend accepts either analysis mode"
+        );
         solver
     }
 
@@ -391,6 +404,22 @@ impl Solver {
     #[must_use]
     pub fn known_bits_enabled(&self) -> bool {
         self.known_bits_enabled
+    }
+
+    /// Enable or disable context-independent modular range analysis. Changing
+    /// the setting always rebuilds the backend so assertions, assumptions and
+    /// cached lowerings stay in one mode.
+    pub fn set_range_enabled(&mut self, enabled: bool) {
+        if self.range_enabled == enabled {
+            return;
+        }
+        self.range_enabled = enabled;
+        self.rebuild_backend();
+    }
+
+    #[must_use]
+    pub fn range_enabled(&self) -> bool {
+        self.range_enabled
     }
 
     /// Cap the array-axiom lemmas one array theory may emit. Reaching the cap
@@ -488,9 +517,15 @@ impl Solver {
     /// from a removed or replaced assertion must not outlive it.
     fn rebuild_backend(&mut self) {
         self.bv_theory = Self::fresh_bv_theory(self.lowering_budget);
-        self.bv_theory
+        let known_applied = self
+            .bv_theory
             .aig
             .set_known_bits_enabled(self.known_bits_enabled);
+        let range_applied = self.bv_theory.aig.set_range_enabled(self.range_enabled);
+        debug_assert!(
+            known_applied && range_applied,
+            "a fresh backend accepts either analysis mode"
+        );
         self.array_theory = self.fresh_array_theory();
         let analysis_profiling = self.sat.analysis_profiling();
         self.sat = crate::sat::SatSolver::new();

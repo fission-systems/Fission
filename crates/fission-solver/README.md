@@ -20,7 +20,8 @@ operation without a circuit makes the answer `Unknown`, widths are bits.
   (`validate`).
 
 Lower layers are public modules: `aig` (`AigManager`), `known_bits`
-(context-independent known-zero/known-one analysis through 512 bits), `cnf`,
+(context-independent known-zero/known-one analysis through 512 bits), `range`
+(context-independent modular ranges for 1..=64-bit bitvectors), `cnf`,
 `sat` (`SatSolver`), `theory` (bit-vector and array), `simd`, `oracle`
 (memory-oracle identity and scope), `preprocess` (opt-in BV pin substitution),
 `smtlib` (printer, `parse_script`) and `record` (`FISSION_SOLVER_RECORD=<dir>`

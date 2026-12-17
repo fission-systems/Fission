@@ -43,6 +43,7 @@ mod known_bits;
 mod oracle_scope_identity;
 mod output_commands;
 mod preprocess_equivalence;
+mod range;
 mod real_terms;
 mod sat_against_brute_force;
 mod sat_core_bruteforce;

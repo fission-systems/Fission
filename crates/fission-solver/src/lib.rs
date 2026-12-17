@@ -7,6 +7,7 @@ mod expr_dag;
 pub mod known_bits;
 pub mod oracle;
 pub mod preprocess;
+pub mod range;
 pub mod record;
 pub mod sat;
 pub mod simd;

@@ -365,6 +365,38 @@ impl KnownBits {
         })
     }
 
+    /// Intersect the information of two sound equal-width abstract values.
+    /// Returns `None` on width mismatch or contradictory known bits (which
+    /// would imply the expression has no concrete value).
+    #[must_use]
+    pub fn refine_with(&self, other: &Self) -> Option<Self> {
+        if self.width != other.width {
+            return None;
+        }
+        if self.width <= 64 {
+            let zero = self.known_zero.low_u64() | other.known_zero.low_u64();
+            let one = self.known_one.low_u64() | other.known_one.low_u64();
+            if zero & one & width_mask_u64(self.width) != 0 {
+                return None;
+            }
+            return Some(Self {
+                width: self.width,
+                known_zero: BitMask::from_u64(zero),
+                known_one: BitMask::from_u64(one),
+            });
+        }
+        let zero = self.known_zero.or(other.known_zero);
+        let one = self.known_one.or(other.known_one);
+        if zero.and(one).any() {
+            return None;
+        }
+        Some(Self {
+            width: self.width,
+            known_zero: zero,
+            known_one: one,
+        })
+    }
+
     /// Bitwise XOR of two equal-width abstract values.
     #[must_use]
     pub fn xor(&self, other: &Self) -> Option<Self> {

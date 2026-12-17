@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use crate::ast::Sort;
 use crate::known_bits::KnownBits;
+use crate::range::RangeValue;
 use crate::validate::{DagNodeId, DagOp};
 
 /// Default bound on cached raw-op rewrite aliases in one manager. Canonical
@@ -26,6 +27,10 @@ pub(crate) struct ExprDagNode {
     /// Context-independent known bits cached when analysis was enabled at
     /// insertion. `None` for non-BV / unsupported shapes or when disabled.
     pub(crate) known_bits: Option<KnownBits>,
+    /// Context-independent modular range cached when range analysis was
+    /// enabled at insertion. `None` for non-BV / unsupported shapes or when
+    /// disabled.
+    pub(crate) range: Option<RangeValue>,
 }
 
 /// Query/manager-local, hash-consed expression DAG. It is never shared across
@@ -43,6 +48,9 @@ pub(crate) struct ExprDag {
     /// as canonical nodes are inserted. Disabling clears cached values so the
     /// off path does no analysis work.
     known_bits_enabled: bool,
+    /// Whether context-independent modular ranges are computed and stored as
+    /// canonical nodes are inserted. The mode is fixed once populated.
+    range_enabled: bool,
 }
 
 impl Default for ExprDag {
@@ -53,6 +61,7 @@ impl Default for ExprDag {
             aliases: HashMap::new(),
             alias_limit: DEFAULT_MAX_DAG_ALIASES,
             known_bits_enabled: true,
+            range_enabled: true,
         }
     }
 }
@@ -106,6 +115,28 @@ impl ExprDag {
         self.nodes[id.0 as usize].known_bits.as_ref()
     }
 
+    pub(crate) fn range_enabled(&self) -> bool {
+        self.range_enabled
+    }
+
+    /// Enable or disable range analysis on this DAG. Like the known-bits mode,
+    /// the setting is fixed once any canonical node or alias exists. Returns
+    /// true when the requested mode is in force.
+    pub(crate) fn set_range_enabled(&mut self, enabled: bool) -> bool {
+        if self.range_enabled == enabled {
+            return true;
+        }
+        if !self.nodes.is_empty() || !self.canonical.is_empty() || !self.aliases.is_empty() {
+            return false;
+        }
+        self.range_enabled = enabled;
+        true
+    }
+
+    pub(crate) fn range(&self, id: DagNodeId) -> Option<RangeValue> {
+        self.nodes[id.0 as usize].range
+    }
+
     pub(crate) fn alias_len(&self) -> usize {
         self.aliases.len()
     }
@@ -143,17 +174,24 @@ impl ExprDag {
         } else {
             None
         };
-        self.insert_with_known_bits(op, sort, is_pure_bv, known_bits)
+        let range = if self.range_enabled {
+            crate::range::analyze_op(self, &op, known_bits.as_ref())
+        } else {
+            None
+        };
+        let known_bits = crate::range::refine_known_bits(known_bits, range.as_ref());
+        self.insert_with_analysis(op, sort, is_pure_bv, known_bits, range)
     }
 
-    /// Insert a canonical node whose known-bits value was already computed by
+    /// Insert a canonical node whose abstract values were already computed by
     /// the caller (avoiding a second transfer-function pass per node).
-    pub(crate) fn insert_with_known_bits(
+    pub(crate) fn insert_with_analysis(
         &mut self,
         op: DagOp,
         sort: Sort,
         is_pure_bv: bool,
         known_bits: Option<KnownBits>,
+        range: Option<RangeValue>,
     ) -> Option<DagNodeId> {
         let id = match u32::try_from(self.nodes.len()) {
             Ok(index) if index != u32::MAX => DagNodeId(index),
@@ -165,6 +203,7 @@ impl ExprDag {
             sort,
             is_pure_bv,
             known_bits,
+            range,
         });
         Some(id)
     }

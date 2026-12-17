@@ -811,16 +811,96 @@ pub(crate) fn rewrite_dag_op_existing(dag: &ExprDag, op: &DagOp) -> Option<Rewri
     }
 }
 
+fn range_rewriteable(dag: &ExprDag, op: &DagOp) -> Option<u32> {
+    match *op {
+        DagOp::Eq(a, b) | DagOp::Neq(a, b) | DagOp::Ult(a, b) | DagOp::Ule(a, b) => {
+            pure_width(dag, a)?;
+            pure_width(dag, b)?;
+            Some(1)
+        }
+        DagOp::Slt(a, b) | DagOp::Sle(a, b) | DagOp::Sgt(a, b) => {
+            equal_bv_width(dag, a, b)?;
+            Some(1)
+        }
+        DagOp::Add(a, b)
+        | DagOp::Sub(a, b)
+        | DagOp::Mul(a, b)
+        | DagOp::Udiv(a, b)
+        | DagOp::Urem(a, b)
+        | DagOp::And(a, b)
+        | DagOp::Or(a, b)
+        | DagOp::Xor(a, b) => {
+            let wa = pure_width(dag, a)?;
+            let wb = pure_width(dag, b)?;
+            Some(wa.max(wb))
+        }
+        DagOp::Sdiv(a, b)
+        | DagOp::Srem(a, b)
+        | DagOp::Smod(a, b)
+        | DagOp::Shl(a, b)
+        | DagOp::Lshr(a, b)
+        | DagOp::Ashr(a, b) => equal_bv_width(dag, a, b),
+        DagOp::Extract { expr, lsb, size } => {
+            let source = pure_width(dag, expr)?;
+            if !(1..=64).contains(&size) || lsb.checked_add(size)? > source {
+                return None;
+            }
+            Some(size)
+        }
+        DagOp::Concat(a, b) => {
+            let wa = pure_width(dag, a)?;
+            let wb = pure_width(dag, b)?;
+            let width = wa.checked_add(wb)?;
+            width.le(&64).then_some(width)
+        }
+        DagOp::Ite { cond, t, f } => {
+            width_is(dag, cond, 1).then_some(())?;
+            let tw = pure_width(dag, t)?;
+            let fw = pure_width(dag, f)?;
+            Some(tw.max(fw))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn rewrite_with_ranges(
+    dag: &ExprDag,
+    op: &DagOp,
+    range: Option<&crate::range::RangeValue>,
+) -> Option<Rewrite> {
+    if !dag.range_enabled() {
+        return None;
+    }
+    let range = range?;
+    let expected_width = range_rewriteable(dag, op)?;
+    if range.width() != expected_width {
+        return None;
+    }
+    let value = range.singleton_value()?;
+    Some(Rewrite::Const {
+        val: value & mask(expected_width),
+        size: expected_width,
+    })
+}
+
 /// Apply one local rewrite to a raw DAG op, using canonical child nodes.
 pub(crate) fn rewrite_dag_op(dag: &ExprDag, op: &DagOp) -> Option<Rewrite> {
     if let Some(rewrite) = rewrite_dag_op_existing(dag, op) {
         return Some(rewrite);
     }
-    if !dag.known_bits_enabled() {
+    let known = if dag.known_bits_enabled() {
+        crate::known_bits::analyze_op(dag, op)
+    } else {
+        None
+    };
+    if let Some(rewrite) = rewrite_with_known_bits(dag, op, known.as_ref()) {
+        return Some(rewrite);
+    }
+    if !dag.range_enabled() {
         return None;
     }
-    let known = crate::known_bits::analyze_op(dag, op)?;
-    rewrite_with_known_bits(dag, op, Some(&known))
+    let range = crate::range::analyze_op(dag, op, known.as_ref())?;
+    rewrite_with_ranges(dag, op, Some(&range))
 }
 
 #[cfg(test)]

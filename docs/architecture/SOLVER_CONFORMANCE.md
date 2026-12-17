@@ -990,6 +990,27 @@ gap covers, not by effort.
   the representative query lowered to 227 AIG/CNF variables and 633 clauses vs
   278 and 786 disabled; general tiny cases stayed within a few percent and
   benchmark-process max RSS was 5.55 MB vs 5.65 MB.
+- Modular range propagation (`src/range.rs`) caches context-independent
+  1..=64-bit `RangeValue`s (`Empty`, `Full`, `Interval`, `Wrapped`) on
+  canonical DAG nodes with private fields and validated constructors. Add/Sub/
+  Mul use `u128`/`i128` overflow-aware modular spans; constant shifts,
+  Extract/Concat, Ite union/selection and unsigned/signed comparisons are
+  handled. KnownBits-to-Range fallback sharpens bitwise operations, and one
+  bounded reduced-product pass (`REDUCED_PRODUCT_ROUNDS = 1`) refines cached
+  known bits with range-derived bits. Singleton ranges fold pure 1..=64-bit
+  comparisons/results to constants while preserving original width; FP/array/
+  wide (>64) shapes return `None` and keep existing lowering. `AigManager`
+  only allows mode changes while pristine; `Solver` rebuilds on any range-mode
+  toggle (including assumption-only state) and offers
+  `with_abstract_analysis(known_bits, range)` for direct construction.
+  Verified by exhaustive 1..=4-bit concrete containment, sampled 8/16/32/64-bit
+  soundness, all small abstract bounds, wraparound `[250,255] + 5` ->
+  `Wrapped(255,4)`, cross-domain/reduced-product tests, lifecycle tests and the
+  z3 differential. On `range_on_solver_8bit` p50 was 48.8-51.7 us enabled vs
+  66.7-67.6 us disabled (about 1.31x faster); the representative query reduced
+  to 227 AIG/CNF variables and 633 clauses vs 279 and 789; benchmark-process
+  max RSS was 6.50 MB vs 5.87 MB and general tiny cases stayed within a few
+  percent.
 - No tactic pipeline equivalent to z3's simplifier, no word-level rewriting
   beyond that local pass and lowering, no change to the remaining 512-bit/2M-AIG
   caps, and no parallel or cube-and-conquer search; speed against z3 has not

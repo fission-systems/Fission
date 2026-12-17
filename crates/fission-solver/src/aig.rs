@@ -104,6 +104,8 @@ pub struct LoweringStats {
     /// interning (not counted in `word_rewrite_hits` because no raw alias can
     /// be formed without the dead branch node).
     pub ite_branch_elisions: u64,
+    /// Number of rewrites justified by the modular range analysis.
+    pub range_rewrite_hits: u64,
     /// Unique nodes whose sort/width was computed and memoized.
     pub width_inference_visits: u64,
     /// Distinct AIG nodes (`Var` + `And`) pushed into `self.nodes`.
@@ -367,12 +369,41 @@ impl AigManager {
         self.expr_dag.known_bits(id)
     }
 
+    pub(crate) fn dag_range(&self, id: DagNodeId) -> Option<crate::range::RangeValue> {
+        self.expr_dag.range(id)
+    }
+
     /// Intern `expr` into this manager's canonical DAG and return its
     /// context-independent known bits. The expression is simplified by the
     /// same canonical rules as lowering; no AIG bits are allocated.
     pub fn known_bits_of(&mut self, expr: &SymExpr) -> Option<crate::known_bits::KnownBits> {
         let root = self.intern_simplified_root(expr).ok()?;
         self.dag_known_bits(root)
+    }
+
+    /// Enable or disable modular range analysis and its rewrites. Like the
+    /// known-bits switch, the mode is fixed once this manager has any state;
+    /// a populated manager refuses the change and returns false.
+    pub fn set_range_enabled(&mut self, enabled: bool) -> bool {
+        if self.range_enabled() == enabled {
+            return true;
+        }
+        if !self.is_pristine() {
+            return false;
+        }
+        self.expr_dag.set_range_enabled(enabled)
+    }
+
+    #[must_use]
+    pub fn range_enabled(&self) -> bool {
+        self.expr_dag.range_enabled()
+    }
+
+    /// Intern `expr` into this manager's canonical DAG and return its
+    /// context-independent modular range without allocating AIG bits.
+    pub fn range_of(&mut self, expr: &SymExpr) -> Option<crate::range::RangeValue> {
+        let root = self.intern_simplified_root(expr).ok()?;
+        self.dag_range(root)
     }
 
     /// Enable or disable the width-preserving modular affine normalization pilot.
@@ -1243,6 +1274,18 @@ impl AigManager {
         }
     }
 
+    fn compute_range(
+        &self,
+        op: &DagOp,
+        known: Option<&crate::known_bits::KnownBits>,
+    ) -> Option<crate::range::RangeValue> {
+        if self.expr_dag.range_enabled() {
+            crate::range::analyze_op(&self.expr_dag, op, known)
+        } else {
+            None
+        }
+    }
+
     /// Insert a canonical (already simplified) node without re-running rules.
     fn push_new_canonical_node(
         &mut self,
@@ -1251,15 +1294,18 @@ impl AigManager {
         is_pure_bv: bool,
     ) -> Result<DagNodeId, LoweringBudgetKind> {
         let known = self.compute_known_bits(&op);
-        self.push_new_canonical_node_with_known(op, sort, is_pure_bv, known)
+        let range = self.compute_range(&op, known.as_ref());
+        let known = crate::range::refine_known_bits(known, range.as_ref());
+        self.push_new_canonical_node_with_analysis(op, sort, is_pure_bv, known, range)
     }
 
-    fn push_new_canonical_node_with_known(
+    fn push_new_canonical_node_with_analysis(
         &mut self,
         op: DagOp,
         sort: Sort,
         is_pure_bv: bool,
         known: Option<crate::known_bits::KnownBits>,
+        range: Option<crate::range::RangeValue>,
     ) -> Result<DagNodeId, LoweringBudgetKind> {
         debug_assert!(
             !is_pure_bv || matches!(sort, Sort::BitVector(w) if (1..=64).contains(&w)),
@@ -1273,7 +1319,7 @@ impl AigManager {
         // An id past `u32` would alias the last node's: refuse, do not wrap.
         let id = self
             .expr_dag
-            .insert_with_known_bits(op, sort, is_pure_bv, known)
+            .insert_with_analysis(op, sort, is_pure_bv, known, range)
             .ok_or(LoweringBudgetKind::UniqueNodes {
                 limit: u32::MAX as usize,
             })?;
@@ -1316,7 +1362,17 @@ impl AigManager {
             self.expr_dag.alias(op, id);
             return Ok(id);
         }
-        self.push_new_canonical_node_with_known(op, sort, is_pure_bv, known)
+        let range = self.compute_range(&op, known.as_ref());
+        if let Some(rewrite) =
+            crate::simplify::rewrite_with_ranges(&self.expr_dag, &op, range.as_ref())
+        {
+            self.stats.range_rewrite_hits += 1;
+            let id = self.apply_dag_rewrite(rewrite)?;
+            self.expr_dag.alias(op, id);
+            return Ok(id);
+        }
+        let known = crate::range::refine_known_bits(known, range.as_ref());
+        self.push_new_canonical_node_with_analysis(op, sort, is_pure_bv, known, range)
     }
 
     /// Intern a canonical rewrite result. Recipe outputs are normal forms, but

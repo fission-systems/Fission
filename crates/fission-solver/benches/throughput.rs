@@ -309,6 +309,44 @@ fn main() {
         black_box((verdict, solver.bv_theory().aig.node_count()));
     });
 
+    // Range A/B: Neq is provably true only from the wrapped range of
+    // (or(x, 250) + 5), so the Ite collapses to the multiply arm when range
+    // analysis is enabled.
+    let rgx = SymExpr::new_var("rgx", 8);
+    let rgy = SymExpr::new_var("rgy", 8);
+    let range_condition = SymExpr::Neq(
+        Box::new(SymExpr::Add(
+            Box::new(SymExpr::Or(
+                Box::new(rgx.clone()),
+                Box::new(SymExpr::new_const(250, 8)),
+            )),
+            Box::new(SymExpr::new_const(5, 8)),
+        )),
+        Box::new(SymExpr::new_const(5, 8)),
+    );
+    let range_query = SymExpr::Eq(
+        Box::new(SymExpr::Ite {
+            cond: Box::new(range_condition),
+            t: Box::new(SymExpr::Mul(Box::new(rgx.clone()), Box::new(rgy.clone()))),
+            f: Box::new(SymExpr::Add(Box::new(rgx), Box::new(rgy))),
+        }),
+        Box::new(SymExpr::new_const(42, 8)),
+    );
+    measure("range_on_solver_8bit", 100, || {
+        let mut solver = Solver::with_abstract_analysis(true, true);
+        solver.assert(range_query.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+    measure("range_off_solver_8bit", 100, || {
+        let mut solver = Solver::with_abstract_analysis(true, false);
+        solver.assert(range_query.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+
     // A tiny direct CDCL problem: 8 variables, a satisfiable chain of binary
     // clauses plus a 3-clause contradiction only when the last unit is added.
     let clauses: Vec<Vec<Lit>> = vec![
