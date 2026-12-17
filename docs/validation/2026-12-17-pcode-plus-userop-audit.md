@@ -56,6 +56,39 @@ registry candidate, not proof of missing execution support. Unknown is the
 initial status until reviewed evidence is available. Presence in the SLA
 table is not evidence that a specific lifted instruction reaches the userop.
 
+## All-language extraction result (revision `e662ba012`)
+
+Initial baseline run on 2026-12-17 with the command above (no `--evidence`,
+no `--language` filter):
+
+| Metric | Result |
+| --- | ---: |
+| Manifest processors / entries | 177 / 394 |
+| Canonical Language IDs / aliases | 449 / 6 |
+| Languages selected | 449 |
+| Languages with extracted SLA UserOp table | 436 |
+| Languages with pinned digest absent (`Toy`) | 13 |
+| Table extraction errors | 0 |
+| Extracted languages with zero UserOps | 28 |
+| UserOp rows (unique version-scoped keys) | 52,752 |
+| Languages with at least one UserOp row | 408 |
+| Processors with at least one UserOp row | 164 |
+| Distinct UserOp names | 13,671 |
+| Typed intrinsic declarations | 50 |
+| Undeclared `CALLOTHER` UserOp rows | 52,702 |
+| Reviewed backend observations | 0 (all backends unknown) |
+
+Typed declarations cover only 9 UserOp names and 11 languages: x86
+(`syscall`, `LOCK`, `UNLOCK`, `rdtsc`, `crc32` across 6 language variants)
+and AARCH64 (`CallSupervisor`, `crc32b`, `crc32w`, `DataMemoryBarrier`
+across 5 variants). The remaining 52,702 rows are table members without a
+typed declaration, not proof that every one is emitted by a lifted
+instruction. Production extraction succeeded for all 381 pinned entries;
+unpinned `Toy` entries were listed separately rather than counted as empty.
+
+The full JSON report is approximately 57 MB and is intentionally not
+checked in. Re-run the command to regenerate it at the target revision.
+
 ## Reviewed backend evidence
 
 Optionally supply `--evidence /path/reviewed.json`. It must contain
@@ -80,9 +113,9 @@ independent evidence. A zero fallback is not a legitimate implementation.
 
 ## Work remaining
 
-- Run the all-language extraction and publish its generated report with
-  revision and compiler/runtime inputs. No per-userop totals or newly run
-  oracle results are claimed in this source baseline.
+- Initial all-language extraction completed on revision `e662ba012`; the
+  remaining work is per-userop backend review, not another table-only count.
+  No newly run oracle or handler-semantic result is claimed yet.
 - Review interpreter/JIT (if present), OS/environment dispatch, vector
   handlers, symbolic and abstract consumers; populate version-scoped evidence.
 - Distinguish source `define pcodeop` declarations, emitted CALLOTHER
