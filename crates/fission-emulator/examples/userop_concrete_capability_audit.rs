@@ -9,6 +9,7 @@
 //! registry. Unmatched names are reported as explicit `zero_fallback` rows.
 
 use anyhow::{Context, Result, bail, ensure};
+use fission_core::architecture::BinaryLoadSpec;
 use fission_emulator::arch::ArchInfo;
 use fission_emulator::arch::vector::{VectorIsa, describe_vector_op, is_known_vector_userop};
 use fission_emulator::os::env::{ProcessorUserop, classify_processor_userop, is_syscall_userop};
@@ -22,8 +23,9 @@ use std::process::Command;
 
 const ENVIRONMENTS: [&str; 3] = ["linux", "windows", "bare_metal"];
 const VECTOR_OUTPUT_SIZES: [usize; 7] = [1, 2, 4, 8, 16, 32, 64];
+const VERIFICATION_STATUS_UNVERIFIED: &str = "unverified";
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 struct ManifestSummary {
     processors: usize,
     entries: usize,
@@ -60,19 +62,57 @@ struct InputRow {
 }
 
 #[derive(Deserialize)]
+struct InputSummary {
+    selected_language_count: usize,
+    table_extracted_languages: usize,
+    no_pinned_digest_languages: usize,
+    table_errors: usize,
+    userop_rows: usize,
+    table_registered_rows: usize,
+    static_referenced_rows: usize,
+    unresolved_callother_ops: usize,
+}
+
+#[derive(Deserialize)]
+struct InputLanguage {
+    language_id: String,
+    processor: String,
+    entry: String,
+    runtime_status: String,
+    sla_status: String,
+    #[serde(default)]
+    spec_version: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct ReferencesReport {
     schema_version: u32,
     revision: String,
     scope: String,
     manifest: ManifestSummary,
+    summary: InputSummary,
+    languages: Vec<InputLanguage>,
     userops: Vec<InputRow>,
+}
+
+struct InputIntegrity {
+    input_digest_sha256: String,
+    input_revision: String,
+    input_scope: String,
+    input_language_count: usize,
+    input_row_count: usize,
+    verified_sla_fingerprints: usize,
+    no_pinned_digest_languages: usize,
+    table_extracted_languages: usize,
+    table_errors: usize,
+    unresolved_callother_ops: usize,
 }
 
 #[derive(Clone)]
 struct EnvCapability {
     status: &'static str,
     handler_present: bool,
-    fallback_reachable: bool,
+    fallback_reachability: &'static str,
     paths: Vec<&'static str>,
     conditions: Vec<&'static str>,
     limitations: Vec<String>,
@@ -128,7 +168,7 @@ impl EnvCapability {
         Self {
             status: "zero_fallback",
             handler_present: false,
-            fallback_reachable: true,
+            fallback_reachability: "proven",
             paths,
             conditions: vec!["no concrete handler matches this userop name in this environment"],
             limitations: limitations.into_iter().map(str::to_owned).collect(),
@@ -146,7 +186,7 @@ impl EnvCapability {
 struct RowCapability {
     status: &'static str,
     handler_present: bool,
-    fallback_reachable: bool,
+    fallback_reachability: &'static str,
     supported_domain: Value,
     environments: BTreeMap<&'static str, EnvCapability>,
     paths: Vec<&'static str>,
@@ -155,10 +195,337 @@ struct RowCapability {
     limitations: Vec<String>,
 }
 
+#[derive(Deserialize)]
+struct EmbeddedManifest {
+    entries: Vec<EmbeddedManifestEntry>,
+}
+
+#[derive(Deserialize)]
+struct EmbeddedManifestEntry {
+    processor: String,
+    entry_id: String,
+    runtime_status: String,
+    language_ids: Vec<String>,
+}
+
 fn git(args: &[&str]) -> Result<String> {
     let output = Command::new("git").args(args).output()?;
     ensure!(output.status.success(), "git command failed: {args:?}");
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+fn validate_references_input(
+    input: &ReferencesReport,
+    input_bytes: &[u8],
+) -> Result<InputIntegrity> {
+    ensure!(
+        input.schema_version == 1,
+        "unsupported P0-1B schema_version {}",
+        input.schema_version
+    );
+    ensure!(
+        !input.revision.is_empty(),
+        "P0-1B report has empty revision"
+    );
+    ensure!(
+        matches!(
+            input.scope.as_str(),
+            "all_canonical_languages" | "selected_languages"
+        ),
+        "unsupported P0-1B scope: {}",
+        input.scope
+    );
+    ensure!(!input.userops.is_empty(), "P0-1B report has no userop rows");
+    let input_digest_sha256 = fission_util::hex::to_hex(&fission_util::sha256::sha256(input_bytes));
+
+    let manifest_bytes = fission_sleigh_specs::files()?
+        .into_iter()
+        .find(|(path, _)| path == "ghidra_language_manifest.json")
+        .context("embedded ghidra_language_manifest.json missing")?
+        .1;
+    let manifest: EmbeddedManifest =
+        serde_json::from_slice(&manifest_bytes).context("parse embedded language manifest")?;
+    let mut processors = BTreeSet::new();
+    let mut entries = BTreeSet::new();
+    let mut expected_languages: BTreeMap<String, (String, String, String)> = BTreeMap::new();
+    for entry in &manifest.entries {
+        processors.insert(entry.processor.clone());
+        ensure!(
+            entries.insert((entry.processor.clone(), entry.entry_id.clone())),
+            "duplicate embedded manifest entry: {}/{}",
+            entry.processor,
+            entry.entry_id
+        );
+        for language_id in &entry.language_ids {
+            ensure!(
+                expected_languages
+                    .insert(
+                        language_id.clone(),
+                        (
+                            entry.processor.clone(),
+                            entry.entry_id.clone(),
+                            entry.runtime_status.clone(),
+                        ),
+                    )
+                    .is_none(),
+                "ambiguous canonical language in embedded manifest: {language_id}"
+            );
+        }
+    }
+    let pinned_digests = fission_sleigh_specs::pinned_digests();
+    let current_manifest = ManifestSummary {
+        processors: processors.len(),
+        entries: entries.len(),
+        canonical_language_ids: expected_languages.len(),
+        compiled_digest_entries: pinned_digests.len(),
+    };
+    ensure!(
+        input.manifest == current_manifest,
+        "P0-1B manifest summary mismatch: input {:?}, current {:?}",
+        input.manifest,
+        current_manifest
+    );
+
+    let mut language_by_id: BTreeMap<&str, &InputLanguage> = BTreeMap::new();
+    let mut extracted_languages = 0usize;
+    let mut no_pinned_digest_languages = 0usize;
+    let mut verified_sla_fingerprints = 0usize;
+    for language in &input.languages {
+        ensure!(
+            language_by_id
+                .insert(language.language_id.as_str(), language)
+                .is_none(),
+            "duplicate input language row: {}",
+            language.language_id
+        );
+        let (processor, entry, runtime_status) = expected_languages
+            .get(&language.language_id)
+            .with_context(|| {
+                format!(
+                    "input language is not in the embedded manifest: {}",
+                    language.language_id
+                )
+            })?;
+        ensure!(
+            language.processor == *processor,
+            "input processor mismatch for {}: input `{}`, manifest `{}`",
+            language.language_id,
+            language.processor,
+            processor
+        );
+        ensure!(
+            language.entry == *entry,
+            "input entry mismatch for {}: input `{}`, manifest `{}`",
+            language.language_id,
+            language.entry,
+            entry
+        );
+        ensure!(
+            language.runtime_status == *runtime_status,
+            "input runtime_status mismatch for {}: input `{}`, manifest `{}`",
+            language.language_id,
+            language.runtime_status,
+            runtime_status
+        );
+        let entry_key = format!("{}/{}", language.processor, language.entry);
+        let has_pinned_digest = pinned_digests.contains_key(&entry_key);
+        match language.sla_status.as_str() {
+            "extracted" => {
+                ensure!(
+                    has_pinned_digest,
+                    "input marks {} extracted but `{entry_key}` has no pinned digest in this checkout",
+                    language.language_id
+                );
+                let expected_spec_version =
+                    language.spec_version.as_deref().with_context(|| {
+                        format!(
+                            "extracted input language {} has no spec_version",
+                            language.language_id
+                        )
+                    })?;
+                ensure!(
+                    !expected_spec_version.is_empty(),
+                    "extracted input language {} has empty spec_version",
+                    language.language_id
+                );
+                let load_spec = BinaryLoadSpec::new(
+                    "raw",
+                    0,
+                    language.language_id.as_str(),
+                    "default",
+                    "pcode-plus-concrete-capability-audit",
+                );
+                let current_spec_version =
+                    fission_sleigh::runtime::sla_spec_version_for_load_spec(&load_spec)
+                        .with_context(|| {
+                            format!(
+                                "resolve current SLA fingerprint for {}",
+                                language.language_id
+                            )
+                        })?;
+                ensure!(
+                    current_spec_version == expected_spec_version,
+                    "SLA fingerprint mismatch for {}: input `{expected_spec_version}`, current `{current_spec_version}`",
+                    language.language_id
+                );
+                extracted_languages += 1;
+                verified_sla_fingerprints += 1;
+            }
+            "no_pinned_digest" => {
+                ensure!(
+                    !has_pinned_digest,
+                    "input marks {} no_pinned_digest but `{entry_key}` has a pinned digest in this checkout",
+                    language.language_id
+                );
+                ensure!(
+                    language.spec_version.is_none(),
+                    "no_pinned_digest input language {} unexpectedly has spec_version",
+                    language.language_id
+                );
+                no_pinned_digest_languages += 1;
+            }
+            other => bail!(
+                "unsupported sla_status `{other}` for input language {}",
+                language.language_id
+            ),
+        }
+    }
+    match input.scope.as_str() {
+        "all_canonical_languages" => ensure!(
+            language_by_id.len() == expected_languages.len()
+                && expected_languages
+                    .keys()
+                    .all(|language_id| language_by_id.contains_key(language_id.as_str())),
+            "all_canonical_languages input does not match the current manifest Language ID set"
+        ),
+        "selected_languages" => ensure!(
+            !language_by_id.is_empty(),
+            "selected_languages input has no language rows"
+        ),
+        _ => unreachable!("scope validated above"),
+    }
+
+    ensure!(
+        input.summary.selected_language_count == input.languages.len(),
+        "P0-1B summary selected_language_count mismatch: {} vs {}",
+        input.summary.selected_language_count,
+        input.languages.len()
+    );
+    ensure!(
+        input.summary.table_extracted_languages == extracted_languages,
+        "P0-1B summary table_extracted_languages mismatch: {} vs {}",
+        input.summary.table_extracted_languages,
+        extracted_languages
+    );
+    ensure!(
+        input.summary.no_pinned_digest_languages == no_pinned_digest_languages,
+        "P0-1B summary no_pinned_digest_languages mismatch: {} vs {}",
+        input.summary.no_pinned_digest_languages,
+        no_pinned_digest_languages
+    );
+    ensure!(
+        input.summary.table_errors == 0,
+        "P0-1B report has {} table errors",
+        input.summary.table_errors
+    );
+    ensure!(
+        input.summary.unresolved_callother_ops == 0,
+        "P0-1B report has {} unresolved CALLOTHER operands",
+        input.summary.unresolved_callother_ops
+    );
+    let total_rows = input.userops.len();
+    let referenced_rows = input
+        .userops
+        .iter()
+        .filter(|row| row.static_reference.referenced)
+        .count();
+    let table_registered_rows = input
+        .userops
+        .iter()
+        .filter(|row| row.table_registered)
+        .count();
+    ensure!(
+        input.summary.userop_rows == total_rows,
+        "P0-1B summary userop_rows mismatch: {} vs {}",
+        input.summary.userop_rows,
+        total_rows
+    );
+    ensure!(
+        input.summary.static_referenced_rows == referenced_rows,
+        "P0-1B summary static_referenced_rows mismatch: {} vs {}",
+        input.summary.static_referenced_rows,
+        referenced_rows
+    );
+    ensure!(
+        input.summary.table_registered_rows == table_registered_rows,
+        "P0-1B summary table_registered_rows mismatch: {} vs {}",
+        input.summary.table_registered_rows,
+        table_registered_rows
+    );
+
+    let mut seen_keys = BTreeSet::new();
+    for row in &input.userops {
+        let language = language_by_id
+            .get(row.key.language_id.as_str())
+            .with_context(|| {
+                format!(
+                    "P0-1B row references a language missing from its language list: {}",
+                    row.key.language_id
+                )
+            })?;
+        ensure!(
+            row.key.processor == language.processor,
+            "P0-1B row processor mismatch for {} userop {}",
+            row.key.language_id,
+            row.key.userop_id
+        );
+        ensure!(
+            row.key.entry == language.entry,
+            "P0-1B row entry mismatch for {} userop {}",
+            row.key.language_id,
+            row.key.userop_id
+        );
+        let expected_spec_version = language.spec_version.as_deref().with_context(|| {
+            format!(
+                "P0-1B row references a language without spec_version: {}",
+                row.key.language_id
+            )
+        })?;
+        ensure!(
+            row.key.spec_version == expected_spec_version,
+            "P0-1B row spec_version mismatch for {} userop {}: row `{}`, language `{expected_spec_version}`",
+            row.key.language_id,
+            row.key.userop_id,
+            row.key.spec_version
+        );
+        ensure!(
+            seen_keys.insert((
+                row.key.language_id.as_str(),
+                row.key.processor.as_str(),
+                row.key.entry.as_str(),
+                row.key.spec_version.as_str(),
+                row.key.userop_id,
+            )),
+            "duplicate P0-1B UserOp key: {} / {} / {} / {}",
+            row.key.language_id,
+            row.key.entry,
+            row.key.spec_version,
+            row.key.userop_id
+        );
+    }
+
+    Ok(InputIntegrity {
+        input_digest_sha256,
+        input_revision: input.revision.clone(),
+        input_scope: input.scope.clone(),
+        input_language_count: input.languages.len(),
+        input_row_count: total_rows,
+        verified_sla_fingerprints,
+        no_pinned_digest_languages,
+        table_extracted_languages: extracted_languages,
+        table_errors: input.summary.table_errors,
+        unresolved_callother_ops: input.summary.unresolved_callother_ops,
+    })
 }
 
 fn combine_status(statuses: &[&'static str]) -> &'static str {
@@ -168,6 +535,11 @@ fn combine_status(statuses: &[&'static str]) -> &'static str {
         "zero_fallback"
     } else if statuses.iter().all(|status| *status == "unsupported") {
         "unsupported"
+    } else if statuses
+        .iter()
+        .all(|status| *status == "architectural_trap")
+    {
+        "architectural_trap"
     } else if statuses.iter().all(|status| *status == "unknown") {
         "unknown"
     } else if statuses
@@ -179,8 +551,24 @@ fn combine_status(statuses: &[&'static str]) -> &'static str {
         "unsupported"
     } else if statuses.contains(&"zero_fallback") {
         "zero_fallback"
+    } else if statuses.contains(&"architectural_trap") {
+        "architectural_trap"
     } else {
         "unknown"
+    }
+}
+
+fn combine_fallback_reachability(levels: &[&'static str]) -> &'static str {
+    if levels.contains(&"observed") {
+        "observed"
+    } else if levels.contains(&"proven") {
+        "proven"
+    } else if levels.contains(&"potential") {
+        "potential"
+    } else if levels.contains(&"unknown") || levels.is_empty() {
+        "unknown"
+    } else {
+        "excluded"
     }
 }
 
@@ -200,7 +588,9 @@ fn build_row_capability(
     let statuses: Vec<&'static str> = envs.values().map(|cap| cap.status).collect();
     let status = combine_status(&statuses);
     let handler_present = envs.values().any(|cap| cap.handler_present);
-    let fallback_reachable = envs.values().any(|cap| cap.fallback_reachable);
+    let fallback_levels: Vec<&'static str> =
+        envs.values().map(|cap| cap.fallback_reachability).collect();
+    let fallback_reachability = combine_fallback_reachability(&fallback_levels);
     let mut paths = Vec::new();
     let mut conditions = Vec::new();
     let mut evidence = Vec::new();
@@ -214,7 +604,7 @@ fn build_row_capability(
     RowCapability {
         status,
         handler_present,
-        fallback_reachable,
+        fallback_reachability,
         supported_domain,
         environments: envs,
         paths,
@@ -225,18 +615,30 @@ fn build_row_capability(
 }
 
 fn dir_effect(capability: &RowCapability) -> &'static str {
-    if capability.status == "zero_fallback" {
+    if capability.status == "architectural_trap" {
+        "interpreter raises the explicit GuestTrap::InvalidInstruction before OS dispatch; this is an architectural trap, not compare-and-continue zero fallback, and is not counted in the unsupported-handler risk set"
+    } else if capability.status == "zero_fallback" {
         "default/unhandled path returns zero (or ENOSYS for an unknown syscall) and increments an unanswered counter consumed by fission-dir; ground truth treats a run that reaches it as a non-verdict"
     } else if capability.status == "unsupported" {
-        if capability.handler_present && capability.fallback_reachable {
-            "row is outside the handler's supported domain; some paths are counted as unanswered, but a name-based handler may also intercept/answer without that marker, so an uncounted answer is not evidence"
-        } else if capability.handler_present {
-            "concrete handler exists by name but this row is outside its supported domain; execution may answer or trap without an unsupported marker, so the unanswered guard is not a rejection and an uncounted answer is not evidence"
-        } else {
-            "no applicable handler; interpreter/OS fallback is counted as unhandled/HLE-miss and ground truth treats a reached run as a non-verdict"
+        match capability.fallback_reachability {
+            "observed" | "proven" => {
+                "row is outside the handler's supported domain; for a dispatched row a counted unanswered fallback path is source-proven/observed, but a name-based handler may also intercept/answer without that marker, so an uncounted answer is not evidence"
+            }
+            "potential" => {
+                "row is outside the handler's supported domain; fallback is only source-potential (see environments), and a name-based handler may intercept/answer without that marker, so an uncounted answer is not evidence"
+            }
+            "excluded" => {
+                "concrete handler exists by name but this row is outside its supported domain; execution answers or traps without a counted unanswered fallback, so the unanswered guard is not a rejection and an uncounted answer is not evidence"
+            }
+            _ => {
+                "row is outside the handler's supported domain and fallback reachability is unknown; do not treat an answer as evidence"
+            }
         }
-    } else if capability.fallback_reachable {
-        "supported handler paths answer without incrementing unanswered counters; operand/domain/unknown-number paths that return false or ENOSYS are counted as unanswered and turn a reached run into a non-verdict"
+    } else if matches!(
+        capability.fallback_reachability,
+        "observed" | "proven" | "potential"
+    ) {
+        "supported handler paths answer without incrementing unanswered counters; operand/domain/unknown-number paths that return false or ENOSYS can reach a counted unanswered path and turn a reached run into a non-verdict"
     } else {
         "handler answers without reaching an unanswered-counter fallback; errors/traps still propagate, and verification's unanswered guard is not triggered by this row"
     }
@@ -331,10 +733,15 @@ fn vector_capability(name: &str, language_id: &str, processor: &str) -> (EnvCapa
         ));
     }
     let status = if in_domain { "partial" } else { "unsupported" };
+    let fallback_reachability = if endian_matches {
+        "potential"
+    } else {
+        "proven"
+    };
     let capability = EnvCapability {
         status,
         handler_present: true,
-        fallback_reachable: true,
+        fallback_reachability,
         paths: vec![
             "interpreter.vector_userop",
             "interpreter.vector_userop.unhandled",
@@ -391,7 +798,7 @@ fn processor_meta(op: ProcessorUserop) -> ProcessorMeta {
     use ProcessorUserop::*;
     match op {
         ExclusiveAccessMark => ProcessorMeta {
-            status: "full",
+            status: "partial",
             processors: None,
             language_variants: None,
             extra_conditions: &[],
@@ -403,7 +810,7 @@ fn processor_meta(op: ProcessorUserop) -> ProcessorMeta {
             evidence: &["crates/fission-emulator/src/os/env.rs"],
         },
         ExclusiveMonitorPass => ProcessorMeta {
-            status: "full",
+            status: "partial",
             processors: None,
             language_variants: None,
             extra_conditions: &[],
@@ -415,7 +822,7 @@ fn processor_meta(op: ProcessorUserop) -> ProcessorMeta {
             evidence: &["crates/fission-emulator/src/os/env.rs"],
         },
         ExclusiveMonitorStatus => ProcessorMeta {
-            status: "full",
+            status: "partial",
             processors: None,
             language_variants: None,
             extra_conditions: &[],
@@ -442,19 +849,19 @@ fn processor_meta(op: ProcessorUserop) -> ProcessorMeta {
             ],
         },
         Hint => ProcessorMeta {
-            status: "full",
+            status: "partial",
             processors: None,
             language_variants: None,
             extra_conditions: &[],
             limitation: Some(
-                "advisory prefetch/hint is a deliberate no-op in this timing-free model",
+                "advisory prefetch/hint is a deliberate no-op in this timing-free model; prefetch side effects and timing are not modeled",
             ),
             extra_limitations: &[],
             fallback_on_false: false,
             evidence: &["crates/fission-emulator/src/os/env.rs"],
         },
         SetIsaMode => ProcessorMeta {
-            status: "full",
+            status: "partial",
             processors: Some(&["ARM", "MIPS"]),
             language_variants: None,
             extra_conditions: &[],
@@ -491,12 +898,12 @@ fn processor_meta(op: ProcessorUserop) -> ProcessorMeta {
             ],
         },
         Rdtsc => ProcessorMeta {
-            status: "full",
+            status: "partial",
             processors: Some(&["x86"]),
             language_variants: None,
             extra_conditions: &[],
             limitation: Some(
-                "synthetic instruction-count-derived monotonic cycle counter incremented per read, not host wall-clock TSC",
+                "synthetic instruction-count-derived monotonic cycle counter incremented per read, not host wall-clock TSC or architectural serializing timing",
             ),
             extra_limitations: &[],
             fallback_on_false: false,
@@ -621,7 +1028,11 @@ fn processor_capability(
     } else {
         "unsupported"
     };
-    let fallback_reachable = domain_matches && meta.fallback_on_false;
+    let fallback_reachability = if meta.fallback_on_false {
+        "potential"
+    } else {
+        "excluded"
+    };
     let mut conditions = vec![
         "classify_processor_userop(name) returns the matching ProcessorUserop variant",
         "built-in environments call answer_processor_userop before their default unhandled path",
@@ -630,7 +1041,7 @@ fn processor_capability(
     let capability = EnvCapability {
         status,
         handler_present: true,
-        fallback_reachable,
+        fallback_reachability,
         paths: vec!["processor.answer_processor_userop"],
         conditions,
         limitations,
@@ -691,7 +1102,7 @@ fn os_segment_capability(
                     "unsupported"
                 },
                 handler_present: true,
-                fallback_reachable: false,
+                fallback_reachability: "excluded",
                 paths: vec![path],
                 conditions: vec![
                     "Linux/Windows dispatch_userop matches the userop name before processor dispatch",
@@ -732,7 +1143,7 @@ fn os_swi_capability(
             EnvCapability {
                 status: "partial",
                 handler_present: true,
-                fallback_reachable: true,
+                fallback_reachability: "potential",
                 paths: vec![
                     "linux.dispatch_userop.swi",
                     "linux.dispatch_hle.syscall",
@@ -942,7 +1353,7 @@ fn syscall_capability(
         EnvCapability {
             status: linux_status,
             handler_present: true,
-            fallback_reachable: true,
+            fallback_reachability: "potential",
             paths: vec![
                 "interpreter.syscall_router",
                 "linux.dispatch_hle.syscall",
@@ -968,7 +1379,7 @@ fn syscall_capability(
         EnvCapability {
             status: "zero_fallback",
             handler_present: false,
-            fallback_reachable: true,
+            fallback_reachability: "potential",
             paths: vec![
                 "interpreter.syscall_router",
                 "windows.dispatch_hle.default_zero",
@@ -992,7 +1403,7 @@ fn syscall_capability(
         EnvCapability {
             status: "zero_fallback",
             handler_present: false,
-            fallback_reachable: true,
+            fallback_reachability: "proven",
             paths: vec![
                 "interpreter.syscall_router",
                 "bare_metal.dispatch_hle.zero",
@@ -1049,7 +1460,7 @@ fn classify_row(row: &InputRow) -> RowCapability {
                 EnvCapability {
                     status: "unknown",
                     handler_present: false,
-                    fallback_reachable: true,
+                    fallback_reachability: "unknown",
                     paths: vec![],
                     conditions: vec!["userop table has no name for this referenced index"],
                     limitations: vec![
@@ -1083,9 +1494,9 @@ fn classify_row(row: &InputRow) -> RowCapability {
             envs.insert(
                 env,
                 EnvCapability {
-                    status: "unsupported",
+                    status: "architectural_trap",
                     handler_present: true,
-                    fallback_reachable: false,
+                    fallback_reachability: "excluded",
                     paths: vec!["interpreter.invalid_instruction"],
                     conditions: vec!["userop_name == \"invalidInstructionException\""],
                     limitations: vec![
@@ -1125,7 +1536,7 @@ fn classify_row(row: &InputRow) -> RowCapability {
                 EnvCapability {
                     status,
                     handler_present: true,
-                    fallback_reachable: false,
+                    fallback_reachability: "excluded",
                     paths: vec!["interpreter.x87_check_pending"],
                     conditions: vec![
                         "userop_name == \"x87CheckPending\"",
@@ -1309,9 +1720,9 @@ fn dispatch_catalog() -> Value {
 
 fn env_json(capability: &EnvCapability) -> Value {
     json!({
-        "status": capability.status,
+        "implementation_status": capability.status,
         "handler_present": capability.handler_present,
-        "fallback_reachable": capability.fallback_reachable,
+        "fallback_reachability": capability.fallback_reachability,
         "dispatch_paths": capability.paths,
         "conditions": capability.conditions,
         "limitations": capability.limitations,
@@ -1359,30 +1770,43 @@ fn main() -> Result<()> {
         git(&["status", "--porcelain", "--untracked-files=no"])?.is_empty(),
         "audit requires a clean tracked checkout"
     );
+    for var in ["FISSION_SLEIGH_SPEC_DIR", "FISSION_RESOURCE_ROOT"] {
+        ensure!(
+            std::env::var_os(var).is_none(),
+            "unset {var} for a canonical audit"
+        );
+    }
     let revision = git(&["rev-parse", "HEAD"])?;
     let input_bytes = std::fs::read(&references_path)
         .with_context(|| format!("read P0-1B report {references_path}"))?;
     let input: ReferencesReport =
         serde_json::from_slice(&input_bytes).context("parse P0-1B report")?;
-    ensure!(
-        input.schema_version == 1,
-        "unsupported P0-1B schema_version"
-    );
-    ensure!(
-        !input.revision.is_empty(),
-        "P0-1B report has empty revision"
-    );
-    ensure!(!input.userops.is_empty(), "P0-1B report has no userop rows");
+    let integrity = validate_references_input(&input, &input_bytes)?;
+    let input_manifest = input.manifest;
+    let InputIntegrity {
+        input_digest_sha256,
+        input_revision,
+        input_scope,
+        input_language_count,
+        input_row_count,
+        verified_sla_fingerprints,
+        no_pinned_digest_languages,
+        table_extracted_languages,
+        table_errors,
+        unresolved_callother_ops,
+    } = integrity;
 
     let mut rows = Vec::new();
     let mut status_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut fallback_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut environment_counts: BTreeMap<&'static str, BTreeMap<&'static str, usize>> =
+        BTreeMap::new();
+    let mut environment_fallback_counts: BTreeMap<&'static str, BTreeMap<&'static str, usize>> =
         BTreeMap::new();
     let mut by_processor: BTreeMap<String, BTreeMap<&'static str, usize>> = BTreeMap::new();
     let mut input_rows = 0usize;
     let mut table_only_rows_skipped = 0usize;
     let mut handler_present_rows = 0usize;
-    let mut fallback_reachable_rows = 0usize;
     for row in input.userops {
         if !selected.is_empty() && !selected.contains(&row.key.language_id) {
             continue;
@@ -1394,17 +1818,22 @@ fn main() -> Result<()> {
         }
         let capability = classify_row(&row);
         *status_counts.entry(capability.status).or_default() += 1;
+        *fallback_counts
+            .entry(capability.fallback_reachability)
+            .or_default() += 1;
         if capability.handler_present {
             handler_present_rows += 1;
-        }
-        if capability.fallback_reachable {
-            fallback_reachable_rows += 1;
         }
         for (env, env_capability) in &capability.environments {
             *environment_counts
                 .entry(env)
                 .or_default()
                 .entry(env_capability.status)
+                .or_default() += 1;
+            *environment_fallback_counts
+                .entry(env)
+                .or_default()
+                .entry(env_capability.fallback_reachability)
                 .or_default() += 1;
         }
         *by_processor
@@ -1425,9 +1854,10 @@ fn main() -> Result<()> {
             "typed_declaration": row.typed_declaration,
             "static_reference_site_count": row.static_reference.site_count,
             "static_reference_constructor_count": row.static_reference.constructor_count,
-            "status": capability.status,
+            "implementation_status": capability.status,
+            "verification_status": VERIFICATION_STATUS_UNVERIFIED,
             "handler_present": capability.handler_present,
-            "fallback_reachable": capability.fallback_reachable,
+            "fallback_reachability": capability.fallback_reachability,
             "runtime_observed": Value::Null,
             "supported_domain": capability.supported_domain,
             "environments": environments,
@@ -1442,45 +1872,92 @@ fn main() -> Result<()> {
         !rows.is_empty(),
         "no statically referenced userop rows selected"
     );
+    let verification_counts = BTreeMap::from([(VERIFICATION_STATUS_UNVERIFIED, rows.len())]);
     let report = json!({
-        "schema_version": 3,
+        "schema_version": 4,
         "audit_revision": revision,
-        "references_revision": input.revision,
-        "references_scope": input.scope,
+        "references_revision": input_revision.clone(),
+        "references_scope": input_scope.clone(),
         "scope": if selected.is_empty() { "all_statically_referenced_userops" } else { "selected_languages" },
         "manifest": {
-            "processors": input.manifest.processors,
-            "entries": input.manifest.entries,
-            "canonical_language_ids": input.manifest.canonical_language_ids,
-            "compiled_digest_entries": input.manifest.compiled_digest_entries,
+            "processors": input_manifest.processors,
+            "entries": input_manifest.entries,
+            "canonical_language_ids": input_manifest.canonical_language_ids,
+            "compiled_digest_entries": input_manifest.compiled_digest_entries,
+        },
+        "input_integrity": {
+            "status": "verified",
+            "input_report_digest": {
+                "algorithm": "sha256",
+                "hex": input_digest_sha256,
+            },
+            "input_revision": input_revision,
+            "input_scope": input_scope,
+            "input_language_count": input_language_count,
+            "input_row_count": input_row_count,
+            "embedded_manifest": {
+                "processors": input_manifest.processors,
+                "entries": input_manifest.entries,
+                "canonical_language_ids": input_manifest.canonical_language_ids,
+                "compiled_digest_entries": input_manifest.compiled_digest_entries,
+                "embedded_specs_id": fission_sleigh_specs::ID,
+            },
+            "manifest_mapping": "exact for every input language and row key",
+            "sla_fingerprints": {
+                "verified_extracted_languages": verified_sla_fingerprints,
+                "no_pinned_digest_languages": no_pinned_digest_languages,
+                "mismatches": 0,
+            },
+            "duplicate_userop_keys": 0,
+            "row_key_language_entry_spec_version": "exact",
+            "input_summary_counts": "verified",
+            "table_extracted_languages": table_extracted_languages,
+            "table_errors": table_errors,
+            "unresolved_callother_ops": unresolved_callother_ops,
         },
         "summary": {
             "input_rows": input_rows,
             "table_only_rows_skipped": table_only_rows_skipped,
             "referenced_rows": rows.len(),
-            "status_counts": status_counts,
+            "implementation_status_counts": status_counts,
+            "verification_status_counts": verification_counts,
             "handler_present_rows": handler_present_rows,
-            "fallback_reachable_rows": fallback_reachable_rows,
+            "fallback_reachability_counts": fallback_counts,
             "runtime_observed_rows": 0,
-            "by_environment_status": environment_counts,
-            "by_processor_status": by_processor,
+            "oracle_verified_rows": 0,
+            "by_environment_implementation_status": environment_counts,
+            "by_environment_fallback_reachability": environment_fallback_counts,
+            "by_processor_implementation_status": by_processor,
             "selected_languages": selected.len(),
         },
         "field_semantics": {
-            "status": {
-                "full": "concrete handler implements the userop's modeled semantics over the row's declared supported domain with no reachable fallback path; this is static source mapping, not an independent runtime/oracle claim",
-                "partial": "concrete handler is present and the row is in its declared domain, but limitations, guarded operands, or unproven operand/width admission remain and fallback may be reachable",
+            "implementation_status": {
+                "full": "concrete handler implements the userop's exact modeled semantics within the emulator execution model over the row's declared supported domain with no known partial component; not ISA-wide completeness and not verification (see verification_status)",
+                "partial": "concrete handler is present and the row is in its declared domain, but known model limitations, guarded operands, abstractions (for example timing-free no-ops or synthetic counters), or unproven operand/width admission remain",
                 "zero_fallback": "no applicable concrete handler for this row in this environment; execution reaches the default zero/unhandled/HLE-miss path and records an unanswered counter",
-                "unsupported": "a concrete handler or explicit trap exists, but the row's processor/language/ABI/width/endian domain is outside its supported semantics or the behavior is an explicit non-semantic trap; handler presence does not imply support",
+                "unsupported": "a concrete handler exists by name, but the row's processor/language/ABI/width/endian domain is outside its supported semantics; handler presence does not imply support",
+                "architectural_trap": "the interpreter raises an explicit architectural trap before semantic dispatch (for example GuestTrap::InvalidInstruction); this is distinct from unsupported handler semantics and from zero fallback",
                 "unknown": "no capability claim is made (for example the table row has no userop name to classify)"
             },
+            "verification_status": {
+                "unverified": "static source mapping only; no runtime observation or independent oracle verification is recorded in this audit (all rows)",
+                "runtime_observed": "reserved for rows with observed runtime execution evidence (none in this static audit)",
+                "oracle_verified": "reserved for rows checked by an independent oracle (P0-1E; none in this static audit)"
+            },
             "handler_present": "a concrete handler path is selected for this userop name and row metadata in this environment; for guarded arms that reject the row's processor/language, false",
-            "fallback_reachable": "execution can reach a counted default zero/unhandled/HLE-miss/unknown-syscall path for this row in this environment under some modeled condition; being false for an unsupported name-based handler does not make that answer evidence",
+            "fallback_reachability": {
+                "observed": "fallback was actually observed in runtime execution (none in this static audit)",
+                "proven": "source guarantees the fallback path for every dispatch of this row in this environment given its row metadata; this is conditional on the userop being dispatched and does not prove constructor selection, operand shape, or runtime reachability",
+                "potential": "source can reach fallback for some runtime operand, configuration, shape, or unknown syscall number, but the static row does not establish that condition",
+                "excluded": "source dispatch path for this row's environment/domain cannot reach an unanswered/zero fallback (handler answers or traps/errors before fallback)",
+                "unknown": "fallback reachability cannot be determined from the static evidence"
+            },
             "runtime_observed": "always null in this static audit; null means unmeasured, not observed-false",
             "supported_domain": "row-specific domain constraints: processor/ISA, language variant, endianness/width, ABI selection, operand guards, and whether this row matches",
-            "environments": "independent Linux, Windows, and bare-metal capability records with their own status, handler_present, fallback_reachable, paths, conditions, limitations, and evidence"
+            "environments": "independent Linux, Windows, and bare-metal capability records with their own implementation_status, handler_present, fallback_reachability, paths, conditions, limitations, and evidence"
         },
         "runtime_observation_semantics": "runtime_observed is null for every row: this audit is static and does not execute guest instructions; null means unmeasured, not observed-false",
+        "verification_semantics": "verification_status is unverified for every row; implementation_status is not oracle or runtime verification, and P0-1E independent evidence is still pending",
         "dispatch_catalog": dispatch_catalog(),
         "verification_propagation": {
             "mechanism": "EmulatorMetrics::unhandled_userops, hle_misses, and unknown_syscalls are merged by fission-dir::emu_driver::unanswered_counts; ground_truth treats a run that reached an unanswered operation as a non-verdict until the first unanswered point",
@@ -1499,8 +1976,10 @@ fn main() -> Result<()> {
             "Static P0-1B rows contain names and site counts but not per-site operand/output widths or runtime input values, so vector width admission, swi input 0x80 guards, and syscall numbers are not proven per site",
             "Processor, OS userop, and syscall dispatch are largely name-based; rows whose processor/ABI/width is outside a handler's declared domain are marked unsupported even where runtime code would intercept or answer by name",
             "zero_fallback documents current default behavior, not a semantic implementation; P0-2 must remove zero fallback or return explicit Unsupported/Unknown",
+            "verification_status is unverified for every row: implementation_status is static source mapping, not runtime or independent oracle verification",
+            "fallback_reachability is source-level evidence conditional on a UserOp being dispatched; it does not prove constructor selection, operand shape, or runtime reachability",
             "This audit maps concrete handler source conditions; apart from syscall ABI selection via ArchInfo, it does not assess loader/ArchInfo/format support for every language, and a static P0-1B row may reference an unreachable constructor",
-            "Symbolic and abstract backend mappings (P0-1D) and independent oracle evidence (P0-1E) are separate audit stages; status here is static source mapping"
+            "Symbolic and abstract backend mappings (P0-1D) and independent oracle evidence (P0-1E) are separate audit stages; implementation_status here is static source mapping"
         ],
     });
     match output_path {
@@ -1545,8 +2024,9 @@ mod tests {
         let cap = classify_row(&row("PowerPC:BE:32:default", "PowerPC", "noSuchUserop"));
         assert_eq!(cap.status, "zero_fallback");
         assert!(!cap.handler_present);
-        assert!(cap.fallback_reachable);
+        assert_eq!(cap.fallback_reachability, "proven");
         assert_eq!(cap.environments["linux"].status, "zero_fallback");
+        assert_eq!(cap.environments["linux"].fallback_reachability, "proven");
         assert!(cap.paths.contains(&"os.default_trait.dispatch_userop"));
     }
 
@@ -1557,25 +2037,27 @@ mod tests {
         let cap = classify_row(&input);
         assert_eq!(cap.status, "unknown");
         assert!(!cap.handler_present);
-        assert!(cap.fallback_reachable);
+        assert_eq!(cap.fallback_reachability, "unknown");
         assert_eq!(cap.environments["linux"].status, "unknown");
+        assert_eq!(cap.environments["linux"].fallback_reachability, "unknown");
     }
 
     #[test]
     fn processor_and_vector_capabilities_use_real_classifiers() {
         let rdtsc = classify_row(&row("x86:LE:64:default", "x86", "rdtsc"));
-        assert_eq!(rdtsc.status, "full");
+        assert_eq!(rdtsc.status, "partial");
         assert!(rdtsc.handler_present);
-        assert!(!rdtsc.fallback_reachable);
+        assert_eq!(rdtsc.fallback_reachability, "excluded");
         assert!(rdtsc.paths.contains(&"processor.answer_processor_userop"));
 
         let cpuid = classify_row(&row("x86:LE:64:default", "x86", "cpuid_basic_info"));
         assert_eq!(cpuid.status, "partial");
-        assert!(cpuid.fallback_reachable);
+        assert_eq!(cpuid.fallback_reachability, "potential");
         assert_eq!(cpuid.supported_domain["variant"], "Cpuid");
 
         let neon = classify_row(&row("AARCH64:LE:64:v8A", "AARCH64", "NEON_ext"));
         assert_eq!(neon.status, "partial");
+        assert_eq!(neon.fallback_reachability, "potential");
         assert!(neon.paths.contains(&"interpreter.vector_userop"));
         assert_eq!(neon.supported_domain["isa"], "aarch64");
         assert_eq!(neon.supported_domain["row_in_domain"], true);
@@ -1589,16 +2071,18 @@ mod tests {
         let be = classify_row(&row("AARCH64:BE:64:v8A", "AARCH64", "NEON_ext"));
         assert_eq!(be.status, "unsupported");
         assert!(be.handler_present);
-        assert!(be.fallback_reachable);
+        assert_eq!(be.fallback_reachability, "proven");
         assert_eq!(be.supported_domain["endian_matches"], false);
 
         let wrong_processor = classify_row(&row("x86:LE:64:default", "x86", "NEON_ext"));
         assert_eq!(wrong_processor.status, "unsupported");
+        assert_eq!(wrong_processor.fallback_reachability, "potential");
         assert_eq!(wrong_processor.supported_domain["processor_matches"], false);
 
         let crc32 = classify_row(&row("x86:LE:64:default", "x86", "crc32"));
         assert_eq!(crc32.status, "partial");
         assert!(crc32.handler_present);
+        assert_eq!(crc32.fallback_reachability, "potential");
         assert_eq!(crc32.supported_domain["isa"], "x86");
         assert!(crc32.supported_domain["writeback_contract"].is_null());
         assert!(crc32.paths.contains(&"interpreter.vector_userop.unhandled"));
@@ -1611,6 +2095,16 @@ mod tests {
         assert_eq!(x86.environments["linux"].status, "partial");
         assert_eq!(x86.environments["windows"].status, "zero_fallback");
         assert_eq!(x86.environments["bare_metal"].status, "zero_fallback");
+        assert_eq!(x86.environments["linux"].fallback_reachability, "potential");
+        assert_eq!(
+            x86.environments["windows"].fallback_reachability,
+            "potential"
+        );
+        assert_eq!(
+            x86.environments["bare_metal"].fallback_reachability,
+            "proven"
+        );
+        assert_eq!(x86.fallback_reachability, "proven");
         assert_eq!(
             x86.supported_domain["abi_selection"],
             "explicit_architecture"
@@ -1621,6 +2115,7 @@ mod tests {
         assert_eq!(powerpc.status, "unsupported");
         assert_eq!(powerpc.environments["linux"].status, "unsupported");
         assert!(powerpc.handler_present);
+        assert_eq!(powerpc.fallback_reachability, "proven");
         assert_eq!(
             powerpc.supported_domain["abi_selection"],
             "x86_abi_fallback"
@@ -1665,27 +2160,40 @@ mod tests {
         assert_eq!(segment_x86.status, "partial");
         assert_eq!(segment_x86.environments["linux"].status, "partial");
         assert_eq!(
+            segment_x86.environments["linux"].fallback_reachability,
+            "excluded"
+        );
+        assert_eq!(
             segment_x86.environments["bare_metal"].status,
             "zero_fallback"
         );
+        assert_eq!(segment_x86.fallback_reachability, "proven");
         assert!(segment_x86.handler_present);
-        assert!(segment_x86.fallback_reachable);
 
         let segment_other = classify_row(&row("HCS12:BE:24:default", "HCS12", "segment"));
         assert_eq!(segment_other.status, "unsupported");
         assert_eq!(segment_other.environments["linux"].status, "unsupported");
+        assert_eq!(
+            segment_other.environments["linux"].fallback_reachability,
+            "excluded"
+        );
         assert!(segment_other.handler_present);
         assert_eq!(segment_other.supported_domain["row_in_domain"], false);
 
         let swi_x86 = classify_row(&row("x86:LE:32:default", "x86", "swi"));
         assert_eq!(swi_x86.status, "partial");
         assert_eq!(swi_x86.environments["linux"].status, "partial");
-        assert!(swi_x86.fallback_reachable);
+        assert_eq!(
+            swi_x86.environments["linux"].fallback_reachability,
+            "potential"
+        );
+        assert_eq!(swi_x86.fallback_reachability, "proven");
         assert_eq!(swi_x86.supported_domain["arch_guard_matches"], true);
 
         let swi_16 = classify_row(&row("x86:LE:16:Real Mode", "x86", "swi"));
         assert_eq!(swi_16.status, "zero_fallback");
         assert!(!swi_16.handler_present);
+        assert_eq!(swi_16.fallback_reachability, "proven");
         assert_eq!(swi_16.supported_domain["arch_guard_matches"], false);
 
         let swi_arm = classify_row(&row("ARM:LE:32:v7", "ARM", "swi"));
@@ -1694,36 +2202,73 @@ mod tests {
     }
 
     #[test]
-    fn interpreter_special_cases_keep_unsupported_separate_from_fallback() {
+    fn architectural_trap_is_distinct_from_unsupported_and_fallback() {
         let invalid = classify_row(&row(
             "x86:LE:64:default",
             "x86",
             "invalidInstructionException",
         ));
-        assert_eq!(invalid.status, "unsupported");
+        assert_eq!(invalid.status, "architectural_trap");
         assert!(invalid.handler_present);
-        assert!(!invalid.fallback_reachable);
+        assert_eq!(invalid.fallback_reachability, "excluded");
+        assert_eq!(invalid.environments["linux"].status, "architectural_trap");
+        assert_eq!(
+            combine_status(&["architectural_trap"]),
+            "architectural_trap"
+        );
+        assert_eq!(combine_status(&["unsupported"]), "unsupported");
 
         let x87 = classify_row(&row("x86:LE:64:default", "x86", "x87CheckPending"));
         assert_eq!(x87.status, "partial");
-        assert!(!x87.fallback_reachable);
+        assert_eq!(x87.fallback_reachability, "excluded");
 
         let x87_wrong = classify_row(&row("PowerPC:BE:32:default", "PowerPC", "x87CheckPending"));
         assert_eq!(x87_wrong.status, "unsupported");
-        assert!(!x87_wrong.fallback_reachable);
+        assert_eq!(x87_wrong.fallback_reachability, "excluded");
+    }
+
+    #[test]
+    fn fallback_reachability_combines_evidence_levels() {
+        assert_eq!(
+            combine_fallback_reachability(&["excluded", "excluded"]),
+            "excluded"
+        );
+        assert_eq!(
+            combine_fallback_reachability(&["excluded", "potential"]),
+            "potential"
+        );
+        assert_eq!(
+            combine_fallback_reachability(&["excluded", "proven"]),
+            "proven"
+        );
+        assert_eq!(
+            combine_fallback_reachability(&["proven", "observed"]),
+            "observed"
+        );
+        assert_eq!(
+            combine_fallback_reachability(&["excluded", "unknown"]),
+            "unknown"
+        );
     }
 
     #[test]
     fn processor_domains_include_mips_isa_switch_and_cortex_m_variants() {
         let mips = classify_row(&row("MIPS:BE:32:default", "MIPS", "setISAMode"));
-        assert_eq!(mips.status, "full");
-        assert!(!mips.fallback_reachable);
+        assert_eq!(mips.status, "partial");
+        assert_eq!(mips.fallback_reachability, "excluded");
 
         let arm = classify_row(&row("ARM:LE:32:v7", "ARM", "setISAMode"));
-        assert_eq!(arm.status, "full");
+        assert_eq!(arm.status, "partial");
+
+        let hint = classify_row(&row("ARM:LE:32:v7", "ARM", "HintYield"));
+        assert_eq!(hint.status, "partial");
+
+        let exclusive = classify_row(&row("ARM:LE:32:v7", "ARM", "ExclusiveAccess"));
+        assert_eq!(exclusive.status, "partial");
 
         let cortex = classify_row(&row("ARM:LE:32:Cortex", "ARM", "getMainStackPointer"));
         assert_eq!(cortex.status, "full");
+        assert_eq!(cortex.fallback_reachability, "excluded");
 
         let v8m = classify_row(&row("ARM:LE:32:v8-m", "ARM", "getMainStackPointer"));
         assert_eq!(v8m.status, "full");
@@ -1731,9 +2276,15 @@ mod tests {
         let non_m = classify_row(&row("ARM:LE:32:v7", "ARM", "getMainStackPointer"));
         assert_eq!(non_m.status, "unsupported");
         assert!(non_m.handler_present);
-        assert!(!non_m.fallback_reachable);
+        assert_eq!(non_m.fallback_reachability, "excluded");
 
         let rdtsc_arm = classify_row(&row("ARM:LE:32:v7", "ARM", "rdtsc"));
         assert_eq!(rdtsc_arm.status, "unsupported");
+        assert_eq!(rdtsc_arm.fallback_reachability, "excluded");
+    }
+
+    #[test]
+    fn verification_status_constant_is_unverified() {
+        assert_eq!(VERIFICATION_STATUS_UNVERIFIED, "unverified");
     }
 }

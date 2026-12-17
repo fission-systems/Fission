@@ -723,6 +723,7 @@ version = "1.2.0"
 dependencies = [
  "anyhow",
  "bincode",
+ "fission-core",
  "fission-cspec",
  "fission-loader",
  "fission-pcode-ir",
@@ -730,6 +731,7 @@ dependencies = [
  "fission-sleigh-specs",
  "fission-solver",
  "fission-ttd",
+ "fission-util",
  "libc",
  "serde",
  "serde_json",
