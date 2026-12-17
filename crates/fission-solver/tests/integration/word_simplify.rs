@@ -866,3 +866,188 @@ fn simplify_expr_fallback_clones_deep_trees_iteratively() {
         .join()
         .expect("iterative fallback clone must stay within a small stack");
 }
+
+#[test]
+fn array_select_with_elided_ite_index() {
+    let mem = SymExpr::new_array_var("mem", 8, 8);
+    let x = SymExpr::new_var("x", 8);
+    let y = SymExpr::new_var("y", 8);
+    let elided = SymExpr::Ite {
+        cond: Box::new(c(1, 1)),
+        t: Box::new(x),
+        f: Box::new(y),
+    };
+    let select = SymExpr::ArraySelect {
+        array: Box::new(mem),
+        index: Box::new(elided),
+    };
+
+    let mut aig = AigManager::new();
+    let bits = aig.lower_expr(&select);
+    let before = (
+        aig.dag_node_count(),
+        aig.dag_alias_count(),
+        aig.node_count(),
+    );
+    assert_eq!(aig.get_array_select_bits(&select), Some(&bits));
+    assert_eq!(
+        (
+            aig.dag_node_count(),
+            aig.dag_alias_count(),
+            aig.node_count()
+        ),
+        before,
+        "canonical lookup must not intern the dead branch"
+    );
+
+    let mut solver = Solver::new();
+    let id = solver.register_node(select.clone());
+    solver.assert(SymExpr::Eq(Box::new(select), Box::new(c(42, 8))));
+    assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
+    assert_eq!(solver.get_value(id), Some(42));
+}
+
+#[test]
+fn array_select_with_uncached_rewrite() {
+    let mem = SymExpr::new_array_var("mem", 8, 8);
+    let x = SymExpr::new_var("x", 8);
+    let select = SymExpr::ArraySelect {
+        array: Box::new(mem.clone()),
+        index: Box::new(SymExpr::Add(Box::new(x.clone()), Box::new(c(0, 8)))),
+    };
+    let simple = SymExpr::ArraySelect {
+        array: Box::new(mem),
+        index: Box::new(x),
+    };
+
+    let mut aig = AigManager::new();
+    aig.set_dag_alias_limit(0);
+    let bits = aig.lower_expr(&select);
+    assert_eq!(aig.dag_alias_count(), 0);
+    let before = (
+        aig.dag_node_count(),
+        aig.dag_alias_count(),
+        aig.node_count(),
+    );
+    assert_eq!(aig.get_array_select_bits(&select), Some(&bits));
+    assert_eq!(aig.get_array_select_bits(&simple), Some(&bits));
+    assert_eq!(
+        (
+            aig.dag_node_count(),
+            aig.dag_alias_count(),
+            aig.node_count()
+        ),
+        before
+    );
+}
+
+#[test]
+fn canonical_lookup_matches_interning() {
+    let mem = SymExpr::new_array_var("mem", 8, 8);
+    let x = SymExpr::new_var("x", 8);
+    let y = SymExpr::new_var("y", 8);
+    let p = SymExpr::new_var("p", 1);
+    let indices = [
+        x.clone(),
+        SymExpr::Add(Box::new(x.clone()), Box::new(c(0, 8))),
+        SymExpr::Add(
+            Box::new(SymExpr::Add(Box::new(x.clone()), Box::new(c(0, 8)))),
+            Box::new(c(0, 8)),
+        ),
+        SymExpr::Ite {
+            cond: Box::new(c(1, 1)),
+            t: Box::new(x.clone()),
+            f: Box::new(y),
+        },
+        SymExpr::Ite {
+            cond: Box::new(SymExpr::Xor(Box::new(p.clone()), Box::new(p))),
+            t: Box::new(c(0, 8)),
+            f: Box::new(x),
+        },
+    ];
+
+    let mut aig = AigManager::new();
+    let mut expected: Option<Vec<fission_solver::aig::AigLit>> = None;
+    for index in indices {
+        let select = SymExpr::ArraySelect {
+            array: Box::new(mem.clone()),
+            index: Box::new(index),
+        };
+        let bits = aig.lower_expr(&select);
+        let looked_up = aig
+            .get_array_select_bits(&select)
+            .cloned()
+            .expect("canonical lookup must match interning");
+        assert_eq!(looked_up, bits);
+        if let Some(previous) = &expected {
+            assert_eq!(&looked_up, previous);
+        } else {
+            expected = Some(looked_up);
+        }
+    }
+}
+
+#[test]
+fn model_lookup_is_cache_independent() {
+    for alias_limit in [0usize, 1, 250_000] {
+        let mut aig = AigManager::new();
+        aig.set_dag_alias_limit(alias_limit);
+        let mem = SymExpr::new_array_var("mem", 8, 8);
+        let x = SymExpr::new_var("x", 8);
+        let p = SymExpr::new_var("p", 1);
+        let select = SymExpr::ArraySelect {
+            array: Box::new(mem),
+            index: Box::new(SymExpr::Ite {
+                cond: Box::new(SymExpr::Xor(Box::new(p.clone()), Box::new(p))),
+                t: Box::new(c(0, 8)),
+                f: Box::new(x),
+            }),
+        };
+        let bits = aig.lower_expr(&select);
+        let before = (
+            aig.dag_node_count(),
+            aig.dag_alias_count(),
+            aig.node_count(),
+        );
+        assert_eq!(
+            aig.get_array_select_bits(&select),
+            Some(&bits),
+            "lookup must not depend on alias caching (limit {alias_limit})"
+        );
+        assert_eq!(
+            (
+                aig.dag_node_count(),
+                aig.dag_alias_count(),
+                aig.node_count()
+            ),
+            before
+        );
+    }
+}
+
+#[test]
+fn canonical_lookup_does_not_allocate() {
+    let mem = SymExpr::new_array_var("mem", 8, 8);
+    let x = SymExpr::new_var("x", 8);
+    let select = SymExpr::ArraySelect {
+        array: Box::new(mem),
+        index: Box::new(SymExpr::Add(Box::new(x), Box::new(c(0, 8)))),
+    };
+    let mut aig = AigManager::new();
+    aig.set_dag_alias_limit(0);
+    let bits = aig.lower_expr(&select);
+    let before = (
+        aig.dag_node_count(),
+        aig.dag_alias_count(),
+        aig.node_count(),
+        aig.lowering_stats(),
+    );
+    assert_eq!(aig.get_array_select_bits(&select), Some(&bits));
+    let after = (
+        aig.dag_node_count(),
+        aig.dag_alias_count(),
+        aig.node_count(),
+        aig.lowering_stats(),
+    );
+    assert_eq!(before, after);
+}

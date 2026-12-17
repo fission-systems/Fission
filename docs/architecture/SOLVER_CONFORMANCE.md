@@ -949,8 +949,12 @@ gap covers, not by effort.
   instead of recursive structural comparison; public `simplify_expr`
   materializes through a bounded iterative rebuild and falls back to an
   iterative clone. `ArraySelect` AIG bits are keyed by canonical `DagNodeId` and
-  `get_array_select_bits` resolves raw expressions through canonical keys and
-  rewrite aliases, so equivalent raw index forms share model bits. The same
+  `get_array_select_bits` mirrors interning's rewrite and constant-Ite
+  selection semantics read-only: a canonical key hit resolves directly, an
+  alias cache miss re-applies the same rewrite rules to the existing canonical
+  result, and an elided Ite dead branch is not traversed. Equivalent raw index
+  forms therefore share model bits regardless of `set_dag_alias_limit`, and
+  lookup allocates no DAG or AIG nodes. The same
   normalization runs on model evaluation, so the original assertion is true in
   the published model. It measured about 10.9x p50 faster on a synthetic 8-bit
   constant-condition `Ite` with a dead branch

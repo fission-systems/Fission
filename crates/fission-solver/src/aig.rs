@@ -321,6 +321,13 @@ impl AigManager {
         self.expr_dag.alias_len()
     }
 
+    /// Bound the raw-op rewrite alias cache. Alias entries are only a cache:
+    /// canonical lookup re-applies rewrite rules on a miss, so changing this
+    /// limit affects speed but never semantics or model completeness.
+    pub fn set_dag_alias_limit(&mut self, limit: usize) {
+        self.expr_dag.set_alias_limit(limit);
+    }
+
     /// Enable or disable the width-preserving modular affine normalization pilot.
     pub fn set_modular_affine_enabled(&mut self, enabled: bool) {
         if self.modular_affine_enabled != enabled {
@@ -443,17 +450,64 @@ impl AigManager {
     }
 
     /// Resolve a raw `SymExpr` to its canonical DAG node without mutating the
-    /// DAG, using only canonical keys and rewrite aliases already interned.
+    /// DAG. Lookup mirrors interning's rewrite and constant-Ite selection
+    /// semantics: a cache miss re-applies the same rules to find the existing
+    /// canonical result, so alias eviction/bounds never change model lookup
+    /// completeness and an elided Ite dead branch is never traversed.
     fn canonical_dag_id(&self, root: &SymExpr) -> Option<DagNodeId> {
+        fn existing_rewrite(dag: &ExprDag, rewrite: crate::simplify::Rewrite) -> Option<DagNodeId> {
+            use crate::simplify::{BinaryConstOp, Rewrite};
+            match rewrite {
+                Rewrite::Existing(id) => Some(id),
+                Rewrite::Const { val, size } => dag.lookup(&DagOp::Const {
+                    val: val & bitvector_mask(size),
+                    size,
+                }),
+                Rewrite::BinaryConst {
+                    op,
+                    var,
+                    value,
+                    width,
+                } => {
+                    let const_id = dag.lookup(&DagOp::Const {
+                        val: value & bitvector_mask(width),
+                        size: width,
+                    })?;
+                    let op = match op {
+                        BinaryConstOp::Add => DagOp::Add(var, const_id),
+                        BinaryConstOp::Sub => DagOp::Sub(var, const_id),
+                        BinaryConstOp::Xor => DagOp::Xor(var, const_id),
+                    };
+                    dag.lookup(&op)
+                }
+                Rewrite::Extract { expr, lsb, size } => {
+                    dag.lookup(&DagOp::Extract { expr, lsb, size })
+                }
+            }
+        }
+
         struct Frame<'a> {
             expr: &'a SymExpr,
             next_child: u8,
             children: [Option<DagNodeId>; 4],
+            ite_selected: Option<u8>,
+            ite_result: Option<DagNodeId>,
         }
+
+        let lookup_or_rewrite = |op: &DagOp| -> Option<DagNodeId> {
+            if let Some((id, _)) = self.expr_dag.lookup_with_alias(op) {
+                return Some(id);
+            }
+            let rewrite = crate::simplify::rewrite_dag_op(&self.expr_dag, op)?;
+            existing_rewrite(&self.expr_dag, rewrite)
+        };
+
         let mut stack = vec![Frame {
             expr: root,
             next_child: 0,
             children: [None, None, None, None],
+            ite_selected: None,
+            ite_result: None,
         }];
         loop {
             let frame = stack.last_mut()?;
@@ -483,24 +537,101 @@ impl AigManager {
                     continue;
                 }
             }
+
+            // Mirror intern_expr_iterative_mode's constant-Ite branch
+            // selection so lookup never walks an elided dead branch.
+            if matches!(cur, SymExpr::Ite { .. }) {
+                let live_bv_width = |id: DagNodeId| {
+                    let node = self.expr_dag.node(id);
+                    if !node.is_pure_bv {
+                        return None;
+                    }
+                    match node.sort {
+                        Sort::BitVector(width) if (1..=64).contains(&width) => Some(width),
+                        _ => None,
+                    }
+                };
+                let branch_fits_ite_width = |live: DagNodeId, dead: &SymExpr| {
+                    let Some(live_width) = live_bv_width(live) else {
+                        return false;
+                    };
+                    sym_expr_bv_width(dead).is_some_and(|dead_width| dead_width <= live_width)
+                };
+                match frame.ite_selected {
+                    Some(1) if frame.next_child == 2 => {
+                        if let Some(live) = frame.children[1] {
+                            let dead = match cur {
+                                SymExpr::Ite { f, .. } => f.as_ref(),
+                                _ => unreachable!("Ite frame has Ite expr"),
+                            };
+                            if branch_fits_ite_width(live, dead) {
+                                frame.ite_selected = None;
+                                frame.ite_result = Some(live);
+                                frame.next_child = u8::MAX;
+                            } else {
+                                frame.ite_selected = None;
+                            }
+                        }
+                    }
+                    Some(2) if frame.next_child == 3 => {
+                        if let Some(live) = frame.children[2] {
+                            let dead = match cur {
+                                SymExpr::Ite { t, .. } => t.as_ref(),
+                                _ => unreachable!("Ite frame has Ite expr"),
+                            };
+                            if branch_fits_ite_width(live, dead) {
+                                frame.ite_selected = None;
+                                frame.ite_result = Some(live);
+                                frame.next_child = u8::MAX;
+                            } else {
+                                frame.ite_selected = Some(4);
+                                frame.next_child = 1;
+                            }
+                        }
+                    }
+                    Some(4) if frame.children[1].is_some() && frame.children[2].is_some() => {
+                        frame.ite_selected = None;
+                        frame.next_child = u8::MAX;
+                    }
+                    None if frame.next_child == 1 => {
+                        if let Some(cond_id) = frame.children[0] {
+                            if let DagOp::Const { val, size: 1 } = self.expr_dag.node(cond_id).op {
+                                let selected = if val & 1 == 1 { 1 } else { 2 };
+                                frame.ite_selected = Some(selected);
+                                if selected == 2 {
+                                    frame.next_child = 2;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
             if let Some(child) = sym_child_at(cur, frame.next_child) {
                 frame.next_child += 1;
                 stack.push(Frame {
                     expr: child,
                     next_child: 0,
                     children: [None, None, None, None],
+                    ite_selected: None,
+                    ite_result: None,
                 });
                 continue;
             }
             let done = stack.pop()?;
-            let (op, _, _) = self.build_dag_node_fields(
-                done.expr,
-                done.children[0],
-                done.children[1],
-                done.children[2],
-                done.children[3],
-            );
-            let id = self.expr_dag.lookup(&op)?;
+            let id = if let Some(live) = done.ite_result {
+                live
+            } else {
+                let (op, _, _) = self.build_dag_node_fields(
+                    done.expr,
+                    done.children[0],
+                    done.children[1],
+                    done.children[2],
+                    done.children[3],
+                );
+                lookup_or_rewrite(&op)?
+            };
             if let Some(parent) = stack.last_mut() {
                 let slot = usize::from(parent.next_child.checked_sub(1)?);
                 parent.children[slot] = Some(id);

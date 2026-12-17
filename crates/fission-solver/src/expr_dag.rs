@@ -55,10 +55,15 @@ impl ExprDag {
 
     #[cfg(test)]
     pub(crate) fn with_alias_limit(alias_limit: usize) -> Self {
-        Self {
-            alias_limit,
-            ..Self::default()
-        }
+        let mut dag = Self::default();
+        dag.set_alias_limit(alias_limit);
+        dag
+    }
+
+    /// Change the raw-alias cache bound. Existing aliases stay valid; new
+    /// ones stop once the bound is reached. This never changes semantics.
+    pub(crate) fn set_alias_limit(&mut self, alias_limit: usize) {
+        self.alias_limit = alias_limit;
     }
 
     pub(crate) fn len(&self) -> usize {
