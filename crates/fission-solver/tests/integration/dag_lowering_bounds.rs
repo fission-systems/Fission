@@ -489,7 +489,11 @@ fn modular_affine_normalization_exhaustive_small_widths_and_boundaries() {
                         !eval_aig_eq_sat(&mut aig_off_neq, &check_neq),
                         "w={width} {label} ({xv},{yv}) -> {expected}: affine OFF must be UNSAT for neq"
                     );
-                    assert!(aig_on_eq.lowering_stats().modular_affine_rewrites > 0);
+                    let stats = aig_on_eq.lowering_stats();
+                    assert!(
+                        stats.modular_affine_rewrites > 0 || stats.word_rewrite_hits > 0,
+                        "w={width} {label} ({xv},{yv}): neither simplification pass fired"
+                    );
                 }
             }
         }

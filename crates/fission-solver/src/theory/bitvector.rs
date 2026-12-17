@@ -52,8 +52,6 @@ impl BvTheorySolver {
     /// Lower an expression into AIG, ensuring all its components are mapped.
     /// In an eager setting, we lower the whole constraint here.
     pub fn assert_expr(&mut self, expr: &SymExpr) {
-        let simplified = crate::simplify::simplify_opt(expr);
-        let expr = simplified.as_deref().unwrap_or(expr);
         let bits = self.aig.lower_expr(expr);
         if bits.len() == 1 {
             // Assert that the boolean result of the condition is TRUE
@@ -85,8 +83,6 @@ impl BvTheorySolver {
     /// Lower an expression into a SAT assumption.
     /// This also ensures the SAT solver gets any newly generated CNF clauses.
     pub fn lower_to_literal(&mut self, expr: &SymExpr, sat: &mut SatSolver) -> LoweredAssumption {
-        let simplified = crate::simplify::simplify_opt(expr);
-        let expr = simplified.as_deref().unwrap_or(expr);
         let bits = self.aig.lower_expr(expr);
         if bits.len() != 1 {
             tracing::warn!("Expression size != 1, cannot lower to literal: {:?}", expr);
@@ -262,8 +258,6 @@ impl BvTheorySolver {
         sat: &SatSolver,
         expr: &SymExpr,
     ) -> (u64, bool) {
-        let simplified = crate::simplify::simplify_opt(expr);
-        let expr = simplified.as_deref().unwrap_or(expr);
         let width = match expr.get_sort() {
             crate::ast::Sort::BitVector(width) | crate::ast::Sort::Float(width)
                 if (1..=64).contains(&width) =>

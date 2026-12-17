@@ -5,59 +5,65 @@
 //! folding `SymExpr::new_*` constructors. Lowering those trees builds gates for
 //! identities and constants that can be removed at the word level first. The
 //! rules here are local algebraic equivalences on equal-width 1..=64-bit
-//! bitvectors; arrays, floating-point operations and variables are left
-//! untouched so the array theory still sees the exact terms the script wrote.
-//! A node that no rule changes borrows the original subtree instead of cloning
-//! it.
+//! bitvectors; they operate on the persistent hash-consed expression DAG owned
+//! by [`crate::aig::AigManager`], so structural equality is node-id equality
+//! and rewritten results are interned once and reused across calls.
+//!
+//! Array and floating-point operation nodes are never rewritten. Pure BV
+//! children inside a larger term are still canonicalized, which preserves the
+//! term's meaning while sharing the same canonical node with the rest of the
+//! query.
 
-use crate::ast::{Sort, SymExpr};
+use crate::aig::AigManager;
+use crate::ast::Sort;
+use crate::expr_dag::ExprDag;
+use crate::validate::{DagNodeId, DagOp};
 
-/// Rewrite bounds. Exhausting either stops the whole pass (returning the
-/// original tree) rather than continuing with a deep or expensive subtree.
-const MAX_REWRITE_DEPTH: usize = 64;
-const MAX_REWRITE_VISITS: usize = 16_384;
+/// Maximum boundary hops when flattening nested extract/concat nodes. A DAG
+/// node's width is at most 64 bits here, and local slices collapse quickly;
+/// exceeding the bound just leaves the outer extract unchanged.
+const MAX_EXTRACT_HOPS: usize = 256;
 
-struct RewriteBudget {
-    visits: usize,
-    limit: usize,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BinaryConstOp {
+    Add,
+    Sub,
+    Xor,
 }
 
-impl RewriteBudget {
-    fn visit(&mut self) -> bool {
-        if self.visits >= self.limit {
-            return false;
-        }
-        self.visits += 1;
-        true
-    }
-}
-
-enum Simplified {
-    Unchanged,
-    Changed(Box<SymExpr>),
-    Stop,
-}
-
-/// Simplify `expr`, returning a new tree only when a rule fired; `None` means
-/// the input is already in simplified form (or the rewrite budget stopped the
-/// pass, keeping the original tree).
-pub(crate) fn simplify_opt(expr: &SymExpr) -> Option<Box<SymExpr>> {
-    let mut budget = RewriteBudget {
-        visits: 0,
-        limit: MAX_REWRITE_VISITS,
-    };
-    match simplify_node(expr, 0, &mut budget) {
-        Simplified::Changed(expr) => Some(expr),
-        Simplified::Unchanged | Simplified::Stop => None,
-    }
+/// Result of a local DAG rewrite. `Existing` returns a canonical node that is
+/// already in the DAG; `Const` and `BinaryConst` are interned by the caller;
+/// `Extract` is a flattened slice over a canonical child.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rewrite {
+    Existing(DagNodeId),
+    Const {
+        val: u64,
+        size: u32,
+    },
+    BinaryConst {
+        op: BinaryConstOp,
+        var: DagNodeId,
+        value: u64,
+        width: u32,
+    },
+    Extract {
+        expr: DagNodeId,
+        lsb: u32,
+        size: u32,
+    },
 }
 
 /// Simplify a bitvector expression at the word level.
 #[must_use]
-pub fn simplify_expr(expr: &SymExpr) -> SymExpr {
-    simplify_opt(expr)
-        .map(|boxed| *boxed)
-        .unwrap_or_else(|| expr.clone())
+pub fn simplify_expr(expr: &crate::ast::SymExpr) -> crate::ast::SymExpr {
+    let mut aig = AigManager::new();
+    match aig.intern_simplified_root(expr) {
+        Ok(root) => aig
+            .materialize_dag_root(root)
+            .unwrap_or_else(|| expr.clone()),
+        Err(_) => expr.clone(),
+    }
 }
 
 fn mask(width: u32) -> u64 {
@@ -68,39 +74,64 @@ fn mask(width: u32) -> u64 {
     }
 }
 
-fn bv_const(value: u64, width: u32) -> SymExpr {
-    SymExpr::Const {
-        val: value & mask(width),
-        size: width,
+fn bv_const(val: u64, size: u32) -> Rewrite {
+    Rewrite::Const {
+        val: val & mask(size),
+        size,
     }
 }
 
-fn equal_bv_width(a: &SymExpr, b: &SymExpr) -> Option<u32> {
-    let Sort::BitVector(wa) = a.get_sort() else {
+fn pure_width(dag: &ExprDag, id: DagNodeId) -> Option<u32> {
+    let node = dag.node(id);
+    if !node.is_pure_bv {
         return None;
-    };
-    let Sort::BitVector(wb) = b.get_sort() else {
-        return None;
-    };
-    (wa == wb && (1..=64).contains(&wa)).then_some(wa)
-}
-
-fn width_is(expr: &SymExpr, width: u32) -> bool {
-    matches!(expr.get_sort(), Sort::BitVector(w) if w == width)
-}
-
-fn const_value(expr: &SymExpr, width: u32) -> Option<u64> {
-    match expr {
-        SymExpr::Const { val, size } if *size == width => Some(*val & mask(width)),
+    }
+    match node.sort {
+        Sort::BitVector(width) if (1..=64).contains(&width) => Some(width),
         _ => None,
     }
 }
 
-fn const_any(expr: &SymExpr) -> Option<(u64, u32)> {
-    match expr {
-        SymExpr::Const { val, size } if (1..=64).contains(size) => {
-            Some((*val & mask(*size), *size))
-        }
+fn width_is(dag: &ExprDag, id: DagNodeId, width: u32) -> bool {
+    pure_width(dag, id) == Some(width)
+}
+
+fn equal_bv_width(dag: &ExprDag, a: DagNodeId, b: DagNodeId) -> Option<u32> {
+    let wa = pure_width(dag, a)?;
+    let wb = pure_width(dag, b)?;
+    (wa == wb).then_some(wa)
+}
+
+fn const_any(dag: &ExprDag, id: DagNodeId) -> Option<(u64, u32)> {
+    match dag.op(id) {
+        DagOp::Const { val, size } if (1..=64).contains(size) => Some((*val & mask(*size), *size)),
+        _ => None,
+    }
+}
+
+fn const_value(dag: &ExprDag, id: DagNodeId, width: u32) -> Option<u64> {
+    const_any(dag, id)
+        .filter(|&(_, size)| size == width)
+        .map(|(val, _)| val)
+}
+
+fn as_add(dag: &ExprDag, id: DagNodeId) -> Option<(DagNodeId, DagNodeId)> {
+    match dag.op(id) {
+        DagOp::Add(a, b) => Some((*a, *b)),
+        _ => None,
+    }
+}
+
+fn as_sub(dag: &ExprDag, id: DagNodeId) -> Option<(DagNodeId, DagNodeId)> {
+    match dag.op(id) {
+        DagOp::Sub(a, b) => Some((*a, *b)),
+        _ => None,
+    }
+}
+
+fn as_xor(dag: &ExprDag, id: DagNodeId) -> Option<(DagNodeId, DagNodeId)> {
+    match dag.op(id) {
+        DagOp::Xor(a, b) => Some((*a, *b)),
         _ => None,
     }
 }
@@ -115,242 +146,273 @@ fn signed(value: u64, width: u32) -> i128 {
     }
 }
 
-fn binary(
-    depth: usize,
-    budget: &mut RewriteBudget,
-    a: &SymExpr,
-    b: &SymExpr,
-    rule: fn(&SymExpr, &SymExpr) -> Option<SymExpr>,
-    make: fn(Box<SymExpr>, Box<SymExpr>) -> SymExpr,
-) -> Simplified {
-    let ca = simplify_node(a, depth + 1, budget);
-    let cb = simplify_node(b, depth + 1, budget);
-    let ar = match &ca {
-        Simplified::Changed(expr) => expr.as_ref(),
-        Simplified::Unchanged => a,
-        Simplified::Stop => return Simplified::Stop,
-    };
-    let br = match &cb {
-        Simplified::Changed(expr) => expr.as_ref(),
-        Simplified::Unchanged => b,
-        Simplified::Stop => return Simplified::Stop,
-    };
-    if let Some(result) = rule(ar, br) {
-        return Simplified::Changed(Box::new(result));
-    }
-    let changed_a = match ca {
-        Simplified::Changed(expr) => Some(expr),
-        Simplified::Unchanged => None,
-        Simplified::Stop => return Simplified::Stop,
-    };
-    let changed_b = match cb {
-        Simplified::Changed(expr) => Some(expr),
-        Simplified::Unchanged => None,
-        Simplified::Stop => return Simplified::Stop,
-    };
-    if changed_a.is_none() && changed_b.is_none() {
-        return Simplified::Unchanged;
-    }
-    Simplified::Changed(Box::new(make(
-        changed_a.unwrap_or_else(|| Box::new(a.clone())),
-        changed_b.unwrap_or_else(|| Box::new(b.clone())),
-    )))
-}
-
-fn no_rule(_: &SymExpr, _: &SymExpr) -> Option<SymExpr> {
-    None
-}
-
-fn simplify_add(a: &SymExpr, b: &SymExpr) -> Option<SymExpr> {
-    let w = equal_bv_width(a, b)?;
-    if let (Some(va), Some(vb)) = (const_value(a, w), const_value(b, w)) {
+fn simplify_add(dag: &ExprDag, a: DagNodeId, b: DagNodeId) -> Option<Rewrite> {
+    let w = equal_bv_width(dag, a, b)?;
+    if let (Some(va), Some(vb)) = (const_value(dag, a, w), const_value(dag, b, w)) {
         return Some(bv_const(va.wrapping_add(vb), w));
     }
-    if const_value(a, w) == Some(0) {
-        return Some(b.clone());
+    if const_value(dag, a, w) == Some(0) {
+        return Some(Rewrite::Existing(b));
     }
-    if const_value(b, w) == Some(0) {
-        return Some(a.clone());
+    if const_value(dag, b, w) == Some(0) {
+        return Some(Rewrite::Existing(a));
     }
     // Fold a constant into a nested sum: (x + c) + d -> x + (c + d).
-    if let SymExpr::Add(x, y) = a {
-        if width_is(x, w) && width_is(y, w) {
-            if let (Some(c), Some(d)) = (const_value(y, w), const_value(b, w)) {
+    if let Some((x, y)) = as_add(dag, a) {
+        if width_is(dag, x, w) && width_is(dag, y, w) {
+            if let (Some(c), Some(d)) = (const_value(dag, y, w), const_value(dag, b, w)) {
                 let merged = c.wrapping_add(d) & mask(w);
                 if merged == 0 {
-                    return Some((**x).clone());
+                    return Some(Rewrite::Existing(x));
                 }
-                return Some(SymExpr::Add(x.clone(), Box::new(bv_const(merged, w))));
+                return Some(Rewrite::BinaryConst {
+                    op: BinaryConstOp::Add,
+                    var: x,
+                    value: merged,
+                    width: w,
+                });
             }
         }
     }
-    if let SymExpr::Add(x, y) = b {
-        if width_is(x, w) && width_is(y, w) {
-            if let (Some(c), Some(d)) = (const_value(x, w), const_value(a, w)) {
+    if let Some((x, y)) = as_add(dag, b) {
+        if width_is(dag, x, w) && width_is(dag, y, w) {
+            if let (Some(c), Some(d)) = (const_value(dag, x, w), const_value(dag, a, w)) {
                 let merged = c.wrapping_add(d) & mask(w);
                 if merged == 0 {
-                    return Some((**y).clone());
+                    return Some(Rewrite::Existing(y));
                 }
-                return Some(SymExpr::Add(y.clone(), Box::new(bv_const(merged, w))));
+                return Some(Rewrite::BinaryConst {
+                    op: BinaryConstOp::Add,
+                    var: y,
+                    value: merged,
+                    width: w,
+                });
             }
         }
     }
-    if let SymExpr::Sub(x, y) = a {
-        if width_is(x, w) && width_is(y, w) && y.as_ref() == b {
-            return Some((**x).clone());
+    if let Some((x, y)) = as_sub(dag, a) {
+        if width_is(dag, x, w) && width_is(dag, y, w) && y == b {
+            return Some(Rewrite::Existing(x));
         }
     }
-    if let SymExpr::Sub(y, x) = b {
-        if width_is(y, w) && width_is(x, w) && x.as_ref() == a {
-            return Some((**y).clone());
+    if let Some((y, x)) = as_sub(dag, b) {
+        if width_is(dag, y, w) && width_is(dag, x, w) && x == a {
+            return Some(Rewrite::Existing(y));
         }
     }
     None
 }
 
-fn simplify_sub(a: &SymExpr, b: &SymExpr) -> Option<SymExpr> {
-    let w = equal_bv_width(a, b)?;
-    if let (Some(va), Some(vb)) = (const_value(a, w), const_value(b, w)) {
+fn simplify_sub(dag: &ExprDag, a: DagNodeId, b: DagNodeId) -> Option<Rewrite> {
+    let w = equal_bv_width(dag, a, b)?;
+    if let (Some(va), Some(vb)) = (const_value(dag, a, w), const_value(dag, b, w)) {
         return Some(bv_const(va.wrapping_sub(vb), w));
     }
-    if const_value(b, w) == Some(0) {
-        return Some(a.clone());
+    if const_value(dag, b, w) == Some(0) {
+        return Some(Rewrite::Existing(a));
     }
     if a == b {
         return Some(bv_const(0, w));
     }
-    if let SymExpr::Add(x, y) = a {
-        if width_is(x, w) && width_is(y, w) {
-            if y.as_ref() == b {
-                return Some((**x).clone());
+    if let Some((x, y)) = as_add(dag, a) {
+        if width_is(dag, x, w) && width_is(dag, y, w) {
+            if y == b {
+                return Some(Rewrite::Existing(x));
             }
-            if x.as_ref() == b {
-                return Some((**y).clone());
+            if x == b {
+                return Some(Rewrite::Existing(y));
             }
-            if let (Some(c), Some(d)) = (const_value(y, w), const_value(b, w)) {
+            if let (Some(c), Some(d)) = (const_value(dag, y, w), const_value(dag, b, w)) {
                 let merged = c.wrapping_sub(d) & mask(w);
                 if merged == 0 {
-                    return Some((**x).clone());
+                    return Some(Rewrite::Existing(x));
                 }
-                return Some(SymExpr::Add(x.clone(), Box::new(bv_const(merged, w))));
+                return Some(Rewrite::BinaryConst {
+                    op: BinaryConstOp::Add,
+                    var: x,
+                    value: merged,
+                    width: w,
+                });
             }
         }
     }
-    if let SymExpr::Sub(x, y) = a {
-        if width_is(x, w) && width_is(y, w) {
-            if let (Some(c), Some(d)) = (const_value(y, w), const_value(b, w)) {
+    if let Some((x, y)) = as_sub(dag, a) {
+        if width_is(dag, x, w) && width_is(dag, y, w) {
+            if let (Some(c), Some(d)) = (const_value(dag, y, w), const_value(dag, b, w)) {
                 let merged = c.wrapping_add(d) & mask(w);
                 if merged == 0 {
-                    return Some((**x).clone());
+                    return Some(Rewrite::Existing(x));
                 }
-                return Some(SymExpr::Sub(x.clone(), Box::new(bv_const(merged, w))));
+                return Some(Rewrite::BinaryConst {
+                    op: BinaryConstOp::Sub,
+                    var: x,
+                    value: merged,
+                    width: w,
+                });
             }
         }
     }
     None
 }
 
-fn simplify_mul(a: &SymExpr, b: &SymExpr) -> Option<SymExpr> {
-    let w = equal_bv_width(a, b)?;
-    if let (Some(va), Some(vb)) = (const_value(a, w), const_value(b, w)) {
+fn simplify_mul(dag: &ExprDag, a: DagNodeId, b: DagNodeId) -> Option<Rewrite> {
+    let w = equal_bv_width(dag, a, b)?;
+    if let (Some(va), Some(vb)) = (const_value(dag, a, w), const_value(dag, b, w)) {
         return Some(bv_const(va.wrapping_mul(vb), w));
     }
-    if const_value(a, w) == Some(0) || const_value(b, w) == Some(0) {
+    if const_value(dag, a, w) == Some(0) || const_value(dag, b, w) == Some(0) {
         return Some(bv_const(0, w));
     }
-    if const_value(a, w) == Some(1) {
-        return Some(b.clone());
+    if const_value(dag, a, w) == Some(1) {
+        return Some(Rewrite::Existing(b));
     }
-    if const_value(b, w) == Some(1) {
-        return Some(a.clone());
+    if const_value(dag, b, w) == Some(1) {
+        return Some(Rewrite::Existing(a));
     }
     None
 }
 
-fn simplify_and(a: &SymExpr, b: &SymExpr) -> Option<SymExpr> {
-    let w = equal_bv_width(a, b)?;
-    if let (Some(va), Some(vb)) = (const_value(a, w), const_value(b, w)) {
+fn simplify_and(dag: &ExprDag, a: DagNodeId, b: DagNodeId) -> Option<Rewrite> {
+    let w = equal_bv_width(dag, a, b)?;
+    if let (Some(va), Some(vb)) = (const_value(dag, a, w), const_value(dag, b, w)) {
         return Some(bv_const(va & vb, w));
     }
-    if const_value(a, w) == Some(0) || const_value(b, w) == Some(0) {
+    if const_value(dag, a, w) == Some(0) || const_value(dag, b, w) == Some(0) {
         return Some(bv_const(0, w));
     }
     if a == b {
-        return Some(a.clone());
+        return Some(Rewrite::Existing(a));
     }
-    if const_value(a, w) == Some(mask(w)) {
-        return Some(b.clone());
+    if const_value(dag, a, w) == Some(mask(w)) {
+        return Some(Rewrite::Existing(b));
     }
-    if const_value(b, w) == Some(mask(w)) {
-        return Some(a.clone());
+    if const_value(dag, b, w) == Some(mask(w)) {
+        return Some(Rewrite::Existing(a));
     }
     None
 }
 
-fn simplify_or(a: &SymExpr, b: &SymExpr) -> Option<SymExpr> {
-    let w = equal_bv_width(a, b)?;
-    if let (Some(va), Some(vb)) = (const_value(a, w), const_value(b, w)) {
+fn simplify_or(dag: &ExprDag, a: DagNodeId, b: DagNodeId) -> Option<Rewrite> {
+    let w = equal_bv_width(dag, a, b)?;
+    if let (Some(va), Some(vb)) = (const_value(dag, a, w), const_value(dag, b, w)) {
         return Some(bv_const(va | vb, w));
     }
-    if const_value(a, w) == Some(0) {
-        return Some(b.clone());
+    if const_value(dag, a, w) == Some(0) {
+        return Some(Rewrite::Existing(b));
     }
-    if const_value(b, w) == Some(0) {
-        return Some(a.clone());
+    if const_value(dag, b, w) == Some(0) {
+        return Some(Rewrite::Existing(a));
     }
     if a == b {
-        return Some(a.clone());
+        return Some(Rewrite::Existing(a));
     }
-    if const_value(a, w) == Some(mask(w)) || const_value(b, w) == Some(mask(w)) {
+    if const_value(dag, a, w) == Some(mask(w)) || const_value(dag, b, w) == Some(mask(w)) {
         return Some(bv_const(mask(w), w));
     }
     None
 }
 
-fn simplify_xor(a: &SymExpr, b: &SymExpr) -> Option<SymExpr> {
-    let w = equal_bv_width(a, b)?;
-    if let (Some(va), Some(vb)) = (const_value(a, w), const_value(b, w)) {
+fn cancel_xor(dag: &ExprDag, outer: DagNodeId, other: DagNodeId, w: u32) -> Option<Rewrite> {
+    let (x, y) = as_xor(dag, outer)?;
+    if !(width_is(dag, x, w) && width_is(dag, y, w)) {
+        return None;
+    }
+    if y == other {
+        return Some(Rewrite::Existing(x));
+    }
+    if x == other {
+        return Some(Rewrite::Existing(y));
+    }
+    if let (Some(c), Some(d)) = (const_value(dag, y, w), const_value(dag, other, w)) {
+        let merged = (c ^ d) & mask(w);
+        if merged == 0 {
+            return Some(Rewrite::Existing(x));
+        }
+        return Some(Rewrite::BinaryConst {
+            op: BinaryConstOp::Xor,
+            var: x,
+            value: merged,
+            width: w,
+        });
+    }
+    if let (Some(c), Some(d)) = (const_value(dag, x, w), const_value(dag, other, w)) {
+        let merged = (c ^ d) & mask(w);
+        if merged == 0 {
+            return Some(Rewrite::Existing(y));
+        }
+        return Some(Rewrite::BinaryConst {
+            op: BinaryConstOp::Xor,
+            var: y,
+            value: merged,
+            width: w,
+        });
+    }
+    None
+}
+
+fn simplify_xor(dag: &ExprDag, a: DagNodeId, b: DagNodeId) -> Option<Rewrite> {
+    let w = equal_bv_width(dag, a, b)?;
+    if let (Some(va), Some(vb)) = (const_value(dag, a, w), const_value(dag, b, w)) {
         return Some(bv_const(va ^ vb, w));
     }
-    if const_value(a, w) == Some(0) {
-        return Some(b.clone());
+    if const_value(dag, a, w) == Some(0) {
+        return Some(Rewrite::Existing(b));
     }
-    if const_value(b, w) == Some(0) {
-        return Some(a.clone());
+    if const_value(dag, b, w) == Some(0) {
+        return Some(Rewrite::Existing(a));
     }
     if a == b {
         return Some(bv_const(0, w));
     }
-    let cancel = |outer: &SymExpr, other: &SymExpr| -> Option<SymExpr> {
-        let SymExpr::Xor(x, y) = outer else {
-            return None;
-        };
-        if !(width_is(x, w) && width_is(y, w)) {
-            return None;
+    cancel_xor(dag, a, b, w).or_else(|| cancel_xor(dag, b, a, w))
+}
+
+/// XOR `var` with a literal value without requiring that constant already be
+/// interned as a DAG node (used for inverting an `ite` condition).
+fn xor_with_const(dag: &ExprDag, var: DagNodeId, value: u64, width: u32) -> Rewrite {
+    let value = value & mask(width);
+    if let Some((c, size)) = const_any(dag, var) {
+        if size == width {
+            return bv_const(c ^ value, width);
         }
-        if y.as_ref() == other {
-            return Some((**x).clone());
-        }
-        if x.as_ref() == other {
-            return Some((**y).clone());
-        }
-        if let (Some(c), Some(d)) = (const_value(y, w), const_value(other, w)) {
-            let merged = (c ^ d) & mask(w);
-            if merged == 0 {
-                return Some((**x).clone());
+    }
+    if value == 0 {
+        return Rewrite::Existing(var);
+    }
+    if let Some((x, y)) = as_xor(dag, var) {
+        if width_is(dag, x, width) && width_is(dag, y, width) {
+            if let Some(c) = const_value(dag, y, width) {
+                let merged = (c ^ value) & mask(width);
+                if merged == 0 {
+                    return Rewrite::Existing(x);
+                }
+                return Rewrite::BinaryConst {
+                    op: BinaryConstOp::Xor,
+                    var: x,
+                    value: merged,
+                    width,
+                };
             }
-            return Some(SymExpr::Xor(x.clone(), Box::new(bv_const(merged, w))));
-        }
-        if let (Some(c), Some(d)) = (const_value(x, w), const_value(other, w)) {
-            let merged = (c ^ d) & mask(w);
-            if merged == 0 {
-                return Some((**y).clone());
+            if let Some(c) = const_value(dag, x, width) {
+                let merged = (c ^ value) & mask(width);
+                if merged == 0 {
+                    return Rewrite::Existing(y);
+                }
+                return Rewrite::BinaryConst {
+                    op: BinaryConstOp::Xor,
+                    var: y,
+                    value: merged,
+                    width,
+                };
             }
-            return Some(SymExpr::Xor(y.clone(), Box::new(bv_const(merged, w))));
         }
-        None
-    };
-    cancel(a, b).or_else(|| cancel(b, a))
+    }
+    Rewrite::BinaryConst {
+        op: BinaryConstOp::Xor,
+        var,
+        value,
+        width,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -360,10 +422,10 @@ enum Shift {
     ArithmeticRight,
 }
 
-fn simplify_shift(kind: Shift, a: &SymExpr, b: &SymExpr) -> Option<SymExpr> {
-    let w = equal_bv_width(a, b)?;
-    let amount = const_value(b, w);
-    if let (Some(value), Some(amount)) = (const_value(a, w), amount) {
+fn simplify_shift(dag: &ExprDag, kind: Shift, a: DagNodeId, b: DagNodeId) -> Option<Rewrite> {
+    let w = equal_bv_width(dag, a, b)?;
+    let amount = const_value(dag, b, w);
+    if let (Some(value), Some(amount)) = (const_value(dag, a, w), amount) {
         let result = match kind {
             Shift::Left => {
                 if amount >= u64::from(w) {
@@ -395,7 +457,7 @@ fn simplify_shift(kind: Shift, a: &SymExpr, b: &SymExpr) -> Option<SymExpr> {
         return Some(bv_const(result, w));
     }
     if amount == Some(0) {
-        return Some(a.clone());
+        return Some(Rewrite::Existing(a));
     }
     match kind {
         Shift::Left | Shift::LogicalRight if amount.is_some_and(|v| v >= u64::from(w)) => {
@@ -416,9 +478,9 @@ enum Compare {
     Sgt,
 }
 
-fn simplify_compare(kind: Compare, a: &SymExpr, b: &SymExpr) -> Option<SymExpr> {
-    let w = equal_bv_width(a, b)?;
-    if let (Some(va), Some(vb)) = (const_value(a, w), const_value(b, w)) {
+fn simplify_compare(dag: &ExprDag, kind: Compare, a: DagNodeId, b: DagNodeId) -> Option<Rewrite> {
+    let w = equal_bv_width(dag, a, b)?;
+    if let (Some(va), Some(vb)) = (const_value(dag, a, w), const_value(dag, b, w)) {
         let truth = match kind {
             Compare::Eq => va == vb,
             Compare::Neq => va != vb,
@@ -428,24 +490,18 @@ fn simplify_compare(kind: Compare, a: &SymExpr, b: &SymExpr) -> Option<SymExpr> 
             Compare::Sle => signed(va, w) <= signed(vb, w),
             Compare::Sgt => signed(va, w) > signed(vb, w),
         };
-        return Some(SymExpr::Const {
-            val: u64::from(truth),
-            size: 1,
-        });
+        return Some(bv_const(u64::from(truth), 1));
     }
-    if a == b && width_is(a, w) && width_is(b, w) {
+    if a == b && width_is(dag, a, w) && width_is(dag, b, w) {
         let truth = matches!(kind, Compare::Eq | Compare::Ule | Compare::Sle);
-        return Some(SymExpr::Const {
-            val: u64::from(truth),
-            size: 1,
-        });
+        return Some(bv_const(u64::from(truth), 1));
     }
     None
 }
 
-fn simplify_concat(a: &SymExpr, b: &SymExpr) -> Option<SymExpr> {
-    let (va, wa) = const_any(a)?;
-    let (vb, wb) = const_any(b)?;
+fn simplify_concat(dag: &ExprDag, a: DagNodeId, b: DagNodeId) -> Option<Rewrite> {
+    let (va, wa) = const_any(dag, a)?;
+    let (vb, wb) = const_any(dag, b)?;
     let width = wa.checked_add(wb)?;
     if width > 64 {
         return None;
@@ -453,359 +509,157 @@ fn simplify_concat(a: &SymExpr, b: &SymExpr) -> Option<SymExpr> {
     Some(bv_const((va << wb) | vb, width))
 }
 
-fn apply_extract(inner: &SymExpr, lsb: u32, size: u32) -> Option<SymExpr> {
-    if size == 0 {
-        return None;
-    }
-    let end = lsb.checked_add(size)?;
-    let source_width = inner.get_bit_width();
-    if end > source_width {
-        return None;
-    }
-    if lsb == 0 && size == source_width {
-        return Some(inner.clone());
-    }
-    if let SymExpr::Const { val, size: source } = inner {
-        if *source <= 64 {
-            return Some(bv_const(val >> lsb, size));
+fn apply_extract(dag: &ExprDag, inner: DagNodeId, lsb: u32, size: u32) -> Option<Rewrite> {
+    let mut current = inner;
+    let mut cur_lsb = lsb;
+    let mut flattened = false;
+    for _ in 0..MAX_EXTRACT_HOPS {
+        let source_width = pure_width(dag, current)?;
+        if !(1..=64).contains(&size) {
+            return None;
         }
-    }
-    if let SymExpr::Extract {
-        expr: deeper,
-        lsb: inner_lsb,
-        size: inner_size,
-    } = inner
-    {
-        if end <= *inner_size {
-            let new_lsb = inner_lsb.checked_add(lsb)?;
-            if let Some(result) = apply_extract(deeper, new_lsb, size) {
-                return Some(result);
-            }
-            return Some(SymExpr::Extract {
-                expr: deeper.clone(),
-                lsb: new_lsb,
-                size,
-            });
+        let end = cur_lsb.checked_add(size)?;
+        if end > source_width {
+            return None;
         }
-    }
-    if let SymExpr::Concat(high, low) = inner {
-        let low_width = low.get_bit_width();
-        if lsb >= low_width {
-            let new_lsb = lsb - low_width;
-            if new_lsb.checked_add(size)? <= high.get_bit_width() {
-                if let Some(result) = apply_extract(high, new_lsb, size) {
-                    return Some(result);
-                }
-                return Some(SymExpr::Extract {
-                    expr: high.clone(),
-                    lsb: new_lsb,
-                    size,
-                });
-            }
-        } else if end <= low_width {
-            if let Some(result) = apply_extract(low, lsb, size) {
-                return Some(result);
-            }
-            return Some(SymExpr::Extract {
-                expr: low.clone(),
-                lsb,
-                size,
-            });
+        if cur_lsb == 0 && size == source_width {
+            return Some(Rewrite::Existing(current));
         }
-    }
-    None
-}
-
-fn valid_bv_width(expr: &SymExpr) -> Option<u32> {
-    match expr.get_sort() {
-        Sort::BitVector(width) if (1..=64).contains(&width) => Some(width),
-        _ => None,
-    }
-}
-
-fn valid_extract(inner: &SymExpr, lsb: u32, size: u32) -> bool {
-    let Some(source_width) = valid_bv_width(inner) else {
-        return false;
-    };
-    (1..=64).contains(&size) && lsb.checked_add(size).is_some_and(|end| end <= source_width)
-}
-
-fn simplify_node(expr: &SymExpr, depth: usize, budget: &mut RewriteBudget) -> Simplified {
-    if depth >= MAX_REWRITE_DEPTH || !budget.visit() {
-        return Simplified::Stop;
-    }
-    match expr {
-        SymExpr::Const { .. } | SymExpr::Var { .. } => Simplified::Unchanged,
-        // Keep array terms and floating-point operations intact: stop rather
-        // than calling `get_sort`/`clone` through a subtree this pass does not
-        // own, so a deep array or FP chain can never overflow a small stack.
-        SymExpr::ArraySelect { .. }
-        | SymExpr::ArrayStore { .. }
-        | SymExpr::FAdd(..)
-        | SymExpr::FSub(..)
-        | SymExpr::FMul(..)
-        | SymExpr::FDiv(..)
-        | SymExpr::FNeg(..)
-        | SymExpr::FAbs(..)
-        | SymExpr::FSqrt(..)
-        | SymExpr::FEq(..)
-        | SymExpr::FNeq(..)
-        | SymExpr::FLt(..)
-        | SymExpr::FLe(..)
-        | SymExpr::FIsNan(..)
-        | SymExpr::FConvert { .. }
-        | SymExpr::FpEval { .. }
-        | SymExpr::FpBitcast { .. } => Simplified::Stop,
-        SymExpr::Add(a, b) => binary(depth, budget, a, b, simplify_add, SymExpr::Add),
-        SymExpr::Sub(a, b) => binary(depth, budget, a, b, simplify_sub, SymExpr::Sub),
-        SymExpr::Mul(a, b) => binary(depth, budget, a, b, simplify_mul, SymExpr::Mul),
-        SymExpr::And(a, b) => binary(depth, budget, a, b, simplify_and, SymExpr::And),
-        SymExpr::Or(a, b) => binary(depth, budget, a, b, simplify_or, SymExpr::Or),
-        SymExpr::Xor(a, b) => binary(depth, budget, a, b, simplify_xor, SymExpr::Xor),
-        SymExpr::Shl(a, b) => binary(
-            depth,
-            budget,
-            a,
-            b,
-            |a, b| simplify_shift(Shift::Left, a, b),
-            SymExpr::Shl,
-        ),
-        SymExpr::Lshr(a, b) => binary(
-            depth,
-            budget,
-            a,
-            b,
-            |a, b| simplify_shift(Shift::LogicalRight, a, b),
-            SymExpr::Lshr,
-        ),
-        SymExpr::Ashr(a, b) => binary(
-            depth,
-            budget,
-            a,
-            b,
-            |a, b| simplify_shift(Shift::ArithmeticRight, a, b),
-            SymExpr::Ashr,
-        ),
-        SymExpr::Eq(a, b) => binary(
-            depth,
-            budget,
-            a,
-            b,
-            |a, b| simplify_compare(Compare::Eq, a, b),
-            SymExpr::Eq,
-        ),
-        SymExpr::Neq(a, b) => binary(
-            depth,
-            budget,
-            a,
-            b,
-            |a, b| simplify_compare(Compare::Neq, a, b),
-            SymExpr::Neq,
-        ),
-        SymExpr::Ult(a, b) => binary(
-            depth,
-            budget,
-            a,
-            b,
-            |a, b| simplify_compare(Compare::Ult, a, b),
-            SymExpr::Ult,
-        ),
-        SymExpr::Ule(a, b) => binary(
-            depth,
-            budget,
-            a,
-            b,
-            |a, b| simplify_compare(Compare::Ule, a, b),
-            SymExpr::Ule,
-        ),
-        SymExpr::Slt(a, b) => binary(
-            depth,
-            budget,
-            a,
-            b,
-            |a, b| simplify_compare(Compare::Slt, a, b),
-            SymExpr::Slt,
-        ),
-        SymExpr::Sle(a, b) => binary(
-            depth,
-            budget,
-            a,
-            b,
-            |a, b| simplify_compare(Compare::Sle, a, b),
-            SymExpr::Sle,
-        ),
-        SymExpr::Sgt(a, b) => binary(
-            depth,
-            budget,
-            a,
-            b,
-            |a, b| simplify_compare(Compare::Sgt, a, b),
-            SymExpr::Sgt,
-        ),
-        SymExpr::Udiv(a, b) => binary(depth, budget, a, b, no_rule, SymExpr::Udiv),
-        SymExpr::Urem(a, b) => binary(depth, budget, a, b, no_rule, SymExpr::Urem),
-        SymExpr::Sdiv(a, b) => binary(depth, budget, a, b, no_rule, SymExpr::Sdiv),
-        SymExpr::Srem(a, b) => binary(depth, budget, a, b, no_rule, SymExpr::Srem),
-        SymExpr::Smod(a, b) => binary(depth, budget, a, b, no_rule, SymExpr::Smod),
-        SymExpr::Concat(a, b) => binary(depth, budget, a, b, simplify_concat, SymExpr::Concat),
-        SymExpr::Extract {
-            expr: inner,
-            lsb,
-            size,
-        } => {
-            let changed = simplify_node(inner, depth + 1, budget);
-            let inner_ref = match &changed {
-                Simplified::Changed(expr) => expr.as_ref(),
-                Simplified::Unchanged => inner.as_ref(),
-                Simplified::Stop => return Simplified::Stop,
-            };
-            if valid_extract(inner_ref, *lsb, *size) {
-                if let Some(result) = apply_extract(inner_ref, *lsb, *size) {
-                    return Simplified::Changed(Box::new(result));
+        if let DagOp::Const { val, size: source } = dag.op(current) {
+            if *source <= 64 {
+                return Some(bv_const(val >> cur_lsb, size));
+            }
+        }
+        match dag.op(current) {
+            DagOp::Extract {
+                expr: deeper,
+                lsb: inner_lsb,
+                size: inner_size,
+            } if end <= *inner_size => {
+                current = *deeper;
+                cur_lsb = inner_lsb.checked_add(cur_lsb)?;
+                flattened = true;
+                continue;
+            }
+            DagOp::Concat(high, low) => {
+                let low_width = pure_width(dag, *low)?;
+                if cur_lsb >= low_width {
+                    let new_lsb = cur_lsb - low_width;
+                    if new_lsb.checked_add(size)? <= pure_width(dag, *high)? {
+                        current = *high;
+                        cur_lsb = new_lsb;
+                        flattened = true;
+                        continue;
+                    }
+                } else if end <= low_width {
+                    current = *low;
+                    flattened = true;
+                    continue;
                 }
             }
-            match changed {
-                Simplified::Changed(inner) => Simplified::Changed(Box::new(SymExpr::Extract {
-                    expr: inner,
-                    lsb: *lsb,
-                    size: *size,
-                })),
-                Simplified::Unchanged => Simplified::Unchanged,
-                Simplified::Stop => Simplified::Stop,
-            }
+            _ => {}
         }
-        SymExpr::Ite { cond, t, f } => {
-            // Simplify the condition first: a constant selects one branch, and
-            // the dead branch need not be traversed or cloned.
-            let cc = simplify_node(cond, depth + 1, budget);
-            let cr = match &cc {
-                Simplified::Changed(expr) => expr.as_ref(),
-                Simplified::Unchanged => cond.as_ref(),
-                Simplified::Stop => return Simplified::Stop,
-            };
-            if !width_is(cr, 1) {
-                return Simplified::Unchanged;
+        break;
+    }
+    flattened.then_some(Rewrite::Extract {
+        expr: current,
+        lsb: cur_lsb,
+        size,
+    })
+}
+
+/// Apply one local rewrite to a raw DAG op, using canonical child nodes.
+pub(crate) fn rewrite_dag_op(dag: &ExprDag, op: &DagOp) -> Option<Rewrite> {
+    match *op {
+        DagOp::Add(a, b) => simplify_add(dag, a, b),
+        DagOp::Sub(a, b) => simplify_sub(dag, a, b),
+        DagOp::Mul(a, b) => simplify_mul(dag, a, b),
+        DagOp::And(a, b) => simplify_and(dag, a, b),
+        DagOp::Or(a, b) => simplify_or(dag, a, b),
+        DagOp::Xor(a, b) => simplify_xor(dag, a, b),
+        DagOp::Shl(a, b) => simplify_shift(dag, Shift::Left, a, b),
+        DagOp::Lshr(a, b) => simplify_shift(dag, Shift::LogicalRight, a, b),
+        DagOp::Ashr(a, b) => simplify_shift(dag, Shift::ArithmeticRight, a, b),
+        DagOp::Eq(a, b) => simplify_compare(dag, Compare::Eq, a, b),
+        DagOp::Neq(a, b) => simplify_compare(dag, Compare::Neq, a, b),
+        DagOp::Ult(a, b) => simplify_compare(dag, Compare::Ult, a, b),
+        DagOp::Ule(a, b) => simplify_compare(dag, Compare::Ule, a, b),
+        DagOp::Slt(a, b) => simplify_compare(dag, Compare::Slt, a, b),
+        DagOp::Sle(a, b) => simplify_compare(dag, Compare::Sle, a, b),
+        DagOp::Sgt(a, b) => simplify_compare(dag, Compare::Sgt, a, b),
+        DagOp::Concat(a, b) => simplify_concat(dag, a, b),
+        DagOp::Extract { expr, lsb, size } => apply_extract(dag, expr, lsb, size),
+        DagOp::Ite { cond, t, f } => {
+            if !width_is(dag, cond, 1) {
+                return None;
             }
-            if let Some(bit) = const_value(cr, 1) {
-                let live = if bit & 1 == 1 { t.as_ref() } else { f.as_ref() };
-                let changed = simplify_node(live, depth + 1, budget);
-                let live_ref = match &changed {
-                    Simplified::Changed(expr) => expr.as_ref(),
-                    Simplified::Unchanged => live,
-                    Simplified::Stop => return Simplified::Stop,
-                };
-                if valid_bv_width(live_ref).is_none() {
-                    return Simplified::Unchanged;
-                }
-                return match changed {
-                    Simplified::Changed(expr) => Simplified::Changed(expr),
-                    Simplified::Unchanged => Simplified::Changed(Box::new(live.clone())),
-                    Simplified::Stop => Simplified::Stop,
-                };
+            if let Some(bit) = const_value(dag, cond, 1) {
+                let live = if bit & 1 == 1 { t } else { f };
+                return pure_width(dag, live).map(|_| Rewrite::Existing(live));
             }
-            let ct = simplify_node(t, depth + 1, budget);
-            let cf = simplify_node(f, depth + 1, budget);
-            if matches!(ct, Simplified::Stop) || matches!(cf, Simplified::Stop) {
-                return Simplified::Stop;
-            }
-            let tr = match &ct {
-                Simplified::Changed(expr) => expr.as_ref(),
-                Simplified::Unchanged => t.as_ref(),
-                Simplified::Stop => return Simplified::Stop,
-            };
-            let fr = match &cf {
-                Simplified::Changed(expr) => expr.as_ref(),
-                Simplified::Unchanged => f.as_ref(),
-                Simplified::Stop => return Simplified::Stop,
-            };
-            let (Some(tw), Some(fw)) = (valid_bv_width(tr), valid_bv_width(fr)) else {
-                return Simplified::Unchanged;
-            };
+            let tw = pure_width(dag, t)?;
+            let fw = pure_width(dag, f)?;
             if tw != fw {
-                return Simplified::Unchanged;
+                return None;
             }
-            if tr == fr {
-                return Simplified::Changed(Box::new(tr.clone()));
+            if t == f {
+                return Some(Rewrite::Existing(t));
             }
-            if let (Some(1), Some(0)) = (const_value(tr, 1), const_value(fr, 1)) {
-                return Simplified::Changed(Box::new(cr.clone()));
+            if let (Some(1), Some(0)) = (const_value(dag, t, 1), const_value(dag, f, 1)) {
+                return Some(Rewrite::Existing(cond));
             }
-            if let (Some(0), Some(1)) = (const_value(tr, 1), const_value(fr, 1)) {
-                let mask = bv_const(1, 1);
-                let inverted = simplify_xor(cr, &mask)
-                    .unwrap_or_else(|| SymExpr::Xor(Box::new(cr.clone()), Box::new(mask)));
-                return Simplified::Changed(Box::new(inverted));
+            if let (Some(0), Some(1)) = (const_value(dag, t, 1), const_value(dag, f, 1)) {
+                return Some(xor_with_const(dag, cond, 1, 1));
             }
-            if matches!(cc, Simplified::Unchanged)
-                && matches!(ct, Simplified::Unchanged)
-                && matches!(cf, Simplified::Unchanged)
-            {
-                return Simplified::Unchanged;
-            }
-            let cond_box = match cc {
-                Simplified::Changed(expr) => expr,
-                Simplified::Unchanged => Box::new(cond.as_ref().clone()),
-                Simplified::Stop => return Simplified::Stop,
-            };
-            let t_box = match ct {
-                Simplified::Changed(expr) => expr,
-                Simplified::Unchanged => Box::new(t.as_ref().clone()),
-                Simplified::Stop => return Simplified::Stop,
-            };
-            let f_box = match cf {
-                Simplified::Changed(expr) => expr,
-                Simplified::Unchanged => Box::new(f.as_ref().clone()),
-                Simplified::Stop => return Simplified::Stop,
-            };
-            Simplified::Changed(Box::new(SymExpr::Ite {
-                cond: cond_box,
-                t: t_box,
-                f: f_box,
-            }))
+            None
         }
+        DagOp::Const { .. }
+        | DagOp::Var { .. }
+        | DagOp::Udiv(..)
+        | DagOp::Urem(..)
+        | DagOp::Sdiv(..)
+        | DagOp::Srem(..)
+        | DagOp::Smod(..)
+        | DagOp::FAdd(..)
+        | DagOp::FSub(..)
+        | DagOp::FMul(..)
+        | DagOp::FDiv(..)
+        | DagOp::FNeg(..)
+        | DagOp::FAbs(..)
+        | DagOp::FSqrt(..)
+        | DagOp::FEq(..)
+        | DagOp::FNeq(..)
+        | DagOp::FLt(..)
+        | DagOp::FLe(..)
+        | DagOp::FIsNan(..)
+        | DagOp::FConvert(..)
+        | DagOp::FpBitcast(..)
+        | DagOp::FpEval { .. }
+        | DagOp::ArraySelect { .. }
+        | DagOp::ArrayStore { .. } => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ast::SymExpr;
 
     #[test]
-    fn visit_budget_stop_keeps_the_original() {
+    fn simplify_expr_returns_a_materialized_canonical_tree() {
         let x = SymExpr::new_var("x", 8);
-        let expr = SymExpr::Add(Box::new(x.clone()), Box::new(SymExpr::new_const(0, 8)));
-        let mut budget = RewriteBudget {
-            visits: 0,
-            limit: 1,
-        };
-        assert!(matches!(
-            simplify_node(&expr, 0, &mut budget),
-            Simplified::Stop
-        ));
-        assert_eq!(simplify_expr(&expr), x);
-    }
-
-    #[test]
-    fn depth_stop_keeps_the_original_without_touching_deep_children() {
-        let mut deep = SymExpr::new_var("x", 8);
-        for _ in 0..300 {
-            deep = SymExpr::Add(Box::new(deep), Box::new(SymExpr::new_const(1, 8)));
-        }
-        let wrapped = SymExpr::And(
-            Box::new(SymExpr::Eq(
-                Box::new(deep.clone()),
-                Box::new(SymExpr::new_const(0, 8)),
+        let expr = SymExpr::Add(
+            Box::new(SymExpr::Add(
+                Box::new(x.clone()),
+                Box::new(SymExpr::new_const(5, 8)),
             )),
-            Box::new(SymExpr::Const { val: 1, size: 1 }),
+            Box::new(SymExpr::new_const(3, 8)),
         );
-        let mut budget = RewriteBudget {
-            visits: 0,
-            limit: MAX_REWRITE_VISITS,
-        };
-        assert!(matches!(
-            simplify_node(&wrapped, 0, &mut budget),
-            Simplified::Stop
-        ));
-        assert_eq!(simplify_expr(&wrapped), wrapped);
+        let simplified = simplify_expr(&expr);
+        assert_eq!(
+            simplified,
+            SymExpr::Add(Box::new(x), Box::new(SymExpr::new_const(8, 8)))
+        );
+        assert_eq!(simplify_expr(&simplified), simplified);
     }
 }

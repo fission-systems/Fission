@@ -267,6 +267,16 @@ fn main() {
         black_box((verdict, solver.bv_theory().aig.node_count()));
     });
 
+    // Re-lowering the same formula on one persistent backend hits the
+    // expression DAG's cached canonical aliases instead of re-running rules.
+    let mut cached_bv = fission_solver::theory::bitvector::BvTheorySolver::new();
+    let mut cached_sat = SatSolver::new();
+    let _ = cached_bv.lower_to_literal(black_box(&simplifiable), &mut cached_sat);
+    measure("bv_lower_cached_simplifiable_8bit", 5_000, || {
+        let lowered = cached_bv.lower_to_literal(black_box(&simplifiable), &mut cached_sat);
+        black_box(lowered);
+    });
+
     // A tiny direct CDCL problem: 8 variables, a satisfiable chain of binary
     // clauses plus a 3-clause contradiction only when the last unit is added.
     let clauses: Vec<Vec<Lit>> = vec![

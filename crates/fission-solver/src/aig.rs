@@ -1,6 +1,7 @@
 use crate::ast::{
     bitvector_mask, FloatLayout, FpConversion, FpOperation, Sort, SymExpr, SymNodeId,
 };
+use crate::expr_dag::ExprDag;
 use crate::validate::{
     sort_bit_width, validate_expr, DagNodeId, DagOp, ValidationError, MAX_EXPR_DEPTH,
 };
@@ -95,6 +96,8 @@ pub struct LoweringStats {
     pub dag_cache_hits: u64,
     /// Number of times bit-blasting reused already-lowered DAG node bits.
     pub lowered_cache_hits: u64,
+    /// Number of local word-level rewrites applied while interning.
+    pub word_rewrite_hits: u64,
     /// Unique nodes whose sort/width was computed and memoized.
     pub width_inference_visits: u64,
     /// Distinct AIG nodes (`Var` + `And`) pushed into `self.nodes`.
@@ -116,13 +119,6 @@ pub struct ModularAffineForm {
     pub width: u32,
     pub constant: u64,
     pub terms: BTreeMap<DagNodeId, u64>,
-}
-
-#[derive(Debug, Clone)]
-struct AigDagNode {
-    op: DagOp,
-    sort: Sort,
-    is_pure_bv: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -203,9 +199,9 @@ pub struct AigManager {
     var_sorts: HashMap<u32, Sort>,
     /// Maps ArraySelect nodes to their vector of AIG literals
     array_select_map: HashMap<SymExpr, Vec<AigLit>>,
-    /// Query/manager-local hash-consed symbolic DAG nodes (never shared across solvers).
-    dag_nodes: Vec<AigDagNode>,
-    dag_intern: HashMap<DagOp, DagNodeId>,
+    /// Query/manager-local persistent hash-consed expression DAG (never shared
+    /// across solvers), canonicalized by the word-level rewrite rules.
+    expr_dag: ExprDag,
     /// Memoized AIG bit-vectors + unsupported notes keyed by [`DagNodeId`].
     dag_lowered: HashMap<DagNodeId, LoweredDagEntry>,
     /// Explicit resource budgets for traversal, interning, and AIG construction.
@@ -230,7 +226,7 @@ pub struct AigManager {
     /// it, and a later cache hit would lower it to free bits silently. Per-node
     /// cache notes are cut from this log instead.
     note_log: Vec<String>,
-    /// `dag_nodes.len()` when the active lowering call began; the unique-node
+    /// `expr_dag.len()` when the active lowering call began; the unique-node
     /// budget bounds growth since then, not the manager's lifetime total.
     dag_base: usize,
     /// `nodes.len()` when the active lowering call began; see `dag_base`.
@@ -255,8 +251,7 @@ impl AigManager {
             var_map: HashMap::new(),
             var_sorts: HashMap::new(),
             array_select_map: HashMap::new(),
-            dag_nodes: Vec::new(),
-            dag_intern: HashMap::new(),
+            expr_dag: ExprDag::new(),
             dag_lowered: HashMap::new(),
             budget: LoweringBudget::default(),
             stats: LoweringStats::default(),
@@ -311,7 +306,7 @@ impl AigManager {
 
     #[must_use]
     pub fn dag_node_count(&self) -> usize {
-        self.dag_nodes.len()
+        self.expr_dag.len()
     }
 
     /// Enable or disable the width-preserving modular affine normalization pilot.
@@ -377,7 +372,7 @@ impl AigManager {
             if !visited.insert(id) {
                 continue;
             }
-            let node = &self.dag_nodes[id.0 as usize];
+            let node = &self.expr_dag.node(id);
             match &node.op {
                 // `ArrayTheory` skips an array whose index or element is not a
                 // 1-to-64-bit scalar, and a read it wrote no axioms for is a
@@ -884,7 +879,7 @@ impl AigManager {
         self.call_budget_exceeded = None;
         // Budgets bound this call, not the manager's lifetime: a solver that
         // lowers thousands of independent expressions must not spend them down.
-        self.dag_base = self.dag_nodes.len();
+        self.dag_base = self.expr_dag.len();
         self.aig_base = self.nodes.len();
         self.note_log.clear();
 
@@ -914,43 +909,192 @@ impl AigManager {
         result
     }
 
-    fn push_dag_node(
+    /// Intern a top-level expression into this manager's persistent canonical
+    /// DAG without allocating AIG bits. Used by the public word simplifier.
+    pub(crate) fn intern_simplified_root(
+        &mut self,
+        expr: &SymExpr,
+    ) -> Result<DagNodeId, LoweringBudgetKind> {
+        self.call_budget_exceeded = None;
+        self.dag_base = self.expr_dag.len();
+        self.aig_base = self.nodes.len();
+        self.note_log.clear();
+        let mut select_exprs: HashMap<DagNodeId, &SymExpr> = HashMap::new();
+        self.intern_expr_iterative(expr, &mut select_exprs)
+    }
+
+    /// Rebuild an expression tree from the canonical DAG, iteratively so a
+    /// deep chain stays within a small stack. The occurrence count is bounded
+    /// by the manager's visit budget; `None` leaves the caller to keep its
+    /// original tree.
+    pub(crate) fn materialize_dag_root(&self, root: DagNodeId) -> Option<SymExpr> {
+        struct MatFrame {
+            op: DagOp,
+            next_child: u8,
+            children: [Option<Box<SymExpr>>; 4],
+        }
+
+        let mut visits = 1usize;
+        if visits > self.budget.max_expr_visits {
+            return None;
+        }
+        let mut stack = vec![MatFrame {
+            op: self.expr_dag.node(root).op.clone(),
+            next_child: 0,
+            children: [None, None, None, None],
+        }];
+
+        loop {
+            let child = {
+                let frame = stack.last()?;
+                dag_child_at(&frame.op, frame.next_child)
+            };
+            if let Some(child) = child {
+                stack.last_mut()?.next_child += 1;
+                visits += 1;
+                if visits > self.budget.max_expr_visits {
+                    return None;
+                }
+                stack.push(MatFrame {
+                    op: self.expr_dag.node(child).op.clone(),
+                    next_child: 0,
+                    children: [None, None, None, None],
+                });
+                continue;
+            }
+            let done = stack.pop()?;
+            let expr = build_sym_from_dag(done.op, done.children)?;
+            if let Some(parent) = stack.last_mut() {
+                let slot = usize::from(parent.next_child.checked_sub(1)?);
+                parent.children[slot] = Some(Box::new(expr));
+            } else {
+                return Some(expr);
+            }
+        }
+    }
+
+    /// Insert a canonical (already simplified) node without re-running rules.
+    fn push_new_canonical_node(
         &mut self,
         op: DagOp,
         sort: Sort,
         is_pure_bv: bool,
     ) -> Result<DagNodeId, LoweringBudgetKind> {
-        if let Some(&id) = self.dag_intern.get(&op) {
-            self.stats.dag_cache_hits += 1;
-            return Ok(id);
-        }
         debug_assert!(
             !is_pure_bv || matches!(sort, Sort::BitVector(w) if (1..=64).contains(&w)),
             "a pure DAG node is a 1-to-64-bit bitvector: {op:?} {sort:?}"
         );
-        if self.dag_nodes.len().saturating_sub(self.dag_base) >= self.budget.max_unique_nodes {
+        if self.expr_dag.len().saturating_sub(self.dag_base) >= self.budget.max_unique_nodes {
             return Err(LoweringBudgetKind::UniqueNodes {
                 limit: self.budget.max_unique_nodes,
             });
         }
         // An id past `u32` would alias the last node's: refuse, do not wrap.
-        let id = match u32::try_from(self.dag_nodes.len()) {
-            Ok(index) if index != u32::MAX => DagNodeId(index),
-            _ => {
-                return Err(LoweringBudgetKind::UniqueNodes {
+        let id =
+            self.expr_dag
+                .insert(op, sort, is_pure_bv)
+                .ok_or(LoweringBudgetKind::UniqueNodes {
                     limit: u32::MAX as usize,
-                })
-            }
-        };
-        self.dag_nodes.push(AigDagNode {
-            op: op.clone(),
-            sort,
-            is_pure_bv,
-        });
-        self.dag_intern.insert(op, id);
+                })?;
         self.stats.unique_subexpressions += 1;
         self.stats.width_inference_visits += 1;
         Ok(id)
+    }
+
+    /// Apply the local rewrites while interning `op`. A rewritten raw op is
+    /// recorded as an alias to its canonical result, so a repeated lowering of
+    /// the same tree shape does not run the rule again.
+    fn push_simplified_dag_node(
+        &mut self,
+        op: DagOp,
+        sort: Sort,
+        is_pure_bv: bool,
+    ) -> Result<DagNodeId, LoweringBudgetKind> {
+        if let Some(id) = self.expr_dag.lookup(&op) {
+            self.stats.dag_cache_hits += 1;
+            return Ok(id);
+        }
+        if let Some(rewrite) = crate::simplify::rewrite_dag_op(&self.expr_dag, &op) {
+            self.stats.word_rewrite_hits += 1;
+            let id = self.apply_dag_rewrite(rewrite)?;
+            self.expr_dag.alias(op, id);
+            return Ok(id);
+        }
+        self.push_new_canonical_node(op, sort, is_pure_bv)
+    }
+
+    /// Intern a canonical rewrite result. Recipe outputs are normal forms, but
+    /// they may already be present as a canonical key or raw alias.
+    fn intern_rewrite_result(
+        &mut self,
+        op: DagOp,
+        sort: Sort,
+        is_pure_bv: bool,
+    ) -> Result<DagNodeId, LoweringBudgetKind> {
+        if let Some(id) = self.expr_dag.lookup(&op) {
+            return Ok(id);
+        }
+        self.push_new_canonical_node(op, sort, is_pure_bv)
+    }
+
+    fn push_interned_dag_node(
+        &mut self,
+        op: DagOp,
+        sort: Sort,
+        is_pure_bv: bool,
+        simplify: bool,
+    ) -> Result<DagNodeId, LoweringBudgetKind> {
+        if simplify {
+            self.push_simplified_dag_node(op, sort, is_pure_bv)
+        } else {
+            if let Some(id) = self.expr_dag.lookup(&op) {
+                self.stats.dag_cache_hits += 1;
+                return Ok(id);
+            }
+            self.push_new_canonical_node(op, sort, is_pure_bv)
+        }
+    }
+
+    fn apply_dag_rewrite(
+        &mut self,
+        rewrite: crate::simplify::Rewrite,
+    ) -> Result<DagNodeId, LoweringBudgetKind> {
+        use crate::simplify::{BinaryConstOp, Rewrite};
+        match rewrite {
+            Rewrite::Existing(id) => Ok(id),
+            Rewrite::Const { val, size } => {
+                let val = val & bitvector_mask(size);
+                let pure = (1..=64).contains(&size);
+                self.intern_rewrite_result(DagOp::Const { val, size }, Sort::BitVector(size), pure)
+            }
+            Rewrite::BinaryConst {
+                op,
+                var,
+                value,
+                width,
+            } => {
+                let value = value & bitvector_mask(width);
+                let const_id = self.intern_rewrite_result(
+                    DagOp::Const {
+                        val: value,
+                        size: width,
+                    },
+                    Sort::BitVector(width),
+                    true,
+                )?;
+                let op = match op {
+                    BinaryConstOp::Add => DagOp::Add(var, const_id),
+                    BinaryConstOp::Sub => DagOp::Sub(var, const_id),
+                    BinaryConstOp::Xor => DagOp::Xor(var, const_id),
+                };
+                self.intern_rewrite_result(op, Sort::BitVector(width), true)
+            }
+            Rewrite::Extract { expr, lsb, size } => self.intern_rewrite_result(
+                DagOp::Extract { expr, lsb, size },
+                Sort::BitVector(size),
+                true,
+            ),
+        }
     }
 
     fn intern_expr_iterative<'a>(
@@ -958,23 +1102,41 @@ impl AigManager {
         root: &'a SymExpr,
         select_exprs: &mut HashMap<DagNodeId, &'a SymExpr>,
     ) -> Result<DagNodeId, LoweringBudgetKind> {
+        self.intern_expr_iterative_mode(root, select_exprs, true)
+    }
+
+    fn intern_expr_iterative_mode<'a>(
+        &mut self,
+        root: &'a SymExpr,
+        select_exprs: &mut HashMap<DagNodeId, &'a SymExpr>,
+        simplify: bool,
+    ) -> Result<DagNodeId, LoweringBudgetKind> {
         struct Frame<'a> {
             expr: &'a SymExpr,
             depth: usize,
             next_child: u8,
             children: [Option<DagNodeId>; 4],
+            /// For a constant-condition `Ite`: selected branch slot (1 = t,
+            /// 2 = f), or 4 while replaying both branches after a non-BV
+            /// live branch declined selection.
+            ite_selected: Option<u8>,
+            /// Completed live branch used as the node result, skipping the
+            /// dead branch entirely.
+            ite_result: Option<DagNodeId>,
         }
 
         let mut visits = 0usize;
         // No per-call cache keyed by address: every `SymExpr` child is its
         // own `Box`, so one traversal never meets the same address twice.
-        // Equal subterms are shared by `push_dag_node`'s interning instead.
+        // Equal subterms are shared by the canonical DAG's interning instead.
         let mut local_var_sorts: HashMap<u32, Sort> = HashMap::new();
         let mut stack = vec![Frame {
             expr: root,
             depth: 0,
             next_child: 0,
             children: [None, None, None, None],
+            ite_selected: None,
+            ite_result: None,
         }];
 
         while let Some(frame) = stack.last_mut() {
@@ -998,13 +1160,14 @@ impl AigManager {
                 match cur {
                     SymExpr::Const { val, size } => {
                         let pure = (1..=64).contains(size);
-                        let id = self.push_dag_node(
+                        let id = self.push_interned_dag_node(
                             DagOp::Const {
                                 val: *val,
                                 size: *size,
                             },
                             Sort::BitVector(*size),
                             pure,
+                            simplify,
                         )?;
                         stack.pop();
                         if let Some(parent) = stack.last_mut() {
@@ -1035,7 +1198,7 @@ impl AigManager {
                         let pure = !conflicts_global
                             && !conflicts_local
                             && matches!(sort, Sort::BitVector(bits) if (1..=64).contains(bits));
-                        let node_id = self.push_dag_node(
+                        let node_id = self.push_interned_dag_node(
                             DagOp::Var {
                                 id: *var_id,
                                 name: name.clone(),
@@ -1043,6 +1206,7 @@ impl AigManager {
                             },
                             sort.clone(),
                             pure,
+                            simplify,
                         )?;
                         stack.pop();
                         if let Some(parent) = stack.last_mut() {
@@ -1052,6 +1216,62 @@ impl AigManager {
                             return Ok(node_id);
                         }
                         continue;
+                    }
+                    _ => {}
+                }
+            }
+
+            // A constant-condition `Ite` selects one branch. Wait for the
+            // live branch node, then skip the dead branch before interning it.
+            // If the live branch is not a 1..=64-bit BV (arrays/FP/wide terms
+            // keep the original Ite shape), replay the skipped branch.
+            if simplify && matches!(cur, SymExpr::Ite { .. }) {
+                let live_is_bv = |id: DagNodeId| {
+                    matches!(
+                        self.expr_dag.node(id).sort,
+                        Sort::BitVector(width) if (1..=64).contains(&width)
+                    )
+                };
+                match frame.ite_selected {
+                    Some(1) if frame.next_child == 2 => {
+                        if let Some(live) = frame.children[1] {
+                            if live_is_bv(live) {
+                                frame.ite_selected = None;
+                                frame.ite_result = Some(live);
+                                frame.next_child = u8::MAX;
+                            } else {
+                                frame.ite_selected = None;
+                            }
+                        }
+                    }
+                    Some(2) if frame.next_child == 3 => {
+                        if let Some(live) = frame.children[2] {
+                            if live_is_bv(live) {
+                                frame.ite_selected = None;
+                                frame.ite_result = Some(live);
+                                frame.next_child = u8::MAX;
+                            } else {
+                                // f is already in children[2]; traverse t now
+                                // and then complete the original Ite.
+                                frame.ite_selected = Some(4);
+                                frame.next_child = 1;
+                            }
+                        }
+                    }
+                    Some(4) if frame.children[1].is_some() && frame.children[2].is_some() => {
+                        frame.ite_selected = None;
+                        frame.next_child = u8::MAX;
+                    }
+                    None if frame.next_child == 1 => {
+                        if let Some(cond_id) = frame.children[0] {
+                            if let DagOp::Const { val, size: 1 } = self.expr_dag.node(cond_id).op {
+                                let selected = if val & 1 == 1 { 1 } else { 2 };
+                                frame.ite_selected = Some(selected);
+                                if selected == 2 {
+                                    frame.next_child = 2;
+                                }
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -1157,17 +1377,24 @@ impl AigManager {
                     depth: depth + 1,
                     next_child: 0,
                     children: [None, None, None, None],
+                    ite_selected: None,
+                    ite_result: None,
                 });
                 continue;
             }
 
             let done = stack.pop().expect("active frame");
-            let c0 = done.children[0];
-            let c1 = done.children[1];
-            let c2 = done.children[2];
-            let c3 = done.children[3];
-            let (op, sort, pure) = self.build_dag_node_fields(done.expr, c0, c1, c2, c3);
-            let node_id = self.push_dag_node(op, sort, pure)?;
+            let node_id = if let Some(live) = done.ite_result {
+                self.stats.word_rewrite_hits += 1;
+                live
+            } else {
+                let c0 = done.children[0];
+                let c1 = done.children[1];
+                let c2 = done.children[2];
+                let c3 = done.children[3];
+                let (op, sort, pure) = self.build_dag_node_fields(done.expr, c0, c1, c2, c3);
+                self.push_interned_dag_node(op, sort, pure, simplify)?
+            };
             if matches!(done.expr, SymExpr::ArraySelect { .. }) {
                 select_exprs.entry(node_id).or_insert(done.expr);
             }
@@ -1191,7 +1418,7 @@ impl AigManager {
         c3: Option<DagNodeId>,
     ) -> (DagOp, Sort, bool) {
         // A pure node is a 1-to-64-bit bitvector built only from pure nodes
-        // (`push_dag_node` asserts the sort half), so "both operands pure"
+        // (`push_new_canonical_node` asserts the sort half), so "both operands pure"
         // already says both are well-sorted scalars: only the conditions
         // purity of the operands cannot imply are checked here.
         let req0 = || c0.expect("operand 0 interned before parent");
@@ -1207,8 +1434,8 @@ impl AigManager {
             | SymExpr::Or(..)
             | SymExpr::Xor(..) => {
                 let (a, b) = (req0(), req1());
-                let na = &self.dag_nodes[a.0 as usize];
-                let nb = &self.dag_nodes[b.0 as usize];
+                let na = &self.expr_dag.node(a);
+                let nb = &self.expr_dag.node(b);
                 let w = sort_bit_width(&na.sort).max(sort_bit_width(&nb.sort));
                 let pure = na.is_pure_bv && nb.is_pure_bv;
                 (dag_bin_op(expr, a, b), Sort::BitVector(w), pure)
@@ -1220,28 +1447,28 @@ impl AigManager {
             | SymExpr::Lshr(..)
             | SymExpr::Ashr(..) => {
                 let (a, b) = (req0(), req1());
-                let na = &self.dag_nodes[a.0 as usize];
-                let nb = &self.dag_nodes[b.0 as usize];
+                let na = &self.expr_dag.node(a);
+                let nb = &self.expr_dag.node(b);
                 let pure = na.is_pure_bv && nb.is_pure_bv && na.sort == nb.sort;
                 (dag_bin_op(expr, a, b), na.sort.clone(), pure)
             }
             SymExpr::Eq(..) | SymExpr::Neq(..) | SymExpr::Ult(..) | SymExpr::Ule(..) => {
                 let (a, b) = (req0(), req1());
-                let na = &self.dag_nodes[a.0 as usize];
-                let nb = &self.dag_nodes[b.0 as usize];
+                let na = &self.expr_dag.node(a);
+                let nb = &self.expr_dag.node(b);
                 let pure = na.is_pure_bv && nb.is_pure_bv;
                 (dag_bin_op(expr, a, b), Sort::BitVector(1), pure)
             }
             SymExpr::Slt(..) | SymExpr::Sle(..) | SymExpr::Sgt(..) => {
                 let (a, b) = (req0(), req1());
-                let na = &self.dag_nodes[a.0 as usize];
-                let nb = &self.dag_nodes[b.0 as usize];
+                let na = &self.expr_dag.node(a);
+                let nb = &self.expr_dag.node(b);
                 let pure = na.is_pure_bv && nb.is_pure_bv && na.sort == nb.sort;
                 (dag_bin_op(expr, a, b), Sort::BitVector(1), pure)
             }
             SymExpr::FAdd(..) | SymExpr::FSub(..) | SymExpr::FMul(..) | SymExpr::FDiv(..) => {
                 let (a, b) = (req0(), req1());
-                let na = &self.dag_nodes[a.0 as usize];
+                let na = &self.expr_dag.node(a);
                 let sort = match &na.sort {
                     Sort::Float(w) | Sort::BitVector(w) => Sort::Float(*w),
                     Sort::Array { .. } => Sort::Float(0),
@@ -1254,7 +1481,7 @@ impl AigManager {
             }
             SymExpr::FNeg(..) | SymExpr::FAbs(..) | SymExpr::FSqrt(..) => {
                 let a = req0();
-                let na = &self.dag_nodes[a.0 as usize];
+                let na = &self.expr_dag.node(a);
                 let sort = match &na.sort {
                     Sort::Float(w) | Sort::BitVector(w) => Sort::Float(*w),
                     Sort::Array { .. } => Sort::Float(0),
@@ -1271,7 +1498,7 @@ impl AigManager {
                 let sort = if *flags {
                     Sort::BitVector(5)
                 } else {
-                    op.result_sort(&self.dag_nodes[a.0 as usize].sort)
+                    op.result_sort(&self.expr_dag.node(a).sort)
                 };
                 (
                     DagOp::FpEval {
@@ -1288,7 +1515,7 @@ impl AigManager {
             }
             SymExpr::FpBitcast { to_float, .. } => {
                 let a = req0();
-                let w = sort_bit_width(&self.dag_nodes[a.0 as usize].sort);
+                let w = sort_bit_width(&self.expr_dag.node(a).sort);
                 (
                     DagOp::FpBitcast(a, *to_float),
                     if *to_float {
@@ -1313,9 +1540,9 @@ impl AigManager {
             }
             SymExpr::Ite { .. } => {
                 let (cond, t, f) = (req0(), req1(), req2());
-                let nc = &self.dag_nodes[cond.0 as usize];
-                let nt = &self.dag_nodes[t.0 as usize];
-                let nf = &self.dag_nodes[f.0 as usize];
+                let nc = &self.expr_dag.node(cond);
+                let nt = &self.expr_dag.node(t);
+                let nf = &self.expr_dag.node(f);
                 // Lowering reads only a scalar's width, so a float branch
                 // next to a bit pattern needs no float label here.
                 let sort = if nt.sort == nf.sort {
@@ -1331,7 +1558,7 @@ impl AigManager {
             }
             SymExpr::Extract { lsb, size, .. } => {
                 let a = req0();
-                let na = &self.dag_nodes[a.0 as usize];
+                let na = &self.expr_dag.node(a);
                 let pure = na.is_pure_bv
                     && (1..=64).contains(size)
                     && lsb
@@ -1349,15 +1576,15 @@ impl AigManager {
             }
             SymExpr::Concat(..) => {
                 let (a, b) = (req0(), req1());
-                let na = &self.dag_nodes[a.0 as usize];
-                let nb = &self.dag_nodes[b.0 as usize];
+                let na = &self.expr_dag.node(a);
+                let nb = &self.expr_dag.node(b);
                 let sum = sort_bit_width(&na.sort).saturating_add(sort_bit_width(&nb.sort));
                 let pure = na.is_pure_bv && nb.is_pure_bv && (1..=64).contains(&sum);
                 (DagOp::Concat(a, b), Sort::BitVector(sum), pure)
             }
             SymExpr::ArraySelect { .. } => {
                 let (array, index) = (req0(), req1());
-                let na = &self.dag_nodes[array.0 as usize];
+                let na = &self.expr_dag.node(array);
                 let sort = match &na.sort {
                     Sort::Array { range, .. } => range.as_ref().clone(),
                     _ => Sort::BitVector(0),
@@ -1366,7 +1593,7 @@ impl AigManager {
             }
             SymExpr::ArrayStore { .. } => {
                 let (array, index, value) = (req0(), req1(), req2());
-                let na = &self.dag_nodes[array.0 as usize];
+                let na = &self.expr_dag.node(array);
                 (
                     DagOp::ArrayStore {
                         array,
@@ -1426,8 +1653,7 @@ impl AigManager {
         while let Some(frame) = stack.pop() {
             self.charge_walk_step(&mut phase2_steps, max_phase2_steps);
             if self.call_budget_exceeded.is_some() {
-                let width =
-                    sort_bit_width(&self.dag_nodes[root_id.0 as usize].sort).clamp(1, 64) as usize;
+                let width = sort_bit_width(&self.expr_dag.node(root_id).sort).clamp(1, 64) as usize;
                 return vec![AigLit::FALSE; width];
             }
 
@@ -1442,8 +1668,8 @@ impl AigManager {
                     }
 
                     let prior_unsupported = self.note_log.len();
-                    let node_sort = self.dag_nodes[id.0 as usize].sort.clone();
-                    let is_pure_bv = self.dag_nodes[id.0 as usize].is_pure_bv;
+                    let node_sort = self.expr_dag.node(id).sort.clone();
+                    let is_pure_bv = self.expr_dag.node(id).is_pure_bv;
 
                     // Top-of-node scalar/width guards matching prior recursive contract.
                     match &node_sort {
@@ -1479,7 +1705,7 @@ impl AigManager {
                     }
 
                     // Width-preserving modular affine normalization pilot (only after validation).
-                    let op = self.dag_nodes[id.0 as usize].op.clone();
+                    let op = self.expr_dag.node(id).op.clone();
                     if self.modular_affine_enabled
                         && is_pure_bv
                         && matches!(op, DagOp::Add(..) | DagOp::Sub(..) | DagOp::Mul(..))
@@ -1681,7 +1907,7 @@ impl AigManager {
         if let Some(entry) = self.dag_lowered.get(&root_id) {
             return entry.bits.clone();
         }
-        let width = sort_bit_width(&self.dag_nodes[root_id.0 as usize].sort).clamp(1, 64) as usize;
+        let width = sort_bit_width(&self.expr_dag.node(root_id).sort).clamp(1, 64) as usize;
         vec![AigLit::FALSE; width]
     }
 
@@ -1729,7 +1955,7 @@ impl AigManager {
         id: DagNodeId,
         select_exprs: &HashMap<DagNodeId, &SymExpr>,
     ) -> Vec<AigLit> {
-        let op = self.dag_nodes[id.0 as usize].op.clone();
+        let op = self.expr_dag.node(id).op.clone();
         let bits_of =
             |dag_lowered: &HashMap<DagNodeId, LoweredDagEntry>, child: DagNodeId| -> Vec<AigLit> {
                 dag_lowered
@@ -1757,8 +1983,8 @@ impl AigManager {
                         return self.fresh_bits(1);
                     }
                 }
-                let arr_sort = self.dag_nodes[array.0 as usize].sort.clone();
-                let idx_sort = self.dag_nodes[index.0 as usize].sort.clone();
+                let arr_sort = self.expr_dag.node(array).sort.clone();
+                let idx_sort = self.expr_dag.node(index).sort.clone();
                 match (&arr_sort, &idx_sort) {
                     (Sort::Array { domain, range }, idx_sort) => {
                         if !matches!(domain.as_ref(), Sort::BitVector(w) | Sort::Float(w) if (1..=64).contains(w))
@@ -1789,7 +2015,7 @@ impl AigManager {
                     }
                 }
                 let oracle_backed = matches!(
-                    &self.dag_nodes[array.0 as usize].op,
+                    &self.expr_dag.node(array).op,
                     DagOp::Var { name, .. } if name.starts_with("space_")
                 );
                 if !oracle_backed {
@@ -1806,14 +2032,14 @@ impl AigManager {
                     if let Some(bits) = self.array_select_map.get(sel) {
                         return bits.clone();
                     }
-                    let size = sort_bit_width(&self.dag_nodes[id.0 as usize].sort).clamp(1, 64);
+                    let size = sort_bit_width(&self.expr_dag.node(id).sort).clamp(1, 64);
                     let bits = self.fresh_bits(size as usize);
                     if self.call_budget_exceeded.is_none() {
                         self.array_select_map.insert(sel.clone(), bits.clone());
                     }
                     bits
                 } else {
-                    let size = sort_bit_width(&self.dag_nodes[id.0 as usize].sort).clamp(1, 64);
+                    let size = sort_bit_width(&self.expr_dag.node(id).sort).clamp(1, 64);
                     self.fresh_bits(size as usize)
                 }
             }
@@ -1955,14 +2181,14 @@ impl AigManager {
                     _ => ShiftKind::ArithmeticRight,
                 };
                 let a_bits = bits_of(&self.dag_lowered, a);
-                let b_width = sort_bit_width(&self.dag_nodes[b.0 as usize].sort);
+                let b_width = sort_bit_width(&self.expr_dag.node(b).sort);
                 if a_bits.len() != b_width as usize {
                     self.note_unsupported(format!(
                         "shift amount width {b_width} differs from value width {}",
                         a_bits.len()
                     ));
                     self.fresh_bits(a_bits.len().max(1))
-                } else if let DagOp::Const { val, size } = self.dag_nodes[b.0 as usize].op {
+                } else if let DagOp::Const { val, size } = self.expr_dag.node(b).op {
                     let amount = if size >= 64 {
                         val
                     } else {
@@ -2065,7 +2291,7 @@ impl AigManager {
                 let out_width = if flags {
                     5
                 } else {
-                    sort_bit_width(&self.dag_nodes[id.0 as usize].sort).clamp(1, 128) as usize
+                    sort_bit_width(&self.expr_dag.node(id).sort).clamp(1, 128) as usize
                 };
                 if mode.len() != 3
                     || op.operands() != 1 + usize::from(b.is_some()) + usize::from(c.is_some())
@@ -2124,7 +2350,7 @@ impl AigManager {
             }
             DagOp::FpBitcast(a, to_float) => {
                 let bits = bits_of(&self.dag_lowered, a);
-                let valid = match (&self.dag_nodes[a.0 as usize].sort, to_float) {
+                let valid = match (&self.expr_dag.node(a).sort, to_float) {
                     (Sort::BitVector(w), true) | (Sort::Float(w), false) => {
                         FloatLayout::from_width(*w).is_some()
                     }
@@ -2220,11 +2446,11 @@ impl AigManager {
     /// Returns `None` if the subtree exceeds term/op caps, or contains an
     /// unmodeled shape; never crosses a mixed-width zero-extension boundary.
     fn try_extract_modular_affine(&self, root_id: DagNodeId) -> Option<ExtractedAffine> {
-        let root_node = &self.dag_nodes[root_id.0 as usize];
+        let root_node = &self.expr_dag.node(root_id);
         if !root_node.is_pure_bv {
             return None;
         }
-        // Pure means a 1-to-64-bit bitvector (`push_dag_node` asserts it), and
+        // Pure means a 1-to-64-bit bitvector (`push_new_canonical_node` asserts it), and
         // every node below a pure node is pure: the walk never meets a sort it
         // has to check again.
         let Sort::BitVector(width) = root_node.sort else {
@@ -2254,7 +2480,7 @@ impl AigManager {
                 continue;
             }
 
-            let node = &self.dag_nodes[id.0 as usize];
+            let node = &self.expr_dag.node(id);
             let node_width = sort_bit_width(&node.sort);
             match &node.op {
                 DagOp::Const { val, size } => {
@@ -2275,8 +2501,8 @@ impl AigManager {
                     continue;
                 }
                 DagOp::Mul(a, b) if node_width == width => {
-                    let na = &self.dag_nodes[a.0 as usize];
-                    let nb = &self.dag_nodes[b.0 as usize];
+                    let na = &self.expr_dag.node(*a);
+                    let nb = &self.expr_dag.node(*b);
                     match (&na.op, &nb.op) {
                         (DagOp::Const { val, size }, _) => {
                             let k = (*val & bitvector_mask(*size)) & mask;
@@ -2328,7 +2554,7 @@ impl AigManager {
             if seen.len() > MAX_AFFINE_OPS {
                 return None;
             }
-            match &self.dag_nodes[drop_id.0 as usize].op {
+            match &self.expr_dag.node(drop_id).op {
                 DagOp::Var {
                     id: var_id, sort, ..
                 } => cancelled_vars.push((*var_id, sort.clone())),
@@ -2557,6 +2783,161 @@ fn const_to_bits(val: u64, size: u32) -> Vec<AigLit> {
             }
         })
         .collect()
+}
+
+fn dag_child_at(op: &DagOp, index: u8) -> Option<DagNodeId> {
+    match op {
+        DagOp::Const { .. } | DagOp::Var { .. } => None,
+        DagOp::Add(a, b)
+        | DagOp::Sub(a, b)
+        | DagOp::Mul(a, b)
+        | DagOp::Udiv(a, b)
+        | DagOp::Urem(a, b)
+        | DagOp::Sdiv(a, b)
+        | DagOp::Srem(a, b)
+        | DagOp::Smod(a, b)
+        | DagOp::And(a, b)
+        | DagOp::Or(a, b)
+        | DagOp::Xor(a, b)
+        | DagOp::Shl(a, b)
+        | DagOp::Lshr(a, b)
+        | DagOp::Ashr(a, b)
+        | DagOp::Eq(a, b)
+        | DagOp::Neq(a, b)
+        | DagOp::Ult(a, b)
+        | DagOp::Ule(a, b)
+        | DagOp::Slt(a, b)
+        | DagOp::Sle(a, b)
+        | DagOp::Sgt(a, b)
+        | DagOp::FAdd(a, b)
+        | DagOp::FSub(a, b)
+        | DagOp::FMul(a, b)
+        | DagOp::FDiv(a, b)
+        | DagOp::FEq(a, b)
+        | DagOp::FNeq(a, b)
+        | DagOp::FLt(a, b)
+        | DagOp::FLe(a, b)
+        | DagOp::Concat(a, b)
+        | DagOp::ArraySelect { array: a, index: b } => match index {
+            0 => Some(*a),
+            1 => Some(*b),
+            _ => None,
+        },
+        DagOp::FNeg(a)
+        | DagOp::FAbs(a)
+        | DagOp::FSqrt(a)
+        | DagOp::FIsNan(a)
+        | DagOp::FConvert(a, _)
+        | DagOp::FpBitcast(a, _)
+        | DagOp::Extract { expr: a, .. } => (index == 0).then_some(*a),
+        DagOp::FpEval { mode, a, b, c, .. } => match index {
+            0 => Some(*mode),
+            1 => Some(*a),
+            2 => b.as_ref().copied(),
+            3 => c.as_ref().copied(),
+            _ => None,
+        },
+        DagOp::Ite { cond, t, f } => match index {
+            0 => Some(*cond),
+            1 => Some(*t),
+            2 => Some(*f),
+            _ => None,
+        },
+        DagOp::ArrayStore {
+            array,
+            index: idx,
+            value,
+        } => match index {
+            0 => Some(*array),
+            1 => Some(*idx),
+            2 => Some(*value),
+            _ => None,
+        },
+    }
+}
+
+fn build_sym_from_dag(op: DagOp, mut kids: [Option<Box<SymExpr>>; 4]) -> Option<SymExpr> {
+    let take = |kids: &mut [Option<Box<SymExpr>>; 4], index: usize| kids[index].take();
+    Some(match op {
+        DagOp::Const { val, size } => SymExpr::Const { val, size },
+        DagOp::Var { id, name, sort } => SymExpr::Var { id, name, sort },
+        DagOp::Add(..) => SymExpr::Add(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Sub(..) => SymExpr::Sub(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Mul(..) => SymExpr::Mul(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Udiv(..) => SymExpr::Udiv(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Urem(..) => SymExpr::Urem(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Sdiv(..) => SymExpr::Sdiv(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Srem(..) => SymExpr::Srem(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Smod(..) => SymExpr::Smod(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::And(..) => SymExpr::And(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Or(..) => SymExpr::Or(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Xor(..) => SymExpr::Xor(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Shl(..) => SymExpr::Shl(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Lshr(..) => SymExpr::Lshr(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Ashr(..) => SymExpr::Ashr(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Eq(..) => SymExpr::Eq(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Neq(..) => SymExpr::Neq(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Ult(..) => SymExpr::Ult(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Ule(..) => SymExpr::Ule(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Slt(..) => SymExpr::Slt(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Sle(..) => SymExpr::Sle(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::Sgt(..) => SymExpr::Sgt(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::FAdd(..) => SymExpr::FAdd(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::FSub(..) => SymExpr::FSub(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::FMul(..) => SymExpr::FMul(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::FDiv(..) => SymExpr::FDiv(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::FNeg(..) => SymExpr::FNeg(take(&mut kids, 0)?),
+        DagOp::FAbs(..) => SymExpr::FAbs(take(&mut kids, 0)?),
+        DagOp::FSqrt(..) => SymExpr::FSqrt(take(&mut kids, 0)?),
+        DagOp::FEq(..) => SymExpr::FEq(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::FNeq(..) => SymExpr::FNeq(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::FLt(..) => SymExpr::FLt(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::FLe(..) => SymExpr::FLe(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::FIsNan(..) => SymExpr::FIsNan(take(&mut kids, 0)?),
+        DagOp::FConvert(_, conversion) => SymExpr::FConvert {
+            expr: take(&mut kids, 0)?,
+            conversion,
+        },
+        DagOp::FpBitcast(_, to_float) => SymExpr::FpBitcast {
+            expr: take(&mut kids, 0)?,
+            to_float,
+        },
+        DagOp::FpEval {
+            op,
+            mode: _,
+            a: _,
+            b: _,
+            c: _,
+            flags,
+        } => SymExpr::FpEval {
+            op,
+            mode: take(&mut kids, 0)?,
+            a: take(&mut kids, 1)?,
+            b: take(&mut kids, 2),
+            c: take(&mut kids, 3),
+            flags,
+        },
+        DagOp::Ite { .. } => SymExpr::Ite {
+            cond: take(&mut kids, 0)?,
+            t: take(&mut kids, 1)?,
+            f: take(&mut kids, 2)?,
+        },
+        DagOp::Extract { lsb, size, .. } => SymExpr::Extract {
+            expr: take(&mut kids, 0)?,
+            lsb,
+            size,
+        },
+        DagOp::Concat(..) => SymExpr::Concat(take(&mut kids, 0)?, take(&mut kids, 1)?),
+        DagOp::ArraySelect { .. } => SymExpr::ArraySelect {
+            array: take(&mut kids, 0)?,
+            index: take(&mut kids, 1)?,
+        },
+        DagOp::ArrayStore { .. } => SymExpr::ArrayStore {
+            array: take(&mut kids, 0)?,
+            index: take(&mut kids, 1)?,
+            value: take(&mut kids, 2)?,
+        },
+    })
 }
 
 fn dag_bin_op(expr: &SymExpr, a: DagNodeId, b: DagNodeId) -> DagOp {
@@ -2857,7 +3238,7 @@ mod tests {
     fn extract(expr: &SymExpr) -> Option<ExtractedAffine> {
         let mut aig = AigManager::new();
         let root = aig
-            .intern_expr_iterative(expr, &mut HashMap::new())
+            .intern_expr_iterative_mode(expr, &mut HashMap::new(), false)
             .expect("within the default budget");
         aig.try_extract_modular_affine(root)
     }

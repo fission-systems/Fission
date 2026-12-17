@@ -1,6 +1,7 @@
 //! Word-level bitvector simplification before AIG lowering.
 use std::collections::HashMap;
 
+use fission_solver::aig::AigManager;
 use fission_solver::simplify::simplify_expr;
 use fission_solver::{ModelValue, SatResult, Solver, SymExpr};
 
@@ -510,6 +511,7 @@ fn deep_expression_shapes_stay_within_the_small_stack_budget() {
                     size: 8,
                 };
             }
+            assert_eq!(simplify_expr(&deep_extract), v);
             let mut solver = Solver::new();
             solver.assert(SymExpr::Eq(Box::new(deep_extract), Box::new(v)));
             assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
@@ -539,16 +541,22 @@ fn deep_expression_shapes_stay_within_the_small_stack_budget() {
                     f: Box::new(SymExpr::Const { val: 0, size: 1 }),
                 };
             }
+            assert_eq!(simplify_expr(&deep_ite).get_bit_width(), 1);
             let mut solver = Solver::new();
             solver.assert(deep_ite);
             assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
 
             // A deep chain under a top-level rewrite candidate: the depth stop
             // must abort the whole rewrite without cloning or comparing it.
-            let mut deep_add = SymExpr::new_var("w", 8);
+            let w = SymExpr::new_var("w", 8);
+            let mut deep_add = w.clone();
             for _ in 0..1800 {
                 deep_add = SymExpr::Add(Box::new(deep_add), Box::new(SymExpr::new_const(1, 8)));
             }
+            assert_eq!(
+                simplify_expr(&deep_add),
+                SymExpr::Add(Box::new(w), Box::new(SymExpr::new_const(1800 & 0xff, 8)))
+            );
             let wrapped = SymExpr::And(
                 Box::new(SymExpr::Eq(
                     Box::new(deep_add),
@@ -563,6 +571,99 @@ fn deep_expression_shapes_stay_within_the_small_stack_budget() {
         .expect("spawn small-stack thread")
         .join()
         .expect("deep simplification must stay within the rewrite budget");
+}
+
+#[test]
+fn persistent_dag_reuses_canonical_rewrites_across_lowerings() {
+    let x = SymExpr::new_var("x", 4);
+    let expr = SymExpr::Add(
+        Box::new(SymExpr::Add(Box::new(x.clone()), Box::new(c(5, 4)))),
+        Box::new(c(3, 4)),
+    );
+    let canonical = SymExpr::Add(Box::new(x), Box::new(c(8, 4)));
+
+    let mut aig = AigManager::new();
+    let first = aig.lower_expr(&expr);
+    assert_eq!(first.len(), 4);
+    let stats = aig.lowering_stats();
+    assert!(stats.word_rewrite_hits > 0);
+    let nodes = aig.dag_node_count();
+    let unique = stats.unique_subexpressions;
+    let rewrites = stats.word_rewrite_hits;
+    let hits = stats.dag_cache_hits;
+
+    let second = aig.lower_expr(&expr);
+    assert_eq!(second, first);
+    let stats = aig.lowering_stats();
+    assert_eq!(aig.dag_node_count(), nodes);
+    assert_eq!(stats.unique_subexpressions, unique);
+    assert_eq!(
+        stats.word_rewrite_hits, rewrites,
+        "the cached raw alias must skip the rule on a second lowering"
+    );
+    assert!(stats.dag_cache_hits > hits);
+
+    // The canonical result is already in the same DAG; lowering it directly
+    // adds no node and runs no rule.
+    let before = aig.lowering_stats();
+    let canonical_bits = aig.lower_expr(&canonical);
+    assert_eq!(canonical_bits, first);
+    let after = aig.lowering_stats();
+    assert_eq!(aig.dag_node_count(), nodes);
+    assert_eq!(after.unique_subexpressions, before.unique_subexpressions);
+    assert_eq!(after.word_rewrite_hits, before.word_rewrite_hits);
+}
+
+#[test]
+fn a_literal_constant_ite_skips_dead_branch_interning() {
+    let x = SymExpr::new_var("x", 8);
+    let y = SymExpr::new_var("y", 8);
+    let live = SymExpr::Eq(
+        Box::new(SymExpr::Add(Box::new(x.clone()), Box::new(c(1, 8)))),
+        Box::new(c(3, 8)),
+    );
+    let mut dead = y;
+    for i in 0..64 {
+        dead = SymExpr::Xor(
+            Box::new(SymExpr::Add(Box::new(dead), Box::new(c(i, 8)))),
+            Box::new(x.clone()),
+        );
+    }
+    let dead = SymExpr::Eq(Box::new(dead), Box::new(c(7, 8)));
+    let ite = SymExpr::Ite {
+        cond: Box::new(SymExpr::Const { val: 1, size: 1 }),
+        t: Box::new(live.clone()),
+        f: Box::new(dead.clone()),
+    };
+
+    let mut with_ite = AigManager::new();
+    let ite_bits = with_ite.lower_expr(&ite);
+    let mut plain = AigManager::new();
+    let live_bits = plain.lower_expr(&live);
+    assert_eq!(ite_bits, live_bits);
+    assert_eq!(
+        with_ite.dag_node_count(),
+        plain.dag_node_count() + 1,
+        "only the constant condition node is extra; the dead branch must not be interned"
+    );
+    assert!(with_ite.lowering_stats().word_rewrite_hits > 0);
+
+    // A condition that simplifies to a constant also selects the live branch
+    // without interning the dead branch.
+    let p = SymExpr::new_var("p", 1);
+    let simplified_cond_ite = SymExpr::Ite {
+        cond: Box::new(SymExpr::Xor(Box::new(p.clone()), Box::new(p))),
+        t: Box::new(dead),
+        f: Box::new(live),
+    };
+    let mut with_simplified_cond = AigManager::new();
+    let simplified_cond_bits = with_simplified_cond.lower_expr(&simplified_cond_ite);
+    assert_eq!(simplified_cond_bits, live_bits);
+    assert_eq!(
+        with_simplified_cond.dag_node_count(),
+        plain.dag_node_count() + 2,
+        "the condition variable and folded false constant are extra; the dead branch is not interned"
+    );
 }
 
 #[test]
@@ -602,5 +703,18 @@ fn simplified_expressions_reach_aig_lowering() {
         simplified.bv_theory().aig.node_count(),
         plain.bv_theory().aig.node_count(),
         "a constant-condition ite must lower only its live branch"
+    );
+    assert_eq!(
+        simplified.bv_theory().aig.dag_node_count(),
+        plain.bv_theory().aig.dag_node_count() + 1,
+        "only the condition constant node is extra; the dead branch is not interned"
+    );
+    assert!(
+        simplified
+            .bv_theory()
+            .aig
+            .lowering_stats()
+            .word_rewrite_hits
+            > 0
     );
 }
