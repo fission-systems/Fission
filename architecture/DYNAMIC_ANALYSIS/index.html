@@ -1965,10 +1965,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#current-limits" class="md-nav__link">
+  <a href="#current-behavior-and-limits" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Current limits
+        Current behavior and limits
       
     </span>
   </a>
@@ -2327,16 +2327,57 @@ uses the pointer's bit width as its address width and 8 bits for each byte.</p>
 </span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">    </span><span class="o">..</span><span class="p">.</span>
 </span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="p">}</span>
 </span></code></pre></div>
-<h3 id="current-limits">Current limits<a class="headerlink" href="#current-limits" title="Permanent link">&para;</a></h3>
+<h3 id="current-behavior-and-limits">Current behavior and limits<a class="headerlink" href="#current-behavior-and-limits" title="Permanent link">&para;</a></h3>
 <ul>
-<li>The solver model is extracted for each state in <code>solve_inputs</code>/<code>report</code>;
-  the alternate fork's concrete register/memory values are not rewritten from
-  that model and the solved input is not replayed.</li>
+<li><code>SimulationManager</code> solves each feasible fork and replays it from the
+  pre-step checkpoint with the solver model's input bytes installed (shadow is
+  preserved and Linux/Windows read paths apply replay overrides). If replay
+  does not stop at the same branch side/target, the forced-PC state is marked
+  unverified, parked in <code>unverified</code>, and never explored or reported as
+  <code>found</code>; <code>replay_fallbacks</code>/<code>reasons</code> count the event. Emulator run errors
+  are parked in <code>errored</code>, not <code>deadended</code>.</li>
+<li><code>SymbolicAddressPolicy</code> (default <code>Concretize { max_targets: 16 }</code>) handles
+  symbolic LOAD/STORE addresses by enumerating bounded solver candidates and
+  building ITE memory expressions; too many candidates fall back to the
+  concrete address. A symbolic-pointer STORE is planned before the concrete
+  write (the old bytes off each target are read then) and models every
+  feasible target or none. The fallback records no <code>pointer == concrete</code>
+  constraint: a fork whose replay misses its target stays unverified.
+  Symbolic indirect branch/call/return targets use the same bound and fork
+  into every enumerated target.</li>
+<li>The symbolic shadow keeps a value's whole expression on each of its bytes
+  (a widening writes the widened value, at the output's width); a LOAD of up
+  to eight bytes, SUBPIECE or PIECE builds the slice or join it reads
+  (<code>Extract</code>/<code>Concat</code>), and a shift count wider than the value saturates at
+  the value's width. A byte's slice is found from its place in the run of
+  bytes sharing its node, counted modulo the value's size. The interpreter
+  keeps that place right: a copy, store or load that would land a value's
+  bytes out of phase with a run of the same node next to them (<code>AH</code> out of
+  RAX, <code>movdqu xmm0, [m+4]</code>, two stores of one value four bytes apart)
+  writes them as 8-bit slices, an aligned move (<code>mov rcx, rax</code>) keeps the
+  node, and a run right after an op's output or a store's target that the
+  write moved gets the slices it had (<code>mov al, 5</code>, then <code>AH</code>). A symbolic
+  pointer or branch target is the operand's whole value, built from its
+  bytes, not byte 0's node. A run is counted back at most 64 bytes, so the
+  interpreter never lets one grow longer (a block of one value is sliced
+  past that). Not covered: writes made outside an op's output (HLE calls,
+  syscalls, the x87 status word) do not fix the run after them.</li>
+<li>String HLE (<code>strcmp</code>, <code>strncmp</code>, <code>memcmp</code>, <code>strlen</code>) builds symbolic return
+  expressions when shadow is present; <code>strcpy</code>/<code>strcat</code>/<code>memcpy</code> already copy
+  per-byte shadow.</li>
 <li><code>Unknown</code> paths are not explored, so unsupported operations or budgets can
   leave a path <code>undecided</code> rather than reached.</li>
-<li>Symbolic semantics still live in <code>fission-emulator</code>: only the operations
-  wired into <code>interp.rs</code>/<code>shadow_ops.rs</code> propagate expressions, and HLE calls
-  are concrete except for the explicit stdin marking paths.</li>
+<li>Symbolic semantics still live in <code>fission-emulator</code>: operations not wired
+  into <code>interp.rs</code>/<code>shadow_ops.rs</code> propagate concretely, and most HLE calls
+  other than the ones above remain concrete. Full static veritesting and
+  disk-backed state spilling are not implemented: <code>StateMerger</code> merges only
+  states whose complete guest checkpoints compare equal (opaque OS snapshots
+  are excluded unless shared or explicitly certified by
+  <code>OsEnvironment::concolic_states_equal</code>; merged states invalidate linear
+  branch history), <code>Veritesting</code> is a bounded eager-merge experiment whose
+  <code>max_steps</code> bounds merge rounds, <code>LengthLimiter</code> enforces a hard per-path
+  instruction budget classified from <code>RunOutcome</code> (<code>length_limited</code> /
+  <code>budget_limited</code>), and <code>Spiller</code> is an in-memory active-state cap.</li>
 </ul>
 
 

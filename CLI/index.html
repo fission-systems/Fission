@@ -3504,7 +3504,18 @@ the input values that drive execution down it:</p>
 <p>Inputs are named <code>stdin_&lt;address&gt;</code> after the buffer byte they were read into,
 in read order; <code>inputs: null</code> means the solver found the path unsatisfiable or
 could not decide. <code>--sym-max-steps</code> bounds the rounds (default 64); at most 64
-states are listed, and the rest are counted in <code>omitted</code>.</p>
+states are listed, and the rest are counted in <code>omitted</code>. The report also
+carries <code>reasons</code> (outcome/failure counters such as <code>solver_unknown</code> or
+<code>replay_fallback</code>) and <code>replay_successes</code> / <code>replay_fallbacks</code> when non-zero.
+Forks whose solver model could not be replayed are parked in the <code>unverified</code>
+stash and listed under <code>unverified</code> (when present); they are never reported
+as <code>found</code>. Run failures are parked in <code>errored</code>, not <code>deadended</code>.</p>
+<p>Additional symbolic inputs for <code>--sym-explore</code>:</p>
+<ul>
+<li><code>--sym-argv</code>: Linux ELF <code>argv[1..]</code> strings are symbolic.</li>
+<li><code>--sym-range ADDR:SIZE</code> (repeatable): mark a guest memory range symbolic,
+  for example a loaded file buffer at a known address.</li>
+</ul>
 <h3 id="time-travel-and-snapshots">Time travel and snapshots<a class="headerlink" href="#time-travel-and-snapshots" title="Permanent link">&para;</a></h3>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-38-1"><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./guest.elf<span class="w"> </span>--ttd-record<span class="w"> </span><span class="m">1</span><span class="w"> </span>--ttd-seek<span class="w"> </span><span class="m">8</span><span class="w"> </span>--ttd-read<span class="w"> </span>0x400078:4<span class="w"> </span>--json
 </span><span id="__span-38-2"><a id="__codelineno-38-2" name="__codelineno-38-2" href="#__codelineno-38-2"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./guest.elf<span class="w"> </span>--snapshot-at<span class="w"> </span>0x401000<span class="w"> </span>--snapshot-out<span class="w"> </span>at_main.snapshot
