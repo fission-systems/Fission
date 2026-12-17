@@ -17,6 +17,7 @@
 //! and the two programs' behavior is compared (see `semantic_fuzz`, ADR 0026).
 
 mod cleanup;
+mod lifecycle;
 mod preflight;
 mod remote;
 mod semantic_fuzz;
@@ -31,6 +32,10 @@ usage: cargo xtask preflight [--fast] [--full] [--debug | --release] [--base REF
        cargo xtask remote [--os linux|macos|windows] [--artifact PATH]... [--keep]
                           [--] <cargo arguments...>
        cargo xtask semantic-fuzz <run|reproduce|minimize|report|self-test> [...]
+       cargo xtask setup <check|plan>
+       cargo xtask changelog <render|check> --data FILE --version TAG
+       cargo xtask pgo plan --out NEW_DIR [--jobs N]
+       cargo xtask ci check
 
 preflight:
 
@@ -82,6 +87,10 @@ that is not one of them (or after `--`) is cargo's.
   cargo xtask remote nextest run -p fission-pcode
   cargo xtask remote --os windows -- check -p fission-cli
 
+setup / changelog / pgo / ci:
+Check developer tools, render offline release notes, plan native PGO stages,
+and run bounded lifecycle tooling tests. No install, build or publication.
+
 semantic-fuzz:
 End-to-end semantic differential testing with Csmith (Linux). See
 `cargo xtask semantic-fuzz help` and docs/SEMANTIC_FUZZ.md.";
@@ -89,6 +98,7 @@ End-to-end semantic differential testing with Csmith (Linux). See
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some(task @ ("setup" | "changelog" | "pgo" | "ci")) => lifecycle::run(task, &args[1..]),
         Some("preflight") => match preflight::Options::parse(&args[1..]) {
             Ok(options) => preflight::run(&options),
             Err(message) => {
