@@ -919,10 +919,13 @@ gap covers, not by effort.
 - An incremental script reuses one `Solver` across consecutive checks when the
   next check's assertion list is an extension (prefix) of the previous one and
   every previously declared symbol is unchanged; appended assertions,
-  repeated checks and `check-sat-assuming` keep learned clauses and lowered
-  AIG/CNF warm. Any other change (a `pop` shrink, replace, reset, or an extra
-  get-value/assignment/helper/split assertion added by a check) starts a fresh
-  `Solver` from the check's complete problem. Measured on the synthetic
+  repeated checks and a check-sat-assuming that extends the base keep learned
+  clauses and lowered AIG/CNF warm. Any other change (a `pop` shrink, replace,
+  reset, an extra get-value/assignment/helper/split assertion added by a
+  check, or a check with assumptions — whose temporary array-theory state must
+  not carry forward) starts a fresh `Solver` from the check's complete problem.
+  Arithmetic atoms on a reused Solver are looked up by variable identity in its
+  node table instead of being registered again each check. Measured on the synthetic
   `smtlib_run_script_incremental_30_checks` throughput case (same machine,
   `quick-release`, alternating A/B/A/B/A/B): p50 1.40-1.44 ms for the
   30-check script with a fresh solver per check vs 0.163-0.165 ms reused,

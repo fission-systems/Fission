@@ -368,6 +368,36 @@ fn unsat_cores_work_over_arithmetic() {
 }
 
 #[test]
+fn repeated_arithmetic_checks_reuse_the_atom_nodes() {
+    use fission_solver::arith::check_sat;
+    use fission_solver::smtlib::parse_script;
+    use fission_solver::{SatResult, Solver};
+    let script = parse_script(
+        "(declare-const x Int)(declare-const y Int)(assert (= x 5))(assert (>= y x))(check-sat)",
+    )
+    .unwrap();
+    let mut solver = Solver::new();
+    for var in script.declarations.values() {
+        solver.register_node(var.clone());
+    }
+    for assertion in &script.assertions {
+        solver.assert(assertion.clone());
+    }
+    let first = check_sat(&mut solver, &script.arith, &[]);
+    assert_eq!(first.result, SatResult::Sat);
+    let nodes = solver.nodes().len();
+    for _ in 0..20 {
+        let outcome = check_sat(&mut solver, &script.arith, &[]);
+        assert_eq!(outcome.result, SatResult::Sat);
+        assert_eq!(
+            solver.nodes().len(),
+            nodes,
+            "a repeated arithmetic check must not register its atoms again"
+        );
+    }
+}
+
+#[test]
 fn a_script_read_without_the_runner_is_decided_with_the_arith_checker() {
     use fission_solver::arith::check_sat;
     use fission_solver::smtlib::parse_script;

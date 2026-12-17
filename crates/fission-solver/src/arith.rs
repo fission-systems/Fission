@@ -1810,10 +1810,35 @@ fn check_sat_rounds(
         };
     }
     let mut atoms = problem.atoms.clone();
-    let mut ids: Vec<SymNodeId> = atoms
+    // A solver reused across checks already holds node entries for these atom
+    // variables: register each once, not once per check, or the node table and
+    // model extraction grow with every repeated check.
+    let mut known: HashMap<u32, SymNodeId> = solver
+        .nodes()
         .iter()
-        .map(|atom| solver.register_node(atom.var.clone()))
+        .filter_map(|(&node_id, expr)| match expr {
+            SymExpr::Var { id, .. } => Some((*id, node_id)),
+            _ => None,
+        })
         .collect();
+    let mut ids: Vec<SymNodeId> = Vec::with_capacity(atoms.len());
+    for atom in &atoms {
+        let existing = match &atom.var {
+            SymExpr::Var { id, .. } => known.get(id).copied(),
+            _ => None,
+        };
+        let node_id = match existing {
+            Some(node_id) => node_id,
+            None => {
+                let node_id = solver.register_node(atom.var.clone());
+                if let SymExpr::Var { id, .. } = &atom.var {
+                    known.insert(*id, node_id);
+                }
+                node_id
+            }
+        };
+        ids.push(node_id);
+    }
     let mut hooked = 0;
     let mut fractional_rounds = 0usize;
     for _ in 0..MAX_ROUNDS {

@@ -24,6 +24,16 @@ use crate::{SatResult, Solver};
 
 /// The responses of a script, one per command that prints.
 pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
+    run_script_inner(text).map(|(out, _stats)| out)
+}
+
+/// How often a check actually reused the previous check's solver.
+#[derive(Default)]
+struct RunStats {
+    reused_checks: usize,
+}
+
+fn run_script_inner(text: &str) -> Result<(Vec<String>, RunStats), ReadError> {
     let script = parse_incremental_script(text)?;
     // The values a check is asked for: each `get-value` term after it, until
     // the next check or a change of the assertion stack, becomes a fresh
@@ -62,6 +72,7 @@ pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
     let mut cached_declarations: BTreeMap<String, (SymNodeId, SymExpr)> = BTreeMap::new();
     let mut cached_assertions: Vec<SymExpr> = Vec::new();
     let mut can_reuse = false;
+    let mut stats = RunStats::default();
     for (at, step) in script.steps.iter().enumerate() {
         match step {
             Step::Check(index) => {
@@ -74,7 +85,9 @@ pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
                     && cached_declarations.iter().all(|(name, (_, var))| {
                         check.declarations.get(name) == Some(var)
                     });
-                if !extendable {
+                if extendable {
+                    stats.reused_checks += 1;
+                } else {
                     solver = Solver::new();
                     cached_declarations.clear();
                     cached_assertions.clear();
@@ -137,6 +150,7 @@ pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
                 // solver.
                 can_reuse = slots_here.is_empty()
                     && !has_assignment
+                    && check.assumptions.is_empty()
                     && solver.assertions().len() == cached_assertions.len();
                 last = Some(Last {
                     verdict,
@@ -220,7 +234,7 @@ pub fn run_script(text: &str) -> Result<Vec<String>, ReadError> {
             }
         }
     }
-    Ok(out)
+    Ok((out, stats))
 }
 
 struct Last {
@@ -578,4 +592,61 @@ fn get_assignment(last: &Last, solver: &Solver) -> String {
         pairs.push(format!("({name} {value})"));
     }
     format!("({})", pairs.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_with_stats(text: &str) -> (Vec<String>, RunStats) {
+        run_script_inner(text).unwrap_or_else(|e| panic!("{e}\n{text}"))
+    }
+
+    #[test]
+    fn repeated_checks_reuse_the_backend() {
+        let (out, stats) =
+            run_with_stats("(declare-const p Bool)(assert p)(check-sat)(check-sat)(check-sat)");
+        assert_eq!(out, ["sat", "sat", "sat"]);
+        assert_eq!(stats.reused_checks, 2);
+    }
+
+    #[test]
+    fn assumption_checks_start_the_next_check_fresh() {
+        let (out, stats) = run_with_stats(
+            "(declare-const p Bool)(assert p)
+             (check-sat)(check-sat-assuming (p))(check-sat)",
+        );
+        assert_eq!(out, ["sat", "sat", "sat"]);
+        // The middle check reused the base Solver, then made temporary
+        // assumption state; the last check must start a fresh Solver.
+        assert_eq!(stats.reused_checks, 1);
+    }
+
+    #[test]
+    fn shrinking_and_model_queries_start_the_next_check_fresh() {
+        let (out, stats) = run_with_stats(
+            "(declare-const p Bool)
+             (push)(assert p)(check-sat)(pop)(check-sat)(check-sat)",
+        );
+        assert_eq!(out, ["sat", "sat", "sat"]);
+        assert_eq!(stats.reused_checks, 1);
+
+        let (out, stats) = run_with_stats(
+            "(declare-const p Bool)(assert p)(check-sat)(get-value (p))(check-sat)(check-sat)",
+        );
+        assert_eq!(out, ["sat", "((p true))", "sat", "sat"]);
+        assert_eq!(stats.reused_checks, 1);
+    }
+
+    #[test]
+    fn array_assumption_checks_do_not_share_the_backend() {
+        let (out, stats) = run_with_stats(
+            "(declare-const m (Array (_ BitVec 1) (_ BitVec 8)))
+             (check-sat-assuming ((= (select m #b0) #x01)))
+             (check-sat-assuming ((= (select m #b1) #x02)))
+             (check-sat)",
+        );
+        assert_eq!(out, ["sat", "sat", "sat"]);
+        assert_eq!(stats.reused_checks, 0);
+    }
 }

@@ -311,6 +311,38 @@ fn repeated_and_extended_checks_keep_their_verdicts_when_the_solver_is_reused() 
 }
 
 #[test]
+fn reused_checks_isolate_assumptions_and_keep_models_current() {
+    let out = run_script(
+        "(declare-const x (_ BitVec 8))
+         (assert (bvult x #x10))
+         (check-sat)
+         (check-sat-assuming ((bvugt x #x20)))
+         (check-sat)
+         (push)
+         (declare-const y (_ BitVec 8))
+         (assert (= x y))
+         (assert (= y #x05))
+         (check-sat)
+         (get-value (x y))
+         (pop)
+         (assert (bvugt x #x00))
+         (declare-const y (_ BitVec 8))
+         (assert (= x y))
+         (assert (= y #x07))
+         (check-sat)
+         (get-value (x y))",
+    )
+    .unwrap();
+    assert_eq!(out[0], "sat");
+    assert_eq!(out[1], "unsat");
+    assert_eq!(out[2], "sat");
+    assert_eq!(out[3], "sat");
+    assert_eq!(out[4], "((x #x05)\n (y #x05))");
+    assert_eq!(out[5], "sat");
+    assert_eq!(out[6], "((x #x07)\n (y #x07))");
+}
+
+#[test]
 fn what_is_refused_is_refused_with_a_reason() {
     assert_eq!(refused("(pop)"), "pop below the base level");
     assert_eq!(refused("(push)(pop 2)"), "pop below the base level");
@@ -621,6 +653,10 @@ fn random_incremental_scripts_agree_with_z3() {
             })
             .collect();
         assert_eq!(got, expected, "case {case}:\n{text}");
+        // The public runner may reuse a Solver between extending checks; it
+        // must answer the same sequence as one fresh Solver per check.
+        let reused = run_script(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(reused, got, "reused case {case}:\n{text}");
         sat += got.iter().filter(|v| *v == "sat").count();
         unsat += got.iter().filter(|v| *v == "unsat").count();
     }
