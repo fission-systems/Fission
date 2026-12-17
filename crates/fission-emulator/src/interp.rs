@@ -1669,6 +1669,28 @@ impl Emulator {
                 }
             })
             .collect();
+        // A run of one value's bytes that crosses the end of what this op
+        // writes is split into byte slices now, while the bytes it counts
+        // back over are still there.
+        if let Some(out) = op.output.as_ref().filter(|o| !o.is_constant) {
+            crate::shadow_ops::split_run_crossing_end(
+                self,
+                out.space_id,
+                out.offset,
+                u64::from(out.size),
+            );
+        }
+        if op.opcode == PcodeOpcode::Store && op.inputs.len() >= 3 {
+            let mem_sp = op.inputs[0].constant_val as u64;
+            let size = u64::from(op.inputs[2].size);
+            let concrete = values.get(1).copied().unwrap_or(0);
+            let targets = store_plan
+                .as_ref()
+                .map_or_else(|| vec![concrete], |plan| plan.targets.clone());
+            for target in targets {
+                crate::shadow_ops::split_run_crossing_end(self, mem_sp, target, size);
+            }
+        }
         SymbolicOpSnapshot {
             values,
             shadows,
@@ -1722,16 +1744,15 @@ impl Emulator {
                 if op.opcode == PcodeOpcode::IntSExt && bytes.iter().any(Option::is_some) {
                     self.metrics.note_shadow_width_truncation();
                 }
-                for i in 0..out_size {
-                    let at = out.offset + i as u64;
-                    let node = (op.opcode == PcodeOpcode::IntZExt && i < in0.size as usize)
-                        .then(|| bytes.get(i).copied().flatten())
-                        .flatten();
-                    match node {
-                        Some(node) => self.state.set_shadow_memory(out.space_id, at, node),
-                        None => self.state.clear_shadow_memory(out.space_id, at),
-                    }
-                }
+                let nodes: Vec<Option<u32>> = (0..out_size)
+                    .map(|i| {
+                        (op.opcode == PcodeOpcode::IntZExt && i < in0.size as usize)
+                            .then(|| bytes.get(i).copied().flatten())
+                            .flatten()
+                    })
+                    .collect();
+                let lead = snapshot.leads.first().copied().unwrap_or(0);
+                crate::shadow_ops::carry_shadow_bytes(self, out.space_id, out.offset, &nodes, lead);
                 return;
             }
             let input = self.snapshot_operand_expression(op, snapshot, 0);
@@ -1795,6 +1816,7 @@ impl Emulator {
                     u64::from(out.size),
                     src_snap,
                     u64::from(in0.size),
+                    snapshot.leads.first().copied().unwrap_or(0),
                 );
             }
             return;
@@ -3291,6 +3313,328 @@ mod tests {
             ),
             SatResult::Unsat
         );
+    }
+
+    /// A register space, a mapped RAM page at `0x1000_0000`, and a 64-bit
+    /// symbol `x`, for the run-position tests below.
+    fn run_setup() -> (Emulator, u64, u64, u32, fission_solver::SymExpr) {
+        let mut emu = test_emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        let reg = emu.state.register_space();
+        let ram = emu.state.ram_space();
+        emu.state.page_map.map_region(
+            0x1000_0000,
+            0x1000,
+            crate::pcode::page_map::prot::VALID | crate::pcode::page_map::prot::RW,
+            true,
+        );
+        let x = emu.solver.register_var("x".to_string(), 64);
+        let x_expr = emu.solver.nodes().get(&x).unwrap().clone();
+        (emu, reg, ram, x, x_expr)
+    }
+
+    fn run_op(opcode: PcodeOpcode, output: Option<Varnode>, inputs: Vec<Varnode>) -> PcodeOp {
+        PcodeOp {
+            seq_num: 0,
+            opcode,
+            address: 0,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    }
+
+    fn run_vn(space_id: u64, offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    const RUN_X: u64 = 0x1122_3344_5566_7788;
+
+    /// With `x == RUN_X`, the shadow at `space:at` is the concrete value
+    /// there (`size` bytes, little-endian), and nothing else.
+    fn shadow_is_concrete(
+        emu: &mut Emulator,
+        x_expr: &fission_solver::SymExpr,
+        space: u64,
+        at: u64,
+        size: usize,
+    ) -> bool {
+        use fission_solver::{SatResult, SymExpr};
+        let mut bytes = [0u8; 8];
+        bytes[..size].copy_from_slice(&emu.state.read_space(space, at, size).unwrap());
+        let concrete = u64::from_le_bytes(bytes);
+        let shadow = node_expr(emu, space, at);
+        let width = shadow.get_bit_width();
+        assert_eq!(width as usize, size * 8, "shadow width");
+        sat(
+            emu,
+            &[
+                SymExpr::new_eq(x_expr.clone(), SymExpr::new_const(RUN_X, 64)),
+                SymExpr::new_neq(shadow, SymExpr::new_const(concrete, width)),
+            ],
+        ) == SatResult::Unsat
+    }
+
+    /// `mov cl, ah` then `movzx edx, cl`: CL holds byte 1 of RAX, so EDX is
+    /// 0x77, not AL's 0x88.
+    #[test]
+    fn a_copy_of_ah_carries_byte_one() {
+        let (mut emu, reg, _ram, x, x_expr) = run_setup();
+        let (rax, rcx, rdx) = (0x900u64, 0x920u64, 0x940u64);
+        emu.state
+            .write_space(reg, rax, &RUN_X.to_le_bytes())
+            .unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, rax + i, x);
+        }
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::Copy,
+                Some(run_vn(reg, rcx, 1)),
+                vec![run_vn(reg, rax + 1, 1)],
+            ),
+        );
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::IntZExt,
+                Some(run_vn(reg, rdx, 4)),
+                vec![run_vn(reg, rcx, 1)],
+            ),
+        );
+        assert_eq!(emu.state.read_space(reg, rdx, 4).unwrap(), [0x77, 0, 0, 0]);
+        assert!(shadow_is_concrete(&mut emu, &x_expr, reg, rdx, 4));
+    }
+
+    /// `mov [m], ah` then `movzx edx, byte [m]`: the stored byte is byte 1
+    /// of RAX.
+    #[test]
+    fn a_store_of_ah_carries_byte_one() {
+        let (mut emu, reg, ram, x, x_expr) = run_setup();
+        let (rax, rdx, m) = (0x900u64, 0x940u64, 0x1000_0010u64);
+        emu.state
+            .write_space(reg, rax, &RUN_X.to_le_bytes())
+            .unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, rax + i, x);
+        }
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::Store,
+                None,
+                vec![
+                    constant(ram as i64, 8),
+                    constant(m as i64, 8),
+                    run_vn(reg, rax + 1, 1),
+                ],
+            ),
+        );
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::Load,
+                Some(run_vn(reg, rdx, 1)),
+                vec![constant(ram as i64, 8), constant(m as i64, 8)],
+            ),
+        );
+        assert_eq!(emu.state.read_space(reg, rdx, 1).unwrap(), [0x77]);
+        assert!(shadow_is_concrete(&mut emu, &x_expr, reg, rdx, 1));
+    }
+
+    /// A 16-byte LOAD that starts four bytes into an 8-byte value
+    /// (`movdqu xmm0, [m+4]`): its low four bytes are the value's high half.
+    #[test]
+    fn a_vector_load_from_the_middle_of_a_value_takes_its_slice() {
+        let (mut emu, reg, ram, x, x_expr) = run_setup();
+        let (xmm, out, m) = (0xA00u64, 0xA80u64, 0x1000_0010u64);
+        emu.state.write_space(ram, m, &RUN_X.to_le_bytes()).unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(ram, m + i, x);
+        }
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::Load,
+                Some(run_vn(reg, xmm, 16)),
+                vec![constant(ram as i64, 8), constant((m + 4) as i64, 8)],
+            ),
+        );
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::SubPiece,
+                Some(run_vn(reg, out, 4)),
+                vec![run_vn(reg, xmm, 16), constant(0, 4)],
+            ),
+        );
+        assert_eq!(
+            emu.state.read_space(reg, out, 4).unwrap(),
+            0x1122_3344u32.to_le_bytes()
+        );
+        assert!(shadow_is_concrete(&mut emu, &x_expr, reg, out, 4));
+    }
+
+    /// A vector ZEXT whose input starts four bytes into a value: the
+    /// output's low bytes are the value's high half.
+    #[test]
+    fn a_vector_zero_extension_from_the_middle_of_a_value_takes_its_slice() {
+        let (mut emu, reg, _ram, x, x_expr) = run_setup();
+        let (xmm, ymm, out) = (0xA00u64, 0xA40u64, 0xA80u64);
+        emu.state
+            .write_space(reg, xmm - 4, &RUN_X.to_le_bytes())
+            .unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, xmm - 4 + i, x);
+        }
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::IntZExt,
+                Some(run_vn(reg, ymm, 32)),
+                vec![run_vn(reg, xmm, 16)],
+            ),
+        );
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::SubPiece,
+                Some(run_vn(reg, out, 4)),
+                vec![run_vn(reg, ymm, 32), constant(0, 4)],
+            ),
+        );
+        assert_eq!(
+            emu.state.read_space(reg, out, 4).unwrap(),
+            0x1122_3344u32.to_le_bytes()
+        );
+        assert!(shadow_is_concrete(&mut emu, &x_expr, reg, out, 4));
+    }
+
+    /// `mov [m], rax; mov [m+4], rax; mov rdx, [m]` and the same two stores
+    /// the other way round: the second store must not join the first one's
+    /// bytes into one run of the value.
+    #[test]
+    fn overlapping_stores_of_one_value_reload_as_written() {
+        for offsets in [[0u64, 4], [4, 0]] {
+            let (mut emu, reg, ram, x, x_expr) = run_setup();
+            let (rax, rdx, m) = (0x900u64, 0x940u64, 0x1000_0010u64);
+            emu.state
+                .write_space(reg, rax, &RUN_X.to_le_bytes())
+                .unwrap();
+            for i in 0..8 {
+                emu.state.set_shadow_memory(reg, rax + i, x);
+            }
+            for off in offsets {
+                step_symbolic(
+                    &mut emu,
+                    &run_op(
+                        PcodeOpcode::Store,
+                        None,
+                        vec![
+                            constant(ram as i64, 8),
+                            constant((m + off) as i64, 8),
+                            run_vn(reg, rax, 8),
+                        ],
+                    ),
+                );
+            }
+            for at in [0u64, 4, 8] {
+                step_symbolic(
+                    &mut emu,
+                    &run_op(
+                        PcodeOpcode::Load,
+                        Some(run_vn(reg, rdx, 4)),
+                        vec![constant(ram as i64, 8), constant((m + at) as i64, 8)],
+                    ),
+                );
+                assert!(
+                    shadow_is_concrete(&mut emu, &x_expr, reg, rdx, 4),
+                    "stores at {offsets:?}, load at m+{at}"
+                );
+            }
+        }
+    }
+
+    /// `mov [m+8], rax; mov [m+4], eax`: the second store's bytes end
+    /// right where the first value starts, and the first value is still
+    /// read from its own start.
+    #[test]
+    fn a_store_ending_at_a_copy_of_its_value_does_not_join_it() {
+        let (mut emu, reg, ram, x, x_expr) = run_setup();
+        let (rax, rdx, m) = (0x900u64, 0x940u64, 0x1000_0010u64);
+        emu.state
+            .write_space(reg, rax, &RUN_X.to_le_bytes())
+            .unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, rax + i, x);
+        }
+        for (off, size) in [(8u64, 8u32), (4, 4)] {
+            step_symbolic(
+                &mut emu,
+                &run_op(
+                    PcodeOpcode::Store,
+                    None,
+                    vec![
+                        constant(ram as i64, 8),
+                        constant((m + off) as i64, 8),
+                        run_vn(reg, rax, size),
+                    ],
+                ),
+            );
+        }
+        for at in [4u64, 8, 12] {
+            step_symbolic(
+                &mut emu,
+                &run_op(
+                    PcodeOpcode::Load,
+                    Some(run_vn(reg, rdx, 4)),
+                    vec![constant(ram as i64, 8), constant((m + at) as i64, 8)],
+                ),
+            );
+            assert!(
+                shadow_is_concrete(&mut emu, &x_expr, reg, rdx, 4),
+                "load at m+{at}"
+            );
+        }
+    }
+
+    /// `mov al, 5` then `movzx eax, ah`: AH is still byte 1 of the old RAX
+    /// after a write to the byte before it.
+    #[test]
+    fn a_write_to_al_leaves_ah_its_own_byte() {
+        let (mut emu, reg, _ram, x, x_expr) = run_setup();
+        let (rax, rdx) = (0x900u64, 0x940u64);
+        emu.state
+            .write_space(reg, rax, &RUN_X.to_le_bytes())
+            .unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, rax + i, x);
+        }
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::Copy,
+                Some(run_vn(reg, rax, 1)),
+                vec![constant(5, 1)],
+            ),
+        );
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::IntZExt,
+                Some(run_vn(reg, rdx, 4)),
+                vec![run_vn(reg, rax + 1, 1)],
+            ),
+        );
+        assert_eq!(emu.state.read_space(reg, rdx, 4).unwrap(), [0x77, 0, 0, 0]);
+        assert!(shadow_is_concrete(&mut emu, &x_expr, reg, rdx, 4));
     }
 
     /// Every opcode `CompactOp::of` accepts has a closure, so no compact op

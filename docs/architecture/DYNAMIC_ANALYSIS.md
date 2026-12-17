@@ -285,10 +285,14 @@ pub struct SimulationManager {
   to eight bytes, SUBPIECE or PIECE builds the slice or join it reads
   (`Extract`/`Concat`), and a shift count wider than the value saturates at
   the value's width. A byte's slice is found from its place in the run of
-  bytes sharing its node, which is exact for a value written whole and read
-  whole or in part; a run broken by a partial overwrite or a mid-value copy
-  can still give a wrong slice (a per-byte (node, index) record would make
-  it exact).
+  bytes sharing its node. The interpreter keeps that place right: a copy,
+  store, vector LOAD or vector ZEXT that starts inside a value, or would join
+  a run of the same value next to it, writes those bytes as 8-bit slices,
+  and a run that crosses the end of an op's output or a store's target is
+  split into slices before the write. A write made outside the interpreter
+  (an HLE call or a syscall writing part of a value) does not split the run,
+  so the bytes after it can still be read as the wrong slice; a per-byte
+  (node, index) record would make that exact too.
 - String HLE (`strcmp`, `strncmp`, `memcmp`, `strlen`) builds symbolic return
   expressions when shadow is present; `strcpy`/`strcat`/`memcpy` already copy
   per-byte shadow.
