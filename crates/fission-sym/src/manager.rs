@@ -179,6 +179,8 @@ impl SimulationManager {
                 .filter_map(|technique| technique.max_path_instructions())
                 .min();
             let original_max_inst = self.emu.max_inst;
+            let limited_by_path_limiter = path_limit
+                .is_some_and(|limit| original_max_inst.is_none_or(|current| limit < current));
             if let Some(limit) = path_limit {
                 self.emu.max_inst = Some(match original_max_inst {
                     Some(current) => current.min(limit),
@@ -214,7 +216,7 @@ impl SimulationManager {
                 RunOutcome::HitBudget => {
                     let stopped = SimState::capture_from_emulator(&self.emu)?
                         .with_history(state.history.clone());
-                    if path_limit.is_some() {
+                    if limited_by_path_limiter {
                         self.note_reason("length_limit");
                         next_length_limited.push(stopped);
                     } else {

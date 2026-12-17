@@ -236,6 +236,34 @@ fn instruction_budget_without_a_limiter_technique_is_classified_as_budget_limite
     );
 }
 
+#[test]
+fn instruction_budget_is_classified_by_the_tighter_limit() {
+    // Emulator max_inst (5) is tighter than LengthLimiter (1000): the stop is
+    // a plain budget hit, not length_limited.
+    let emu = load_emu(b"A", true).unwrap_or_else(|e| panic!("{e:#}"));
+    let mut mgr = SimulationManager::new(emu).with_max_steps(1);
+    mgr.use_technique(Box::new(LengthLimiter::new(1000)));
+    mgr.emu.max_inst = Some(5);
+    mgr.step().unwrap_or_else(|e| panic!("step: {e:#}"));
+    assert_eq!(mgr.stash_len("budget_limited"), 1, "{:?}", mgr.stashes);
+    assert_eq!(mgr.stash_len("length_limited"), 0, "{:?}", mgr.stashes);
+    let report = mgr.report(8);
+    assert!(report.reasons.get("budget_hit").copied().unwrap_or(0) >= 1);
+    assert_eq!(report.reasons.get("length_limit"), None);
+
+    // LengthLimiter (5) is tighter than Emulator max_inst (1000).
+    let emu = load_emu(b"A", true).unwrap_or_else(|e| panic!("{e:#}"));
+    let mut mgr = SimulationManager::new(emu).with_max_steps(1);
+    mgr.use_technique(Box::new(LengthLimiter::new(5)));
+    mgr.emu.max_inst = Some(1000);
+    mgr.step().unwrap_or_else(|e| panic!("step: {e:#}"));
+    assert_eq!(mgr.stash_len("length_limited"), 1, "{:?}", mgr.stashes);
+    assert_eq!(mgr.stash_len("budget_limited"), 0, "{:?}", mgr.stashes);
+    let report = mgr.report(8);
+    assert!(report.reasons.get("length_limit").copied().unwrap_or(0) >= 1);
+    assert_eq!(report.reasons.get("budget_hit"), None);
+}
+
 /// Verify SimState snapshots and isolates VFS and stdin_buffer.
 #[test]
 fn smoke_vfs_and_stdin_isolated_in_simstate() {
