@@ -49,6 +49,17 @@ pub struct DynlinkInfo {
     pub interp_path: Option<String>,
     /// Host path actually loaded (if any).
     pub host_interp_path: Option<String>,
+    /// Blake3 of that host interpreter file, taken when it was mapped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_interp_blake3: Option<String>,
+    /// Whether mapping the guest's own interpreter was asked for
+    /// (`FISSION_ENABLE_DYNLINK` or the caller's option), as it stood at
+    /// launch. Asking and getting it differ: the host may not have the file.
+    #[serde(default)]
+    pub host_interpreter_requested: bool,
+    /// Whether lazy PLT binding was on at launch.
+    #[serde(default)]
+    pub lazy_bind: bool,
     /// Guest load base of the interpreter image.
     pub interp_base: u64,
     /// Guest entry of the interpreter (entry_point + bias).

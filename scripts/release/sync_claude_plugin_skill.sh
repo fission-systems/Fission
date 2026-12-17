@@ -2,10 +2,10 @@
 # Regenerate the Claude Code plugin's skill from `fission_cli skill`.
 #
 # The plugin under packaging/claude-plugin/ is copied whole into a client's
-# plugin cache, so its SKILL.md cannot be a symlink to skills/fission/SKILL.md.
+# plugin cache, so its SKILL.md cannot be a symlink to crates/fission-cli/SKILL.md.
 # It is a byte copy of what the binary prints, and the `skill_cli` integration
 # test fails when the two differ. Run this after editing
-# skills/fission/SKILL.md:
+# crates/fission-cli/SKILL.md:
 #
 #   cargo build --profile quick-release -p fission-cli
 #   scripts/release/sync_claude_plugin_skill.sh target/quick-release/fission_cli
