@@ -14,6 +14,7 @@ use fission_emulator::arch::ArchInfo;
 use fission_emulator::arch::vector::{VectorIsa, describe_vector_op, is_known_vector_userop};
 use fission_emulator::os::env::{ProcessorUserop, classify_processor_userop, is_syscall_userop};
 use fission_emulator::os::linux::syscall_conv::SyscallAbi;
+use fission_pcode_ir::BackendIntrinsicCapabilities;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,9 +68,14 @@ struct InputSummary {
     table_extracted_languages: usize,
     no_pinned_digest_languages: usize,
     table_errors: usize,
+    languages_with_callother_references: usize,
     userop_rows: usize,
     table_registered_rows: usize,
     static_referenced_rows: usize,
+    both_table_and_referenced_rows: usize,
+    table_only_rows: usize,
+    referenced_only_rows: usize,
+    static_reference_site_count: usize,
     unresolved_callother_ops: usize,
 }
 
@@ -104,13 +110,27 @@ struct InputIntegrity {
     verified_sla_fingerprints: usize,
     no_pinned_digest_languages: usize,
     table_extracted_languages: usize,
+    table_ids_verified: usize,
+    rows_verified_against_sla: usize,
+    typed_declaration_rows_verified: usize,
     table_errors: usize,
     unresolved_callother_ops: usize,
+}
+
+fn audit_load_spec(language_id: &str) -> BinaryLoadSpec {
+    BinaryLoadSpec::new(
+        "raw",
+        0,
+        language_id,
+        "default",
+        "pcode-plus-concrete-capability-audit",
+    )
 }
 
 #[derive(Clone)]
 struct EnvCapability {
     status: &'static str,
+    verification_status: &'static str,
     handler_present: bool,
     fallback_reachability: &'static str,
     paths: Vec<&'static str>,
@@ -167,6 +187,7 @@ impl EnvCapability {
         };
         Self {
             status: "zero_fallback",
+            verification_status: VERIFICATION_STATUS_UNVERIFIED,
             handler_present: false,
             fallback_reachability: "proven",
             paths,
@@ -348,13 +369,7 @@ fn validate_references_input(
                     "extracted input language {} has empty spec_version",
                     language.language_id
                 );
-                let load_spec = BinaryLoadSpec::new(
-                    "raw",
-                    0,
-                    language.language_id.as_str(),
-                    "default",
-                    "pcode-plus-concrete-capability-audit",
-                );
+                let load_spec = audit_load_spec(&language.language_id);
                 let current_spec_version =
                     fission_sleigh::runtime::sla_spec_version_for_load_spec(&load_spec)
                         .with_context(|| {
@@ -434,36 +449,14 @@ fn validate_references_input(
         input.summary.unresolved_callother_ops
     );
     let total_rows = input.userops.len();
-    let referenced_rows = input
-        .userops
-        .iter()
-        .filter(|row| row.static_reference.referenced)
-        .count();
-    let table_registered_rows = input
-        .userops
-        .iter()
-        .filter(|row| row.table_registered)
-        .count();
-    ensure!(
-        input.summary.userop_rows == total_rows,
-        "P0-1B summary userop_rows mismatch: {} vs {}",
-        input.summary.userop_rows,
-        total_rows
-    );
-    ensure!(
-        input.summary.static_referenced_rows == referenced_rows,
-        "P0-1B summary static_referenced_rows mismatch: {} vs {}",
-        input.summary.static_referenced_rows,
-        referenced_rows
-    );
-    ensure!(
-        input.summary.table_registered_rows == table_registered_rows,
-        "P0-1B summary table_registered_rows mismatch: {} vs {}",
-        input.summary.table_registered_rows,
-        table_registered_rows
-    );
-
+    let mut rows_by_language: BTreeMap<&str, Vec<&InputRow>> = BTreeMap::new();
     let mut seen_keys = BTreeSet::new();
+    let mut referenced_rows = 0usize;
+    let mut table_registered_rows = 0usize;
+    let mut both_table_and_referenced_rows = 0usize;
+    let mut table_only_rows = 0usize;
+    let mut referenced_only_rows = 0usize;
+    let mut static_reference_site_count = 0usize;
     for row in &input.userops {
         let language = language_by_id
             .get(row.key.language_id.as_str())
@@ -498,6 +491,37 @@ fn validate_references_input(
             row.key.userop_id,
             row.key.spec_version
         );
+        if row.static_reference.referenced {
+            ensure!(
+                row.static_reference.site_count > 0,
+                "P0-1B row {} userop {} is referenced but site_count is 0",
+                row.key.language_id,
+                row.key.userop_id
+            );
+            ensure!(
+                row.static_reference.constructor_count > 0,
+                "P0-1B row {} userop {} is referenced but constructor_count is 0",
+                row.key.language_id,
+                row.key.userop_id
+            );
+            ensure!(
+                row.static_reference.constructor_count <= row.static_reference.site_count,
+                "P0-1B row {} userop {} has constructor_count {} > site_count {}",
+                row.key.language_id,
+                row.key.userop_id,
+                row.static_reference.constructor_count,
+                row.static_reference.site_count
+            );
+        } else {
+            ensure!(
+                row.static_reference.site_count == 0 && row.static_reference.constructor_count == 0,
+                "P0-1B row {} userop {} is not referenced but has nonzero site/constructor counts ({}/{})",
+                row.key.language_id,
+                row.key.userop_id,
+                row.static_reference.site_count,
+                row.static_reference.constructor_count
+            );
+        }
         ensure!(
             seen_keys.insert((
                 row.key.language_id.as_str(),
@@ -512,7 +536,180 @@ fn validate_references_input(
             row.key.spec_version,
             row.key.userop_id
         );
+        if row.static_reference.referenced {
+            referenced_rows += 1;
+            static_reference_site_count += row.static_reference.site_count;
+        }
+        if row.table_registered {
+            table_registered_rows += 1;
+        }
+        match (row.table_registered, row.static_reference.referenced) {
+            (true, true) => both_table_and_referenced_rows += 1,
+            (true, false) => table_only_rows += 1,
+            (false, true) => referenced_only_rows += 1,
+            (false, false) => {}
+        }
+        rows_by_language
+            .entry(row.key.language_id.as_str())
+            .or_default()
+            .push(row);
     }
+    let languages_with_callother_references = rows_by_language
+        .values()
+        .filter(|rows| rows.iter().any(|row| row.static_reference.referenced))
+        .count();
+    ensure!(
+        input.summary.userop_rows == total_rows,
+        "P0-1B summary userop_rows mismatch: {} vs {}",
+        input.summary.userop_rows,
+        total_rows
+    );
+    ensure!(
+        input.summary.static_referenced_rows == referenced_rows,
+        "P0-1B summary static_referenced_rows mismatch: {} vs {}",
+        input.summary.static_referenced_rows,
+        referenced_rows
+    );
+    ensure!(
+        input.summary.table_registered_rows == table_registered_rows,
+        "P0-1B summary table_registered_rows mismatch: {} vs {}",
+        input.summary.table_registered_rows,
+        table_registered_rows
+    );
+    ensure!(
+        input.summary.both_table_and_referenced_rows == both_table_and_referenced_rows,
+        "P0-1B summary both_table_and_referenced_rows mismatch: {} vs {}",
+        input.summary.both_table_and_referenced_rows,
+        both_table_and_referenced_rows
+    );
+    ensure!(
+        input.summary.table_only_rows == table_only_rows,
+        "P0-1B summary table_only_rows mismatch: {} vs {}",
+        input.summary.table_only_rows,
+        table_only_rows
+    );
+    ensure!(
+        input.summary.referenced_only_rows == referenced_only_rows,
+        "P0-1B summary referenced_only_rows mismatch: {} vs {}",
+        input.summary.referenced_only_rows,
+        referenced_only_rows
+    );
+    ensure!(
+        input.summary.static_reference_site_count == static_reference_site_count,
+        "P0-1B summary static_reference_site_count mismatch: {} vs {}",
+        input.summary.static_reference_site_count,
+        static_reference_site_count
+    );
+    ensure!(
+        input.summary.languages_with_callother_references == languages_with_callother_references,
+        "P0-1B summary languages_with_callother_references mismatch: {} vs {}",
+        input.summary.languages_with_callother_references,
+        languages_with_callother_references
+    );
+
+    let capabilities = BackendIntrinsicCapabilities::new();
+    let mut table_ids_verified = 0usize;
+    let mut rows_verified_against_sla = 0usize;
+    let mut typed_declaration_rows_verified = 0usize;
+    for language in &input.languages {
+        let rows = rows_by_language
+            .get(language.language_id.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if language.sla_status != "extracted" {
+            ensure!(
+                rows.is_empty(),
+                "P0-1B report has {} UserOp rows for non-extracted language {}",
+                rows.len(),
+                language.language_id
+            );
+            continue;
+        }
+        let load_spec = audit_load_spec(&language.language_id);
+        let table_map = fission_sleigh::runtime::try_userop_map_for_load_spec(&load_spec)
+            .with_context(|| format!("load current SLA UserOp table for {}", language.language_id))?
+            .with_context(|| {
+                format!(
+                    "current packaged SLA UserOp table is unavailable for {}",
+                    language.language_id
+                )
+            })?;
+        let registry = fission_sleigh::runtime::intrinsic_registry_for_language(
+            &language.language_id,
+            &capabilities,
+        )
+        .with_context(|| {
+            format!(
+                "build current intrinsic registry for {}",
+                language.language_id
+            )
+        })?;
+        let row_ids: BTreeSet<u32> = rows.iter().map(|row| row.key.userop_id).collect();
+        for (userop_id, table_name) in &table_map {
+            ensure!(
+                row_ids.contains(userop_id),
+                "P0-1B report is missing UserOp row for {} id {userop_id} (current table name `{table_name}`)",
+                language.language_id
+            );
+        }
+        table_ids_verified += table_map.len();
+        rows_verified_against_sla += rows.len();
+        for row in rows {
+            let userop_id = row.key.userop_id;
+            match table_map.get(&userop_id) {
+                Some(expected_name) => {
+                    ensure!(
+                        row.table_registered,
+                        "P0-1B row {} id {userop_id} marks table_registered=false but current SLA table registers `{expected_name}`",
+                        language.language_id
+                    );
+                    ensure!(
+                        row.table_userop_name.as_deref() == Some(expected_name.as_str()),
+                        "P0-1B row {} id {userop_id} table_userop_name mismatch: input {:?}, current table `{expected_name}`",
+                        language.language_id,
+                        row.table_userop_name
+                    );
+                }
+                None => {
+                    ensure!(
+                        !row.table_registered,
+                        "P0-1B row {} id {userop_id} marks table_registered=true but current SLA table has no entry",
+                        language.language_id
+                    );
+                    ensure!(
+                        row.table_userop_name.is_none(),
+                        "P0-1B row {} id {userop_id} has table_userop_name {:?} but current SLA table has no entry",
+                        language.language_id,
+                        row.table_userop_name
+                    );
+                    ensure!(
+                        row.static_reference.referenced,
+                        "P0-1B row {} id {userop_id} is absent from the current table and has referenced=false",
+                        language.language_id
+                    );
+                }
+            }
+            let expected_declaration = registry.declaration(userop_id).is_some();
+            ensure!(
+                row.typed_declaration == expected_declaration,
+                "P0-1B row {} id {userop_id} typed_declaration mismatch: input {}, current registry {}",
+                language.language_id,
+                row.typed_declaration,
+                expected_declaration
+            );
+            if row.typed_declaration {
+                typed_declaration_rows_verified += 1;
+            }
+        }
+    }
+    ensure!(
+        table_ids_verified == table_registered_rows,
+        "current SLA tables registered {table_ids_verified} IDs but P0-1B table_registered_rows is {table_registered_rows}"
+    );
+    ensure!(
+        rows_verified_against_sla == total_rows,
+        "only {rows_verified_against_sla} of {total_rows} P0-1B rows were verified against an extracted SLA"
+    );
 
     Ok(InputIntegrity {
         input_digest_sha256,
@@ -523,6 +720,9 @@ fn validate_references_input(
         verified_sla_fingerprints,
         no_pinned_digest_languages,
         table_extracted_languages: extracted_languages,
+        table_ids_verified,
+        rows_verified_against_sla,
+        typed_declaration_rows_verified,
         table_errors: input.summary.table_errors,
         unresolved_callother_ops: input.summary.unresolved_callother_ops,
     })
@@ -740,6 +940,7 @@ fn vector_capability(name: &str, language_id: &str, processor: &str) -> (EnvCapa
     };
     let capability = EnvCapability {
         status,
+        verification_status: VERIFICATION_STATUS_UNVERIFIED,
         handler_present: true,
         fallback_reachability,
         paths: vec![
@@ -1040,6 +1241,7 @@ fn processor_capability(
     conditions.extend(meta.extra_conditions.iter().copied());
     let capability = EnvCapability {
         status,
+        verification_status: VERIFICATION_STATUS_UNVERIFIED,
         handler_present: true,
         fallback_reachability,
         paths: vec!["processor.answer_processor_userop"],
@@ -1101,6 +1303,7 @@ fn os_segment_capability(
                 } else {
                     "unsupported"
                 },
+                verification_status: VERIFICATION_STATUS_UNVERIFIED,
                 handler_present: true,
                 fallback_reachability: "excluded",
                 paths: vec![path],
@@ -1142,6 +1345,7 @@ fn os_swi_capability(
             "linux",
             EnvCapability {
                 status: "partial",
+                verification_status: VERIFICATION_STATUS_UNVERIFIED,
                 handler_present: true,
                 fallback_reachability: "potential",
                 paths: vec![
@@ -1352,6 +1556,7 @@ fn syscall_capability(
         "linux",
         EnvCapability {
             status: linux_status,
+            verification_status: VERIFICATION_STATUS_UNVERIFIED,
             handler_present: true,
             fallback_reachability: "potential",
             paths: vec![
@@ -1378,6 +1583,7 @@ fn syscall_capability(
         "windows",
         EnvCapability {
             status: "zero_fallback",
+            verification_status: VERIFICATION_STATUS_UNVERIFIED,
             handler_present: false,
             fallback_reachability: "potential",
             paths: vec![
@@ -1402,6 +1608,7 @@ fn syscall_capability(
         "bare_metal",
         EnvCapability {
             status: "zero_fallback",
+            verification_status: VERIFICATION_STATUS_UNVERIFIED,
             handler_present: false,
             fallback_reachability: "proven",
             paths: vec![
@@ -1459,6 +1666,7 @@ fn classify_row(row: &InputRow) -> RowCapability {
                 env,
                 EnvCapability {
                     status: "unknown",
+                    verification_status: VERIFICATION_STATUS_UNVERIFIED,
                     handler_present: false,
                     fallback_reachability: "unknown",
                     paths: vec![],
@@ -1495,6 +1703,7 @@ fn classify_row(row: &InputRow) -> RowCapability {
                 env,
                 EnvCapability {
                     status: "architectural_trap",
+                    verification_status: VERIFICATION_STATUS_UNVERIFIED,
                     handler_present: true,
                     fallback_reachability: "excluded",
                     paths: vec!["interpreter.invalid_instruction"],
@@ -1535,6 +1744,7 @@ fn classify_row(row: &InputRow) -> RowCapability {
                 env,
                 EnvCapability {
                     status,
+                    verification_status: VERIFICATION_STATUS_UNVERIFIED,
                     handler_present: true,
                     fallback_reachability: "excluded",
                     paths: vec!["interpreter.x87_check_pending"],
@@ -1721,6 +1931,7 @@ fn dispatch_catalog() -> Value {
 fn env_json(capability: &EnvCapability) -> Value {
     json!({
         "implementation_status": capability.status,
+        "verification_status": capability.verification_status,
         "handler_present": capability.handler_present,
         "fallback_reachability": capability.fallback_reachability,
         "dispatch_paths": capability.paths,
@@ -1792,6 +2003,9 @@ fn main() -> Result<()> {
         verified_sla_fingerprints,
         no_pinned_digest_languages,
         table_extracted_languages,
+        table_ids_verified,
+        rows_verified_against_sla,
+        typed_declaration_rows_verified,
         table_errors,
         unresolved_callother_ops,
     } = integrity;
@@ -1908,6 +2122,22 @@ fn main() -> Result<()> {
                 "no_pinned_digest_languages": no_pinned_digest_languages,
                 "mismatches": 0,
             },
+            "sla_table_content": {
+                "table_ids_verified_against_current_sla": table_ids_verified,
+                "rows_verified_against_current_sla": rows_verified_against_sla,
+                "userop_id_name_registration_match": "exact",
+                "missing_table_userop_rows": 0,
+                "typed_declaration_rows_verified_against_current_registry": typed_declaration_rows_verified,
+                "typed_declaration_mismatches": 0,
+            },
+            "static_reference_integrity": {
+                "validated": [
+                    "referenced vs site_count/constructor_count consistency per row",
+                    "summary totals: referenced, both, table-only, referenced-only, site count, languages with references"
+                ],
+                "trust_boundary": "ConstructTpl site membership/counts are inherited from the P0-1B report identified by input_revision and input_report_digest; P0-1C does not re-extract construct templates. Re-run callother_reference_audit at the recorded revision or replace the input artifact to refresh static-reference evidence.",
+                "reextracted_construct_templates": false,
+            },
             "duplicate_userop_keys": 0,
             "row_key_language_entry_spec_version": "exact",
             "input_summary_counts": "verified",
@@ -1954,7 +2184,7 @@ fn main() -> Result<()> {
             },
             "runtime_observed": "always null in this static audit; null means unmeasured, not observed-false",
             "supported_domain": "row-specific domain constraints: processor/ISA, language variant, endianness/width, ABI selection, operand guards, and whether this row matches",
-            "environments": "independent Linux, Windows, and bare-metal capability records with their own implementation_status, handler_present, fallback_reachability, paths, conditions, limitations, and evidence"
+            "environments": "independent Linux, Windows, and bare-metal capability records with their own implementation_status, verification_status, handler_present, fallback_reachability, paths, conditions, limitations, and evidence; verification_status is recorded per environment so future rows can differ by environment"
         },
         "runtime_observation_semantics": "runtime_observed is null for every row: this audit is static and does not execute guest instructions; null means unmeasured, not observed-false",
         "verification_semantics": "verification_status is unverified for every row; implementation_status is not oracle or runtime verification, and P0-1E independent evidence is still pending",
@@ -2286,5 +2516,18 @@ mod tests {
     #[test]
     fn verification_status_constant_is_unverified() {
         assert_eq!(VERIFICATION_STATUS_UNVERIFIED, "unverified");
+    }
+
+    #[test]
+    fn env_json_exposes_per_environment_verification_and_fallback_fields() {
+        let cap = classify_row(&row("x86:LE:64:default", "x86", "syscall"));
+        let linux = env_json(&cap.environments["linux"]);
+        assert_eq!(linux["implementation_status"], "partial");
+        assert_eq!(linux["verification_status"], "unverified");
+        assert_eq!(linux["fallback_reachability"], "potential");
+        let windows = env_json(&cap.environments["windows"]);
+        assert_eq!(windows["implementation_status"], "zero_fallback");
+        assert_eq!(windows["verification_status"], "unverified");
+        assert_eq!(windows["fallback_reachability"], "potential");
     }
 }
