@@ -1933,7 +1933,7 @@ mod tests {
 
     #[test]
     fn errno_cell_address_survives_runtime_state_restore() {
-        use crate::sym::state::GuestRuntimeState;
+        use crate::concolic::GuestRuntimeState;
         let mut emu = tiny_emu();
         let before = GuestRuntimeState::capture(&mut emu).unwrap();
         assert_eq!(before.errno_cell, None);
