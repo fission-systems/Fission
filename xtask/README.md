@@ -55,8 +55,9 @@ cargo xtask record --out target/xtask-check -- deps -p fission-solver
 ```
 
 The registry is the source of truth for top-level routing and concise help.
-Detailed native help is available through `help NAME`; existing subcommand
-parsers and native result formats are preserved. The generic plan is a routing
+Standalone `NAME --help` and `NAME -h` are equivalent to `help NAME` and
+never invoke the task. Existing subcommand parsers and native result formats
+are preserved. The generic plan is a routing
 preview, not argument validation or a promise that a task can execute. Use the
 owning command's plan/validation for detailed checks.
 

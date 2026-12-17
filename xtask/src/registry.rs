@@ -420,34 +420,45 @@ fn record(args: &[String]) -> ExitCode {
     }
 }
 
+fn command_help(spec: &Spec) -> ExitCode {
+    println!("cargo xtask {}", spec.usage);
+    match spec.route {
+        Route::Preflight => println!("{PREFLIGHT_HELP}"),
+        Route::Cleanup => println!("{CLEANUP_HELP}"),
+        Route::Remote => println!("{REMOTE_HELP}"),
+        Route::Bench => println!("{}", bench::USAGE),
+        Route::SemanticFuzz => println!("{}", semantic_fuzz::USAGE),
+        _ => {}
+    }
+    ExitCode::SUCCESS
+}
+
 pub fn dispatch(args: &[String]) -> ExitCode {
     let Some(name) = args.first() else {
         help();
         return ExitCode::from(2);
     };
     if matches!(name.as_str(), "-h" | "--help" | "help") {
-        if let Some(name) = args.get(1) {
-            let Some(spec) = find(name) else {
-                return invalid("unknown help topic");
-            };
-            println!("cargo xtask {}", spec.usage);
-            match spec.route {
-                Route::Preflight => println!("{PREFLIGHT_HELP}"),
-                Route::Cleanup => println!("{CLEANUP_HELP}"),
-                Route::Remote => println!("{REMOTE_HELP}"),
-                Route::Bench => println!("{}", bench::USAGE),
-                Route::SemanticFuzz => println!("{}", semantic_fuzz::USAGE),
-                _ => {}
+        return match &args[1..] {
+            [] => {
+                help();
+                ExitCode::SUCCESS
             }
-        } else {
-            help();
-        }
-        return ExitCode::SUCCESS;
+            [topic] => match find(topic) {
+                Some(spec) => command_help(spec),
+                None => invalid("unknown help topic"),
+            },
+            _ => invalid("usage: cargo xtask help [COMMAND]"),
+        };
     }
     let Some(spec) = find(name) else {
         return invalid(&format!("unknown command {name:?}; see cargo xtask --help"));
     };
     let rest = &args[1..];
+    // Standalone help must never enter an execution path (notably remote).
+    if matches!(rest, [flag] if matches!(flag.as_str(), "-h" | "--help" | "help")) {
+        return command_help(spec);
+    }
     match spec.route {
         Route::Bench => bench::dispatch(rest),
         Route::Developer => developer::dispatch(name, rest),

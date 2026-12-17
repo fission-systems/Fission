@@ -134,3 +134,48 @@ assert plan['recordable'] is True
         Some(2)
     );
 }
+
+#[test]
+fn all_registered_commands_support_side_effect_free_help() {
+    // Test central help for every registered command.
+    let registry = run(&["commands", "--json"]);
+    assert!(registry.status.success());
+    let names = Command::new("python3")
+        .args([
+            "-c",
+            "import json,sys; print('\\n'.join(s['name'] for s in json.loads(sys.argv[1])['commands']))",
+        ])
+        .arg(String::from_utf8(registry.stdout).unwrap())
+        .output()
+        .expect("read command registry");
+    assert!(names.status.success());
+    let temp = TestDirectory::new();
+    // A help regression must not find git, gh, cargo or other external tools.
+    let help_only = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .args(args)
+            .current_dir(&temp.0)
+            .env("PATH", &temp.0)
+            .output()
+            .expect("execute help without developer tools")
+    };
+    for name in String::from_utf8(names.stdout).unwrap().lines() {
+        let help = help_only(&["help", name]);
+        assert!(help.status.success(), "help {name}");
+        for flag in ["--help", "-h"] {
+            let output = help_only(&[name, flag]);
+            assert!(output.status.success(), "{name} {flag}");
+            assert_eq!(output.stdout, help.stdout, "{name} {flag}");
+        }
+    }
+    assert_eq!(
+        help_only(&["help", "doctor", "extra"]).status.code(),
+        Some(2)
+    );
+    assert_eq!(
+        help_only(&["remote", "--os", "linux", "--help"])
+            .status
+            .code(),
+        Some(2)
+    );
+}
