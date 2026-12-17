@@ -27,6 +27,10 @@ pub enum CallingConvention {
     Mips64,
     /// x86 32-bit cdecl/stdcall calling convention (arguments passed on stack).
     X86_32,
+    /// RISC-V 32-bit ELF ABI (ILP32/ILP32D): integer args in a0-a7, return in a0-a1.
+    RiscV32,
+    /// RISC-V 64-bit ELF ABI (LP64/LP64D): integer args in a0-a7, return in a0-a1.
+    RiscV64,
     /// Non-x86 target without a dedicated hardcoded ABI table (relies on `.cspec` + `.sla`).
     Generic,
 }
@@ -60,6 +64,8 @@ impl CallingConvention {
                 }
             }
             CallingConvention::X86_32 => Some(0x10),
+            CallingConvention::RiscV32 => Some(0x2008),
+            CallingConvention::RiscV64 => Some(0x2010),
             CallingConvention::Generic => None,
         }
     }
@@ -115,6 +121,10 @@ impl CallingConvention {
             | CallingConvention::Mips32
             | CallingConvention::Mips64
             | CallingConvention::Generic => &[],
+            CallingConvention::RiscV32 | CallingConvention::RiscV64 => &[
+                "sp", "gp", "tp", "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9",
+                "s10", "s11",
+            ],
         }
     }
 }

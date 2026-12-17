@@ -14,7 +14,7 @@ use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 fn fixture_elf() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/linux_x64_hello_sys.elf")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux_x64_hello_sys.elf")
 }
 
 /// Opt-in only: never auto-pick developer `/tmp` trees (those can hang for minutes).

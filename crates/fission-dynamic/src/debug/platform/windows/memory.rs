@@ -58,6 +58,8 @@ impl PlatformMemory for WindowsMemory {
     fn open_process(&mut self, pid: u32) -> Result<(), MemoryError> {
         use windows::Win32::System::Threading::{OpenProcess, PROCESS_ALL_ACCESS};
 
+        // SAFETY: OpenProcess takes no pointers; the handle is stored in `self.process_handle`
+        // below, which owns it and closes it in `Drop` or when `open_process` replaces it.
         let handle = unsafe {
             OpenProcess(PROCESS_ALL_ACCESS, false, pid).map_err(|e| MemoryError::ReadFailed {
                 address: 0,
@@ -85,6 +87,13 @@ impl PlatformMemory for WindowsMemory {
         let handle: HANDLE = unsafe { std::mem::transmute(handle_val) };
         let mut bytes_read = 0usize;
 
+        // SAFETY: `handle` is the process handle stored by `open_process`, rebuilt from its `isize`
+        // (`HANDLE` is `repr(transparent)` over `isize` in windows 0.54). The `&self` borrow keeps
+        // `open_process` and `Drop`, which take `&mut self`, from closing it during the call.
+        // `buffer` is non-empty and writable for `buffer.len()` bytes, `bytes_read` is a live
+        // local, and the bytes written are not read as more than the returned count. The address
+        // names memory in the debuggee, is passed as an integer-cast pointer and is never
+        // dereferenced in this process.
         unsafe {
             ReadProcessMemory(
                 handle,
@@ -126,6 +135,11 @@ impl PlatformMemory for WindowsMemory {
         // into .text sections).  Restore the original protection afterwards
         // regardless of whether the write succeeded.
         let mut old_protect = PAGE_PROTECTION_FLAGS::default();
+        // SAFETY: `handle` is the process handle stored by `open_process`, rebuilt from its `isize`
+        // (`HANDLE` is `repr(transparent)` over `isize` in windows 0.54). The `&self` borrow keeps
+        // `open_process` and `Drop`, which take `&mut self`, from closing it during the call. The
+        // address names memory in the debuggee, is passed as an integer-cast pointer and is never
+        // dereferenced in this process. `old_protect` is a live out-parameter.
         let protect_ok = unsafe {
             VirtualProtectEx(
                 handle,
@@ -137,6 +151,12 @@ impl PlatformMemory for WindowsMemory {
         };
 
         let mut bytes_written = 0usize;
+        // SAFETY: `handle` is the process handle stored by `open_process`, rebuilt from its `isize`
+        // (`HANDLE` is `repr(transparent)` over `isize` in windows 0.54). The `&self` borrow keeps
+        // `open_process` and `Drop`, which take `&mut self`, from closing it during the call.
+        // `data` is readable for `data.len()` bytes and is only read by the call; `bytes_written`
+        // is a live local. The address names memory in the debuggee, is passed as an integer-cast
+        // pointer and is never dereferenced in this process.
         let write_result = unsafe {
             WriteProcessMemory(
                 handle,
@@ -150,6 +170,13 @@ impl PlatformMemory for WindowsMemory {
         // Restore protection regardless of write outcome (best-effort).
         if protect_ok.is_ok() {
             let mut _unused = PAGE_PROTECTION_FLAGS::default();
+            // SAFETY: `handle` is the process handle stored by `open_process`, rebuilt from its
+            // `isize` (`HANDLE` is `repr(transparent)` over `isize` in windows 0.54). The `&self`
+            // borrow keeps `open_process` and `Drop`, which take `&mut self`, from closing it
+            // during the call. The address names memory in the debuggee, is passed as an integer-
+            // cast pointer and is never dereferenced in this process. `old_protect` is the value
+            // the first VirtualProtectEx returned, taken only when that call succeeded; `_unused`
+            // is a live out-parameter.
             unsafe {
                 let _ = VirtualProtectEx(
                     handle,
@@ -178,14 +205,21 @@ impl PlatformMemory for WindowsMemory {
         };
 
         let handle_val = self.get_handle()?;
+        // SAFETY: `HANDLE` is `repr(transparent)` over `isize` in windows 0.54 and `handle_val` is
+        // the value `open_process` stored. The `&self` borrow keeps the handle open for as long as
+        // `handle` is used.
         let handle: HANDLE = unsafe { std::mem::transmute(handle_val) };
 
         let mut regions = Vec::new();
         let mut address: usize = 0;
+        // SAFETY: `MEMORY_BASIC_INFORMATION` is a plain C out-struct for which all-zero is valid.
         let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         let mbi_size = std::mem::size_of::<MEMORY_BASIC_INFORMATION>();
 
         loop {
+            // SAFETY: `handle` is as above; `mbi` is a live local and `mbi_size` is its size. The
+            // address names memory in the debuggee, is passed as an integer-cast pointer and is
+            // never dereferenced in this process. A zero return ends the loop.
             let result = unsafe {
                 VirtualQueryEx(
                     handle,

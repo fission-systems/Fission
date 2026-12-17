@@ -106,6 +106,7 @@ pub fn compile_frontend(
         sla_uniqmask: 0,
         sla_alignment: 1,
         sla_context_flow_mask: Vec::new(),
+        sla_register_names: Vec::new(),
         userops: std::sync::Arc::new(BTreeMap::new()),
         fast_spaces: Default::default(),
     })
@@ -222,6 +223,34 @@ pub fn default_context_from_sla_and_pspec(
     infer_default_context_from_pspec(entry_spec, processor_spec, &field_info)
 }
 
+/// Default context of one language variant, from its own `.pspec`, resolved
+/// against a built frontend's context fields.
+///
+/// Several `.ldefs` languages share one `.slaspec` and differ only in their
+/// processor spec (x86 32-bit, 16-bit protected and Real Mode are one
+/// `x86.sla`), so the entry's frontend carries a single default context. A
+/// variant whose `.pspec` is not the entry's gets its own, from this.
+pub fn default_context_from_layout_and_pspec(
+    entry_spec: &Path,
+    processor_spec: &Path,
+    context_fields: &[CompiledContextField],
+) -> Result<PackedContextOverride> {
+    let field_info: BTreeMap<String, FieldBitRange> = context_fields
+        .iter()
+        .map(|field| {
+            (
+                field.name.clone(),
+                FieldBitRange {
+                    bit_offset: field.bit_offset,
+                    bit_width: field.bit_width,
+                    kind: FieldKind::Context,
+                },
+            )
+        })
+        .collect();
+    infer_default_context_from_pspec(entry_spec, Some(processor_spec), &field_info)
+}
+
 pub fn build_frontend_from_sla_native_model(
     compiled: &mut CompiledFrontend,
     library: &CompiledSlaTemplateLibrary,
@@ -258,6 +287,26 @@ pub fn build_frontend_from_sla_native_model(
         .zip(noflow_override.mask().words().iter())
         .map(|(&f, &nf)| f & !nf)
         .collect();
+    compiled.sla_register_names = {
+        let mut names: Vec<(u64, u64, u32, std::sync::Arc<str>)> = library
+            .register_map
+            .iter()
+            .filter(|(_, varnode)| varnode.space.index == library.register_space_index)
+            .map(|(name, varnode)| {
+                (
+                    varnode.space.index,
+                    varnode.offset,
+                    varnode.size,
+                    std::sync::Arc::from(name.as_str()),
+                )
+            })
+            .collect();
+        names.sort();
+        names.dedup_by(|later, earlier| {
+            (later.0, later.1, later.2) == (earlier.0, earlier.1, earlier.2)
+        });
+        names
+    };
     compiled.userops = std::sync::Arc::new(library.userops.clone());
     // Once a packaged .sla library is available, runtime execution must be
     // driven by that constructor identity domain only.

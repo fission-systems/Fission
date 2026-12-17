@@ -2,6 +2,8 @@
 
 use fission_pcode_ir::ir::{PcodeOp, Varnode};
 
+mod crc_perm;
+mod lane_ops;
 mod opmask;
 mod packed_fp;
 mod wide_integer;
@@ -39,8 +41,10 @@ const X86_QNAN64: u64 = 0xFFF8_0000_0000_0000;
 
 pub(super) fn is_known(name: &str) -> bool {
     wide_integer_shape(name).is_some()
+        || crc_perm::is_known(name)
         || opmask::descriptor(name).is_some()
         || packed_fp::shape(name).is_some()
+        || lane_ops::is_known(name)
         || matches!(
             name,
             "roundss"
@@ -124,7 +128,68 @@ pub(super) fn is_known(name: &str) -> bool {
         )
 }
 
+/// The FP userops [`answer`] evaluates with host arithmetic, which models
+/// neither MXCSR.DAZ nor MXCSR.FTZ: their FP lane width, the inputs that are
+/// sources, whether only the low lane is read, and whether a result can be
+/// tiny (so FTZ would flush it).
+fn host_fp_userop(name: &str) -> Option<(usize, &'static [usize], bool, bool)> {
+    Some(match name {
+        "minps" | "maxps" => (4, &[1, 2], false, false),
+        "minpd" | "maxpd" => (8, &[1, 2], false, false),
+        "divps" | "dpps" => (4, &[1, 2], false, true),
+        "divpd" | "dppd" => (8, &[1, 2], false, true),
+        "sqrtps" | "rcpps" | "rsqrtps" | "roundps" => (4, &[2], false, false),
+        "sqrtpd" | "roundpd" => (8, &[2], false, false),
+        "roundss" | "rcpss" | "rsqrtss" => (4, &[2], true, false),
+        "roundsd" => (8, &[2], true, false),
+        _ => return None,
+    })
+}
+
+/// Stop, rather than answer, an FP userop whose result MXCSR.DAZ or FTZ
+/// would change: DAZ with a denormal source lane, or FTZ on an operation
+/// whose result can be tiny. Execution then fails closed instead of keeping
+/// an answer computed for the unflushed operands.
+pub(super) fn refuse_unmodelled_flush_mode(
+    emu: &mut Emulator,
+    name: &str,
+    op: &PcodeOp,
+) -> anyhow::Result<()> {
+    let Some((lane, sources, scalar, can_be_tiny)) = host_fp_userop(name) else {
+        return Ok(());
+    };
+    let mxcsr = emu.read_register_u64("MXCSR")?;
+    anyhow::ensure!(
+        !(can_be_tiny && mxcsr & (1 << 15) != 0),
+        "MXCSR FTZ on {name} not implemented"
+    );
+    if mxcsr & (1 << 6) == 0 {
+        return Ok(());
+    }
+    for &index in sources {
+        let bytes = read_bytes(emu, op, index)?;
+        let lanes = if scalar {
+            lane.min(bytes.len())
+        } else {
+            bytes.len()
+        };
+        let denormal = bytes[..lanes].chunks_exact(lane).any(|chunk| {
+            let mut wide = [0u8; 16];
+            wide[..lane].copy_from_slice(chunk);
+            crate::fp_environment::is_subnormal(lane as u32, u128::from_le_bytes(wide))
+        });
+        anyhow::ensure!(
+            !denormal,
+            "MXCSR DAZ on a denormal {name} operand not implemented"
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode) -> bool {
+    if crc_perm::is_known(name) {
+        return crc_perm::answer(emu, name, op, out);
+    }
     if let Some((_, widths, _, pred)) = opmask::descriptor(name) {
         let immediate = matches!(pred, opmask::Predicate::Immediate { .. });
         if out.size != 8
@@ -208,6 +273,9 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
         // supplies raw result bits to its declared output varnode.
         return result
             .is_some_and(|r| write_sse_result(emu, out, &r, UpperBitsPolicy::PreserveUpper));
+    }
+    if lane_ops::is_known(name) {
+        return lane_ops::answer(emu, name, op, out);
     }
     match name {
         "roundss" => {

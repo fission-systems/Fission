@@ -21,6 +21,10 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# Callers grant job permissions; this caps the token at read for every job here.
+permissions:
+  contents: read
+
 jobs:
   lint:
     runs-on: ${{ inputs.os }}
@@ -72,6 +76,18 @@ jobs:
       - name: Tests nothing runs
         shell: bash
         run: scripts/audit/unrun_tests_scan.py
+
+      # Workspace-wide like fmt: it reads manifests and source text, builds
+      # nothing, and finishes in seconds. A crate used only through a macro or
+      # a renamed path goes in that crate's
+      # `[package.metadata.cargo-machete] ignored`, with a comment saying why.
+      - name: Install cargo-machete
+        uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2
+        with:
+          tool: cargo-machete@0.10.1
+
+      - name: Unused dependencies
+        run: cargo machete
 
       # Only when the build used sccache: otherwise this would start a server.
       - name: sccache stats

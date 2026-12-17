@@ -1,0 +1,51 @@
+# fission-sym Agent Guide
+
+Scope: `crates/fission-sym`
+
+## Ownership
+
+`fission-sym` owns only the **exploration driver** over the P-Code emulator:
+
+- `SimulationManager` / `SymbolicExecutor` (`src/manager.rs`)
+- `SimState`, `SimStateHistory` (`src/state.rs`)
+- `ExplorationTechnique`, `DFS`, `DirectedSearch` (`src/exploration.rs`)
+
+Everything that executes guest code or defines symbolic semantics stays in
+`fission-emulator`:
+
+- p-code interpreter and symbolic shadow propagation (`interp.rs`,
+  `shadow_ops.rs`)
+- shadow memory and solver registration (`pcode/state.rs`, `core.rs`)
+- OS HLE input marking (`os/linux`, `os/windows`)
+- full guest-state checkpoints: `ConcolicPathState` / `GuestRuntimeState`
+  (`crates/fission-emulator/src/concolic.rs`)
+
+Dependency direction is one-way: `fission-sym` → `fission-emulator` →
+`fission-solver`. Never make `fission-emulator` depend on `fission-sym`.
+
+## Invariants
+
+1. **Only proved-unsatisfiable paths are pruned.** `Unknown`, solver errors and
+   panics are `PathFeasibility::Undecided` and stay out of `unsat` and
+   `found`.
+2. **A solver model is per-query.** `solve_inputs` returns `None` unless the
+   fresh query was `Sat`; never reuse a prior query's model.
+3. **Finished states keep their path constraints.** Deadended states preserve
+   `history.constraints` so inputs can be recovered.
+4. **Checkpoint isolation is the emulator's contract.** `SimState::restore_into`
+   restores `ConcolicPathState` via the emulator; manual `SimState::new` states
+   use `Emulator::restore_machine_checkpoint` and must still clear transient
+   fault/termination metadata.
+5. **No production `.unwrap()`** on guest-dependent paths.
+
+## Testing
+
+```bash
+cargo nextest run -p fission-sym
+cargo check -p fission-sym --all-targets
+cargo run -p fission-sym --example explore
+```
+
+`tests/integration/main.rs` declares every integration module;
+`every_file_is_a_module` fails if a file is added without a declaration.
+Fixtures are owned by `fission-emulator/fixtures/` and referenced from there.

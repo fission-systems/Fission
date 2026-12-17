@@ -172,32 +172,265 @@ fn runtime_registry_covers_all_ghidra_processors() {
         .filter(|frontend| frontend.status == RuntimeFrontendStatus::ExecutableCandidate)
         .count();
     let compile_only = registry.frontends().len() - executable_candidates;
-    assert_eq!(executable_candidates, 172);
-    assert_eq!(compile_only, 222);
+    assert_eq!(executable_candidates, 394);
+    assert_eq!(compile_only, 0);
 
     for language_id in [
         "s390x:BE:64:default",
+        "21064:LE:64:nt",
+        "21064:LE:64:unix",
+        "21064:LE:64:vms",
+        "21164:LE:64:nt",
+        "21164:LE:64:unix",
+        "21164:LE:64:vms",
+        "21264:LE:64:nt",
         "21264:LE:64:unix",
+        "21264:LE:64:vms",
+        "21364:LE:64:nt",
+        "21364:LE:64:unix",
+        "21364:LE:64:vms",
+        "21464:LE:64:nt",
+        "21464:LE:64:unix",
+        "21464:LE:64:vms",
+        "65816:LE:16:default",
         "MicroBlaze:BE:32:default",
+        "MicroBlaze:BE:64:default",
+        "MicroBlaze:LE:32:default",
+        "MicroBlaze:LE:64:default",
+        "lm32:BE:32:default",
+        "lm32:LE:32:default",
+        "MMIX:BE:64:default",
+        "EVM:BE:32:Cancun",
+        "HD6301:BE:16:default",
+        "MC6800:BE:16:default",
+        "MC6801:BE:16:default",
+        "MC68HC11:BE:16:default",
+        "nios2:BE:32:R1",
         "nios2:LE:32:R1",
+        "RX:LE:32:RXv1",
+        "RX:LE:32:RXv2",
         "RX:LE:32:RXv3",
+        "sh2e:BE:32:default",
+        "sh3:BE:32:default",
         "sh3:LE:32:default",
+        "sh3e:BE:32:default",
+        "sh3e:LE:32:default",
+        "SH4ALDSP:BE:32:default",
+        "SH4ALDSP:LE:32:default",
         "Allegrex:LE:32:default",
         "r5900:LE:32:default",
         "VAX:LE:32:default",
         "lanai:BE:32:default",
         "Wasm:LE:32:default",
+        "sBPF:LE:64:v1",
         "sBPF:LE:64:v2",
+        "xCORE:LE:32:XS1",
+        "xCORE:LE:32:XS2",
         "xCORE:LE:32:XS3",
+        "EBC:LE:32:default",
         "EBC:LE:64:default",
+        "AMDGPU:LE:64:GFX9",
+        "AMDGPU:LE:64:GFX90A",
+        "AMDGPU:LE:64:GFX942",
         "AMDGPU:LE:64:GFX10",
-        "CSKY:LE:32:v2",
+        "AMDGPU:LE:64:GFX10-W64",
+        "AMDGPU:LE:64:GFX11",
+        "AMDGPU:LE:64:GFX11-W64",
+        "AMDGPU:LE:64:GFX12",
+        "AMDGPU:LE:64:GFX12-W64",
+        "CSKY:LE:32:v1",
         "CSKY:BE:32:v1",
+        "CSKY:LE:32:v2",
+        "CSKY:BE:32:v2",
+        "CSKY:LE:32:ck860",
+        "CSKY:LE:32:ck810v",
         "Blackfin:LE:32:default",
         "RL78:LE:16:default",
+        "RL78:LE:16:S2",
+        "PRU:LE:32:v0",
+        "PRU:LE:32:v1",
+        "PRU:LE:32:v2",
+        "PRU:LE:32:v3",
         "PRU:LE:32:v4",
         "M32R:BE:32:default",
         "SPU:BE:32:default",
+        "mn10300:LE:32:default",
+        "mn10300:LE:32:am33",
+        "mn10300:LE:32:mn10300",
+        "TC32:LE:32:default",
+        "vc4:LE:32:default",
+        "i860:LE:32:XP",
+        "i860:LE:32:XR",
+        "Rabbit2000:LE:16:default",
+        "Rabbit3000:LE:16:default",
+        "Rabbit4000:LE:16:default",
+        "Rabbit6000:LE:16:default",
+        "pdk13:LE:16:default",
+        "pms132:LE:16:default",
+        "pms134:LE:16:default",
+        "pms152:LE:16:default",
+        "pmc884:LE:16:default",
+        "CPython:LE:32:3.12",
+        "Lua:LE:32:5.1",
+        "Lua:LE:32:5.2",
+        "Lua:LE:32:5.3",
+        "Lua:LE:32:5.4",
+        "4004:LE:16:default",
+        "8008:LE:16:default",
+        "CDP1802:BE:16:SCRT",
+        "CDP1802:BE:16:default",
+        "CHIP8:BE:16:SCHIP",
+        "CHIP8:BE:16:VIP",
+        "RSP:BE:32:default",
+        "SM83:LE:16:default",
+        "V30MZ:LE:16:default",
+        "V810:LE:32:default",
+        "2650:BE:16:default",
+        "S1C88:LE:16:default",
+        "TMS9900:BE:16:default",
+        "Uxn:BE:16:default",
+        "Z8:BE:16:default",
+        "Z8:BE:16:extstack",
+        "eZ80:LE:24:ADL",
+        "eZ80:LE:24:Z80",
+        "spc700:LE:16:65816",
+        "spc700:LE:16:default",
+        "moxie:BE:32:default",
+        "moxie:LE:32:default",
+        "SAM88RCRI:BE:16:default",
+        "SAM8:BE:16:default",
+        "SCMP:LE:16:default",
+        "78K0:LE:16:default",
+        "78K0S:LE:16:default",
+        "KCPSM3:BE:24:default",
+        "KCPSM6:BE:24:default",
+        "LC8670:LE:8:VMU",
+        "LC8670:LE:8:VMU-dynamic",
+        "Z8001:BE:32:segmented",
+        "Z8002:BE:16:default",
+        "HuC6280:LE:16:default",
+        "MELPS740:LE:16:default",
+        "MELPS740:LE:16:muldiv",
+        "MELPS740:LE:16:wit",
+        "ST72:BE:16:default",
+        "ST7:BE:16:default",
+        "STM8:BE:16:default",
+        "STM8:BE:24:default",
+        "KONAMI:BE:16:default",
+        "S1C6200:BE:16:default",
+        "TLCS90:LE:16:default",
+        "XaviX:LE:24:default",
+        "Z380:LE:32:default",
+        "F2MC:LE:24:default",
+        "M7700:LE:24:default",
+        "M7900:LE:24:DPR4",
+        "M7900:LE:24:default",
+        "ST9:BE:16:default",
+        "ST9:BE:24:ST9+",
+        "F8:BE:16:F3850",
+        "F8:BE:16:F3870",
+        "F8:BE:16:MK3870",
+        "F8:BE:16:MK3873",
+        "F8:BE:16:default",
+        "TLCS900H:LE:32:default",
+        "uPD7810:LE:16:default",
+        "upd78:LE:16:default",
+        "TLCS870:LE:16:default",
+        "TLCS870C:LE:16:default",
+        "TMS320C1x:BE:16:default",
+        "TMS320C1x:LE:16:default",
+        "propeller:LE:16:default",
+        "H8500:BE:16:minimum",
+        "H8500:BE:24:maximum",
+        "S12Z:BE:24:default",
+        "SuperFX:LE:24:default",
+        "XA:LE:24:default",
+        "XA:LE:24:page0",
+        "Cortus:LE:32:APS3",
+        "FR:BE:32:default",
+        "epiphany:LE:32:default",
+        "ft32:LE:32:default",
+        "Nova:BE:16:default",
+        "a29k:BE:32:default",
+        "a29k:LE:32:default",
+        "topsm:LE:16:default",
+        "88000:BE:32:default",
+        "MeP:BE:32:default",
+        "MeP:LE:32:default",
+        "ST20:LE:32:default",
+        "iq2000:BE:32:default",
+        "PDP-11:LE:16:default",
+        "uPD7725:LE:16:default",
+        "uPD96050:LE:16:default",
+        "visium:BE:32:default",
+        "KR1878:LE:16:default",
+        "MN102:BE:24:default",
+        "ROMP:BE:32:default",
+        "clipper:LE:32:default",
+        "ADSP218x:BE:16:default",
+        "C7x:LE:64:C7100",
+        "CIL:LE:64:default",
+        "DSP56000:BE:16:default",
+        "DSP56300:LE:24:default",
+        "ESR-L:LE:20:default",
+        "FRV:BE:32:default",
+        "JavaCard:BE:16:3.1",
+        "q32s:LE:32:default",
+        "KVX:LE:64:kv3-1",
+        "68HC16:BE:24:cpu16",
+        "68HC16:BE:24:default",
+        "68HC16:BE:24:JTEC",
+        "META:LE:32:default",
+        "MULTOS:BE:16:MEL",
+        "ND100:BE:16:default",
+        "NFP:LE:32:ME28",
+        "NS32016:LE:32:default",
+        "PIC-16:LE:16:PIC-16F153xx",
+        "PXF:BE:16:NSE-100",
+        "R32C:LE:32:default",
+        "F32:BE:64:default",
+        "S1C17:LE:24:default",
+        "SH5:BE:64:SHmedia",
+        "SHARC:BE:32:214xx",
+        "8051:BE:24:si4440",
+        "StarCore:LE:32:SC140",
+        "TILEGX:LE:64:default",
+        "TILEPRO:LE:32:default",
+        "TMS320c24x:LE:16:default",
+        "TMS320C2x:BE:16:default",
+        "TMS320C3x:LE:32:default",
+        "TMS320C54x:BE:16:default",
+        "tms34010:LE:32:default",
+        "oakdsp:LE:16:default",
+        "oakdsp:LE:16:modulo",
+        "V60:LE:32:default",
+        "V8Ignition:LE:32:13.6",
+        "WE32100:BE:32:default",
+        "unsp:LE:16:default",
+        "ARC:BE:32:ARCompact",
+        "ARC:LE:32:ARCompact",
+        "ARC:BE:32:ARCv2",
+        "ARC:LE:32:ARCv2",
+        "nanoMIPS:BE:32:default",
+        "nanoMIPS:LE:32:default",
+        "DSP56300:LE:24:modulo",
+        "F32:LE:64:default",
+        "SH5:LE:64:SHmedia",
+        "TMS320C2x:LE:16:default",
+        "TMS320C5x:BE:16:default",
+        "TMS320C5x:LE:16:default",
+        "TMS320c24x:BE:16:default",
+        "teak:LE:16:default",
+        "teak:LE:16:modulo",
+        "C7x:LE:64:C7120",
+        "C7x:LE:64:C7504",
+        "C7x:LE:64:C7524",
+        "DSP56000:BE:16:DSP56156",
+        "KVX:LE:64:kv3-2",
+        "NS32016:LE:32:NS32532",
+        "propeller2:LE:32:default",
+        "S1C33:LE:32:default",
+        "tms34020:LE:32:default",
     ] {
         let frontend = RuntimeSleighFrontend::new_for_language(language_id)
             .unwrap_or_else(|e| panic!("expected promoted language {language_id}: {e}"));
@@ -208,53 +441,10 @@ fn runtime_registry_covers_all_ghidra_processors() {
         );
     }
 
-    for compile_only_id in [
-        "TC32:LE:32:default",
-        "CIL:LE:64:default",
-        // Imported processors whose engine fixes landed with Wave 2, but
-        // that no committed oracle runs yet.
-        "65816:LE:16:default",
-        "EVM:BE:32:Cancun",
-        "Rabbit2000:LE:16:default",
-        "pdk13:LE:16:default",
-        // Promoted without a committed oracle, then returned.
-        "MMIX:BE:64:default",
-        "STM8:BE:16:default",
-        "PDP-11:LE:16:default",
-        "SM83:LE:16:default",
-        // Siblings of a promoted entry that no oracle has run.
-        "21264:LE:64:nt",
-        "21064:LE:64:unix",
-        "MicroBlaze:BE:64:default",
-        "MicroBlaze:LE:32:default",
-        "nios2:BE:32:R1",
-        "RX:LE:32:RXv1",
-        "sh3:BE:32:default",
-        "sh2e:BE:32:default",
-        "sBPF:LE:64:v1",
-        "xCORE:LE:32:XS1",
-        "EBC:LE:32:default",
-        "AMDGPU:LE:64:GFX9",
-        "CSKY:LE:32:v1",
-        "PRU:LE:32:v0",
-        "RL78:LE:16:S2",
-        // No provenance in the Unlace snapshot (PROVENANCE.md): stays
-        // compile-only whatever the oracle shows.
-        "ARC:LE:32:ARCv2",
-        "ARC:BE:32:ARCompact",
-        "xCORE:LE:32:XS2",
-    ] {
-        let entry = registry
-            .frontends()
-            .iter()
-            .find(|entry| entry.language_ids.iter().any(|id| id == compile_only_id))
-            .unwrap_or_else(|| panic!("expected compile-only entry for {compile_only_id}"));
-        assert_eq!(
-            entry.status,
-            RuntimeFrontendStatus::RegisteredCompileOnly,
-            "{compile_only_id} must remain RegisteredCompileOnly"
-        );
-    }
+    assert!(registry
+        .frontends()
+        .iter()
+        .all(|entry| entry.status == RuntimeFrontendStatus::ExecutableCandidate));
 }
 
 #[test]
@@ -1187,6 +1377,61 @@ fn cfg_blocks_keeps_instruction_local_relative_conditional_in_one_block() {
 }
 
 #[test]
+fn cfg_blocks_preserve_terminal_return_delay_slot_and_internal_cbranch() {
+    // Models MIPS `jr ra; movn v0, v1, at`: host `jr ra` (0x200) sets up the
+    // return target, emits delay-slot `0x204` ops whose relative CBranch
+    // skips to `0x200`'s trailing Return, and ends without falling through to
+    // 0x204 as a separate reachable instruction.
+    let ops = vec![
+        op(
+            0,
+            0x200,
+            PcodeOpcode::Copy,
+            Some(var(0x100, 4)),
+            vec![var(0x7c, 4)],
+        ),
+        op(
+            1,
+            0x204,
+            PcodeOpcode::IntEqual,
+            Some(var(0x200, 1)),
+            vec![var(0x04, 4), Varnode::constant(0, 4)],
+        ),
+        op(
+            2,
+            0x204,
+            PcodeOpcode::CBranch,
+            None,
+            vec![Varnode::constant(2, 4), var(0x200, 1)],
+        ),
+        op(
+            3,
+            0x204,
+            PcodeOpcode::Copy,
+            Some(var(0x08, 4)),
+            vec![var(0x0c, 4)],
+        ),
+        op(4, 0x200, PcodeOpcode::Return, None, vec![var(0x100, 4)]),
+    ];
+    let reachable = vec![0x200];
+    let lengths = BTreeMap::from([(0x200, 4u64)]);
+    let blocks = build_cfg_blocks(
+        0x200,
+        &reachable,
+        &lengths,
+        ops,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+    );
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    assert_eq!(blocks[0].ops.len(), 5, "delay-slot ops must be preserved");
+    assert_eq!(blocks[0].ops[3].address, 0x204);
+    assert_eq!(blocks[0].ops[4].opcode, PcodeOpcode::Return);
+    assert!(blocks[0].successors.is_empty());
+}
+
+#[test]
 fn cfg_blocks_split_instruction_local_relative_unconditional_target() {
     let ops = vec![
         op(
@@ -1807,6 +2052,35 @@ fn dalvik_base_lifts_nop_from_spec_template() {
     }
 }
 
+/// A Dalvik register operand computes its offset (`reg = (n * 4) + 0x1000;
+/// export *[register]:4 reg`) and displays that number. The listing names the
+/// register, as the exported varnode does in Ghidra and as `dexdump` writes it.
+///
+/// Oracle: `dexdump -d` of `hello_038.dex` for the methods `add` (`add-int/2addr
+/// v0, v1`, `return v0`) and `loop`, whose bytes are used here.
+#[test]
+fn dalvik_register_operands_display_their_register_names() {
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("Dalvik:LE:32:DEX_Oreo").expect("Dalvik frontend");
+    for (bytes, text) in [
+        (&[0xb0u8, 0x10][..], "add_int_2addr v0,v1"),
+        (&[0x0f, 0x00][..], "return v0"),
+        (&[0x01, 0x01][..], "move v1,v0"),
+        (&[0x12, 0x22][..], "const_4 v2,0x2"),
+        (&[0xb0, 0x21][..], "add_int_2addr v1,v2"),
+        (&[0xd8, 0x00, 0x00, 0x01][..], "add_int_lit8 v0,v0,0x1"),
+    ] {
+        let (decoded, _, _, _) = frontend
+            .decode_instruction_and_lift_with_context_override(bytes, 0x1000, None)
+            .unwrap_or_else(|e| panic!("{bytes:02x?}: {e:#}"));
+        assert_eq!(
+            format!("{} {}", decoded.mnemonic, decoded.operands_text),
+            text,
+            "{bytes:02x?}"
+        );
+    }
+}
+
 // ── eBPF (LE/BE) ─────────────────────────────────────────────────────
 #[test]
 fn ebpf_lifts_mov_from_spec_template() {
@@ -2382,74 +2656,73 @@ fn cfg_blocks_split_nonconstant_direct_branch_target() {
     assert_eq!(blocks[0].successors, vec![1, 2]);
 }
 
+/// Decode continues past a call whose target is not known to be no-return,
+/// and a block entry hint at the instruction after the call starts a block
+/// there.
+///
+/// The shape is a MinGW `WinMainCRTStartup`: the call into the CRT body
+/// exits the process in practice, but nothing in the decode context says
+/// so, and dropping the fallthrough loses the epilogue. A call alone does
+/// not end a block; on a real image the leader after it comes from the
+/// loader's block entry hints (`cfg_block_entry_hints_in_range`), which the
+/// second lift supplies. Bytes checked against llvm-mc.
 #[test]
-#[ignore]
-fn winmain_crt_startup_lift_includes_call_fallthrough() {
-    use fission_loader::loader::LoadedBinary;
-    use std::path::Path;
-
-    let binary_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../benchmark")
-        .join(format!(
-            "binary/x86-64/window/small/binary/c/test_functions.ex{}",
-            "e"
-        ));
-    let binary = LoadedBinary::from_file(&binary_path).expect("load binary");
-    let load_spec = binary.load_spec().expect("load spec");
-    let frontends =
-        RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(load_spec).expect("frontends");
-    let frontend = frontends.first().expect("frontend");
-    let entry = 0x1400013e0u64;
-    let max_bytes = {
-        let inner = binary.inner();
-        let mut next = entry.saturating_add(256 * 1024);
-        for info in &inner.functions {
-            if info.address > entry && info.address < next {
-                next = info.address;
-            }
-        }
-        next.saturating_sub(entry) as usize
+fn lift_keeps_the_fallthrough_after_a_call_not_known_to_be_noreturn() {
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("x86-64").expect("x86-64 runtime frontend");
+    let entry = 0x1000u64;
+    let bytes = [
+        0x48, 0x83, 0xec, 0x28, // 0x1000: sub rsp, 0x28
+        0xe8, 0xf7, 0x00, 0x00, 0x00, // 0x1004: call 0x1100
+        0x90, // 0x1009: nop
+        0x48, 0x83, 0xc4, 0x28, // 0x100a: add rsp, 0x28
+        0xc3, // 0x100e: ret
+    ];
+    let after_call = 0x1009u64;
+    let lift = |memory_context: &DecodeMemoryContext| {
+        frontend
+            .lift_raw_pcode_function_with_context_and_memory_context(
+                &bytes,
+                entry,
+                DecodeContract::decomp_function(512),
+                memory_context,
+                None,
+            )
+            .expect("lift")
     };
-    let bytes = binary.view_bytes(entry, max_bytes).expect("bytes");
-    let memory_context = DecodeMemoryContext {
-        block_entry_hints: binary
-            .cfg_block_entry_hints_in_range(entry, entry.saturating_add(max_bytes as u64)),
-        ..DecodeMemoryContext::default()
-    };
-    let lifted = frontend
-        .lift_raw_pcode_function_with_context_and_memory_context(
-            bytes,
-            entry,
-            DecodeContract::decomp_function(512),
-            &memory_context,
-            None,
-        )
-        .expect("lift WinMainCRTStartup");
-
-    assert!(
+    let block_starts = |lifted: &DecodedPcodeFunction| {
         lifted
-            .reachable_instruction_addresses
-            .contains(&0x1400013f7),
-        "expected fallthrough after call; reachable={:?}",
-        lifted
-            .reachable_instruction_addresses
+            .function
+            .blocks
             .iter()
-            .map(|addr| format!("0x{addr:x}"))
+            .map(|block| block.start_address)
             .collect::<Vec<_>>()
+    };
+
+    let plain = lift(&DecodeMemoryContext::default());
+    assert_eq!(
+        plain.reachable_instruction_addresses,
+        vec![0x1000, 0x1004, after_call, 0x100a, 0x100e],
+        "expected fallthrough after call"
     );
-    assert!(
-        lifted
-            .function
-            .blocks
-            .iter()
-            .any(|block| block.start_address == 0x1400013f7),
-        "expected block leader at post-call nop; blocks={:?}",
-        lifted
-            .function
-            .blocks
-            .iter()
-            .map(|block| format!("0x{:x}", block.start_address))
-            .collect::<Vec<_>>()
+    assert_eq!(
+        block_starts(&plain),
+        vec![entry],
+        "a call does not end a block"
+    );
+
+    let hinted = lift(&DecodeMemoryContext {
+        block_entry_hints: vec![entry, after_call],
+        ..DecodeMemoryContext::default()
+    });
+    assert_eq!(
+        hinted.reachable_instruction_addresses, plain.reachable_instruction_addresses,
+        "a hint changes no reachability"
+    );
+    assert_eq!(
+        block_starts(&hinted),
+        vec![entry, after_call],
+        "expected block leader at post-call nop"
     );
 }
 
@@ -2482,7 +2755,7 @@ fn static_switch_dispatch_case_bodies_become_reachable_blocks() {
     use std::path::Path;
 
     let binary_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_switch_no_reloc.elf");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_switch_no_reloc.elf");
     let binary = LoadedBinary::from_file(&binary_path).expect("load fixture");
     assert!(
         binary.inner().relocations.is_empty(),
@@ -2611,26 +2884,29 @@ fn static_switch_dispatch_case_bodies_become_reachable_blocks() {
     }
 }
 
+/// The branch inside `lock cmpxchg` (`if (ZF) goto <equal>` in
+/// `lockable.sinc`) stays inside the instruction: it must not split the
+/// basic block or add a successor. Bytes checked against llvm-mc.
 #[test]
-#[ignore]
 fn test_atomic_instruction_cfg_matches_single_block() {
-    use fission_loader::loader::LoadedBinary;
-    use std::path::Path;
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("x86-64").expect("x86-64 runtime frontend");
+    let entry = 0x1000u64;
+    let cmpxchg = [0xf0, 0x0f, 0xb1, 0x37]; // lock cmpxchg dword ptr [rdi], esi
+    let (ops, length) = frontend
+        .decode_and_lift_with_len(&cmpxchg, entry)
+        .expect("lift lock cmpxchg");
+    assert_eq!(length, cmpxchg.len() as u64);
+    assert!(
+        ops.iter().any(|op| op.opcode == PcodeOpcode::CBranch),
+        "precondition: cmpxchg lifts with an internal CBRANCH, else this test checks nothing"
+    );
 
-    let binary_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../benchmark")
-        .join("binary/x86-64/window/small/binary/c/instruction_matrix.exe");
-    let binary = LoadedBinary::from_file(&binary_path).expect("load binary");
-    let load_spec = binary.load_spec().expect("load spec");
-    let frontends =
-        RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(load_spec).expect("frontends");
-    let frontend = frontends.first().expect("frontend");
-    let entry = 0x1400014d0u64;
-    let max_bytes = 32usize;
-    let bytes = binary.view_bytes(entry, max_bytes).expect("bytes");
+    let mut bytes = cmpxchg.to_vec();
+    bytes.push(0xc3); // ret
     let lifted = frontend
         .lift_raw_pcode_function_with_context_and_memory_context(
-            bytes,
+            &bytes,
             entry,
             DecodeContract::decomp_function(32),
             &DecodeMemoryContext::default(),

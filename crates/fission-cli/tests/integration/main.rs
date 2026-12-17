@@ -6,9 +6,10 @@
 //! now `<file>::<test>` in the binary `integration`; nextest still runs each
 //! test in a process of its own.
 //!
-//! Kept as binaries of their own: `debug_session_cli`.
-//! Each is run by name (`--test`), installs a global allocator, or changes
-//! the process environment in a way other tests must not share.
+//! Kept as a binary of its own: `compatibility` (`tests/compatibility.rs`,
+//! formerly `debug_session_cli`), the `debug` session on each backend the
+//! host offers. The Windows CI jobs run it by name (`--test`) and build no
+//! other test binary.
 //!
 //! A new file here must be declared below; `every_file_is_a_module` fails
 //! when one is not, so a test cannot be silently left out.
@@ -19,6 +20,7 @@ mod archive_member_cli;
 mod call_and_reverse_step_cli;
 mod call_argument_fixtures_cli;
 mod callee_arity_cli;
+mod cli_wiring_tests;
 mod contract_data_schemas_cli;
 mod contract_unmapped_address_cli;
 mod contract_v1_cli;
@@ -32,8 +34,10 @@ mod dense_switch_cli;
 mod disasm_window_cli;
 mod docs_command_drift_cli;
 mod elf_local_labels_cli;
+mod emu_wasm_parity_cli;
 mod evidence_cli;
 mod firmware_record_formats_cli;
+mod functiondb_identify_cli;
 mod fuzz_cli;
 mod fuzz_snapshot_cli;
 mod host_file_and_output_safety;
@@ -46,17 +50,22 @@ mod mcp_cli;
 mod pcode_topology_cli;
 mod plugin_api_contract_cli;
 mod quotient_cli;
+mod rare_architectures_cli;
+mod rare_isa_call_cli;
 mod raw_image_dynamic_cli;
 mod raw_image_languages_cli;
 mod repeat_prefix_loop_cli;
 mod resource_manifest_cli;
+mod runtime_cli;
 mod sandbox_dynamic_cli;
 mod sandbox_output_cli;
 mod schema_capabilities_cli;
+mod select_ground_truth_cli;
 mod signature_path_cli;
 mod skill_cli;
 mod string_navigation_cli;
 mod switch_selector_cli;
+mod typedb_decomp_cli;
 mod unlace_processor_smoke_cli;
 mod upx_unpack_cli;
 mod verify_assurance_cli;

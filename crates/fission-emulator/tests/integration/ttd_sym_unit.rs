@@ -85,7 +85,7 @@ fn ttd_seek_recompute_on_hello_fixture() {
     use fission_sleigh::runtime::RuntimeSleighFrontend;
     use std::path::PathBuf;
 
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/linux_x64_hello_sys.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux_x64_hello_sys.elf");
     assert!(
         path.is_file(),
         "committed fixture missing: {}",

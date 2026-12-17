@@ -17,11 +17,12 @@ pub enum OutputLanguage {
     C,
     Go,
     Rust,
+    Python,
 }
 
 impl OutputLanguage {
     /// Every language, in the order the CLI lists them.
-    pub const ALL: [Self; 3] = [Self::C, Self::Go, Self::Rust];
+    pub const ALL: [Self; 4] = [Self::C, Self::Go, Self::Rust, Self::Python];
 
     /// The spelling the CLI flag and the JSON contract use.
     pub fn as_str(self) -> &'static str {
@@ -29,6 +30,7 @@ impl OutputLanguage {
             Self::C => "c",
             Self::Go => "go",
             Self::Rust => "rust",
+            Self::Python => "python",
         }
     }
 
@@ -352,6 +354,34 @@ pub struct NirRenderOptions {
     /// register-space varnodes that map to hidden registers.
     #[serde(default, skip)]
     pub pspec_hidden_registers: std::collections::HashSet<String>,
+
+    /// Register names from `.pspec` `<incidentalcopy>`.
+    ///
+    /// A COPY into one of these registers is bookkeeping, not evidence that the
+    /// register carries the function's output (Ghidra's semantics). On x86 these
+    /// are the x87 stack registers `ST0`..`ST7`, which the physical-stack model
+    /// rotates on every push, pop and `FNINIT`.
+    #[serde(default, skip)]
+    pub pspec_incidental_copy_registers: std::collections::HashSet<String>,
+
+    /// Userop names whose `.cspec` `<callotherfixup>` has an empty body.
+    ///
+    /// Ghidra's contract: the fixup body is what the decompiler sees in place
+    /// of the CALLOTHER, so an empty body means the op has no effect the
+    /// decompiler models. x86 declares `x87CheckPending` (delivery of a
+    /// pending unmasked x87 exception, which the emulator still executes).
+    #[serde(default, skip)]
+    pub cspec_callother_noops: std::collections::HashSet<String>,
+    /// `.cspec` `<fission_register_state><entry>`: `(register, mask, value)`
+    /// bits the calling convention fixes at function entry (x86: an empty x87
+    /// stack with TOP = 0).
+    #[serde(default, skip)]
+    pub cspec_entry_register_bits: Vec<(String, u64, u64)>,
+    /// `.cspec` `<fission_register_state><callreturn>`: the alternative states
+    /// a call may return in, each a list of `(register, mask, value)` bits that
+    /// hold together. Empty: nothing is known after a call.
+    #[serde(default, skip)]
+    pub cspec_call_return_register_bits: Vec<Vec<(String, u64, u64)>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -816,6 +846,12 @@ impl NirRenderOptions {
             } else {
                 CallingConvention::Mips32
             }
+        } else if lang_upper.starts_with("RISCV:") {
+            if binary.is_64bit {
+                CallingConvention::RiscV64
+            } else {
+                CallingConvention::RiscV32
+            }
         } else if lang_upper.starts_with("X86:") {
             if binary.is_64bit {
                 if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
@@ -829,10 +865,9 @@ impl NirRenderOptions {
         } else if fission_core::architecture::is_promoted_imported_language(sleigh_language) {
             // The imported processors promoted out of compile-only have no
             // ABI table of their own here and rely on their `.cspec`. Every
-            // other language without a table above (RISC-V, SPARC, Hexagon,
-            // ...) keeps the format's x86-64 fallback it had before them;
-            // moving those needs a before/after `decomp`/`verify` measurement
-            // of its own.
+            // other language without a table above (SPARC, Hexagon, ...) keeps
+            // the format's x86-64 fallback it had before them; moving those
+            // needs a before/after `decomp`/`verify` measurement of its own.
             CallingConvention::Generic
         } else if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
             CallingConvention::SystemVAmd64
@@ -840,12 +875,21 @@ impl NirRenderOptions {
             CallingConvention::WindowsX64
         };
 
+        let pointer_size = if binary.is_64bit {
+            8
+        } else {
+            match binary.architecture.as_ref().map(|a| a.bitness) {
+                Some(16) => 2,
+                _ => 4,
+            }
+        };
+
         let options = Self {
             pe_x64_only: true,
             is_64bit: binary.is_64bit,
             is_data_ref_origin: false,
             is_big_endian: !binary.is_little_endian(),
-            pointer_size: if binary.is_64bit { 8 } else { 4 },
+            pointer_size,
             format: binary.format.clone(),
             image_base: inner.image_base,
             sections,
@@ -878,6 +922,10 @@ impl NirRenderOptions {
             pspec_programcounter: None,
             pspec_tracked_context: Vec::new(),
             pspec_hidden_registers: std::collections::HashSet::new(),
+            pspec_incidental_copy_registers: std::collections::HashSet::new(),
+            cspec_callother_noops: std::collections::HashSet::new(),
+            cspec_entry_register_bits: Vec::new(),
+            cspec_call_return_register_bits: Vec::new(),
             // The scored objective by default; a caller wanting the
             // readable layer sets `SelectionAxis::Jumps` on the options it
             // passes, which is what makes the split per-layer rather than
@@ -1052,6 +1100,11 @@ pub enum MlilPreviewError {
     UnsupportedCfgIndirectCallRegion,
     #[error("unsupported pcode pattern: {0}")]
     UnsupportedPattern(&'static str),
+    /// The requested output language cannot print this function (a CPython
+    /// nesting limit, a type the language has no form for). The lift is
+    /// fine, so nothing retries or re-lifts on it.
+    #[error("{0}")]
+    OutputLanguageRefused(&'static str),
     #[error("value lowering failed")]
     LoweringFailed,
     #[error("not a function (orphan block detected)")]
@@ -1617,6 +1670,7 @@ mod resource_limits_tests {
             ("RX:LE:32:RXv3", false, false),
             ("Allegrex:LE:32:default", false, false),
             ("sh3:LE:32:default", false, false),
+            ("sh3:BE:32:default", false, true),
             ("r5900:LE:32:default", false, false),
             ("VAX:LE:32:default", false, false),
             ("lanai:BE:32:default", false, true),
@@ -1632,6 +1686,42 @@ mod resource_limits_tests {
             ("PRU:LE:32:v4", false, false),
             ("M32R:BE:32:default", false, true),
             ("SPU:BE:32:default", false, true),
+            ("ARC:LE:32:ARCv2", false, false),
+            ("ARC:BE:32:ARCv2", false, true),
+            ("ARC:LE:32:ARCompact", false, false),
+            ("ARC:BE:32:ARCompact", false, true),
+            ("nanoMIPS:LE:32:default", false, false),
+            ("nanoMIPS:BE:32:default", false, true),
+            ("PDP-11:LE:16:default", false, false),
+            // Promoted siblings, each listed in `executable-imported-entries.txt`.
+            ("MMIX:BE:64:default", true, true),
+            ("21264:LE:64:nt", true, false),
+            ("MicroBlaze:BE:64:default", true, true),
+            ("sBPF:LE:64:v1", true, false),
+            ("xCORE:LE:32:XS1", false, false),
+            ("EBC:LE:32:default", false, false),
+            ("AMDGPU:LE:64:GFX9", true, false),
+            ("CSKY:BE:32:v2", false, true),
+            ("PRU:LE:32:v0", false, false),
+            ("RL78:LE:16:S2", false, false),
+            ("DSP56300:LE:24:modulo", false, false),
+            ("F32:LE:64:default", true, false),
+            ("SH5:LE:64:SHmedia", true, false),
+            ("TMS320C2x:LE:16:default", false, false),
+            ("TMS320C5x:BE:16:default", false, true),
+            ("TMS320C5x:LE:16:default", false, false),
+            ("TMS320c24x:BE:16:default", false, true),
+            ("teak:LE:16:default", false, false),
+            ("teak:LE:16:modulo", false, false),
+            ("C7x:LE:64:C7120", false, false),
+            ("C7x:LE:64:C7504", false, false),
+            ("C7x:LE:64:C7524", false, false),
+            ("DSP56000:BE:16:DSP56156", false, true),
+            ("KVX:LE:64:kv3-2", true, false),
+            ("NS32016:LE:32:NS32532", false, false),
+            ("propeller2:LE:32:default", false, false),
+            ("S1C33:LE:32:default", false, false),
+            ("tms34020:LE:32:default", false, false),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(options.language_id.as_deref(), Some(lang_id));
@@ -1641,27 +1731,23 @@ mod resource_limits_tests {
             assert_eq!(options.is_big_endian, is_be);
         }
 
-        // Languages that were supported before the import keep the
-        // format's fallback: Generic changed their output unmeasured.
+        // Dedicated RISC-V calling conventions map directly from `RISCV:*`.
+        assert_eq!(
+            options_for("RISCV:LE:64:RV64GC", true, false).calling_convention,
+            CallingConvention::RiscV64
+        );
+        assert_eq!(
+            options_for("RISCV:LE:32:RV32GC", false, false).calling_convention,
+            CallingConvention::RiscV32
+        );
+
+        // Languages without a dedicated ABI table above (and not promoted
+        // imported processors) keep the format's fallback.
         for (lang_id, is_64bit, is_be) in [
-            ("RISCV:LE:64:RV64GC", true, false),
             ("sparc:BE:64:default", true, true),
             ("Hexagon:LE:32:default", false, false),
-            // Imported but still compile-only: no oracle has checked them.
-            ("MMIX:BE:64:default", true, true),
-            ("PDP-11:LE:16:default", false, false),
             // Siblings of a promoted entry that no oracle has run.
-            ("sh3:BE:32:default", false, true),
-            ("21264:LE:64:nt", true, false),
-            ("MicroBlaze:BE:64:default", true, true),
-            ("sBPF:LE:64:v1", true, false),
-            ("xCORE:LE:32:XS1", false, false),
-            ("EBC:LE:32:default", false, false),
-            ("AMDGPU:LE:64:GFX9", true, false),
-            ("ARC:LE:32:ARCv2", false, false),
-            ("CSKY:BE:32:v2", false, true),
-            ("PRU:LE:32:v0", false, false),
-            ("RL78:LE:16:S2", false, false),
+            ("sh2:BE:32:default", false, true),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(

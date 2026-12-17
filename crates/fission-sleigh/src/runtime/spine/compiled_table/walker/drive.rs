@@ -223,6 +223,28 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
                                 .replaced_wrapper_patterns
                                 .push((wrapper_absolute_offset, pattern));
                         }
+                        // A `replace_current` wrapper hands the rest of the
+                        // match to its child, but its own consumed bytes (for
+                        // example KVX's context-only `B` wrapper around
+                        // `E_bcu`, whose minimum length is one 32-bit
+                        // syllable) still contribute to the instruction's
+                        // length. Fold the wrapper end into the replaced state
+                        // when the child did not already reach it.
+                        let wrapper_end = self
+                            .ctx
+                            .cursor
+                            .checked_add(self.minimum_length)
+                            .ok_or_else(|| anyhow!("replace_current wrapper length overflowed"))?;
+                        if sub_state.length < wrapper_end {
+                            sub_state.length = wrapper_end;
+                            let wrapper_relative = wrapper_end
+                                .checked_sub(sub_state.absolute_offset)
+                                .ok_or_else(|| {
+                                    anyhow!("replace_current wrapper length before child start")
+                                })?;
+                            sub_state.relative_length =
+                                sub_state.relative_length.max(wrapper_relative);
+                        }
                         return Ok(Some(sub_state));
                     }
                     self.context_register = sub_state.context_register;

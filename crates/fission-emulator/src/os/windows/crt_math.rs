@@ -116,9 +116,7 @@ fn frexp(emu: &mut Emulator) -> Result<()> {
     let exp_at = emu.read_arg(1).unwrap_or(0);
     let (mantissa, exponent) = frexp_parts(x);
     if exp_at != 0 {
-        let space = emu.state.ram_space();
-        emu.state
-            .write_space(space, exp_at, &exponent.to_le_bytes())?;
+        emu.hle_write(exp_at, &exponent.to_le_bytes())?;
     }
     return_double(emu, mantissa)
 }
@@ -151,9 +149,7 @@ fn strtod(emu: &mut Emulator) -> Result<()> {
     if end_at != 0 {
         let ptr_size = u64::from(emu.arch.pointer_size);
         let end = text_at.wrapping_add(consumed as u64);
-        let space = emu.state.ram_space();
-        emu.state
-            .write_space(space, end_at, &end.to_le_bytes()[..ptr_size as usize])?;
+        emu.hle_write(end_at, &end.to_le_bytes()[..ptr_size as usize])?;
     }
     return_double(emu, value)
 }
