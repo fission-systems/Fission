@@ -39,6 +39,7 @@ mod fp_symbolic_predicates;
 mod fp_to_ieee_bv;
 mod incremental;
 mod issue_regressions;
+mod known_bits;
 mod oracle_scope_identity;
 mod output_commands;
 mod preprocess_equivalence;

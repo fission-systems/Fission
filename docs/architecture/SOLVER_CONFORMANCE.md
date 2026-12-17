@@ -964,6 +964,26 @@ gap covers, not by effort.
   `bv_lower_cached_simplifiable_8bit` measured p50 458-500 ns with the
   previous tree simplifier vs 416-417 ns with the persistent DAG (about
   1.1-1.2x faster).
+- Known-bits analysis (`src/known_bits.rs`) caches context-independent
+  `known_zero`/`known_one` masks (1 through 512 bits) on every canonical
+  persistent-DAG node when enabled, bottom-up. Transfer functions cover
+  constants/variables, AND/OR/XOR, Extract/Concat, constant shifts, Ite branch
+  intersection, Add/Sub carry/borrow, Mul trailing zeros and comparison interval
+  bounds; unsupported/foreign shapes stay unknown and only expression-derived
+  facts are cached (scope-aware assertion facts are future work). Rewrites are
+  restricted to pure 1..=64-bit shapes and preserve sort/width: fully known
+  results and impossible equality/range comparisons become constants before
+  AIG lowering. `AigManager`/`Solver` expose an enable/disable switch (default
+  on; disabled clears caches and does no analysis work) for A/B testing;
+  incremental and push/pop checks preserve semantics with either setting. Tests
+  cover exhaustive 1..=4-bit soundness, sampled 8/16/32/64-bit soundness,
+  512-bit masks/shifts, alias-cache independence, AIG/CNF reduction, and the z3
+  differential (including 500 random formulas and 500 incremental scripts).
+  On the synthetic `known_bits_on_solver_8bit` A/B case p50 was 48.0-49.6 us
+  enabled vs 61.6-63.3 us disabled (about 1.27-1.28x faster, 22-24% lower latency);
+  the representative query lowered to 227 AIG/CNF variables and 633 clauses vs
+  278 and 786 disabled; general tiny cases stayed within a few percent and
+  benchmark-process max RSS was 5.55 MB vs 5.65 MB.
 - No tactic pipeline equivalent to z3's simplifier, no word-level rewriting
   beyond that local pass and lowering, no change to the remaining 512-bit/2M-AIG
   caps, and no parallel or cube-and-conquer search; speed against z3 has not

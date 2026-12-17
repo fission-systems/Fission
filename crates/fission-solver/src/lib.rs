@@ -4,6 +4,7 @@ pub mod arith;
 pub mod ast;
 pub mod cnf;
 mod expr_dag;
+pub mod known_bits;
 pub mod oracle;
 pub mod preprocess;
 pub mod record;

@@ -277,6 +277,39 @@ fn main() {
         black_box(lowered);
     });
 
+    // Known-bits A/B on a query whose Ite condition is impossible from the
+    // AND mask alone: with analysis the Ite selects the multiply arm before
+    // AIG lowering; without it the add arm and mux are built too.
+    let kbx = SymExpr::new_var("kbx", 8);
+    let kby = SymExpr::new_var("kby", 8);
+    let kb_ite = SymExpr::Ite {
+        cond: Box::new(SymExpr::Eq(
+            Box::new(SymExpr::And(
+                Box::new(kbx.clone()),
+                Box::new(SymExpr::new_const(0x0f, 8)),
+            )),
+            Box::new(SymExpr::new_const(0x80, 8)),
+        )),
+        t: Box::new(SymExpr::Add(Box::new(kbx.clone()), Box::new(kby.clone()))),
+        f: Box::new(SymExpr::Mul(Box::new(kbx.clone()), Box::new(kby.clone()))),
+    };
+    let kb_query = SymExpr::Eq(Box::new(kb_ite), Box::new(SymExpr::new_const(42, 8)));
+    measure("known_bits_on_solver_8bit", 100, || {
+        let mut solver = Solver::new();
+        solver.assert(kb_query.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+    measure("known_bits_off_solver_8bit", 100, || {
+        let mut solver = Solver::new();
+        solver.set_known_bits_enabled(false);
+        solver.assert(kb_query.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+
     // A tiny direct CDCL problem: 8 variables, a satisfiable chain of binary
     // clauses plus a 3-clause contradiction only when the last unit is added.
     let clauses: Vec<Vec<Lit>> = vec![

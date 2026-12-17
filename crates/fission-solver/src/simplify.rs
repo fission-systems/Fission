@@ -568,8 +568,202 @@ fn apply_extract(dag: &ExprDag, inner: DagNodeId, lsb: u32, size: u32) -> Option
     })
 }
 
-/// Apply one local rewrite to a raw DAG op, using canonical child nodes.
-pub(crate) fn rewrite_dag_op(dag: &ExprDag, op: &DagOp) -> Option<Rewrite> {
+fn simplify_ite(dag: &ExprDag, cond: DagNodeId, t: DagNodeId, f: DagNodeId) -> Option<Rewrite> {
+    if !width_is(dag, cond, 1) {
+        return None;
+    }
+    let tw = pure_width(dag, t)?;
+    let fw = pure_width(dag, f)?;
+    if let Some(bit) = const_value(dag, cond, 1) {
+        // Native Ite branches may differ in width; the result is the wider
+        // branch's width. Selecting the wider (or equal-width) live branch
+        // preserves the original sort and bits, while a narrower live branch
+        // would need an explicit zero-extension.
+        let (live, live_width, other_width) = if bit & 1 == 1 {
+            (t, tw, fw)
+        } else {
+            (f, fw, tw)
+        };
+        if live_width < other_width {
+            return None;
+        }
+        return Some(Rewrite::Existing(live));
+    }
+    if tw != fw {
+        return None;
+    }
+    if t == f {
+        return Some(Rewrite::Existing(t));
+    }
+    if let (Some(1), Some(0)) = (const_value(dag, t, 1), const_value(dag, f, 1)) {
+        return Some(Rewrite::Existing(cond));
+    }
+    if let (Some(0), Some(1)) = (const_value(dag, t, 1), const_value(dag, f, 1)) {
+        return Some(xor_with_const(dag, cond, 1, 1));
+    }
+    None
+}
+
+fn known_compare(dag: &ExprDag, kind: Compare, a: DagNodeId, b: DagNodeId) -> Option<Rewrite> {
+    let width = equal_bv_width(dag, a, b)?;
+    let ka = dag.known_bits(a)?;
+    let kb = dag.known_bits(b)?;
+    if ka.width != width || kb.width != width {
+        return None;
+    }
+    let truth = match kind {
+        Compare::Eq => {
+            if !ka.has_known_bits() || !kb.has_known_bits() {
+                return None;
+            }
+            if ka.provably_different(&kb) {
+                false
+            } else if ka.provably_equal(&kb) {
+                true
+            } else {
+                return None;
+            }
+        }
+        Compare::Neq => {
+            if !ka.has_known_bits() || !kb.has_known_bits() {
+                return None;
+            }
+            if ka.provably_different(&kb) {
+                true
+            } else if ka.provably_equal(&kb) {
+                false
+            } else {
+                return None;
+            }
+        }
+        Compare::Ult => {
+            let (amin, amax) = ka.unsigned_bounds_u64()?;
+            let (bmin, bmax) = kb.unsigned_bounds_u64()?;
+            if amax < bmin {
+                true
+            } else if amin >= bmax {
+                false
+            } else {
+                return None;
+            }
+        }
+        Compare::Ule => {
+            let (amin, amax) = ka.unsigned_bounds_u64()?;
+            let (bmin, bmax) = kb.unsigned_bounds_u64()?;
+            if amax <= bmin {
+                true
+            } else if amin > bmax {
+                false
+            } else {
+                return None;
+            }
+        }
+        Compare::Slt => {
+            let (amin, amax) = ka.signed_bounds_i128()?;
+            let (bmin, bmax) = kb.signed_bounds_i128()?;
+            if amax < bmin {
+                true
+            } else if amin >= bmax {
+                false
+            } else {
+                return None;
+            }
+        }
+        Compare::Sle => {
+            let (amin, amax) = ka.signed_bounds_i128()?;
+            let (bmin, bmax) = kb.signed_bounds_i128()?;
+            if amax <= bmin {
+                true
+            } else if amin > bmax {
+                false
+            } else {
+                return None;
+            }
+        }
+        Compare::Sgt => {
+            let (amin, amax) = ka.signed_bounds_i128()?;
+            let (bmin, bmax) = kb.signed_bounds_i128()?;
+            if amin > bmax {
+                true
+            } else if amax <= bmin {
+                false
+            } else {
+                return None;
+            }
+        }
+    };
+    Some(bv_const(u64::from(truth), 1))
+}
+
+fn fold_known_result(known: Option<&crate::known_bits::KnownBits>) -> Option<Rewrite> {
+    let known = known?;
+    if known.width > 64 || !known.is_constant() {
+        return None;
+    }
+    Some(bv_const(known.constant_u64_value()?, known.width))
+}
+
+/// Known-bits rewrites run only for pure 1..=64-bit shapes so array/FP/wide
+/// terms keep their exact structure and existing unsupported handling.
+pub(crate) fn rewrite_with_known_bits(
+    dag: &ExprDag,
+    op: &DagOp,
+    known: Option<&crate::known_bits::KnownBits>,
+) -> Option<Rewrite> {
+    if !dag.known_bits_enabled() {
+        return None;
+    }
+    match *op {
+        DagOp::Eq(a, b) => known_compare(dag, Compare::Eq, a, b),
+        DagOp::Neq(a, b) => known_compare(dag, Compare::Neq, a, b),
+        DagOp::Ult(a, b) => known_compare(dag, Compare::Ult, a, b),
+        DagOp::Ule(a, b) => known_compare(dag, Compare::Ule, a, b),
+        DagOp::Slt(a, b) => known_compare(dag, Compare::Slt, a, b),
+        DagOp::Sle(a, b) => known_compare(dag, Compare::Sle, a, b),
+        DagOp::Sgt(a, b) => known_compare(dag, Compare::Sgt, a, b),
+        DagOp::Add(a, b)
+        | DagOp::Sub(a, b)
+        | DagOp::Mul(a, b)
+        | DagOp::Udiv(a, b)
+        | DagOp::Urem(a, b)
+        | DagOp::Sdiv(a, b)
+        | DagOp::Srem(a, b)
+        | DagOp::Smod(a, b)
+        | DagOp::And(a, b)
+        | DagOp::Or(a, b)
+        | DagOp::Xor(a, b)
+        | DagOp::Shl(a, b)
+        | DagOp::Lshr(a, b)
+        | DagOp::Ashr(a, b) => {
+            equal_bv_width(dag, a, b)?;
+            fold_known_result(known)
+        }
+        DagOp::Extract { expr, lsb, size } => {
+            let source_width = pure_width(dag, expr)?;
+            if !(1..=64).contains(&size) || lsb.checked_add(size)? > source_width {
+                return None;
+            }
+            fold_known_result(known)
+        }
+        DagOp::Concat(a, b) => {
+            let wa = pure_width(dag, a)?;
+            let wb = pure_width(dag, b)?;
+            wa.checked_add(wb)?.le(&64).then_some(())?;
+            fold_known_result(known)
+        }
+        DagOp::Ite { cond, t, f } => {
+            width_is(dag, cond, 1).then_some(())?;
+            pure_width(dag, t)?;
+            pure_width(dag, f)?;
+            fold_known_result(known)
+        }
+        _ => None,
+    }
+}
+
+/// Apply the structural word-level rules (without re-running known-bits
+/// analysis) to a raw DAG op.
+pub(crate) fn rewrite_dag_op_existing(dag: &ExprDag, op: &DagOp) -> Option<Rewrite> {
     match *op {
         DagOp::Add(a, b) => simplify_add(dag, a, b),
         DagOp::Sub(a, b) => simplify_sub(dag, a, b),
@@ -589,41 +783,7 @@ pub(crate) fn rewrite_dag_op(dag: &ExprDag, op: &DagOp) -> Option<Rewrite> {
         DagOp::Sgt(a, b) => simplify_compare(dag, Compare::Sgt, a, b),
         DagOp::Concat(a, b) => simplify_concat(dag, a, b),
         DagOp::Extract { expr, lsb, size } => apply_extract(dag, expr, lsb, size),
-        DagOp::Ite { cond, t, f } => {
-            if !width_is(dag, cond, 1) {
-                return None;
-            }
-            let tw = pure_width(dag, t)?;
-            let fw = pure_width(dag, f)?;
-            if let Some(bit) = const_value(dag, cond, 1) {
-                // Native Ite branches may differ in width; the result is the
-                // wider branch's width. Selecting the wider (or equal-width)
-                // live branch preserves the original sort and bits, while a
-                // narrower live branch would need an explicit zero-extension.
-                let (live, live_width, other_width) = if bit & 1 == 1 {
-                    (t, tw, fw)
-                } else {
-                    (f, fw, tw)
-                };
-                if live_width < other_width {
-                    return None;
-                }
-                return Some(Rewrite::Existing(live));
-            }
-            if tw != fw {
-                return None;
-            }
-            if t == f {
-                return Some(Rewrite::Existing(t));
-            }
-            if let (Some(1), Some(0)) = (const_value(dag, t, 1), const_value(dag, f, 1)) {
-                return Some(Rewrite::Existing(cond));
-            }
-            if let (Some(0), Some(1)) = (const_value(dag, t, 1), const_value(dag, f, 1)) {
-                return Some(xor_with_const(dag, cond, 1, 1));
-            }
-            None
-        }
+        DagOp::Ite { cond, t, f } => simplify_ite(dag, cond, t, f),
         DagOp::Const { .. }
         | DagOp::Var { .. }
         | DagOp::Udiv(..)
@@ -649,6 +809,18 @@ pub(crate) fn rewrite_dag_op(dag: &ExprDag, op: &DagOp) -> Option<Rewrite> {
         | DagOp::ArraySelect { .. }
         | DagOp::ArrayStore { .. } => None,
     }
+}
+
+/// Apply one local rewrite to a raw DAG op, using canonical child nodes.
+pub(crate) fn rewrite_dag_op(dag: &ExprDag, op: &DagOp) -> Option<Rewrite> {
+    if let Some(rewrite) = rewrite_dag_op_existing(dag, op) {
+        return Some(rewrite);
+    }
+    if !dag.known_bits_enabled() {
+        return None;
+    }
+    let known = crate::known_bits::analyze_op(dag, op)?;
+    rewrite_with_known_bits(dag, op, Some(&known))
 }
 
 #[cfg(test)]

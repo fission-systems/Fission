@@ -328,6 +328,30 @@ impl AigManager {
         self.expr_dag.set_alias_limit(limit);
     }
 
+    /// Enable or disable context-independent known-bits analysis and its
+    /// word-level rewrites. Disabling does no analysis work; semantics are
+    /// identical either way.
+    pub fn set_known_bits_enabled(&mut self, enabled: bool) {
+        self.expr_dag.set_known_bits_enabled(enabled);
+    }
+
+    #[must_use]
+    pub fn known_bits_enabled(&self) -> bool {
+        self.expr_dag.known_bits_enabled()
+    }
+
+    pub(crate) fn dag_known_bits(&self, id: DagNodeId) -> Option<crate::known_bits::KnownBits> {
+        self.expr_dag.known_bits(id)
+    }
+
+    /// Intern `expr` into this manager's canonical DAG and return its
+    /// context-independent known bits. The expression is simplified by the
+    /// same canonical rules as lowering; no AIG bits are allocated.
+    pub fn known_bits_of(&mut self, expr: &SymExpr) -> Option<crate::known_bits::KnownBits> {
+        let root = self.intern_simplified_root(expr).ok()?;
+        self.dag_known_bits(root)
+    }
+
     /// Enable or disable the width-preserving modular affine normalization pilot.
     pub fn set_modular_affine_enabled(&mut self, enabled: bool) {
         if self.modular_affine_enabled != enabled {
@@ -1188,12 +1212,31 @@ impl AigManager {
         }
     }
 
+    fn compute_known_bits(&self, op: &DagOp) -> Option<crate::known_bits::KnownBits> {
+        if self.expr_dag.known_bits_enabled() {
+            crate::known_bits::analyze_op(&self.expr_dag, op)
+        } else {
+            None
+        }
+    }
+
     /// Insert a canonical (already simplified) node without re-running rules.
     fn push_new_canonical_node(
         &mut self,
         op: DagOp,
         sort: Sort,
         is_pure_bv: bool,
+    ) -> Result<DagNodeId, LoweringBudgetKind> {
+        let known = self.compute_known_bits(&op);
+        self.push_new_canonical_node_with_known(op, sort, is_pure_bv, known)
+    }
+
+    fn push_new_canonical_node_with_known(
+        &mut self,
+        op: DagOp,
+        sort: Sort,
+        is_pure_bv: bool,
+        known: Option<crate::known_bits::KnownBits>,
     ) -> Result<DagNodeId, LoweringBudgetKind> {
         debug_assert!(
             !is_pure_bv || matches!(sort, Sort::BitVector(w) if (1..=64).contains(&w)),
@@ -1205,12 +1248,12 @@ impl AigManager {
             });
         }
         // An id past `u32` would alias the last node's: refuse, do not wrap.
-        let id =
-            self.expr_dag
-                .insert(op, sort, is_pure_bv)
-                .ok_or(LoweringBudgetKind::UniqueNodes {
-                    limit: u32::MAX as usize,
-                })?;
+        let id = self
+            .expr_dag
+            .insert_with_known_bits(op, sort, is_pure_bv, known)
+            .ok_or(LoweringBudgetKind::UniqueNodes {
+                limit: u32::MAX as usize,
+            })?;
         self.stats.unique_subexpressions += 1;
         self.stats.width_inference_visits += 1;
         Ok(id)
@@ -1235,13 +1278,22 @@ impl AigManager {
             }
             None => {}
         }
-        if let Some(rewrite) = crate::simplify::rewrite_dag_op(&self.expr_dag, &op) {
+        if let Some(rewrite) = crate::simplify::rewrite_dag_op_existing(&self.expr_dag, &op) {
             self.stats.word_rewrite_hits += 1;
             let id = self.apply_dag_rewrite(rewrite)?;
             self.expr_dag.alias(op, id);
             return Ok(id);
         }
-        self.push_new_canonical_node(op, sort, is_pure_bv)
+        let known = self.compute_known_bits(&op);
+        if let Some(rewrite) =
+            crate::simplify::rewrite_with_known_bits(&self.expr_dag, &op, known.as_ref())
+        {
+            self.stats.word_rewrite_hits += 1;
+            let id = self.apply_dag_rewrite(rewrite)?;
+            self.expr_dag.alias(op, id);
+            return Ok(id);
+        }
+        self.push_new_canonical_node_with_known(op, sort, is_pure_bv, known)
     }
 
     /// Intern a canonical rewrite result. Recipe outputs are normal forms, but

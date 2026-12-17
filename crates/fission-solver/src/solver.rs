@@ -215,6 +215,8 @@ pub struct Solver {
     restart_unit: Option<u64>,
     /// Per-lowering-call bounds applied to every backend this solver builds.
     lowering_budget: crate::aig::LoweringBudget,
+    /// Whether each fresh backend computes context-independent known bits.
+    known_bits_enabled: bool,
     /// Lemma cap for every array theory this solver builds.
     max_array_lemmas: usize,
     /// Why the most recent query was `Unknown`, if it was.
@@ -302,6 +304,7 @@ impl Solver {
             conflict_budget: None,
             restart_unit,
             lowering_budget: crate::aig::LoweringBudget::default(),
+            known_bits_enabled: true,
             max_array_lemmas: crate::theory::array::ArrayTheory::new().max_lemmas(),
             last_unknown: None,
             query_epoch: 0,
@@ -361,6 +364,28 @@ impl Solver {
     #[must_use]
     pub fn lowering_budget(&self) -> crate::aig::LoweringBudget {
         self.lowering_budget
+    }
+
+    /// Enable or disable context-independent known-bits analysis and its
+    /// rewrites. The setting is kept across backend rebuilds; disabling does
+    /// no analysis work and never changes a verdict or model. Changing the
+    /// setting rebuilds the backend so every assertion and cached lowering
+    /// uses one consistent canonicalization mode.
+    pub fn set_known_bits_enabled(&mut self, enabled: bool) {
+        if self.known_bits_enabled == enabled {
+            return;
+        }
+        self.known_bits_enabled = enabled;
+        if self.assertions.is_empty() && self.lowered_assertions == 0 && self.nodes.is_empty() {
+            self.bv_theory.aig.set_known_bits_enabled(enabled);
+        } else {
+            self.rebuild_backend();
+        }
+    }
+
+    #[must_use]
+    pub fn known_bits_enabled(&self) -> bool {
+        self.known_bits_enabled
     }
 
     /// Cap the array-axiom lemmas one array theory may emit. Reaching the cap
@@ -458,6 +483,9 @@ impl Solver {
     /// from a removed or replaced assertion must not outlive it.
     fn rebuild_backend(&mut self) {
         self.bv_theory = Self::fresh_bv_theory(self.lowering_budget);
+        self.bv_theory
+            .aig
+            .set_known_bits_enabled(self.known_bits_enabled);
         self.array_theory = self.fresh_array_theory();
         let analysis_profiling = self.sat.analysis_profiling();
         self.sat = crate::sat::SatSolver::new();

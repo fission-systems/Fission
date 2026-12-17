@@ -10,6 +10,7 @@ use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
 use crate::ast::Sort;
+use crate::known_bits::KnownBits;
 use crate::validate::{DagNodeId, DagOp};
 
 /// Default bound on cached raw-op rewrite aliases in one manager. Canonical
@@ -22,6 +23,9 @@ pub(crate) struct ExprDagNode {
     pub(crate) op: DagOp,
     pub(crate) sort: Sort,
     pub(crate) is_pure_bv: bool,
+    /// Context-independent known bits cached when analysis was enabled at
+    /// insertion. `None` for non-BV / unsupported shapes or when disabled.
+    pub(crate) known_bits: Option<KnownBits>,
 }
 
 /// Query/manager-local, hash-consed expression DAG. It is never shared across
@@ -35,6 +39,10 @@ pub(crate) struct ExprDag {
     /// `alias_limit`. Stopping alias insertion only loses a cache entry.
     aliases: HashMap<DagOp, DagNodeId>,
     alias_limit: usize,
+    /// Whether context-independent known-bits values are computed and stored
+    /// as canonical nodes are inserted. Disabling clears cached values so the
+    /// off path does no analysis work.
+    known_bits_enabled: bool,
 }
 
 impl Default for ExprDag {
@@ -44,6 +52,7 @@ impl Default for ExprDag {
             canonical: HashMap::new(),
             aliases: HashMap::new(),
             alias_limit: DEFAULT_MAX_DAG_ALIASES,
+            known_bits_enabled: true,
         }
     }
 }
@@ -68,6 +77,41 @@ impl ExprDag {
 
     pub(crate) fn len(&self) -> usize {
         self.nodes.len()
+    }
+
+    pub(crate) fn known_bits_enabled(&self) -> bool {
+        self.known_bits_enabled
+    }
+
+    /// Enable or disable known-bits analysis on this DAG. Enabling recomputes
+    /// cached values for existing canonical nodes; disabling drops them and
+    /// stops future analysis work. Semantics never depend on the setting.
+    pub(crate) fn set_known_bits_enabled(&mut self, enabled: bool) {
+        if self.known_bits_enabled == enabled {
+            return;
+        }
+        self.known_bits_enabled = enabled;
+        if enabled {
+            for index in 0..self.nodes.len() {
+                let computed = {
+                    let node = &self.nodes[index];
+                    crate::known_bits::analyze_op(self, &node.op)
+                };
+                self.nodes[index].known_bits = computed;
+            }
+        } else {
+            for node in &mut self.nodes {
+                node.known_bits = None;
+            }
+        }
+    }
+
+    pub(crate) fn known_bits(&self, id: DagNodeId) -> Option<KnownBits> {
+        self.nodes[id.0 as usize].known_bits
+    }
+
+    pub(crate) fn known_bits_ref(&self, id: DagNodeId) -> Option<&KnownBits> {
+        self.nodes[id.0 as usize].known_bits.as_ref()
     }
 
     pub(crate) fn alias_len(&self) -> usize {
@@ -100,7 +144,25 @@ impl ExprDag {
 
     /// Insert a canonical node. Returns `None` if the id space would wrap past
     /// `u32`; the caller reports the structured unique-node budget error.
+    #[cfg(test)]
     pub(crate) fn insert(&mut self, op: DagOp, sort: Sort, is_pure_bv: bool) -> Option<DagNodeId> {
+        let known_bits = if self.known_bits_enabled {
+            crate::known_bits::analyze_op(self, &op)
+        } else {
+            None
+        };
+        self.insert_with_known_bits(op, sort, is_pure_bv, known_bits)
+    }
+
+    /// Insert a canonical node whose known-bits value was already computed by
+    /// the caller (avoiding a second transfer-function pass per node).
+    pub(crate) fn insert_with_known_bits(
+        &mut self,
+        op: DagOp,
+        sort: Sort,
+        is_pure_bv: bool,
+        known_bits: Option<KnownBits>,
+    ) -> Option<DagNodeId> {
         let id = match u32::try_from(self.nodes.len()) {
             Ok(index) if index != u32::MAX => DagNodeId(index),
             _ => return None,
@@ -110,6 +172,7 @@ impl ExprDag {
             op,
             sort,
             is_pure_bv,
+            known_bits,
         });
         Some(id)
     }
