@@ -294,14 +294,17 @@ fn path_feasibility_reports_a_spent_conflict_budget_as_undecided() {
     let ms = emu.state.clone();
     let mut mgr = SimulationManager::new(emu);
 
-    // 65521 is prime, so no x, y > 1 multiply to it in 16 bits... unless the
-    // product wraps; bound both factors below 256 so it cannot.
+    // 32749 is prime, so no x, y > 1 multiply to it in 16 bits... unless the
+    // product wraps; bound both factors below 256 so it cannot. The prime
+    // must stay below 255 * 255 = 65025: above it (65521, say) the factor
+    // bounds alone refute the product, and bound propagation proves the
+    // query infeasible without a single conflict, so no budget is spent.
     let x = SymExpr::new_var("x", 16);
     let y = SymExpr::new_var("y", 16);
     let constraints = [
         SymExpr::new_eq(
             SymExpr::Mul(Box::new(x.clone()), Box::new(y.clone())),
-            SymExpr::new_const(65521, 16),
+            SymExpr::new_const(32749, 16),
         ),
         SymExpr::new_ult(SymExpr::new_const(1, 16), x.clone()),
         SymExpr::new_ult(SymExpr::new_const(1, 16), y.clone()),

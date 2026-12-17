@@ -7,10 +7,16 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn cli(args: &[&str]) -> Output {
+    cli_with_env(args, &[])
+}
+
+fn cli_with_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fission_cli"))
         .args(args)
         .env_remove("FISSION_CONTRACT")
         .env_remove("FISSION_SIGNATURE_PATH")
+        .env_remove("FISSION_FKB_GENERATION")
+        .envs(envs.iter().copied())
         .output()
         .expect("run fission_cli")
 }
@@ -205,5 +211,46 @@ fn decomp_uses_typedb_prototypes_and_struct_field_hints() {
     assert!(
         code.contains("head->next") && code.contains("next;") && code.contains("value;"),
         "TypeDB struct field hints not applied:\n{code}"
+    );
+}
+
+/// Same `list_len` fixture and expected reconstruction as the legacy TypeDB
+/// test, but sourced from an FKB generation directory via
+/// `FISSION_FKB_GENERATION` with no legacy databases installed.
+#[test]
+fn decomp_uses_fkb_prototypes_and_struct_field_hints() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ground_truth_fixture_linux.elf");
+    let generation =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fkb-list-len-generation");
+    assert!(generation.join("generation.json").is_file());
+    let root = fission_util::tempdir::tempdir().expect("temp root");
+    let root_arg = root.path().to_string_lossy().into_owned();
+    let fixture_arg = fixture.to_string_lossy().into_owned();
+    let generation_arg = generation.to_string_lossy().into_owned();
+
+    let output = cli_with_env(
+        &[
+            "--resource-root",
+            &root_arg,
+            "--no-db",
+            "decomp",
+            &fixture_arg,
+            "--addr",
+            "0x2014b0",
+            "--json",
+        ],
+        &[("FISSION_FKB_GENERATION", &generation_arg)],
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let body = json(&output);
+    let code = body[0]["code"].as_str().expect("decompiled code");
+    assert!(
+        code.contains("int list_len(const struct node* head)"),
+        "FKB prototype not applied:\n{code}"
+    );
+    assert!(
+        code.contains("head->next") && code.contains("next;") && code.contains("value;"),
+        "FKB struct field hints not applied:\n{code}"
     );
 }
