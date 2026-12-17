@@ -1466,6 +1466,14 @@ A binary that marks no section executable (a raw image or format without
 section permissions) is not checked, and an address in no section at all is
 still a failed row.
 
+JSON rows answer the address the caller requested. When a request resolves to
+a function whose entry address differs -- an ARM Thumb request carrying its
+low mode bit (`0x...1` for a function whose entry is `0x...0`), or an address
+inside a function instead of at its entry -- `address` is the requested
+address and `canonical_address` gives the function entry address. The
+`canonical_address` field is omitted when the two are equal, so exact entry
+requests and `--all` rows keep their existing shape.
+
 ### Main options
 
 #### `--lang <c|go|rust|python>`

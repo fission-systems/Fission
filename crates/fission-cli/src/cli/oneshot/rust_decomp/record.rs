@@ -20,7 +20,20 @@ pub(crate) struct RenderConfig {
 
 pub(crate) struct CliRustDecompileRecord {
     pub func: FunctionInfo,
+    /// The address the caller asked for, when it must stay distinct from the
+    /// canonical function entry in `func` (e.g. an ARM Thumb request with its
+    /// low mode bit, or an address inside the function). `None` answers at
+    /// `func.address`, the historical shape for discovery selections.
+    pub requested_address: Option<u64>,
     pub outcome: CliRustOutcome,
+}
+
+impl CliRustDecompileRecord {
+    /// The address this row answers for: the requested identity when one was
+    /// recorded, otherwise the canonical function entry.
+    pub(crate) fn response_address(&self) -> u64 {
+        self.requested_address.unwrap_or(self.func.address)
+    }
 }
 
 /// A batch job/infrastructure failure: the batch runner did not give the
