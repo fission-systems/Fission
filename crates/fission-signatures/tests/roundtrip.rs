@@ -221,3 +221,29 @@ fn the_gate_detects_a_wrong_key() {
         "{err}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Shipped JSON round-trip: `enum_groups.json` was written by Python's
+// `json.dump(table, fh, indent=1, sort_keys=True)`, and `regen::py_json` must
+// reproduce it from its own parsed value. `serde_json` keeps every member
+// value (they fit `i64`/`u64`) and key order is irrelevant under `sort_keys`.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn enum_groups_json_reserializes_to_the_shipped_bytes() {
+    use fission_signatures::regen::py_json;
+    let (path, bytes) = fission_core::resources::embedded_files()
+        .find_map(|f| match f {
+            fission_core::resources::ResourceFile::Embedded { path, bytes }
+                if path.ends_with("/enum_groups.json") =>
+            {
+                Some((path, bytes))
+            }
+            _ => None,
+        })
+        .expect("enum_groups.json is embedded");
+    let text = std::str::from_utf8(bytes).expect("enum_groups.json is UTF-8");
+    let value: serde_json::Value = serde_json::from_str(text).expect("enum_groups.json parses");
+    let again = py_json::to_string(&value, Some(1), true);
+    assert!(again == text, "{path}: re-serialized bytes differ");
+}
