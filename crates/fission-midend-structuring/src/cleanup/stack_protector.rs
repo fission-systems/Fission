@@ -397,6 +397,13 @@ pub(super) fn stack_protector_pass_arm(stmts: &[PreHirStmt], idx: usize) -> Opti
 /// binary runs into as this decompiler models it, and deleting it would send
 /// that path on into whatever follows.
 pub fn drop_stack_protector_guards(body: Vec<PreHirStmt>) -> (Vec<PreHirStmt>, bool) {
+    // The check is dead code only while nothing writes the canary's copy: the
+    // compiler never does, so the copy can differ from the guard word only by
+    // an overflow the tree cannot express. A body that rewrites it
+    // (`local_10 ^= 1`) can fail the check, and the failing arm is behaviour.
+    if canary_copy_is_rewritten(&body) {
+        return (body, false);
+    }
     let checks = Checks::of(&body);
     let mut changed = false;
     let out = checks.drop_in(body, false, &mut changed);
@@ -405,6 +412,118 @@ pub fn drop_stack_protector_guards(body: Vec<PreHirStmt>) -> (Vec<PreHirStmt>, b
     }
     let out = checks.restore_dangling_jumps(out);
     (checks.drop_unreached_handlers(out), true)
+}
+
+/// Whether the body assigns, more than once, a variable it loads from memory
+/// that it also reloads: the shape of a canary copy the body rewrites.
+///
+/// `v = *p; ...; v ^= 1; ...; v - *p` -- the prologue's load, the epilogue's
+/// reload of the same word, and a write to the copy between them. A copy
+/// assigned once is the compiler's.
+fn canary_copy_is_rewritten(body: &[PreHirStmt]) -> bool {
+    let mut loads: Vec<(String, PreHirExpr)> = Vec::new();
+    let mut assigns: HashMap<String, usize> = HashMap::default();
+    let mut reloads: Vec<PreHirExpr> = Vec::new();
+    scan_stmts(body, &mut |stmt| {
+        if let PreHirStmt::Assign {
+            lhs: fission_midend_prehir::PreHirLValue::Var(name),
+            rhs,
+            ..
+        } = stmt
+        {
+            *assigns.entry(name.clone()).or_default() += 1;
+            let mut value = rhs;
+            while let PreHirExpr::Cast { expr, .. } = value {
+                value = expr;
+            }
+            if let PreHirExpr::Load { ptr, .. } = value {
+                loads.push((name.clone(), ptr.as_ref().clone()));
+            }
+        }
+        for_each_stmt_expr(stmt, &mut |expr| {
+            visit_expr(expr, &mut |node| {
+                if let PreHirExpr::Load { ptr, .. } = node {
+                    reloads.push(ptr.as_ref().clone());
+                }
+            })
+        });
+    });
+    loads.iter().any(|(name, ptr)| {
+        assigns.get(name).copied().unwrap_or(0) >= 2
+            && reloads.iter().filter(|other| *other == ptr).count() >= 2
+    })
+}
+
+/// Every statement in `stmts`, nested ones included, outermost first.
+fn scan_stmts(stmts: &[PreHirStmt], f: &mut dyn FnMut(&PreHirStmt)) {
+    for stmt in stmts {
+        f(stmt);
+        for nested in child_sequences(stmt) {
+            scan_stmts(nested, f);
+        }
+    }
+}
+
+/// The expressions `stmt` itself holds, not those of its nested statements.
+fn for_each_stmt_expr(stmt: &PreHirStmt, f: &mut dyn FnMut(&PreHirExpr)) {
+    use fission_midend_prehir::PreHirLValue;
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            match lhs {
+                PreHirLValue::Var(_) => {}
+                PreHirLValue::Deref { ptr, .. } => f(ptr),
+                PreHirLValue::Index { base, index, .. } => {
+                    f(base);
+                    f(index);
+                }
+                PreHirLValue::FieldAccess { base, .. } => f(base),
+            }
+            f(rhs);
+        }
+        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list, _) => f(va_list),
+        PreHirStmt::Return(Some(expr), _) => f(expr),
+        PreHirStmt::If { cond, .. }
+        | PreHirStmt::While { cond, .. }
+        | PreHirStmt::DoWhile { cond, .. } => f(cond),
+        PreHirStmt::Switch { expr, .. } => f(expr),
+        _ => {}
+    }
+}
+
+/// `expr` and every expression inside it.
+fn visit_expr(expr: &PreHirExpr, f: &mut dyn FnMut(&PreHirExpr)) {
+    f(expr);
+    match expr {
+        PreHirExpr::Var(_)
+        | PreHirExpr::AddressOfLocal(_)
+        | PreHirExpr::Const(_, _)
+        | PreHirExpr::AddressOfGlobal(_) => {}
+        PreHirExpr::Unary { expr, .. } | PreHirExpr::Cast { expr, .. } => visit_expr(expr, f),
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            visit_expr(lhs, f);
+            visit_expr(rhs, f);
+        }
+        PreHirExpr::Call { args, .. } => args.iter().for_each(|arg| visit_expr(arg, f)),
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            visit_expr(cond, f);
+            visit_expr(then_expr, f);
+            visit_expr(else_expr, f);
+        }
+        PreHirExpr::Load { ptr, .. } => visit_expr(ptr, f),
+        PreHirExpr::PtrOffset { base, .. } | PreHirExpr::FieldAccess { base, .. } => {
+            visit_expr(base, f)
+        }
+        PreHirExpr::Index { base, index, .. } => {
+            visit_expr(base, f);
+            visit_expr(index, f);
+        }
+        PreHirExpr::AggregateCopy { src, .. } => visit_expr(src, f),
+    }
 }
 
 /// The statement lists nested directly in `stmt`.
@@ -619,6 +738,81 @@ mod tests {
         let works_first = guard(vec![call("log"), call("__stack_chk_fail")], vec![ret()]);
         assert_eq!(pass_arm_of(&works_first), None);
         assert_eq!(pass_arm_of(&call("__stack_chk_fail")), None);
+    }
+
+    fn load_of(ptr: &str) -> PreHirExpr {
+        PreHirExpr::Load {
+            ptr: Box::new(PreHirExpr::Var(ptr.to_string())),
+            ty: fission_midend_core::ir::NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+        }
+    }
+
+    fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: fission_midend_prehir::PreHirLValue::Var(name.to_string()),
+            rhs,
+        }
+    }
+
+    /// `v = *slot; ...; d = v - *slot; if (d) __stack_chk_fail(); return`
+    fn canary_body(rewrite: bool) -> Vec<PreHirStmt> {
+        let mut body = vec![assign("local_10", load_of("slot_28"))];
+        if rewrite {
+            body.push(assign(
+                "local_10",
+                PreHirExpr::Binary {
+                    op: fission_midend_prehir::PreHirBinaryOp::Xor,
+                    lhs: Box::new(PreHirExpr::Var("local_10".to_string())),
+                    rhs: Box::new(PreHirExpr::Const(
+                        1,
+                        fission_midend_core::ir::NirType::Int {
+                            bits: 64,
+                            signed: false,
+                        },
+                    )),
+                    ty: fission_midend_core::ir::NirType::Int {
+                        bits: 64,
+                        signed: false,
+                    },
+                },
+            ));
+        }
+        body.push(assign(
+            "xVar23",
+            PreHirExpr::Binary {
+                op: fission_midend_prehir::PreHirBinaryOp::Sub,
+                lhs: Box::new(PreHirExpr::Var("local_10".to_string())),
+                rhs: Box::new(load_of("slot_28")),
+                ty: fission_midend_core::ir::NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+            },
+        ));
+        body.push(guard(vec![fail()], vec![]));
+        body.push(ret("xVar23"));
+        body
+    }
+
+    #[test]
+    fn a_check_on_an_untouched_canary_copy_goes() {
+        let (out, changed) = drop_stack_protector_guards(canary_body(false));
+        assert!(changed);
+        assert!(!out.iter().any(is_stack_chk_fail_call));
+    }
+
+    /// A body that writes the canary's copy can fail the check, so the
+    /// failing arm is behaviour the tree must keep.
+    #[test]
+    fn a_check_on_a_canary_copy_the_body_rewrites_stays() {
+        let body = canary_body(true);
+        let (out, changed) = drop_stack_protector_guards(body.clone());
+        assert!(!changed);
+        assert_eq!(out, body);
     }
 
     fn fail() -> PreHirStmt {
