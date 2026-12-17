@@ -12,7 +12,9 @@
 //!   (the Farkas row, or two clashing bounds) and the clause that forbids
 //!   exactly that combination is added; the SAT core is asked again;
 //! * if they can but an `Int` variable is fractional, a split `x ≤ ⌊v⌋ ∨
-//!   x ≥ ⌊v⌋+1` over two new atoms is added (branch and bound);
+//!   x ≥ ⌊v⌋+1` over two new atoms is added (branch and bound); a split on a
+//!   new integer of the Omega step is guarded by the atoms of the equation
+//!   that introduced it, `¬deps ∨ split` (see [`Branch`]);
 //! * otherwise the formula is satisfiable, and the simplex assignment is the
 //!   arithmetic part of the model.
 //!
@@ -534,16 +536,30 @@ struct Cut {
 #[allow(clippy::large_enum_variant)]
 enum Theory {
     /// The relaxation is satisfiable: a value per variable, and, if some
-    /// integer is not integral, a linear form over the variables that must
-    /// be an integer and the fractional value it has here.
+    /// integer is not integral, a [`Branch`] on it.
     Sat {
         values: Vec<Q>,
-        branch: Option<(Poly, Q)>,
+        branch: Option<Branch>,
         /// A Gomory cut the point violates, when one was asked for.
         cut: Option<Cut>,
     },
     /// These atoms (with these truth values) cannot all hold.
     Conflict(Vec<Reason>),
+}
+
+/// A linear form over the declared variables that must be an integer, and
+/// the fractional value it has at the relaxation's point.
+///
+/// A declared `Int` variable is an integer in every model, so the split on it
+/// is a theorem. A new integer of the Omega test is an integer only where the
+/// equation that introduced it holds: its form has fractional coefficients
+/// (`σ = (… - x) / m`), and elsewhere it takes fractional values. `deps` are
+/// the atoms (with their truth values) that equation follows from; the split
+/// is a theorem only under them. Empty for a declared variable.
+struct Branch {
+    form: Poly,
+    value: Q,
+    deps: Vec<Reason>,
 }
 
 /// The answer of the simplex on constraints: a point, or the constraints
@@ -1158,7 +1174,11 @@ fn solve_theory(
                     .iter()
                     .zip(&values)
                     .position(|(var, value)| var.int && !value.is_integer())
-                    .map(|var| (Poly::var(var as u32), values[var]));
+                    .map(|var| Branch {
+                        form: Poly::var(var as u32),
+                        value: values[var],
+                        deps: Vec::new(),
+                    });
                 let cut = cut.map(|cut| Cut {
                     poly: cut.poly,
                     reasons: cut.reasons.iter().map(|&i| origins[i]).collect(),
@@ -1189,8 +1209,10 @@ fn solve_theory(
     let mut residual: Vec<Equation> = Vec::new();
     let mut pending = equations;
     let mut fresh = 0usize;
-    // Each new integer, as a linear form over the declared variables.
+    // Each new integer, as a linear form over the declared variables, and
+    // the atoms under which it is an integer (see [`Branch`]).
     let mut fresh_forms: Vec<Poly> = Vec::new();
+    let mut fresh_deps: Vec<Vec<Reason>> = Vec::new();
     while let Some(mut equation) = pending.pop() {
         if equation.poly.is_constant() {
             if !equation.poly.constant.is_zero() {
@@ -1283,10 +1305,19 @@ fn solve_theory(
                 let mut form = definition.clone();
                 form.terms.insert(var, Q::int(-1));
                 let mut form = form.scale(Q::new(1, m)?)?;
+                // σ is an integer where this equation holds, and the earlier
+                // new integers its form is written over are integers where
+                // theirs do.
+                let mut deps = equation.deps.clone();
                 for (j, earlier) in fresh_forms.iter().enumerate() {
-                    form = substitute(&form, (original + j) as u32, earlier)?;
+                    let earlier_var = (original + j) as u32;
+                    if form.terms.contains_key(&earlier_var) {
+                        merge_reasons(&mut deps, &fresh_deps[j]);
+                    }
+                    form = substitute(&form, earlier_var, earlier)?;
                 }
                 fresh_forms.push(form);
+                fresh_deps.push(deps);
                 definition
                     .terms
                     .insert(sigma, Q::int(m.checked_neg().ok_or(Overflow)?));
@@ -1389,12 +1420,17 @@ fn solve_theory(
                 .find(fractional)
                 .or_else(|| candidates.filter(|&v| defined(v)).find(fractional));
             let branch = var.map(|var| {
-                let form = if var as usize >= original {
-                    fresh_forms[var as usize - original].clone()
+                let (form, deps) = if var as usize >= original {
+                    let j = var as usize - original;
+                    (fresh_forms[j].clone(), fresh_deps[j].clone())
                 } else {
-                    Poly::var(var)
+                    (Poly::var(var), Vec::new())
                 };
-                (form, values[var as usize])
+                Branch {
+                    form,
+                    value: values[var as usize],
+                    deps,
+                }
             });
             values.truncate(original);
             // The cut is over the reduced variables; the new integers are
@@ -1901,7 +1937,7 @@ fn check_sat_rounds(
                 branch,
                 cut,
             } => {
-                if let Some((form, value)) = branch {
+                if let Some(Branch { form, value, deps }) = branch {
                     fractional_rounds += 1;
                     // Cuts first: they carry the search toward the integer
                     // hull where branching only walks along an unbounded
@@ -2004,14 +2040,21 @@ fn check_sat_rounds(
                         .checked_neg()
                         .zip(floor.checked_add(1))
                         .map(|(below, above)| (side(&form, below), side(&negated, above)));
-                    // form ≤ ⌊v⌋  ∨  form ≥ ⌊v⌋ + 1
+                    // deps → (form ≤ ⌊v⌋  ∨  form ≥ ⌊v⌋ + 1)
                     let Some((Ok(Some(lower)), Ok(Some(upper)))) = built else {
                         return unknown("arithmetic exceeds 128-bit rationals");
                     };
-                    solver.assert(SymExpr::Or(
-                        Box::new(lower.var.clone()),
-                        Box::new(upper.var.clone()),
-                    ));
+                    // A new integer's split holds only where the equations
+                    // behind it do (see [`Branch`]); asserted bare, it would
+                    // also exclude the points between the two sides in models
+                    // where those equations are false.
+                    let mut clause: Vec<SymExpr> = deps
+                        .iter()
+                        .map(|&(index, truth)| literal(&atoms[index].var, !truth))
+                        .collect();
+                    clause.push(lower.var.clone());
+                    clause.push(upper.var.clone());
+                    solver.assert(or_all(clause));
                     for atom in [lower, upper] {
                         ids.push(solver.register_node(atom.var.clone()));
                         atoms.push(atom);

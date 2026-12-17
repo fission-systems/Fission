@@ -707,7 +707,10 @@ variable; the SAT core solves the Boolean abstraction; an exact simplex (Bland's
 rule, strict bounds as `c + d*delta`, conflicts as the bounds of the blocked
 row) checks the atoms' truth values over the arithmetic variables. A conflict
 is a clause of just the atoms that clash and a fractional `Int` is a
-branch-and-bound split; both are theorems and are asserted into the solver.
+branch-and-bound split; both are theorems and are asserted into the solver. A
+split on a new integer of the Omega step is a theorem only where the equation
+that introduced it holds, so it is asserted as `not(deps) or split` over that
+equation's atoms (`a_split_on_an_omega_integer_does_not_outlive_its_equation`).
 Over integers an atom is scaled to coprime integer coefficients and rounded;
 equalities with a `Real` variable or with an integer unit coefficient are
 solved away (so `x < y < x+1` with `y = to_int y`-style equalities reads as

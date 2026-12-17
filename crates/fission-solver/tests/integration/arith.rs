@@ -148,6 +148,39 @@ fn equations_without_a_unit_coefficient_are_solved_exactly() {
     }
 }
 
+/// A split on a new integer of the Omega step holds only where the equation
+/// that introduced it does. Here the conjunction's equation has no unit
+/// coefficient, so the Omega step introduces `σ = (-x + y + 1) / 3` and the
+/// relaxation branches on it; the conjunction has no integer point. The
+/// other disjunct is the point (4, -1, 1), where the equation is false and
+/// σ = -4/3 lies between the two sides of the split. Asserted without the
+/// equation's atoms, the split excluded that point too and the answer was
+/// `unsat`.
+#[test]
+fn a_split_on_an_omega_integer_does_not_outlive_its_equation() {
+    let script = "(declare-const x Int)(declare-const y Int)(declare-const z Int)
+        (assert (and (<= (- 8) x) (<= x 8)))
+        (assert (and (<= (- 8) y) (<= y 8)))
+        (assert (and (<= (- 8) z) (<= z 8)))
+        (assert (or (and (= (+ (* (- 2) x) (* 5 y) (* 9 z)) 4)
+                         (<= (+ (* 2 x) y z) (- 1))
+                         (<= (+ x y (* (- 1) z)) (- 6))
+                         (<= (+ (* (- 2) x) (* 2 y) z) (- 6)))
+                    (and (= x 4) (= y (- 1)) (= z 1))))";
+    assert_eq!(verdict(script), "sat");
+    // Positive control: without the point the conjunction alone is unsat
+    // (no integer point in the box; checked by enumeration).
+    let alone = "(declare-const x Int)(declare-const y Int)(declare-const z Int)
+        (assert (and (<= (- 8) x) (<= x 8)))
+        (assert (and (<= (- 8) y) (<= y 8)))
+        (assert (and (<= (- 8) z) (<= z 8)))
+        (assert (= (+ (* (- 2) x) (* 5 y) (* 9 z)) 4))
+        (assert (<= (+ (* 2 x) y z) (- 1)))
+        (assert (<= (+ x y (* (- 1) z)) (- 6)))
+        (assert (<= (+ (* (- 2) x) (* 2 y) z) (- 6)))";
+    assert_eq!(verdict(alone), "unsat");
+}
+
 /// A region of the integer lattice that is unbounded in a direction the
 /// branching walks along: each split moves the fractional point by a
 /// constant and none ever ends. Gomory cuts, taken from the tableau at a
