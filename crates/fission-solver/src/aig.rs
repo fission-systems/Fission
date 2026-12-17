@@ -2,6 +2,7 @@ use crate::ast::{
     bitvector_mask, FloatLayout, FpConversion, FpOperation, Sort, SymExpr, SymNodeId,
 };
 use crate::expr_dag::ExprDag;
+use crate::known_bits::KnownBits;
 use crate::validate::{
     sort_bit_width, validate_expr, DagNodeId, DagOp, ValidationError, MAX_EXPR_DEPTH,
 };
@@ -106,6 +107,18 @@ pub struct LoweringStats {
     pub ite_branch_elisions: u64,
     /// Number of rewrites justified by the modular range analysis.
     pub range_rewrite_hits: u64,
+    /// Output bits replaced by constants from the cached known-bits value.
+    pub known_bit_substitutions: u64,
+    /// Arithmetic nodes lowered over a provably sufficient effective width.
+    pub effective_width_operations: u64,
+    /// Bit positions omitted from adaptive carry chains.
+    pub carry_chain_prunings: u64,
+    /// Comparators narrowed or decided from constant/equal high bits.
+    pub comparator_narrowings: u64,
+    /// Multiplications specialized with a constant or effective-width operand.
+    pub constant_multiplications: u64,
+    /// Adaptive lowering decisions that reduced or substituted work.
+    pub adaptive_lowering_hits: u64,
     /// Unique nodes whose sort/width was computed and memoized.
     pub width_inference_visits: u64,
     /// Distinct AIG nodes (`Var` + `And`) pushed into `self.nodes`.
@@ -220,6 +233,8 @@ pub struct AigManager {
     call_budget_exceeded: Option<LoweringBudgetKind>,
     /// Whether width-preserving modular affine normalization is active.
     modular_affine_enabled: bool,
+    /// Whether abstract-analysis-guided adaptive lowering is active.
+    adaptive_lowering_enabled: bool,
     pub last_cnf_node: usize,
     /// When true, [`Solver`](crate::solver::Solver) supplies `ArrayTheory` axioms for
     /// `ArraySelect` over `Var` / `ArrayStore` / `Ite` chains.
@@ -265,6 +280,7 @@ impl AigManager {
             stats: LoweringStats::default(),
             call_budget_exceeded: None,
             modular_affine_enabled: true,
+            adaptive_lowering_enabled: true,
             last_cnf_node: 0,
             array_axioms_enabled: false,
             unsupported: Vec::new(),
@@ -417,6 +433,21 @@ impl AigManager {
     #[must_use]
     pub fn modular_affine_enabled(&self) -> bool {
         self.modular_affine_enabled
+    }
+
+    /// Enable or disable abstract-analysis-guided adaptive lowering. Changing
+    /// the mode clears only memoized lowered bits; the canonical expression
+    /// DAG and its analysis caches are unaffected.
+    pub fn set_adaptive_lowering_enabled(&mut self, enabled: bool) {
+        if self.adaptive_lowering_enabled != enabled {
+            self.adaptive_lowering_enabled = enabled;
+            self.dag_lowered.clear();
+        }
+    }
+
+    #[must_use]
+    pub fn adaptive_lowering_enabled(&self) -> bool {
+        self.adaptive_lowering_enabled
     }
 
     fn record_budget_exceeded(&mut self, kind: LoweringBudgetKind) {
@@ -876,6 +907,389 @@ impl AigManager {
             product = self.add_ripple_carry_adder(&product, &partial, AigLit::FALSE);
         }
         product
+    }
+
+    fn adaptive_known_bit(known: &KnownBits, index: usize) -> Option<AigLit> {
+        if index >= known.width() as usize {
+            return None;
+        }
+        let bit = index as u32;
+        if known.known_zero().bit(bit) {
+            Some(AigLit::FALSE)
+        } else if known.known_one().bit(bit) {
+            Some(AigLit::TRUE)
+        } else {
+            None
+        }
+    }
+
+    fn effective_width_from_bits(bits: &[AigLit]) -> usize {
+        bits.iter()
+            .rposition(|&bit| bit != AigLit::FALSE)
+            .map_or(0, |index| index + 1)
+    }
+
+    fn constant_value_from_bits(bits: &[AigLit]) -> Option<u64> {
+        if bits.len() > 64 {
+            return None;
+        }
+        let mut value = 0u64;
+        for (index, &bit) in bits.iter().enumerate() {
+            if bit == AigLit::TRUE {
+                value |= 1u64 << index;
+            } else if bit != AigLit::FALSE {
+                return None;
+            }
+        }
+        Some(value)
+    }
+
+    fn add_majority_adaptive(&mut self, a: AigLit, b: AigLit, c: AigLit) -> AigLit {
+        if a == AigLit::FALSE {
+            return self.add_and(b, c);
+        }
+        if a == AigLit::TRUE {
+            return self.add_or(b, c);
+        }
+        if b == AigLit::FALSE {
+            return self.add_and(a, c);
+        }
+        if b == AigLit::TRUE {
+            return self.add_or(a, c);
+        }
+        if c == AigLit::FALSE {
+            return self.add_and(a, b);
+        }
+        if c == AigLit::TRUE {
+            return self.add_or(a, b);
+        }
+        // (a & b) | (c & (a | b))
+        let both = self.add_and(a, b);
+        let either = self.add_or(a, b);
+        let carried = self.add_and(c, either);
+        self.add_or(both, carried)
+    }
+
+    fn add_ripple_carry_adder_adaptive(
+        &mut self,
+        a_bits: &[AigLit],
+        b_bits: &[AigLit],
+        cin: AigLit,
+        width: usize,
+        known: Option<&KnownBits>,
+    ) -> (Vec<AigLit>, AigLit) {
+        let mut sum_bits = Vec::with_capacity(width);
+        let mut carry = cin;
+        for index in 0..width {
+            if self.call_budget_exceeded.is_some() {
+                sum_bits.resize(width, AigLit::FALSE);
+                return (sum_bits, AigLit::FALSE);
+            }
+            let a = a_bits.get(index).copied().unwrap_or(AigLit::FALSE);
+            let b = b_bits.get(index).copied().unwrap_or(AigLit::FALSE);
+            if let Some(fixed) = known.and_then(|bits| Self::adaptive_known_bit(bits, index)) {
+                carry = self.add_majority_adaptive(a, b, carry);
+                sum_bits.push(fixed);
+                self.stats.known_bit_substitutions += 1;
+                self.stats.adaptive_lowering_hits += 1;
+                continue;
+            }
+            let (sum, next) = if a == AigLit::FALSE && b == AigLit::FALSE {
+                (carry, AigLit::FALSE)
+            } else if a == AigLit::TRUE && b == AigLit::TRUE {
+                (carry, AigLit::TRUE)
+            } else if (a == AigLit::FALSE && b == AigLit::TRUE)
+                || (a == AigLit::TRUE && b == AigLit::FALSE)
+            {
+                (carry.not(), carry)
+            } else {
+                self.add_full_adder(a, b, carry)
+            };
+            sum_bits.push(sum);
+            carry = next;
+        }
+        (sum_bits, carry)
+    }
+
+    fn add_multiplier_by_constant(
+        &mut self,
+        a_bits: &[AigLit],
+        value: u64,
+        width: usize,
+    ) -> Vec<AigLit> {
+        let mask = if width >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << width) - 1
+        };
+        let value = value & mask;
+        let mut padded = a_bits.to_vec();
+        padded.resize(width, AigLit::FALSE);
+        if value == 0 {
+            return vec![AigLit::FALSE; width];
+        }
+        if value == 1 {
+            return padded;
+        }
+        if value.is_power_of_two() {
+            return Self::shift_by_constant(
+                &padded,
+                u64::from(value.trailing_zeros()),
+                ShiftKind::Left,
+            );
+        }
+        // Strength-reduce `(2^k - 1) * a` to `(a << k) - a`, including the
+        // all-ones case `(2^w - 1) * a == -a mod 2^w`.
+        if value.count_ones() > 2 {
+            if let Some(shift) = value
+                .checked_add(1)
+                .filter(|next| next.is_power_of_two())
+                .map(|next| next.trailing_zeros())
+                .or_else(|| (value == mask).then_some(width as u32))
+            {
+                let shifted = Self::shift_by_constant(&padded, u64::from(shift), ShiftKind::Left);
+                return self.sub_adaptive(&shifted, &padded, None);
+            }
+        }
+        // If the two's-complement complement has fewer set bits, compute
+        // `-(a * (2^w - value))` instead.
+        let modulus_complement = value.wrapping_neg() & mask;
+        if modulus_complement != 0 && modulus_complement.count_ones() < value.count_ones() {
+            let inner = self.add_multiplier_by_constant(&padded, modulus_complement, width);
+            let inverted: Vec<AigLit> = inner.iter().map(|bit| bit.not()).collect();
+            return self
+                .add_ripple_carry_adder_adaptive(&inverted, &[], AigLit::TRUE, width, None)
+                .0;
+        }
+        let mut accumulator: Option<Vec<AigLit>> = None;
+        let mut bits = value;
+        while bits != 0 {
+            if self.call_budget_exceeded.is_some() {
+                break;
+            }
+            let shift = bits.trailing_zeros();
+            let partial = Self::shift_by_constant(&padded, u64::from(shift), ShiftKind::Left);
+            accumulator = Some(match accumulator {
+                None => partial,
+                Some(previous) => self.add_ripple_carry_adder(&previous, &partial, AigLit::FALSE),
+            });
+            bits &= bits - 1;
+        }
+        accumulator.unwrap_or_else(|| vec![AigLit::FALSE; width])
+    }
+
+    fn mul_adaptive(
+        &mut self,
+        a_bits: &[AigLit],
+        b_bits: &[AigLit],
+        _known: Option<&KnownBits>,
+    ) -> Vec<AigLit> {
+        let width = a_bits.len().max(b_bits.len());
+        if width == 0 {
+            return Vec::new();
+        }
+        if let Some(value) = Self::constant_value_from_bits(a_bits) {
+            self.stats.constant_multiplications += 1;
+            self.stats.adaptive_lowering_hits += 1;
+            return self.add_multiplier_by_constant(b_bits, value, width);
+        }
+        if let Some(value) = Self::constant_value_from_bits(b_bits) {
+            self.stats.constant_multiplications += 1;
+            self.stats.adaptive_lowering_hits += 1;
+            return self.add_multiplier_by_constant(a_bits, value, width);
+        }
+        let effective_a = Self::effective_width_from_bits(a_bits);
+        let effective_b = Self::effective_width_from_bits(b_bits);
+        let needed = effective_a.saturating_add(effective_b).min(width);
+        if needed == 0 {
+            return vec![AigLit::FALSE; width];
+        }
+        if needed < width {
+            self.stats.effective_width_operations += 1;
+            self.stats.adaptive_lowering_hits += 1;
+        }
+        let mut left = a_bits.to_vec();
+        left.resize(needed, AigLit::FALSE);
+        let mut right = b_bits.to_vec();
+        right.resize(needed, AigLit::FALSE);
+        let mut product = self.add_multiplier(&left, &right);
+        product.resize(width, AigLit::FALSE);
+        product
+    }
+
+    fn add_adaptive(
+        &mut self,
+        a_bits: &[AigLit],
+        b_bits: &[AigLit],
+        known: Option<&KnownBits>,
+    ) -> Vec<AigLit> {
+        let width = a_bits.len().max(b_bits.len());
+        if width == 0 {
+            return Vec::new();
+        }
+        let max_effective =
+            Self::effective_width_from_bits(a_bits).max(Self::effective_width_from_bits(b_bits));
+        let needed = if max_effective == 0 {
+            0
+        } else {
+            max_effective.saturating_add(1).min(width)
+        };
+        let mut sum = if needed == 0 {
+            Vec::new()
+        } else {
+            self.add_ripple_carry_adder_adaptive(a_bits, b_bits, AigLit::FALSE, needed, known)
+                .0
+        };
+        if needed < width {
+            sum.resize(width, AigLit::FALSE);
+            self.stats.effective_width_operations += 1;
+            self.stats.carry_chain_prunings += (width - needed) as u64;
+            self.stats.adaptive_lowering_hits += 1;
+        }
+        sum
+    }
+
+    fn sub_adaptive(
+        &mut self,
+        a_bits: &[AigLit],
+        b_bits: &[AigLit],
+        known: Option<&KnownBits>,
+    ) -> Vec<AigLit> {
+        let width = a_bits.len().max(b_bits.len());
+        if width == 0 {
+            return Vec::new();
+        }
+        let max_effective =
+            Self::effective_width_from_bits(a_bits).max(Self::effective_width_from_bits(b_bits));
+        let needed = max_effective.min(width);
+        let b_inverted: Vec<AigLit> = (0..needed)
+            .map(|index| b_bits.get(index).copied().unwrap_or(AigLit::FALSE).not())
+            .collect();
+        let (mut difference, carry) = if needed == 0 {
+            (Vec::new(), AigLit::TRUE)
+        } else {
+            self.add_ripple_carry_adder_adaptive(a_bits, &b_inverted, AigLit::TRUE, needed, known)
+        };
+        let tail = carry.not();
+        if needed < width {
+            difference.resize(width, tail);
+            self.stats.effective_width_operations += 1;
+            self.stats.carry_chain_prunings += (width - needed) as u64;
+            self.stats.adaptive_lowering_hits += 1;
+        }
+        difference
+    }
+
+    fn add_ult_core(&mut self, a: &[AigLit], b: &[AigLit], width: usize) -> AigLit {
+        let mut carry = AigLit::TRUE;
+        for index in 0..width {
+            if self.call_budget_exceeded.is_some() {
+                return AigLit::FALSE;
+            }
+            let x = a.get(index).copied().unwrap_or(AigLit::FALSE);
+            let y = b.get(index).copied().unwrap_or(AigLit::FALSE).not();
+            carry = self.add_majority_adaptive(x, y, carry);
+        }
+        carry.not()
+    }
+
+    fn add_ult_adaptive(&mut self, a: &[AigLit], b: &[AigLit]) -> AigLit {
+        let width = a.len().max(b.len());
+        let mut effective = width;
+        while effective > 0 {
+            let index = effective - 1;
+            let ai = a.get(index).copied().unwrap_or(AigLit::FALSE);
+            let bi = b.get(index).copied().unwrap_or(AigLit::FALSE);
+            if ai == bi {
+                effective -= 1;
+                continue;
+            }
+            if ai == AigLit::TRUE && bi == AigLit::FALSE {
+                self.stats.comparator_narrowings += 1;
+                self.stats.adaptive_lowering_hits += 1;
+                return AigLit::FALSE;
+            }
+            if ai == AigLit::FALSE && bi == AigLit::TRUE {
+                self.stats.comparator_narrowings += 1;
+                self.stats.adaptive_lowering_hits += 1;
+                return AigLit::TRUE;
+            }
+            break;
+        }
+        if effective == 0 {
+            if width > 0 {
+                self.stats.comparator_narrowings += 1;
+                self.stats.adaptive_lowering_hits += 1;
+            }
+            return AigLit::FALSE;
+        }
+        if effective < width {
+            self.stats.comparator_narrowings += 1;
+            self.stats.adaptive_lowering_hits += 1;
+        }
+        self.add_ult_core(a, b, effective)
+    }
+
+    fn add_slt_adaptive(&mut self, a: &[AigLit], b: &[AigLit]) -> AigLit {
+        let width = a.len().max(b.len());
+        if width == 0 {
+            return AigLit::FALSE;
+        }
+        let padded = |bits: &[AigLit]| -> Vec<AigLit> {
+            (0..width)
+                .map(|index| bits.get(index).copied().unwrap_or(AigLit::FALSE))
+                .collect()
+        };
+        let mut a_padded = padded(a);
+        let mut b_padded = padded(b);
+        let sign_a = a_padded[width - 1];
+        let sign_b = b_padded[width - 1];
+        if sign_a == sign_b {
+            self.stats.comparator_narrowings += 1;
+            self.stats.adaptive_lowering_hits += 1;
+            if width == 1 {
+                return AigLit::FALSE;
+            }
+            return self.add_ult_adaptive(&a_padded[..width - 1], &b_padded[..width - 1]);
+        }
+        if sign_a == AigLit::TRUE && sign_b == AigLit::FALSE {
+            self.stats.comparator_narrowings += 1;
+            self.stats.adaptive_lowering_hits += 1;
+            return AigLit::TRUE;
+        }
+        if sign_a == AigLit::FALSE && sign_b == AigLit::TRUE {
+            self.stats.comparator_narrowings += 1;
+            self.stats.adaptive_lowering_hits += 1;
+            return AigLit::FALSE;
+        }
+        a_padded[width - 1] = sign_a.not();
+        b_padded[width - 1] = sign_b.not();
+        self.add_ult_adaptive(&a_padded, &b_padded)
+    }
+
+    fn apply_adaptive_known_bits(&mut self, id: DagNodeId, bits: &mut [AigLit]) {
+        if !self.adaptive_lowering_enabled || !self.expr_dag.node(id).is_pure_bv {
+            return;
+        }
+        let Some(known) = self.expr_dag.known_bits(id) else {
+            return;
+        };
+        if known.width() as usize != bits.len() {
+            return;
+        }
+        let mut changed = 0u64;
+        for (index, bit) in bits.iter_mut().enumerate() {
+            if let Some(fixed) = Self::adaptive_known_bit(&known, index) {
+                if *bit != fixed {
+                    *bit = fixed;
+                    changed += 1;
+                }
+            }
+        }
+        if changed > 0 {
+            self.stats.known_bit_substitutions += changed;
+            self.stats.adaptive_lowering_hits += 1;
+        }
     }
 
     /// Unsigned `a / b` and `a % b`, by restoring division -- the circuit
@@ -2164,8 +2578,9 @@ impl AigManager {
                     form,
                     ..
                 } => {
-                    let bits = self.lower_modular_affine_form(&form);
+                    let mut bits = self.lower_modular_affine_form(&form);
                     self.stats.modular_affine_rewrites += 1;
+                    self.apply_adaptive_known_bits(id, &mut bits);
                     self.record_dag_entry(id, bits, prior_unsupported);
                 }
                 Phase::Finish {
@@ -2178,7 +2593,8 @@ impl AigManager {
                         }
                         continue;
                     }
-                    let bits = self.finish_dag_node(id, select_exprs);
+                    let mut bits = self.finish_dag_node(id, select_exprs);
+                    self.apply_adaptive_known_bits(id, &mut bits);
                     self.record_dag_entry(id, bits, prior_unsupported);
                 }
             }
@@ -2245,6 +2661,15 @@ impl AigManager {
                     .map(|entry| entry.bits.clone())
                     .unwrap_or_default()
             };
+        let adaptive_enabled = self.adaptive_lowering_enabled && self.expr_dag.node(id).is_pure_bv;
+        let adaptive_known = if adaptive_enabled {
+            let width = sort_bit_width(&self.expr_dag.node(id).sort);
+            self.expr_dag
+                .known_bits(id)
+                .filter(|known| known.width() == width)
+        } else {
+            None
+        };
 
         match op {
             DagOp::ArraySelect { array, index } => {
@@ -2373,19 +2798,27 @@ impl AigManager {
             DagOp::Add(a, b) => {
                 let a_bits = bits_of(&self.dag_lowered, a);
                 let b_bits = bits_of(&self.dag_lowered, b);
-                self.add_ripple_carry_adder(&a_bits, &b_bits, AigLit::FALSE)
+                if adaptive_enabled {
+                    self.add_adaptive(&a_bits, &b_bits, adaptive_known.as_ref())
+                } else {
+                    self.add_ripple_carry_adder(&a_bits, &b_bits, AigLit::FALSE)
+                }
             }
             DagOp::Sub(a, b) => {
                 let a_bits = bits_of(&self.dag_lowered, a);
                 let b_bits = bits_of(&self.dag_lowered, b);
-                // Extend B before complementing it: zero-extending !B would
-                // turn the implicit high one bits of two's complement into zero.
-                let width = a_bits.len().max(b_bits.len());
-                let b_inv: Vec<AigLit> = (0..width)
-                    .map(|i| b_bits.get(i).copied().unwrap_or(AigLit::FALSE).not())
-                    .collect();
-                // A - B = A + (!B) + 1
-                self.add_ripple_carry_adder(&a_bits, &b_inv, AigLit::TRUE)
+                if adaptive_enabled {
+                    self.sub_adaptive(&a_bits, &b_bits, adaptive_known.as_ref())
+                } else {
+                    // Extend B before complementing it: zero-extending !B would
+                    // turn the implicit high one bits of two's complement into zero.
+                    let width = a_bits.len().max(b_bits.len());
+                    let b_inv: Vec<AigLit> = (0..width)
+                        .map(|i| b_bits.get(i).copied().unwrap_or(AigLit::FALSE).not())
+                        .collect();
+                    // A - B = A + (!B) + 1
+                    self.add_ripple_carry_adder(&a_bits, &b_inv, AigLit::TRUE)
+                }
             }
             DagOp::Eq(a, b) => {
                 let a_bits = bits_of(&self.dag_lowered, a);
@@ -2400,13 +2833,23 @@ impl AigManager {
             DagOp::Ult(a, b) => {
                 let a_bits = bits_of(&self.dag_lowered, a);
                 let b_bits = bits_of(&self.dag_lowered, b);
-                vec![self.add_ult(&a_bits, &b_bits)]
+                let lit = if adaptive_enabled {
+                    self.add_ult_adaptive(&a_bits, &b_bits)
+                } else {
+                    self.add_ult(&a_bits, &b_bits)
+                };
+                vec![lit]
             }
             DagOp::Ule(a, b) => {
                 // a <= b  ≡  !(b < a)
                 let b_bits = bits_of(&self.dag_lowered, b);
                 let a_bits = bits_of(&self.dag_lowered, a);
-                vec![self.add_ult(&b_bits, &a_bits).not()]
+                let lit = if adaptive_enabled {
+                    self.add_ult_adaptive(&b_bits, &a_bits)
+                } else {
+                    self.add_ult(&b_bits, &a_bits)
+                };
+                vec![lit.not()]
             }
             DagOp::Slt(a, b) => {
                 let a_bits = bits_of(&self.dag_lowered, a);
@@ -2419,7 +2862,12 @@ impl AigManager {
                     ));
                     self.fresh_bits(1)
                 } else {
-                    vec![self.add_slt(&a_bits, &b_bits)]
+                    let lit = if adaptive_enabled {
+                        self.add_slt_adaptive(&a_bits, &b_bits)
+                    } else {
+                        self.add_slt(&a_bits, &b_bits)
+                    };
+                    vec![lit]
                 }
             }
             DagOp::Sle(a, b) => {
@@ -2435,7 +2883,12 @@ impl AigManager {
                     let fresh = self.fresh_bits(1);
                     vec![fresh[0].not()]
                 } else {
-                    vec![self.add_slt(&b_bits, &a_bits).not()]
+                    let lit = if adaptive_enabled {
+                        self.add_slt_adaptive(&b_bits, &a_bits)
+                    } else {
+                        self.add_slt(&b_bits, &a_bits)
+                    };
+                    vec![lit.not()]
                 }
             }
             DagOp::Sgt(a, b) => {
@@ -2450,7 +2903,12 @@ impl AigManager {
                     ));
                     self.fresh_bits(1)
                 } else {
-                    vec![self.add_slt(&b_bits, &a_bits)]
+                    let lit = if adaptive_enabled {
+                        self.add_slt_adaptive(&b_bits, &a_bits)
+                    } else {
+                        self.add_slt(&b_bits, &a_bits)
+                    };
+                    vec![lit]
                 }
             }
             DagOp::Shl(a, b) | DagOp::Lshr(a, b) | DagOp::Ashr(a, b) => {
@@ -2655,7 +3113,11 @@ impl AigManager {
             DagOp::Mul(a, b) => {
                 let a_bits = bits_of(&self.dag_lowered, a);
                 let b_bits = bits_of(&self.dag_lowered, b);
-                self.add_multiplier(&a_bits, &b_bits)
+                if adaptive_enabled {
+                    self.mul_adaptive(&a_bits, &b_bits, adaptive_known.as_ref())
+                } else {
+                    self.add_multiplier(&a_bits, &b_bits)
+                }
             }
             DagOp::Udiv(a, b) => {
                 let a_bits = bits_of(&self.dag_lowered, a);
@@ -2874,11 +3336,18 @@ impl AigManager {
 
     fn scale_bits_by_const(&mut self, bits: &[AigLit], coeff: u64, width: u32) -> Vec<AigLit> {
         let w = width as usize;
+        let mask = bitvector_mask(width);
+        let coeff = coeff & mask;
+        if self.adaptive_lowering_enabled {
+            if coeff > 1 {
+                self.stats.constant_multiplications += 1;
+                self.stats.adaptive_lowering_hits += 1;
+            }
+            return self.add_multiplier_by_constant(bits, coeff, w);
+        }
         let padded: Vec<AigLit> = (0..w)
             .map(|i| bits.get(i).copied().unwrap_or(AigLit::FALSE))
             .collect();
-        let mask = bitvector_mask(width);
-        let coeff = coeff & mask;
         if coeff == 0 {
             return vec![AigLit::FALSE; w];
         }
@@ -2939,6 +3408,9 @@ impl AigManager {
             let scaled = self.scale_bits_by_const(&raw_bits, coeff, form.width);
             acc = Some(match acc {
                 None => scaled,
+                Some(prev) if self.adaptive_lowering_enabled => {
+                    self.add_adaptive(&prev, &scaled, None)
+                }
                 Some(prev) => self.add_ripple_carry_adder(&prev, &scaled, AigLit::FALSE),
             });
         }
@@ -3981,6 +4453,33 @@ mod tests {
                 other => panic!("{expr:?}: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn known_bit_substitution_forces_cached_constant_bits() {
+        let x = SymExpr::new_var("kb_sub_x", 8);
+        let expr = SymExpr::And(Box::new(x), Box::new(SymExpr::new_const(0x0f, 8)));
+        let mut aig = AigManager::new();
+        let root = aig.intern_simplified_root(&expr).unwrap();
+        let known = aig.expr_dag.known_bits(root).unwrap();
+        assert!(known.known_zero().bit(4) && known.known_zero().bit(7));
+        let unknown = aig.allocate_raw_var().unwrap();
+        let mut bits = vec![unknown; 8];
+        let before = aig.node_count();
+        aig.apply_adaptive_known_bits(root, &mut bits);
+        for (index, &bit) in bits.iter().enumerate().take(4) {
+            assert_eq!(bit, unknown, "unknown low bit {index} changed");
+        }
+        for &bit in &bits[4..] {
+            assert_eq!(bit, AigLit::FALSE);
+        }
+        assert_eq!(aig.lowering_stats().known_bit_substitutions, 4);
+        assert_eq!(aig.node_count(), before);
+
+        aig.set_adaptive_lowering_enabled(false);
+        let mut untouched = vec![unknown; 8];
+        aig.apply_adaptive_known_bits(root, &mut untouched);
+        assert!(untouched.iter().all(|&bit| bit == unknown));
     }
 
     /// The pilot replaces a circuit only when the form is smaller than the

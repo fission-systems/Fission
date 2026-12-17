@@ -219,6 +219,8 @@ pub struct Solver {
     known_bits_enabled: bool,
     /// Whether each fresh backend computes context-independent modular ranges.
     range_enabled: bool,
+    /// Whether each fresh backend uses abstract-analysis-guided adaptive lowering.
+    adaptive_lowering_enabled: bool,
     /// Lemma cap for every array theory this solver builds.
     max_array_lemmas: usize,
     /// Why the most recent query was `Unknown`, if it was.
@@ -300,6 +302,16 @@ impl Solver {
     /// Build a solver with known-bits and range analysis configured directly,
     /// without a post-construction backend rebuild.
     pub fn with_abstract_analysis(known_bits: bool, range: bool) -> Self {
+        Self::with_modes(known_bits, range, true)
+    }
+
+    /// Build a solver with adaptive lowering enabled or disabled from the
+    /// start (known-bits and range analysis stay enabled).
+    pub fn with_adaptive_lowering_enabled(enabled: bool) -> Self {
+        Self::with_modes(true, true, enabled)
+    }
+
+    fn with_modes(known_bits: bool, range: bool, adaptive_lowering: bool) -> Self {
         let sat = crate::sat::SatSolver::new();
         let restart_unit = sat.restart_unit();
         let mut solver = Self {
@@ -320,6 +332,7 @@ impl Solver {
             lowering_budget: crate::aig::LoweringBudget::default(),
             known_bits_enabled: known_bits,
             range_enabled: range,
+            adaptive_lowering_enabled: adaptive_lowering,
             max_array_lemmas: crate::theory::array::ArrayTheory::new().max_lemmas(),
             last_unknown: None,
             query_epoch: 0,
@@ -331,6 +344,10 @@ impl Solver {
         };
         let known_applied = solver.bv_theory.aig.set_known_bits_enabled(known_bits);
         let range_applied = solver.bv_theory.aig.set_range_enabled(range);
+        solver
+            .bv_theory
+            .aig
+            .set_adaptive_lowering_enabled(adaptive_lowering);
         debug_assert!(
             known_applied && range_applied,
             "a fresh backend accepts either analysis mode"
@@ -420,6 +437,23 @@ impl Solver {
     #[must_use]
     pub fn range_enabled(&self) -> bool {
         self.range_enabled
+    }
+
+    /// Enable or disable abstract-analysis-guided adaptive lowering. Changing
+    /// the setting rebuilds the backend so assertions, assumptions and cached
+    /// lowerings stay in one mode; the canonical DAG and its analysis results
+    /// are unchanged.
+    pub fn set_adaptive_lowering_enabled(&mut self, enabled: bool) {
+        if self.adaptive_lowering_enabled == enabled {
+            return;
+        }
+        self.adaptive_lowering_enabled = enabled;
+        self.rebuild_backend();
+    }
+
+    #[must_use]
+    pub fn adaptive_lowering_enabled(&self) -> bool {
+        self.adaptive_lowering_enabled
     }
 
     /// Cap the array-axiom lemmas one array theory may emit. Reaching the cap
@@ -522,6 +556,9 @@ impl Solver {
             .aig
             .set_known_bits_enabled(self.known_bits_enabled);
         let range_applied = self.bv_theory.aig.set_range_enabled(self.range_enabled);
+        self.bv_theory
+            .aig
+            .set_adaptive_lowering_enabled(self.adaptive_lowering_enabled);
         debug_assert!(
             known_applied && range_applied,
             "a fresh backend accepts either analysis mode"

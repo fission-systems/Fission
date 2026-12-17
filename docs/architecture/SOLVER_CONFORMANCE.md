@@ -1017,6 +1017,37 @@ gap covers, not by effort.
   AIG/CNF variables and 633 clauses vs 279 and 789; benchmark-process max RSS
   varied around 5.8-6.5 MB vs 5.87 MB and general tiny cases stayed within a
   few percent.
+- Adaptive lowering (`src/aig.rs`) turns cached known bits/ranges into smaller
+  circuits for pure 1..=64-bit bitvectors only; wide (>64), FP and array terms
+  keep the plain fallback and leave adaptive counters untouched. The default-on
+  pass (`AigManager::set_adaptive_lowering_enabled`, `Solver::
+  with_adaptive_lowering_enabled` / `set_adaptive_lowering_enabled`) performs:
+  known-bit output substitution (fixed bits become constants and known sum
+  bits skip mux/adder gates), effective-width Add/Sub/Mul (Add stops at
+  `max(effective widths)+1`, Sub computes the low effective span and fills the
+  tail with one borrow literal, Mul truncates to the sum of effective widths),
+  carry-chain pruning (folded constant operand cases and a majority carry step
+  when an output bit is known), comparator narrowing (equal high literals are
+  dropped, differing constant high bits decide the result, signed equal signs
+  compare only lower bits unsigned), and constant multiplication (zero/one/
+  powers of two, `(2^k - 1) * a` -> `(a << k) - a`, cheaper negative complement,
+  and set-bit partial sums; the affine pilot's constant scaling uses the same
+  helper). All choices preserve sort/width; every ON/OFF miter and solver test
+  is UNSAT/agrees, including alias-cache-off and assumption-only lifecycles.
+  Tests cover random 2/3/4/8-bit terms in both affine modes, exhaustive
+  1..=4-bit shapes, 8/16/32/64-bit boundaries, wide fallback, targeted
+  reduction/metrics, and original-assertion model evaluation. On the 16-bit
+  `x * 255` query the adaptive circuit lowered to 172 AIG/CNF variables and 420
+  clauses vs 655 and 1,869 off; a masked 8-bit comparator lowered to 29
+  nodes/21 variables/39 clauses vs 39/31/69. `adaptive_lowering_on_16bit` p50
+  was 7.46-7.50 us vs 24.96-25.04 us off (about 3.3x faster), with 49 allocs/
+  19,334 bytes per lowering vs 65 allocs/58,518 bytes; `adaptive_solver_on_16bit`
+  p50 was 22.8-23.2 us vs 115.2-116.9 us off across runs (about 5x faster).
+  General tiny SAT/UNSAT/simplifiable cases stayed within a few percent around
+  the earlier baseline; benchmark-process max RSS was about 6.05 MB. The z3
+  differential reports 0 disagreements across 500 random, 300 mixed-width, 150
+  array, 5,710 sat/1,194 unsat incremental, and 200 wide cases (199 agree, 1
+  conflict-budget give-up).
 - No tactic pipeline equivalent to z3's simplifier, no word-level rewriting
   beyond that local pass and lowering, no change to the remaining 512-bit/2M-AIG
   caps, and no parallel or cube-and-conquer search; speed against z3 has not

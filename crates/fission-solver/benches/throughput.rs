@@ -347,6 +347,72 @@ fn main() {
         black_box((verdict, solver.bv_theory().aig.node_count()));
     });
 
+    // Adaptive lowering A/B: multiply by 255 modulo 2^16. The affine pilot
+    // still scales by 255 with eight shift-add partials when adaptive lowering
+    // is off; adaptive lowering strength-reduces it to one subtracter.
+    let adx = SymExpr::new_var("adx", 16);
+    let ady = SymExpr::new_var("ady", 16);
+    let ad_lower_query = SymExpr::Eq(
+        Box::new(SymExpr::Mul(
+            Box::new(adx.clone()),
+            Box::new(SymExpr::new_const(255, 16)),
+        )),
+        Box::new(ady),
+    );
+    let ad_solver_query = SymExpr::Eq(
+        Box::new(SymExpr::Mul(
+            Box::new(adx),
+            Box::new(SymExpr::new_const(255, 16)),
+        )),
+        Box::new(SymExpr::new_const(42, 16)),
+    );
+    measure("adaptive_lowering_on_16bit", 200, || {
+        let mut aig = AigManager::new();
+        let bits = aig.lower_expr(&ad_lower_query);
+        assert_eq!(bits.len(), 1);
+        black_box((
+            bits,
+            aig.node_count(),
+            aig.lowering_stats().adaptive_lowering_hits,
+        ));
+    });
+    measure("adaptive_lowering_off_16bit", 200, || {
+        let mut aig = AigManager::new();
+        aig.set_adaptive_lowering_enabled(false);
+        let bits = aig.lower_expr(&ad_lower_query);
+        assert_eq!(bits.len(), 1);
+        black_box((
+            bits,
+            aig.node_count(),
+            aig.lowering_stats().adaptive_lowering_hits,
+        ));
+    });
+    measure_alloc("adaptive_lowering_on_alloc", 200, || {
+        let mut aig = AigManager::new();
+        let bits = aig.lower_expr(&ad_lower_query);
+        black_box((bits, aig.node_count()));
+    });
+    measure_alloc("adaptive_lowering_off_alloc", 200, || {
+        let mut aig = AigManager::new();
+        aig.set_adaptive_lowering_enabled(false);
+        let bits = aig.lower_expr(&ad_lower_query);
+        black_box((bits, aig.node_count()));
+    });
+    measure("adaptive_solver_on_16bit", 100, || {
+        let mut solver = Solver::new();
+        solver.assert(ad_solver_query.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+    measure("adaptive_solver_off_16bit", 100, || {
+        let mut solver = Solver::with_adaptive_lowering_enabled(false);
+        solver.assert(ad_solver_query.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+
     // A tiny direct CDCL problem: 8 variables, a satisfiable chain of binary
     // clauses plus a 3-clause contradiction only when the last unit is added.
     let clauses: Vec<Vec<Lit>> = vec![

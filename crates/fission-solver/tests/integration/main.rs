@@ -14,6 +14,7 @@
 //! A new file here must be declared below; `every_file_is_a_module` fails
 //! when one is not, so a test cannot be silently left out.
 
+mod adaptive_lowering;
 mod affine_lowering_equivalence;
 mod arith;
 mod arith_uninterpreted_functions;
