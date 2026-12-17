@@ -83,3 +83,23 @@ benchmark. No automatic upload, merge, installation or publication is added.
 
 See [workspace inspection](WORKSPACE.md), [delivery tooling](DELIVERY.md),
 [lifecycle tooling](LIFECYCLE.md) and [microbenchmarks](../docs/BENCHMARK_MICRO.md).
+
+## Agent evidence and qualification
+
+The shared registry includes the [agent evidence](AGENT_EVIDENCE.md) and
+[qualification](QUALIFICATION.md) commands. Both use version-1 evidence
+envelopes; their payload schemas remain owned by their respective modules.
+
+```sh
+cargo xtask plan -- impact --base origin/main
+cargo xtask record --out target/impact-001 -- impact --base origin/main
+cargo xtask ci diagnose --log local-ci.log
+cargo xtask arch matrix --report probe.jsonl
+cargo xtask dashboard summary evidence-a.json evidence-b.json
+```
+
+The recorder preserves domain exit codes, including 3 for incomplete evidence.
+It records selected inspection commands only; it does not run replay plans,
+qualify a release on its own, or treat a zero exit as a passed gate.
+`ci check` retains its lifecycle-test scope; `ci diagnose` is an offline log
+classifier. The ordinary xtask test suite includes both evidence helpers.

@@ -18,6 +18,7 @@
 //! programs: decompiled functions are recompiled in place of the originals
 //! and the two programs' behavior is compared (see `semantic_fuzz`, ADR 0026).
 
+mod agent_evidence;
 mod bench;
 mod cleanup;
 mod delivery;
@@ -25,6 +26,7 @@ mod developer;
 mod json;
 mod lifecycle;
 mod preflight;
+mod qualification;
 mod registry;
 mod remote;
 mod semantic_fuzz;

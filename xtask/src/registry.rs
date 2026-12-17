@@ -2,7 +2,8 @@
 
 use crate::json::Json;
 use crate::{
-    bench, cleanup, delivery, developer, lifecycle, preflight, remote, semantic_fuzz, workspace,
+    agent_evidence, bench, cleanup, delivery, developer, lifecycle, preflight, qualification,
+    remote, semantic_fuzz, workspace,
 };
 use std::fs::{self, File};
 use std::path::Path;
@@ -11,12 +12,15 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy)]
 enum Route {
+    AgentEvidence,
     Bench,
+    Ci,
     Cleanup,
     Developer,
     Delivery,
     Lifecycle,
     Preflight,
+    Qualification,
     Remote,
     SemanticFuzz,
     Workspace,
@@ -45,15 +49,27 @@ macro_rules! spec {
 }
 
 const COMMANDS: &[Spec] = &[
+    spec!(
+        "arch",
+        "arch matrix [--report JSONL]",
+        "read_only",
+        Qualification
+    ),
     spec!("audit", "audit [--strict]", "read_only", Workspace),
     spec!("bench", "bench --help", "conditional", Bench),
+    spec!(
+        "cache",
+        "cache stats [--limit N]",
+        "read_only",
+        Qualification
+    ),
     spec!(
         "changelog",
         "changelog <render|check> --data FILE --version TAG",
         "read_only",
         Lifecycle
     ),
-    spec!("ci", "ci check", "local_checks", Lifecycle),
+    spec!("ci", "ci <check | diagnose --log FILE>", "local_checks", Ci),
     spec!(
         "cleanup",
         "cleanup [--apply] [--no-gh] [...]",
@@ -68,10 +84,23 @@ const COMMANDS: &[Spec] = &[
     ),
     spec!("commands", "commands [--json]", "read_only", Commands),
     spec!(
+        "contract",
+        "contract check [--base REF] [--head REF]",
+        "read_only",
+        AgentEvidence
+    ),
+    spec!("corpus", "corpus check", "read_only", Qualification),
+    spec!(
         "coverage",
         "coverage summary --lcov FILE --threshold PERCENT [--format text|json]",
         "read_only",
         Delivery
+    ),
+    spec!(
+        "dashboard",
+        "dashboard summary REPORT...",
+        "read_only",
+        Qualification
     ),
     spec!("deps", "deps [-p PACKAGE]", "read_only", Workspace),
     spec!(
@@ -88,6 +117,12 @@ const COMMANDS: &[Spec] = &[
     ),
     spec!("doctor", "doctor", "read_only", Developer),
     spec!(
+        "impact",
+        "impact [--base REF] [--json]",
+        "read_only",
+        AgentEvidence
+    ),
+    spec!(
         "pgo",
         "pgo plan --out NEW_DIR [--jobs N]",
         "read_only",
@@ -101,10 +136,22 @@ const COMMANDS: &[Spec] = &[
         Preflight
     ),
     spec!(
+        "qualify",
+        "qualify --evidence FILE [--commit REF] [--stage pre-tag|publish]",
+        "read_only",
+        Qualification
+    ),
+    spec!(
         "record",
         "record --out NEW_DIR -- COMMAND [ARGS...]",
         "local_record",
         Record
+    ),
+    spec!(
+        "regress",
+        "regress --base JUNIT --head JUNIT",
+        "read_only",
+        AgentEvidence
     ),
     spec!(
         "release",
@@ -117,6 +164,12 @@ const COMMANDS: &[Spec] = &[
         "remote [OPTIONS] -- CARGO_ARGS...",
         "remote",
         Remote
+    ),
+    spec!(
+        "repro",
+        "repro plan --record DIR",
+        "read_only",
+        Qualification
     ),
     spec!(
         "resources",
@@ -133,6 +186,7 @@ const COMMANDS: &[Spec] = &[
     spec!("setup", "setup <check|plan>", "read_only", Lifecycle),
     spec!("stats", "stats", "read_only", Workspace),
     spec!("tidy", "tidy [--strict-layout]", "local_checks", Developer),
+    spec!("workspace", "workspace status", "read_only", Qualification),
 ];
 
 fn find(name: &str) -> Option<&'static Spec> {
@@ -246,6 +300,14 @@ fn recordable(name: &str, args: &[String]) -> bool {
     let first = args.first().map(String::as_str);
     match name {
         "doctor" | "tidy" | "deps" | "stats" | "audit" | "codegen" | "docs" | "release" => true,
+        "impact" | "regress" | "qualify" => true,
+        "ci" => first == Some("diagnose"),
+        "arch" => first == Some("matrix"),
+        "cache" => first == Some("stats"),
+        "contract" | "corpus" => first == Some("check"),
+        "dashboard" => first == Some("summary"),
+        "repro" => first == Some("plan"),
+        "workspace" => first == Some("status"),
         "setup" => matches!(first, Some("check" | "plan")),
         "changelog" => matches!(first, Some("render" | "check")),
         "pgo" | "dist" => first == Some("plan"),
@@ -460,6 +522,13 @@ pub fn dispatch(args: &[String]) -> ExitCode {
         return command_help(spec);
     }
     match spec.route {
+        Route::AgentEvidence => agent_evidence::run(name, rest),
+        Route::Qualification => qualification::run(name, rest),
+        Route::Ci => match rest.first().map(String::as_str) {
+            Some("diagnose") => agent_evidence::run(name, rest),
+            Some("check") => lifecycle::run(name, rest),
+            _ => invalid("usage: cargo xtask ci <check | diagnose --log FILE>"),
+        },
         Route::Bench => bench::dispatch(rest),
         Route::Developer => developer::dispatch(name, rest),
         Route::Workspace => workspace::run(name, rest),
@@ -504,12 +573,19 @@ mod tests {
             assert!(spec.usage.starts_with(spec.name));
             assert!(find(spec.name).is_some());
         }
-        assert_eq!(COMMANDS.len(), 23);
+        assert_eq!(COMMANDS.len(), 33);
     }
 
     #[test]
     fn record_eligibility_is_conservative() {
         assert!(recordable("stats", &[]));
+        assert!(recordable("impact", &[]));
+        assert!(recordable("ci", &["diagnose".into()]));
+        assert!(!recordable("ci", &["check".into()]));
+        assert!(recordable("arch", &["matrix".into()]));
+        assert!(!recordable("arch", &[]));
+        assert!(recordable("repro", &["plan".into()]));
+        assert!(!recordable("repro", &["run".into()]));
         assert!(recordable("preflight", &["--plan".into()]));
         assert!(recordable("bench", &["validate".into()]));
         assert!(!recordable("bench", &[]));

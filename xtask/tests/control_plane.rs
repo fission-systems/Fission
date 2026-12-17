@@ -118,7 +118,8 @@ import json, sys
 registry, plan = map(json.loads, sys.argv[1:])
 names = [spec['name'] for spec in registry['commands']]
 assert names == sorted(set(names))
-assert set(['bench', 'preflight', 'doctor', 'deps', 'docs', 'setup', 'record']) <= set(names)
+assert set(['bench', 'preflight', 'doctor', 'deps', 'docs', 'setup', 'record', 'impact', 'regress', 'contract', 'ci', 'arch', 'workspace', 'cache', 'corpus', 'qualify', 'dashboard', 'repro']) <= set(names)
+assert len(names) == 33
 assert plan['status'] == 'plan_only'
 assert plan['argv'] == ['deps', '-p', 'fission-solver']
 assert plan['recordable'] is True
@@ -178,4 +179,52 @@ fn all_registered_commands_support_side_effect_free_help() {
             .code(),
         Some(2)
     );
+}
+
+#[test]
+fn evidence_routes_share_record_and_reproduction_contract() {
+    let temp = TestDirectory::new();
+    let record = temp.0.join("record");
+    let log = temp.0.join("ci.log");
+    std::fs::write(&log, "error[E0123]: synthetic compiler diagnostic\n").unwrap();
+    let record_path = record.to_str().unwrap();
+    assert_eq!(
+        run(&["record", "--out", record_path, "--", "arch", "matrix"])
+            .status
+            .code(),
+        Some(3)
+    );
+    let repro = run(&["repro", "plan", "--record", record_path]);
+    assert!(repro.status.success());
+    let diagnosis = run(&["ci", "diagnose", "--log", log.to_str().unwrap()]);
+    assert!(diagnosis.status.success());
+    let ci = run(&["ci", "check"]);
+    assert!(ci.status.success());
+    let check = Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import json, sys
+from pathlib import Path
+record = Path(sys.argv[1])
+arch = json.loads((record / 'stdout.log').read_text())
+result = json.loads((record / 'result.json').read_text())
+repro, diag = map(json.loads, sys.argv[2:])
+assert arch['kind'] == 'architecture_matrix'
+assert arch['status'] == 'incomplete'
+assert result['status'] == 'exited_nonzero' and result['exit_code'] == 3
+assert repro['kind'] == 'reproduction_plan'
+assert repro['evidence']['exit_code'] == 3
+assert repro['evidence']['execution_authorized'] is False
+assert diag['kind'] == 'ci_diagnostics'
+assert diag['evidence']['counts'] == {'compile': 1}
+assert 'synthetic compiler diagnostic' not in json.dumps(diag)
+"#,
+        ])
+        .arg(&record)
+        .arg(String::from_utf8(repro.stdout).unwrap())
+        .arg(String::from_utf8(diagnosis.stdout).unwrap())
+        .status()
+        .expect("validate shared record evidence");
+    assert!(check.success());
 }
