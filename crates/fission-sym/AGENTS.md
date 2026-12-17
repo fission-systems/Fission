@@ -58,8 +58,9 @@ Dependency direction is one-way: `fission-sym` → `fission-emulator` →
 8. **`LengthLimiter` is a hard instruction budget.** While installed, the
    manager clamps `emu.max_inst` for each path run; the manager uses
    `Emulator::resume()` and classifies `RunOutcome` directly, parking budget
-   stops in `length_limited` (limiter active) or `budget_limited` (bare
-   `max_inst`), while normal exits/breakpoints stay in `deadended`.
+   stops by the tighter configured limit: `length_limited` when the limiter
+   bound is strictly tighter, otherwise `budget_limited`; normal
+   exits/breakpoints stay in `deadended`.
 9. **`Veritesting` is a bounded eager-merge experiment, not full static
    veritesting.** Its `max_steps` bounds the number of merge rounds actually
    attempted (`rounds_used`).
