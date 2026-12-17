@@ -117,6 +117,27 @@ Overlapping observations are inconclusive, not evidence of equivalence.
 The diff command is informational, not a statistical significance test or a CI
 performance gate. Use repeated alternating base/head runs to confirm candidates.
 
+### Gate, history and report
+
+```bash
+cargo xtask bench gate target/microbench/base target/microbench/head --threshold 5
+cargo xtask bench history target/microbench/base target/microbench/head
+cargo xtask bench report target/microbench/head
+```
+
+The gate checks primary p50, p95, sampled median, throughput and allocation
+metrics. It exits nonzero for regression candidates, unresolved adverse
+median changes at the threshold, fewer than three repetitions per side,
+incompatible or invalid input, and identical measurement run identities.
+A successful `no_candidate` result is not proof of equivalent performance.
+The gate prints JSON; it does not install or modify a GitHub Actions workflow.
+
+History accepts explicit, validated run directories, rejects duplicate
+measurement identities and incompatible reports, and sorts by measurement
+start time. Report and history output retain the manifest, observed values
+and per-series min/median/max, not an average across unlike benchmark cases.
+They are local JSON exports, not a FreshBench ingestion protocol.
+
 ## Methodology
 
 - Inputs are constructed in code in the benchmark process. Benchmarks never
