@@ -688,7 +688,7 @@ impl<'a> PreviewBuilder<'a> {
             })
     }
 
-    pub(super) fn bind_materialized_output_to_existing_name(
+    pub(in crate::midend::builder) fn bind_materialized_output_to_existing_name(
         &mut self,
         op: &PcodeOp,
         output: &Varnode,

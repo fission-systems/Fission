@@ -34,9 +34,9 @@ pub(in crate::midend::builder) use self::loop_carried::LoopCarriedDefinitionProo
 pub(in crate::midend::builder) use self::no_consumer::SpaceOpIndex;
 use self::scans::DefinitionReachesReturnProof;
 
-struct SameBlockRegisterJoinProof {
-    binding_name: String,
-    prior_op_idx: usize,
+pub(in crate::midend::builder) struct SameBlockRegisterJoinProof {
+    pub(in crate::midend::builder) binding_name: String,
+    pub(in crate::midend::builder) prior_op_idx: usize,
     /// The guarded write is narrower than the variable it joins; the byte
     /// width it must be zero-extended to so the variable holds a clean value.
     widen_to_bytes: Option<u32>,
@@ -1487,8 +1487,26 @@ impl<'a> PreviewBuilder<'a> {
         };
         let mut lhs_name_is_proven_loop_carried = false;
         let mut guarded_join_widen_to: Option<u32> = None;
-        let mut lhs_name = if let Some(name) =
-            self.instruction_select_half_binding_name(block, op_idx, output)
+        let mut lhs_name = if let Some(name) = self
+            .materialized_vns
+            .get(&MaterializedVarnodeKey::new(output, op))
+            .filter(|_| {
+                self.early_named_definitions
+                    .contains(&MaterializedVarnodeKey::new(output, op))
+            })
+            .cloned()
+        {
+            // A read past a cmov's guard that arrived before this statement
+            // (a return is lowered ahead of its block) already named this
+            // write, and the default it selects against, as one variable.
+            self.bind_materialized_output_to_existing_name(
+                op,
+                output,
+                &name,
+                preserve_materialization,
+            );
+            name
+        } else if let Some(name) = self.instruction_select_half_binding_name(block, op_idx, output)
         {
             // The guarded half of one instruction's select must write the
             // variable its default half wrote; any other name splits the
@@ -2020,6 +2038,8 @@ mod materialize_tests;
 
 #[cfg(test)]
 mod cmov_default_join_tests;
+#[cfg(test)]
+mod cmov_merge_select_tests;
 #[cfg(test)]
 mod join_web_repair_tests;
 #[cfg(test)]

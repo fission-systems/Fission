@@ -451,6 +451,7 @@ impl<'a> PreviewBuilder<'a> {
             used_param_local_names: HashSet::default(),
             temp_next_id: 0,
             materialized_vns: HashMap::default(),
+            early_named_definitions: HashSet::default(),
             active_materialized_rhs_keys: BuilderCacheSet::default(),
             runtime_space_numbering: std::cell::Cell::new(None),
             x86_32_frame_address_escapes: std::cell::Cell::new(None),

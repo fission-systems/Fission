@@ -583,7 +583,7 @@ repository settings.
 
 ## Resource bundle (`utils/`) assets
 
-Runtime data is compiled into the binary (ADR 0022): the Ghidra data and the signature packs from `crates/fission-resources/data/`, the SLEIGH spec source from `crates/fission-sleigh/specs/`. [`utils/`](https://github.com/fission-systems/Fission/tree/main/utils) keeps only its manifest and the gitignored packer inputs (`utils/source/`).
+Runtime data is compiled into the binary (ADR 0022): the Ghidra data and the signature packs from `crates/fission-resources/data/`, the SLEIGH spec source from `crates/fission-sleigh/specs/`. `utils/` is not tracked (ADR 0032): a checkout's copy holds only the gitignored packer inputs (`utils/source/`), and the manifest is [`RESOURCES.md`](RESOURCES.md).
 It **is** checked into git as of 2026-08-19. Only `utils/source/` (the inputs the
 packed artifacts are built from) stays ignored. Packing the databases into `.fpk`
 brought the tree down to a size git can carry, which removed the `assets-v*` bundle
@@ -615,4 +615,4 @@ Rules:
 - [`.github/workflows/output-ledger.yml`](https://github.com/fission-systems/Fission/blob/main/.github/workflows/output-ledger.yml)
 - [`.github/workflows/speed.yml`](https://github.com/fission-systems/Fission/blob/main/.github/workflows/speed.yml)
 - [`.github/workflows/memory-ceiling.yml`](https://github.com/fission-systems/Fission/blob/main/.github/workflows/memory-ceiling.yml)
-- [`utils/MANIFEST.md`](https://github.com/fission-systems/Fission/blob/main/utils/MANIFEST.md)
+- [`docs/RESOURCES.md`](RESOURCES.md)

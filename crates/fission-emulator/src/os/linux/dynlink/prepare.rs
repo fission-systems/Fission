@@ -139,6 +139,19 @@ pub fn prepare_dynlink_with_search_paths(
     binary: &LoadedBinary,
     search_paths: &[PathBuf],
 ) -> Result<DynlinkInfo> {
+    let mut info = prepare_dynlink_inner(state, binary, search_paths)?;
+    // The options as they stood while this launch decided, not as they are
+    // when somebody asks later: the environment can change under a process.
+    info.host_interpreter_requested = dynlink_enabled();
+    info.lazy_bind = super::options::lazy_bind_enabled();
+    Ok(info)
+}
+
+fn prepare_dynlink_inner(
+    state: &mut MachineState,
+    binary: &LoadedBinary,
+    search_paths: &[PathBuf],
+) -> Result<DynlinkInfo> {
     let data = binary.inner().data.as_slice();
     let main_entry = binary.inner().entry_point;
     let interp = parse_pt_interp(data);
@@ -187,6 +200,7 @@ fn prepare_dynlink_x86_64(
                             mode: DynlinkMode::Interpreter,
                             interp_path: guest_interp,
                             host_interp_path: Some(host.display().to_string()),
+                            host_interp_blake3: Some(mapped.blake3),
                             interp_base: mapped.base,
                             interp_entry: mapped.entry,
                             main_entry,
@@ -261,6 +275,7 @@ fn prepare_dynlink_x86_64(
                 bind_now: shared.bind_now_applied && !lazy_bind_enabled(),
                 global_symbols: shared.globals,
                 closure_error: None,
+                ..Default::default()
             });
         }
     }
@@ -280,6 +295,7 @@ fn prepare_dynlink_x86_64(
         bind_now: false,
         global_symbols: shared.globals,
         closure_error,
+        ..Default::default()
     })
 }
 
