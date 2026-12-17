@@ -898,10 +898,10 @@ fn guard_zero_divisor(
     }
 }
 
-/// Binary ALU: if either input is tainted, build a full [`SymExpr`] AST node
-/// (not merely taint-id union) and attach it to the destination varnode.
-///
-/// Concrete values are supplied so untainted inputs become `Const` leaves.
+/// Test adapter: [`shadow_binop_values`] with each operand read as the node
+/// on its first byte at `(space, offset)` (space 0 for a constant).
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn shadow_binop(
     emu: &mut Emulator,
     dst_sp: u64,
@@ -917,56 +917,108 @@ pub(crate) fn shadow_binop(
     b_size: u64,
     op_kind: u32,
 ) {
-    if dst_sp == 0 {
-        return;
-    }
-    let a_node = if a_sp == 0 {
-        None
-    } else {
-        emu.state.get_shadow_memory(a_sp, a_off)
-    };
-    let b_node = if b_sp == 0 {
-        None
-    } else {
-        emu.state.get_shadow_memory(b_sp, b_off)
-    };
-    if a_node.is_none() && b_node.is_none() {
-        let n = (dst_sz as usize).min(64) as u64;
+    let a_expr = first_byte_expression(emu, a_sp, a_off);
+    let b_expr = first_byte_expression(emu, b_sp, b_off);
+    shadow_binop_values(
+        emu, dst_sp, dst_off, dst_sz, a_expr, a_val, a_size, b_expr, b_val, b_size, op_kind,
+    );
+}
+
+#[cfg(test)]
+fn first_byte_expression(
+    emu: &Emulator,
+    space_id: u64,
+    offset: u64,
+) -> Option<fission_solver::SymExpr> {
+    (space_id != 0)
+        .then(|| emu.state.get_shadow_memory(space_id, offset))
+        .flatten()
+        .and_then(|id| emu.solver.nodes().get(&id).cloned())
+}
+
+/// Whether `op_kind` is a `SymBinOpKind` that `shadow_binop_values` models.
+fn is_known_binop(op_kind: u32) -> bool {
+    use SymBinOpKind as K;
+    [
+        K::Add,
+        K::Sub,
+        K::Mul,
+        K::And,
+        K::Or,
+        K::Xor,
+        K::Eq,
+        K::Neq,
+        K::Ult,
+        K::Ule,
+        K::Slt,
+        K::Sle,
+        K::Shl,
+        K::Lshr,
+        K::Ashr,
+        K::Udiv,
+        K::Sdiv,
+        K::Urem,
+        K::Srem,
+        K::FloatAdd,
+        K::FloatSub,
+        K::FloatMul,
+        K::FloatDiv,
+        K::FloatEq,
+        K::FloatNeq,
+        K::FloatLt,
+        K::FloatLe,
+    ]
+    .iter()
+    .any(|kind| *kind as u32 == op_kind)
+}
+
+/// A binary op's output expression from its operands' expressions (`None`
+/// for a concrete operand, which takes its value), written whole on each
+/// output byte.
+///
+/// Each operand is its whole value: the interpreter builds it from all of
+/// the operand's bytes (see `Emulator::snapshot_operand_expression`), so an
+/// operand whose bytes are slices, or whose byte 0 is concrete while
+/// another byte is symbolic, is still exact. An operand wider than eight
+/// bytes is not modelled: the output is left concrete and the truncation
+/// counted.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shadow_binop_values(
+    emu: &mut Emulator,
+    dst_sp: u64,
+    dst_off: u64,
+    dst_sz: u64,
+    a_expr: Option<fission_solver::SymExpr>,
+    a_val: u64,
+    a_size: u64,
+    b_expr: Option<fission_solver::SymExpr>,
+    b_val: u64,
+    b_size: u64,
+    op_kind: u32,
+) {
+    use fission_solver::SymExpr;
+    let n = (dst_sz as usize).min(64) as u64;
+    let clear = |emu: &mut Emulator| {
         for i in 0..n {
             emu.state.clear_shadow_memory(dst_sp, dst_off + i);
         }
+    };
+    if dst_sp == 0 {
         return;
     }
-
-    // Taint asks only which sources a byte derives from, so combining two
-    // values is a set union -- no solver, no expression to allocate. The
-    // symbolic domain below answers a harder question and pays for it.
-    if matches!(emu.shadow_mode(), crate::observe::ShadowMode::Taint) {
-        let merged = emu.taint.union(a_node, b_node);
-        let n = (dst_sz as usize).min(64) as u64;
-        for i in 0..n {
-            match merged {
-                Some(id) => {
-                    emu.state.set_shadow_memory(dst_sp, dst_off + i, id);
-                }
-                None => {
-                    emu.state.clear_shadow_memory(dst_sp, dst_off + i);
-                }
-            }
-        }
+    if a_expr.is_none() && b_expr.is_none() {
+        clear(emu);
         return;
     }
-
-    use fission_solver::SymExpr;
+    if a_size > 8 || b_size > 8 || !is_known_binop(op_kind) {
+        emu.metrics.note_shadow_width_truncation();
+        clear(emu);
+        return;
+    }
     let a_width_bits = crate::bit_width_from_byte_size((a_size as u32).clamp(1, 8));
     let b_width_bits = crate::bit_width_from_byte_size((b_size as u32).clamp(1, 8));
-    let a_expr = a_node
-        .and_then(|id| emu.solver.nodes().get(&id).cloned())
-        .unwrap_or_else(|| SymExpr::new_const(a_val, a_width_bits));
-    let b_expr = b_node
-        .and_then(|id| emu.solver.nodes().get(&id).cloned())
-        .unwrap_or_else(|| SymExpr::new_const(b_val, b_width_bits));
-
+    let a_expr = a_expr.unwrap_or_else(|| SymExpr::new_const(a_val, a_width_bits));
+    let b_expr = b_expr.unwrap_or_else(|| SymExpr::new_const(b_val, b_width_bits));
     let new_expr = match op_kind {
         x if x == SymBinOpKind::Add as u32 => SymExpr::new_add(a_expr, b_expr),
         x if x == SymBinOpKind::Sub as u32 => SymExpr::new_sub(a_expr, b_expr),
@@ -1026,26 +1078,18 @@ pub(crate) fn shadow_binop(
         x if x == SymBinOpKind::FloatNeq as u32 => SymExpr::new_fneq(a_expr, b_expr),
         x if x == SymBinOpKind::FloatLt as u32 => SymExpr::new_flt(a_expr, b_expr),
         x if x == SymBinOpKind::FloatLe as u32 => SymExpr::new_fle(a_expr, b_expr),
-        _ => {
-            // Unknown op: fall back to first taint id (legacy union).
-            let Some(id) = a_node.or(b_node) else {
-                return;
-            };
-            let n = (dst_sz as usize).min(64) as u64;
-            for i in 0..n {
-                emu.state.set_shadow_memory(dst_sp, dst_off + i, id);
-            }
-            return;
-        }
+        _ => unreachable!("checked by is_known_binop"),
     };
     let new_id = emu.solver.register_node(new_expr);
-    let n = (dst_sz as usize).min(64) as u64;
     for i in 0..n {
         emu.state.set_shadow_memory(dst_sp, dst_off + i, new_id);
     }
 }
 
-/// Unary int / float: build AST when the input is tainted.
+/// Test adapter: [`shadow_unop_values`] with the operand read as the node on
+/// its first byte at `(space, offset)`.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn shadow_unop(
     emu: &mut Emulator,
     dst_sp: u64,
@@ -1057,37 +1101,45 @@ pub(crate) fn shadow_unop(
     a_size: u64,
     op_kind: u32,
 ) {
+    let _ = a_val;
+    let a_expr = first_byte_expression(emu, a_sp, a_off);
+    shadow_unop_values(emu, dst_sp, dst_off, dst_sz, a_expr, a_size, op_kind);
+}
+
+/// A unary op's output expression from its operand's expression (`None`
+/// when the operand is concrete: the output is too), written whole on each output byte. The operand is
+/// its whole value, as for [`shadow_binop_values`]; one wider than eight
+/// bytes is not modelled (the output is left concrete, the truncation
+/// counted).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shadow_unop_values(
+    emu: &mut Emulator,
+    dst_sp: u64,
+    dst_off: u64,
+    dst_sz: u64,
+    a_expr: Option<fission_solver::SymExpr>,
+    a_size: u64,
+    op_kind: u32,
+) {
+    use fission_solver::SymExpr;
+    let n = (dst_sz as usize).min(64) as u64;
     if dst_sp == 0 {
         return;
     }
-    let a_node = if a_sp == 0 {
-        None
-    } else {
-        emu.state.get_shadow_memory(a_sp, a_off)
+    let Some(a_expr) = a_expr else {
+        for i in 0..n {
+            emu.state.clear_shadow_memory(dst_sp, dst_off + i);
+        }
+        return;
     };
-    if a_node.is_none() {
-        let n = (dst_sz as usize).min(64) as u64;
+    if a_size > 8 {
+        emu.metrics.note_shadow_width_truncation();
         for i in 0..n {
             emu.state.clear_shadow_memory(dst_sp, dst_off + i);
         }
         return;
     }
-    // A unary op cannot add a source, so under taint the label passes through
-    // unchanged -- `~x` derives from whatever `x` derived from.
-    if matches!(emu.shadow_mode(), crate::observe::ShadowMode::Taint) {
-        if let Some(id) = a_node {
-            let n = (dst_sz as usize).min(64) as u64;
-            for i in 0..n {
-                emu.state.set_shadow_memory(dst_sp, dst_off + i, id);
-            }
-        }
-        return;
-    }
-    use fission_solver::SymExpr;
     let a_width_bits = crate::bit_width_from_byte_size((a_size as u32).clamp(1, 8));
-    let a_expr = a_node
-        .and_then(|id| emu.solver.nodes().get(&id).cloned())
-        .unwrap_or_else(|| SymExpr::new_const(a_val, a_width_bits));
 
     let out_width_bits = crate::bit_width_from_byte_size((dst_sz as u32).clamp(1, 8));
     let new_expr = match op_kind {
@@ -1137,14 +1189,14 @@ pub(crate) fn shadow_unop(
         x if x == SymUnOpKind::FloatNan as u32 => SymExpr::new_fisnan(a_expr),
         // Ceil/Floor/Round/Trunc/casts: keep as float-sorted symbolic leaf for now.
         x if (14..=19).contains(&x) => {
-            let name = format!("fsym_{op_kind}_{}", a_node.unwrap_or(0));
+            // A fresh leaf, named after its input.
+            let name = format!("fsym_{op_kind}_{}", emu.solver.register_node(a_expr));
             let out_width_bits = crate::bit_width_from_byte_size((dst_sz as u32).clamp(1, 8));
             SymExpr::new_float_var(&name, out_width_bits)
         }
         _ => a_expr,
     };
     let new_id = emu.solver.register_node(new_expr);
-    let n = (dst_sz as usize).min(64) as u64;
     for i in 0..n {
         emu.state.set_shadow_memory(dst_sp, dst_off + i, new_id);
     }
