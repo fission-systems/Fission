@@ -1984,7 +1984,11 @@
 </tr>
 <tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-emulator"><code>crates/fission-emulator</code></a></td>
-<td>P-code execution engine and OS high-level emulation; backs the execution differential</td>
+<td>P-code execution engine, OS high-level emulation and full guest-state checkpoints (<code>ConcolicPathState</code>); backs the execution differential</td>
+</tr>
+<tr>
+<td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-sym"><code>crates/fission-sym</code></a></td>
+<td>Concolic path exploration (<code>SimulationManager</code> / <code>SymbolicExecutor</code>, <code>SimState</code>, DFS / DirectedSearch) over the emulator; backs <code>sandbox --sym-explore</code></td>
 </tr>
 <tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-solver"><code>crates/fission-solver</code></a></td>

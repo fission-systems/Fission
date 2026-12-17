@@ -1965,10 +1965,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#future-full-symbolic-mode" class="md-nav__link">
+  <a href="#current-limits" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Future: Full Symbolic Mode
+        Current limits
       
     </span>
   </a>
@@ -2025,11 +2025,15 @@ OS high-level emulation (HLE).</p>
 </span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>  │   ├── linux/       — Linux syscall HLE (read, write, mmap, brk, exit, ...)
 </span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>  │   ├── windows/     — Windows HLE stubs
 </span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>  │   └── bare_metal/  — No-OS / embedded HLE
-</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>  ├── sym/
-</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>  │   └── mod.rs       — SymbolicExecutor: TTD-backed concolic path exploration
-</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>  ├── trace.rs         — TraceLog: recorded emulator events
-</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>  ├── snapshot.rs      — Lightweight snapshot helpers
-</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>  └── loader.rs        — Binary loading bridge for the emulator
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>  ├── concolic.rs      — Full guest-state checkpoint (ConcolicPathState, GuestRuntimeState)
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>  ├── trace.rs         — TraceLog: recorded emulator events
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>  ├── snapshot.rs      — Lightweight snapshot helpers
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>  └── loader.rs        — Binary loading bridge for the emulator
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>fission-sym
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>  ├── manager.rs       — SimulationManager / SymbolicExecutor, path feasibility, solve_inputs
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>  ├── state.rs         — SimState / SimStateHistory (path constraints + checkpoint)
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>  └── exploration.rs   — ExplorationTechnique, DFS, DirectedSearch
 </span></code></pre></div>
 <h3 id="cli-integration">CLI Integration<a class="headerlink" href="#cli-integration" title="Permanent link">&para;</a></h3>
 <p><code>sandbox</code> runs a guest in the emulator. <code>--json</code> writes the sandbox metrics
@@ -2159,9 +2163,15 @@ guest inspection. <code>sandbox --ttd-seek</code> seeks within its own run's rec
 </span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>  └── solver.rs           — Solver: node registry, path conditions, bit-blasted SAT checks
 </span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>
 </span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>fission-emulator          — Concrete + Symbolic execution
-</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>  └── pcode/
-</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>      ├── state.rs        — MachineState: shadow_memory (taint map)
-</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>      └── eval.rs         — Evaluator: taint propagation per P-Code opcode
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>  ├── concolic.rs         — ConcolicPathState / GuestRuntimeState checkpoints
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>  └── pcode/
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>      ├── state.rs        — MachineState: shadow_memory (taint map)
+</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>      └── eval.rs         — Evaluator: taint propagation per P-Code opcode
+</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a>
+</span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a>fission-sym               — Concolic path exploration
+</span><span id="__span-2-12"><a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a>  ├── manager.rs          — SimulationManager (alias SymbolicExecutor)
+</span><span id="__span-2-13"><a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a>  ├── state.rs            — SimState: path constraints + emulator checkpoint
+</span><span id="__span-2-14"><a id="__codelineno-2-14" name="__codelineno-2-14" href="#__codelineno-2-14"></a>  └── exploration.rs      — DFS / DirectedSearch techniques
 </span></code></pre></div>
 <h3 id="symexpr-ast-nodes"><code>SymExpr</code> AST Nodes<a class="headerlink" href="#symexpr-ast-nodes" title="Permanent link">&para;</a></h3>
 <p>Every symbolic value is represented as a node in the <code>SymExpr</code> tree:</p>
@@ -2277,39 +2287,57 @@ uses the pointer's bit width as its address width and 8 bits for each byte.</p>
 <p>Concolic (concrete + symbolic) execution combines real execution with symbolic state to explore multiple code paths automatically.</p>
 <h3 id="how-it-works">How It Works<a class="headerlink" href="#how-it-works" title="Permanent link">&para;</a></h3>
 <ol>
-<li>The emulator runs normally in <strong>concrete mode</strong>, recording TTD snapshots along the way.</li>
-<li>Every <code>CBranch</code> (conditional branch) P-Code instruction emits a <code>SymBranch</code> event containing:</li>
-<li>The TTD step index at the branch point</li>
-<li>The current PC value</li>
-<li>Whether the branch was taken or not</li>
-<li>The alternate target (address or relative P-Code index)</li>
-<li>After the current path terminates, the <code>SymbolicExecutor</code> pops unexplored branches from a queue.</li>
-<li>It rewinds the emulator to the snapshot closest to the branch step via <code>ttd_seek()</code>.</li>
-<li>It forces the PC (or P-Code index) to the <strong>alternate</strong> target and resumes execution.</li>
-<li>This continues until the exploration queue is empty.</li>
+<li><code>SimulationManager</code> (<code>crates/fission-sym/src/manager.rs</code>, also exported as
+   <code>SymbolicExecutor</code>) starts from a <code>SimState</code> holding path constraints and
+   a full <code>ConcolicPathState</code> snapshot of the emulator.</li>
+<li>Each <code>step</code> restores the state's checkpoint, then runs <code>emu.run()</code> until
+   the next symbolic <code>CBranch</code> or halt. For a <code>CBranch</code>, the gate stops at the
+   next run-loop boundary after the branch executes, so the concrete machine
+   state (including <code>emu.pc</code>) reflects the taken side; the <code>SymBranch</code> event
+   records <code>step_index</code>, branch <code>pc</code>, taken side, <code>condition_node</code> and the
+   alternate target.</li>
+<li>The branch condition becomes two path constraints. <code>fork_from_emulator</code>
+   captures a fresh <code>ConcolicPathState</code> from the emulator <strong>at that
+   post-branch stop</strong> (not a pre-branch snapshot), clears the halt/exit
+   metadata, and returns two sibling states that share that concrete machine
+   state: the concrete fork keeps <code>emu.pc</code>, and the alternate fork sets its PC
+   to the event's alternate target. The solver model is not written back into
+   either state's concrete registers or memory here.</li>
+<li>Each fork is checked with <code>solver.check_sat_with_oracle</code>:</li>
+<li><code>Sat</code> → <code>active</code></li>
+<li><code>Unsat</code> → <code>unsat</code> (pruned)</li>
+<li><code>Unknown</code> / solver error / panic → <code>undecided</code> (kept, not explored)</li>
+<li>Techniques such as <code>DFS</code> and <code>DirectedSearch</code> route states between
+   stashes (<code>active</code>, <code>deferred</code>, <code>found</code>, <code>avoid</code>). <code>report</code> lists found and
+   deadended states with the solver model (<code>solve_inputs</code>) for their path
+   constraints.</li>
 </ol>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>Path 1:  [A] → [B] → [D] → halt        (branch at B taken = true)
-</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>Rewind to B
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>Fork at B from the post-branch stop state (PC differs; concrete state shared)
 </span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>Path 2:  [A] → [B] → [C] → [E] → halt  (branch at B taken = false)
 </span></code></pre></div>
 <h3 id="symbolicexecutor"><code>SymbolicExecutor</code><a class="headerlink" href="#symbolicexecutor" title="Permanent link">&para;</a></h3>
-<p>The <code>SymbolicExecutor</code> (<code>sym/mod.rs</code>) is the exploration driver:</p>
-<div class="language-rust highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">SymbolicExecutor</span><span class="w"> </span><span class="p">{</span>
+<p>The public-facing <code>SymbolicExecutor</code> in <code>fission-sym</code> is
+<code>SimulationManager</code>:</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">SimulationManager</span><span class="w"> </span><span class="p">{</span>
 </span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">emu</span><span class="p">:</span><span class="w"> </span><span class="nc">Emulator</span><span class="p">,</span>
-</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">queue</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">SymBranch</span><span class="o">&gt;</span><span class="p">,</span><span class="w">  </span><span class="c1">// unexplored branch events</span>
-</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="p">}</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">stashes</span><span class="p">:</span><span class="w"> </span><span class="nc">HashMap</span><span class="o">&lt;</span><span class="nb">String</span><span class="p">,</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">SimState</span><span class="o">&gt;&gt;</span><span class="p">,</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">techniques</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">Box</span><span class="o">&lt;</span><span class="k">dyn</span><span class="w"> </span><span class="n">ExplorationTechnique</span><span class="o">&gt;&gt;</span><span class="p">,</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">max_steps</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span>
+</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">    </span><span class="o">..</span><span class="p">.</span>
+</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="p">}</span>
 </span></code></pre></div>
-<p>It calls <code>emu.run()</code> in a loop, drains <code>emu.sym_events</code> into the queue, and rewinds to the next unexplored branch. Each new execution path may reveal additional branches, which are added to the queue.</p>
-<h3 id="future-full-symbolic-mode">Future: Full Symbolic Mode<a class="headerlink" href="#future-full-symbolic-mode" title="Permanent link">&para;</a></h3>
-<p>The current implementation is <strong>concolic scaffolding</strong>: it explores paths by forcing PC values, but does not yet invert branch conditions symbolically via the <code>Solver</code>. The planned evolution:</p>
-<ol>
-<li>When a <code>CBranch</code> is encountered and a taint variable is used in the branch condition, add the negated constraint <code>!condition</code> to <code>solver.assertions</code>.</li>
-<li>Call <code>solver.check_sat()</code> to verify the alternate path is feasible.</li>
-<li>Use <code>solver.get_value(var_id)</code> to obtain a concrete input that triggers the alternate path.</li>
-<li>Replay with that concrete input instead of forcing PC.</li>
-</ol>
-<p>The pure-Rust solver now has a DPLL/CDCL bit-blasting core. Alternate-path
-inversion and replay remain follow-up work in <code>SymbolicExecutor</code>.</p>
+<h3 id="current-limits">Current limits<a class="headerlink" href="#current-limits" title="Permanent link">&para;</a></h3>
+<ul>
+<li>The solver model is extracted for each state in <code>solve_inputs</code>/<code>report</code>;
+  the alternate fork's concrete register/memory values are not rewritten from
+  that model and the solved input is not replayed.</li>
+<li><code>Unknown</code> paths are not explored, so unsupported operations or budgets can
+  leave a path <code>undecided</code> rather than reached.</li>
+<li>Symbolic semantics still live in <code>fission-emulator</code>: only the operations
+  wired into <code>interp.rs</code>/<code>shadow_ops.rs</code> propagate expressions, and HLE calls
+  are concrete except for the explicit stdin marking paths.</li>
+</ul>
 
 
 
