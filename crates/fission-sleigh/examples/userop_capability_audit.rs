@@ -4,9 +4,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use fission_core::architecture::BinaryLoadSpec;
 use fission_pcode_ir::BackendIntrinsicCapabilities;
-use fission_sleigh::runtime::{
-    intrinsic_registry_for_language, try_userop_map_for_load_spec,
-};
+use fission_sleigh::runtime::{intrinsic_registry_for_language, try_userop_map_for_load_spec};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,8 +73,7 @@ impl Capability {
         );
         ensure!(
             self.status == Status::Unknown && self.handler_present.is_none()
-                || !self.evidence.is_empty()
-                    && self.evidence.iter().all(|s| !s.trim().is_empty()),
+                || !self.evidence.is_empty() && self.evidence.iter().all(|s| !s.trim().is_empty()),
             "a capability or handler claim requires evidence"
         );
         ensure!(
@@ -122,7 +119,10 @@ fn main() -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--language" => {
-                selected.insert(args.next().context("--language needs an exact Language ID")?);
+                selected.insert(
+                    args.next()
+                        .context("--language needs an exact Language ID")?,
+                );
             }
             "--evidence" => {
                 ensure!(evidence_path.is_none(), "duplicate --evidence");
@@ -138,7 +138,10 @@ fn main() -> Result<()> {
     );
     let revision = git(&["rev-parse", "HEAD"])?;
     for var in ["FISSION_SLEIGH_SPEC_DIR", "FISSION_RESOURCE_ROOT"] {
-        ensure!(std::env::var_os(var).is_none(), "unset {var} for a canonical audit");
+        ensure!(
+            std::env::var_os(var).is_none(),
+            "unset {var} for a canonical audit"
+        );
     }
     let manifest_bytes = fission_sleigh_specs::files()?
         .into_iter()
@@ -165,9 +168,15 @@ fn main() -> Result<()> {
         }
     }
     let folded: BTreeSet<_> = languages.keys().map(|id| id.to_ascii_lowercase()).collect();
-    ensure!(folded.len() == languages.len(), "case-insensitive Language ID collision");
+    ensure!(
+        folded.len() == languages.len(),
+        "case-insensitive Language ID collision"
+    );
     for id in &selected {
-        ensure!(languages.contains_key(id), "unknown canonical language: {id}");
+        ensure!(
+            languages.contains_key(id),
+            "unknown canonical language: {id}"
+        );
     }
 
     let mut observations = BTreeMap::new();
@@ -183,7 +192,10 @@ fn main() -> Result<()> {
                 "invalid CAQP scope"
             );
             let key = obs.key.clone();
-            ensure!(observations.insert(key, obs).is_none(), "duplicate evidence key");
+            ensure!(
+                observations.insert(key, obs).is_none(),
+                "duplicate evidence key"
+            );
         }
     }
 
@@ -281,7 +293,10 @@ fn main() -> Result<()> {
         }
     }
 
-    ensure!(observations.is_empty(), "evidence contains unmatched/stale/unselected keys");
+    ensure!(
+        observations.is_empty(),
+        "evidence contains unmatched/stale/unselected keys"
+    );
     let report = json!({
         "schema_version": 1,
         "revision": revision,
@@ -310,7 +325,10 @@ fn main() -> Result<()> {
         ],
     });
     println!("{}", serde_json::to_string_pretty(&report)?);
-    ensure!(errors == 0, "one or more pinned SLA tables could not be audited");
+    ensure!(
+        errors == 0,
+        "one or more pinned SLA tables could not be audited"
+    );
     Ok(())
 }
 
@@ -325,7 +343,9 @@ mod tests {
         capability.status = Status::Full;
         assert!(capability.validate(true).is_err());
         capability.handler_present = Some(true);
-        capability.evidence.push("independent reviewed oracle".into());
+        capability
+            .evidence
+            .push("independent reviewed oracle".into());
         assert!(capability.validate(true).is_ok());
     }
 
