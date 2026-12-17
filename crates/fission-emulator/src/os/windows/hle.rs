@@ -713,6 +713,32 @@ impl OsEnvironment for WindowsEnv {
                 let current_thread = self.lock_threads().current_handle(emu);
                 handle_duplicate_handle(emu, current_thread)?
             }
+            "NtGetContextThread" | "GetThreadContext" => {
+                let handle = emu.read_arg(0)?;
+                let context = emu.read_arg(1)?;
+                let current = self.lock_threads().current_handle(emu);
+                let pseudo = crate::os::windows::thread_context::is_current_thread_pseudo_handle(
+                    handle,
+                    emu.arch.pointer_size,
+                );
+                let status = if pseudo || handle == current {
+                    crate::os::windows::thread_context::get_context(emu, context)?
+                } else {
+                    // Another thread's registers are not kept in a form this
+                    // can answer from.
+                    emu.metrics.note_hle_miss(func_name);
+                    crate::os::windows::thread_context::STATUS_NOT_IMPLEMENTED
+                };
+                if func_name == "NtGetContextThread" {
+                    emu.write_return_val(u64::from(status))?;
+                } else {
+                    if status != 0 {
+                        emu.win_last_error =
+                            crate::os::windows::thread_context::last_error_for(status);
+                    }
+                    emu.write_return_val(u64::from(status == 0))?;
+                }
+            }
             "GetCurrentProcessId" => {
                 emu.write_return_val(1000)?;
             }
@@ -3339,6 +3365,143 @@ mod concolic_state_tests {
         let foreign: std::sync::Arc<dyn std::any::Any + Send + Sync> = std::sync::Arc::new(0u32);
         assert!(env.restore_concolic_state(Some(&*foreign)).is_err());
         assert!(env.restore_concolic_state(None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod get_context_tests {
+    use super::heap_realloc_tests::emulator;
+    use super::*;
+
+    const BUF: u64 = 0x2000_0000;
+
+    fn call(emu: &mut Emulator, env: &WindowsEnv, name: &str, handle: u64, ctx: u64) -> u64 {
+        emu.write_register_u64("rdi", handle).unwrap();
+        emu.write_register_u64("rsi", ctx).unwrap();
+        env.dispatch_hle(emu, name).expect(name);
+        emu.read_register_u64("rax").unwrap()
+    }
+
+    fn context_with_flags(emu: &mut Emulator, flags: u32) {
+        emu.state.page_map.map_region(
+            BUF,
+            0x1000,
+            crate::pcode::page_map::prot::RW | crate::pcode::page_map::prot::ANON,
+            true,
+        );
+        let ram = emu.state.ram_space();
+        emu.state.write_space(ram, BUF, &[0xAA; 0x100]).unwrap();
+        emu.state
+            .write_space(ram, BUF + 0x30, &flags.to_le_bytes())
+            .unwrap();
+    }
+
+    #[test]
+    fn debug_registers_are_zero_and_the_rest_is_untouched() {
+        let mut emu = emulator();
+        let env = WindowsEnv::new();
+        context_with_flags(&mut emu, 0x0010_0010);
+        assert_eq!(call(&mut emu, &env, "NtGetContextThread", !1u64, BUF), 0);
+        let ram = emu.state.ram_space();
+        assert_eq!(
+            emu.state.read_space(ram, BUF + 0x48, 48).unwrap(),
+            vec![0u8; 48]
+        );
+        assert_eq!(
+            emu.state.read_space(ram, BUF + 0x40, 8).unwrap(),
+            vec![0xAA; 8]
+        );
+        assert_eq!(
+            emu.state.read_space(ram, BUF + 0x78, 8).unwrap(),
+            vec![0xAA; 8]
+        );
+    }
+
+    #[test]
+    fn get_thread_context_returns_a_bool() {
+        let mut emu = emulator();
+        let env = WindowsEnv::new();
+        context_with_flags(&mut emu, 0x0010_0010);
+        assert_eq!(call(&mut emu, &env, "GetThreadContext", !1u64, BUF), 1);
+    }
+
+    #[test]
+    fn other_parts_and_other_threads_are_counted_misses() {
+        let mut emu = emulator();
+        let env = WindowsEnv::new();
+        context_with_flags(&mut emu, 0x0010_001F);
+        let before = emu.metrics.hle_miss_total();
+        assert_eq!(
+            call(&mut emu, &env, "NtGetContextThread", !1u64, BUF),
+            0xC000_0002
+        );
+        assert_eq!(call(&mut emu, &env, "GetThreadContext", !1u64, BUF), 0);
+        context_with_flags(&mut emu, 0x0010_0010);
+        assert_eq!(
+            call(&mut emu, &env, "NtGetContextThread", 0x7777, BUF),
+            0xC000_0002
+        );
+        assert_eq!(emu.metrics.hle_miss_total(), before + 3);
+    }
+
+    /// A `CONTEXT` pointer at the top of the address space is a fault: the
+    /// offset added to it does not panic or wrap into low memory.
+    #[test]
+    fn a_context_at_the_top_of_the_address_space_is_an_access_violation() {
+        let mut emu = emulator();
+        let env = WindowsEnv::new();
+        for ctx in [u64::MAX, u64::MAX - 0x30, u64::MAX - 0x50] {
+            assert_eq!(
+                call(&mut emu, &env, "NtGetContextThread", !1u64, ctx),
+                0xC000_0005,
+                "{ctx:#x}"
+            );
+        }
+    }
+
+    /// `GetThreadContext` on a `CONTEXT` it cannot read leaves
+    /// `ERROR_NOACCESS`; a request it does not answer leaves
+    /// `ERROR_CALL_NOT_IMPLEMENTED`.
+    #[test]
+    fn get_thread_context_sets_the_last_error_for_its_failure() {
+        let mut emu = emulator();
+        let env = WindowsEnv::new();
+        assert_eq!(
+            call(&mut emu, &env, "GetThreadContext", !1u64, 0x7000_0000),
+            0
+        );
+        assert_eq!(emu.win_last_error, 998);
+        assert_eq!(call(&mut emu, &env, "GetThreadContext", !1u64, u64::MAX), 0);
+        assert_eq!(emu.win_last_error, 998);
+        context_with_flags(&mut emu, 0x0010_001F);
+        assert_eq!(call(&mut emu, &env, "GetThreadContext", !1u64, BUF), 0);
+        assert_eq!(emu.win_last_error, 120);
+    }
+
+    #[test]
+    fn a_32_bit_guests_pseudo_handle_is_the_current_thread() {
+        let mut emu = emulator();
+        let env = WindowsEnv::new();
+        // A 32-bit guest: CONTEXT_i386 | CONTEXT_DEBUG_REGISTERS at offset 0,
+        // and GetCurrentThread() is 0xFFFF_FFFE, not !1u64.
+        emu.arch.pointer_size = 4;
+        context_with_flags(&mut emu, 0);
+        let ram = emu.state.ram_space();
+        emu.state
+            .write_space(ram, BUF, &0x0001_0010u32.to_le_bytes())
+            .unwrap();
+        assert_eq!(
+            call(&mut emu, &env, "NtGetContextThread", 0xFFFF_FFFE, BUF),
+            0
+        );
+        assert_eq!(
+            emu.state.read_space(ram, BUF + 4, 24).unwrap(),
+            vec![0u8; 24]
+        );
+        assert_eq!(
+            emu.state.read_space(ram, BUF + 28, 4).unwrap(),
+            vec![0xAA; 4]
+        );
     }
 }
 
