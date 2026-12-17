@@ -19,12 +19,28 @@ fn recovers_fixture_function_layout_and_prototype() {
     assert_eq!(matches[0].symbol_name.as_deref(), Some("restored_fkb_name"));
     assert!(matches[0].dataset_id.ends_with("/O2"));
     assert!(matches[0].is_analysis_usable());
+    let provenance = &matches[0].provenance;
+    assert_eq!(provenance.entity_id, matches[0].entity_id);
+    assert_eq!(provenance.generation_manifest_sha256.len(), 64);
+    assert_eq!(provenance.claims.len(), 1);
+    assert!(provenance.claims[0].claim_sha256.is_some());
+    assert!(provenance.claims[0].record_sha256.is_some());
+    assert!(!provenance.evidence_refs.is_empty());
+    assert_eq!(provenance.trust.consumer_policy, "strong_hint");
     let resolution = knowledge
         .resolve_type("mini_struct", &context)
         .unwrap()
         .unwrap();
     assert_eq!(resolution.kind, "struct");
     assert_eq!(resolution.layouts[0].size, Some(16));
+    assert_eq!(
+        resolution.provenance.entity_id,
+        resolution.structural_entity_id
+    );
+    assert_eq!(
+        resolution.layouts[0].provenance.entity_id,
+        resolution.layouts[0].entity_id
+    );
     let prototype = knowledge
         .resolve_prototype("mini_add", &context)
         .unwrap()
@@ -34,6 +50,10 @@ fn recovers_fixture_function_layout_and_prototype() {
         Some("i32")
     );
     assert_eq!(prototype.layouts[0].parameters.len(), 1);
+    assert_eq!(
+        prototype.layouts[0].provenance.entity_id,
+        prototype.layouts[0].entity_id
+    );
 }
 
 #[test]

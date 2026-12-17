@@ -59,6 +59,7 @@ fn get_well_known_function_hints(name: &str) -> Option<NirFunctionHints> {
         return_type_name: Some(matched_sig.return_type.clone()),
         register_local_names: HashMap::new(),
         register_local_type_names: HashMap::new(),
+        knowledge_sources: Default::default(),
     })
 }
 
@@ -112,6 +113,7 @@ fn get_go_function_hints(name: &str, binary: &LoadedBinary) -> Option<NirFunctio
         return_type_name,
         register_local_names: HashMap::new(),
         register_local_type_names: HashMap::new(),
+        knowledge_sources: Default::default(),
     })
 }
 
@@ -825,15 +827,32 @@ fn build_nir_struct_type_hints(binary: &LoadedBinary) -> HashMap<String, NirStru
                         size: field.size,
                     })
                     .collect(),
+                knowledge_id: None,
             });
     }
-    for hint in crate::typedb::fkb_aggregate_hints(binary) {
-        struct_types.entry(hint.name.clone()).or_insert(hint);
+    let fkb_aggregates = crate::typedb::fkb_aggregate_hint_set(binary);
+    let mut blocked_legacy = BTreeSet::new();
+    for issue in fkb_aggregates
+        .ambiguous
+        .iter()
+        .chain(fkb_aggregates.rejected.iter())
+    {
+        if let Some(name) = issue.name.as_ref() {
+            blocked_legacy.insert(name.clone());
+        }
+    }
+    for selected in fkb_aggregates.resolved {
+        struct_types
+            .entry(selected.hints.name.clone())
+            .or_insert(selected.hints);
     }
     for record in crate::typedb::aggregate_records() {
         let Some(hint) = crate::typedb::aggregate_hint(record) else {
             continue;
         };
+        if blocked_legacy.contains(&hint.name) {
+            continue;
+        }
         struct_types.entry(hint.name.clone()).or_insert(hint);
     }
     struct_types
@@ -3434,6 +3453,7 @@ fn nir_hints_from_debug_function(
             return_type_name,
             register_local_names,
             register_local_type_names,
+            knowledge_sources: Default::default(),
         })
     }
 }
@@ -3467,16 +3487,31 @@ fn merge_nir_function_hints(
     {
         if merged.param_names[index].is_empty() && !name.is_empty() {
             merged.param_names[index] = name.clone();
+            if let Some(source) = structural.knowledge_sources.param_names.get(&index) {
+                merged
+                    .knowledge_sources
+                    .param_names
+                    .insert(index, source.clone());
+            } else {
+                merged.knowledge_sources.param_names.remove(&index);
+            }
         }
     }
     for (index, type_name) in &structural.param_type_names {
         if variadic_fixed_arity.is_some_and(|fixed| *index >= fixed) {
             continue;
         }
-        merged
-            .param_type_names
-            .entry(*index)
-            .or_insert_with(|| type_name.clone());
+        if !merged.param_type_names.contains_key(index) {
+            merged.param_type_names.insert(*index, type_name.clone());
+            if let Some(source) = structural.knowledge_sources.param_type_names.get(index) {
+                merged
+                    .knowledge_sources
+                    .param_type_names
+                    .insert(*index, source.clone());
+            } else {
+                merged.knowledge_sources.param_type_names.remove(index);
+            }
+        }
     }
     for (offset, name) in &structural.stack_local_names {
         merged
@@ -3508,10 +3543,12 @@ fn merge_nir_function_hints(
     {
         merged.debug_stack_offset_base = structural.debug_stack_offset_base;
     }
-    if merged.return_type_name.is_none() {
+    if merged.return_type_name.is_none() && structural.return_type_name.is_some() {
         merged
             .return_type_name
             .clone_from(&structural.return_type_name);
+        merged.knowledge_sources.return_type_name =
+            structural.knowledge_sources.return_type_name.clone();
     }
     merged.variadic_fixed_arity = variadic_fixed_arity;
     for (reg_name, var_name) in &structural.register_local_names {
