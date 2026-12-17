@@ -1,20 +1,35 @@
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 
-from caqp.evidence import EvidenceError, EvidenceRecord, load_evidence, static_evidence, write_evidence
+from caqp.evidence import (
+    EvidenceBook,
+    EvidenceError,
+    EvidenceRecord,
+    load_evidence,
+    static_evidence,
+    write_evidence,
+)
 from caqp.inventory import REPO_ROOT, load_inventory
 from caqp.matrix import build_matrix
 from caqp.oracles import entry_oracles
 from caqp.qualification import build_report
 from caqp.report import render_markdown
-from caqp.runner import CheckResult, evidence_from_check_results, plan_checks, run_checks
+from caqp.runner import (
+    CheckResult,
+    RowResult,
+    evidence_from_check_results,
+    plan_checks,
+    run_checks,
+)
 
 
 ROWS = {
@@ -96,11 +111,17 @@ def make_fixture_repo() -> tempfile.TemporaryDirectory:
 
 
 def pass_results():
+    all_rows = (
+        RowResult("row_plain", "pass"),
+        RowResult("row_xfail", "xfail"),
+        RowResult("row_emulate", "pass"),
+    )
     return [
         CheckResult("spec_compile", ("cargo", "test"), True, 0, "pass"),
-        CheckResult("check_a", ("cargo", "test"), True, 0, "pass"),
-        CheckResult("check_b", ("cargo", "test"), True, 0, "pass"),
-        CheckResult("check_c", ("cargo", "test"), True, 0, "pass"),
+        CheckResult("spec_manifest", ("cargo", "test"), True, 0, "pass"),
+        CheckResult("check_a", ("cargo", "test"), True, 0, "pass", all_rows),
+        CheckResult("check_b", ("cargo", "test"), True, 0, "pass", all_rows),
+        CheckResult("check_c", ("cargo", "test"), True, 0, "pass", (RowResult("row_emulate", "pass"),)),
         CheckResult("oracles", ("cargo", "test"), True, 0, "pass"),
     ]
 
@@ -181,6 +202,9 @@ class CaqpTests(unittest.TestCase):
             source="test",
             row_id="r",
             note="checked=12",
+            revision="abc123",
+            fixture_digest="fixture-sha",
+            toolchain_fingerprint="toolchain",
         )
         with tempfile.TemporaryDirectory() as dirname:
             path = Path(dirname) / "evidence.jsonl"
@@ -236,6 +260,233 @@ class CaqpTests(unittest.TestCase):
             self.assertEqual(report["program"], "caqp")
             self.assertIn("cells", report)
             self.assertIn("CAQP matrix report", out_md.read_text(encoding="utf-8"))
+
+
+    def test_l0_requires_qualification_evidence_and_fail_is_explicit(self):
+        with make_fixture_repo() as dirname:
+            root = Path(dirname)
+            inventory = load_inventory(
+                root, profiles_dir=REPO_ROOT / "scripts/qualification/profiles"
+            )
+            # Manifest registration alone is not L0 qualification.
+            report = build_matrix(inventory, [])
+            cells = {cell["row_id"]: cell for cell in report["cells"]}
+            self.assertEqual(cells["row_plain"]["levels"]["0"]["verdict"], "unknown")
+            self.assertEqual(cells["row_plain"]["level"], -1)
+
+            failed = [
+                CheckResult(
+                    "spec_compile",
+                    ("cargo", "test"),
+                    True,
+                    1,
+                    "fail",
+                    diagnostic="digest mismatch",
+                ),
+                CheckResult("spec_manifest", ("cargo", "test"), True, 0, "pass"),
+            ]
+            records = evidence_from_check_results(inventory, failed)
+            report = build_matrix(inventory, records)
+            cells = {cell["row_id"]: cell for cell in report["cells"]}
+            self.assertEqual(cells["row_plain"]["levels"]["0"]["verdict"], "fail")
+            self.assertEqual(cells["row_plain"]["verdict"], "fail")
+
+            # One required L0 check missing leaves L0 unknown, not pass.
+            partial = [failed[1]]
+            records = evidence_from_check_results(inventory, partial)
+            report = build_matrix(inventory, records)
+            cells = {cell["row_id"]: cell for cell in report["cells"]}
+            self.assertEqual(cells["row_plain"]["levels"]["0"]["verdict"], "unknown")
+            self.assertIn("missing", cells["row_plain"]["levels"]["0"]["note"])
+
+    def test_revision_bound_evidence_ignores_stale_pass_and_keeps_fail(self):
+        with make_fixture_repo() as dirname:
+            root = Path(dirname)
+            old_pass = EvidenceRecord(
+                level=1,
+                verdict="pass",
+                evidence=("old run",),
+                source="history",
+                row_id="row_plain",
+                revision="old-revision",
+                fixture_digest="fixture",
+                toolchain_fingerprint="toolchain",
+            )
+            path = root / "old.jsonl"
+            write_evidence(path, [old_pass])
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "FISSION_CAQP_REVISION": "new-revision",
+                    "FISSION_CAQP_TOOLCHAIN": "toolchain",
+                },
+            ):
+                report = build_report(root, evidence_paths=[path])
+                cells = {cell["row_id"]: cell for cell in report["cells"]}
+                # Stale pass is filtered out; manifest registration alone is unknown.
+                self.assertEqual(cells["row_plain"]["levels"]["1"]["verdict"], "unknown")
+
+                current_fail = [
+                    CheckResult("spec_compile", ("cargo", "test"), True, 0, "pass"),
+                    CheckResult("spec_manifest", ("cargo", "test"), True, 0, "pass"),
+                    CheckResult(
+                        "check_a",
+                        ("cargo", "test"),
+                        True,
+                        1,
+                        "fail",
+                        (RowResult("row_plain", "fail", "row failed"),),
+                    ),
+                ]
+                report = build_report(
+                    root, evidence_paths=[path], check_results=current_fail
+                )
+                cells = {cell["row_id"]: cell for cell in report["cells"]}
+                self.assertEqual(cells["row_plain"]["levels"]["1"]["verdict"], "fail")
+                self.assertEqual(cells["row_plain"]["levels"]["2"]["verdict"], "fail")
+        # Same-binding fail is not masked even if a later pass record is appended.
+        fail = EvidenceRecord(
+            level=1,
+            verdict="fail",
+            evidence=("run",),
+            source="caqp-runner",
+            row_id="r",
+            revision="rev",
+            fixture_digest="fix",
+            toolchain_fingerprint="tc",
+        )
+        passing = EvidenceRecord(
+            level=1,
+            verdict="pass",
+            evidence=("run",),
+            source="caqp-runner",
+            row_id="r",
+            revision="rev",
+            fixture_digest="fix",
+            toolchain_fingerprint="tc",
+        )
+        book = EvidenceBook(
+            revision="rev", fixture_digest="fix", toolchain_fingerprint="tc"
+        )
+        book.extend([fail, passing])
+        self.assertEqual(book.row_level("r", 1).verdict, "fail")
+
+    def test_structured_row_results_avoid_process_failure_fanout(self):
+        with make_fixture_repo() as dirname:
+            root = Path(dirname)
+
+            def fake_runner(command, **kwargs):
+                import json as _json
+
+                out_dir = Path(kwargs["env"]["FISSION_CAQP_ROW_RESULTS_DIR"])
+                rows = [
+                    {"row_id": "row_plain", "outcome": "pass", "detail": "ok"},
+                ]
+                (out_dir / "check_a_0.jsonl").write_text(
+                    "".join(_json.dumps(row) + "\n" for row in rows),
+                    encoding="utf-8",
+                )
+                return subprocess.CompletedProcess(command, 1, "", "one row failed")
+
+            results = run_checks(root, ["check_a"], runner=fake_runner)
+            self.assertEqual(results[0].status, "fail")
+            self.assertEqual(
+                [item.row_id for item in results[0].row_results], ["row_plain"]
+            )
+            inventory = load_inventory(
+                root, profiles_dir=REPO_ROOT / "scripts/qualification/profiles"
+            )
+            records = evidence_from_check_results(inventory, results)
+            by_key = {
+                (record.row_id, record.level): record.verdict
+                for record in records
+                if record.scope == "row"
+            }
+            self.assertEqual(by_key[("row_plain", 1)], "pass")
+            self.assertEqual(by_key[("row_plain", 2)], "pass")
+            # A row missing from the structured output is unknown, not failed
+            # just because the process exited nonzero.
+            self.assertEqual(by_key[("row_xfail", 1)], "unknown")
+            self.assertEqual(by_key[("row_emulate", 1)], "unknown")
+
+    def test_infrastructure_error_becomes_unknown_not_invalid_verdict(self):
+        with make_fixture_repo() as dirname:
+            root = Path(dirname)
+
+            def missing_runner(command, **kwargs):
+                raise FileNotFoundError("cargo-not-on-path")
+
+            results = run_checks(root, ["check_a"], runner=missing_runner)
+            self.assertEqual(results[0].status, "error")
+            self.assertIn("cargo-not-on-path", results[0].diagnostic or "")
+            inventory = load_inventory(
+                root, profiles_dir=REPO_ROOT / "scripts/qualification/profiles"
+            )
+            records = evidence_from_check_results(inventory, results)
+            plain = [r for r in records if r.row_id == "row_plain" and r.level == 1]
+            self.assertEqual(plain[-1].verdict, "unknown")
+            # Constructing/writing the records must not raise EvidenceError.
+            with tempfile.TemporaryDirectory() as out:
+                write_evidence(Path(out) / "evidence.jsonl", records)
+
+            l0_error = [
+                CheckResult(
+                    "spec_compile",
+                    ("cargo", "test"),
+                    True,
+                    None,
+                    "error",
+                    diagnostic="cargo-not-on-path",
+                ),
+                CheckResult("spec_manifest", ("cargo", "test"), True, 0, "pass"),
+            ]
+            l0_records = evidence_from_check_results(inventory, l0_error)
+            row = [
+                r
+                for r in l0_records
+                if r.row_id == "row_plain" and r.level == 0
+            ][-1]
+            self.assertEqual(row.verdict, "unknown")
+            self.assertIn("cargo-not-on-path", row.note or "")
+
+    def test_cli_strict_exit_status(self):
+        with make_fixture_repo() as dirname:
+            root = Path(dirname)
+            evidence = root / "evidence.jsonl"
+            write_evidence(
+                evidence,
+                [
+                    EvidenceRecord(
+                        level=1,
+                        verdict="fail",
+                        evidence=("probe",),
+                        source="test",
+                        row_id="row_plain",
+                    )
+                ],
+            )
+            base = [
+                sys.executable,
+                "-m",
+                "caqp",
+                "--root",
+                str(root),
+                "report",
+                "--evidence",
+                str(evidence),
+            ]
+            report_only = subprocess.run(
+                base, cwd=SCRIPTS, capture_output=True, text=True, check=False
+            )
+            self.assertEqual(report_only.returncode, 0, report_only.stderr)
+            strict = subprocess.run(
+                base + ["--strict"],
+                cwd=SCRIPTS,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(strict.returncode, 1, strict.stderr)
 
 
 if __name__ == "__main__":

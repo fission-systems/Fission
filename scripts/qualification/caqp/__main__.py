@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .evidence import write_evidence
 from .inventory import REPO_ROOT, load_inventory
-from .qualification import build_report
+from .qualification import build_report, qualification_context
 from .report import render_markdown, write_json
 from .runner import evidence_from_check_results, plan_checks, run_checks
 
@@ -56,7 +56,14 @@ def _cmd_report(args: argparse.Namespace) -> int:
     if args.execute:
         results = run_checks(root, args.only_check or None)
         inventory = load_inventory(root)
-        records = evidence_from_check_results(inventory, results)
+        context = qualification_context(root)
+        records = evidence_from_check_results(
+            inventory,
+            results,
+            revision=context["revision"],
+            fixture_digest=context["fixture_digest"],
+            toolchain_fingerprint=context["toolchain_fingerprint"],
+        )
         if args.evidence_out:
             write_evidence(Path(args.evidence_out), records)
     report = build_report(
@@ -72,6 +79,15 @@ def _cmd_report(args: argparse.Namespace) -> int:
         path.write_text(render_markdown(report), encoding="utf-8")
     if not args.json and not args.markdown:
         print(render_markdown(report))
+    if args.strict:
+        failed_level = any(
+            cell["levels"][str(level)]["verdict"] == "fail"
+            for cell in report["cells"]
+            for level in range(8)
+        )
+        failed_check = any(result.status in {"fail", "error"} for result in results)
+        if failed_level or failed_check:
+            return 1
     return 0
 
 
@@ -93,6 +109,11 @@ def main(argv: list[str] | None = None) -> int:
     p_report.add_argument("--execute", action="store_true", help="run the existing checks first")
     p_report.add_argument("--only-check", action="append", default=[], help="run only this check name")
     p_report.add_argument("--evidence-out", help="write runner evidence JSONL here")
+    p_report.add_argument(
+        "--strict",
+        action="store_true",
+        help="qualification gate mode: exit nonzero when a check or level fails",
+    )
     p_report.set_defaults(func=_cmd_report)
 
     args = parser.parse_args(argv)

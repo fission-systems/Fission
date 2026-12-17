@@ -67,11 +67,35 @@ def _row_cell(
         }
 
     registered = row.language in inventory.manifest_languages
-    levels["0"] = _level_result(
-        "pass" if registered else "unknown",
-        ["language_manifest"] if registered else [],
-        None if registered else "language is not in ghidra_language_manifest.json",
-    )
+    l0_record = book.row_level(row.row_id, 0)
+    if l0_record is None:
+        levels["0"] = _level_result(
+            "unknown",
+            [],
+            (
+                "no L0 qualification evidence; language is not in "
+                "ghidra_language_manifest.json"
+                if not registered
+                else "manifest registration alone is not L0 qualification evidence"
+            ),
+        )
+    elif l0_record.verdict == "fail":
+        levels["0"] = _level_result("fail", list(l0_record.evidence), l0_record.note)
+    elif l0_record.verdict == "pass" and not registered:
+        levels["0"] = _level_result(
+            "fail",
+            list(l0_record.evidence),
+            "L0 pass evidence contradicts missing language_manifest registration",
+        )
+    else:
+        verdict = l0_record.verdict
+        note = l0_record.note
+        if registered:
+            evidence = list(l0_record.evidence) + ["language_manifest"]
+        else:
+            evidence = list(l0_record.evidence)
+            note = note or "language is not in ghidra_language_manifest.json"
+        levels["0"] = _level_result(verdict, evidence, note)
     for level in (1, 2, 3):
         verdict, evidence, note = _book_result(book, row.row_id, level)
         levels[str(level)] = _level_result(verdict, evidence, note)
@@ -167,8 +191,15 @@ def build_matrix(
     evidence_records: list[EvidenceRecord],
     *,
     generated_from: dict[str, str] | None = None,
+    revision: str | None = None,
+    fixture_digest: str | None = None,
+    toolchain_fingerprint: str | None = None,
 ) -> dict[str, Any]:
-    book = EvidenceBook()
+    book = EvidenceBook(
+        revision=revision,
+        fixture_digest=fixture_digest,
+        toolchain_fingerprint=toolchain_fingerprint,
+    )
     book.extend(evidence_records)
     cells = [_row_cell(row, inventory, book) for row in inventory.rows]
     profiles = [profile.to_dict() for profile in inventory.profiles]

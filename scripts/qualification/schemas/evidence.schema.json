@@ -12,7 +12,7 @@
     "scope"
   ],
   "properties": {
-    "schema_version": { "const": 1 },
+    "schema_version": { "type": "integer", "enum": [1, 2] },
     "level": { "type": "integer", "minimum": 0, "maximum": 7 },
     "verdict": {
       "type": "string",
@@ -26,6 +26,9 @@
     "language": { "type": ["string", "null"] },
     "command": { "type": ["string", "null"] },
     "exit_code": { "type": ["integer", "null"] },
-    "note": { "type": ["string", "null"] }
+    "note": { "type": ["string", "null"] },
+    "revision": { "type": ["string", "null"] },
+    "fixture_digest": { "type": ["string", "null"] },
+    "toolchain_fingerprint": { "type": ["string", "null"] }
   }
 }

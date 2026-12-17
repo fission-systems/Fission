@@ -7,7 +7,8 @@ import json
 from pathlib import Path
 from typing import Any, Iterable
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2})
 LEVELS = tuple(range(8))
 VERDICTS = frozenset({"pass", "fail", "xfail", "skip", "refused", "na", "unknown"})
 SCOPES = frozenset({"row", "entry", "cell", "profile"})
@@ -30,10 +31,13 @@ class EvidenceRecord:
     command: str | None = None
     exit_code: int | None = None
     note: str | None = None
+    revision: str | None = None
+    fixture_digest: str | None = None
+    toolchain_fingerprint: str | None = None
     schema_version: int = SCHEMA_VERSION
 
     def validate(self) -> None:
-        if self.schema_version != SCHEMA_VERSION:
+        if self.schema_version not in SUPPORTED_SCHEMA_VERSIONS:
             raise EvidenceError(f"unsupported evidence schema_version {self.schema_version}")
         if self.level not in LEVELS:
             raise EvidenceError(f"evidence level {self.level} is outside 0..7")
@@ -63,6 +67,9 @@ class EvidenceRecord:
             "command": self.command,
             "exit_code": self.exit_code,
             "note": self.note,
+            "revision": self.revision,
+            "fixture_digest": self.fixture_digest,
+            "toolchain_fingerprint": self.toolchain_fingerprint,
         }
 
     @classmethod
@@ -86,6 +93,9 @@ class EvidenceRecord:
                 command=data.get("command"),
                 exit_code=data.get("exit_code"),
                 note=data.get("note"),
+                revision=data.get("revision"),
+                fixture_digest=data.get("fixture_digest"),
+                toolchain_fingerprint=data.get("toolchain_fingerprint"),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise EvidenceError(f"malformed evidence record: {exc}") from exc
@@ -96,18 +106,70 @@ class EvidenceRecord:
 @dataclass
 class EvidenceBook:
     records: list[EvidenceRecord] = field(default_factory=list)
+    revision: str | None = None
+    fixture_digest: str | None = None
+    toolchain_fingerprint: str | None = None
 
     def add(self, record: EvidenceRecord) -> None:
         record.validate()
         self.records.append(record)
 
+    def _applicable(self, record: EvidenceRecord) -> bool:
+        """Reject evidence bound to a different revision/fixture/toolchain.
+
+        Legacy records with no binding remain comparable, but current bound
+        evidence is always preferred by the conflict policy below.
+        """
+        if (
+            self.revision is not None
+            and record.revision is not None
+            and record.revision != self.revision
+        ):
+            return False
+        if (
+            self.fixture_digest is not None
+            and record.fixture_digest is not None
+            and record.fixture_digest != self.fixture_digest
+        ):
+            return False
+        if (
+            self.toolchain_fingerprint is not None
+            and record.toolchain_fingerprint is not None
+            and record.toolchain_fingerprint != self.toolchain_fingerprint
+        ):
+            return False
+        return True
+
     def row_level(self, row_id: str, level: int) -> EvidenceRecord | None:
-        """Latest row-scoped record for ``(row_id, level)``; entry records never match."""
-        found: EvidenceRecord | None = None
-        for record in self.records:
-            if record.scope == "row" and record.row_id == row_id and record.level == level:
-                found = record
-        return found
+        """Resolve row-scoped evidence for ``(row_id, level)``.
+
+        Conflict policy: stale revision/fixture/toolchain records are ignored;
+        the latest applicable record wins, except a fail bound to the same
+        revision/fixture/toolchain cannot be masked by a later pass. Callers
+        still decide static xfail/skip precedence by inserting those records
+        last (and they are current-revision bound).
+        """
+        selected = [
+            record
+            for record in self.records
+            if record.scope == "row"
+            and record.row_id == row_id
+            and record.level == level
+            and self._applicable(record)
+        ]
+        if not selected:
+            return None
+        latest = selected[-1]
+        if latest.verdict == "pass":
+            for prior in reversed(selected[:-1]):
+                if (
+                    prior.verdict == "fail"
+                    and prior.revision == latest.revision
+                    and prior.fixture_digest == latest.fixture_digest
+                    and prior.toolchain_fingerprint == latest.toolchain_fingerprint
+                ):
+                    return prior
+        return latest
 
     def entry_records(self) -> list[EvidenceRecord]:
         return [record for record in self.records if record.scope == "entry"]
