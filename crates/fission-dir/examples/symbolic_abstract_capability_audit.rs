@@ -158,19 +158,21 @@ struct RowBackends {
     concolic: BackendCapability,
     abstract_interpretation: BackendCapability,
     nir_hir: BackendCapability,
-    optimizer: BackendCapability,
+    pcode_optimizer: BackendCapability,
+    nir_optimizer: BackendCapability,
     dir: BackendCapability,
     solver: BackendCapability,
 }
 
 impl RowBackends {
-    fn entries(&self) -> [(&'static str, BackendCapability); 7] {
+    fn entries(&self) -> [(&'static str, BackendCapability); 8] {
         [
             ("symbolic", self.symbolic),
             ("concolic", self.concolic),
             ("abstract_interpretation", self.abstract_interpretation),
             ("nir_hir", self.nir_hir),
-            ("optimizer", self.optimizer),
+            ("pcode_optimizer", self.pcode_optimizer),
+            ("nir_optimizer", self.nir_optimizer),
             ("dir", self.dir),
             ("solver", self.solver),
         ]
@@ -826,22 +828,22 @@ fn classify_backends(name: &str, cspec_empty_fixups: &BTreeSet<String>) -> RowBa
     let abstract_interpretation =
         BackendCapability::new("unsupported", false, true, "prehir_call_top");
 
-    let (nir_mechanism, optimizer_mechanism, dir_mechanism) = if is_neon_fused {
+    let (nir_mechanism, nir_optimizer_mechanism, dir_mechanism) = if is_neon_fused {
         (
             "neon_fpmul_binary_lowering",
-            "binary_or_opaque_barrier",
+            "binary_or_call_side_effect_barrier",
             "binary_or_opaque_call_event",
         )
     } else if is_cspec_empty_fixup {
         (
-            "opaque_call_with_cspec_noop_strip",
-            "prepass_strip_or_opaque_barrier",
-            "opaque_call_event_or_cspec_prepass_strip",
+            "opaque_call_or_cspec_fixup_candidate_elision",
+            "prepass_absence_or_call_side_effect_barrier",
+            "opaque_call_event_or_cspec_fixup_candidate_absence",
         )
     } else {
         (
-            "opaque_call_preserved",
-            "conservative_opaque_barrier",
+            "opaque_call_or_structural_elision",
+            "call_side_effect_barrier",
             "opaque_call_event_and_concrete_refusal",
         )
     };
@@ -851,7 +853,13 @@ fn classify_backends(name: &str, cspec_empty_fixups: &BTreeSet<String>) -> RowBa
         concolic,
         abstract_interpretation,
         nir_hir: BackendCapability::new("partial", false, true, nir_mechanism),
-        optimizer: BackendCapability::new("partial", false, true, optimizer_mechanism),
+        pcode_optimizer: BackendCapability::new(
+            "partial",
+            false,
+            true,
+            "conservative_opaque_barrier",
+        ),
+        nir_optimizer: BackendCapability::new("partial", false, true, nir_optimizer_mechanism),
         dir: BackendCapability::new("partial", false, true, dir_mechanism),
         solver: BackendCapability::new("unsupported", false, false, "no_intrinsic_constraint_node"),
     }
@@ -861,6 +869,7 @@ fn backend_catalog(
     cspec_empty_fixups: &BTreeSet<String>,
     cspec_files_parsed: usize,
     cspec_files_unparsed: usize,
+    cspec_candidate_rows: usize,
 ) -> Value {
     json!({
         "symbolic_execution": {
@@ -1016,18 +1025,40 @@ fn backend_catalog(
         },
         "nir_hir": {
             "owner": "crates/fission-pcode/src/midend/builder/expr/call.rs, materialize/mod.rs, cfg.rs, orchestrate.rs; crates/fission-midend-prehir/src/ir/convert.rs",
-            "summary": "CALLOTHER is lowered to an opaque Call expression named by the UserOp (or __pcodeop_<id>/__pcodeop_unknown when unresolved), with arguments and a result type inferred from width (or packed FP vector type). PreHIR to HIR conversion preserves target/args/type, but no typed effect/identity semantics is attached. Structural special cases and cspec empty no-op stripping affect some rows/sites.",
+            "summary": "CALLOTHER is lowered to an opaque Call expression named by the UserOp (or __pcodeop_<id>/__pcodeop_unknown when unresolved), with arguments and a result type inferred from width (or packed FP vector type). PreHIR to HIR conversion preserves target/args/type, but no typed effect/identity semantics is attached. This is the NIR/HIR builder stage, which runs after the raw P-code optimizer; the cspec empty-fixup prepass runs inside this stage before the builder, and structural marker elision can also omit specific no-output CALLOTHERs.",
             "cspec_empty_fixup_userops": cspec_empty_fixups,
             "cspec_files_parsed": cspec_files_parsed,
             "cspec_files_unparsed": cspec_files_unparsed,
+            "cspec_empty_fixup_candidate_group": {
+                "row_count": cspec_candidate_rows,
+                "confirmed_eliminated_rows": 0,
+                "name_set_scope": "global name set across parsed embedded .cspec files; not resolved by processor, language, or compiler specification",
+                "required_application_criteria": [
+                    "processor",
+                    "language_id",
+                    "compiler_specification",
+                    "userop_identity",
+                    "operand_output_shape"
+                ],
+                "available_in_p0_1b_row": [
+                    "processor",
+                    "language_id",
+                    "userop_identity"
+                ],
+                "unresolved_from_p0_1b_row": [
+                    "compiler_specification",
+                    "operand_output_shape"
+                ],
+                "note": "row_count is a candidate group whose UserOp name appears in at least one empty <callotherfixup> declaration; no row is confirmed stripped by this audit"
+            },
             "mechanisms": {
-                "opaque_call_preserved": {
-                    "description": "lower_callother emits PreHirExpr::Call { target: userop_name, args: lowered inputs[1..], ty: output width type or Unknown, origin: None }. prehir_expr_to_hir_expr preserves target/args/ty. No UserOp semantic declaration/effect contract is attached; expression-side-effect queries treat calls as side-effecting unless they are known pure intrinsics.",
-                    "semantics_preserved_as": "opaque_named_call_structure_not_typed_semantics",
+                "opaque_call_or_structural_elision": {
+                    "description": "lower_callother emits PreHirExpr::Call { target: userop_name, args: lowered inputs[1..], ty: output width type or Unknown, origin: None }. prehir_expr_to_hir_expr preserves target/args/ty. No UserOp semantic declaration/effect contract is attached; expression-side-effect queries treat calls as side-effecting unless they are known pure intrinsics. In addition, materialize can structurally elide a no-output CallOther when it is a same-instruction call-adjacent marker or guarded-trap marker, so structure preservation is conditional rather than guaranteed for every site.",
+                    "semantics_preserved_as": "conditional_structural_call_or_marker_elision_not_typed_semantics",
                     "limitations": [
-                        "Name, argument expressions, and width-derived result type survive PreHIR/HIR, but semantics/effects are not typed or checked against IntrinsicRegistry.",
-                        "CallOther has origin None; special same-instruction call-adjacent markers and guarded-trap markers can be elided structurally by the materializer when their instruction pattern matches.",
-                        "The printer declares/calls opaque extern names; NIR/HIR preservation is structural, not a semantic implementation."
+                        "Name, argument expressions, and width-derived result type survive PreHIR/HIR for ordinary Call sites, but semantics/effects are not typed or checked against IntrinsicRegistry.",
+                        "CallOther has origin None; callother_is_same_instruction_call_marker and callother_is_guarded_trap_marker can elide matching no-output structural markers in the materializer; static rows do not carry instruction context.",
+                        "The printer declares/calls opaque extern names; NIR/HIR preservation is structural and conditional, not a semantic implementation."
                     ],
                     "evidence": [
                         "crates/fission-pcode/src/midend/builder/expr/call.rs",
@@ -1038,13 +1069,14 @@ fn backend_catalog(
                         "crates/fission-pcode/src/render/layered/externs.rs"
                     ]
                 },
-                "opaque_call_with_cspec_noop_strip": {
-                    "description": "The name appears in at least one embedded .cspec as an empty <callotherfixup targetop=...> body. Before builder lowering, without_callother_noops strips matching no-output CALLOTHER ops when the resolved cspec declares that noop; output-bearing occurrences fall through to opaque_call_preserved. Static P0-1B rows do not resolve cspec or site output shape.",
-                    "semantics_preserved_as": "opaque_call_or_cspec_declared_noop_strip",
+                "opaque_call_or_cspec_fixup_candidate_elision": {
+                    "description": "The UserOp name appears in the global empty <callotherfixup> name set, making the row a candidate for cspec no-op removal. Within the NIR/HIR stage, without_callother_noops runs before builder lowering and strips matching no-output CALLOTHER ops only when the resolved cspec declares the empty fixup; otherwise the op remains an opaque call (subject to structural marker elision). Static P0-1B rows carry no resolved compiler specification or operand/output shape, so this is a candidate classification only.",
+                    "semantics_preserved_as": "opaque_call_or_unconfirmed_cspec_fixup_candidate_elision",
                     "limitations": [
+                        "No row is confirmed eliminated: application requires processor, language ID, resolved compiler specification, UserOp identity, and operand/output shape.",
                         "Whether stripping applies depends on resolved compiler spec and per-site output shape, not the static row key.",
-                        "A stripped op is intentionally treated as a decompiler no-op by cspec contract; it is absent from PreHIR/HIR and carries no typed intrinsic record.",
-                        "If not stripped, it remains the opaque named call described above."
+                        "A stripped op is intentionally a decompiler no-op by cspec contract; it is absent from PreHIR/HIR and carries no typed intrinsic record.",
+                        "If not stripped, it remains the opaque named call and may hit structural marker elision."
                     ],
                     "evidence": [
                         "crates/fission-cspec/src/lib.rs",
@@ -1055,7 +1087,7 @@ fn backend_catalog(
                     ]
                 },
                 "neon_fpmul_binary_lowering": {
-                    "description": "lower_callother special-cases NEON_fpmuladd and NEON_fpmulsub: with three args and output size 2/4/8 it emits PreHirExpr::Binary Mul followed by Add/Sub instead of an opaque Call. Other shapes fall through to opaque_call_preserved.",
+                    "description": "lower_callother special-cases NEON_fpmuladd and NEON_fpmulsub: with three args and output size 2/4/8 it emits PreHirExpr::Binary Mul followed by Add/Sub instead of an opaque Call. Other shapes fall through to opaque_call_or_structural_elision.",
                     "semantics_preserved_as": "structured_arithmetic_or_opaque_call_depending_on_shape",
                     "limitations": [
                         "Static P0-1B rows do not carry operand/output shape, so per-site decomposition versus opaque call is unproven.",
@@ -1068,59 +1100,97 @@ fn backend_catalog(
                 }
             }
         },
-        "optimizer": {
-            "owner": "crates/fission-pcode-ir/src/pcode/optimizer/passes/dead_code.rs, driver.rs, cse.rs, cond_const.rs, known_bits.rs; crates/fission-decompiler/src/rendering/render.rs; crates/fission-midend-normalize/src/cleanup/utils.rs, global_opt/licm.rs",
-            "summary": "Production P-code optimizer reports no verified backend capabilities (BackendIntrinsicCapabilities::new().any_verified() == false), so intrinsic registry is not attached; opaque CALLOTHER stays a conservative barrier in DCE/CSE/copy propagation, and unknown CallOther havocs/clears abstract environments. Intrinsic-aware DCE exists only for a registry with Verified pure proof and is not active production support for any row. NIR/HIR normalization treats non-intrinsic Calls as side-effecting/non-pure.",
+        "pcode_optimizer": {
+            "owner": "crates/fission-decompiler/src/rendering/render.rs; crates/fission-pcode-ir/src/pcode/optimizer/passes/dead_code.rs, driver.rs, cse.rs, copy_propagation.rs, subvariable_flow.rs",
+            "stage_order": "Raw lifted P-code optimizer runs in render_nir_request (PcodeOptimizer::optimize) BEFORE render_nir_with_context_output/NIR builder. At this stage without_callother_noops, PreviewBuilder::callother lowering, and NIR/HIR normalization have not run.",
+            "summary": "Production raw P-code optimizer builds production_intrinsic_capabilities() as BackendIntrinsicCapabilities::new() with no Verified entries, so optimizer_for_request does not attach an IntrinsicRegistry; every CALLOTHER row is a conservative barrier in DCE/CSE/copy propagation/subvariable-flow decisions. Intrinsic-aware dead-code elimination exists only for a registry with a Verified pure proof and is not active production support. Cspec empty-fixup stripping and NEON builder lowering occur later in the NIR/HIR stage and are not visible to this raw optimizer stage.",
             "mechanisms": {
                 "conservative_opaque_barrier": {
-                    "description": "PcodeOptimizer keeps every CallOther barrier when no verified intrinsic registry is attached; CSE clears expression availability on CallOther; copy propagation/subvariable-flow paths refuse crossing CallOther; known_bits/cond_const treat unknown CallOther as clearing/havoc. Normalize cleanup considers non-intrinsic calls side-effecting and LICM treats them non-pure.",
+                    "description": "Raw PcodeOptimizer keeps every CallOther barrier because production capabilities have no verified entries and the registry is not attached; CSE clears expression availability on CallOther, and copy-propagation/subvariable-flow paths refuse crossing CallOther. The optimizer runs before the NIR builder's cspec no-op prepass and CallOther lowering.",
+                    "stage_order": "raw_pcode_optimizer_before_nir_builder",
+                    "cspec_prepass_applied_at_this_stage": false,
+                    "builder_lowering_applied_at_this_stage": false,
                     "elimination_safety": "conservative_no_unverified_removal",
                     "reordering_safety": "barrier_no_reorder",
                     "intrinsic_aware_elimination_active": false,
+                    "production_any_verified_capability": false,
+                    "intrinsic_registry_attached": false,
                     "limitations": [
-                        "Production capabilities have no Verified entries; verified_registry DCE path exists but does not apply to any row in production.",
-                        "Opaque UserOp calls are preserved as barriers rather than optimized with semantic contracts.",
-                        "Abstract analyses lose precision on unknown CallOther (top/havoc/clear)."
+                        "Production capabilities have no Verified entries; the verified-registry DCE path exists but does not apply to any row in production.",
+                        "Opaque UserOp calls are retained as barriers rather than optimized with semantic contracts.",
+                        "Cspec candidate stripping and NEON binary lowering happen in the later NIR/HIR stage, not here."
                     ],
                     "evidence": [
                         "crates/fission-decompiler/src/rendering/render.rs",
                         "crates/fission-pcode-ir/src/pcode/optimizer/driver.rs",
                         "crates/fission-pcode-ir/src/pcode/optimizer/passes/dead_code.rs",
                         "crates/fission-pcode-ir/src/pcode/optimizer/passes/cse.rs",
-                        "crates/fission-pcode-ir/src/pcode/optimizer/passes/mod.rs",
-                        "crates/fission-pcode-ir/src/pcode/optimizer/passes/known_bits.rs",
-                        "crates/fission-pcode-ir/src/pcode/optimizer/passes/cond_const.rs",
+                        "crates/fission-pcode-ir/src/pcode/optimizer/passes/copy_propagation.rs",
+                        "crates/fission-pcode-ir/src/pcode/optimizer/passes/subvariable_flow.rs",
+                        "crates/fission-pcode-ir/src/pcode/optimizer/passes/mod.rs"
+                    ]
+                }
+            }
+        },
+        "nir_optimizer": {
+            "owner": "crates/fission-pcode/src/midend/orchestrate.rs; crates/fission-midend-normalize/src/cleanup/utils.rs, global_opt/licm.rs, global_opt/sccp.rs, types/*; crates/fission-midend-structuring/src/guarded_tail/pure_hir.rs",
+            "stage_order": "NIR/HIR normalization and structuring run after build_hir in render_mlil_preview_with_binary_and_context_output: without_callother_noops/fold_abi_proven_local_branches/builder lowering happen first, then normalize_hir_function_with_context_and_facts, structuring, and prehir_stmts_to_hir_stmts. This is distinct from the raw P-code optimizer stage that runs earlier in render_nir_request.",
+            "summary": "After NIR/HIR lowering, normalization and structuring passes treat non-intrinsic Calls conservatively: cleanup side-effect predicates classify them as side-effecting, LICM refuses to hoist them, and SCCP/pruning keep branches/stores whose discarded path contains calls. No UserOp semantic effect contract or intrinsic-aware NIR optimization exists. A cspec candidate op may already be absent if its resolved cspec/site shape caused stripping; a NEON fused op may already be Binary arithmetic if the builder shape matched, otherwise it remains an opaque Call barrier.",
+            "mechanisms": {
+                "call_side_effect_barrier": {
+                    "description": "Non-intrinsic HIR/PreHIR Call nodes (including opaque UserOp calls) are treated as side-effecting/non-pure barriers by cleanup/LICM/SCCP/pruning; no semantic contract is consulted. This describes the post-builder normalization stage, separate from raw PcodeOptimizer barriers.",
+                    "stage_order": "nir_hir_normalization_after_builder_lowering",
+                    "build_prepass_applied_at_this_stage": true,
+                    "elimination_safety": "call_side_effect_preserved_no_unverified_removal",
+                    "reordering_safety": "non_pure_call_barrier_no_hoist",
+                    "userop_semantic_contract_consulted": false,
+                    "limitations": [
+                        "Side-effect barrier handling preserves non-intrinsic calls in normalize/LICM/SCCP decisions, but does not model UserOp semantics or prove effect equivalence.",
+                        "This stage is separate from the raw P-code optimizer in render_nir_request, which runs earlier and never sees HIR Calls."
+                    ],
+                    "evidence": [
+                        "crates/fission-pcode/src/midend/orchestrate.rs",
                         "crates/fission-midend-normalize/src/cleanup/utils.rs",
-                        "crates/fission-midend-normalize/src/global_opt/licm.rs"
+                        "crates/fission-midend-normalize/src/global_opt/licm.rs",
+                        "crates/fission-midend-normalize/src/global_opt/sccp.rs",
+                        "crates/fission-midend-structuring/src/guarded_tail/pure_hir.rs"
                     ]
                 },
-                "prepass_strip_or_opaque_barrier": {
-                    "description": "Same conservative barrier behavior if the op reaches the optimizer. For names appearing in empty cspec callotherfixup declarations, the builder prepass may have stripped no-output ops before optimization when the resolved cspec declares the no-op.",
-                    "elimination_safety": "conservative_no_unverified_removal_or_cspec_prepass_strip",
-                    "reordering_safety": "barrier_if_survives",
+                "prepass_absence_or_call_side_effect_barrier": {
+                    "description": "For rows in the cspec empty-fixup candidate group, a no-output site may already have been stripped by without_callother_noops inside the NIR/HIR builder stage when the resolved cspec declares the empty fixup; otherwise the surviving opaque Call is handled by the NIR/HIR normalization side-effect barrier path. Static rows do not resolve cspec or output shape, so this is candidate-level only.",
+                    "stage_order": "nir_hir_normalization_after_builder_prepass",
+                    "build_prepass_applied_at_this_stage": true,
+                    "cspec_candidate_confirmed_stripped": false,
+                    "elimination_safety": "candidate_prepass_absence_or_call_side_effect_preserved",
+                    "reordering_safety": "call_barrier_if_present",
+                    "userop_semantic_contract_consulted": false,
                     "limitations": [
-                        "Whether the prepass strips depends on resolved cspec/site shape not present in the static row.",
-                        "Surviving ops remain conservative barriers; production has no verified intrinsic eliminations."
+                        "No row is confirmed removed; actual prepass removal requires processor/language/resolved cspec/identity/operand-output shape.",
+                        "Surviving calls are conservative normalization barriers; no verified UserOp semantic optimization exists."
                     ],
                     "evidence": [
                         "crates/fission-pcode/src/midend/cfg.rs",
                         "crates/fission-pcode/src/midend/orchestrate.rs",
-                        "crates/fission-decompiler/src/rendering/render.rs",
-                        "crates/fission-pcode-ir/src/pcode/optimizer/passes/dead_code.rs"
+                        "crates/fission-midend-normalize/src/cleanup/utils.rs",
+                        "crates/fission-midend-normalize/src/global_opt/licm.rs"
                     ]
                 },
-                "binary_or_opaque_barrier": {
-                    "description": "When the builder lowers NEON_fpmuladd/NEON_fpmulsub to Binary arithmetic, the optimizer sees ordinary pure arithmetic rather than CallOther; otherwise it conservatively barriers the opaque Call. Static rows do not determine which shape applies.",
-                    "elimination_safety": "arith_for_decomposed_sites_barrier_otherwise",
-                    "reordering_safety": "arith_purity_or_barrier",
+                "binary_or_call_side_effect_barrier": {
+                    "description": "When the builder lowers NEON_fpmuladd/NEON_fpmulsub to Binary arithmetic, the NIR/HIR normalization stage sees ordinary arithmetic expressions; otherwise it sees an opaque Call and treats it as a side-effecting/non-pure barrier. Static rows do not determine which shape applies.",
+                    "stage_order": "nir_hir_normalization_after_builder_lowering",
+                    "build_prepass_applied_at_this_stage": true,
+                    "elimination_safety": "arith_for_decomposed_sites_or_call_preserved",
+                    "reordering_safety": "arith_purity_or_call_barrier",
+                    "userop_semantic_contract_consulted": false,
                     "limitations": [
-                        "No static row-level proof of which optimization path a concrete site takes.",
-                        "Production intrinsic registry still has no verified UserOp support."
+                        "No static row-level proof of which normalization path a concrete site takes.",
+                        "Even decomposed arithmetic is a builder lowering, not a UserOp semantic contract."
                     ],
                     "evidence": [
                         "crates/fission-pcode/src/midend/builder/expr/call.rs",
-                        "crates/fission-decompiler/src/rendering/render.rs",
-                        "crates/fission-pcode-ir/src/pcode/optimizer/passes/cse.rs"
+                        "crates/fission-pcode/src/midend/orchestrate.rs",
+                        "crates/fission-midend-normalize/src/cleanup/utils.rs",
+                        "crates/fission-midend-normalize/src/global_opt/licm.rs"
                     ]
                 }
             }
@@ -1151,16 +1221,19 @@ fn backend_catalog(
                         "crates/fission-dir/src/ground_truth.rs"
                     ]
                 },
-                "opaque_call_event_or_cspec_prepass_strip": {
-                    "description": "Same DIR propagation/refusal behavior for the opaque call if it reaches PreHIR/HIR. When the resolved cspec declares an empty callotherfixup and the site has no output, the builder prepass may strip the op before DIR sees it; static rows do not resolve cspec/site shape.",
-                    "unknown_unsupported_propagation": "same_as_opaque_call_event_or_prepass_absence",
+                "opaque_call_event_or_cspec_fixup_candidate_absence": {
+                    "description": "For rows in the cspec empty-fixup candidate group, a no-output site may already have been stripped by the NIR/HIR builder prepass when the resolved cspec declares the empty fixup, in which case DIR sees no opaque Call event; otherwise DIR follows the opaque-call event/refusal path. Static rows do not resolve compiler specification or output shape, so this is candidate-level only and no row is confirmed stripped.",
+                    "unknown_unsupported_propagation": "same_as_opaque_call_event_or_candidate_absence",
+                    "cspec_candidate_confirmed_stripped": false,
                     "userop_semantics_modeled": false,
                     "limitations": [
+                        "No row is confirmed removed; application requires processor/language/resolved compiler specification/UserOp identity/operand-output shape.",
                         "Whether the op reaches DIR depends on resolved cspec and site output shape.",
                         "A stripped no-op leaves no opaque call event, but DIR still has no UserOp semantic contract for it."
                     ],
                     "evidence": [
                         "crates/fission-pcode/src/midend/cfg.rs",
+                        "crates/fission-pcode/src/midend/orchestrate.rs",
                         "crates/fission-dir/src/lower_sym/lowering.rs",
                         "crates/fission-dir/src/eval/interpreter.rs",
                         "crates/fission-dir/src/emu_driver.rs"
@@ -1184,15 +1257,19 @@ fn backend_catalog(
         },
         "solver": {
             "owner": "crates/fission-solver/src/ast.rs, solver.rs, lib.rs",
-            "summary": "The pure-Rust solver consumes generic SymExpr bitvector/array/float constraints built by other owners; it has no CallOther/UserOp/intrinsic AST node and no intrinsic-contract-to-constraint lowering API. Intrinsic semantics are not represented directly in the solver.",
+            "summary": "The pure-Rust solver consumes generic SymExpr bitvector/float/array constraints built by other owners; it has no CallOther/UserOp/intrinsic AST node and no intrinsic-contract-to-constraint lowering API. Existing BitVector, FloatingPoint, and Array expressions are sufficient to host a future lowering of expressible UserOp semantics; a new solver IR/AST node is not required for that. What is absent is the shared semantic definition plus backend lowering contract mapping UserOp contracts into existing expressions.",
             "mechanisms": {
                 "no_intrinsic_constraint_node": {
                     "description": "SymExpr has constants, variables, bitvector/float/array operations, and no CallOther/userop/intrinsic constructor. Solver queries only see constraints supplied by emulator shadow or DIR lowering; there is no translation from IntrinsicDeclaration to solver constraints and no per-userop constraint template.",
                     "constraint_representation": "absent",
+                    "new_solver_ast_node_required_for_expressible_semantics": false,
+                    "existing_bitvector_float_array_ast_sufficient_for_expressible_semantics": true,
+                    "intrinsic_to_existing_ast_lowering_present": false,
                     "limitations": [
-                        "Bitvector/array theories could host a future explicit lowering, but no such lowering exists for any UserOp row.",
+                        "Existing bitvector/float/array theories can host a future lowering of expressible UserOp semantics; no such lowering exists for any row today.",
+                        "The required next connection is a common semantic definition and per-backend lowering contract (P0-3), not a new solver AST node for expressible operations.",
                         "A UserOp result is either unconstrained (DIR opaque call) or concrete (emulator shadow), never an intrinsic-constrained solver term.",
-                        "This audit does not create a new intrinsic registry; direct solver support remains absent."
+                        "This audit does not create a new intrinsic registry or solver encoding; direct solver support remains absent."
                     ],
                     "evidence": [
                         "crates/fission-solver/src/ast.rs",
@@ -1332,8 +1409,17 @@ fn main() -> Result<()> {
         .iter()
         .map(|(backend, tally)| (*backend, tally.to_json()))
         .collect();
+    let cspec_candidate_rows = tallies
+        .get("nir_hir")
+        .and_then(|tally| {
+            tally
+                .mechanism_counts
+                .get("opaque_call_or_cspec_fixup_candidate_elision")
+        })
+        .copied()
+        .unwrap_or(0);
     let report = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "audit_scope": "pcode_plus_p0_1d_symbolic_abstract_capabilities",
         "audit_revision": revision,
         "references_revision": input_revision.clone(),
@@ -1399,10 +1485,45 @@ fn main() -> Result<()> {
             "rule": "P0-1D does not read or inherit P0-1C concrete capability status; every backend is classified independently from its own implementation evidence.",
             "rows_with_concrete_capability_inherited": 0,
         },
+        "pipeline_stage_order": {
+            "raw_pcode_optimizer": {
+                "owner": "crates/fission-decompiler/src/rendering/render.rs",
+                "runs_before_nir_builder": true,
+                "steps": [
+                    "parse p-code request",
+                    "optimizer_for_request with production_intrinsic_capabilities() (no Verified entries)",
+                    "PcodeOptimizer::optimize on raw lifted p-code"
+                ],
+                "notes": "At this stage cspec callotherfixup no-op stripping, PreviewBuilder CallOther lowering, and NIR/HIR normalization have not run."
+            },
+            "nir_hir_lowering": {
+                "owner": "crates/fission-pcode/src/midend/orchestrate.rs, cfg.rs, builder/expr/call.rs, builder/materialize/mod.rs",
+                "runs_after_raw_pcode_optimizer": true,
+                "steps": [
+                    "without_callother_noops (cspec empty-fixup prepass for matching no-output ops)",
+                    "fold_abi_proven_local_branches",
+                    "with_landing_pad_entry_definitions and instruction-local CFG preparation",
+                    "PreviewBuilder::build_hir / lower_callother (opaque Call or NEON fused Binary lowering)",
+                    "materialize structural CallOther marker elision when instruction pattern matches"
+                ]
+            },
+            "nir_hir_normalization": {
+                "owner": "crates/fission-pcode/src/midend/orchestrate.rs; crates/fission-midend-normalize/src; crates/fission-midend-structuring/src",
+                "runs_after_nir_hir_lowering": true,
+                "steps": [
+                    "normalize_hir_function_with_context_and_facts",
+                    "structuring",
+                    "prehir_stmts_to_hir_stmts (HIR boundary)",
+                    "presentation/printer-facing stages"
+                ],
+                "notes": "Side-effect barriers and purity checks operate on HIR/PreHIR Calls after builder lowering; this stage is recorded separately from raw PcodeOptimizer."
+            }
+        },
         "backend_catalog": backend_catalog(
             &cspec_empty_fixups,
             cspec_files_parsed,
             cspec_files_unparsed,
+            cspec_candidate_rows,
         ),
         "verification_propagation": {
             "concrete_ground_truth": {
@@ -1440,7 +1561,8 @@ fn main() -> Result<()> {
         "limitations": [
             "Classification is static source/interface mapping over built-in backends; it does not execute guest code or create runtime/oracle evidence.",
             "P0-1C concrete capability status is not consulted or inherited; concrete handlers do not imply symbolic, concolic, abstract, optimizer, DIR, or solver support.",
-            "Static P0-1B rows lack per-site operand/output shapes, resolved cspec identity, and constructor decision-tree reachability; NIR/HIR, optimizer, and DIR special paths (NEON fused lowering, empty cspec no-op stripping, structural call/trap markers) are therefore recorded as partial with explicit limitations.",
+            "Static P0-1B rows lack per-site operand/output shapes, resolved cspec identity, and constructor decision-tree reachability; NIR/HIR, optimizer, and DIR special paths (NEON fused lowering, cspec empty-fixup candidate elision, structural call/trap markers) are therefore recorded as partial with explicit limitations.",
+            "The 33 cspec-empty-fixup candidate rows are a name-set candidate group, not confirmed-eliminated rows: actual stripping additionally requires processor, language ID, resolved compiler specification, UserOp identity, and operand/output shape.",
             "No new IR, registry, crate, solver encoding, or production backend behavior is introduced by this audit."
         ],
     });
@@ -1503,9 +1625,17 @@ mod tests {
             "prehir_call_top"
         );
         assert_eq!(backends.nir_hir.implementation_status, "partial");
-        assert_eq!(backends.nir_hir.mechanism, "opaque_call_preserved");
-        assert_eq!(backends.optimizer.implementation_status, "partial");
-        assert_eq!(backends.optimizer.mechanism, "conservative_opaque_barrier");
+        assert_eq!(
+            backends.nir_hir.mechanism,
+            "opaque_call_or_structural_elision"
+        );
+        assert_eq!(backends.pcode_optimizer.implementation_status, "partial");
+        assert_eq!(
+            backends.pcode_optimizer.mechanism,
+            "conservative_opaque_barrier"
+        );
+        assert_eq!(backends.nir_optimizer.implementation_status, "partial");
+        assert_eq!(backends.nir_optimizer.mechanism, "call_side_effect_barrier");
         assert_eq!(backends.dir.implementation_status, "partial");
         assert_eq!(
             backends.dir.mechanism,
@@ -1571,26 +1701,37 @@ mod tests {
     }
 
     #[test]
-    fn nir_optimizer_and_dir_record_shape_sensitive_special_paths() {
+    fn optimizer_stages_are_distinct_and_nir_special_paths_are_conditional() {
         let mut cspec = BTreeSet::new();
         cspec.insert("getFieldCallOther".to_string());
         let fused = classify_backends("NEON_fpmuladd", &cspec);
         assert_eq!(fused.nir_hir.mechanism, "neon_fpmul_binary_lowering");
-        assert_eq!(fused.optimizer.mechanism, "binary_or_opaque_barrier");
+        assert_eq!(
+            fused.pcode_optimizer.mechanism,
+            "conservative_opaque_barrier"
+        );
+        assert_eq!(
+            fused.nir_optimizer.mechanism,
+            "binary_or_call_side_effect_barrier"
+        );
         assert_eq!(fused.dir.mechanism, "binary_or_opaque_call_event");
 
         let cspec_noop = classify_backends("getFieldCallOther", &cspec);
         assert_eq!(
             cspec_noop.nir_hir.mechanism,
-            "opaque_call_with_cspec_noop_strip"
+            "opaque_call_or_cspec_fixup_candidate_elision"
         );
         assert_eq!(
-            cspec_noop.optimizer.mechanism,
-            "prepass_strip_or_opaque_barrier"
+            cspec_noop.pcode_optimizer.mechanism,
+            "conservative_opaque_barrier"
+        );
+        assert_eq!(
+            cspec_noop.nir_optimizer.mechanism,
+            "prepass_absence_or_call_side_effect_barrier"
         );
         assert_eq!(
             cspec_noop.dir.mechanism,
-            "opaque_call_event_or_cspec_prepass_strip"
+            "opaque_call_event_or_cspec_fixup_candidate_absence"
         );
     }
 
@@ -1613,5 +1754,7 @@ mod tests {
         assert_eq!(json["symbolic"]["mechanism_present"], true);
         assert_eq!(json["solver"]["mechanism_present"], false);
         assert_eq!(json["nir_hir"]["implementation_status"], "partial");
+        assert_eq!(json["pcode_optimizer"]["implementation_status"], "partial");
+        assert_eq!(json["nir_optimizer"]["implementation_status"], "partial");
     }
 }
