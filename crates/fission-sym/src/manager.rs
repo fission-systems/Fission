@@ -1,7 +1,7 @@
-use crate::core::Emulator;
-use crate::sym::exploration::ExplorationTechnique;
-use crate::sym::state::SimState;
+use crate::exploration::ExplorationTechnique;
+use crate::state::SimState;
 use anyhow::Result;
+use fission_emulator::core::Emulator;
 use fission_solver::{SatResult, SymExpr};
 use std::collections::HashMap;
 
@@ -24,7 +24,7 @@ pub enum PathFeasibility {
 
 /// An angr-style Simulation Manager that orchestrates states across different stashes.
 pub struct SimulationManager {
-    /// The underlying emulator, used for stepping states via TTD.
+    /// The underlying emulator, used to restore and step path states.
     pub emu: Emulator,
     /// Stashes categorize states based on their current status.
     pub stashes: HashMap<String, Vec<SimState>>,
@@ -52,7 +52,7 @@ impl SimulationManager {
         Self::with_initial_state(emu, initial_state)
     }
 
-    /// Checked constructor that captures the full versioned [`crate::sym::ConcolicPathState`]
+    /// Checked constructor that captures the full versioned [`fission_emulator::concolic::ConcolicPathState`]
     /// up front and fails explicitly if the active OS environment is unsupported
     /// for concolic isolation.
     pub fn try_new(emu: Emulator) -> Result<Self> {
@@ -65,7 +65,7 @@ impl SimulationManager {
         // and it needs the shadow layer to be there to taint them with. Shadow
         // is off by default now, so asking for it is the explorer's job.
         emu.concolic_stop_on_branch = true;
-        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        emu.set_shadow_mode(fission_emulator::observe::ShadowMode::Symbolic);
         let mut stashes = HashMap::new();
         stashes.insert("active".to_string(), vec![initial_state]);
         stashes.insert("deadended".to_string(), Vec::new());
@@ -304,7 +304,7 @@ impl SimulationManager {
     /// `found` and `deadended` states with the inputs that reach each one.
     /// At most `cap` states are listed (found first); the rest are counted
     /// in `omitted`.
-    pub fn report(&mut self, cap: usize) -> crate::metrics::SymbolicExploreReport {
+    pub fn report(&mut self, cap: usize) -> fission_emulator::metrics::SymbolicExploreReport {
         let stashes = self
             .stashes
             .iter()
@@ -324,13 +324,13 @@ impl SimulationManager {
                 let inputs = manager.solve_inputs(state).map(|inputs| {
                     inputs
                         .into_iter()
-                        .map(|input| crate::metrics::SolvedInputReport {
+                        .map(|input| fission_emulator::metrics::SolvedInputReport {
                             name: input.name,
                             value: input.value,
                         })
                         .collect()
                 });
-                out.push(crate::metrics::ExploredStateReport {
+                out.push(fission_emulator::metrics::ExploredStateReport {
                     pc: state.pc,
                     step: state.step_index,
                     constraints: state.history.constraints.len(),
@@ -341,7 +341,7 @@ impl SimulationManager {
         };
         let found = take(self, "found");
         let deadended = take(self, "deadended");
-        crate::metrics::SymbolicExploreReport {
+        fission_emulator::metrics::SymbolicExploreReport {
             steps: self.steps_taken,
             max_steps: self.max_steps,
             stashes,

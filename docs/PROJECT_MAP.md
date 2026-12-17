@@ -29,7 +29,8 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | [`crates/fission-signatures`](https://github.com/fission-systems/Fission/tree/main/crates/fission-signatures) | Signature datasets / lookup |
 | [`crates/fission-static`](https://github.com/fission-systems/Fission/tree/main/crates/fission-static) | Static facts, orchestration helpers, analysis services (`analysis`, `utils`) |
 | [`crates/fission-dynamic`](https://github.com/fission-systems/Fission/tree/main/crates/fission-dynamic) | Dynamic analysis support |
-| [`crates/fission-emulator`](https://github.com/fission-systems/Fission/tree/main/crates/fission-emulator) | P-code execution engine and OS high-level emulation; backs the execution differential |
+| [`crates/fission-emulator`](https://github.com/fission-systems/Fission/tree/main/crates/fission-emulator) | P-code execution engine, OS high-level emulation and full guest-state checkpoints (`ConcolicPathState`); backs the execution differential |
+| [`crates/fission-sym`](https://github.com/fission-systems/Fission/tree/main/crates/fission-sym) | Concolic path exploration (`SimulationManager` / `SymbolicExecutor`, `SimState`, DFS / DirectedSearch) over the emulator; backs `sandbox --sym-explore` |
 | [`crates/fission-solver`](https://github.com/fission-systems/Fission/tree/main/crates/fission-solver) | Native SMT/SAT stack (AST, AIG, CNF, SAT, theory) used by symbolic and concolic paths |
 | [`crates/fission-ttd`](https://github.com/fission-systems/Fission/tree/main/crates/fission-ttd) | Time-travel / trace-adjacent support |
 | `crates/fission-fuzz` | Coverage-guided fuzzing of guest code inside the emulator (`docs/proposals/2026-12-04-fission-fuzz.md`); dynamic side only, reached through `fission_cli fuzz` behind the `fuzz` cargo feature |

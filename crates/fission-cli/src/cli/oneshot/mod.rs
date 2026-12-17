@@ -1489,11 +1489,12 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     let mut symbolic_report = None;
     if args.sym_explore {
         let mut sym_runner =
-            fission_emulator::sym::SymbolicExecutor::new(emu).with_max_steps(args.sym_max_steps);
+            fission_sym::SymbolicExecutor::new(emu).with_max_steps(args.sym_max_steps);
         if let Some(target) = args.find {
-            sym_runner.use_technique(Box::new(
-                fission_emulator::sym::exploration::DirectedSearch::new(target, args.avoid.clone()),
-            ));
+            sym_runner.use_technique(Box::new(fission_sym::exploration::DirectedSearch::new(
+                target,
+                args.avoid.clone(),
+            )));
         }
         sym_runner.explore()?;
         symbolic_report = Some(sym_runner.report(SYMBOLIC_REPORT_STATE_CAP));
