@@ -536,7 +536,7 @@ fn solver_backed_reports_are_deterministic() {
 }
 
 #[test]
-fn a_solver_model_the_replay_does_not_reproduce_is_rejected() {
+fn a_solver_model_on_the_stored_word_replays_as_predicted() {
     // Positive control: the reachable carry. The solver's model of the
     // stored word replays as predicted and is a verified joint witness
     // (one of the two minimal ones).
@@ -564,22 +564,25 @@ fn a_solver_model_the_replay_does_not_reproduce_is_rejected() {
             .all(|m| !matches!(m.outcome, ModelOutcome::Rejected { .. }))
     );
     // Adversarial: compared to 2, the high byte of a two-byte sum is out of
-    // reach. The symbolic layer sees the whole sum where the program reads
-    // one byte of it and proposes a model; the replay takes the other way,
-    // the model is rejected, and the case says Unknown -- not "no cause"
-    // and not a witness.
+    // reach. The shadow keeps each byte's place in the stored word, so the
+    // solver proves every query infeasible and no spurious model is replayed
+    // or accepted: the search exhausts without a witness, not a flip.
     let (impossible, _) = run("carry_impossible", &small());
     assert!(
-        impossible
-            .solver
-            .models
-            .iter()
-            .any(|m| matches!(m.outcome, ModelOutcome::Rejected { .. })),
+        impossible.solver.models.is_empty(),
         "{:?}",
         impossible.solver.models
     );
+    assert!(impossible.solver.sat == 0);
+    assert!(impossible.solver.unsat > 0);
     assert!(
-        matches!(&impossible.joint, JointStatus::SolverUnknown { reason, .. } if reason.contains("did not reproduce")),
+        matches!(
+            &impossible.joint,
+            JointStatus::NoWitnessWithinBudget {
+                exhausted: true,
+                ..
+            }
+        ),
         "{:?}",
         impossible.joint
     );
