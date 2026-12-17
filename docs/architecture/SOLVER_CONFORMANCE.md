@@ -1043,16 +1043,22 @@ gap covers, not by effort.
   merge later demanded bits and promote to full only when complete. All choices
   preserve sort/width; ON/OFF miters, solver tests, alias-cache-off and
   assumption-only lifecycles agree. `AigManager::set_adaptive_lowering_enabled`
-  accepts a change only on a pristine manager and returns false once populated
-  (`#[doc(hidden)] set_adaptive_lowering_enabled_for_tests` is the miter hook);
+  accepts a change only on a pristine manager and returns false once populated;
   direct `BvTheorySolver` use therefore rejects post-CNF mode changes and
-  `Solver` constructors/setters rebuild. Tests cover random 2/3/4/8-bit terms
-  in both affine modes, exhaustive 1..=4-bit shapes, 8/16/32/64-bit
-  boundaries, exhaustive constant-divisor and signed division boundaries,
-  random demand-driven extracts and partial-cache completion, wide fallback,
-  targeted reduction/metrics, original-assertion model evaluation, a
-  16-combination adaptive/affine/known-bits/range matrix checked by an
-  independent concrete AST interpreter, and 64-bit dense constant
+  `Solver` constructors/setters rebuild. ON/OFF miter tests use two
+  independent managers tied by shared input SAT variables, not an in-manager
+  test hook. Model evaluation is read-only for the backend: it lowers on a
+  scratch `AigManager` clone and evaluates resulting AIG literals structurally
+  from SAT-assigned input leaves, including AND gates materialized after the
+  SAT call, so post-SAT model completion is exact rather than default-zero CNF
+  completion; missing demanded bits record an unsupported note (never a silent
+  release-build FALSE). Tests cover random 2/3/4/8-bit terms in both affine
+  modes, exhaustive 1..=4-bit shapes, 8/16/32/64-bit boundaries, exhaustive
+  constant-divisor and signed division boundaries, random demand-driven
+  extracts and partial-cache completion, wide fallback, targeted
+  reduction/metrics, original-assertion and post-partial read-only model
+  evaluation, a 16-combination adaptive/affine/known-bits/range matrix checked
+  by an independent concrete AST interpreter, and 64-bit dense constant
   multiplication/complement boundaries. On the 16-bit `x * 255` query the
   adaptive circuit lowered to 172 AIG/CNF variables and 420 clauses vs 655 and
   1,869 off; a masked 8-bit comparator lowered to 29 nodes/21 variables/39

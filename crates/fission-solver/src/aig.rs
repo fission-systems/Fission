@@ -279,6 +279,7 @@ enum SignedDivision {
 }
 
 /// An And-Inverter Graph manager for converting ASTs.
+#[derive(Clone)]
 pub struct AigManager {
     nodes: Vec<AigNode>,
     /// Structural hashing to deduplicate AND nodes
@@ -527,19 +528,6 @@ impl AigManager {
         true
     }
 
-    /// Test-only mode switch for ON/OFF miter comparisons in one manager.
-    /// Production callers must use [`Self::set_adaptive_lowering_enabled`] or a
-    /// rebuilt `Solver`: rewriting literals after CNF/model publication is not
-    /// a supported lifecycle.
-    #[doc(hidden)]
-    pub fn set_adaptive_lowering_enabled_for_tests(&mut self, enabled: bool) {
-        if self.adaptive_lowering_enabled != enabled {
-            self.adaptive_lowering_enabled = enabled;
-            self.dag_lowered.clear();
-            self.dag_partial.clear();
-        }
-    }
-
     #[must_use]
     pub fn adaptive_lowering_enabled(&self) -> bool {
         self.adaptive_lowering_enabled
@@ -643,6 +631,106 @@ impl AigManager {
     /// Return the AIG literal bits for a previously registered AST variable, if known.
     pub fn get_var_bits(&self, ast_id: u32) -> Option<&Vec<AigLit>> {
         self.var_map.get(&ast_id)
+    }
+
+    /// Read-only structural evaluation of AIG literals under a SAT model.
+    ///
+    /// Leaves (`AigNode::Var`) take their assigned value from the CNF/SAT
+    /// mapping; AND gates, including gates materialized after the SAT call,
+    /// are evaluated from their children instead of requiring a CNF mapping
+    /// of their own. Returns `(values, exact)` where `exact` is false when a
+    /// leaf variable has no SAT assignment and was default-completed as zero.
+    pub(crate) fn evaluate_literals_in_model(
+        &self,
+        cnf: &crate::cnf::CnfBuilder,
+        sat: &crate::sat::SatSolver,
+        literals: &[AigLit],
+    ) -> (Vec<bool>, bool) {
+        let mut memo: HashMap<u32, (bool, bool)> = HashMap::new();
+        let mut values = Vec::with_capacity(literals.len());
+        let mut all_exact = true;
+        for &literal in literals {
+            if literal.index() == 0 {
+                values.push(literal.is_inverted());
+                continue;
+            }
+            self.evaluate_node_memo(literal.index(), cnf, sat, &mut memo);
+            let (raw, exact) = memo
+                .get(&literal.index())
+                .copied()
+                .unwrap_or((false, false));
+            values.push(raw != literal.is_inverted());
+            all_exact &= exact;
+        }
+        (values, all_exact)
+    }
+
+    fn evaluate_node_memo(
+        &self,
+        root_index: u32,
+        cnf: &crate::cnf::CnfBuilder,
+        sat: &crate::sat::SatSolver,
+        memo: &mut HashMap<u32, (bool, bool)>,
+    ) {
+        if root_index == 0 || memo.contains_key(&root_index) {
+            return;
+        }
+        let mut stack = vec![root_index];
+        while let Some(&current) = stack.last() {
+            if current == 0 || memo.contains_key(&current) {
+                stack.pop();
+                continue;
+            }
+            let Some(node) = self.nodes.get(current.saturating_sub(1) as usize) else {
+                memo.insert(current, (false, false));
+                stack.pop();
+                continue;
+            };
+            match *node {
+                AigNode::Var(_) => {
+                    let cnf_var = cnf.get_cnf_var_for_aig(current);
+                    let value = if cnf_var == 0 {
+                        (false, false)
+                    } else {
+                        match sat.get_var_value(cnf_var) {
+                            crate::sat::LBool::True => (true, true),
+                            crate::sat::LBool::False => (false, true),
+                            crate::sat::LBool::Undef => (false, false),
+                        }
+                    };
+                    memo.insert(current, value);
+                    stack.pop();
+                }
+                AigNode::And(a, b) => {
+                    let ready = |literal: AigLit, memo: &HashMap<u32, (bool, bool)>| {
+                        literal.index() == 0 || memo.contains_key(&literal.index())
+                    };
+                    if !ready(a, memo) {
+                        stack.push(a.index());
+                        continue;
+                    }
+                    if !ready(b, memo) {
+                        stack.push(b.index());
+                        continue;
+                    }
+                    let eval = |literal: AigLit, memo: &HashMap<u32, (bool, bool)>| {
+                        if literal.index() == 0 {
+                            (literal.is_inverted(), true)
+                        } else {
+                            let (raw, exact) = memo
+                                .get(&literal.index())
+                                .copied()
+                                .unwrap_or((false, false));
+                            (raw != literal.is_inverted(), exact)
+                        }
+                    };
+                    let (a_value, a_exact) = eval(a, memo);
+                    let (b_value, b_exact) = eval(b, memo);
+                    memo.insert(current, (a_value && b_value, a_exact && b_exact));
+                    stack.pop();
+                }
+            }
+        }
     }
 
     pub fn get_array_select_bits(&self, expr: &SymExpr) -> Option<&Vec<AigLit>> {
@@ -3114,6 +3202,25 @@ impl AigManager {
         }
     }
 
+    /// Read a materialized demand bit. A missing bit is an internal invariant
+    /// violation: record an unsupported note so the answer becomes Unknown
+    /// instead of silently treating the bit as FALSE in release builds.
+    fn demanded_bit(&mut self, bits: &[Option<AigLit>], index: usize) -> AigLit {
+        if index >= bits.len() {
+            AigLit::FALSE
+        } else {
+            match bits[index] {
+                Some(lit) => lit,
+                None => {
+                    self.note_unsupported(format!(
+                        "partial lowering read an unmaterialized bit at index {index}"
+                    ));
+                    AigLit::FALSE
+                }
+            }
+        }
+    }
+
     fn finish_demand_node(
         &mut self,
         id: DagNodeId,
@@ -3145,19 +3252,6 @@ impl AigManager {
             let bits = self.finish_dag_node(id, select_exprs);
             return bits.into_iter().map(Some).collect();
         }
-        let child_bit = |bits: &[Option<AigLit>], index: usize| -> AigLit {
-            if index >= bits.len() {
-                AigLit::FALSE
-            } else {
-                match bits[index] {
-                    Some(lit) => lit,
-                    None => {
-                        debug_assert!(false, "demanded lowering read an unmaterialized bit");
-                        AigLit::FALSE
-                    }
-                }
-            }
-        };
         let mut out = vec![None; width];
         match op {
             DagOp::And(a, b) | DagOp::Or(a, b) | DagOp::Xor(a, b) => {
@@ -3169,8 +3263,8 @@ impl AigManager {
                 while remaining != 0 {
                     let index = remaining.trailing_zeros() as usize;
                     remaining &= remaining - 1;
-                    let x = child_bit(&a_bits, index);
-                    let y = child_bit(&b_bits, index);
+                    let x = self.demanded_bit(&a_bits, index);
+                    let y = self.demanded_bit(&b_bits, index);
                     let value = if is_and {
                         self.add_and(x, y)
                     } else if is_or {
@@ -3188,7 +3282,7 @@ impl AigManager {
                     let index = remaining.trailing_zeros() as usize;
                     remaining &= remaining - 1;
                     let source = lsb as usize + index;
-                    out[index] = Some(child_bit(&inner, source));
+                    out[index] = Some(self.demanded_bit(&inner, source));
                 }
             }
             DagOp::Concat(a, b) => {
@@ -3200,9 +3294,9 @@ impl AigManager {
                     let index = remaining.trailing_zeros() as usize;
                     remaining &= remaining - 1;
                     let value = if index < low_width {
-                        child_bit(&b_bits, index)
+                        self.demanded_bit(&b_bits, index)
                     } else {
-                        child_bit(&a_bits, index - low_width)
+                        self.demanded_bit(&a_bits, index - low_width)
                     };
                     out[index] = Some(value);
                 }
@@ -3211,13 +3305,13 @@ impl AigManager {
                 let cond_bits = self.demand_bits(cond);
                 let t_bits = self.demand_bits(t);
                 let f_bits = self.demand_bits(f);
-                let c = child_bit(&cond_bits, 0);
+                let c = self.demanded_bit(&cond_bits, 0);
                 let mut remaining = mask;
                 while remaining != 0 {
                     let index = remaining.trailing_zeros() as usize;
                     remaining &= remaining - 1;
-                    let t_bit = child_bit(&t_bits, index);
-                    let f_bit = child_bit(&f_bits, index);
+                    let t_bit = self.demanded_bit(&t_bits, index);
+                    let f_bit = self.demanded_bit(&f_bits, index);
                     out[index] = Some(self.add_ite(c, t_bit, f_bit));
                 }
             }
@@ -3225,8 +3319,10 @@ impl AigManager {
                 let a_bits = self.demand_bits(a);
                 let b_bits = self.demand_bits(b);
                 let span = 64 - mask.leading_zeros() as usize;
-                let a_span: Vec<AigLit> = (0..span).map(|i| child_bit(&a_bits, i)).collect();
-                let b_span: Vec<AigLit> = (0..span).map(|i| child_bit(&b_bits, i)).collect();
+                let a_span: Vec<AigLit> =
+                    (0..span).map(|i| self.demanded_bit(&a_bits, i)).collect();
+                let b_span: Vec<AigLit> =
+                    (0..span).map(|i| self.demanded_bit(&b_bits, i)).collect();
                 let (sum, _) = self.add_ripple_carry_adder_adaptive_masked(
                     &a_span,
                     &b_span,
@@ -3246,8 +3342,11 @@ impl AigManager {
                 let a_bits = self.demand_bits(a);
                 let b_bits = self.demand_bits(b);
                 let span = 64 - mask.leading_zeros() as usize;
-                let a_span: Vec<AigLit> = (0..span).map(|i| child_bit(&a_bits, i)).collect();
-                let b_inv: Vec<AigLit> = (0..span).map(|i| child_bit(&b_bits, i).not()).collect();
+                let a_span: Vec<AigLit> =
+                    (0..span).map(|i| self.demanded_bit(&a_bits, i)).collect();
+                let b_inv: Vec<AigLit> = (0..span)
+                    .map(|i| self.demanded_bit(&b_bits, i).not())
+                    .collect();
                 let (difference, _) = self.add_ripple_carry_adder_adaptive_masked(
                     &a_span,
                     &b_inv,
@@ -3267,8 +3366,10 @@ impl AigManager {
                 let a_bits = self.demand_bits(a);
                 let b_bits = self.demand_bits(b);
                 let span = 64 - mask.leading_zeros() as usize;
-                let a_span: Vec<AigLit> = (0..span).map(|i| child_bit(&a_bits, i)).collect();
-                let b_span: Vec<AigLit> = (0..span).map(|i| child_bit(&b_bits, i)).collect();
+                let a_span: Vec<AigLit> =
+                    (0..span).map(|i| self.demanded_bit(&a_bits, i)).collect();
+                let b_span: Vec<AigLit> =
+                    (0..span).map(|i| self.demanded_bit(&b_bits, i)).collect();
                 let product = self.mul_adaptive(&a_span, &b_span);
                 let mut remaining = mask;
                 while remaining != 0 {
@@ -3291,7 +3392,7 @@ impl AigManager {
                     remaining &= remaining - 1;
                     let lit = if amount >= source_width as u64 {
                         match op {
-                            DagOp::Ashr(..) => child_bit(&source, source_width - 1),
+                            DagOp::Ashr(..) => self.demanded_bit(&source, source_width - 1),
                             _ => AigLit::FALSE,
                         }
                     } else {
@@ -3299,7 +3400,7 @@ impl AigManager {
                         match op {
                             DagOp::Shl(..) => {
                                 if index >= shift {
-                                    child_bit(&source, index - shift)
+                                    self.demanded_bit(&source, index - shift)
                                 } else {
                                     AigLit::FALSE
                                 }
@@ -3307,7 +3408,7 @@ impl AigManager {
                             DagOp::Lshr(..) => {
                                 let from = index.checked_add(shift).unwrap_or(usize::MAX);
                                 if from < source_width {
-                                    child_bit(&source, from)
+                                    self.demanded_bit(&source, from)
                                 } else {
                                     AigLit::FALSE
                                 }
@@ -3315,9 +3416,9 @@ impl AigManager {
                             _ => {
                                 let from = index.checked_add(shift).unwrap_or(usize::MAX);
                                 if from < source_width {
-                                    child_bit(&source, from)
+                                    self.demanded_bit(&source, from)
                                 } else {
-                                    child_bit(&source, source_width - 1)
+                                    self.demanded_bit(&source, source_width - 1)
                                 }
                             }
                         }
@@ -5481,10 +5582,24 @@ mod tests {
         assert_eq!(aig.lowering_stats().known_bit_substitutions, 4);
         assert_eq!(aig.node_count(), before);
 
-        aig.set_adaptive_lowering_enabled_for_tests(false);
+        aig.adaptive_lowering_enabled = false;
         let mut untouched = vec![unknown; 8];
         aig.apply_adaptive_known_bits(root, &mut untouched);
         assert!(untouched.iter().all(|&bit| bit == unknown));
+    }
+
+    #[test]
+    fn missing_demanded_bit_records_unsupported_instead_of_failing_open() {
+        let mut aig = AigManager::new();
+        let bit = aig.demanded_bit(&[None], 0);
+        assert_eq!(bit, AigLit::FALSE);
+        assert!(
+            aig.unsupported()
+                .iter()
+                .any(|message| message.contains("unmaterialized bit")),
+            "missing demanded bit must become an unsupported note: {:?}",
+            aig.unsupported()
+        );
     }
 
     #[test]

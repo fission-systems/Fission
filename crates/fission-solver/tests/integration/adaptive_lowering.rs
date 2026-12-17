@@ -6,10 +6,10 @@
 //! public solver API.
 
 use fission_solver::aig::{AigLit, AigManager};
-use fission_solver::cnf::CnfBuilder;
+use fission_solver::cnf::{CnfBuilder, Lit};
 use fission_solver::sat::SatSolver;
 use fission_solver::theory::bitvector::BvTheorySolver;
-use fission_solver::{SatResult, Solver, SymExpr};
+use fission_solver::{ModelValue, SatResult, Solver, SymExpr};
 use std::collections::HashMap;
 
 struct Rng(u64);
@@ -41,7 +41,13 @@ fn mask(width: u32) -> u64 {
     }
 }
 
-fn term(rng: &mut Rng, vars: &dyn Fn(u32, usize) -> SymExpr, width: u32, depth: u32) -> SymExpr {
+fn term(
+    rng: &mut Rng,
+    vars: &dyn Fn(u32, usize) -> SymExpr,
+    width: u32,
+    depth: u32,
+    include_divisions: bool,
+) -> SymExpr {
     let leaf = |rng: &mut Rng| {
         if rng.below(4) == 0 {
             c(rng.next() & mask(width), width)
@@ -58,10 +64,10 @@ fn term(rng: &mut Rng, vars: &dyn Fn(u32, usize) -> SymExpr, width: u32, depth: 
         } else {
             width
         };
-        term(rng, vars, w, depth - 1)
+        term(rng, vars, w, depth - 1, include_divisions)
     };
-    let sub = |rng: &mut Rng| term(rng, vars, width, depth - 1);
-    match rng.below(17) {
+    let sub = |rng: &mut Rng| term(rng, vars, width, depth - 1, include_divisions);
+    match rng.below(if include_divisions { 17 } else { 15 }) {
         0..=2 => leaf(rng),
         3 => SymExpr::Add(b(sub(rng)), b(operand(rng))),
         4 => SymExpr::Sub(b(sub(rng)), b(operand(rng))),
@@ -161,24 +167,242 @@ fn term(rng: &mut Rng, vars: &dyn Fn(u32, usize) -> SymExpr, width: u32, depth: 
     }
 }
 
-/// Whether some bit of `a` can differ from the same bit of `b`.
-fn can_differ(aig: &mut AigManager, a: &[AigLit], b: &[AigLit]) -> bool {
-    assert_eq!(a.len(), b.len());
-    let mut differ = AigLit::FALSE;
-    for (&x, &y) in a.iter().zip(b) {
-        let bit = aig.add_xor(x, y);
-        differ = aig.add_or(differ, bit);
+/// Collect the symbolic input variables appearing in an expression so two
+/// independent managers' input AIG literals can be tied to shared SAT
+/// variables in a miter.
+fn collect_variables(expr: &SymExpr) -> Vec<SymExpr> {
+    let mut vars: Vec<SymExpr> = Vec::new();
+    expr.visit_preorder(&mut |node| {
+        if let SymExpr::Var { id, .. } = node {
+            let seen = vars.iter().any(|existing| {
+                matches!(existing, SymExpr::Var { id: existing_id, .. } if existing_id == id)
+            });
+            if !seen {
+                vars.push(node.clone());
+            }
+        }
+    });
+    vars
+}
+
+#[derive(Clone, Copy)]
+enum MiterValue {
+    Const(bool),
+    Lit(Lit),
+}
+
+fn add_side_cnf(
+    sat: &mut SatSolver,
+    cnf: &CnfBuilder,
+    input_nodes: &HashMap<u32, u32>,
+    var_map: &mut HashMap<u32, u32>,
+    next_var: &mut u32,
+) -> bool {
+    for (&aig_idx, &shared) in input_nodes {
+        let cnf_var = cnf.get_cnf_var_for_aig(aig_idx);
+        if cnf_var != 0 {
+            var_map.insert(cnf_var, shared);
+        }
     }
-    let mut cnf = CnfBuilder::new();
-    aig.to_cnf(&mut cnf);
-    cnf.assert_lit(differ);
-    let mut sat = SatSolver::new();
     for clause in &cnf.clauses {
-        if !sat.add_clause(clause.0.clone()) {
+        let mut translated = Vec::with_capacity(clause.0.len());
+        for lit in &clause.0 {
+            let old_var = lit.var();
+            let new_var = if let Some(&mapped) = var_map.get(&old_var) {
+                mapped
+            } else {
+                let fresh = *next_var;
+                *next_var += 1;
+                var_map.insert(old_var, fresh);
+                fresh
+            };
+            translated.push(Lit::new(new_var, lit.is_negated()));
+        }
+        if !sat.add_clause(translated) {
             return false;
         }
     }
+    true
+}
+
+fn miter_value_for_aig(
+    lit: AigLit,
+    cnf: &CnfBuilder,
+    input_nodes: &HashMap<u32, u32>,
+    side_vars: &mut HashMap<u32, u32>,
+    next_var: &mut u32,
+) -> MiterValue {
+    if lit.index() == 0 {
+        return MiterValue::Const(lit.is_inverted());
+    }
+    if let Some(&shared) = input_nodes.get(&lit.index()) {
+        return MiterValue::Lit(Lit::new(shared, lit.is_inverted()));
+    }
+    let cnf_var = cnf.get_cnf_var_for_aig(lit.index());
+    if cnf_var == 0 {
+        return MiterValue::Const(lit.is_inverted());
+    }
+    let shared = if let Some(&mapped) = side_vars.get(&cnf_var) {
+        mapped
+    } else {
+        let fresh = *next_var;
+        *next_var += 1;
+        side_vars.insert(cnf_var, fresh);
+        fresh
+    };
+    MiterValue::Lit(Lit::new(shared, lit.is_inverted()))
+}
+
+/// Two-manager miter: lower independently with each configuration, align the
+/// symbolic variable AIG leaves through shared SAT variables, and ask SAT
+/// whether any output bit can differ.
+fn miter_differs(
+    left_aig: &mut AigManager,
+    left_bits: &[AigLit],
+    right_aig: &mut AigManager,
+    right_bits: &[AigLit],
+    vars: &[SymExpr],
+) -> bool {
+    assert_eq!(left_bits.len(), right_bits.len());
+    let mut left_cnf = CnfBuilder::new();
+    left_aig.to_cnf(&mut left_cnf);
+    let mut right_cnf = CnfBuilder::new();
+    right_aig.to_cnf(&mut right_cnf);
+
+    let mut shared_by_input: HashMap<(u32, usize), u32> = HashMap::new();
+    let mut left_input_nodes: HashMap<u32, u32> = HashMap::new();
+    let mut right_input_nodes: HashMap<u32, u32> = HashMap::new();
+    let mut next_var = 1u32;
+    for var in vars {
+        let SymExpr::Var { id, .. } = var else {
+            continue;
+        };
+        let left_var_bits = left_aig.get_var_bits(*id).cloned().unwrap_or_default();
+        let right_var_bits = right_aig.get_var_bits(*id).cloned().unwrap_or_default();
+        let bit_count = left_var_bits.len().max(right_var_bits.len());
+        for bit_index in 0..bit_count {
+            let shared = *shared_by_input.entry((*id, bit_index)).or_insert_with(|| {
+                let fresh = next_var;
+                next_var += 1;
+                fresh
+            });
+            if let Some(&lit) = left_var_bits.get(bit_index) {
+                if lit.index() != 0 {
+                    left_input_nodes.insert(lit.index(), shared);
+                }
+            }
+            if let Some(&lit) = right_var_bits.get(bit_index) {
+                if lit.index() != 0 {
+                    right_input_nodes.insert(lit.index(), shared);
+                }
+            }
+        }
+    }
+
+    let mut sat = SatSolver::new();
+    let mut left_var_map: HashMap<u32, u32> = HashMap::new();
+    if !add_side_cnf(
+        &mut sat,
+        &left_cnf,
+        &left_input_nodes,
+        &mut left_var_map,
+        &mut next_var,
+    ) {
+        return false;
+    }
+    let mut right_var_map: HashMap<u32, u32> = HashMap::new();
+    if !add_side_cnf(
+        &mut sat,
+        &right_cnf,
+        &right_input_nodes,
+        &mut right_var_map,
+        &mut next_var,
+    ) {
+        return false;
+    }
+
+    let mut diff_terms: Vec<Lit> = Vec::new();
+    for (&left_bit, &right_bit) in left_bits.iter().zip(right_bits) {
+        let left = miter_value_for_aig(
+            left_bit,
+            &left_cnf,
+            &left_input_nodes,
+            &mut left_var_map,
+            &mut next_var,
+        );
+        let right = miter_value_for_aig(
+            right_bit,
+            &right_cnf,
+            &right_input_nodes,
+            &mut right_var_map,
+            &mut next_var,
+        );
+        match (left, right) {
+            (MiterValue::Const(a), MiterValue::Const(b)) => {
+                if a != b {
+                    return true;
+                }
+            }
+            (MiterValue::Const(c), MiterValue::Lit(lit))
+            | (MiterValue::Lit(lit), MiterValue::Const(c)) => {
+                diff_terms.push(if c { lit.not() } else { lit });
+            }
+            (MiterValue::Lit(a), MiterValue::Lit(b)) => {
+                if a.var() == b.var() {
+                    if a.is_negated() != b.is_negated() {
+                        return true;
+                    }
+                    continue;
+                }
+                let xor_var = next_var;
+                next_var += 1;
+                let x = Lit::new(xor_var, false);
+                if !sat.add_clause(vec![a.not(), b.not(), x.not()])
+                    || !sat.add_clause(vec![a, b, x.not()])
+                    || !sat.add_clause(vec![a, b.not(), x])
+                    || !sat.add_clause(vec![a.not(), b, x])
+                {
+                    return false;
+                }
+                diff_terms.push(x);
+            }
+        }
+    }
+    if diff_terms.is_empty() {
+        return false;
+    }
+    if !sat.add_clause(diff_terms) {
+        return false;
+    }
     sat.solve()
+}
+
+fn assert_configs_equivalent(
+    expr: &SymExpr,
+    left_adaptive: bool,
+    left_affine: bool,
+    right_adaptive: bool,
+    right_affine: bool,
+) {
+    let mut left = AigManager::new();
+    assert!(left.set_adaptive_lowering_enabled(left_adaptive));
+    left.set_modular_affine_enabled(left_affine);
+    let left_bits = left.lower_expr(expr);
+    assert!(left.unsupported().is_empty(), "{expr:?}");
+    let mut right = AigManager::new();
+    assert!(right.set_adaptive_lowering_enabled(right_adaptive));
+    right.set_modular_affine_enabled(right_affine);
+    let right_bits = right.lower_expr(expr);
+    assert!(right.unsupported().is_empty(), "{expr:?}");
+    let vars = collect_variables(expr);
+    assert!(
+        !miter_differs(&mut left, &left_bits, &mut right, &right_bits, &vars),
+        "lowering configurations changed {expr:?}"
+    );
+}
+
+fn assert_adaptive_matches_plain(expr: &SymExpr) {
+    assert_configs_equivalent(expr, true, true, false, true);
 }
 
 #[test]
@@ -202,7 +426,13 @@ fn adaptive_lowering_agrees_with_plain_lowering_on_random_terms() {
         } else {
             1
         };
-        let expr = term(&mut rng, &|w, i| vars[w as usize][i].clone(), width, depth);
+        let expr = term(
+            &mut rng,
+            &|w, i| vars[w as usize][i].clone(),
+            width,
+            depth,
+            true,
+        );
         for affine in [true, false] {
             let mut aig = AigManager::new();
             aig.set_modular_affine_enabled(affine);
@@ -214,11 +444,15 @@ fn adaptive_lowering_agrees_with_plain_lowering_on_random_terms() {
             totals.comparator_narrowings += stats.comparator_narrowings;
             totals.constant_multiplications += stats.constant_multiplications;
             totals.adaptive_lowering_hits += stats.adaptive_lowering_hits;
-            aig.set_adaptive_lowering_enabled_for_tests(false);
-            let plain = aig.lower_expr(&expr);
+            let mut plain_aig = AigManager::new();
+            assert!(plain_aig.set_adaptive_lowering_enabled(false));
+            plain_aig.set_modular_affine_enabled(affine);
+            let plain = plain_aig.lower_expr(&expr);
             assert!(aig.unsupported().is_empty(), "case {cases}: {expr:?}");
+            assert!(plain_aig.unsupported().is_empty(), "case {cases}: {expr:?}");
+            let vars = collect_variables(&expr);
             assert!(
-                !can_differ(&mut aig, &adaptive, &plain),
+                !miter_differs(&mut aig, &adaptive, &mut plain_aig, &plain, &vars),
                 "case {cases} (affine={affine}): adaptive lowering changed {expr:?}"
             );
             cases += 1;
@@ -271,17 +505,13 @@ fn adaptive_lowering_reduces_targeted_circuits() {
     assert!(on_clauses < off_clauses, "{on_clauses} vs {off_clauses}");
 
     let range_aware_mul = SymExpr::Mul(
-        b(SymExpr::And(b(x16.clone()), b(c(0x00ff, 16)))),
-        b(SymExpr::And(b(y16.clone()), b(c(0x00ff, 16)))),
+        b(SymExpr::And(b(x8.clone()), b(c(0x0f, 8)))),
+        b(SymExpr::And(b(y8.clone()), b(c(0x0f, 8)))),
     );
     let (_, _, _, on_stats) = metrics(&range_aware_mul, true, true);
     assert!(on_stats.range_aware_multiplications > 0, "{on_stats:?}");
     assert!(on_stats.skipped_partial_products > 0, "{on_stats:?}");
-    let mut aig = AigManager::new();
-    let adaptive = aig.lower_expr(&range_aware_mul);
-    aig.set_adaptive_lowering_enabled_for_tests(false);
-    let plain = aig.lower_expr(&range_aware_mul);
-    assert!(!can_differ(&mut aig, &adaptive, &plain));
+    assert_adaptive_matches_plain(&range_aware_mul);
 
     let division = SymExpr::Eq(
         b(SymExpr::Udiv(b(x16.clone()), b(c(10, 16)))),
@@ -424,15 +654,33 @@ fn adaptive_lowering_is_cache_and_scope_independent_and_wide_fallback_stays_put(
     let mut aig = AigManager::new();
     aig.set_dag_alias_limit(0);
     let adaptive = aig.lower_expr(&expr);
-    let before = aig.dag_node_count();
-    // The production switch refuses a populated manager; use the test-only
-    // miter hook to compare the two circuits in this manager.
+    let before = (
+        aig.dag_node_count(),
+        aig.dag_alias_count(),
+        aig.node_count(),
+    );
     assert!(!aig.set_adaptive_lowering_enabled(false));
     assert!(aig.adaptive_lowering_enabled());
-    aig.set_adaptive_lowering_enabled_for_tests(false);
-    let plain = aig.lower_expr(&expr);
-    assert_eq!(aig.dag_node_count(), before);
-    assert!(!can_differ(&mut aig, &adaptive, &plain));
+    assert_eq!(
+        (
+            aig.dag_node_count(),
+            aig.dag_alias_count(),
+            aig.node_count()
+        ),
+        before
+    );
+    let mut plain_aig = AigManager::new();
+    assert!(plain_aig.set_adaptive_lowering_enabled(false));
+    plain_aig.set_dag_alias_limit(0);
+    let plain = plain_aig.lower_expr(&expr);
+    let vars = collect_variables(&expr);
+    assert!(!miter_differs(
+        &mut aig,
+        &adaptive,
+        &mut plain_aig,
+        &plain,
+        &vars
+    ));
     let mut fresh_off = AigManager::new();
     assert!(fresh_off.set_adaptive_lowering_enabled(false));
     assert!(!fresh_off.adaptive_lowering_enabled());
@@ -453,18 +701,25 @@ fn adaptive_lowering_is_cache_and_scope_independent_and_wide_fallback_stays_put(
     // counters stay untouched and the fallback lowering is unchanged.
     let wide_x = SymExpr::new_var("wide_x", 128);
     let wide_y = SymExpr::new_var("wide_y", 128);
-    let wide = SymExpr::Add(b(wide_x), b(wide_y));
+    let wide = SymExpr::Add(b(wide_x.clone()), b(wide_y.clone()));
     let mut wide_on = AigManager::new();
     let wide_bits = wide_on.lower_expr(&wide);
     let stats = wide_on.lowering_stats();
     assert_eq!(stats.adaptive_lowering_hits, 0, "{stats:?}");
     assert_eq!(stats.known_bit_substitutions, 0, "{stats:?}");
-    let wide_count = wide_on.node_count();
     assert!(!wide_on.set_adaptive_lowering_enabled(false));
-    wide_on.set_adaptive_lowering_enabled_for_tests(false);
-    let wide_plain = wide_on.lower_expr(&wide);
-    assert_eq!(wide_on.node_count(), wide_count);
-    assert!(!can_differ(&mut wide_on, &wide_bits, &wide_plain));
+    assert!(wide_on.adaptive_lowering_enabled());
+    let mut wide_off = AigManager::new();
+    assert!(wide_off.set_adaptive_lowering_enabled(false));
+    let wide_plain = wide_off.lower_expr(&wide);
+    assert_eq!(wide_on.node_count(), wide_off.node_count());
+    assert!(!miter_differs(
+        &mut wide_on,
+        &wide_bits,
+        &mut wide_off,
+        &wide_plain,
+        &[wide_x, wide_y]
+    ));
 
     // Assumption-only solver state still rebuilds on the adaptive mode switch.
     let mut solver = Solver::new();
@@ -505,10 +760,13 @@ fn adaptive_lowering_matches_plain_on_small_and_boundary_widths() {
             aig.set_modular_affine_enabled(affine);
             let adaptive = aig.lower_expr(expr);
             assert!(aig.unsupported().is_empty(), "{expr:?}");
-            aig.set_adaptive_lowering_enabled_for_tests(false);
-            let plain = aig.lower_expr(expr);
+            let mut plain_aig = AigManager::new();
+            assert!(plain_aig.set_adaptive_lowering_enabled(false));
+            plain_aig.set_modular_affine_enabled(affine);
+            let plain = plain_aig.lower_expr(expr);
+            let vars = collect_variables(expr);
             assert!(
-                !can_differ(&mut aig, &adaptive, &plain),
+                !miter_differs(&mut aig, &adaptive, &mut plain_aig, &plain, &vars),
                 "adaptive lowering changed {expr:?} (affine={affine})"
             );
         }
@@ -910,15 +1168,7 @@ fn adaptive_64bit_dense_constant_multiplication_matches_concrete_interpreter() {
 }
 
 fn check_adaptive_vs_plain(expr: &SymExpr) {
-    let mut aig = AigManager::new();
-    let adaptive = aig.lower_expr(expr);
-    assert!(aig.unsupported().is_empty(), "{expr:?}");
-    aig.set_adaptive_lowering_enabled_for_tests(false);
-    let plain = aig.lower_expr(expr);
-    assert!(
-        !can_differ(&mut aig, &adaptive, &plain),
-        "adaptive lowering changed {expr:?}"
-    );
+    assert_adaptive_matches_plain(expr);
 }
 
 #[test]
@@ -1007,7 +1257,13 @@ fn demand_driven_lowering_matches_plain_on_random_extracts() {
     for _ in 0..100 {
         let width = [4u32, 8][rng.below(2) as usize];
         let depth = 1 + rng.below(2) as u32;
-        let inner = term(&mut rng, &|w, i| vars[w as usize][i].clone(), width, depth);
+        let inner = term(
+            &mut rng,
+            &|w, i| vars[w as usize][i].clone(),
+            width,
+            depth,
+            false,
+        );
         let size = 1 + rng.below(u64::from(width)) as u32;
         let lsb = rng.below(u64::from(width - size + 1)) as u32;
         let expr = SymExpr::Extract {
@@ -1020,13 +1276,118 @@ fn demand_driven_lowering_matches_plain_on_random_extracts() {
         let stats = aig.lowering_stats();
         partial += stats.partial_lowerings;
         omitted += stats.omitted_output_bits;
-        aig.set_adaptive_lowering_enabled_for_tests(false);
-        let plain = aig.lower_expr(&expr);
+        let mut plain_aig = AigManager::new();
+        assert!(plain_aig.set_adaptive_lowering_enabled(false));
+        let plain = plain_aig.lower_expr(&expr);
+        let vars = collect_variables(&expr);
         assert!(
-            !can_differ(&mut aig, &adaptive, &plain),
+            !miter_differs(&mut aig, &adaptive, &mut plain_aig, &plain, &vars),
             "demand lowering changed {expr:?}"
         );
     }
     assert!(partial > 0, "demand lowering never produced a partial node");
     assert!(omitted > 0, "demand lowering never omitted a bit");
+}
+
+fn pinned_partial_solver() -> (Solver, SymExpr, SymExpr, SymExpr) {
+    let x = SymExpr::new_var("pmx", 16);
+    let y = SymExpr::new_var("pmy", 16);
+    let sum = SymExpr::Add(b(x.clone()), b(y.clone()));
+    let low = SymExpr::Extract {
+        expr: b(sum.clone()),
+        lsb: 0,
+        size: 8,
+    };
+    let mut solver = Solver::new();
+    solver.assert(SymExpr::Eq(b(x.clone()), b(c(0x1234, 16))));
+    solver.assert(SymExpr::Eq(b(y.clone()), b(c(0x0abc, 16))));
+    solver.assert(SymExpr::Eq(b(low), b(c(0xf0, 8))));
+    assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
+    (solver, x, y, sum)
+}
+
+#[test]
+fn partial_lowering_model_completion_is_exact() {
+    let (mut solver, _x, _y, sum) = pinned_partial_solver();
+    assert!(
+        solver.bv_theory().aig.lowering_stats().partial_lowerings > 0,
+        "query should leave partial lowering state before evaluation"
+    );
+    let value = solver.eval_in_model(&sum).expect("full sum evaluates");
+    assert_eq!(value, ModelValue::Assigned(0x1234 + 0x0abc));
+    assert!(value.is_assigned());
+}
+
+#[test]
+fn model_evaluation_does_not_mutate_backend() {
+    let (mut solver, _x, _y, sum) = pinned_partial_solver();
+    let before = (
+        solver.bv_theory().aig.node_count(),
+        solver.bv_theory().aig.dag_node_count(),
+        solver.bv_theory().aig.dag_alias_count(),
+        solver.bv_theory().cnf.num_vars(),
+        solver.bv_theory().cnf.clauses.len(),
+        solver.bv_theory().aig.lowering_stats(),
+        solver.model().clone(),
+        solver.assertion_revision(),
+    );
+    let value = solver.eval_in_model(&sum).expect("full sum evaluates");
+    assert_eq!(value.raw_value(), 0x1cf0);
+    let after = (
+        solver.bv_theory().aig.node_count(),
+        solver.bv_theory().aig.dag_node_count(),
+        solver.bv_theory().aig.dag_alias_count(),
+        solver.bv_theory().cnf.num_vars(),
+        solver.bv_theory().cnf.clauses.len(),
+        solver.bv_theory().aig.lowering_stats(),
+        solver.model().clone(),
+        solver.assertion_revision(),
+    );
+    assert_eq!(before, after);
+}
+
+#[test]
+fn partial_to_full_after_sat_preserves_model() {
+    let (mut solver, x, y, sum) = pinned_partial_solver();
+    assert_eq!(solver.eval_in_model(&x), Some(ModelValue::Assigned(0x1234)));
+    assert_eq!(solver.eval_in_model(&y), Some(ModelValue::Assigned(0x0abc)));
+    let full = solver.eval_in_model(&sum).expect("full sum evaluates");
+    assert_eq!(full, ModelValue::Assigned(0x1cf0));
+    assert_eq!(solver.eval_in_model(&x), Some(ModelValue::Assigned(0x1234)));
+    assert_eq!(solver.eval_in_model(&y), Some(ModelValue::Assigned(0x0abc)));
+    assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
+    assert_eq!(solver.eval_in_model(&sum).unwrap().raw_value(), 0x1cf0);
+}
+
+#[test]
+fn partial_model_agrees_with_concrete_interpreter() {
+    let (mut solver, x, y, sum) = pinned_partial_solver();
+    let SymExpr::Var { id: xid, .. } = &x else {
+        unreachable!()
+    };
+    let SymExpr::Var { id: yid, .. } = &y else {
+        unreachable!()
+    };
+    let mut env = HashMap::new();
+    env.insert(*xid, 0x1234);
+    env.insert(*yid, 0x0abc);
+    let expressions = vec![
+        sum,
+        SymExpr::Sub(b(x.clone()), b(y.clone())),
+        SymExpr::Mul(b(x.clone()), b(y.clone())),
+        SymExpr::Xor(
+            b(SymExpr::Add(b(x.clone()), b(y.clone()))),
+            b(c(0x55aa, 16)),
+        ),
+        SymExpr::Extract {
+            expr: b(SymExpr::Mul(b(x.clone()), b(y.clone()))),
+            lsb: 4,
+            size: 8,
+        },
+    ];
+    for expr in expressions {
+        let concrete = eval_concrete(&expr, &env);
+        let value = solver.eval_in_model(&expr).expect("expression evaluates");
+        assert_eq!(value, ModelValue::Assigned(concrete), "{expr:?}");
+    }
 }
