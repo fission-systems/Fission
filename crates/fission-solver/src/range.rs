@@ -199,36 +199,41 @@ impl RangeValue {
             merged[merged_count] = (start, end);
             merged_count += 1;
         }
-        // Fold a piece ending at 2^w-1 into an initial piece starting at 0.
-        if merged_count >= 2 && merged[0].0 == 0 && merged[merged_count - 1].1 == last {
-            let (first_start, first_end) = merged[0];
-            let (last_start, last_end) = merged[merged_count - 1];
-            if u128::from(last_start) <= u128::from(first_end) + 1 {
-                if merged_count == 2 {
-                    return Self::full(width);
-                }
-                return Self::full(width);
-            }
-            if merged_count == 2 {
-                return Self::from_wrapped(last_start, first_end, width);
-            }
-            // More than one gap is not representable in one wrapped range.
-            let _ = (first_start, last_end);
-            return Self::full(width);
+        if merged_count == 1 {
+            let (start, end) = merged[0];
+            return if start == 0 && end == last {
+                Self::full(width)
+            } else {
+                Self::from_interval(start, end, width)
+            };
         }
-        match merged_count {
-            1 => {
-                let (start, end) = merged[0];
-                if start == 0 && end == last {
-                    Self::full(width)
-                } else {
-                    Self::from_interval(start, end, width)
-                }
+        // Circular interval hull: drop the largest missing circular gap and
+        // keep the complementary arc. This stays sound even when the exact
+        // union is discontinuous, and retains far more range information than
+        // falling back to Full.
+        let modulus = width_modulus(width);
+        let mut best_gap = 0u128;
+        let mut best_index = merged_count - 1;
+        for index in 0..merged_count {
+            let end = u128::from(merged[index].1);
+            let next_start = if index + 1 < merged_count {
+                u128::from(merged[index + 1].0)
+            } else {
+                u128::from(merged[0].0) + modulus
+            };
+            let gap = next_start.saturating_sub(end + 1);
+            if gap > best_gap {
+                best_gap = gap;
+                best_index = index;
             }
-            2 if merged[0].0 == 0 && merged[1].1 == last => {
-                Self::from_wrapped(merged[1].0, merged[0].1, width)
-            }
-            _ => Self::full(width),
+        }
+        let next = (best_index + 1) % merged_count;
+        let arc_start = merged[next].0;
+        let arc_end = merged[best_index].1;
+        if best_index == merged_count - 1 {
+            Self::from_interval(arc_start, arc_end, width)
+        } else {
+            Self::from_wrapped(arc_start, arc_end, width)
         }
     }
 
@@ -269,6 +274,32 @@ impl RangeValue {
             }
         }
         Some(true)
+    }
+
+    /// Conservative intersection of two same-width ranges.
+    #[must_use]
+    pub fn intersect(&self, other: &Self) -> Option<Self> {
+        if self.width != other.width {
+            return None;
+        }
+        let (left, left_count) = self.pieces();
+        let (right, right_count) = other.pieces();
+        let mut list = [(0u64, 0u64); 8];
+        let mut count = 0usize;
+        for a in left.iter().take(left_count) {
+            for b in right.iter().take(right_count) {
+                let lower = a.0.max(b.0);
+                let upper = a.1.min(b.1);
+                if lower <= upper {
+                    if count >= list.len() {
+                        return Self::full(self.width);
+                    }
+                    list[count] = (lower, upper);
+                    count += 1;
+                }
+            }
+        }
+        Self::from_pieces(self.width, list, count)
     }
 
     #[must_use]
@@ -399,6 +430,24 @@ impl RangeValue {
         }
     }
 
+    fn widen_pair(a: &Self, b: &Self) -> Option<(Self, Self, u32)> {
+        let width = a.width.max(b.width);
+        if !valid_width(width) {
+            return None;
+        }
+        let a = if a.width == width {
+            *a
+        } else {
+            a.zero_extend(width)?
+        };
+        let b = if b.width == width {
+            *b
+        } else {
+            b.zero_extend(width)?
+        };
+        Some((a, b, width))
+    }
+
     fn add_pair(a: (u64, u64), b: (u64, u64), width: u32) -> Option<Self> {
         Self::from_unsigned_span(
             u128::from(a.0) + u128::from(b.0),
@@ -446,24 +495,18 @@ impl RangeValue {
     }
 
     fn add(&self, other: &Self) -> Option<Self> {
-        if self.width != other.width {
-            return None;
-        }
-        Self::combine_pairs(self, other, self.width, Self::add_pair)
+        let (a, b, width) = Self::widen_pair(self, other)?;
+        Self::combine_pairs(&a, &b, width, Self::add_pair)
     }
 
     fn sub(&self, other: &Self) -> Option<Self> {
-        if self.width != other.width {
-            return None;
-        }
-        Self::combine_pairs(self, other, self.width, Self::sub_pair)
+        let (a, b, width) = Self::widen_pair(self, other)?;
+        Self::combine_pairs(&a, &b, width, Self::sub_pair)
     }
 
     fn mul(&self, other: &Self) -> Option<Self> {
-        if self.width != other.width {
-            return None;
-        }
-        Self::combine_pairs(self, other, self.width, Self::mul_pair)
+        let (a, b, width) = Self::widen_pair(self, other)?;
+        Self::combine_pairs(&a, &b, width, Self::mul_pair)
     }
 
     fn shl(&self, amount: u64) -> Option<Self> {
@@ -960,23 +1003,36 @@ pub(crate) fn analyze_op(
     }
 }
 
-/// One bounded reduced-product refinement pass: fold context-independent
-/// range-derived known bits into the known-bits result.
-pub(crate) fn refine_known_bits(
+/// One bounded reduced-product refinement pass in both directions: fold
+/// range-derived known bits into known bits, then narrow the range with the
+/// refined known-bits bounds. No fixpoint loop is attempted.
+pub(crate) fn refine_pair(
     known: Option<KnownBits>,
-    range: Option<&RangeValue>,
-) -> Option<KnownBits> {
-    let known = known?;
+    range: Option<RangeValue>,
+) -> (Option<KnownBits>, Option<RangeValue>) {
     if REDUCED_PRODUCT_ROUNDS == 0 {
-        return Some(known);
+        return (known, range);
     }
-    let Some(range) = range else {
-        return Some(known);
+    let refined_known = match (known, range.as_ref()) {
+        (Some(known), Some(range)) => range
+            .to_known_bits()
+            .and_then(|from_range| known.refine_with(&from_range))
+            .or(Some(known)),
+        (known, _) => known,
     };
-    let Some(from_range) = range.to_known_bits() else {
-        return Some(known);
+    let refined_range = match (refined_known.as_ref(), range) {
+        (Some(known), Some(range)) if known.width() == range.width() => {
+            match RangeValue::from_known_bits(known) {
+                Some(known_range) => match range.intersect(&known_range) {
+                    Some(intersection) if !intersection.is_empty() => Some(intersection),
+                    _ => Some(range),
+                },
+                None => Some(range),
+            }
+        }
+        (_, range) => range,
     };
-    Some(known.refine_with(&from_range).unwrap_or(known))
+    (refined_known, refined_range)
 }
 
 /// Analyze a standalone expression by lowering it into a fresh persistent DAG
@@ -1049,7 +1105,22 @@ mod tests {
             }
         );
         let gapped = RangeValue::from_interval(10, 15, 8).unwrap();
-        assert_eq!(low.union(&gapped).unwrap().range(), ModularRange::Full);
+        assert_eq!(
+            low.union(&gapped).unwrap().range(),
+            ModularRange::Interval {
+                lower: 0,
+                upper: 15
+            }
+        );
+        let left = RangeValue::from_interval(10, 20, 8).unwrap();
+        let right = RangeValue::from_interval(30, 40, 8).unwrap();
+        assert_eq!(
+            left.union(&right).unwrap().range(),
+            ModularRange::Interval {
+                lower: 10,
+                upper: 40
+            }
+        );
         let wrapped_a = RangeValue::from_interval(250, 255, 8).unwrap();
         let wrapped_b = RangeValue::from_interval(0, 4, 8).unwrap();
         assert_eq!(
@@ -1153,6 +1224,108 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn exhaustive_abstract_operand_pairs_add_sub_mul_are_sound() {
+        for width in 1..=4u32 {
+            let last = width_last(width);
+            let modulus_i128 = 1i128 << width;
+            let mask = last;
+            let mut states = vec![RangeValue::full(width).unwrap()];
+            for lower in 0..=last {
+                for upper in lower..=last {
+                    let range = RangeValue::from_interval(lower, upper, width).unwrap();
+                    if !states.contains(&range) {
+                        states.push(range);
+                    }
+                }
+            }
+            for lower in 1..=last {
+                for upper in 0..lower {
+                    let range = RangeValue::from_wrapped(lower, upper, width).unwrap();
+                    if !states.contains(&range) {
+                        states.push(range);
+                    }
+                }
+            }
+            let members = |range: &RangeValue| -> Vec<u64> {
+                (0..=last).filter(|&value| range.contains(value)).collect()
+            };
+            for a in &states {
+                let av = members(a);
+                for b in &states {
+                    let bv = members(b);
+                    let add = a.add(b).unwrap();
+                    let sub = a.sub(b).unwrap();
+                    let mul = a.mul(b).unwrap();
+                    for amount in 0..=u64::from(width) + 1 {
+                        let shl = a.shl(amount).unwrap();
+                        let lshr = a.lshr(amount).unwrap();
+                        let ashr = a.ashr(amount).unwrap();
+                        for &x in &av {
+                            let signed_x = if x < (1u64 << (width - 1)) {
+                                i128::from(x)
+                            } else {
+                                i128::from(x) - modulus_i128
+                            };
+                            let expected_shl = if amount >= u64::from(width) {
+                                0
+                            } else {
+                                (x << amount) & mask
+                            };
+                            let expected_lshr = if amount >= u64::from(width) {
+                                0
+                            } else {
+                                x >> amount
+                            };
+                            let expected_ashr = if amount >= u64::from(width) {
+                                if signed_x < 0 {
+                                    mask
+                                } else {
+                                    0
+                                }
+                            } else {
+                                ((signed_x >> amount) as u64) & mask
+                            };
+                            assert!(shl.contains(expected_shl));
+                            assert!(lshr.contains(expected_lshr));
+                            assert!(ashr.contains(expected_ashr));
+                        }
+                    }
+                    for &x in &av {
+                        for &y in &bv {
+                            assert!(add.contains((x + y) & mask), "{a:?}+{b:?} lost {x}+{y}");
+                            assert!(
+                                sub.contains(x.wrapping_sub(y) & mask),
+                                "{a:?}-{b:?} lost {x}-{y}"
+                            );
+                            assert!(
+                                mul.contains(x.wrapping_mul(y) & mask),
+                                "{a:?}*{b:?} lost {x}*{y}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reduced_product_refines_range_from_known_bits() {
+        let full = RangeValue::full(8).unwrap();
+        let known = RangeValue::from_interval(0, 15, 8)
+            .unwrap()
+            .to_known_bits()
+            .unwrap();
+        let (_, range) = refine_pair(Some(known), Some(full));
+        assert_eq!(
+            range.unwrap().range(),
+            ModularRange::Interval {
+                lower: 0,
+                upper: 15
+            }
+        );
     }
 
     #[test]

@@ -179,7 +179,7 @@ impl ExprDag {
         } else {
             None
         };
-        let known_bits = crate::range::refine_known_bits(known_bits, range.as_ref());
+        let (known_bits, range) = crate::range::refine_pair(known_bits, range);
         self.insert_with_analysis(op, sort, is_pure_bv, known_bits, range)
     }
 

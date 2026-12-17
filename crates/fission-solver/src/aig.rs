@@ -1295,7 +1295,7 @@ impl AigManager {
     ) -> Result<DagNodeId, LoweringBudgetKind> {
         let known = self.compute_known_bits(&op);
         let range = self.compute_range(&op, known.as_ref());
-        let known = crate::range::refine_known_bits(known, range.as_ref());
+        let (known, range) = crate::range::refine_pair(known, range);
         self.push_new_canonical_node_with_analysis(op, sort, is_pure_bv, known, range)
     }
 
@@ -1371,7 +1371,7 @@ impl AigManager {
             self.expr_dag.alias(op, id);
             return Ok(id);
         }
-        let known = crate::range::refine_known_bits(known, range.as_ref());
+        let (known, range) = crate::range::refine_pair(known, range);
         self.push_new_canonical_node_with_analysis(op, sort, is_pure_bv, known, range)
     }
 

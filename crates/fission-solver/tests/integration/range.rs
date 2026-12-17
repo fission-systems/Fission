@@ -456,21 +456,38 @@ fn range_rewrites_reduce_aig_and_cnf_work_and_leave_wide_fallback() {
         }),
         b(c(42, 8)),
     );
-    let mut enabled = AigManager::new();
-    let on_bits = enabled.lower_expr(&query);
-    let mut off = AigManager::new();
-    off.set_range_enabled(false);
-    off.set_known_bits_enabled(false);
-    let off_bits = off.lower_expr(&query);
-    assert_eq!(on_bits.len(), 1);
-    assert_eq!(off_bits.len(), 1);
-    let mut cnf_on = fission_solver::cnf::CnfBuilder::new();
-    enabled.to_cnf(&mut cnf_on);
-    let mut cnf_off = fission_solver::cnf::CnfBuilder::new();
-    off.to_cnf(&mut cnf_off);
-    assert!(enabled.node_count() < off.node_count());
-    assert!(cnf_on.num_vars() < cnf_off.num_vars());
-    assert!(cnf_on.clauses.len() < cnf_off.clauses.len());
+    let mut metrics = Vec::new();
+    for (known, range) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut aig = AigManager::new();
+        aig.set_known_bits_enabled(known);
+        aig.set_range_enabled(range);
+        let bits = aig.lower_expr(&query);
+        assert_eq!(bits.len(), 1);
+        let mut cnf = fission_solver::cnf::CnfBuilder::new();
+        aig.to_cnf(&mut cnf);
+        metrics.push((
+            known,
+            range,
+            aig.node_count(),
+            cnf.num_vars(),
+            cnf.clauses.len(),
+        ));
+    }
+    let baseline = metrics[0];
+    let known_only = metrics[1];
+    let range_only = metrics[2];
+    let combined = metrics[3];
+    for metric in [baseline, known_only, range_only, combined] {
+        assert!(combined.2 <= metric.2, "{metric:?} vs {combined:?}");
+        assert!(combined.3 <= metric.3, "{metric:?} vs {combined:?}");
+        assert!(combined.4 <= metric.4, "{metric:?} vs {combined:?}");
+    }
+    assert!(combined.2 < known_only.2);
+    assert!(combined.2 < range_only.2);
+    assert!(combined.2 < baseline.2);
+    assert!(combined.3 < known_only.3);
+    assert!(combined.3 < range_only.3);
+    assert!(combined.4 < baseline.4);
 
     let wide = SymExpr::new_var("wide", 128);
     let wide_expr = SymExpr::Add(b(wide.clone()), b(wide));
@@ -556,6 +573,39 @@ fn reduced_product_combines_range_bits_into_known_bits() {
         ModularRange::Interval {
             lower: 244,
             upper: 254
+        }
+    );
+}
+
+#[test]
+fn mixed_width_range_arithmetic_zero_extends_narrow_operand() {
+    let x4 = SymExpr::new_var("x4", 4);
+    let y8 = SymExpr::new_var("y8", 8);
+    let low = SymExpr::Or(Box::new(x4.clone()), Box::new(c(8, 4)));
+    let high = SymExpr::Or(Box::new(y8), Box::new(c(240, 8)));
+    let add = analyze_range(&SymExpr::Add(Box::new(low.clone()), Box::new(high.clone()))).unwrap();
+    assert_eq!(add.width(), 8);
+    assert_eq!(
+        add.range(),
+        ModularRange::Wrapped {
+            lower: 248,
+            upper: 14
+        }
+    );
+    let sub = analyze_range(&SymExpr::Sub(Box::new(high), Box::new(low.clone()))).unwrap();
+    assert_eq!(
+        sub.range(),
+        ModularRange::Interval {
+            lower: 225,
+            upper: 247
+        }
+    );
+    let mul = analyze_range(&SymExpr::Mul(Box::new(low), Box::new(c(2, 8)))).unwrap();
+    assert_eq!(
+        mul.range(),
+        ModularRange::Interval {
+            lower: 16,
+            upper: 30
         }
     );
 }
