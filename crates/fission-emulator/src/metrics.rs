@@ -505,7 +505,11 @@ pub struct SymbolicExploreReport {
     pub found: Vec<ExploredStateReport>,
     /// States whose path ended (exit, error or no further symbolic branch).
     pub deadended: Vec<ExploredStateReport>,
-    /// States left out of `found`/`deadended` because of the report's cap.
+    /// Forced-PC forks that could not be replayed and were parked without
+    /// being explored or reported as found. Empty when every fork replayed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverified: Vec<ExploredStateReport>,
+    /// States left out of `found`/`deadended`/`unverified` because of the report's cap.
     pub omitted: usize,
     /// Counts of exploration outcomes/failure reasons observed by the manager.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

@@ -79,6 +79,8 @@ impl SimulationManager {
         stashes.insert("unsat".to_string(), Vec::new());
         stashes.insert("undecided".to_string(), Vec::new());
         stashes.insert("unconstrained".to_string(), Vec::new());
+        stashes.insert("errored".to_string(), Vec::new());
+        stashes.insert("unverified".to_string(), Vec::new());
         stashes.insert("deferred".to_string(), Vec::new());
         stashes.insert("found".to_string(), Vec::new());
         stashes.insert("avoid".to_string(), Vec::new());
@@ -150,6 +152,8 @@ impl SimulationManager {
         let mut next_deadended = Vec::new();
         let mut next_unsat = Vec::new();
         let mut next_undecided = Vec::new();
+        let mut next_errored = Vec::new();
+        let mut next_unverified = Vec::new();
 
         for state in active_states {
             // Restore the full versioned path snapshot (RAM, registers, OS state,
@@ -167,17 +171,30 @@ impl SimulationManager {
                     .try_assert(constraint.clone())
                     .map_err(|error| anyhow::anyhow!("path constraint is invalid: {error}"))?;
             }
+            let path_limit = self
+                .techniques
+                .iter()
+                .filter_map(|technique| technique.max_path_instructions())
+                .min();
+            let original_max_inst = self.emu.max_inst;
+            if let Some(limit) = path_limit {
+                self.emu.max_inst = Some(match original_max_inst {
+                    Some(current) => current.min(limit),
+                    None => limit,
+                });
+            }
             self.emu.sym_events.clear();
             self.emu.sym_stop_requested = false;
             self.emu.halt_requested = false;
             let run_result = self.emu.run();
+            self.emu.max_inst = original_max_inst;
             self.emu.solver.clear_assertions();
             // Clear stop so subsequent forks can run again.
             self.emu.sym_stop_requested = false;
 
             if run_result.is_err() {
                 self.note_reason("run_error");
-                next_deadended.push(
+                next_errored.push(
                     SimState::capture_from_emulator(&self.emu)?.with_history(state.history.clone()),
                 );
                 continue;
@@ -290,8 +307,9 @@ impl SimulationManager {
                         } else {
                             self.replay_fallbacks = self.replay_fallbacks.saturating_add(1);
                             self.note_reason("replay_fallback");
+                            fallback.replay_verified = false;
                             fallback.history = history;
-                            next_active.push(fallback);
+                            next_unverified.push(fallback);
                         }
                     }
                     PathFeasibility::Infeasible => {
@@ -330,10 +348,18 @@ impl SimulationManager {
             .entry("undecided".to_string())
             .or_default()
             .extend(next_undecided);
+        self.stashes
+            .entry("errored".to_string())
+            .or_default()
+            .extend(next_errored);
+        self.stashes
+            .entry("unverified".to_string())
+            .or_default()
+            .extend(next_unverified);
 
         let mut techniques = std::mem::take(&mut self.techniques);
         for tech in techniques.iter_mut() {
-            tech.step(&mut self.stashes);
+            tech.step_with_emulator(&mut self.emu, &mut self.stashes);
         }
         self.techniques = techniques;
 
@@ -432,10 +458,23 @@ impl SimulationManager {
                 .try_assert(constraint.clone())
                 .map_err(|error| anyhow::anyhow!("replay constraint is invalid: {error}"))?;
         }
+        let path_limit = self
+            .techniques
+            .iter()
+            .filter_map(|technique| technique.max_path_instructions())
+            .min();
+        let original_max_inst = self.emu.max_inst;
+        if let Some(limit) = path_limit {
+            self.emu.max_inst = Some(match original_max_inst {
+                Some(current) => current.min(limit),
+                None => limit,
+            });
+        }
         self.emu.sym_events.clear();
         self.emu.sym_stop_requested = false;
         self.emu.halt_requested = false;
         let run = self.emu.run();
+        self.emu.max_inst = original_max_inst;
         self.emu.clear_symbolic_input_overrides();
         self.emu.solver.clear_assertions();
         self.emu.sym_stop_requested = false;
@@ -531,12 +570,14 @@ impl SimulationManager {
         };
         let found = take(self, "found");
         let deadended = take(self, "deadended");
+        let unverified = take(self, "unverified");
         fission_emulator::metrics::SymbolicExploreReport {
             steps: self.steps_taken,
             max_steps: self.max_steps,
             stashes,
             found,
             deadended,
+            unverified,
             omitted,
             reasons: self.reasons.clone(),
             replay_successes: self.replay_successes,

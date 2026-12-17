@@ -25,6 +25,10 @@ pub struct SimState {
     pub stdin_buffer: Option<Vec<u8>>,
     /// Full versioned guest/OS path-state snapshot when captured from an `Emulator`.
     pub path_state: Option<ConcolicPathState>,
+    /// Whether this state was produced by a verified replay (or is the
+    /// initial concrete baseline). A forced-PC fallback after failed replay
+    /// sets this to `false` and is parked in the `unverified` stash.
+    pub replay_verified: bool,
 }
 
 impl std::fmt::Debug for SimState {
@@ -34,16 +38,30 @@ impl std::fmt::Debug for SimState {
             .field("pc", &self.pc)
             .field("history", &self.history)
             .field("has_path_state", &self.path_state.is_some())
+            .field("replay_verified", &self.replay_verified)
             .finish()
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SimStateHistory {
     /// The list of branch constraints that were taken to reach this state.
     pub constraints: Vec<SymExpr>,
     /// Branch PCs visited on this path, in order, for loop-detection techniques.
     pub branch_pcs: Vec<u64>,
+    /// False once histories from different paths have been merged; the
+    /// per-path branch sequence is no longer a single path's visit order.
+    pub branch_history_valid: bool,
+}
+
+impl Default for SimStateHistory {
+    fn default() -> Self {
+        Self {
+            constraints: Vec::new(),
+            branch_pcs: Vec::new(),
+            branch_history_valid: true,
+        }
+    }
 }
 
 impl SimState {
@@ -56,6 +74,7 @@ impl SimState {
             vfs: None,
             stdin_buffer: None,
             path_state: None,
+            replay_verified: true,
         }
     }
 
@@ -71,6 +90,7 @@ impl SimState {
             vfs: Some(path_state.vfs.clone()),
             stdin_buffer: path_state.stdin_buffer.clone(),
             path_state: Some(path_state),
+            replay_verified: true,
         })
     }
 
@@ -128,6 +148,7 @@ impl SimState {
             vfs: Some(path_state.vfs.clone()),
             stdin_buffer: path_state.stdin_buffer.clone(),
             path_state: Some(path_state),
+            replay_verified: self.replay_verified,
         })
     }
 
@@ -138,14 +159,17 @@ impl SimState {
     /// Returns `None` when the PC, step, or concrete checkpoint differs.
     /// The digest covers machine RAM/registers/shadows, PC, step and stdin;
     /// OS/VFS differences are not part of this minimal merge check.
-    pub fn merge_identical(&self, other: &SimState) -> Option<SimState> {
+    pub fn merge_identical(&self, other: &SimState, emu: &Emulator) -> Option<SimState> {
         if self.pc != other.pc || self.step_index != other.step_index {
             return None;
         }
         let (Some(a), Some(b)) = (&self.path_state, &other.path_state) else {
             return None;
         };
-        if a.content_digest() != b.content_digest() {
+        if !a.exact_eq(b, emu) {
+            return None;
+        }
+        if !self.replay_verified || !other.replay_verified {
             return None;
         }
         let path_expr = |history: &SimStateHistory| -> SymExpr {
@@ -163,11 +187,10 @@ impl SimState {
         );
         let mut merged = self.clone();
         merged.history.constraints = vec![merged_constraint];
-        for pc in &other.history.branch_pcs {
-            if !merged.history.branch_pcs.contains(pc) {
-                merged.history.branch_pcs.push(*pc);
-            }
-        }
+        // The merged state represents a disjunction of paths, so a single
+        // linear branch-PC sequence cannot describe it accurately.
+        merged.history.branch_pcs.clear();
+        merged.history.branch_history_valid = false;
         Some(merged)
     }
 
@@ -194,6 +217,7 @@ impl SimState {
             vfs: Some(path_state.vfs.clone()),
             stdin_buffer: path_state.stdin_buffer.clone(),
             path_state: Some(path_state),
+            replay_verified: self.replay_verified,
         })
     }
 

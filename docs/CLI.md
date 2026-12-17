@@ -889,6 +889,9 @@ could not decide. `--sym-max-steps` bounds the rounds (default 64); at most 64
 states are listed, and the rest are counted in `omitted`. The report also
 carries `reasons` (outcome/failure counters such as `solver_unknown` or
 `replay_fallback`) and `replay_successes` / `replay_fallbacks` when non-zero.
+Forks whose solver model could not be replayed are parked in the `unverified`
+stash and listed under `unverified` (when present); they are never reported
+as `found`. Run failures are parked in `errored`, not `deadended`.
 
 Additional symbolic inputs for `--sym-explore`:
 

@@ -42,7 +42,7 @@ pub struct SymbolConflict {
     pub shadowed_addr: u64,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DynlinkInfo {
     pub mode: DynlinkMode,
     /// Guest path string from PT_INTERP (e.g. `/lib/ld-musl-x86_64.so.1`).

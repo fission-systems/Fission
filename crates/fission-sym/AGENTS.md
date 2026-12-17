@@ -40,12 +40,28 @@ Dependency direction is one-way: `fission-sym` → `fission-emulator` →
 5. **Prefer replay over forcing a PC.** A feasible fork is replayed from the
    pre-step checkpoint with the solver model's input bytes installed
    (preserving shadows and applying input read overrides). If replay does not
-   stop at the expected branch side/target, fall back to the forced-PC fork
-   and count it in `replay_fallbacks`/`reasons`.
+   stop at the expected branch side/target, the forced-PC state is marked
+   `replay_verified = false`, parked in `unverified`, and is never explored or
+   reported as `found` (fail-closed); the event is still counted in
+   `replay_fallbacks`/`reasons`.
 6. **Solver path constraints are live only during a run.** `step` asserts the
    state's path constraints into the emulator solver before `emu.run()` and
    clears them afterwards; symbolic addresses/indirect targets use them.
-7. **No production `.unwrap()`** on guest-dependent paths.
+7. **State merging requires full exact guest-state equality.** `merge_identical`
+   compares every machine address space/page/shadow/register byte plus all
+   runtime fields, VFS contents and OS snapshot descriptions; it never trusts a
+   hash. Merged states invalidate the linear branch-PC history
+   (`branch_history_valid = false`) so loop heuristics ignore it.
+8. **`LengthLimiter` is a hard instruction budget.** While installed, the
+   manager clamps `emu.max_inst` for each path run; states reaching the budget
+   are parked in `length_limited` instead of running past it.
+9. **`Veritesting` is a bounded eager-merge experiment, not full static
+   veritesting.** Its `max_steps` bounds the number of merge rounds actually
+   attempted (`rounds_used`).
+10. **Run errors are not normal termination.** A state whose emulator run
+    fails is parked in `errored`, not `deadended`, and counted under
+    `run_error`.
+11. **No production `.unwrap()`** on guest-dependent paths.
 
 ## Testing
 

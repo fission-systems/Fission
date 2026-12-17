@@ -15,32 +15,7 @@ fn manual_state(step: u64, pc: u64) -> SimState {
     SimState::new(step, pc, MachineState::new())
 }
 
-#[test]
-fn length_limiter_parks_long_paths() {
-    let mut stashes = HashMap::new();
-    let mut short = manual_state(10, 0x1000);
-    short.history.branch_pcs.push(1);
-    let long = manual_state(11, 0x1000);
-    stashes.insert("active".to_string(), vec![short, long]);
-    LengthLimiter::new(10).step(&mut stashes);
-    assert_eq!(stashes["active"].len(), 1);
-    assert_eq!(stashes["length_limited"].len(), 1);
-}
-
-#[test]
-fn loop_seer_parks_a_hot_branch() {
-    let mut stashes = HashMap::new();
-    let mut hot = manual_state(5, 0x1000);
-    hot.history.branch_pcs = vec![0x400, 0x400, 0x400];
-    let cold = manual_state(5, 0x2000);
-    stashes.insert("active".to_string(), vec![hot, cold]);
-    LoopSeer::new(2).step(&mut stashes);
-    assert_eq!(stashes["active"].len(), 1);
-    assert_eq!(stashes["spinning"].len(), 1);
-}
-
-#[test]
-fn state_merger_and_veritesting_merge_identical_checkpoints() {
+fn fixture_emulator() -> Emulator {
     let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../fission-emulator/fixtures/x64_concolic_branch_sys.elf");
     let binary = fission_loader::loader::LoadedBinary::from_file(&fixture).expect("fixture");
@@ -63,18 +38,60 @@ fn state_merger_and_veritesting_merge_identical_checkpoints() {
     let mut emu =
         Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new())).expect("emulator");
     emu.apply_linux_image(info).expect("image");
+    emu
+}
 
+#[test]
+fn length_limiter_parks_long_paths_and_exposes_hard_budget() {
+    let mut stashes = HashMap::new();
+    let short = manual_state(9, 0x1000);
+    let long = manual_state(10, 0x1000);
+    let mut limiter = LengthLimiter::new(10);
+    assert_eq!(limiter.max_path_instructions(), Some(10));
+    stashes.insert("active".to_string(), vec![short, long]);
+    limiter.step(&mut stashes);
+    assert_eq!(stashes["active"].len(), 1);
+    assert_eq!(stashes["length_limited"].len(), 1);
+}
+
+#[test]
+fn loop_seer_parks_a_hot_branch() {
+    let mut stashes = HashMap::new();
+    let mut hot = manual_state(5, 0x1000);
+    hot.history.branch_pcs = vec![0x400, 0x400, 0x400];
+    let cold = manual_state(5, 0x2000);
+    stashes.insert("active".to_string(), vec![hot, cold]);
+    LoopSeer::new(2).step(&mut stashes);
+    assert_eq!(stashes["active"].len(), 1);
+    assert_eq!(stashes["spinning"].len(), 1);
+}
+
+#[test]
+fn state_merger_requires_full_guest_state_equality_bounds_veritesting_and_invalidates_history() {
+    let mut emu = fixture_emulator();
     let base = SimState::capture_from_emulator(&emu).expect("capture");
     let mut left = base.clone();
     let mut right = base.clone();
     let var_a = fission_solver::SymExpr::new_var("left", 8);
     let var_b = fission_solver::SymExpr::new_var("right", 8);
     left.history.constraints.push(var_a);
+    left.history.branch_pcs = vec![0x400, 0x400];
     right.history.constraints.push(var_b);
+    right.history.branch_pcs = vec![0x400];
+
+    // A full guest-state difference (VFS policy) refuses the merge.
+    let mut differing = right.clone();
+    differing
+        .path_state
+        .as_mut()
+        .expect("checkpoint")
+        .vfs
+        .host_files = fission_emulator::os::vfs::HostFiles::Deny;
+    assert!(left.merge_identical(&differing, &emu).is_none());
 
     let mut stashes = HashMap::new();
     stashes.insert("active".to_string(), vec![left.clone(), right.clone()]);
-    StateMerger.step(&mut stashes);
+    StateMerger.step_with_emulator(&mut emu, &mut stashes);
     assert_eq!(stashes["active"].len(), 1);
     let merged = &stashes["active"][0];
     assert_eq!(merged.history.constraints.len(), 1);
@@ -82,15 +99,32 @@ fn state_merger_and_veritesting_merge_identical_checkpoints() {
         merged.history.constraints[0],
         fission_solver::SymExpr::Or(..)
     ));
+    assert!(!merged.history.branch_history_valid);
+    assert!(merged.history.branch_pcs.is_empty());
 
-    let mut stashes = HashMap::new();
-    stashes.insert("active".to_string(), vec![left, right]);
-    Veritesting::new(4).step(&mut stashes);
-    assert_eq!(stashes["active"].len(), 1);
-    assert!(matches!(
-        stashes["active"][0].history.constraints[0],
-        fission_solver::SymExpr::Or(..)
-    ));
+    // LoopSeer does not interpret an invalid merged history as a loop.
+    let mut loop_stashes = HashMap::new();
+    loop_stashes.insert("active".to_string(), vec![merged.clone()]);
+    LoopSeer::new(1).step(&mut loop_stashes);
+    assert_eq!(loop_stashes["active"].len(), 1);
+    assert!(!loop_stashes.contains_key("spinning"));
+
+    // Veritesting bounds its merge rounds by max_steps.
+    let mut veritesting = Veritesting::new(1);
+    let mut veritesting_stashes = HashMap::new();
+    veritesting_stashes.insert("active".to_string(), vec![left.clone(), right.clone()]);
+    veritesting.step_with_emulator(&mut emu, &mut veritesting_stashes);
+    assert_eq!(veritesting_stashes["active"].len(), 1);
+    assert_eq!(veritesting.rounds_used(), 1);
+    let mut veritesting_stashes = HashMap::new();
+    veritesting_stashes.insert("active".to_string(), vec![left, right]);
+    veritesting.step_with_emulator(&mut emu, &mut veritesting_stashes);
+    assert_eq!(
+        veritesting_stashes["active"].len(),
+        2,
+        "max_steps=1 must not merge on a second round"
+    );
+    assert_eq!(veritesting.rounds_used(), 1);
 }
 
 #[test]

@@ -604,6 +604,14 @@
             "omitted": {
               "type": "integer"
             },
+            "unverified": {
+              "description": "Forced-PC forks parked because solver-model replay could not verify them.",
+              "type": "array",
+              "items": {
+                "description": "Same shape as `found` elements.",
+                "type": "object"
+              }
+            },
             "reasons": {
               "description": "Outcome/failure reason counters observed by the exploration manager.",
               "type": "object",

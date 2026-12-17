@@ -11,7 +11,7 @@ use fission_emulator::os::LinuxEnv;
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 use fission_sym::SimulationManager;
-use fission_sym::exploration::DirectedSearch;
+use fission_sym::exploration::{DirectedSearch, ExplorationTechnique, LengthLimiter};
 
 fn load_emu(stdin: &[u8], concolic_stop: bool) -> Result<Emulator> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -172,9 +172,43 @@ fn manager_forks_symbolic_indirect_targets() {
         .constraints
         .push(constraint);
     mgr.step().expect("step");
-    let mut pcs: Vec<u64> = mgr.stashes["active"].iter().map(|s| s.pc).collect();
+    // The target expression is not tied to a delimited input source, so the
+    // solver model cannot be replayed; both forks are parked as unverified
+    // instead of being explored or reported as found.
+    assert_eq!(mgr.stash_len("active"), 0, "{:?}", mgr.stashes);
+    let mut pcs: Vec<u64> = mgr.stashes["unverified"].iter().map(|s| s.pc).collect();
     pcs.sort_unstable();
     assert_eq!(pcs, vec![target_a, target_b], "{:?}", mgr.stashes);
+    let report = mgr.report(8);
+    assert!(report.found.is_empty());
+    assert_eq!(report.unverified.len(), 2);
+    assert_eq!(report.replay_successes, 0);
+    assert_eq!(report.replay_fallbacks, 2);
+    assert!(report.reasons.get("replay_fallback").copied().unwrap_or(0) >= 2);
+}
+
+#[test]
+fn length_limiter_enforces_a_hard_path_instruction_budget() {
+    let emu = load_emu(b"A", true).unwrap_or_else(|e| panic!("{e:#}"));
+    let mut mgr = SimulationManager::new(emu).with_max_steps(4);
+    let limiter = LengthLimiter::new(5);
+    assert_eq!(limiter.max_path_instructions(), Some(5));
+    mgr.use_technique(Box::new(limiter));
+    mgr.explore().unwrap_or_else(|e| panic!("explore: {e:#}"));
+    assert_eq!(mgr.stash_len("found"), 0);
+    let limited = mgr
+        .stashes
+        .get("length_limited")
+        .cloned()
+        .unwrap_or_default();
+    assert!(!limited.is_empty(), "{:?}", mgr.stashes);
+    for state in &limited {
+        assert!(
+            state.step_index <= 5,
+            "state ran past the hard budget: {}",
+            state.step_index
+        );
+    }
 }
 
 /// Verify SimState snapshots and isolates VFS and stdin_buffer.

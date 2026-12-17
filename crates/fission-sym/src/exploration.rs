@@ -14,6 +14,22 @@ pub trait ExplorationTechnique: Send + Sync {
     /// Can move states between stashes.
     fn step(&mut self, stashes: &mut HashMap<String, Vec<SimState>>);
 
+    /// Emulator-aware hook used by `SimulationManager`; techniques that need
+    /// to compare full guest state override this instead of `step`.
+    fn step_with_emulator(
+        &mut self,
+        _emu: &mut fission_emulator::core::Emulator,
+        stashes: &mut HashMap<String, Vec<SimState>>,
+    ) {
+        self.step(stashes);
+    }
+
+    /// Optional hard per-path instruction budget the manager enforces while
+    /// running states (absolute guest instruction count along the path).
+    fn max_path_instructions(&self) -> Option<u64> {
+        None
+    }
+
     /// Returns true if the exploration goal is achieved.
     fn is_complete(&self, _stashes: &HashMap<String, Vec<SimState>>) -> bool {
         false
@@ -169,23 +185,29 @@ impl LengthLimiter {
 
 impl ExplorationTechnique for LengthLimiter {
     fn step(&mut self, stashes: &mut HashMap<String, Vec<SimState>>) {
-        let active = stashes.remove("active").unwrap_or_default();
-        let mut kept = Vec::new();
         let mut limited = Vec::new();
-        for state in active {
-            if state.step_index > self.max_length {
-                limited.push(state);
-            } else {
-                kept.push(state);
+        for stash in ["active", "deadended"] {
+            let states = stashes.remove(stash).unwrap_or_default();
+            let mut kept = Vec::new();
+            for state in states {
+                if state.step_index >= self.max_length {
+                    limited.push(state);
+                } else {
+                    kept.push(state);
+                }
             }
+            stashes.insert(stash.to_string(), kept);
         }
-        stashes.insert("active".to_string(), kept);
         if !limited.is_empty() {
             stashes
                 .entry("length_limited".to_string())
                 .or_default()
                 .extend(limited);
         }
+    }
+
+    fn max_path_instructions(&self) -> Option<u64> {
+        Some(self.max_length)
     }
 }
 
@@ -210,6 +232,10 @@ impl ExplorationTechnique for LoopSeer {
         let mut kept = Vec::new();
         let mut spinning = Vec::new();
         for state in active {
+            if !state.history.branch_history_valid {
+                kept.push(state);
+                continue;
+            }
             let mut counts: HashMap<u64, usize> = HashMap::new();
             let trips = state.history.branch_pcs.iter().any(|pc| {
                 let count = counts.entry(*pc).or_insert(0);
@@ -242,7 +268,10 @@ impl ExplorationTechnique for LoopSeer {
     }
 }
 
-fn merge_identical_states(stashes: &mut HashMap<String, Vec<SimState>>) -> usize {
+fn merge_identical_states(
+    emu: &mut fission_emulator::core::Emulator,
+    stashes: &mut HashMap<String, Vec<SimState>>,
+) -> usize {
     let Some(active) = stashes.get_mut("active") else {
         return 0;
     };
@@ -251,7 +280,7 @@ fn merge_identical_states(stashes: &mut HashMap<String, Vec<SimState>>) -> usize
     for state in active.drain(..) {
         let mut merged = false;
         for existing in merged_states.iter_mut() {
-            if let Some(combined) = existing.merge_identical(&state) {
+            if let Some(combined) = existing.merge_identical(&state, emu) {
                 *existing = combined;
                 merges += 1;
                 merged = true;
@@ -271,29 +300,54 @@ fn merge_identical_states(stashes: &mut HashMap<String, Vec<SimState>>) -> usize
 pub struct StateMerger;
 
 impl ExplorationTechnique for StateMerger {
-    fn step(&mut self, stashes: &mut HashMap<String, Vec<SimState>>) {
-        merge_identical_states(stashes);
+    fn step(&mut self, _stashes: &mut HashMap<String, Vec<SimState>>) {}
+
+    fn step_with_emulator(
+        &mut self,
+        emu: &mut fission_emulator::core::Emulator,
+        stashes: &mut HashMap<String, Vec<SimState>>,
+    ) {
+        merge_identical_states(emu, stashes);
     }
 }
 
-/// Minimal veritesting: eagerly merge reconverged states with identical
-/// concrete checkpoints (the static-region discovery of full veritesting is
-/// left to a later step). `max_steps` is retained as a compatibility bound
-/// for callers constructing the angr-style technique.
+/// Experimental bounded eager-merge technique, not full static veritesting.
+///
+/// It merges reconverged states only when their complete guest checkpoints
+/// compare equal, and attempts at most `max_steps` merge rounds; once those
+/// rounds are spent it stops merging. Static-region discovery and
+/// postdominator-based meriting of veritesting are not implemented.
 pub struct Veritesting {
     pub max_steps: u64,
+    rounds: u64,
 }
 
 impl Veritesting {
     pub fn new(max_steps: u64) -> Self {
-        Self { max_steps }
+        Self {
+            max_steps,
+            rounds: 0,
+        }
+    }
+
+    pub fn rounds_used(&self) -> u64 {
+        self.rounds
     }
 }
 
 impl ExplorationTechnique for Veritesting {
-    fn step(&mut self, stashes: &mut HashMap<String, Vec<SimState>>) {
-        let _ = self.max_steps;
-        merge_identical_states(stashes);
+    fn step(&mut self, _stashes: &mut HashMap<String, Vec<SimState>>) {}
+
+    fn step_with_emulator(
+        &mut self,
+        emu: &mut fission_emulator::core::Emulator,
+        stashes: &mut HashMap<String, Vec<SimState>>,
+    ) {
+        if self.rounds >= self.max_steps {
+            return;
+        }
+        self.rounds = self.rounds.saturating_add(1);
+        merge_identical_states(emu, stashes);
     }
 }
 

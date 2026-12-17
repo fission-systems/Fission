@@ -267,8 +267,10 @@ pub struct SimulationManager {
 - `SimulationManager` solves each feasible fork and replays it from the
   pre-step checkpoint with the solver model's input bytes installed (shadow is
   preserved and Linux/Windows read paths apply replay overrides). If replay
-  does not stop at the same branch side/target, it falls back to the forced-PC
-  fork and records the fallback in `replay_fallbacks`/`reasons`.
+  does not stop at the same branch side/target, the forced-PC state is marked
+  unverified, parked in `unverified`, and never explored or reported as
+  `found`; `replay_fallbacks`/`reasons` count the event. Emulator run errors
+  are parked in `errored`, not `deadended`.
 - `SymbolicAddressPolicy` (default `Concretize { max_targets: 16 }`) handles
   symbolic LOAD/STORE addresses by enumerating bounded solver candidates and
   building ITE memory expressions; too many candidates fall back to the
@@ -282,6 +284,8 @@ pub struct SimulationManager {
 - Symbolic semantics still live in `fission-emulator`: operations not wired
   into `interp.rs`/`shadow_ops.rs` propagate concretely, and most HLE calls
   other than the ones above remain concrete. Full static veritesting and
-  disk-backed state spilling are not implemented; `Veritesting` merges
-  identical concrete checkpoints and `Spiller` is an in-memory active-state
-  cap.
+  disk-backed state spilling are not implemented: `StateMerger` merges only
+  states whose complete guest checkpoints compare equal (invalidating linear
+  branch history), `Veritesting` is a bounded eager-merge experiment whose
+  `max_steps` bounds merge rounds, `LengthLimiter` enforces a hard per-path
+  instruction budget, and `Spiller` is an in-memory active-state cap.
