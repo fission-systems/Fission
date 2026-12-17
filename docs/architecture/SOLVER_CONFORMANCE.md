@@ -1020,41 +1020,56 @@ gap covers, not by effort.
 - Adaptive lowering (`src/aig.rs`) turns cached known bits/ranges into smaller
   circuits for pure 1..=64-bit bitvectors only; wide (>64), FP and array terms
   keep the plain fallback and leave adaptive counters untouched. The default-on
-  pass (`AigManager::set_adaptive_lowering_enabled` accepts a change only on a
-  pristine manager and returns false once populated, keeping direct
-  `BvTheorySolver` AIG/CNF/model state consistent; `Solver::
-  with_adaptive_lowering_enabled` / `set_adaptive_lowering_enabled` construct
-  directly or rebuild) performs:
-  known-bit output substitution (fixed bits become constants and known sum
-  bits skip mux/adder gates), effective-width Add/Sub/Mul (Add stops at
-  `max(effective widths)+1`, Sub computes the low effective span and fills the
-  tail with one borrow literal, Mul truncates to the sum of effective widths),
-  carry-chain pruning (folded constant operand cases and a majority carry step
-  when an output bit is known), comparator narrowing (equal high literals are
-  dropped, differing constant high bits decide the result, signed equal signs
-  compare only lower bits unsigned), and constant multiplication (zero/one/
-  powers of two, `(2^k - 1) * a` -> `(a << k) - a`, cheaper negative complement,
-  and set-bit partial sums; the affine pilot's constant scaling uses the same
-  helper). All choices preserve sort/width; every ON/OFF miter and solver test
-  is UNSAT/agrees, including alias-cache-off and assumption-only lifecycles.
-  Tests cover random 2/3/4/8-bit terms in both affine modes, exhaustive
-  1..=4-bit shapes, 8/16/32/64-bit boundaries, wide fallback, targeted
-  reduction/metrics, original-assertion model evaluation, a 16-combination
-  adaptive/affine/known-bits/range matrix checked by an independent concrete
-  AST interpreter, and 64-bit dense constant multiplication/complement
-  boundaries. Direct `BvTheorySolver` use rejects post-CNF mode changes; the
-  `FISSION_DIFF_ADAPTIVE=0` differential switch covers the plain mode. On the 16-bit
-  `x * 255` query the adaptive circuit lowered to 172 AIG/CNF variables and 420
-  clauses vs 655 and 1,869 off; a masked 8-bit comparator lowered to 29
-  nodes/21 variables/39 clauses vs 39/31/69. `adaptive_lowering_on_16bit` p50
-  was 7.46-7.50 us vs 24.96-25.04 us off (about 3.3x faster), with 49 allocs/
-  19,334 bytes per lowering vs 65 allocs/58,518 bytes; `adaptive_solver_on_16bit`
-  p50 was 22.8-23.2 us vs 115.2-116.9 us off across runs (about 5x faster).
-  General tiny SAT/UNSAT/simplifiable cases stayed within a few percent around
-  the earlier baseline; benchmark-process max RSS was about 6.05 MB. The z3
-  differential reports 0 disagreements across 500 random, 300 mixed-width, 150
-  array, 5,710 sat/1,194 unsat incremental, and 200 wide cases (199 agree, 1
-  conflict-budget give-up).
+  pass performs known-bit output substitution, effective-width Add/Sub/Mul,
+  constant-bit carry-chain pruning, comparator narrowing, constant
+  multiplication, range-aware non-constant multiplication and constant-divisor
+  division specialization. Range-aware `Mul` scans only non-`FALSE` bit
+  positions, uses the sparser operand as outer rows, skips zero rows/inner terms
+  and adds rows at a dynamic effective span (16-bit masked 8x8: 64 candidate
+  pairs vs 136). Constant multiplication chooses among shift-add, Mersenne
+  `(a << k) - a` and negative-complement strategies by a static
+  `CircuitCost { and_gates, carry_depth, alloc_bits }` score. Constant-divisor
+  `Udiv`/`Urem` (and its use inside signed division's magnitude core)
+  specializes zero, one, power-of-two shift/mask and arbitrary constants with a
+  reduced remainder width and effective dividend width, preserving SMT-LIB
+  truncation/remainder/modulus/zero-divisor semantics. Demand-driven lowering
+  activates only for pure expressions containing an Extract/shift: top-down
+  demand masks lower only requested bits (skipping undemanded sum gates while
+  carries propagate), keep full `dag_lowered` vectors distinct from partial
+  `PartialLoweredEntry { bits: Vec<Option<AigLit>> }`/`dag_partial` entries,
+  merge later demanded bits and promote to full only when complete. All choices
+  preserve sort/width; ON/OFF miters, solver tests, alias-cache-off and
+  assumption-only lifecycles agree. `AigManager::set_adaptive_lowering_enabled`
+  accepts a change only on a pristine manager and returns false once populated
+  (`#[doc(hidden)] set_adaptive_lowering_enabled_for_tests` is the miter hook);
+  direct `BvTheorySolver` use therefore rejects post-CNF mode changes and
+  `Solver` constructors/setters rebuild. Tests cover random 2/3/4/8-bit terms
+  in both affine modes, exhaustive 1..=4-bit shapes, 8/16/32/64-bit
+  boundaries, exhaustive constant-divisor and signed division boundaries,
+  random demand-driven extracts and partial-cache completion, wide fallback,
+  targeted reduction/metrics, original-assertion model evaluation, a
+  16-combination adaptive/affine/known-bits/range matrix checked by an
+  independent concrete AST interpreter, and 64-bit dense constant
+  multiplication/complement boundaries. On the 16-bit `x * 255` query the
+  adaptive circuit lowered to 172 AIG/CNF variables and 420 clauses vs 655 and
+  1,869 off; a masked 8-bit comparator lowered to 29 nodes/21 variables/39
+  clauses vs 39/31/69. `adaptive_lowering_on_16bit` p50 was 7.50-7.58 us vs
+  24.88-25.25 us off (about 3.3x faster), with 49 allocs/19,334 bytes per
+  lowering vs 65 allocs/58,518 bytes; `adaptive_solver_on_16bit` p50 was
+  23.1-24.1 us vs 116.3-121.5 us off across runs (about 5x faster). P1
+  benchmarks: 16-bit `Udiv(x, 10)` lowered to 388 nodes/vars and 1,068 clauses
+  vs 883/883/2,553, p50 15.3-15.6 us vs 31.9-32.4 us (about 2.1x), solver
+  71.9-73.4 us vs 168.5-173.5 us (about 2.3x), with 83 allocs/33,194 bytes vs
+  84/60,146; extracted-low-byte `Add(x, y)` demand lowering produced 91
+  nodes/75 vars/177 clauses vs 147/147/345, p50 5.63-5.67 us vs 7.33-7.38 us
+  (about 1.3x), solver 19.2-19.5 us vs 31.1-31.9 us (about 1.6x), and 64
+  allocs/14,156 bytes vs 51/19,778; 32-bit masked `Mul` took 18.0-18.2 us vs
+  24.4-24.5 us off. General tiny SAT/UNSAT/simplifiable cases stayed within a
+  few percent around the earlier baseline; benchmark-process max RSS was about
+  5.82-5.87 MB. The z3 differential reports 0 disagreements across 500 random,
+  300 mixed-width, 150 array, 5,710 sat/1,194 unsat incremental, and 200 wide
+  cases (199 agree, 1 conflict-budget give-up); `FISSION_DIFF_ADAPTIVE=0` runs
+  the same differential with adaptive lowering off.
 - No tactic pipeline equivalent to z3's simplifier, no word-level rewriting
   beyond that local pass and lowering, no change to the remaining 512-bit/2M-AIG
   caps, and no parallel or cube-and-conquer search; speed against z3 has not

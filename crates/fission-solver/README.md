@@ -20,15 +20,19 @@ operation without a circuit makes the answer `Unknown`, widths are bits.
   (`validate`).
 
 Lower layers are public modules: `aig` (`AigManager`, including default-on
-adaptive lowering for pure 1..=64-bit bitvectors with
+adaptive lowering for pure 1..=64-bit bitvectors with effective-width
+arithmetic, range-aware multiplication, constant-division specialization and
+demand-driven partial-bit caches, toggled with
 `set_adaptive_lowering_enabled`), `known_bits` (context-independent
 known-zero/known-one analysis through 512 bits), `range` (context-independent
 modular ranges for 1..=64-bit bitvectors), `cnf`, `sat` (`SatSolver`), `theory`
 (bit-vector and array), `simd`, `oracle` (memory-oracle identity and scope),
 `preprocess` (opt-in BV pin substitution), `smtlib` (printer, `parse_script`)
 and `record` (`FISSION_SOLVER_RECORD=<dir>` writes every query a process asks
-as SMT-LIB). `Solver::with_adaptive_lowering_enabled` and
-`set_adaptive_lowering_enabled` rebuild the backend in either mode.
+as SMT-LIB). `Solver::with_adaptive_lowering_enabled` constructs directly in
+either mode and `Solver::set_adaptive_lowering_enabled` rebuilds the backend;
+`AigManager::set_adaptive_lowering_enabled` accepts a change only while
+pristine.
 
 Used by `fission-emulator` (symbolic execution), `fission-dir` (`verify`
 equivalence queries), `fission-quotient` and `fission-causal`.

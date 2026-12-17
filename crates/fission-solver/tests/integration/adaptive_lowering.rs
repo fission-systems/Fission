@@ -61,7 +61,7 @@ fn term(rng: &mut Rng, vars: &dyn Fn(u32, usize) -> SymExpr, width: u32, depth: 
         term(rng, vars, w, depth - 1)
     };
     let sub = |rng: &mut Rng| term(rng, vars, width, depth - 1);
-    match rng.below(15) {
+    match rng.below(17) {
         0..=2 => leaf(rng),
         3 => SymExpr::Add(b(sub(rng)), b(operand(rng))),
         4 => SymExpr::Sub(b(sub(rng)), b(operand(rng))),
@@ -137,6 +137,24 @@ fn term(rng: &mut Rng, vars: &dyn Fn(u32, usize) -> SymExpr, width: u32, depth: 
                 cond: b(cond),
                 t: b(c(1, width)),
                 f: b(c(0, width)),
+            }
+        }
+        15 => {
+            let left = sub(rng);
+            let right = sub(rng);
+            if rng.below(2) == 0 {
+                SymExpr::Udiv(b(left), b(right))
+            } else {
+                SymExpr::Urem(b(left), b(right))
+            }
+        }
+        16 => {
+            let left = sub(rng);
+            let right = sub(rng);
+            match rng.below(3) {
+                0 => SymExpr::Sdiv(b(left), b(right)),
+                1 => SymExpr::Srem(b(left), b(right)),
+                _ => SymExpr::Smod(b(left), b(right)),
             }
         }
         _ => leaf(rng),
@@ -247,6 +265,31 @@ fn adaptive_lowering_reduces_targeted_circuits() {
     let (on_nodes, on_vars, on_clauses, on_stats) = metrics(&constant_mul, true, false);
     let (off_nodes, off_vars, off_clauses, _) = metrics(&constant_mul, false, false);
     assert!(on_stats.constant_multiplications > 0, "{on_stats:?}");
+    assert!(on_stats.cost_model_decisions > 0, "{on_stats:?}");
+    assert!(on_nodes < off_nodes, "{on_nodes} vs {off_nodes}");
+    assert!(on_vars < off_vars, "{on_vars} vs {off_vars}");
+    assert!(on_clauses < off_clauses, "{on_clauses} vs {off_clauses}");
+
+    let range_aware_mul = SymExpr::Mul(
+        b(SymExpr::And(b(x16.clone()), b(c(0x00ff, 16)))),
+        b(SymExpr::And(b(y16.clone()), b(c(0x00ff, 16)))),
+    );
+    let (_, _, _, on_stats) = metrics(&range_aware_mul, true, true);
+    assert!(on_stats.range_aware_multiplications > 0, "{on_stats:?}");
+    assert!(on_stats.skipped_partial_products > 0, "{on_stats:?}");
+    let mut aig = AigManager::new();
+    let adaptive = aig.lower_expr(&range_aware_mul);
+    aig.set_adaptive_lowering_enabled_for_tests(false);
+    let plain = aig.lower_expr(&range_aware_mul);
+    assert!(!can_differ(&mut aig, &adaptive, &plain));
+
+    let division = SymExpr::Eq(
+        b(SymExpr::Udiv(b(x16.clone()), b(c(10, 16)))),
+        b(y16.clone()),
+    );
+    let (on_nodes, on_vars, on_clauses, on_stats) = metrics(&division, true, true);
+    let (off_nodes, off_vars, off_clauses, _) = metrics(&division, false, true);
+    assert!(on_stats.constant_divisions > 0, "{on_stats:?}");
     assert!(on_nodes < off_nodes, "{on_nodes} vs {off_nodes}");
     assert!(on_vars < off_vars, "{on_vars} vs {off_vars}");
     assert!(on_clauses < off_clauses, "{on_clauses} vs {off_clauses}");
@@ -864,4 +907,126 @@ fn adaptive_64bit_dense_constant_multiplication_matches_concrete_interpreter() {
             assert_implication_sat(&conjunction, adaptive, affine, true, true);
         }
     }
+}
+
+fn check_adaptive_vs_plain(expr: &SymExpr) {
+    let mut aig = AigManager::new();
+    let adaptive = aig.lower_expr(expr);
+    assert!(aig.unsupported().is_empty(), "{expr:?}");
+    aig.set_adaptive_lowering_enabled_for_tests(false);
+    let plain = aig.lower_expr(expr);
+    assert!(
+        !can_differ(&mut aig, &adaptive, &plain),
+        "adaptive lowering changed {expr:?}"
+    );
+}
+
+#[test]
+fn adaptive_constant_division_is_exact_and_smaller() {
+    for width in 1..=4u32 {
+        let x = SymExpr::new_var(&format!("dvx{width}"), width);
+        let max = mask(width);
+        let divisors: Vec<u64> = if width <= 3 {
+            (0..=max).collect()
+        } else {
+            vec![0, 1, 2, 3, 4, 7, 8, max]
+        };
+        for divisor in divisors {
+            let factor = c(divisor, width);
+            for expr in [
+                SymExpr::Udiv(b(x.clone()), b(factor.clone())),
+                SymExpr::Urem(b(x.clone()), b(factor.clone())),
+                SymExpr::Sdiv(b(x.clone()), b(factor.clone())),
+                SymExpr::Srem(b(x.clone()), b(factor.clone())),
+                SymExpr::Smod(b(x.clone()), b(factor)),
+            ] {
+                check_adaptive_vs_plain(&expr);
+            }
+        }
+    }
+    let x = SymExpr::new_var("dvx16", 16);
+    for divisor in [0u64, 1, 2, 3, 10, 255, 0x7fff, 0xffff] {
+        let factor = c(divisor, 16);
+        for expr in [
+            SymExpr::Udiv(b(x.clone()), b(factor.clone())),
+            SymExpr::Urem(b(x.clone()), b(factor.clone())),
+            SymExpr::Sdiv(b(x.clone()), b(factor.clone())),
+            SymExpr::Srem(b(x.clone()), b(factor)),
+        ] {
+            check_adaptive_vs_plain(&expr);
+        }
+    }
+}
+
+#[test]
+fn demand_driven_lowering_omits_unrequested_bits_and_preserves_semantics() {
+    let x = SymExpr::new_var("dmx", 16);
+    let y = SymExpr::new_var("dmy", 16);
+    let sum = SymExpr::Add(b(x.clone()), b(y.clone()));
+    let low = SymExpr::Extract {
+        expr: b(sum.clone()),
+        lsb: 0,
+        size: 8,
+    };
+    let (on_nodes, on_vars, on_clauses, on_stats) = metrics(&low, true, true);
+    let (off_nodes, off_vars, off_clauses, _) = metrics(&low, false, true);
+    assert!(on_stats.partial_lowerings > 0, "{on_stats:?}");
+    assert!(on_stats.omitted_output_bits > 0, "{on_stats:?}");
+    assert!(on_nodes < off_nodes, "{on_nodes} vs {off_nodes}");
+    assert!(on_vars < off_vars, "{on_vars} vs {off_vars}");
+    assert!(on_clauses < off_clauses, "{on_clauses} vs {off_clauses}");
+    check_adaptive_vs_plain(&low);
+
+    let shifted = SymExpr::Shl(b(SymExpr::Add(b(x.clone()), b(y.clone()))), b(c(1, 16)));
+    let (_, _, _, shift_stats) = metrics(&shifted, true, true);
+    assert!(shift_stats.partial_lowerings > 0, "{shift_stats:?}");
+    check_adaptive_vs_plain(&shifted);
+
+    let high = SymExpr::Extract {
+        expr: b(sum),
+        lsb: 8,
+        size: 8,
+    };
+    check_adaptive_vs_plain(&high);
+}
+
+#[test]
+fn demand_driven_lowering_matches_plain_on_random_extracts() {
+    let mut rng = Rng(0xD3A4_D000_0000_0001);
+    let vars: Vec<Vec<SymExpr>> = (0..=8u32)
+        .map(|w| {
+            let width = w.max(1);
+            ["x", "y", "z"]
+                .iter()
+                .map(|n| SymExpr::new_var(&format!("{n}{width}"), width))
+                .collect()
+        })
+        .collect();
+    let mut partial = 0u64;
+    let mut omitted = 0u64;
+    for _ in 0..100 {
+        let width = [4u32, 8][rng.below(2) as usize];
+        let depth = 1 + rng.below(2) as u32;
+        let inner = term(&mut rng, &|w, i| vars[w as usize][i].clone(), width, depth);
+        let size = 1 + rng.below(u64::from(width)) as u32;
+        let lsb = rng.below(u64::from(width - size + 1)) as u32;
+        let expr = SymExpr::Extract {
+            expr: b(inner),
+            lsb,
+            size,
+        };
+        let mut aig = AigManager::new();
+        let adaptive = aig.lower_expr(&expr);
+        let stats = aig.lowering_stats();
+        partial += stats.partial_lowerings;
+        omitted += stats.omitted_output_bits;
+        aig.set_adaptive_lowering_enabled_for_tests(false);
+        let plain = aig.lower_expr(&expr);
+        assert!(
+            !can_differ(&mut aig, &adaptive, &plain),
+            "demand lowering changed {expr:?}"
+        );
+    }
+    assert!(partial > 0, "demand lowering never produced a partial node");
+    assert!(omitted > 0, "demand lowering never omitted a bit");
 }

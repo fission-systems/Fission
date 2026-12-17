@@ -33,6 +33,55 @@ const MAX_AFFINE_TERMS: usize = 32;
 /// Maximum AST/DAG operations inspected while assembling a [`ModularAffineForm`].
 const MAX_AFFINE_OPS: usize = 256;
 
+/// Static circuit cost used by adaptive lowering to choose between candidate
+/// implementations before materializing gates. It estimates AND gates, carry
+/// depth and temporary bit allocations; lower is better.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CircuitCost {
+    and_gates: u64,
+    carry_depth: u32,
+    alloc_bits: u64,
+}
+
+impl CircuitCost {
+    const fn new(and_gates: u64, carry_depth: u32, alloc_bits: u64) -> Self {
+        Self {
+            and_gates,
+            carry_depth,
+            alloc_bits,
+        }
+    }
+
+    fn score(self) -> u64 {
+        self.and_gates
+            .saturating_mul(4)
+            .saturating_add(u64::from(self.carry_depth).saturating_mul(2))
+            .saturating_add(self.alloc_bits / 64)
+    }
+
+    fn better_than(self, other: Self) -> bool {
+        (
+            self.score(),
+            self.and_gates,
+            self.carry_depth,
+            self.alloc_bits,
+        ) < (
+            other.score(),
+            other.and_gates,
+            other.carry_depth,
+            other.alloc_bits,
+        )
+    }
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            and_gates: self.and_gates.saturating_add(other.and_gates),
+            carry_depth: self.carry_depth.saturating_add(other.carry_depth),
+            alloc_bits: self.alloc_bits.saturating_add(other.alloc_bits),
+        }
+    }
+}
+
 /// Which pre-SAT lowering resource bound was reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoweringBudgetKind {
@@ -117,6 +166,18 @@ pub struct LoweringStats {
     pub comparator_narrowings: u64,
     /// Multiplications specialized with a constant or effective-width operand.
     pub constant_multiplications: u64,
+    /// Non-constant multiplications that skipped known-zero partial products.
+    pub range_aware_multiplications: u64,
+    /// Partial-product candidate pairs skipped by range-aware multiplication.
+    pub skipped_partial_products: u64,
+    /// Divisions lowered with a constant-divisor specialization.
+    pub constant_divisions: u64,
+    /// Circuit-cost comparisons that selected a lowering strategy.
+    pub cost_model_decisions: u64,
+    /// Nodes lowered with a partial output-bit demand.
+    pub partial_lowerings: u64,
+    /// Output bits left unmaterialized by partial lowering cache entries.
+    pub omitted_output_bits: u64,
     /// Adaptive lowering decisions that reduced or substituted work.
     pub adaptive_lowering_hits: u64,
     /// Unique nodes whose sort/width was computed and memoized.
@@ -145,6 +206,14 @@ pub struct ModularAffineForm {
 #[derive(Debug, Clone)]
 struct LoweredDagEntry {
     bits: Vec<AigLit>,
+    unsupported: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct PartialLoweredEntry {
+    /// `Some` only for materialized output bit positions; a partial entry is
+    /// never treated as a complete lowered vector.
+    bits: Vec<Option<AigLit>>,
     unsupported: Vec<String>,
 }
 
@@ -223,8 +292,10 @@ pub struct AigManager {
     /// Query/manager-local persistent hash-consed expression DAG (never shared
     /// across solvers), canonicalized by the word-level rewrite rules.
     expr_dag: ExprDag,
-    /// Memoized AIG bit-vectors + unsupported notes keyed by [`DagNodeId`].
+    /// Memoized fully materialized AIG bit-vectors + unsupported notes keyed by [`DagNodeId`].
     dag_lowered: HashMap<DagNodeId, LoweredDagEntry>,
+    /// Partial-demand lowering cache; entries may leave output bits `None`.
+    dag_partial: HashMap<DagNodeId, PartialLoweredEntry>,
     /// Explicit resource budgets for traversal, interning, and AIG construction.
     budget: LoweringBudget,
     /// Cumulative instrumentation metrics for pre-SAT lowering.
@@ -276,6 +347,7 @@ impl AigManager {
             array_select_map: HashMap::new(),
             expr_dag: ExprDag::new(),
             dag_lowered: HashMap::new(),
+            dag_partial: HashMap::new(),
             budget: LoweringBudget::default(),
             stats: LoweringStats::default(),
             call_budget_exceeded: None,
@@ -296,6 +368,7 @@ impl AigManager {
             self.array_axioms_enabled = enabled;
             // Cached ArraySelect unsupported notes depend on whether axioms are attached.
             self.dag_lowered.clear();
+            self.dag_partial.clear();
         }
     }
 
@@ -369,6 +442,7 @@ impl AigManager {
             && self.expr_dag.len() == 0
             && self.expr_dag.alias_len() == 0
             && self.dag_lowered.is_empty()
+            && self.dag_partial.is_empty()
             && self.unsupported.is_empty()
             && self.note_log.is_empty()
             && self.last_cnf_node == 0
@@ -427,6 +501,7 @@ impl AigManager {
         if self.modular_affine_enabled != enabled {
             self.modular_affine_enabled = enabled;
             self.dag_lowered.clear();
+            self.dag_partial.clear();
         }
     }
 
@@ -461,6 +536,7 @@ impl AigManager {
         if self.adaptive_lowering_enabled != enabled {
             self.adaptive_lowering_enabled = enabled;
             self.dag_lowered.clear();
+            self.dag_partial.clear();
         }
     }
 
@@ -997,6 +1073,25 @@ impl AigManager {
         width: usize,
         known: Option<&KnownBits>,
     ) -> (Vec<AigLit>, AigLit) {
+        self.add_ripple_carry_adder_adaptive_masked(
+            a_bits,
+            b_bits,
+            cin,
+            width,
+            known,
+            full_bits_mask(width),
+        )
+    }
+
+    fn add_ripple_carry_adder_adaptive_masked(
+        &mut self,
+        a_bits: &[AigLit],
+        b_bits: &[AigLit],
+        cin: AigLit,
+        width: usize,
+        known: Option<&KnownBits>,
+        output_mask: u64,
+    ) -> (Vec<AigLit>, AigLit) {
         let mut sum_bits = Vec::with_capacity(width);
         let mut carry = cin;
         for index in 0..width {
@@ -1006,6 +1101,14 @@ impl AigManager {
             }
             let a = a_bits.get(index).copied().unwrap_or(AigLit::FALSE);
             let b = b_bits.get(index).copied().unwrap_or(AigLit::FALSE);
+            let demanded = (output_mask >> index) & 1 == 1;
+            if !demanded {
+                // The carry still propagates, but an undemanded sum gate is
+                // dead: compute only the majority transition.
+                carry = self.add_majority_adaptive(a, b, carry);
+                sum_bits.push(AigLit::FALSE);
+                continue;
+            }
             if let Some(fixed) = known.and_then(|bits| Self::adaptive_known_bit(bits, index)) {
                 carry = self.add_majority_adaptive(a, b, carry);
                 sum_bits.push(fixed);
@@ -1057,8 +1160,14 @@ impl AigManager {
                 ShiftKind::Left,
             );
         }
-        // Strength-reduce `(2^k - 1) * a` to `(a << k) - a`, including the
-        // all-ones case `(2^w - 1) * a == -a mod 2^w`.
+        enum ConstantMulStrategy {
+            ShiftAdd,
+            Mersenne(u32),
+            Complement(u64),
+        }
+        let mut best_cost = Self::constant_mul_shift_add_cost(value, width);
+        let mut strategy = ConstantMulStrategy::ShiftAdd;
+        let mut candidates = 1u64;
         if value.count_ones() > 2 {
             if let Some(shift) = value
                 .checked_add(1)
@@ -1066,19 +1175,41 @@ impl AigManager {
                 .map(|next| next.trailing_zeros())
                 .or_else(|| (value == mask).then_some(width as u32))
             {
+                if shift <= 64 {
+                    candidates += 1;
+                    let cost = Self::constant_mul_sub_cost(width);
+                    if cost.better_than(best_cost) {
+                        best_cost = cost;
+                        strategy = ConstantMulStrategy::Mersenne(shift);
+                    }
+                }
+            }
+        }
+        let modulus_complement = value.wrapping_neg() & mask;
+        if modulus_complement != 0 && modulus_complement.count_ones() < value.count_ones() {
+            candidates += 1;
+            let cost = Self::constant_mul_negate_cost(width)
+                .add(Self::constant_mul_best_cost(modulus_complement, width));
+            if cost.better_than(best_cost) {
+                strategy = ConstantMulStrategy::Complement(modulus_complement);
+            }
+        }
+        if candidates > 1 {
+            self.stats.cost_model_decisions += 1;
+        }
+        match strategy {
+            ConstantMulStrategy::Mersenne(shift) => {
                 let shifted = Self::shift_by_constant(&padded, u64::from(shift), ShiftKind::Left);
                 return self.sub_adaptive(&shifted, &padded, None);
             }
-        }
-        // If the two's-complement complement has fewer set bits, compute
-        // `-(a * (2^w - value))` instead.
-        let modulus_complement = value.wrapping_neg() & mask;
-        if modulus_complement != 0 && modulus_complement.count_ones() < value.count_ones() {
-            let inner = self.add_multiplier_by_constant(&padded, modulus_complement, width);
-            let inverted: Vec<AigLit> = inner.iter().map(|bit| bit.not()).collect();
-            return self
-                .add_ripple_carry_adder_adaptive(&inverted, &[], AigLit::TRUE, width, None)
-                .0;
+            ConstantMulStrategy::Complement(modulus_complement) => {
+                let inner = self.add_multiplier_by_constant(&padded, modulus_complement, width);
+                let inverted: Vec<AigLit> = inner.iter().map(|bit| bit.not()).collect();
+                return self
+                    .add_ripple_carry_adder_adaptive(&inverted, &[], AigLit::TRUE, width, None)
+                    .0;
+            }
+            ConstantMulStrategy::ShiftAdd => {}
         }
         let mut accumulator: Option<Vec<AigLit>> = None;
         let mut bits = value;
@@ -1097,25 +1228,185 @@ impl AigManager {
         accumulator.unwrap_or_else(|| vec![AigLit::FALSE; width])
     }
 
-    fn mul_adaptive(
+    fn constant_mul_shift_add_cost(value: u64, width: usize) -> CircuitCost {
+        let additions = u64::from(value.count_ones().saturating_sub(1));
+        let w = width as u64;
+        CircuitCost::new(
+            additions.saturating_mul(w).saturating_mul(7),
+            additions.saturating_mul(w).min(u64::from(u32::MAX)) as u32,
+            additions.saturating_mul(w),
+        )
+    }
+
+    fn constant_mul_negate_cost(width: usize) -> CircuitCost {
+        let w = width as u64;
+        CircuitCost::new(w.saturating_mul(7), w.min(u64::from(u32::MAX)) as u32, w)
+    }
+
+    fn constant_mul_sub_cost(width: usize) -> CircuitCost {
+        Self::constant_mul_negate_cost(width)
+    }
+
+    fn constant_mul_best_cost(value: u64, width: usize) -> CircuitCost {
+        let mask = if width >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << width) - 1
+        };
+        let value = value & mask;
+        if value == 0 || value == 1 || value.is_power_of_two() {
+            return CircuitCost::new(0, 0, width as u64);
+        }
+        let mut best = Self::constant_mul_shift_add_cost(value, width);
+        if value.count_ones() > 2 {
+            if let Some(shift) = value
+                .checked_add(1)
+                .filter(|next| next.is_power_of_two())
+                .map(|next| next.trailing_zeros())
+                .or_else(|| (value == mask).then_some(width as u32))
+            {
+                if shift <= 64 {
+                    let candidate = Self::constant_mul_sub_cost(width);
+                    if candidate.better_than(best) {
+                        best = candidate;
+                    }
+                }
+            }
+        }
+        let complement = value.wrapping_neg() & mask;
+        if complement != 0 && complement.count_ones() < value.count_ones() {
+            let candidate = Self::constant_mul_negate_cost(width)
+                .add(Self::constant_mul_best_cost(complement, width));
+            if candidate.better_than(best) {
+                best = candidate;
+            }
+        }
+        best
+    }
+
+    fn add_multiplier_sparse(
         &mut self,
         a_bits: &[AigLit],
         b_bits: &[AigLit],
-        _known: Option<&KnownBits>,
+        width: usize,
     ) -> Vec<AigLit> {
+        if width == 0 {
+            return Vec::new();
+        }
+        let a_active: Vec<usize> = (0..width)
+            .filter(|&i| a_bits.get(i).copied().unwrap_or(AigLit::FALSE) != AigLit::FALSE)
+            .collect();
+        let b_active: Vec<usize> = (0..width)
+            .filter(|&i| b_bits.get(i).copied().unwrap_or(AigLit::FALSE) != AigLit::FALSE)
+            .collect();
+        if a_active.is_empty() || b_active.is_empty() {
+            return vec![AigLit::FALSE; width];
+        }
+        let full_candidates = (width as u64).saturating_mul(width as u64 + 1) / 2;
+        let mut candidate_pairs = 0u64;
+        // Use the operand with fewer set/unknown bits as the outer row, so a
+        // sparse multiplier skips entire zero rows and inner zero terms.
+        let (outer_indices, outer_bits, inner_indices, inner_bits) =
+            if b_active.len() <= a_active.len() {
+                (&b_active, b_bits, &a_active, a_bits)
+            } else {
+                (&a_active, a_bits, &b_active, b_bits)
+            };
+        let mut product: Option<Vec<AigLit>> = None;
+        for &i in outer_indices {
+            if i >= width || self.call_budget_exceeded.is_some() {
+                continue;
+            }
+            let multiplier_bit = outer_bits.get(i).copied().unwrap_or(AigLit::FALSE);
+            if multiplier_bit == AigLit::FALSE {
+                continue;
+            }
+            let mut partial = vec![AigLit::FALSE; width];
+            let mut any_terms = false;
+            for &j in inner_indices {
+                let Some(position) = i.checked_add(j).filter(|&pos| pos < width) else {
+                    if j > width.saturating_sub(i) {
+                        break;
+                    }
+                    continue;
+                };
+                candidate_pairs += 1;
+                let inner_bit = inner_bits.get(j).copied().unwrap_or(AigLit::FALSE);
+                let term = self.add_and(inner_bit, multiplier_bit);
+                if term != AigLit::FALSE {
+                    partial[position] = term;
+                    any_terms = true;
+                }
+            }
+            if !any_terms {
+                continue;
+            }
+            product = Some(match product {
+                None => partial,
+                Some(previous) => self.add_product_row(&previous, &partial, width),
+            });
+        }
+        if candidate_pairs < full_candidates {
+            self.stats.range_aware_multiplications += 1;
+            self.stats.skipped_partial_products += full_candidates - candidate_pairs;
+            self.stats.adaptive_lowering_hits += 1;
+        }
+        product.unwrap_or_else(|| vec![AigLit::FALSE; width])
+    }
+
+    fn add_product_row(
+        &mut self,
+        product: &[AigLit],
+        partial: &[AigLit],
+        width: usize,
+    ) -> Vec<AigLit> {
+        let effective =
+            Self::effective_width_from_bits(product).max(Self::effective_width_from_bits(partial));
+        let needed = if effective == 0 {
+            0
+        } else {
+            effective.saturating_add(1).min(width)
+        };
+        if needed == 0 {
+            return vec![AigLit::FALSE; width];
+        }
+        let mut sum =
+            self.add_ripple_carry_adder(&product[..needed], &partial[..needed], AigLit::FALSE);
+        sum.resize(width, AigLit::FALSE);
+        sum
+    }
+
+    fn mul_adaptive(&mut self, a_bits: &[AigLit], b_bits: &[AigLit]) -> Vec<AigLit> {
         let width = a_bits.len().max(b_bits.len());
         if width == 0 {
             return Vec::new();
         }
-        if let Some(value) = Self::constant_value_from_bits(a_bits) {
+        let constant_case = if let Some(value) = Self::constant_value_from_bits(a_bits) {
+            Some((value, b_bits))
+        } else {
+            Self::constant_value_from_bits(b_bits).map(|value| (value, a_bits))
+        };
+        if let Some((value, operand)) = constant_case {
             self.stats.constant_multiplications += 1;
             self.stats.adaptive_lowering_hits += 1;
-            return self.add_multiplier_by_constant(b_bits, value, width);
-        }
-        if let Some(value) = Self::constant_value_from_bits(b_bits) {
-            self.stats.constant_multiplications += 1;
-            self.stats.adaptive_lowering_hits += 1;
-            return self.add_multiplier_by_constant(a_bits, value, width);
+            let mask = if width >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << width) - 1
+            };
+            let value = value & mask;
+            let effective_operand = Self::effective_width_from_bits(operand);
+            if value == 0 || effective_operand == 0 {
+                return vec![AigLit::FALSE; width];
+            }
+            let constant_width = 64 - value.leading_zeros() as usize;
+            let needed = effective_operand.saturating_add(constant_width).min(width);
+            if needed < width {
+                self.stats.effective_width_operations += 1;
+            }
+            let mut product = self.add_multiplier_by_constant(operand, value, needed);
+            product.resize(width, AigLit::FALSE);
+            return product;
         }
         let effective_a = Self::effective_width_from_bits(a_bits);
         let effective_b = Self::effective_width_from_bits(b_bits);
@@ -1127,11 +1418,7 @@ impl AigManager {
             self.stats.effective_width_operations += 1;
             self.stats.adaptive_lowering_hits += 1;
         }
-        let mut left = a_bits.to_vec();
-        left.resize(needed, AigLit::FALSE);
-        let mut right = b_bits.to_vec();
-        right.resize(needed, AigLit::FALSE);
-        let mut product = self.add_multiplier(&left, &right);
+        let mut product = self.add_multiplier_sparse(a_bits, b_bits, needed);
         product.resize(width, AigLit::FALSE);
         product
     }
@@ -1320,6 +1607,11 @@ impl AigManager {
     /// remainder is the dividend.
     fn add_udiv_urem(&mut self, a: &[AigLit], b: &[AigLit]) -> (Vec<AigLit>, Vec<AigLit>) {
         let width = a.len().max(b.len());
+        if self.adaptive_lowering_enabled && width <= 64 {
+            if let Some(divisor) = Self::constant_value_from_bits(b) {
+                return self.add_udiv_urem_by_constant(a, divisor, width);
+            }
+        }
         let pad = |bits: &[AigLit]| -> Vec<AigLit> {
             (0..width)
                 .map(|i| bits.get(i).copied().unwrap_or(AigLit::FALSE))
@@ -1358,6 +1650,111 @@ impl AigManager {
                 }
             }
         }
+        (quotient, partial)
+    }
+
+    fn add_udiv_urem_by_constant(
+        &mut self,
+        a: &[AigLit],
+        divisor: u64,
+        width: usize,
+    ) -> (Vec<AigLit>, Vec<AigLit>) {
+        let mask = if width >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << width) - 1
+        };
+        let divisor = divisor & mask;
+        let pad = |bits: &[AigLit], len: usize| -> Vec<AigLit> {
+            (0..len)
+                .map(|i| bits.get(i).copied().unwrap_or(AigLit::FALSE))
+                .collect()
+        };
+        if divisor == 0 {
+            self.stats.constant_divisions += 1;
+            self.stats.adaptive_lowering_hits += 1;
+            return (vec![AigLit::TRUE; width], pad(a, width));
+        }
+        if divisor == 1 {
+            self.stats.constant_divisions += 1;
+            self.stats.adaptive_lowering_hits += 1;
+            return (pad(a, width), vec![AigLit::FALSE; width]);
+        }
+        if divisor.is_power_of_two() {
+            self.stats.constant_divisions += 1;
+            self.stats.adaptive_lowering_hits += 1;
+            let shift = divisor.trailing_zeros() as usize;
+            let quotient = (0..width)
+                .map(|i| a.get(i + shift).copied().unwrap_or(AigLit::FALSE))
+                .collect();
+            let remainder = (0..width)
+                .map(|i| {
+                    if i < shift {
+                        a.get(i).copied().unwrap_or(AigLit::FALSE)
+                    } else {
+                        AigLit::FALSE
+                    }
+                })
+                .collect();
+            return (quotient, remainder);
+        }
+        let dividend_effective = Self::effective_width_from_bits(a).min(width);
+        if dividend_effective == 0 {
+            self.stats.constant_divisions += 1;
+            self.stats.adaptive_lowering_hits += 1;
+            return (vec![AigLit::FALSE; width], vec![AigLit::FALSE; width]);
+        }
+        let divide_width = dividend_effective;
+        if divide_width < 64 && (divisor >> divide_width) != 0 {
+            self.stats.constant_divisions += 1;
+            self.stats.adaptive_lowering_hits += 1;
+            return (vec![AigLit::FALSE; width], pad(a, width));
+        }
+        let a_div = pad(a, divide_width);
+        let divisor_bits: Vec<AigLit> = (0..divide_width)
+            .map(|i| {
+                if (divisor >> i) & 1 == 1 {
+                    AigLit::TRUE
+                } else {
+                    AigLit::FALSE
+                }
+            })
+            .collect();
+        let divisor_width = 64 - divisor.leading_zeros() as usize;
+        let remainder_width = divisor_width.saturating_add(1).min(divide_width);
+        let mut partial = vec![AigLit::FALSE; remainder_width];
+        partial[0] = a_div[divide_width - 1];
+        let mut quotient = vec![AigLit::FALSE; divide_width];
+        for step in 0..divide_width {
+            if self.call_budget_exceeded.is_some() {
+                break;
+            }
+            let (difference, fits) =
+                self.add_subtracter(&partial, &divisor_bits[..remainder_width]);
+            quotient[divide_width - 1 - step] = fits;
+            if step < divide_width - 1 {
+                let mut next = vec![AigLit::FALSE; remainder_width];
+                for j in (1..remainder_width).rev() {
+                    if self.call_budget_exceeded.is_some() {
+                        break;
+                    }
+                    next[j] = self.add_ite(fits, difference[j - 1], partial[j - 1]);
+                }
+                next[0] = a_div[divide_width - step - 2];
+                partial = next;
+            } else {
+                for j in 0..remainder_width {
+                    if self.call_budget_exceeded.is_some() {
+                        break;
+                    }
+                    partial[j] = self.add_ite(fits, difference[j], partial[j]);
+                }
+            }
+        }
+        self.stats.constant_divisions += 1;
+        self.stats.adaptive_lowering_hits += 1;
+        quotient.resize(width, AigLit::FALSE);
+        partial.resize(width, AigLit::FALSE);
         (quotient, partial)
     }
 
@@ -2335,6 +2732,7 @@ impl AigManager {
                     unsupported.push(note.clone());
                 }
             }
+            self.dag_partial.remove(&id);
             self.dag_lowered
                 .insert(id, LoweredDagEntry { bits, unsupported });
         }
@@ -2359,6 +2757,16 @@ impl AigManager {
                 form: ModularAffineForm,
                 select_exprs_unused: std::marker::PhantomData<&'a SymExpr>,
             },
+        }
+
+        if self.adaptive_lowering_enabled
+            && self.expr_dag.node(root_id).is_pure_bv
+            && self.expr_dag.node(root_id).has_partial_demand_source
+            && !self.dag_lowered.contains_key(&root_id)
+        {
+            if let Some(bits) = self.lower_dag_demand_iterative(root_id, select_exprs) {
+                return bits;
+            }
         }
 
         let mut stack = vec![Phase::Enter { id: root_id }];
@@ -2626,6 +3034,566 @@ impl AigManager {
         }
         let width = sort_bit_width(&self.expr_dag.node(root_id).sort).clamp(1, 64) as usize;
         vec![AigLit::FALSE; width]
+    }
+
+    fn demand_node_width(&self, id: DagNodeId) -> usize {
+        sort_bit_width(&self.expr_dag.node(id).sort) as usize
+    }
+
+    fn demand_add(
+        &self,
+        child: DagNodeId,
+        mask: u64,
+        masks: &mut HashMap<DagNodeId, u64>,
+        work: &mut Vec<DagNodeId>,
+    ) {
+        let width = self.demand_node_width(child);
+        let clipped = mask & full_bits_mask(width);
+        if clipped == 0 {
+            return;
+        }
+        let slot = masks.entry(child).or_insert(0);
+        let before = *slot;
+        *slot |= clipped;
+        if *slot != before {
+            work.push(child);
+        }
+    }
+
+    fn constant_shift_amount_for(&self, amount_node: DagNodeId) -> Option<u64> {
+        let DagOp::Const { val, size } = self.expr_dag.node(amount_node).op else {
+            return None;
+        };
+        Some(if size >= 64 {
+            val
+        } else {
+            val & ((1u64 << size) - 1)
+        })
+    }
+
+    fn demand_bits(&self, id: DagNodeId) -> Vec<Option<AigLit>> {
+        let width = self.demand_node_width(id);
+        if let Some(full) = self.dag_lowered.get(&id) {
+            let mut out: Vec<Option<AigLit>> = full.bits.iter().copied().map(Some).collect();
+            out.resize(width, None);
+            return out;
+        }
+        if let Some(partial) = self.dag_partial.get(&id) {
+            let mut out = partial.bits.clone();
+            out.resize(width, None);
+            return out;
+        }
+        vec![None; width]
+    }
+
+    fn apply_adaptive_known_bits_partial(&mut self, id: DagNodeId, bits: &mut [Option<AigLit>]) {
+        if !self.adaptive_lowering_enabled || !self.expr_dag.node(id).is_pure_bv {
+            return;
+        }
+        let Some(known) = self.expr_dag.known_bits(id) else {
+            return;
+        };
+        if known.width() as usize != bits.len() {
+            return;
+        }
+        let mut changed = 0u64;
+        for (index, slot) in bits.iter_mut().enumerate() {
+            let Some(current) = *slot else {
+                continue;
+            };
+            if let Some(fixed) = Self::adaptive_known_bit(&known, index) {
+                if current != fixed {
+                    *slot = Some(fixed);
+                    changed += 1;
+                }
+            }
+        }
+        if changed > 0 {
+            self.stats.known_bit_substitutions += changed;
+            self.stats.adaptive_lowering_hits += 1;
+        }
+    }
+
+    fn finish_demand_node(
+        &mut self,
+        id: DagNodeId,
+        mask: u64,
+        select_exprs: &HashMap<DagNodeId, Vec<&SymExpr>>,
+    ) -> Vec<Option<AigLit>> {
+        let op = self.expr_dag.node(id).op.clone();
+        let width = self.demand_node_width(id);
+        let full = full_bits_mask(width);
+        let mask = mask & full;
+        let known = if self.adaptive_lowering_enabled && self.expr_dag.node(id).is_pure_bv {
+            let w = sort_bit_width(&self.expr_dag.node(id).sort);
+            self.expr_dag
+                .known_bits(id)
+                .filter(|known| known.width() == w)
+        } else {
+            None
+        };
+        let is_const_shift = match &op {
+            DagOp::Shl(a, b) | DagOp::Lshr(a, b) | DagOp::Ashr(a, b) => {
+                let _ = a;
+                self.constant_shift_amount_for(*b).is_some()
+            }
+            _ => false,
+        };
+        let use_full_finish =
+            mask == full && !matches!(op, DagOp::Extract { .. }) && !is_const_shift;
+        if use_full_finish {
+            let bits = self.finish_dag_node(id, select_exprs);
+            return bits.into_iter().map(Some).collect();
+        }
+        let child_bit = |bits: &[Option<AigLit>], index: usize| -> AigLit {
+            if index >= bits.len() {
+                AigLit::FALSE
+            } else {
+                match bits[index] {
+                    Some(lit) => lit,
+                    None => {
+                        debug_assert!(false, "demanded lowering read an unmaterialized bit");
+                        AigLit::FALSE
+                    }
+                }
+            }
+        };
+        let mut out = vec![None; width];
+        match op {
+            DagOp::And(a, b) | DagOp::Or(a, b) | DagOp::Xor(a, b) => {
+                let a_bits = self.demand_bits(a);
+                let b_bits = self.demand_bits(b);
+                let is_and = matches!(op, DagOp::And(..));
+                let is_or = matches!(op, DagOp::Or(..));
+                let mut remaining = mask;
+                while remaining != 0 {
+                    let index = remaining.trailing_zeros() as usize;
+                    remaining &= remaining - 1;
+                    let x = child_bit(&a_bits, index);
+                    let y = child_bit(&b_bits, index);
+                    let value = if is_and {
+                        self.add_and(x, y)
+                    } else if is_or {
+                        self.add_or(x, y)
+                    } else {
+                        self.add_xor(x, y)
+                    };
+                    out[index] = Some(value);
+                }
+            }
+            DagOp::Extract { expr, lsb, size } => {
+                let inner = self.demand_bits(expr);
+                let mut remaining = mask & full_bits_mask(size as usize);
+                while remaining != 0 {
+                    let index = remaining.trailing_zeros() as usize;
+                    remaining &= remaining - 1;
+                    let source = lsb as usize + index;
+                    out[index] = Some(child_bit(&inner, source));
+                }
+            }
+            DagOp::Concat(a, b) => {
+                let a_bits = self.demand_bits(a);
+                let b_bits = self.demand_bits(b);
+                let low_width = b_bits.len();
+                let mut remaining = mask;
+                while remaining != 0 {
+                    let index = remaining.trailing_zeros() as usize;
+                    remaining &= remaining - 1;
+                    let value = if index < low_width {
+                        child_bit(&b_bits, index)
+                    } else {
+                        child_bit(&a_bits, index - low_width)
+                    };
+                    out[index] = Some(value);
+                }
+            }
+            DagOp::Ite { cond, t, f } => {
+                let cond_bits = self.demand_bits(cond);
+                let t_bits = self.demand_bits(t);
+                let f_bits = self.demand_bits(f);
+                let c = child_bit(&cond_bits, 0);
+                let mut remaining = mask;
+                while remaining != 0 {
+                    let index = remaining.trailing_zeros() as usize;
+                    remaining &= remaining - 1;
+                    let t_bit = child_bit(&t_bits, index);
+                    let f_bit = child_bit(&f_bits, index);
+                    out[index] = Some(self.add_ite(c, t_bit, f_bit));
+                }
+            }
+            DagOp::Add(a, b) => {
+                let a_bits = self.demand_bits(a);
+                let b_bits = self.demand_bits(b);
+                let span = 64 - mask.leading_zeros() as usize;
+                let a_span: Vec<AigLit> = (0..span).map(|i| child_bit(&a_bits, i)).collect();
+                let b_span: Vec<AigLit> = (0..span).map(|i| child_bit(&b_bits, i)).collect();
+                let (sum, _) = self.add_ripple_carry_adder_adaptive_masked(
+                    &a_span,
+                    &b_span,
+                    AigLit::FALSE,
+                    span,
+                    known.as_ref(),
+                    mask,
+                );
+                let mut remaining = mask;
+                while remaining != 0 {
+                    let index = remaining.trailing_zeros() as usize;
+                    remaining &= remaining - 1;
+                    out[index] = Some(sum[index]);
+                }
+            }
+            DagOp::Sub(a, b) => {
+                let a_bits = self.demand_bits(a);
+                let b_bits = self.demand_bits(b);
+                let span = 64 - mask.leading_zeros() as usize;
+                let a_span: Vec<AigLit> = (0..span).map(|i| child_bit(&a_bits, i)).collect();
+                let b_inv: Vec<AigLit> = (0..span).map(|i| child_bit(&b_bits, i).not()).collect();
+                let (difference, _) = self.add_ripple_carry_adder_adaptive_masked(
+                    &a_span,
+                    &b_inv,
+                    AigLit::TRUE,
+                    span,
+                    known.as_ref(),
+                    mask,
+                );
+                let mut remaining = mask;
+                while remaining != 0 {
+                    let index = remaining.trailing_zeros() as usize;
+                    remaining &= remaining - 1;
+                    out[index] = Some(difference[index]);
+                }
+            }
+            DagOp::Mul(a, b) => {
+                let a_bits = self.demand_bits(a);
+                let b_bits = self.demand_bits(b);
+                let span = 64 - mask.leading_zeros() as usize;
+                let a_span: Vec<AigLit> = (0..span).map(|i| child_bit(&a_bits, i)).collect();
+                let b_span: Vec<AigLit> = (0..span).map(|i| child_bit(&b_bits, i)).collect();
+                let product = self.mul_adaptive(&a_span, &b_span);
+                let mut remaining = mask;
+                while remaining != 0 {
+                    let index = remaining.trailing_zeros() as usize;
+                    remaining &= remaining - 1;
+                    out[index] = Some(product[index]);
+                }
+            }
+            DagOp::Shl(a, b) | DagOp::Lshr(a, b) | DagOp::Ashr(a, b) => {
+                let amount = self.constant_shift_amount_for(b);
+                let Some(amount) = amount else {
+                    let bits = self.finish_dag_node(id, select_exprs);
+                    return bits.into_iter().map(Some).collect();
+                };
+                let source = self.demand_bits(a);
+                let source_width = self.demand_node_width(a);
+                let mut remaining = mask;
+                while remaining != 0 {
+                    let index = remaining.trailing_zeros() as usize;
+                    remaining &= remaining - 1;
+                    let lit = if amount >= source_width as u64 {
+                        match op {
+                            DagOp::Ashr(..) => child_bit(&source, source_width - 1),
+                            _ => AigLit::FALSE,
+                        }
+                    } else {
+                        let shift = amount as usize;
+                        match op {
+                            DagOp::Shl(..) => {
+                                if index >= shift {
+                                    child_bit(&source, index - shift)
+                                } else {
+                                    AigLit::FALSE
+                                }
+                            }
+                            DagOp::Lshr(..) => {
+                                let from = index.checked_add(shift).unwrap_or(usize::MAX);
+                                if from < source_width {
+                                    child_bit(&source, from)
+                                } else {
+                                    AigLit::FALSE
+                                }
+                            }
+                            _ => {
+                                let from = index.checked_add(shift).unwrap_or(usize::MAX);
+                                if from < source_width {
+                                    child_bit(&source, from)
+                                } else {
+                                    child_bit(&source, source_width - 1)
+                                }
+                            }
+                        }
+                    };
+                    out[index] = Some(lit);
+                }
+            }
+            _ => {
+                let bits = self.finish_dag_node(id, select_exprs);
+                return bits.into_iter().map(Some).collect();
+            }
+        }
+        out
+    }
+
+    fn lower_dag_demand_iterative<'a>(
+        &mut self,
+        root_id: DagNodeId,
+        select_exprs: &HashMap<DagNodeId, Vec<&'a SymExpr>>,
+    ) -> Option<Vec<AigLit>> {
+        let root_width = self.demand_node_width(root_id);
+        let mut masks: HashMap<DagNodeId, u64> = HashMap::new();
+        masks.insert(root_id, full_bits_mask(root_width));
+        let mut work = vec![root_id];
+        let max_steps = self.budget.max_unique_nodes.saturating_mul(8).max(4096);
+        let mut steps = 0usize;
+        while let Some(id) = work.pop() {
+            self.charge_walk_step(&mut steps, max_steps);
+            if self.call_budget_exceeded.is_some() {
+                return Some(vec![AigLit::FALSE; root_width]);
+            }
+            let mask = masks.get(&id).copied().unwrap_or(0);
+            if mask == 0 || self.dag_lowered.contains_key(&id) {
+                continue;
+            }
+            let op = self.expr_dag.node(id).op.clone();
+            let width = self.demand_node_width(id);
+            let mask = mask & full_bits_mask(width);
+            match op {
+                DagOp::Const { .. } | DagOp::Var { .. } => {}
+                DagOp::And(a, b) | DagOp::Or(a, b) | DagOp::Xor(a, b) => {
+                    self.demand_add(a, mask, &mut masks, &mut work);
+                    self.demand_add(b, mask, &mut masks, &mut work);
+                }
+                DagOp::Add(a, b) | DagOp::Sub(a, b) | DagOp::Mul(a, b) => {
+                    let prefix = prefix_bits_mask(mask);
+                    self.demand_add(a, prefix, &mut masks, &mut work);
+                    self.demand_add(b, prefix, &mut masks, &mut work);
+                }
+                DagOp::Udiv(a, b)
+                | DagOp::Urem(a, b)
+                | DagOp::Sdiv(a, b)
+                | DagOp::Srem(a, b)
+                | DagOp::Smod(a, b) => {
+                    if mask != 0 {
+                        self.demand_add(a, u64::MAX, &mut masks, &mut work);
+                        self.demand_add(b, u64::MAX, &mut masks, &mut work);
+                    }
+                }
+                DagOp::Eq(a, b)
+                | DagOp::Neq(a, b)
+                | DagOp::Ult(a, b)
+                | DagOp::Ule(a, b)
+                | DagOp::Slt(a, b)
+                | DagOp::Sle(a, b)
+                | DagOp::Sgt(a, b) => {
+                    if mask & 1 != 0 {
+                        self.demand_add(a, u64::MAX, &mut masks, &mut work);
+                        self.demand_add(b, u64::MAX, &mut masks, &mut work);
+                    }
+                }
+                DagOp::Extract { expr, lsb, size } => {
+                    let mut child_mask = 0u64;
+                    let mut remaining = mask & full_bits_mask(size as usize);
+                    while remaining != 0 {
+                        let index = remaining.trailing_zeros() as usize;
+                        remaining &= remaining - 1;
+                        if let Some(position) = (lsb as usize).checked_add(index) {
+                            if position < 64 {
+                                child_mask |= 1u64 << position;
+                            }
+                        }
+                    }
+                    self.demand_add(expr, child_mask, &mut masks, &mut work);
+                }
+                DagOp::Concat(a, b) => {
+                    let low_width = self.demand_node_width(b);
+                    let low_mask = full_bits_mask(low_width);
+                    self.demand_add(b, mask & low_mask, &mut masks, &mut work);
+                    self.demand_add(a, mask >> low_width.min(63), &mut masks, &mut work);
+                }
+                DagOp::Ite { cond, t, f } => {
+                    if mask != 0 {
+                        self.demand_add(cond, 1, &mut masks, &mut work);
+                        self.demand_add(t, mask, &mut masks, &mut work);
+                        self.demand_add(f, mask, &mut masks, &mut work);
+                    }
+                }
+                DagOp::Shl(a, b) | DagOp::Lshr(a, b) | DagOp::Ashr(a, b) => {
+                    if mask == 0 {
+                        continue;
+                    }
+                    if let Some(amount) = self.constant_shift_amount_for(b) {
+                        let source_width = self.demand_node_width(a);
+                        let mut source_mask = 0u64;
+                        if amount >= source_width as u64 {
+                            if matches!(op, DagOp::Ashr(..)) && source_width > 0 {
+                                source_mask |= 1u64 << (source_width - 1);
+                            }
+                        } else {
+                            let shift = amount as usize;
+                            let mut remaining = mask;
+                            while remaining != 0 {
+                                let index = remaining.trailing_zeros() as usize;
+                                remaining &= remaining - 1;
+                                if index >= source_width {
+                                    continue;
+                                }
+                                let source = match op {
+                                    DagOp::Shl(..) => index.checked_sub(shift),
+                                    DagOp::Lshr(..) => index
+                                        .checked_add(shift)
+                                        .filter(|&source| source < source_width),
+                                    _ => Some(
+                                        index
+                                            .checked_add(shift)
+                                            .filter(|&source| source < source_width)
+                                            .unwrap_or(source_width - 1),
+                                    ),
+                                };
+                                if let Some(source) = source.filter(|&source| source < source_width)
+                                {
+                                    source_mask |= 1u64 << source;
+                                }
+                            }
+                        }
+                        self.demand_add(a, source_mask, &mut masks, &mut work);
+                    } else {
+                        self.demand_add(a, u64::MAX, &mut masks, &mut work);
+                        self.demand_add(b, u64::MAX, &mut masks, &mut work);
+                    }
+                }
+                _ => {
+                    for child_index in 0..4u8 {
+                        if let Some(child) = dag_child_at(&op, child_index) {
+                            self.demand_add(child, u64::MAX, &mut masks, &mut work);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut has_partial = false;
+        for (&id, &mask) in &masks {
+            let node = self.expr_dag.node(id);
+            if !node.is_pure_bv {
+                return None;
+            }
+            let width = self.demand_node_width(id);
+            let full = full_bits_mask(width);
+            if (mask & full) != full
+                && !matches!(node.op, DagOp::Const { .. } | DagOp::Var { .. })
+                && !self.dag_lowered.contains_key(&id)
+            {
+                has_partial = true;
+                break;
+            }
+        }
+        if !has_partial {
+            return None;
+        }
+
+        let mut ordered: Vec<DagNodeId> = masks.keys().copied().collect();
+        ordered.sort_unstable_by_key(|id| id.0);
+        for id in ordered {
+            if self.call_budget_exceeded.is_some() {
+                return Some(vec![AigLit::FALSE; root_width]);
+            }
+            let width = self.demand_node_width(id);
+            let requested = masks.get(&id).copied().unwrap_or(0) & full_bits_mask(width);
+            if let Some(entry) = self.dag_lowered.get(&id).cloned() {
+                for msg in entry.unsupported {
+                    self.note_unsupported(msg);
+                }
+                self.stats.lowered_cache_hits += 1;
+                continue;
+            }
+            let existing = self.dag_partial.get(&id).cloned();
+            if let Some(old) = &existing {
+                let mut available = 0u64;
+                for (index, bit) in old.bits.iter().enumerate().take(64) {
+                    if bit.is_some() {
+                        available |= 1u64 << index;
+                    }
+                }
+                if requested & !available == 0 {
+                    for msg in &old.unsupported {
+                        self.note_unsupported(msg.clone());
+                    }
+                    self.stats.lowered_cache_hits += 1;
+                    continue;
+                }
+            }
+            let prior_unsupported = self.note_log.len();
+            let op = self.expr_dag.node(id).op.clone();
+            let mut bits_options = match op {
+                DagOp::Const { val, size } => {
+                    const_to_bits(val, size).into_iter().map(Some).collect()
+                }
+                DagOp::Var {
+                    id: var_id, sort, ..
+                } => {
+                    let bits = self.lower_var_node(var_id, &sort);
+                    bits.into_iter().map(Some).collect()
+                }
+                _ => self.finish_demand_node(id, requested, select_exprs),
+            };
+            if self.call_budget_exceeded.is_some() {
+                continue;
+            }
+            self.apply_adaptive_known_bits_partial(id, &mut bits_options);
+            let mut merged = vec![None; width];
+            if let Some(old) = existing {
+                let copy_len = width.min(old.bits.len());
+                merged[..copy_len].copy_from_slice(&old.bits[..copy_len]);
+            }
+            for index in 0..width.min(bits_options.len()) {
+                if let Some(lit) = bits_options[index] {
+                    merged[index] = Some(lit);
+                }
+            }
+            let mut unsupported: Vec<String> = self
+                .dag_partial
+                .get(&id)
+                .map(|entry| entry.unsupported.clone())
+                .unwrap_or_default();
+            for note in &self.note_log[prior_unsupported.min(self.note_log.len())..] {
+                if !unsupported.contains(note) {
+                    unsupported.push(note.clone());
+                }
+            }
+            let mut remaining_mask = requested;
+            debug_assert!({
+                let mut complete = true;
+                while remaining_mask != 0 {
+                    let index = remaining_mask.trailing_zeros() as usize;
+                    remaining_mask &= remaining_mask - 1;
+                    if merged.get(index).and_then(|bit| *bit).is_none() {
+                        complete = false;
+                        break;
+                    }
+                }
+                complete
+            });
+            if merged.iter().all(Option::is_some) {
+                let bits: Vec<AigLit> = merged.into_iter().map(Option::unwrap).collect();
+                self.dag_partial.remove(&id);
+                self.dag_lowered
+                    .insert(id, LoweredDagEntry { bits, unsupported });
+            } else {
+                let omitted = merged.iter().filter(|bit| bit.is_none()).count() as u64;
+                self.stats.partial_lowerings += 1;
+                self.stats.omitted_output_bits += omitted;
+                self.stats.adaptive_lowering_hits += 1;
+                self.dag_partial.insert(
+                    id,
+                    PartialLoweredEntry {
+                        bits: merged,
+                        unsupported,
+                    },
+                );
+            }
+        }
+        self.dag_lowered
+            .get(&root_id)
+            .map(|entry| entry.bits.clone())
     }
 
     /// Counts one step of the lowering walk against `limit`. The walk finishes
@@ -3133,7 +4101,7 @@ impl AigManager {
                 let a_bits = bits_of(&self.dag_lowered, a);
                 let b_bits = bits_of(&self.dag_lowered, b);
                 if adaptive_enabled {
-                    self.mul_adaptive(&a_bits, &b_bits, adaptive_known.as_ref())
+                    self.mul_adaptive(&a_bits, &b_bits)
                 } else {
                     self.add_multiplier(&a_bits, &b_bits)
                 }
@@ -3541,6 +4509,24 @@ impl AigManager {
     }
 }
 
+fn full_bits_mask(width: usize) -> u64 {
+    if width == 0 {
+        0
+    } else if width >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << width) - 1
+    }
+}
+
+fn prefix_bits_mask(mask: u64) -> u64 {
+    if mask == 0 {
+        0
+    } else {
+        full_bits_mask(64 - mask.leading_zeros() as usize)
+    }
+}
+
 /// Zero-extend the u64 payload to the supported scalar width.
 fn const_to_bits(val: u64, size: u32) -> Vec<AigLit> {
     debug_assert!(size <= crate::ast::MAX_BITVECTOR_WIDTH);
@@ -3865,7 +4851,7 @@ fn sym_expr_bv_width(root: &SymExpr) -> Option<u32> {
     values.pop()
 }
 
-fn dag_child_at(op: &DagOp, index: u8) -> Option<DagNodeId> {
+pub(crate) fn dag_child_at(op: &DagOp, index: u8) -> Option<DagNodeId> {
     match op {
         DagOp::Const { .. } | DagOp::Var { .. } => None,
         DagOp::Add(a, b)
@@ -4499,6 +5485,38 @@ mod tests {
         let mut untouched = vec![unknown; 8];
         aig.apply_adaptive_known_bits(root, &mut untouched);
         assert!(untouched.iter().all(|&bit| bit == unknown));
+    }
+
+    #[test]
+    fn partial_cache_is_distinct_from_full_and_completes_on_later_demand() {
+        let x = SymExpr::new_var("dpc_x", 8);
+        let y = SymExpr::new_var("dpc_y", 8);
+        let sum = SymExpr::Add(bx(x.clone()), bx(y.clone()));
+        let low = SymExpr::Extract {
+            expr: bx(sum.clone()),
+            lsb: 0,
+            size: 4,
+        };
+        let high = SymExpr::Extract {
+            expr: bx(sum.clone()),
+            lsb: 4,
+            size: 4,
+        };
+        let mut aig = AigManager::new();
+        let sum_id = aig.intern_simplified_root(&sum).unwrap();
+        assert_eq!(aig.lower_expr(&low).len(), 4);
+        let partial = aig.dag_partial.get(&sum_id).expect("partial Add entry");
+        assert_eq!(partial.bits.len(), 8);
+        assert!(partial.bits[..4].iter().all(Option::is_some));
+        assert!(partial.bits[4..].iter().all(Option::is_none));
+        assert!(!aig.dag_lowered.contains_key(&sum_id));
+        assert!(aig.lowering_stats().partial_lowerings > 0);
+        assert!(aig.lowering_stats().omitted_output_bits > 0);
+
+        assert_eq!(aig.lower_expr(&high).len(), 4);
+        assert!(!aig.dag_partial.contains_key(&sum_id));
+        let full = aig.dag_lowered.get(&sum_id).expect("completed Add entry");
+        assert_eq!(full.bits.len(), 8);
     }
 
     /// The pilot replaces a circuit only when the form is smaller than the

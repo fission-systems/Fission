@@ -31,6 +31,9 @@ pub(crate) struct ExprDagNode {
     /// enabled at insertion. `None` for non-BV / unsupported shapes or when
     /// disabled.
     pub(crate) range: Option<RangeValue>,
+    /// Whether this subtree contains an Extract or shift that can induce a
+    /// partial-bit demand from a pure-bitvector parent.
+    pub(crate) has_partial_demand_source: bool,
 }
 
 /// Query/manager-local, hash-consed expression DAG. It is never shared across
@@ -197,6 +200,20 @@ impl ExprDag {
             Ok(index) if index != u32::MAX => DagNodeId(index),
             _ => return None,
         };
+        let mut has_partial_demand_source = matches!(
+            op,
+            DagOp::Extract { .. } | DagOp::Shl(..) | DagOp::Lshr(..) | DagOp::Ashr(..)
+        );
+        if !has_partial_demand_source {
+            for index in 0..4u8 {
+                if let Some(child) = crate::aig::dag_child_at(&op, index) {
+                    if self.nodes[child.0 as usize].has_partial_demand_source {
+                        has_partial_demand_source = true;
+                        break;
+                    }
+                }
+            }
+        }
         self.canonical.insert(op.clone(), id);
         self.nodes.push(ExprDagNode {
             op,
@@ -204,6 +221,7 @@ impl ExprDag {
             is_pure_bv,
             known_bits,
             range,
+            has_partial_demand_source,
         });
         Some(id)
     }
