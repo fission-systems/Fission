@@ -1926,7 +1926,21 @@ deferred); the name of the data repository and how its releases are hosted.</p>
 <li>After #1675: move spec source into <code>fission-sleigh</code>, embed it, delete
      <code>.sla</code>.</li>
 <li><code>fid build</code> from local libraries.</li>
-<li>Port the Python packers to Rust.</li>
+<li>Port the Python packers to Rust. <strong>Done</strong>: #2623 (<code>FPK1</code> writer and the
+     round-trip gate over every shipped pack), #2624 (ordinals), #2625
+     (exports), #2626 (golang), #2627 (wdk), #2628 (enum groups), #2629 (GDT
+     reader and enums), #2630 (GDT structs and width merge), #2631 (GDT
+     signatures), #2633 (phnt) and #2634 (structures; <code>scripts/fpk_pack.py</code>
+     and <code>scripts/pack_structures.py</code> deleted). Open: the shipped signature
+     packs <code>generic_clib</code>, <code>generic_clib_64</code>, <code>mac_osx</code> and <code>win_api</code> do not
+     reproduce from the restored extractor (#2631); owner decision pending.
+     Also open: <code>structures.fpk</code> cannot be regenerated with committed tools
+     alone. Its <code>win32/structures.json</code> base (15,833 of 22,674 records)
+     exists only inside the shipped pack, so the reconstruction used in #2634
+     was taken from the shipped pack and its level-3 check is circular; and
+     the step that zeroed the mac 64-bit fields is unrecorded.
+     <code>pack-structures</code> therefore fails on a missing base unless
+     <code>--allow-missing-base</code> is passed.</li>
 <li>Create the data repository, add <code>resources install</code>, stop shipping FID.</li>
 <li>Remove <code>utils/</code>.</li>
 </ul>
