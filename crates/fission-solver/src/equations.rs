@@ -17,8 +17,9 @@
 //! reset the scope, and query assumptions are propagated in a clone that is
 //! discarded after the query.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
+use crate::aig::{sym_child_at, AigManager, CircuitCost};
 use crate::ast::{Sort, SymExpr, SymNodeId};
 
 /// Largest bitvector width handled by the equation solver.
@@ -40,77 +41,133 @@ fn width_mask(width: u32) -> u64 {
     }
 }
 
-fn expr_width(expr: &SymExpr) -> Option<u32> {
-    match expr.get_sort() {
-        Sort::BitVector(width) if (1..=MAX_EQUATION_WIDTH).contains(&width) => Some(width),
-        _ => None,
-    }
+type WidthCache = HashMap<usize, u32>;
+
+fn node_key(expr: &SymExpr) -> usize {
+    expr as *const SymExpr as usize
 }
 
-/// True when every node in `expr` is a supported 1..=64-bit pure bitvector
-/// operation (no arrays or floating point).
-pub fn is_pure_bv_equation_expr(expr: &SymExpr) -> bool {
-    let mut stack = vec![expr];
-    while let Some(node) = stack.pop() {
-        if !matches!(
-            node.get_sort(),
-            Sort::BitVector(width) if (1..=MAX_EQUATION_WIDTH).contains(&width)
-        ) {
-            return false;
-        }
-        match node {
-            SymExpr::Const { .. } | SymExpr::Var { .. } => {}
-            SymExpr::Add(a, b)
-            | SymExpr::Sub(a, b)
-            | SymExpr::Mul(a, b)
-            | SymExpr::Udiv(a, b)
-            | SymExpr::Urem(a, b)
-            | SymExpr::Sdiv(a, b)
-            | SymExpr::Srem(a, b)
-            | SymExpr::Smod(a, b)
-            | SymExpr::And(a, b)
-            | SymExpr::Or(a, b)
-            | SymExpr::Xor(a, b)
-            | SymExpr::Shl(a, b)
-            | SymExpr::Lshr(a, b)
-            | SymExpr::Ashr(a, b)
-            | SymExpr::Eq(a, b)
-            | SymExpr::Neq(a, b)
-            | SymExpr::Ult(a, b)
-            | SymExpr::Ule(a, b)
-            | SymExpr::Slt(a, b)
-            | SymExpr::Sle(a, b)
-            | SymExpr::Sgt(a, b)
-            | SymExpr::Concat(a, b) => {
-                stack.push(a);
-                stack.push(b);
+fn cached_width(expr: &SymExpr, widths: &WidthCache) -> Option<u32> {
+    widths.get(&node_key(expr)).copied()
+}
+
+/// Bounded iterative pure-bitvector validation and bottom-up width inference.
+/// This avoids recursive `get_sort` walks: every node is visited once with a
+/// hard visit cap and malformed equal-width ops/Extract/Concat are rejected.
+fn pure_bv_width_map(expr: &SymExpr, max_visits: usize) -> Option<(u32, WidthCache)> {
+    enum Step<'a> {
+        Enter(&'a SymExpr),
+        Exit(&'a SymExpr),
+    }
+    let mut stack = vec![Step::Enter(expr)];
+    let mut widths: WidthCache = HashMap::new();
+    let mut visits = 0usize;
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::Enter(node) => {
+                visits += 1;
+                if visits > max_visits {
+                    return None;
+                }
+                stack.push(Step::Exit(node));
+                for index in 0..4u8 {
+                    if let Some(child) = sym_child_at(node, index) {
+                        stack.push(Step::Enter(child));
+                    }
+                }
             }
-            SymExpr::Extract { expr, .. } => stack.push(expr),
-            SymExpr::Ite { cond, t, f } => {
-                stack.push(cond);
-                stack.push(t);
-                stack.push(f);
+            Step::Exit(node) => {
+                let width = match node {
+                    SymExpr::Const { size, .. } if (1..=MAX_EQUATION_WIDTH).contains(size) => *size,
+                    SymExpr::Const { .. } => return None,
+                    SymExpr::Var {
+                        sort: Sort::BitVector(width),
+                        ..
+                    } if (1..=MAX_EQUATION_WIDTH).contains(width) => *width,
+                    SymExpr::Var { .. } => return None,
+                    SymExpr::Add(a, b)
+                    | SymExpr::Sub(a, b)
+                    | SymExpr::Mul(a, b)
+                    | SymExpr::Udiv(a, b)
+                    | SymExpr::Urem(a, b)
+                    | SymExpr::And(a, b)
+                    | SymExpr::Or(a, b)
+                    | SymExpr::Xor(a, b) => {
+                        cached_width(a, &widths)?.max(cached_width(b, &widths)?)
+                    }
+                    SymExpr::Eq(a, b)
+                    | SymExpr::Neq(a, b)
+                    | SymExpr::Ult(a, b)
+                    | SymExpr::Ule(a, b) => {
+                        let _ = (cached_width(a, &widths)?, cached_width(b, &widths)?);
+                        1
+                    }
+                    SymExpr::Sdiv(a, b)
+                    | SymExpr::Srem(a, b)
+                    | SymExpr::Smod(a, b)
+                    | SymExpr::Shl(a, b)
+                    | SymExpr::Lshr(a, b)
+                    | SymExpr::Ashr(a, b) => {
+                        let (wa, wb) = (cached_width(a, &widths)?, cached_width(b, &widths)?);
+                        if wa != wb {
+                            return None;
+                        }
+                        wa
+                    }
+                    SymExpr::Slt(a, b) | SymExpr::Sle(a, b) | SymExpr::Sgt(a, b) => {
+                        let (wa, wb) = (cached_width(a, &widths)?, cached_width(b, &widths)?);
+                        if wa != wb {
+                            return None;
+                        }
+                        1
+                    }
+                    SymExpr::Concat(a, b) => {
+                        let total =
+                            cached_width(a, &widths)?.checked_add(cached_width(b, &widths)?)?;
+                        if !(1..=MAX_EQUATION_WIDTH).contains(&total) {
+                            return None;
+                        }
+                        total
+                    }
+                    SymExpr::Extract {
+                        expr: inner,
+                        lsb,
+                        size,
+                    } => {
+                        if !(1..=MAX_EQUATION_WIDTH).contains(size) {
+                            return None;
+                        }
+                        let source_width = cached_width(inner, &widths)?;
+                        if lsb.checked_add(*size)? > source_width {
+                            return None;
+                        }
+                        *size
+                    }
+                    SymExpr::Ite { cond, t, f } => {
+                        if cached_width(cond, &widths)? != 1 {
+                            return None;
+                        }
+                        let width = cached_width(t, &widths)?.max(cached_width(f, &widths)?);
+                        if !(1..=MAX_EQUATION_WIDTH).contains(&width) {
+                            return None;
+                        }
+                        width
+                    }
+                    // Floating point, arrays and other non-pure nodes.
+                    _ => return None,
+                };
+                widths.insert(node_key(node), width);
             }
-            SymExpr::FAdd(..)
-            | SymExpr::FSub(..)
-            | SymExpr::FMul(..)
-            | SymExpr::FDiv(..)
-            | SymExpr::FNeg(..)
-            | SymExpr::FAbs(..)
-            | SymExpr::FSqrt(..)
-            | SymExpr::FEq(..)
-            | SymExpr::FNeq(..)
-            | SymExpr::FLt(..)
-            | SymExpr::FLe(..)
-            | SymExpr::FIsNan(..)
-            | SymExpr::FConvert { .. }
-            | SymExpr::FpEval { .. }
-            | SymExpr::FpBitcast { .. }
-            | SymExpr::ArraySelect { .. }
-            | SymExpr::ArrayStore { .. } => return false,
         }
     }
-    true
+    let width = cached_width(expr, &widths)?;
+    Some((width, widths))
+}
+
+/// True when `expr` is a bounded, valid 1..=64-bit pure bitvector expression
+/// (no arrays, floating point, malformed widths or out-of-bounds Extract).
+pub fn is_pure_bv_equation_expr(expr: &SymExpr) -> bool {
+    pure_bv_width_map(expr, MAX_EQUATION_OPS).is_some()
 }
 
 /// Compute the modular inverse of an odd `coefficient` modulo `2^width`.
@@ -232,8 +289,14 @@ fn const_value_width(expr: &SymExpr, width: u32) -> Option<u64> {
     }
 }
 
-fn normalize_form(expr: &SymExpr, width: u32, ops: &mut usize, depth: u32) -> Option<LinearForm> {
-    if depth > MAX_EQUATION_DEPTH || expr_width(expr) != Some(width) {
+fn normalize_form(
+    expr: &SymExpr,
+    width: u32,
+    widths: &WidthCache,
+    ops: &mut usize,
+    depth: u32,
+) -> Option<LinearForm> {
+    if depth > MAX_EQUATION_DEPTH || cached_width(expr, widths) != Some(width) {
         return None;
     }
     *ops = ops.checked_sub(1)?;
@@ -251,11 +314,11 @@ fn normalize_form(expr: &SymExpr, width: u32, ops: &mut usize, depth: u32) -> Op
             Some(form)
         }
         SymExpr::Add(a, b) | SymExpr::Sub(a, b) => {
-            if expr_width(a) != Some(width) || expr_width(b) != Some(width) {
+            if cached_width(a, widths) != Some(width) || cached_width(b, widths) != Some(width) {
                 return None;
             }
-            let mut left = normalize_form(a, width, ops, depth + 1)?;
-            let right = normalize_form(b, width, ops, depth + 1)?;
+            let mut left = normalize_form(a, width, widths, ops, depth + 1)?;
+            let right = normalize_form(b, width, widths, ops, depth + 1)?;
             let scale = if matches!(expr, SymExpr::Add(..)) {
                 1
             } else {
@@ -266,11 +329,11 @@ fn normalize_form(expr: &SymExpr, width: u32, ops: &mut usize, depth: u32) -> Op
         }
         SymExpr::Mul(a, b) => {
             if let Some(value) = const_value_width(a, width) {
-                let inner = normalize_form(b, width, ops, depth + 1)?;
+                let inner = normalize_form(b, width, widths, ops, depth + 1)?;
                 return inner.scaled(value, width);
             }
             if let Some(value) = const_value_width(b, width) {
-                let inner = normalize_form(a, width, ops, depth + 1)?;
+                let inner = normalize_form(a, width, widths, ops, depth + 1)?;
                 return inner.scaled(value, width);
             }
             // Nonlinear product: keep the whole pure expression as one atom.
@@ -301,16 +364,14 @@ pub fn normalize_linear_equation(expr: &SymExpr) -> Option<LinearEquation> {
     let SymExpr::Eq(a, b) = expr else {
         return None;
     };
-    if !is_pure_bv_equation_expr(expr) {
-        return None;
-    }
-    let width = expr_width(a)?;
-    if expr_width(b) != Some(width) {
+    let (_, widths) = pure_bv_width_map(expr, MAX_EQUATION_OPS)?;
+    let width = cached_width(a, &widths)?;
+    if cached_width(b, &widths)? != width {
         return None;
     }
     let mut ops = MAX_EQUATION_OPS;
-    let mut form = normalize_form(a, width, &mut ops, 0)?;
-    let right = normalize_form(b, width, &mut ops, 0)?;
+    let mut form = normalize_form(a, width, &widths, &mut ops, 0)?;
+    let right = normalize_form(b, width, &widths, &mut ops, 0)?;
     form.add_scaled(&right, width_mask(width), width)?;
     if form.terms.len() > MAX_EQUATION_TERMS {
         return None;
@@ -408,6 +469,52 @@ fn build_linear_expression(width: u32, constant: u64, terms: &[(SymExpr, u64)]) 
     })
 }
 
+fn estimate_pivot_rhs_cost(
+    width: u32,
+    constant: u64,
+    terms: &[(SymExpr, u64)],
+    pivot_index: usize,
+    inverse: u64,
+) -> CircuitCost {
+    let mask = width_mask(width);
+    let rhs_constant = (constant.wrapping_neg() & mask).wrapping_mul(inverse) & mask;
+    let mut scaling = CircuitCost::new(0, 0, u64::from(width));
+    let mut slots = u64::from(rhs_constant != 0);
+    for (index, (_, coeff)) in terms.iter().enumerate() {
+        if index == pivot_index {
+            continue;
+        }
+        let coefficient = coeff.wrapping_neg().wrapping_mul(inverse) & mask;
+        if coefficient == 0 {
+            continue;
+        }
+        slots += 1;
+        if coefficient == 1 {
+            continue;
+        }
+        if width > 1 && coefficient == mask {
+            if slots == 1 {
+                scaling = scaling.add(AigManager::constant_mul_negate_cost(width as usize));
+            }
+            continue;
+        }
+        scaling = scaling.add(AigManager::constant_mul_best_cost(
+            coefficient,
+            width as usize,
+        ));
+    }
+    let add_cost = AigManager::constant_mul_negate_cost(width as usize);
+    let combinations = slots.saturating_sub(1);
+    let combination_cost = CircuitCost::new(
+        add_cost.and_gates.saturating_mul(combinations),
+        add_cost
+            .carry_depth
+            .saturating_mul(combinations.min(u64::from(u32::MAX)) as u32),
+        add_cost.alloc_bits.saturating_mul(combinations),
+    );
+    scaling.add(combination_cost)
+}
+
 /// Solve a modular linear equality or report that it is outside the linear
 /// fragment. The returned solved form is equivalent to `expr`.
 #[must_use]
@@ -447,26 +554,38 @@ pub fn solve_linear_equation(expr: &SymExpr) -> EquationOutcome {
             (coeff != 0).then_some((term, coeff))
         })
         .collect();
-    // `two_adic` was the minimum valuation, so at least one coefficient is odd.
-    let pivot_index = terms
+    // `two_adic` was the minimum valuation, so at least one coefficient is
+    // odd. Choose the odd pivot with the cheapest estimated RHS circuit; this
+    // prefers coefficient +/-1 variables over introducing a heavy modular
+    // inverse coefficient into the RHS.
+    let mut candidates: Vec<usize> = terms
         .iter()
         .enumerate()
-        .filter(|(_, (_, coeff))| coeff & 1 == 1)
-        .min_by_key(|(_, (term, _))| match term {
-            SymExpr::Var { id, .. } => (0u8, *id),
-            _ => (
-                1u8,
-                // Non-variable atoms are ordered by their first variable id if
-                // possible, then by stable expression order.
-                first_variable_id(term).unwrap_or(u32::MAX),
-            ),
-        })
-        .map(|(index, _)| index)
-        .expect("normalized linear equation has an odd coefficient");
-    let (pivot, pivot_coeff) = terms[pivot_index].clone();
-    let Some(inverse) = odd_modular_inverse(pivot_coeff, normalized_width) else {
+        .filter_map(|(index, (_, coeff))| ((coeff & 1) == 1).then_some(index))
+        .collect();
+    candidates.sort_by_key(|&index| match &terms[index].0 {
+        SymExpr::Var { id, .. } => (0u8, *id),
+        term => (1u8, first_variable_id(term).unwrap_or(u32::MAX)),
+    });
+    let mut chosen: Option<(usize, u64, CircuitCost)> = None;
+    for index in candidates {
+        let coeff = terms[index].1;
+        let Some(inverse) = odd_modular_inverse(coeff, normalized_width) else {
+            continue;
+        };
+        let cost = estimate_pivot_rhs_cost(normalized_width, constant, &terms, index, inverse);
+        let better = match &chosen {
+            None => true,
+            Some((_, _, best)) => cost.better_than(*best),
+        };
+        if better {
+            chosen = Some((index, inverse, cost));
+        }
+    }
+    let Some((pivot_index, inverse, _)) = chosen else {
         return EquationOutcome::NotLinear;
     };
+    let pivot = terms[pivot_index].0.clone();
     let rhs_constant =
         (constant.wrapping_neg() & normalized_mask).wrapping_mul(inverse) & normalized_mask;
     let mut rhs_terms = Vec::with_capacity(terms.len().saturating_sub(1));
@@ -520,18 +639,26 @@ pub fn solve_linear_equation(expr: &SymExpr) -> EquationOutcome {
 }
 
 fn first_variable_id(expr: &SymExpr) -> Option<SymNodeId> {
-    let mut found = None;
-    expr.visit_preorder(&mut |node| {
-        if found.is_some() {
-            return;
+    let mut stack = vec![expr];
+    let mut visits = 0usize;
+    let mut found: Option<SymNodeId> = None;
+    while let Some(node) = stack.pop() {
+        visits += 1;
+        if visits > MAX_EQUATION_OPS {
+            break;
         }
         if let SymExpr::Var { id, .. } = node {
-            found = Some(*id);
+            found = Some(found.map_or(*id, |current| current.min(*id)));
+            continue;
         }
-    });
+        for index in 0..4u8 {
+            if let Some(child) = sym_child_at(node, index) {
+                stack.push(child);
+            }
+        }
+    }
     found
 }
-
 /// Rewrite a top-level equation to its normalized solved form, if it is
 /// recognized and produces a concrete Boolean/value expression.
 #[must_use]
@@ -554,6 +681,43 @@ pub struct EquationStats {
     pub solved_relations: u64,
     pub contradictions: u64,
     pub trivial: u64,
+}
+
+fn bounded_node_count(expr: &SymExpr, limit: usize) -> bool {
+    let mut stack = vec![expr];
+    let mut visits = 0usize;
+    while let Some(node) = stack.pop() {
+        visits += 1;
+        if visits > limit {
+            return false;
+        }
+        for index in 0..4u8 {
+            if let Some(child) = sym_child_at(node, index) {
+                stack.push(child);
+            }
+        }
+    }
+    true
+}
+
+fn flatten_conjunction(expr: &SymExpr) -> Option<Vec<SymExpr>> {
+    if !matches!(expr, SymExpr::And(..)) || !bounded_node_count(expr, MAX_EQUATION_OPS) {
+        return None;
+    }
+    let mut stack = vec![expr];
+    let mut leaves = Vec::new();
+    while let Some(node) = stack.pop() {
+        if let SymExpr::And(left, right) = node {
+            stack.push(right);
+            stack.push(left);
+        } else {
+            if leaves.len() >= MAX_EQUATION_TERMS {
+                return None;
+            }
+            leaves.push(node.clone());
+        }
+    }
+    Some(leaves)
 }
 
 /// Persistent-assertion equation scope, cloned for query-scoped assumptions.
@@ -580,37 +744,39 @@ impl EquationScope {
     /// definitions discovered here are added to this scope for later
     /// constraints; the returned expression is semantically equivalent to
     /// `expr` under the definitions already retained by the scope.
-    pub(crate) fn rewrite_constraint(&mut self, expr: &SymExpr) -> SymExpr {
-        let candidate = if self.substitutions.is_empty() {
-            expr.clone()
-        } else {
-            match self.apply_substitutions(expr) {
-                Some(substituted) => substituted,
-                None => return expr.clone(),
+    fn substitution_occurs(&self, variable: SymNodeId, rhs: &SymExpr) -> bool {
+        let mut stack = vec![rhs];
+        let mut expanded: Vec<SymNodeId> = Vec::new();
+        let mut visits = 0usize;
+        while let Some(node) = stack.pop() {
+            visits += 1;
+            if visits > MAX_SUBSTITUTION_OPS {
+                return true;
             }
-        };
-        // A Boolean conjunction asserts each conjunct independently, so a
-        // solved equation in the left conjunct may define a variable used by
-        // the right conjunct while both rewritten conjuncts stay asserted.
-        if let SymExpr::And(left, right) = &candidate {
-            if left.get_bit_width() == 1 && right.get_bit_width() == 1 {
-                let left = self.rewrite_constraint(left);
-                if matches!(left, SymExpr::Const { val: 0, size: 1 }) {
-                    return left;
+            if let SymExpr::Var { id, .. } = node {
+                if *id == variable {
+                    return true;
                 }
-                let right = self.rewrite_constraint(right);
-                if matches!(right, SymExpr::Const { val: 0, size: 1 }) {
-                    return right;
+                if let Some(replacement) = self.substitutions.get(id) {
+                    if !expanded.contains(id) {
+                        expanded.push(*id);
+                        stack.push(replacement);
+                    }
                 }
-                return match (left, right) {
-                    (SymExpr::Const { val: 1, size: 1 }, right) => right,
-                    (left, SymExpr::Const { val: 1, size: 1 }) => left,
-                    (left, right) => SymExpr::And(Box::new(left), Box::new(right)),
-                };
+                continue;
+            }
+            for index in 0..4u8 {
+                if let Some(child) = sym_child_at(node, index) {
+                    stack.push(child);
+                }
             }
         }
-        match solve_linear_equation(&candidate) {
-            EquationOutcome::NotLinear => candidate,
+        false
+    }
+
+    fn rewrite_leaf(&mut self, candidate: &SymExpr) -> SymExpr {
+        match solve_linear_equation(candidate) {
+            EquationOutcome::NotLinear => candidate.clone(),
             EquationOutcome::Trivial(true) => {
                 self.stats.equations_normalized += 1;
                 self.stats.trivial += 1;
@@ -626,6 +792,7 @@ impl EquationScope {
                 if let Some((variable, rhs)) = solution.substitution() {
                     if self.substitutions.len() < MAX_SCOPE_SUBSTITUTIONS
                         && !self.substitutions.contains_key(&variable)
+                        && !self.substitution_occurs(variable, &rhs)
                     {
                         self.substitutions.insert(variable, rhs);
                         self.stats.solved_variables += 1;
@@ -638,6 +805,42 @@ impl EquationScope {
                 solution.into_assertion()
             }
         }
+    }
+
+    /// Rewrite one assertion/assumption in this scope. Full-width variable
+    /// definitions discovered here are added to this scope for later
+    /// constraints; the returned expression is semantically equivalent to
+    /// `expr` under the definitions already retained by the scope.
+    pub(crate) fn rewrite_constraint(&mut self, expr: &SymExpr) -> SymExpr {
+        let candidate = if self.substitutions.is_empty() {
+            expr.clone()
+        } else {
+            match self.apply_substitutions(expr) {
+                Some(substituted) => substituted,
+                None => return expr.clone(),
+            }
+        };
+        // A Boolean conjunction asserts each conjunct independently, so a
+        // solved equation in an earlier conjunct may define a variable used by
+        // later conjuncts. Flatten iteratively under a bounded total-node cap.
+        if let Some(leaves) = flatten_conjunction(&candidate) {
+            let mut rebuilt: Option<SymExpr> = None;
+            for leaf in leaves {
+                let rewritten = self.rewrite_leaf(&leaf);
+                if matches!(rewritten, SymExpr::Const { val: 0, size: 1 }) {
+                    return rewritten;
+                }
+                if matches!(rewritten, SymExpr::Const { val: 1, size: 1 }) {
+                    continue;
+                }
+                rebuilt = Some(match rebuilt {
+                    Some(previous) => SymExpr::And(Box::new(previous), Box::new(rewritten)),
+                    None => rewritten,
+                });
+            }
+            return rebuilt.unwrap_or(SymExpr::Const { val: 1, size: 1 });
+        }
+        self.rewrite_leaf(&candidate)
     }
 }
 
@@ -906,5 +1109,132 @@ mod tests {
             scope.rewrite_constraint(&SymExpr::Eq(b(SymExpr::Add(b(x), b(y))), b(c(8, 16))));
         assert_eq!(contradiction, c(0, 1));
         assert_eq!(scope.stats().contradictions, 1);
+    }
+
+    #[test]
+    fn pivot_cost_prefers_unit_coefficient_variable() {
+        let x = SymExpr::new_var("eq_pivot_x", 32);
+        let y = SymExpr::new_var("eq_pivot_y", 32);
+        let equation = SymExpr::Eq(b(SymExpr::Add(b(x.clone()), b(y.clone()))), b(c(7, 32)));
+        match solve_linear_equation(&equation) {
+            EquationOutcome::Solved(solution) => {
+                assert_eq!(
+                    solution.pivot_variable,
+                    Some(match &x {
+                        SymExpr::Var { id, .. } => *id,
+                        _ => unreachable!(),
+                    })
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let weighted = SymExpr::Eq(
+            b(SymExpr::Add(
+                b(SymExpr::Mul(b(c(3, 32)), b(x.clone()))),
+                b(y.clone()),
+            )),
+            b(c(7, 32)),
+        );
+        match solve_linear_equation(&weighted) {
+            EquationOutcome::Solved(solution) => {
+                assert_eq!(
+                    solution.pivot_variable,
+                    Some(match &y {
+                        SymExpr::Var { id, .. } => *id,
+                        _ => unreachable!(),
+                    })
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn occurs_check_blocks_direct_and_indirect_cycles() {
+        let x = SymExpr::new_var("eq_occ_x", 16);
+        let y = SymExpr::new_var("eq_occ_y", 16);
+        let cyclic = SymExpr::Eq(b(x.clone()), b(SymExpr::Mul(b(x.clone()), b(y.clone()))));
+        let mut scope = EquationScope::default();
+        let _ = scope.rewrite_constraint(&cyclic);
+        assert_eq!(scope.stats().solved_variables, 0);
+        assert!(scope.stats().solved_relations >= 1);
+        assert!(!scope.substitutions.contains_key(&match &x {
+            SymExpr::Var { id, .. } => *id,
+            _ => unreachable!(),
+        }));
+        // The scope is still usable after declining a cyclic definition.
+        let _ = scope.rewrite_constraint(&SymExpr::Eq(
+            b(SymExpr::Mul(b(c(3, 16)), b(x.clone()))),
+            b(c(15, 16)),
+        ));
+        assert_eq!(scope.stats().solved_variables, 1);
+
+        let x_id = match &x {
+            SymExpr::Var { id, .. } => *id,
+            _ => unreachable!(),
+        };
+        let y_id = match &y {
+            SymExpr::Var { id, .. } => *id,
+            _ => unreachable!(),
+        };
+        let mut indirect = EquationScope::default();
+        indirect.substitutions.insert(x_id, y.clone());
+        assert!(indirect.substitution_occurs(y_id, &x));
+    }
+
+    #[test]
+    fn malformed_public_inputs_return_not_linear() {
+        let x = SymExpr::new_var("eq_bad_x", 8);
+        let bad_extract = SymExpr::Eq(
+            b(SymExpr::Extract {
+                expr: b(x.clone()),
+                lsb: 4,
+                size: 8,
+            }),
+            b(c(0, 8)),
+        );
+        assert!(normalize_linear_equation(&bad_extract).is_none());
+        assert_eq!(
+            solve_linear_equation(&bad_extract),
+            EquationOutcome::NotLinear
+        );
+        let zero_extract = SymExpr::Eq(
+            b(SymExpr::Extract {
+                expr: b(x.clone()),
+                lsb: 0,
+                size: 0,
+            }),
+            b(c(0, 1)),
+        );
+        assert!(normalize_linear_equation(&zero_extract).is_none());
+        let wide_var = SymExpr::new_var("eq_bad_wide", 65);
+        let bad_concat = SymExpr::Eq(b(SymExpr::Concat(b(wide_var), b(x.clone()))), b(c(0, 65)));
+        assert!(normalize_linear_equation(&bad_concat).is_none());
+        let shifted = SymExpr::Eq(b(SymExpr::Shl(b(x), b(c(1, 4)))), b(c(0, 8)));
+        assert!(normalize_linear_equation(&shifted).is_none());
+    }
+
+    #[test]
+    fn deep_and_wide_constraints_are_bounded_without_recursive_walks() {
+        let x = SymExpr::new_var("eq_deep_x", 8);
+        let mut deep = x.clone();
+        for _ in 0..732 {
+            deep = SymExpr::Add(b(deep), b(c(1, 8)));
+        }
+        let deep_eq = SymExpr::Eq(b(deep), b(c(0, 8)));
+        assert!(normalize_linear_equation(&deep_eq).is_none());
+        assert_eq!(solve_linear_equation(&deep_eq), EquationOutcome::NotLinear);
+
+        let mut conjunction = SymExpr::Eq(b(x.clone()), b(c(0, 8)));
+        for index in 1..300u64 {
+            conjunction = SymExpr::And(
+                b(conjunction),
+                b(SymExpr::Eq(b(x.clone()), b(c(index & 0xff, 8)))),
+            );
+        }
+        let mut scope = EquationScope::default();
+        let rewritten = scope.rewrite_constraint(&conjunction);
+        assert_eq!(rewritten, conjunction);
+        assert_eq!(scope.stats(), EquationStats::default());
     }
 }

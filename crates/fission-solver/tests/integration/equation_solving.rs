@@ -297,3 +297,85 @@ fn conjunction_equations_solve_with_scoped_definitions() {
     solver.assert(conflict);
     assert_eq!(solver.check_sat().unwrap(), SatResult::Unsat);
 }
+
+#[test]
+fn small_solution_sets_match_concrete_enumeration_with_equation_solving_on_off() {
+    type Predicate = Box<dyn Fn(u64, u64) -> bool>;
+    let width = 3u32;
+    let limit = 1u64 << width;
+    let x = SymExpr::new_var("eq_enum_x", width);
+    let y = SymExpr::new_var("eq_enum_y", width);
+    let systems: Vec<(Vec<SymExpr>, Predicate)> = vec![
+        (
+            vec![SymExpr::Eq(
+                b(SymExpr::Add(
+                    b(SymExpr::Mul(b(c(3, width)), b(x.clone()))),
+                    b(y.clone()),
+                )),
+                b(c(7, width)),
+            )],
+            Box::new(|x, y| (3 * x + y) & 7 == 7),
+        ),
+        (
+            vec![SymExpr::Eq(
+                b(SymExpr::Add(
+                    b(SymExpr::Mul(b(c(2, width)), b(x.clone()))),
+                    b(SymExpr::Mul(b(c(4, width)), b(y.clone()))),
+                )),
+                b(c(6, width)),
+            )],
+            Box::new(|x, y| (2 * x + 4 * y) & 7 == 6),
+        ),
+        (
+            vec![SymExpr::Eq(
+                b(SymExpr::Mul(
+                    b(c(3, width)),
+                    b(SymExpr::Mul(b(x.clone()), b(y.clone()))),
+                )),
+                b(c(7, width)),
+            )],
+            Box::new(|x, y| (3 * x * y) & 7 == 7),
+        ),
+        (
+            vec![
+                SymExpr::Eq(b(SymExpr::Add(b(x.clone()), b(y.clone()))), b(c(7, width))),
+                SymExpr::Eq(
+                    b(SymExpr::Add(
+                        b(SymExpr::Mul(b(c(2, width)), b(x.clone()))),
+                        b(y.clone()),
+                    )),
+                    b(c(5, width)),
+                ),
+            ],
+            Box::new(|x, y| ((x + y) & 7 == 7) && ((2 * x + y) & 7 == 5)),
+        ),
+    ];
+    for (system, predicate) in &systems {
+        for xv in 0..limit {
+            for yv in 0..limit {
+                let expected = predicate(xv, yv);
+                let pins = [
+                    SymExpr::Eq(b(x.clone()), b(c(xv, width))),
+                    SymExpr::Eq(b(y.clone()), b(c(yv, width))),
+                ];
+                for enabled in [true, false] {
+                    let mut solver = Solver::with_equation_solving_enabled(enabled);
+                    for assertion in system {
+                        solver.assert(assertion.clone());
+                    }
+                    for pin in &pins {
+                        solver.assert(pin.clone());
+                    }
+                    assert_eq!(
+                        solver.check_sat().unwrap() == SatResult::Sat,
+                        expected,
+                        "x={xv} y={yv} enabled={enabled} system={system:?}"
+                    );
+                    if expected && enabled {
+                        assert_satisfies(&mut solver, system);
+                    }
+                }
+            }
+        }
+    }
+}
