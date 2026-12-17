@@ -27,13 +27,26 @@ manifest and the packaged `.sla` images in the current checkout:
 - `no_pinned_digest` vs pinned extraction status, and exact current
   `sla_spec_version_for_load_spec` fingerprint equality for every extracted
   language (436 extracted, 13 `no_pinned_digest`, 0 mismatches);
+- current SLA table content via `try_userop_map_for_load_spec`: every table
+  `userop_id` has an input row (no missing rows), each row's
+  `table_userop_name` and `table_registered` match the current table exactly,
+  and `referenced_only` rows are absent from the table with a name of `none`;
+- current intrinsic registry via `intrinsic_registry_for_language`: every row's
+  `typed_declaration` matches `registry.declaration(userop_id).is_some()`;
 - input summary counts, zero table errors, zero unresolved `CALLOTHER`
-  operands, row key language/entry/spec-version equality, and duplicate UserOp
-  key rejection.
+  operands, row key language/entry/spec-version equality, duplicate UserOp key
+  rejection, and `static_reference` internal consistency
+  (`referenced == false` requires zero site/constructor counts; `referenced ==
+  true` requires positive counts with `constructor_count <= site_count`);
+- summary totals for referenced/both/table-only/referenced-only rows, total
+  site count, and languages with CALLOTHER references.
 
 The report records the input revision, scope, SHA-256 digest of the input
 report bytes, embedded specs id, and these validation counts in
-`input_integrity`.
+`input_integrity`. Static construct-template site membership and counts are
+not re-extracted by P0-1C; they are inherited from the P0-1B artifact
+identified by `input_revision` and `input_report_digest`, and the report records
+that trust boundary explicitly in `static_reference_integrity`.
 
 Each output row keeps the P0-1B identity and static reference counts, then adds:
 
@@ -41,8 +54,10 @@ Each output row keeps the P0-1B identity and static reference counts, then adds:
   built-in environments (`full`, `partial`, `zero_fallback`, `unsupported`,
   `architectural_trap`, `unknown`).
 - `verification_status`: always `unverified` in this audit. This is separate
-  from implementation capability; there is no runtime or independent oracle
-  verification yet (`runtime_observed` is null, `oracle_verified_rows` is 0).
+  from implementation capability and is recorded both at row level and in each
+  environment record (so future rows can differ by environment); there is no
+  runtime or independent oracle verification yet (`runtime_observed` is null,
+  `oracle_verified_rows` is 0).
 - `handler_present`: a concrete handler path is selected for this name and row
   metadata in at least one environment. A guarded arm that rejects the row's
   processor/language is not present. This is independent of
@@ -56,9 +71,9 @@ Each output row keeps the P0-1B identity and static reference counts, then adds:
   variant, endianness/width, selected syscall ABI, vector writeback contract,
   guarded operands, and whether the row matches). It is not a name-only claim.
 - `environments`: independent `linux`, `windows`, and `bare_metal` records,
-  each with its own `implementation_status`, `handler_present`,
-  `fallback_reachability`, `dispatch_paths`, `conditions`, `limitations`, and
-  source/test `evidence`.
+  each with its own `implementation_status`, `verification_status`,
+  `handler_present`, `fallback_reachability`, `dispatch_paths`, `conditions`,
+  `limitations`, and source/test `evidence`.
 - `dispatch_paths`, `handler_conditions`, `evidence`, `limitations`, and
   `dir_effect`: row-level unions plus the expected effect on `fission-dir`'s
   unanswered-count guard.
@@ -132,19 +147,25 @@ cargo run --locked -p fission-emulator --example \
 ```
 
 The tool refuses a dirty tracked tree and records its own HEAD revision as
-`audit_revision`. Input validation loads the packaged `.sla` fingerprints for
-all extracted languages; the full baseline run takes about 90 seconds locally.
+`audit_revision`. Input validation loads the packaged `.sla` fingerprints and
+UserOp tables plus the intrinsic registry for all extracted languages; the
+full baseline run takes about 70-90 seconds locally.
 
-## All-language baseline (audit revision `b5f2367be`)
+## All-language baseline (audit revision `233e494b5`)
 
 Input: P0-1B report at `eb52eb4ad`, SHA-256
 `91d0070fde505fe96b3fcebd2d34137075839704f92e4534a2665bd1cd1069ae`,
 scope `all_canonical_languages`, 52,752 union rows across 449 canonical
 language IDs. Validation passed: manifest exact, 449 language mappings exact,
-436 extracted SLA fingerprints matched, 13 `no_pinned_digest`, 0 duplicate
-keys, 0 table errors, 0 unresolved `CALLOTHER` operands. The full output is
-about 216 MB (49,115 rows with per-environment evidence) and is intentionally
-not checked in; regenerate it with the command above.
+436 extracted SLA fingerprints matched, 13 `no_pinned_digest`, 52,752 table
+IDs and 52,752 rows verified against current SLA tables with 0 missing rows,
+0 name/registration mismatches, 50 typed-declaration rows verified against the
+current registry with 0 mismatches, 0 duplicate keys, 0 table errors, 0
+unresolved `CALLOTHER` operands, and all static-reference summary totals
+consistent (static template sites themselves are inherited from P0-1B under the
+recorded digest trust boundary). The full output is about 222 MB (49,115 rows
+with per-environment evidence) and is intentionally not checked in; regenerate
+it with the command above.
 
 | Metric | Result |
 | --- | ---: |
@@ -268,9 +289,12 @@ environments and combine to `partial` or `unsupported` at row level.
 ## Limitations and next stages
 
 - Static P0-1B references are template presence, not decision-tree reachability
-  or execution; this audit adds source dispatch mapping only. `proven`
-  fallback reachability is conditional on the UserOp being dispatched and does
-  not prove runtime reachability.
+  or execution; this audit adds source dispatch mapping only. P0-1C validates
+  static-reference row/summary consistency but does not re-extract construct
+  templates; those counts remain within the P0-1B artifact trust boundary
+  identified by input digest and revision. `proven` fallback reachability is
+  conditional on the UserOp being dispatched and does not prove runtime
+  reachability.
 - No runtime observation or independent oracle evidence is produced here; all
   rows remain `unverified`. P0-1D must map symbolic/abstract consumers without
   inheriting concrete status, and P0-1E must add independent evidence before
@@ -286,7 +310,7 @@ environments and combine to `partial` or `unsupported` at row level.
 
 ## Validation
 
-Run on audit revision `b5f2367be`:
+Run on audit revision `233e494b5`:
 
 ```sh
 cargo fmt --all --check
@@ -299,13 +323,16 @@ cargo run --locked -p fission-emulator --example \
   --output /tmp/callother_concrete.json
 ```
 
-Results: formatting check passed; 10 example unit tests passed; clippy passed
-with warnings denied; the full audit completed at revision `b5f2367be` against
-the P0-1B report at `eb52eb4ad` (49,115 referenced rows, 216 MB output).
+Results: formatting check passed; 11 example unit tests passed; clippy passed
+with warnings denied; the full audit completed at revision `233e494b5` against
+the P0-1B report at `eb52eb4ad` (49,115 referenced rows, 222 MB output).
 Input integrity validation verified all 449 language mappings, 436 extracted
-SLA fingerprints, and 0 duplicate keys/mismatches. The bounded
-`--language x86:LE:64:default` smoke run classified 1,694 referenced rows from
-1,715 input rows (`architectural_trap` 1, `partial` 469, `zero_fallback` 1,224;
-fallback `excluded` 7, `potential` 460, `proven` 1,227; `unverified` 1,694).
+SLA fingerprints, 52,752 table IDs/rows and 50 typed-declaration rows against
+current SLA tables and intrinsic registries, with 0 missing rows, 0
+name/registration mismatches, 0 typed-declaration mismatches, and 0 duplicate
+keys. The bounded `--language x86:LE:64:default` smoke run classified 1,694
+referenced rows from 1,715 input rows (`architectural_trap` 1, `partial` 469,
+`zero_fallback` 1,224; fallback `excluded` 7, `potential` 460, `proven` 1,227;
+`unverified` 1,694; input validation verified the full 52,752-row source report).
 Full-workspace nextest/doctest and FreshBench sweeps were not run for this
 audit-only change.
