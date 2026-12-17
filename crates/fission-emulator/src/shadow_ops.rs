@@ -115,19 +115,31 @@ pub(crate) fn shadow_load(
         }
         return;
     }
-    let node = emu.state.get_shadow_memory(mem_sp, addr);
-    for i in 0..n {
-        if let Some(id) = node {
-            // Prefer per-byte shadow when present.
-            let b = emu.state.get_shadow_memory(mem_sp, addr + i).unwrap_or(id);
-            emu.state.set_shadow_memory(dst_sp, dst_off + i, b);
-        } else {
-            emu.state.clear_shadow_memory(dst_sp, dst_off + i);
+    // The loaded value is built from the bytes it spans: a byte can hold a
+    // byte expression (a symbolic-pointer store) or a slice of a wider value
+    // (a load of part of it), not only the whole of one same-sized value.
+    let value = shadow_span(emu, mem_sp, addr, n as usize)
+        .and_then(|(nodes, concrete, lead)| span_value(emu, &nodes, &concrete, lead));
+    match value {
+        Some(value) => {
+            let node = value.intern(emu);
+            for i in 0..n {
+                emu.state.set_shadow_memory(dst_sp, dst_off + i, node);
+            }
+        }
+        None => {
+            for i in 0..n {
+                emu.state.clear_shadow_memory(dst_sp, dst_off + i);
+            }
         }
     }
 }
 
 /// After STORE: propagate value, address, and active-control provenance to memory.
+///
+/// `plan` is the symbolic-pointer store [`plan_symbolic_address_store`] made
+/// before the concrete write; without one the shadow follows the concrete
+/// address.
 pub(crate) fn shadow_store(
     emu: &mut Emulator,
     mem_sp: u64,
@@ -135,11 +147,10 @@ pub(crate) fn shadow_store(
     size: u64,
     val_sp: u64,
     val_off: u64,
-    val_val: u64,
     ptr_sp: u64,
     ptr_off: u64,
     ptr_size: u64,
-    addr_node: Option<u32>,
+    plan: Option<&SymbolicStorePlan>,
 ) {
     let node = if val_sp == 0 {
         None
@@ -148,10 +159,9 @@ pub(crate) fn shadow_store(
     };
     let n = (size as usize).min(64) as u64;
     if !matches!(emu.shadow_mode(), crate::observe::ShadowMode::Taint)
-        && try_symbolic_address_store(
-            emu, mem_sp, addr, size, val_sp, val_off, val_val, node, addr_node,
-        )
+        && let Some(plan) = plan
     {
+        apply_symbolic_store_plan(emu, mem_sp, plan);
         return;
     }
     if matches!(emu.shadow_mode(), crate::observe::ShadowMode::Taint) {
@@ -291,29 +301,90 @@ fn symbolic_address_candidates(
     Some((ptr_expr, report.values))
 }
 
-fn load_memory_expression(
+/// How many bytes just before `addr` carry the shadow node `node`: where a
+/// byte sits in the run of bytes that share one whole-value node.
+pub(crate) fn shadow_run_lead(
     emu: &Emulator,
     space_id: u64,
     addr: u64,
-    size: u64,
+    node: Option<u32>,
+) -> usize {
+    let Some(node) = node else {
+        return 0;
+    };
+    let mut lead = 0usize;
+    while lead < MAX_SHADOW_BYTES {
+        let Some(prev) = addr.checked_sub(lead as u64 + 1) else {
+            break;
+        };
+        if emu.state.get_shadow_memory(space_id, prev) != Some(node) {
+            break;
+        }
+        lead += 1;
+    }
+    lead
+}
+
+/// The 8-bit expression of each byte of a span, in address order, from its
+/// per-byte shadow `nodes` and its `concrete` bytes.
+///
+/// A byte's node is either a byte expression (8 bits or fewer) or the whole
+/// value the byte belongs to, repeated on each of that value's bytes (how
+/// binop, copy and the concrete-address store record a value). The second
+/// is cut down to the byte's own slice by the byte's place in the run of
+/// bytes that share the node; `lead` is how many bytes before the span
+/// share the span's first node.
+fn byte_expressions(
+    emu: &Emulator,
+    nodes: &[Option<u32>],
+    concrete: &[u8],
+    lead: usize,
+) -> Vec<fission_solver::SymExpr> {
+    use fission_solver::SymExpr;
+    let big_endian = emu.state.spaces_layout.big_endian;
+    let mut bytes = Vec::with_capacity(nodes.len());
+    let mut run = lead;
+    for (i, node) in nodes.iter().enumerate() {
+        if i > 0 {
+            run = if node.is_some() && nodes[i - 1] == *node {
+                run + 1
+            } else {
+                0
+            };
+        }
+        let concrete_byte = SymExpr::new_const(u64::from(concrete.get(i).copied().unwrap_or(0)), 8);
+        let Some(expr) = node.and_then(|id| emu.solver.nodes().get(&id).cloned()) else {
+            bytes.push(concrete_byte);
+            continue;
+        };
+        let width = expr.get_bit_width();
+        if width <= 8 {
+            bytes.push(resize_bv(expr, 8));
+            continue;
+        }
+        let value_bytes = width.div_ceil(8) as usize;
+        let k = run % value_bytes;
+        let lsb = if big_endian {
+            (value_bytes - 1 - k) * 8
+        } else {
+            k * 8
+        } as u32;
+        bytes.push(SymExpr::Extract {
+            expr: Box::new(resize_bv(expr, (value_bytes * 8) as u32)),
+            lsb,
+            size: 8,
+        });
+    }
+    bytes
+}
+
+/// The value whose bytes, in address order, are `bytes`.
+fn value_from_bytes(
+    mut bytes: Vec<fission_solver::SymExpr>,
+    big_endian: bool,
 ) -> Option<fission_solver::SymExpr> {
     use fission_solver::SymExpr;
-    let size = (size as usize).min(MAX_SHADOW_BYTES);
-    if size == 0 {
-        return None;
-    }
-    let concrete = emu.state.read_space_readonly(space_id, addr, size).ok()?;
-    let mut bytes = Vec::with_capacity(size);
-    for i in 0..size {
-        let expr = emu
-            .state
-            .get_shadow_memory(space_id, addr.wrapping_add(i as u64))
-            .and_then(|id| emu.solver.nodes().get(&id).cloned())
-            .map(|expr| resize_bv(expr, 8))
-            .unwrap_or_else(|| SymExpr::new_const(u64::from(concrete[i]), 8));
-        bytes.push(expr);
-    }
-    if !emu.state.spaces_layout.big_endian {
+    if !big_endian {
         bytes.reverse();
     }
     let mut iter = bytes.into_iter();
@@ -322,6 +393,96 @@ fn load_memory_expression(
         result = SymExpr::Concat(Box::new(result), Box::new(byte));
     }
     Some(result)
+}
+
+/// The symbolic value of a span of bytes.
+pub(crate) enum SpanValue {
+    /// The span is exactly one whole value: its node, reused.
+    Node(u32),
+    /// Built from the span's bytes.
+    Expr(fission_solver::SymExpr),
+}
+
+impl SpanValue {
+    pub(crate) fn expr(&self, emu: &Emulator) -> Option<fission_solver::SymExpr> {
+        match self {
+            Self::Node(id) => emu.solver.nodes().get(id).cloned(),
+            Self::Expr(expr) => Some(expr.clone()),
+        }
+    }
+
+    pub(crate) fn intern(self, emu: &mut Emulator) -> u32 {
+        match self {
+            Self::Node(id) => id,
+            Self::Expr(expr) => emu.solver.register_node(expr),
+        }
+    }
+}
+
+/// The value of a span from its per-byte shadow, or `None` when no byte of
+/// it is symbolic.
+pub(crate) fn span_value(
+    emu: &Emulator,
+    nodes: &[Option<u32>],
+    concrete: &[u8],
+    lead: usize,
+) -> Option<SpanValue> {
+    let first = *nodes.first()?;
+    if nodes.iter().all(Option::is_none) {
+        return None;
+    }
+    if let Some(first) = first
+        && lead % nodes.len() == 0
+        && nodes.iter().all(|node| *node == Some(first))
+        && emu
+            .solver
+            .nodes()
+            .get(&first)
+            .is_some_and(|expr| expr.get_bit_width() as usize == nodes.len() * 8)
+    {
+        return Some(SpanValue::Node(first));
+    }
+    let bytes = byte_expressions(emu, nodes, concrete, lead);
+    value_from_bytes(bytes, emu.state.spaces_layout.big_endian).map(SpanValue::Expr)
+}
+
+/// The per-byte shadow, concrete bytes and run lead of `size` bytes of
+/// memory at `addr`, or `None` when they cannot be read.
+pub(crate) fn shadow_span(
+    emu: &Emulator,
+    space_id: u64,
+    addr: u64,
+    size: usize,
+) -> Option<(Vec<Option<u32>>, Vec<u8>, usize)> {
+    if size == 0 {
+        return None;
+    }
+    let concrete = emu.state.read_space_readonly(space_id, addr, size).ok()?;
+    let nodes: Vec<Option<u32>> = (0..size)
+        .map(|i| {
+            emu.state
+                .get_shadow_memory(space_id, addr.wrapping_add(i as u64))
+        })
+        .collect();
+    let lead = shadow_run_lead(emu, space_id, addr, nodes[0]);
+    Some((nodes, concrete, lead))
+}
+
+fn load_memory_expression(
+    emu: &Emulator,
+    space_id: u64,
+    addr: u64,
+    size: u64,
+) -> Option<fission_solver::SymExpr> {
+    let size = (size as usize).min(MAX_SHADOW_BYTES);
+    let (nodes, concrete, lead) = shadow_span(emu, space_id, addr, size)?;
+    match span_value(emu, &nodes, &concrete, lead) {
+        Some(value) => value.expr(emu),
+        None => value_from_bytes(
+            byte_expressions(emu, &nodes, &concrete, lead),
+            emu.state.spaces_layout.big_endian,
+        ),
+    }
 }
 
 fn try_symbolic_address_load(
@@ -370,93 +531,127 @@ fn try_symbolic_address_load(
     true
 }
 
-fn try_symbolic_address_store(
+/// A STORE through a symbolic pointer, planned before the concrete write.
+///
+/// The plan is made from the state before the op runs: the concrete write
+/// has already replaced the bytes at the concrete target by the time the
+/// shadow is updated, so the bytes a target held before the store (the
+/// value memory keeps on every path where the pointer is not that target)
+/// can only be read here.
+pub(crate) struct SymbolicStorePlan {
+    ptr: fission_solver::SymExpr,
+    /// Every feasible target, sorted. A plan models all of them or there is
+    /// no plan: a store that left out a feasible target would keep that
+    /// target's old bytes on a path that overwrote them.
+    targets: Vec<u64>,
+    /// The stored value's bytes, in address order.
+    value: Vec<fission_solver::SymExpr>,
+    /// Every byte a target covers, with what it held before the store.
+    old: std::collections::BTreeMap<u64, fission_solver::SymExpr>,
+}
+
+/// Where a STORE's value comes from.
+pub(crate) enum StoreValue {
+    Constant(u64),
+    Varnode { space_id: u64, offset: u64 },
+}
+
+/// Plan a STORE of `size` bytes at `concrete_addr` through the pointer
+/// expression `addr_node`, or `None` when the policy, the pointer or the
+/// solver leaves it to the concrete-address store.
+pub(crate) fn plan_symbolic_address_store(
     emu: &mut Emulator,
     mem_sp: u64,
     concrete_addr: u64,
     size: u64,
-    val_sp: u64,
-    val_off: u64,
-    val_val: u64,
-    val_node: Option<u32>,
+    value: StoreValue,
     addr_node: Option<u32>,
-) -> bool {
-    use fission_solver::SymExpr;
-    let Some(max_targets) = symbolic_address_limit(emu) else {
-        return false;
-    };
-    let Some(addr_node) = addr_node else {
-        return false;
-    };
-    let size_usize = (size as usize).min(MAX_SHADOW_BYTES);
-    if size_usize == 0 || size > 8 {
-        return false;
+) -> Option<SymbolicStorePlan> {
+    if matches!(emu.shadow_mode(), crate::observe::ShadowMode::Taint) {
+        return None;
     }
-    let Some((ptr_expr, candidates)) = symbolic_address_candidates(emu, addr_node, max_targets)
-    else {
-        return false;
-    };
-    let value_bytes = if val_sp == 0 {
-        crate::pcode::state::encode_u64(val_val, size_usize, emu.state.spaces_layout.big_endian)
-            .to_vec()
-    } else {
-        match emu.state.read_space_readonly(val_sp, val_off, size_usize) {
-            Ok(bytes) => bytes,
-            Err(_) => return false,
-        }
-    };
-    let value_expr = val_node
-        .and_then(|id| emu.solver.nodes().get(&id).cloned())
-        .map(|expr| resize_bv(expr, (size_usize as u32) * 8));
-    let width = ptr_expr.get_bit_width();
-    let mut targets = candidates;
+    let max_targets = symbolic_address_limit(emu)?;
+    let addr_node = addr_node?;
+    if size == 0 || size > 8 {
+        return None;
+    }
+    let size = size as usize;
+    let (ptr, mut targets) = symbolic_address_candidates(emu, addr_node, max_targets)?;
     if !targets.contains(&concrete_addr) {
         targets.push(concrete_addr);
     }
+    targets.sort_unstable();
+    targets.dedup();
     if targets.len() > max_targets {
-        // Keep the concrete target as the fallback while never exceeding the
-        // caller's bound on symbolic targets.
-        targets.truncate(max_targets);
-        if !targets.contains(&concrete_addr) {
-            if let Some(last) = targets.last_mut() {
-                *last = concrete_addr;
-            }
+        return None;
+    }
+    let big_endian = emu.state.spaces_layout.big_endian;
+    let value = match value {
+        StoreValue::Constant(value) => crate::pcode::state::encode_u64(value, size, big_endian)
+            .iter()
+            .take(size)
+            .map(|byte| fission_solver::SymExpr::new_const(u64::from(*byte), 8))
+            .collect(),
+        StoreValue::Varnode { space_id, offset } => {
+            let (nodes, concrete, lead) = shadow_span(emu, space_id, offset, size)?;
+            byte_expressions(emu, &nodes, &concrete, lead)
+        }
+    };
+    let mut old = std::collections::BTreeMap::new();
+    let mut readable = Vec::with_capacity(targets.len());
+    for &target in &targets {
+        // A target that cannot be read faults on its path; nothing is stored
+        // there to model.
+        let Some((nodes, concrete, lead)) = shadow_span(emu, mem_sp, target, size) else {
+            continue;
+        };
+        for (i, byte) in byte_expressions(emu, &nodes, &concrete, lead)
+            .into_iter()
+            .enumerate()
+        {
+            old.entry(target.wrapping_add(i as u64)).or_insert(byte);
+        }
+        readable.push(target);
+    }
+    if !readable.contains(&concrete_addr) {
+        return None;
+    }
+    Some(SymbolicStorePlan {
+        ptr,
+        targets: readable,
+        value,
+        old,
+    })
+}
+
+/// Apply a planned symbolic-pointer STORE to the memory shadow: each byte a
+/// target covers becomes "the stored byte if the pointer is this target,
+/// else what it held before".
+fn apply_symbolic_store_plan(emu: &mut Emulator, mem_sp: u64, plan: &SymbolicStorePlan) {
+    use fission_solver::SymExpr;
+    let width = plan.ptr.get_bit_width();
+    let mut merged = plan.old.clone();
+    for &target in &plan.targets {
+        let condition = SymExpr::new_eq(plan.ptr.clone(), SymExpr::new_const(target, width));
+        for (i, value_byte) in plan.value.iter().enumerate() {
+            let at = target.wrapping_add(i as u64);
+            let Some(current) = merged.remove(&at) else {
+                continue;
+            };
+            merged.insert(
+                at,
+                SymExpr::Ite {
+                    cond: Box::new(condition.clone()),
+                    t: Box::new(value_byte.clone()),
+                    f: Box::new(current),
+                },
+            );
         }
     }
-    let mut updates = Vec::new();
-    for target in targets {
-        let condition = SymExpr::new_eq(ptr_expr.clone(), SymExpr::new_const(target, width));
-        for byte_index in 0..size_usize {
-            let value_byte = if let Some(expr) = &value_expr {
-                let lsb = if emu.state.spaces_layout.big_endian {
-                    ((size_usize - 1 - byte_index) * 8) as u32
-                } else {
-                    (byte_index * 8) as u32
-                };
-                SymExpr::Extract {
-                    expr: Box::new(expr.clone()),
-                    lsb,
-                    size: 8,
-                }
-            } else {
-                SymExpr::new_const(u64::from(value_bytes[byte_index]), 8)
-            };
-            let at = target.wrapping_add(byte_index as u64);
-            let old = load_memory_expression(emu, mem_sp, at, 1)
-                .unwrap_or_else(|| SymExpr::new_const(0, 8));
-            let merged = SymExpr::Ite {
-                cond: Box::new(condition.clone()),
-                t: Box::new(value_byte),
-                f: Box::new(old),
-            };
-            updates.push((at, merged));
-        }
-    }
-    for (at, expr) in updates {
+    for (at, expr) in merged {
         let node = emu.solver.register_node(expr);
         emu.state.set_shadow_memory(mem_sp, at, node);
     }
-    true
 }
 
 fn resize_bv(expr: fission_solver::SymExpr, width: u32) -> fission_solver::SymExpr {
@@ -479,12 +674,36 @@ fn resize_bv(expr: fission_solver::SymExpr, width: u32) -> fission_solver::SymEx
     }
 }
 
+/// A shift's operands at the shifted value's width.
+///
+/// P-code lets the count be wider than the value. Cutting a wide count down
+/// to the value's width would turn a count of at least the width (the
+/// result is 0, or the sign for `INT_SRIGHT`) into a small one, so such a
+/// count is replaced by the width itself, which shifts every bit out the
+/// same way.
 fn aligned_shift_operands(
     a: fission_solver::SymExpr,
     b: fission_solver::SymExpr,
     width: u32,
 ) -> (fission_solver::SymExpr, fission_solver::SymExpr) {
-    (resize_bv(a, width), resize_bv(b, width))
+    use fission_solver::SymExpr;
+    let width = width.max(1);
+    let b_width = b.get_bit_width();
+    let count = if b_width <= width {
+        resize_bv(b, width)
+    } else if let SymExpr::Const { val, .. } = b {
+        SymExpr::new_const(val.min(u64::from(width)), width)
+    } else {
+        SymExpr::Ite {
+            cond: Box::new(SymExpr::new_ult(
+                b.clone(),
+                SymExpr::new_const(u64::from(width), b_width),
+            )),
+            t: Box::new(resize_bv(b, width)),
+            f: Box::new(SymExpr::new_const(u64::from(width), width)),
+        }
+    };
+    (resize_bv(a, width), count)
 }
 
 fn aligned_div_operands(
@@ -1023,7 +1242,19 @@ mod tests {
             SatResult::Unsat
         );
 
-        shadow_store(&mut emu, ram, base, 1, 0, 0, 0x55, 0, 0, 0, Some(p));
+        // The plan is made before the concrete write, as the interpreter
+        // does; the write then runs and the shadow follows.
+        let plan = plan_symbolic_address_store(
+            &mut emu,
+            ram,
+            base,
+            1,
+            StoreValue::Constant(0x55),
+            Some(p),
+        )
+        .expect("a two-target store is planned");
+        emu.state.write_space(ram, base, &[0x55]).unwrap();
+        shadow_store(&mut emu, ram, base, 1, 0, 0, 0, 0, 0, Some(&plan));
         let stored_0 = emu
             .solver
             .nodes()
@@ -1066,11 +1297,228 @@ mod tests {
             emu.solver
                 .check_sat_with_oracle(
                     None,
-                    &[p1, SymExpr::new_eq(stored_0, SymExpr::new_const(0xAA, 8))]
+                    &[
+                        p1.clone(),
+                        SymExpr::new_eq(stored_0.clone(), SymExpr::new_const(0xAA, 8))
+                    ]
                 )
                 .unwrap(),
             SatResult::Sat
         );
+        // Off its target the store leaves the byte that was there before
+        // it, not the byte the concrete write put there.
+        assert_eq!(
+            emu.solver
+                .check_sat_with_oracle(
+                    None,
+                    &[p1, SymExpr::new_eq(stored_0, SymExpr::new_const(0x55, 8))]
+                )
+                .unwrap(),
+            SatResult::Unsat
+        );
+    }
+
+    #[test]
+    fn a_store_with_more_targets_than_the_limit_is_not_planned() {
+        use fission_solver::SymExpr;
+        let mut emu = test_emulator();
+        emu.set_symbolic_address_policy(crate::core::SymbolicAddressPolicy::Concretize {
+            max_targets: 2,
+        });
+        let ram = emu.state.ram_space();
+        let base = 0x1000_0000u64;
+        emu.state.page_map.map_region(
+            base,
+            0x1000,
+            crate::pcode::page_map::prot::VALID | crate::pcode::page_map::prot::RW,
+            true,
+        );
+        let p = emu.solver.register_var("p".to_string(), 64);
+        let p_expr = emu.solver.nodes().get(&p).unwrap().clone();
+        emu.solver
+            .try_assert(SymExpr::Or(
+                Box::new(SymExpr::new_eq(
+                    p_expr.clone(),
+                    SymExpr::new_const(base, 64),
+                )),
+                Box::new(SymExpr::new_eq(p_expr, SymExpr::new_const(base + 1, 64))),
+            ))
+            .unwrap();
+        // Two solver targets plus a third, concrete one: modelling only two
+        // of the three would keep the third's old bytes on its own path.
+        assert!(
+            plan_symbolic_address_store(
+                &mut emu,
+                ram,
+                base + 2,
+                1,
+                StoreValue::Constant(0x55),
+                Some(p),
+            )
+            .is_none()
+        );
+        assert!(
+            plan_symbolic_address_store(
+                &mut emu,
+                ram,
+                base,
+                1,
+                StoreValue::Constant(0x55),
+                Some(p),
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn a_load_of_part_of_a_wider_value_takes_its_own_slice() {
+        use fission_solver::{SatResult, SymExpr};
+        let mut emu = test_emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        let ram = emu.state.ram_space();
+        let base = 0x1000_0000u64;
+        emu.state.page_map.map_region(
+            base,
+            0x1000,
+            crate::pcode::page_map::prot::VALID | crate::pcode::page_map::prot::RW,
+            true,
+        );
+        emu.state
+            .write_space(ram, base, &0xAABB_CCDDu32.to_le_bytes())
+            .unwrap();
+        // A 4-byte value recorded the way a concrete-address store records
+        // it: its whole expression on each of its bytes.
+        let x = emu.solver.register_var("x".to_string(), 32);
+        let x_expr = emu.solver.nodes().get(&x).unwrap().clone();
+        for i in 0..4 {
+            emu.state.set_shadow_memory(ram, base + i, x);
+        }
+        shadow_load(&mut emu, SCRATCH, 0, 1, ram, base + 1, 0, 0, 0, None);
+        let loaded = emu
+            .solver
+            .nodes()
+            .get(&emu.state.get_shadow_memory(SCRATCH, 0).expect("loaded"))
+            .unwrap()
+            .clone();
+        assert_eq!(loaded.get_bit_width(), 8);
+        let x_is = SymExpr::new_eq(x_expr.clone(), SymExpr::new_const(0xAABB_CCDD, 32));
+        assert_eq!(
+            emu.solver
+                .check_sat_with_oracle(
+                    None,
+                    &[
+                        x_is.clone(),
+                        SymExpr::new_neq(loaded.clone(), SymExpr::new_const(0xCC, 8))
+                    ]
+                )
+                .unwrap(),
+            SatResult::Unsat
+        );
+        // The whole value, loaded at its own address and size, keeps its node.
+        shadow_load(&mut emu, SCRATCH, 0, 4, ram, base, 0, 0, 0, None);
+        assert_eq!(emu.state.get_shadow_memory(SCRATCH, 0), Some(x));
+        // Two bytes straddling the value's end: one slice, one concrete byte.
+        emu.state.write_space(ram, base + 4, &[0x11]).unwrap();
+        shadow_load(&mut emu, SCRATCH, 0, 2, ram, base + 3, 0, 0, 0, None);
+        let straddle = emu
+            .solver
+            .nodes()
+            .get(&emu.state.get_shadow_memory(SCRATCH, 0).expect("straddle"))
+            .unwrap()
+            .clone();
+        assert_eq!(
+            emu.solver
+                .check_sat_with_oracle(
+                    None,
+                    &[
+                        x_is,
+                        SymExpr::new_neq(straddle, SymExpr::new_const(0x11AA, 16))
+                    ]
+                )
+                .unwrap(),
+            SatResult::Unsat
+        );
+    }
+
+    #[test]
+    fn a_shift_count_wider_than_the_value_is_not_cut_down() {
+        use fission_solver::{SatResult, SymExpr};
+        let mut emu = test_emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        for kind in [SymBinOpKind::Shl, SymBinOpKind::Lshr, SymBinOpKind::Ashr] {
+            let x = emu.solver.register_var("x".to_string(), 32);
+            let n = emu.solver.register_var("n".to_string(), 64);
+            let x_expr = emu.solver.nodes().get(&x).unwrap().clone();
+            let n_expr = emu.solver.nodes().get(&n).unwrap().clone();
+            for i in 0..4 {
+                emu.state.set_shadow_memory(SCRATCH, 16 + i, x);
+            }
+            for i in 0..8 {
+                emu.state.set_shadow_memory(SCRATCH, 32 + i, n);
+            }
+            shadow_binop(
+                &mut emu,
+                SCRATCH,
+                0,
+                4,
+                SCRATCH,
+                16,
+                1,
+                4,
+                SCRATCH,
+                32,
+                0x1_0000_0001,
+                8,
+                kind as u32,
+            );
+            let out = emu
+                .solver
+                .nodes()
+                .get(&emu.state.get_shadow_memory(SCRATCH, 0).expect("shift"))
+                .unwrap()
+                .clone();
+            // 1 shifted by 2^32 + 1 is 0 in every direction: the count is past
+            // the width, not 1.
+            assert_eq!(
+                emu.solver
+                    .check_sat_with_oracle(
+                        None,
+                        &[
+                            SymExpr::new_eq(x_expr.clone(), SymExpr::new_const(1, 32)),
+                            SymExpr::new_eq(n_expr.clone(), SymExpr::new_const(0x1_0000_0001, 64)),
+                            SymExpr::new_neq(out.clone(), SymExpr::new_const(0, 32)),
+                        ]
+                    )
+                    .unwrap(),
+                SatResult::Unsat,
+                "{kind:?}"
+            );
+            // A count below the width still shifts.
+            assert_eq!(
+                emu.solver
+                    .check_sat_with_oracle(
+                        None,
+                        &[
+                            SymExpr::new_eq(x_expr, SymExpr::new_const(0x10, 32)),
+                            SymExpr::new_eq(n_expr, SymExpr::new_const(4, 64)),
+                            SymExpr::new_neq(
+                                out,
+                                SymExpr::new_const(
+                                    if matches!(kind, SymBinOpKind::Shl) {
+                                        0x100
+                                    } else {
+                                        1
+                                    },
+                                    32,
+                                )
+                            ),
+                        ]
+                    )
+                    .unwrap(),
+                SatResult::Unsat,
+                "{kind:?}"
+            );
+        }
     }
 }
 

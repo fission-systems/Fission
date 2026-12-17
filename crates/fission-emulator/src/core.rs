@@ -19,13 +19,22 @@ pub static IS_INTERRUPTED: std::sync::atomic::AtomicBool =
 /// Aggregate cap on symbolic stdin byte variables registered across an emulator run.
 pub const MAX_SYMBOLIC_STDIN_BYTES: usize = 64 * 1024;
 
-/// How a symbolic LOAD/STORE address is handled.
+/// How a symbolic LOAD/STORE address (and a symbolic indirect branch target)
+/// is handled.
 ///
-/// The default preserves the historical concolic behavior: execute at the
-/// concrete address value and let shadow propagation follow that address.
-/// `Concretize` enumerates up to `max_targets` satisfying addresses from the
-/// solver and builds an ITE over the candidate memory effects; if the solver
-/// cannot enumerate a bounded set, the access falls back to the concrete path.
+/// `Concretize { max_targets }`, the default with 16 targets, asks the solver
+/// for every address the pointer can take on the current path. When it
+/// enumerates them all and there are at most `max_targets` (the concrete
+/// address counted), a LOAD reads an ITE over the candidates and a STORE
+/// writes "the stored byte if the pointer is this target, else the old byte"
+/// on each byte every target covers.
+///
+/// Otherwise the access follows the concrete address alone, as
+/// `ConcreteFallback` always does (the historical concolic behaviour). That
+/// fallback records no `pointer == concrete address` constraint, so a model
+/// solved from the path condition may take the pointer elsewhere; a fork
+/// whose replay does not reach the expected target is kept as unverified,
+/// not explored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SymbolicAddressPolicy {
     ConcreteFallback,

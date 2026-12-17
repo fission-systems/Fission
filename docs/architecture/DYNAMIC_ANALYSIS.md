@@ -274,8 +274,16 @@ pub struct SimulationManager {
 - `SymbolicAddressPolicy` (default `Concretize { max_targets: 16 }`) handles
   symbolic LOAD/STORE addresses by enumerating bounded solver candidates and
   building ITE memory expressions; too many candidates fall back to the
-  concrete address. Symbolic indirect branch/call/return targets use the same
-  bound and fork into every enumerated target.
+  concrete address. A symbolic-pointer STORE is planned before the concrete
+  write (the old bytes off each target are read then) and models every
+  feasible target or none. The fallback records no `pointer == concrete`
+  constraint: a fork whose replay misses its target stays unverified.
+  Symbolic indirect branch/call/return targets use the same bound and fork
+  into every enumerated target.
+- The symbolic shadow keeps a value's whole expression on each of its bytes;
+  a LOAD, SUBPIECE or PIECE builds the slice or join it reads
+  (`Extract`/`Concat`), and a shift count wider than the value saturates at
+  the value's width.
 - String HLE (`strcmp`, `strncmp`, `memcmp`, `strlen`) builds symbolic return
   expressions when shadow is present; `strcpy`/`strcat`/`memcpy` already copy
   per-byte shadow.

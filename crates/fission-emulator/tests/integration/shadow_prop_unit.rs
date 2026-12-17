@@ -226,11 +226,14 @@ const LOAD_COPY: &[u8] = &[
     0xEB, 0xFE,
 ];
 
-/// A COPY of a value whose bytes carry different symbolic nodes keeps each
-/// byte's node: taint is per byte, so byte 1 of the copy is byte 1 of the
-/// source, not a repeat of byte 0.
+/// A value loaded from bytes that carry different symbolic nodes, then
+/// copied, keeps each byte's own source: byte 1 of the copy is byte 1 of
+/// the input, not a repeat of byte 0, and a concrete byte stays its
+/// concrete value. The LOAD builds the value from its bytes; the COPY
+/// carries it whole.
 #[test]
 fn shadow_copy_keeps_each_bytes_own_node() {
+    use fission_solver::{SatResult, SymExpr};
     let mut emu = machine(LOAD_COPY);
     let ram = emu.state.ram_space();
     emu.state
@@ -241,13 +244,25 @@ fn shadow_copy_keeps_each_bytes_own_node() {
     let _ = emu.resume().expect("run");
     assert_eq!(emu.pc, CODE + 0x10);
 
-    let rdx = register_shadow(&emu, "RDX", 4);
-    assert_eq!(rdx[0], Some(nodes[0]));
-    assert_eq!(rdx[1], Some(nodes[1]));
-    assert_eq!(rdx[2], Some(nodes[2]));
+    let rdx = register_shadow(&emu, "RDX", 8);
+    let value = rdx[0].expect("RDX is symbolic");
+    assert!(rdx.iter().all(|node| *node == Some(value)));
+    let value = emu.solver.nodes().get(&value).expect("node").clone();
+    assert_eq!(value.get_bit_width(), 64);
+    let input = |i: usize, byte: u64| {
+        let var = emu.solver.nodes().get(&nodes[i]).expect("input").clone();
+        SymExpr::new_eq(var, SymExpr::new_const(byte, 8))
+    };
+    let constraints = [
+        input(0, 0x11),
+        input(1, 0x22),
+        input(2, 0x33),
+        SymExpr::new_neq(value, SymExpr::new_const(0x0807_0605_0433_2211, 64)),
+    ];
     assert_eq!(
-        rdx[3],
-        Some(nodes[0]),
-        "a clean byte next to a tainted byte 0 is still filled from byte 0, as LOAD does"
+        emu.solver
+            .check_sat_with_oracle(None, &constraints)
+            .expect("solver"),
+        SatResult::Unsat
     );
 }
