@@ -600,15 +600,14 @@ fn infer_branchind_jump_table_targets(
     branch_target: &Varnode,
     decoded: &BTreeMap<u64, Vec<PcodeOp>>,
     current_ops: &[PcodeOp],
+    current_address: u64,
     entry_address: u64,
     bytes: &[u8],
     memory_context: &DecodeMemoryContext,
     little_endian: bool,
 ) -> Vec<u64> {
-    const MAX_JUMP_TABLE_CASES: u64 = 4096;
-
     let defs = collect_defs(decoded, current_ops);
-    jump_table_targets_from(
+    let table_targets = jump_table_targets_from(
         branch_target,
         &defs,
         entry_address,
@@ -616,7 +615,52 @@ fn infer_branchind_jump_table_targets(
         memory_context,
         little_endian,
         current_ops,
-    )
+    );
+    if !table_targets.is_empty() {
+        return table_targets;
+    }
+    // A computed jump to one fixed address is also an indirect CFG edge:
+    // Hexagon's hardware-loop tail branches through SA0, which its `loop0`
+    // setup writes from a constant. Only follow constants defined in the
+    // current straight-line run (stop at any control transfer in an earlier
+    // instruction), so an unrelated block's definition of the same register
+    // cannot turn a genuine computed jump into a bogus direct edge.
+    let mut local_defs: HashMap<Varnode, &PcodeOp> = HashMap::new();
+    for op in current_ops {
+        if let Some(output) = &op.output {
+            local_defs.insert(output.clone(), op);
+        }
+    }
+    for (_addr, ops) in decoded.range(..current_address).rev() {
+        if ops.iter().any(|op| {
+            matches!(
+                op.opcode,
+                PcodeOpcode::Branch
+                    | PcodeOpcode::CBranch
+                    | PcodeOpcode::BranchInd
+                    | PcodeOpcode::Return
+                    | PcodeOpcode::Call
+                    | PcodeOpcode::CallInd
+            )
+        }) {
+            break;
+        }
+        for op in ops.iter().rev() {
+            if let Some(output) = &op.output {
+                local_defs.entry(output.clone()).or_insert(op);
+            }
+        }
+    }
+    let Some(target) = eval_const_expr(branch_target, &local_defs, 0) else {
+        return Vec::new();
+    };
+    if target == current_address
+        || internal_byte_offset(entry_address, bytes.len(), target).is_none()
+        || !decoded.contains_key(&target)
+    {
+        return Vec::new();
+    }
+    vec![target]
 }
 
 /// Targets a `BranchInd` reads out of a jump table, given the definitions that
@@ -2646,6 +2690,7 @@ impl RuntimeSleighFrontend {
             };
             let remaining = &bytes[offset..];
 
+            decoded_contexts.insert(current, current_override_val);
             let reused = if capture {
                 None
             } else {
@@ -2664,6 +2709,7 @@ impl RuntimeSleighFrontend {
                             entry_address,
                             context_override,
                             records.is_some().then_some(&reads),
+                            Some(&decoded_contexts),
                         )
                         .map_err(|err| anyhow!("decode failed at 0x{:x}: {:#}", current, err))?;
                     if let Some(records) = records.as_deref_mut() {
@@ -2713,7 +2759,6 @@ impl RuntimeSleighFrontend {
                 template_sources.insert(current, src_key);
             }
 
-            decoded_contexts.insert(current, current_override_val);
             decoded_instruction_records.insert(current, instruction);
             // The flow length is the instruction plus the delay-slot instructions
             // its p-code already contains (`RuntimeExecutionDetails::delay_slot_bytes`,
@@ -2806,6 +2851,7 @@ impl RuntimeSleighFrontend {
                             branch_target,
                             &decoded,
                             &ins_ops,
+                            current,
                             entry_address,
                             bytes,
                             memory_context,

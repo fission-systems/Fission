@@ -185,6 +185,7 @@ pub(super) fn emit_pcode_for_state_with_bytes(
         decoded,
         flow,
         None,
+        None,
     )
 }
 
@@ -192,18 +193,22 @@ pub(super) fn emit_pcode_for_state_with_bytes(
 /// decodes another instruction out of `memory_window` (a delay slot or a
 /// CROSSBUILD target). Those reads are outside the instruction context's own
 /// read tracking.
-pub(super) fn emit_pcode_for_state_with_bytes_tracked(
-    compiled: &CompiledFrontend,
+pub(super) fn emit_pcode_for_state_with_bytes_tracked<'a>(
+    compiled: &'a CompiledFrontend,
     address: u64,
-    memory_window: &[u8],
+    memory_window: &'a [u8],
     memory_base: u64,
     decoded: &RuntimeConstructState,
     flow: FlowEmitOptions,
-    window_read: Option<&std::cell::Cell<bool>>,
+    window_read: Option<&'a std::cell::Cell<bool>>,
+    crossbuild_contexts: Option<
+        &'a std::collections::BTreeMap<u64, crate::packed_context::PackedContextOverride>,
+    >,
 ) -> Result<(Vec<PcodeOp>, RuntimeExecutionDetails)> {
     let mut emitter =
         CompiledTableEmitter::new(compiled, address, memory_window, memory_base, flow);
     emitter.window_read = window_read;
+    emitter.crossbuild_contexts = crossbuild_contexts;
     emitter.next_label_base = template_label_span(
         decoded.constructor_template.num_labels,
         &decoded.constructor_template.ops,
@@ -412,6 +417,11 @@ pub(super) struct CompiledTableEmitter<'c> {
     in_delay_slot: bool,
     uniq_mask: u64,
     crossbuild_depth: u32,
+    /// Decoded instruction-start context overrides by address, supplied by
+    /// whole-function/block lifters so a CROSSBUILD target earlier in the same
+    /// packet binds under its own context (packetOffset/immexted/packetBits).
+    crossbuild_contexts:
+        Option<&'c std::collections::BTreeMap<u64, crate::packed_context::PackedContextOverride>>,
     /// Set whenever emission reads `memory_window` itself.
     window_read: Option<&'c std::cell::Cell<bool>>,
 }
@@ -459,6 +469,7 @@ impl<'c> CompiledTableEmitter<'c> {
             in_delay_slot: false,
             uniq_mask: compiled.sla_uniqmask,
             crossbuild_depth: 0,
+            crossbuild_contexts: None,
             window_read: None,
         }
     }
@@ -1090,8 +1101,21 @@ impl<'c> CompiledTableEmitter<'c> {
                     self.crossbuild_flat_address(&op.inputs[0], state)?;
                 let target_pc = Self::truncate_to_pointer_size(&target_space, target_offset)?;
                 let section = ptrsub_named_section_index(op)?;
-                let ctx_reg = self.flow.instruction_context_register;
-                let ctx_mask = self.flow.instruction_context_known_mask;
+                let (ctx_reg, ctx_mask) = match self
+                    .crossbuild_contexts
+                    .and_then(|contexts| contexts.get(&target_pc))
+                {
+                    Some(override_bits) => {
+                        let mut register = self.compiled.default_context;
+                        let mut known_mask = self.compiled.default_context_known_mask;
+                        override_bits.apply_to(&mut register, &mut known_mask);
+                        (register, known_mask)
+                    }
+                    None => (
+                        self.flow.instruction_context_register,
+                        self.flow.instruction_context_known_mask,
+                    ),
+                };
                 self.note_window_read();
                 let cross_state = try_bind_runtime_state_at(
                     self.compiled,
@@ -1106,7 +1130,24 @@ impl<'c> CompiledTableEmitter<'c> {
                 let saved_emit = self.emitter.emit_context();
                 let saved_built = std::mem::take(&mut self.built_operands);
                 let saved_exported = std::mem::take(&mut self.exported_build_varnodes);
-                self.emitter.set_emit_context(target_pc, unique_seed);
+                let saved_inst_start = self.inst_start_address;
+                let saved_inst_next = self.inst_next_address;
+                // Cross-built p-code executes as part of the enclosing
+                // instruction (Hexagon's packet tail), even though its unique
+                // temporaries are seeded at the earlier target address.  Keep
+                // the enclosing instruction address on emitted ops so CFG
+                // construction attributes packet flow to that instruction
+                // instead of splitting it onto an earlier packet word.
+                self.emitter.set_emit_context(saved_emit.0, unique_seed);
+                self.inst_start_address = target_pc;
+                self.inst_next_address = Some(
+                    target_pc
+                        .checked_add(
+                            u64::try_from(cross_state.length)
+                                .map_err(|_| anyhow!("crossbuild target length exceeds u64"))?,
+                        )
+                        .ok_or_else(|| anyhow!("crossbuild target InstNext overflowed"))?,
+                );
                 self.crossbuild_depth += 1;
                 let saved_sec = self.pcode_build_secnum;
                 let emit_result = self.emit_named_section_tree(&cross_state, section, 0);
@@ -1115,6 +1156,8 @@ impl<'c> CompiledTableEmitter<'c> {
                 self.exported_build_varnodes = saved_exported;
                 self.built_operands = saved_built;
                 self.emitter.set_emit_context(saved_emit.0, saved_emit.1);
+                self.inst_start_address = saved_inst_start;
+                self.inst_next_address = saved_inst_next;
                 emit_result
             }
             CompiledOpTplOpcode::DelaySlotIndirect => {

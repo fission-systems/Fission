@@ -1440,6 +1440,42 @@ impl Emulator {
             return Ok(());
         }
         self.callother_result = 0;
+        // Pure arithmetic userops declared by the Hexagon SLEIGH spec.
+        if matches!(userop_name.as_str(), "min" | "minu") && input_vals.len() >= 2 {
+            let width = if output_size >= 8 {
+                8
+            } else if output_size == 0 {
+                4
+            } else {
+                output_size
+            };
+            let mask = if width >= 8 {
+                u64::MAX
+            } else {
+                (1u64 << (width * 8)) - 1
+            };
+            let a = input_vals[0];
+            let b = input_vals[1];
+            self.callother_result = if userop_name == "minu" {
+                a.min(b) & mask
+            } else {
+                let bits = width * 8;
+                let a = if bits >= 64 {
+                    a as i64
+                } else {
+                    let shift = 64 - bits;
+                    ((a << shift) as i64) >> shift
+                };
+                let b = if bits >= 64 {
+                    b as i64
+                } else {
+                    let shift = 64 - bits;
+                    ((b << shift) as i64) >> shift
+                };
+                (a.min(b) as u64) & mask
+            };
+            return Ok(());
+        }
         let os = std::sync::Arc::clone(&self.os);
         let result = if crate::os::env::is_syscall_userop(&userop_name) {
             os.dispatch_hle(self, "syscall").unwrap_or_else(|e| {
@@ -2757,5 +2793,29 @@ mod tests {
         let threaded = run(true);
         assert_eq!(threaded, (vec![5, 0, 0, 0], vec![5, 0, 0, 0], None));
         assert_eq!(threaded, run(false));
+    }
+
+    #[test]
+    fn hexagon_min_userop_returns_signed_smaller_operand() {
+        let mut emu = test_emulator();
+        emu.userop_map.insert(0x70, "min".to_string());
+        let reg = emu.state.register_space();
+        let out = space_varnode(reg, 0x300, 4);
+        let insns = [GuestInsn {
+            pc: 0x1000,
+            len: 4,
+            ops: vec![op_with(
+                PcodeOpcode::CallOther,
+                Some(out),
+                vec![constant(0x70, 4), constant(0xffff_fffb, 4), constant(3, 4)],
+            )],
+        }];
+        emu.interpret_translation_block(&insns)
+            .expect("min userop runs");
+        assert_eq!(
+            emu.state.read_space(reg, 0x300, 4).unwrap(),
+            vec![0xfb, 0xff, 0xff, 0xff],
+            "min(-5, 3) must be -5"
+        );
     }
 }

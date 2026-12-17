@@ -433,6 +433,119 @@ fn hexagon_packet_decodes_conditional_add_and_crossbuild_flow() {
         ops.iter().any(|op| op.opcode == PcodeOpcode::Return),
         "packet tail must emit Return p-code; ops={ops:#?}"
     );
+    // Cross-built FLOW executes as the packet tail, not as a separate earlier
+    // word: every control op must carry the tail instruction address so the
+    // CFG groups the whole packet instead of splitting it.
+    for op in ops.iter().filter(|op| {
+        matches!(
+            op.opcode,
+            PcodeOpcode::Branch | PcodeOpcode::CBranch | PcodeOpcode::BranchInd | PcodeOpcode::Call
+        )
+    }) {
+        assert_eq!(
+            op.address, 0x20104,
+            "cross-built control op must belong to packet tail 0x20104; op={op:#?}"
+        );
+    }
+}
+
+#[test]
+fn hexagon_crossbuild_relative_call_uses_its_target_words_context() {
+    let frontend = RuntimeSleighFrontend::new_for_language("hexagon").expect("hexagon runtime");
+
+    // Hexagon execute packet at 0x20190:
+    //   0x20190 call 0x200f0
+    //   0x20194 r16 = r0
+    //   0x20198 memd(r29+#-0x10) = r17:16; allocframe(#0x8)
+    // The call's relative target is `encoded_offset + packet_start`, where the
+    // packet start is `inst_start - 4 * packetOffset` at the call word. The
+    // last word crossbuilds the call: binding it with the last word's
+    // context (packetOffset=2, later immext state) would shift the target.
+    let packet = [
+        0xb0u8, 0x7f, 0xff, 0x5b, // 0x20190 call 0x200f0
+        0x10, 0x40, 0x60, 0x70, // 0x20194 r16 = r0
+        0x10, 0x1c, 0xf4, 0xeb, // 0x20198 memd/allocframe, packet tail
+    ];
+    let lifted = frontend
+        .lift_raw_pcode_function_with_context_and_memory_context(
+            &packet,
+            0x20190,
+            fission_sleigh::runtime::DecodeContract::decomp_function(32),
+            &Default::default(),
+            None,
+        )
+        .expect("lift Hexagon packet with relative call");
+    let call_target = lifted
+        .function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.ops)
+        .find(|op| op.opcode == PcodeOpcode::Call)
+        .and_then(|op| op.inputs.first())
+        .map(|vn| vn.offset);
+    assert_eq!(
+        call_target,
+        Some(0x200f0),
+        "cross-built call target must use the call word's packet context"
+    );
+}
+
+#[test]
+fn hexagon_hardware_loop_latch_resolves_constant_loop_start() {
+    let frontend = RuntimeSleighFrontend::new_for_language("hexagon").expect("hexagon runtime");
+
+    // `dot` from the cross-arch sample: the loop0 setup writes SA0 = 0x20170
+    // through a copy chain, and the endloop latch branches indirectly through
+    // SA0. The latch must resolve to a CFG edge back to the loop header block.
+    let code = [
+        0x00u8, 0x40, 0x42, 0x75, // 0x20160 p0 = cmp.gt(r2,#0); r3 = r0
+        0x03, 0x40, 0x60, 0x70, // 0x20164
+        0xc7, 0x3f, 0x00, 0x48, // 0x20168 r0 = #0; if (!p0.new) jumpr r31
+        0x08, 0xc0, 0x02, 0x60, // 0x2016c
+        0x22, 0x40, 0x83, 0x9b, // 0x20170 loop body
+        0x24, 0xc0, 0x81, 0x9b, // 0x20174
+        0x00, 0x82, 0x04, 0xef, // 0x20178
+        0x00, 0xc0, 0x00, 0x7f, // 0x2017c loop tail (endloop0 + nop?)
+        0x00, 0xc0, 0x9f, 0x52, // 0x20180 return
+    ];
+    let lifted = frontend
+        .lift_raw_pcode_function_with_context_and_memory_context(
+            &code,
+            0x20160,
+            fission_sleigh::runtime::DecodeContract::decomp_function(64),
+            &Default::default(),
+            None,
+        )
+        .expect("lift Hexagon hardware-loop function");
+    let header = lifted
+        .function
+        .blocks
+        .iter()
+        .find(|block| block.start_address == 0x20170)
+        .expect("constant BranchInd target must become a loop-header block");
+    let latch = lifted
+        .function
+        .blocks
+        .iter()
+        .find(|block| {
+            block
+                .ops
+                .iter()
+                .any(|op| op.opcode == PcodeOpcode::BranchInd && op.address == 0x2017c)
+        })
+        .expect("loop latch block with BranchInd");
+    assert!(
+        latch.successors.contains(&header.index),
+        "loop latch successors {:?} must include loop header block {}; blocks={:#?}",
+        latch.successors,
+        header.index,
+        lifted
+            .function
+            .blocks
+            .iter()
+            .map(|b| (b.index, b.start_address, &b.successors))
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]

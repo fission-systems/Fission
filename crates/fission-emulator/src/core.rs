@@ -4242,6 +4242,10 @@ impl Emulator {
 
         let mut out = Vec::new();
         let mut flowing_after = Vec::new();
+        let mut crossbuild_contexts: std::collections::BTreeMap<
+            u64,
+            fission_sleigh::runtime::PackedContextOverride,
+        > = std::collections::BTreeMap::new();
         let mut cur = self.pc;
         let page = cur & !0xFFF;
         let ram = self.state.ram_space();
@@ -4285,6 +4289,7 @@ impl Emulator {
             let decode_error = |error: anyhow::Error| {
                 anyhow::anyhow!("Decode/lift failed at 0x{:X}: {:#}", cur, error)
             };
+            crossbuild_contexts.insert(cur, decode_context.unwrap_or_default());
             let (pcode_ops, inst_len, details) = match self
                 .sleigh
                 .decode_and_lift_with_context_override(&bytes_vec, cur, decode_context)
@@ -4306,12 +4311,13 @@ impl Emulator {
                         let window = self.state.read_space(ram, window_base, window_len)?;
                         let instruction_offset = usize::try_from(cur - window_base)
                             .map_err(|_| anyhow::anyhow!("decode instruction offset overflow"))?;
-                        self.sleigh.decode_and_lift_in_window_with_context_override(
+                        self.sleigh.decode_and_lift_in_window_with_context_history(
                             &window[instruction_offset..],
                             cur,
                             &window,
                             window_base,
                             decode_context,
+                            &crossbuild_contexts,
                         )
                     })();
                     match retry {

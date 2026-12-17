@@ -177,6 +177,7 @@ pub(crate) fn decode_instruction_and_lift_tracked<'a>(
         address,
         context_override,
         reads,
+        None,
     )
 }
 
@@ -187,13 +188,14 @@ pub(crate) fn decode_instruction_and_lift_tracked<'a>(
 /// packet; the decoder context still starts at byte 0 of `instruction_bytes`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_instruction_and_lift_in_window_tracked<'a>(
-    compiled: &CompiledFrontend,
+    compiled: &'a CompiledFrontend,
     instruction_bytes: &'a [u8],
     address: u64,
     window_bytes: &'a [u8],
     window_base: u64,
     context_override: Option<PackedContextOverride>,
     reads: Option<&'a LiftReads>,
+    crossbuild_contexts: Option<&'a std::collections::BTreeMap<u64, PackedContextOverride>>,
 ) -> Result<(
     DecodedInstruction,
     Vec<PcodeOp>,
@@ -247,6 +249,7 @@ pub(crate) fn decode_instruction_and_lift_in_window_tracked<'a>(
             ..Default::default()
         },
         reads.map(|reads| &reads.window),
+        crossbuild_contexts,
     )?;
     details.pending_context_commits = pending_context_commits;
     details.userops = compiled.userops.clone();

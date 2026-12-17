@@ -2435,6 +2435,22 @@ impl<'a> PreviewBuilder<'a> {
                                     &mut recovered_selector_cardinality,
                                 );
                             }
+                            // A single resolved successor that is not a table
+                            // dispatch (for example a hardware-loop latch
+                            // branching through a loop-start register) is a
+                            // direct edge in the CFG, not a one-case switch.
+                            if had_successor_targets
+                                && targets.len() == 1
+                                && !super::switch_table::has_jump_table_surface(
+                                    &switch_expr,
+                                    &this.options,
+                                )
+                                && this
+                                    .infer_branchind_target_from_input(idx, op, switch_var)
+                                    .is_some()
+                            {
+                                return Ok(LoweredTerminator::Goto(targets[0]));
+                            }
                             let mut recovered_missing_target_selector =
                                 super::switch_table::recover_switch_discriminant(
                                     &switch_expr,

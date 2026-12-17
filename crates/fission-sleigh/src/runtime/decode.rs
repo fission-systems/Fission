@@ -405,6 +405,34 @@ impl RuntimeSleighFrontend {
                 window_base,
                 context_override,
                 None,
+                None,
+            )?;
+        Ok((ops, len, details))
+    }
+
+    /// [`Self::decode_and_lift_in_window_with_context_override`], with the
+    /// decoded instruction-start context override by address for the enclosing
+    /// block, so a CROSSBUILD target earlier in the same packet binds under its
+    /// own context.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decode_and_lift_in_window_with_context_history(
+        &self,
+        instruction_bytes: &[u8],
+        address: u64,
+        window_bytes: &[u8],
+        window_base: u64,
+        context_override: Option<PackedContextOverride>,
+        crossbuild_contexts: &std::collections::BTreeMap<u64, PackedContextOverride>,
+    ) -> Result<(Vec<PcodeOp>, u64, RuntimeExecutionDetails)> {
+        let (_instruction, ops, len, details) = self
+            .decode_instruction_and_lift_reading_in_window(
+                instruction_bytes,
+                address,
+                window_bytes,
+                window_base,
+                context_override,
+                None,
+                Some(crossbuild_contexts),
             )?;
         Ok((ops, len, details))
     }
@@ -422,6 +450,7 @@ impl RuntimeSleighFrontend {
         window_base: u64,
         context_override: Option<PackedContextOverride>,
         reads: Option<&'a spine::compiled_table::LiftReads>,
+        crossbuild_contexts: Option<&'a std::collections::BTreeMap<u64, PackedContextOverride>>,
     ) -> Result<(
         DecodedInstruction,
         Vec<PcodeOp>,
@@ -457,6 +486,7 @@ impl RuntimeSleighFrontend {
                     window_base,
                     context_override,
                     reads,
+                    crossbuild_contexts,
                 )
             }
         }
@@ -716,6 +746,8 @@ impl RuntimeSleighFrontend {
         // to its first failure, so its stepping never reaches the result.
         let speculative_step = resync.map_or(1, Resync::step);
         let mut gap_start: Option<usize> = None;
+        let mut crossbuild_contexts: std::collections::BTreeMap<u64, PackedContextOverride> =
+            std::collections::BTreeMap::new();
         let mut offset = start_offset;
         let mut current = match checked_instruction_fallthrough(address, start_offset as u64) {
             Ok(current) => current,
@@ -746,6 +778,7 @@ impl RuntimeSleighFrontend {
                 pending,
             );
 
+            crossbuild_contexts.insert(current, ctx_override.unwrap_or_default());
             let lifted = match reuse.and_then(|reuse| reuse.get(current, ctx_override, remaining)) {
                 Some(instruction) => Ok(instruction),
                 None => self
@@ -756,6 +789,7 @@ impl RuntimeSleighFrontend {
                         address,
                         ctx_override,
                         None,
+                        Some(&crossbuild_contexts),
                     )
                     .map(|(instruction, _, _, _)| instruction),
             };
