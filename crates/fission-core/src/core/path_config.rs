@@ -528,7 +528,7 @@ impl PathConfig {
 
     /// `wdk_signatures.txt` (pipe-separated Windows Driver Kit kernel-mode API
     /// signatures, extracted from angr's vendored WDK prototype JSON via
-    /// `scripts/angr_wdk_extract_signatures.py`), if present.
+    /// `repack_signatures wdk-extract`), if present.
     pub fn get_wdk_signatures_path(&self) -> Option<PathBuf> {
         if let Some(path) = self.signature_table_path("wdk_signatures.txt", "typeinfo/win32") {
             return Some(path);
@@ -675,7 +675,7 @@ impl PathConfig {
 
     /// JSON file under the DLL-ordinal-export-name corpus (e.g.
     /// `x86_ordinals.json`, extracted from RetDec's vendored ordinal tables
-    /// via `scripts/retdec_ordinals_extract.py`).
+    /// via `repack_signatures ordinals-extract`).
     pub fn get_ordinals_json_path(&self, filename: &str) -> Option<PathBuf> {
         if let Some(ref base) = self.signatures_base {
             let path = base.join("ordinals").join(filename);
@@ -694,7 +694,7 @@ impl PathConfig {
     }
 
     /// JSON file under the Rust typeinfo corpus (e.g. `rust_structures.json`,
-    /// extracted from `rust-common.gdt` via `scripts/gdt_extract_structs.py`).
+    /// extracted from `rust-common.gdt` via `repack_signatures gdt-structs`).
     pub fn get_rust_typeinfo_json_path(&self, filename: &str) -> Option<PathBuf> {
         self.get_typeinfo_json_path_in("rust", filename)
     }
