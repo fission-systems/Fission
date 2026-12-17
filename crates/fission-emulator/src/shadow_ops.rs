@@ -811,6 +811,18 @@ pub(crate) fn resize_expression(
     resize_bv(expr, width)
 }
 
+/// `val` zero-extended to `width` bits, in 64-bit limbs: the solver's pure
+/// bit-vector constants stop at 64 bits.
+fn wide_const(val: u64, width: u32) -> fission_solver::SymExpr {
+    use fission_solver::SymExpr;
+    if width <= 64 {
+        return SymExpr::new_const(val, width);
+    }
+    let mut bytes = vec![0u8; width.div_ceil(8) as usize];
+    bytes[..8].copy_from_slice(&val.to_le_bytes());
+    SymExpr::new_bv_from_le_bytes(&bytes, width).unwrap_or_else(|| SymExpr::new_const(val, width))
+}
+
 fn resize_bv(expr: fission_solver::SymExpr, width: u32) -> fission_solver::SymExpr {
     use fission_solver::SymExpr;
     let width = width.max(1);
@@ -818,10 +830,7 @@ fn resize_bv(expr: fission_solver::SymExpr, width: u32) -> fission_solver::SymEx
     if current == width {
         expr
     } else if current < width {
-        SymExpr::Concat(
-            Box::new(SymExpr::new_const(0, width - current)),
-            Box::new(expr),
-        )
+        SymExpr::Concat(Box::new(wide_const(0, width - current)), Box::new(expr))
     } else {
         SymExpr::Extract {
             expr: Box::new(expr),
@@ -886,11 +895,11 @@ fn guard_zero_divisor(
             (1u64 << size) - 1
         };
         if *val & mask == 0 {
-            return SymExpr::new_const(0, width);
+            return wide_const(0, width);
         }
         return operation;
     }
-    let zero = SymExpr::new_const(0, width);
+    let zero = wide_const(0, width);
     SymExpr::Ite {
         cond: Box::new(SymExpr::new_eq(divisor.clone(), zero.clone())),
         t: Box::new(zero),
@@ -936,6 +945,10 @@ fn first_byte_expression(
         .and_then(|id| emu.solver.nodes().get(&id).cloned())
 }
 
+/// The widest operand an op's expression is built for, in bytes: the
+/// solver's widest bit-vector.
+pub(crate) const MAX_OPERAND_BYTES: u64 = (fission_solver::MAX_BITVECTOR_WIDTH / 8) as u64;
+
 /// Whether `op_kind` is a `SymBinOpKind` that `shadow_binop_values` models.
 fn is_known_binop(op_kind: u32) -> bool {
     use SymBinOpKind as K;
@@ -977,11 +990,13 @@ fn is_known_binop(op_kind: u32) -> bool {
 /// output byte.
 ///
 /// Each operand is its whole value: the interpreter builds it from all of
-/// the operand's bytes (see `Emulator::snapshot_operand_expression`), so an
+/// the operand's bytes (see `Emulator::snapshot_operand_value`), so an
 /// operand whose bytes are slices, or whose byte 0 is concrete while
-/// another byte is symbolic, is still exact. An operand wider than eight
-/// bytes is not modelled: the output is left concrete and the truncation
-/// counted.
+/// another byte is symbolic, is still exact, at its own width (`div r64`
+/// works on 16 bytes). An operand the expression cannot hold (wider than
+/// `MAX_OPERAND_BYTES`, a float wider than 8 bytes, or wider than 8 bytes
+/// with no expression given) leaves the output concrete and is counted as
+/// a shadow width truncation.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn shadow_binop_values(
     emu: &mut Emulator,
@@ -1006,19 +1021,27 @@ pub(crate) fn shadow_binop_values(
     if dst_sp == 0 {
         return;
     }
-    if a_expr.is_none() && b_expr.is_none() {
+    if (a_expr.is_none() && b_expr.is_none()) || !is_known_binop(op_kind) {
         clear(emu);
         return;
     }
-    if a_size > 8 || b_size > 8 || !is_known_binop(op_kind) {
+    // An operand wider than a constant from its u64 value can hold must come
+    // with its expression, and the solver's bit-vectors stop at
+    // `MAX_BITVECTOR_WIDTH`; float operands are modelled at 4 and 8 bytes
+    // only (not the x87's 10).
+    let is_float = op_kind >= SymBinOpKind::FloatAdd as u32;
+    let modelled = |size: u64, expr: &Option<SymExpr>| {
+        size <= MAX_OPERAND_BYTES && (expr.is_some() || size <= 8) && (!is_float || size <= 8)
+    };
+    if !modelled(a_size, &a_expr) || !modelled(b_size, &b_expr) {
         emu.metrics.note_shadow_width_truncation();
         clear(emu);
         return;
     }
-    let a_width_bits = crate::bit_width_from_byte_size((a_size as u32).clamp(1, 8));
-    let b_width_bits = crate::bit_width_from_byte_size((b_size as u32).clamp(1, 8));
-    let a_expr = a_expr.unwrap_or_else(|| SymExpr::new_const(a_val, a_width_bits));
-    let b_expr = b_expr.unwrap_or_else(|| SymExpr::new_const(b_val, b_width_bits));
+    let a_width_bits = crate::bit_width_from_byte_size((a_size as u32).max(1));
+    let b_width_bits = crate::bit_width_from_byte_size((b_size as u32).max(1));
+    let a_expr = a_expr.unwrap_or_else(|| wide_const(a_val, a_width_bits));
+    let b_expr = b_expr.unwrap_or_else(|| wide_const(b_val, b_width_bits));
     let new_expr = match op_kind {
         x if x == SymBinOpKind::Add as u32 => SymExpr::new_add(a_expr, b_expr),
         x if x == SymBinOpKind::Sub as u32 => SymExpr::new_sub(a_expr, b_expr),
@@ -1107,10 +1130,9 @@ pub(crate) fn shadow_unop(
 }
 
 /// A unary op's output expression from its operand's expression (`None`
-/// when the operand is concrete: the output is too), written whole on each output byte. The operand is
-/// its whole value, as for [`shadow_binop_values`]; one wider than eight
-/// bytes is not modelled (the output is left concrete, the truncation
-/// counted).
+/// when the operand is concrete, and so is the output), written whole on
+/// each output byte. The operand is its whole value, as for
+/// [`shadow_binop_values`], within the same limits.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn shadow_unop_values(
     emu: &mut Emulator,
@@ -1132,21 +1154,21 @@ pub(crate) fn shadow_unop_values(
         }
         return;
     };
-    if a_size > 8 {
+    let is_float = op_kind >= SymUnOpKind::FloatNeg as u32;
+    if a_size > MAX_OPERAND_BYTES || (is_float && a_size > 8) {
         emu.metrics.note_shadow_width_truncation();
         for i in 0..n {
             emu.state.clear_shadow_memory(dst_sp, dst_off + i);
         }
         return;
     }
-    let a_width_bits = crate::bit_width_from_byte_size((a_size as u32).clamp(1, 8));
+    let a_width_bits = crate::bit_width_from_byte_size((a_size as u32).max(1));
 
-    let out_width_bits = crate::bit_width_from_byte_size((dst_sz as u32).clamp(1, 8));
+    let out_width_bits =
+        crate::bit_width_from_byte_size((dst_sz as u32).clamp(1, MAX_OPERAND_BYTES as u32));
     let new_expr = match op_kind {
         x if x == SymUnOpKind::Not as u32 => SymExpr::new_not(a_expr),
-        x if x == SymUnOpKind::Neg as u32 => {
-            SymExpr::new_sub(SymExpr::new_const(0, a_width_bits), a_expr)
-        }
+        x if x == SymUnOpKind::Neg as u32 => SymExpr::new_sub(wide_const(0, a_width_bits), a_expr),
         x if x == SymUnOpKind::BoolNot as u32 => SymExpr::new_eq(a_expr, SymExpr::new_const(0, 1)),
         x if x == SymUnOpKind::PopCount as u32 => {
             let input = resize_bv(a_expr, a_width_bits);
@@ -1189,8 +1211,9 @@ pub(crate) fn shadow_unop_values(
         x if x == SymUnOpKind::FloatNan as u32 => SymExpr::new_fisnan(a_expr),
         // Ceil/Floor/Round/Trunc/casts: keep as float-sorted symbolic leaf for now.
         x if (14..=19).contains(&x) => {
-            // A fresh leaf, named after its input.
-            let name = format!("fsym_{op_kind}_{}", emu.solver.register_node(a_expr));
+            // A fresh leaf (`new_float_var` gives it its own id), named
+            // after where it is written.
+            let name = format!("fsym_{op_kind}_{dst_sp}_{dst_off:#x}");
             let out_width_bits = crate::bit_width_from_byte_size((dst_sz as u32).clamp(1, 8));
             SymExpr::new_float_var(&name, out_width_bits)
         }

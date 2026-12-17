@@ -1489,9 +1489,10 @@ impl Emulator {
         Ok(())
     }
 
-    /// The expression of input `k` of `op` before it ran, or `None` when no
-    /// byte of it is symbolic or it is wider than eight bytes (counted as a
-    /// shadow truncation: the output is then left concrete).
+    /// The expression of input `k` of `op` before it ran, built from all of
+    /// its bytes, or `None` when no byte of it is symbolic. Also `None`, and
+    /// counted as a shadow truncation, when it cannot be built: its shadow
+    /// was cut at 64 bytes, or its wide bytes could not be read.
     fn snapshot_operand_expression(
         &mut self,
         op: &fission_pcode_ir::ir::PcodeOp,
@@ -1517,21 +1518,7 @@ impl Emulator {
                 [..size]
                 .to_vec()
         } else {
-            // Wider than the snapshot's u64: read the concrete bytes now,
-            // unless the op's output has overwritten them.
-            let overlaps = op.output.as_ref().is_some_and(|out| {
-                out.space_id == vn.space_id
-                    && out.offset < vn.offset + size as u64
-                    && vn.offset < out.offset + u64::from(out.size)
-            });
-            match (!overlaps)
-                .then(|| {
-                    self.state
-                        .read_space_readonly(vn.space_id, vn.offset, size)
-                        .ok()
-                })
-                .flatten()
-            {
+            match snapshot.wide_bytes.get(k).cloned().flatten() {
                 Some(bytes) => bytes,
                 None => {
                     self.metrics.note_shadow_width_truncation();
@@ -1542,6 +1529,48 @@ impl Emulator {
         let lead = snapshot.leads.get(k).copied().unwrap_or(0);
         crate::shadow_ops::span_value(self, nodes, &concrete, lead)
             .and_then(|value| value.expr(self))
+    }
+
+    /// Whether any byte of the inputs `ks` was symbolic before the op.
+    fn snapshot_any_symbolic(&self, snapshot: &SymbolicOpSnapshot, ks: &[usize]) -> bool {
+        ks.iter().any(|&k| {
+            snapshot
+                .shadows
+                .get(k)
+                .is_some_and(|bytes| bytes.iter().any(Option::is_some))
+        })
+    }
+
+    /// Input `k`'s whole value before the op as an expression of its own
+    /// width: its symbolic expression, or its concrete value as a constant
+    /// (one wider than eight bytes from its bytes as they were). `None` when
+    /// it cannot be had (a symbolic operand with no expression, a wide
+    /// constant varnode).
+    fn snapshot_operand_value(
+        &mut self,
+        op: &fission_pcode_ir::ir::PcodeOp,
+        snapshot: &SymbolicOpSnapshot,
+        k: usize,
+    ) -> Option<fission_solver::SymExpr> {
+        use fission_solver::SymExpr;
+        if self.snapshot_any_symbolic(snapshot, &[k]) {
+            return self.snapshot_operand_expression(op, snapshot, k);
+        }
+        let vn = op.inputs.get(k)?;
+        let size = vn.size as usize;
+        let bits = (size * 8) as u32;
+        if size == 0 {
+            return None;
+        }
+        if size <= 8 {
+            let value = snapshot.values.get(k).copied().unwrap_or(0);
+            return Some(SymExpr::new_const(value, bits));
+        }
+        let mut bytes = snapshot.wide_bytes.get(k).cloned().flatten()?;
+        if self.state.spaces_layout.big_endian {
+            bytes.reverse();
+        }
+        SymExpr::new_bv_from_le_bytes(&bytes, bits)
     }
 
     /// The output expression of a SubPiece or Piece, or `None` when it is
@@ -1706,8 +1735,26 @@ impl Emulator {
                 ));
             }
         }
+        // The bytes of each input wider than `values` holds, when the op
+        // reads anything symbolic: the output can overwrite them
+        // (`pxor xmm1, xmm0` writes its concrete operand).
+        let any_symbolic = shadows.iter().flatten().any(Option::is_some);
+        let wide_bytes = op
+            .inputs
+            .iter()
+            .map(|vn| {
+                (any_symbolic && !vn.is_constant && vn.size > 8)
+                    .then(|| {
+                        self.state
+                            .read_space_readonly(vn.space_id, vn.offset, vn.size as usize)
+                            .ok()
+                    })
+                    .flatten()
+            })
+            .collect();
         SymbolicOpSnapshot {
             values,
+            wide_bytes,
             shadows,
             leads,
             store_plan,
@@ -2026,8 +2073,14 @@ impl Emulator {
                         // bytes as they were before the op: byte 0's node
                         // alone can be a slice, or concrete while another
                         // byte is symbolic.
-                        let a_expr = self.snapshot_operand_expression(op, snapshot, 0);
-                        let b_expr = self.snapshot_operand_expression(op, snapshot, 1);
+                        let (a_expr, b_expr) = if self.snapshot_any_symbolic(snapshot, &[0, 1]) {
+                            (
+                                self.snapshot_operand_value(op, snapshot, 0),
+                                self.snapshot_operand_value(op, snapshot, 1),
+                            )
+                        } else {
+                            (None, None)
+                        };
                         shadow_binop_values(
                             self,
                             out.space_id,
@@ -2062,7 +2115,6 @@ impl Emulator {
                 if let Some(out) = &op.output {
                     if !out.is_constant && !op.inputs.is_empty() {
                         let in0 = &op.inputs[0];
-                        let a_val = value(0);
                         let kind = match op.opcode {
                             PcodeOpcode::IntNegate => SymUnOpKind::Not as u32,
                             PcodeOpcode::Int2Comp => SymUnOpKind::Neg as u32,
@@ -2084,7 +2136,6 @@ impl Emulator {
                             _ => unreachable!(),
                         };
                         let a_expr = self.snapshot_operand_expression(op, snapshot, 0);
-                        let _ = a_val;
                         shadow_unop_values(
                             self,
                             out.space_id,
@@ -2117,6 +2168,9 @@ impl Emulator {
 /// from before the op ran.
 pub(crate) struct SymbolicOpSnapshot {
     values: Vec<u64>,
+    /// The concrete bytes of each input wider than eight bytes, as stored,
+    /// when the op reads a symbolic byte (`None` otherwise).
+    wide_bytes: Vec<Option<Vec<u8>>>,
     shadows: Vec<Vec<Option<u32>>>,
     /// Each input's run lead (see `shadow_ops::shadow_run_lead`), before
     /// the op ran.
@@ -3404,26 +3458,20 @@ mod tests {
         size: usize,
     ) -> bool {
         use fission_solver::{SatResult, SymExpr};
-        let mut bytes = [0u8; 8];
-        bytes[..size].copy_from_slice(&emu.state.read_space(space, at, size).unwrap());
-        let concrete = u64::from_le_bytes(bytes);
+        let bytes = emu.state.read_space(space, at, size).unwrap();
+        let concrete = SymExpr::new_bv_from_le_bytes(&bytes, (size * 8) as u32).unwrap();
         let shadow = node_expr(emu, space, at);
         let width = shadow.get_bit_width();
         assert_eq!(width as usize, size * 8, "shadow width");
         // It still depends on `x` (a constant would pass the check below).
-        let depends = sat(
-            emu,
-            &[SymExpr::new_neq(
-                shadow.clone(),
-                SymExpr::new_const(concrete, width),
-            )],
-        ) == SatResult::Sat;
+        let depends =
+            sat(emu, &[SymExpr::new_neq(shadow.clone(), concrete.clone())]) == SatResult::Sat;
         depends
             && sat(
                 emu,
                 &[
                     SymExpr::new_eq(x_expr.clone(), SymExpr::new_const(RUN_X, 64)),
-                    SymExpr::new_neq(shadow, SymExpr::new_const(concrete, width)),
+                    SymExpr::new_neq(shadow, concrete),
                 ],
             ) == SatResult::Unsat
     }
@@ -4047,31 +4095,88 @@ mod tests {
         assert!(agrees(&mut emu), "after mov al, 5");
     }
 
-    /// A binop on operands wider than eight bytes (`pxor xmm0, xmm1`) has no
-    /// expression here: its output is concrete and the truncation counted,
-    /// rather than an eight-byte expression on sixteen bytes.
+    /// `div rcx`: x86 divides the 16-byte RDX:RAX, so the p-code's operands
+    /// are sixteen bytes wide. The quotient's expression is the 128-bit
+    /// division, exact for the concrete run.
     #[test]
-    fn a_vector_binop_is_left_concrete_and_counted() {
-        let (mut emu, reg, _ram, x, _x_expr) = run_setup();
-        let (xmm0, xmm1, out) = (0xA00u64, 0xA20u64, 0xA40u64);
-        emu.state.write_space(reg, xmm0, &[3; 16]).unwrap();
+    fn a_sixteen_byte_division_is_exact() {
+        let (mut emu, reg, _ram, x, x_expr) = run_setup();
+        let (dividend, divisor, quotient) = (0xA00u64, 0xA20u64, 0xA40u64);
+        // RDX:RAX = 3:x, divided by 0x1_0000_0001.
+        let mut high = RUN_X.to_le_bytes().to_vec();
+        high.extend_from_slice(&3u64.to_le_bytes());
+        emu.state.write_space(reg, dividend, &high).unwrap();
+        let mut d = 0x1_0000_0001u64.to_le_bytes().to_vec();
+        d.extend_from_slice(&[0; 8]);
+        emu.state.write_space(reg, divisor, &d).unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, dividend + i, x);
+        }
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::IntDiv,
+                Some(run_vn(reg, quotient, 16)),
+                vec![run_vn(reg, dividend, 16), run_vn(reg, divisor, 16)],
+            ),
+        );
+        let want = ((3u128 << 64) | u128::from(RUN_X)) / 0x1_0000_0001u128;
+        assert_eq!(
+            emu.state.read_space(reg, quotient, 16).unwrap(),
+            want.to_le_bytes()
+        );
+        assert!(shadow_is_concrete(&mut emu, &x_expr, reg, quotient, 16));
+    }
+
+    /// `pxor xmm1, xmm0` with XMM0 symbolic: the output overwrites XMM1, the
+    /// concrete operand, which is still read as it was before the op.
+    #[test]
+    fn a_vector_binop_reads_the_operand_it_overwrites() {
+        let (mut emu, reg, _ram, x, x_expr) = run_setup();
+        let (xmm0, xmm1) = (0xA00u64, 0xA20u64);
+        let mut low = RUN_X.to_le_bytes().to_vec();
+        low.extend_from_slice(&[3; 8]);
+        emu.state.write_space(reg, xmm0, &low).unwrap();
         emu.state.write_space(reg, xmm1, &[5; 16]).unwrap();
         for i in 0..8 {
             emu.state.set_shadow_memory(reg, xmm0 + i, x);
         }
-        for i in 0..16 {
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::IntXor,
+                Some(run_vn(reg, xmm1, 16)),
+                vec![run_vn(reg, xmm1, 16), run_vn(reg, xmm0, 16)],
+            ),
+        );
+        assert!(shadow_is_concrete(&mut emu, &x_expr, reg, xmm1, 16));
+    }
+
+    /// An x87 add on 10-byte floats has no expression here (floats are
+    /// modelled at 4 and 8 bytes): its output is concrete and the
+    /// truncation counted, not an 8-byte float on ten bytes.
+    #[test]
+    fn a_ten_byte_float_binop_is_left_concrete_and_counted() {
+        let (mut emu, reg, _ram, x, _x_expr) = run_setup();
+        let (st0, st1, out) = (0xA00u64, 0xA20u64, 0xA40u64);
+        emu.state.write_space(reg, st0, &[0; 10]).unwrap();
+        emu.state.write_space(reg, st1, &[0; 10]).unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, st0 + i, x);
+        }
+        for i in 0..10 {
             emu.state.set_shadow_memory(reg, out + i, x);
         }
         let before = emu.metrics.shadow_width_truncations;
         step_symbolic(
             &mut emu,
             &run_op(
-                PcodeOpcode::IntXor,
-                Some(run_vn(reg, out, 16)),
-                vec![run_vn(reg, xmm0, 16), run_vn(reg, xmm1, 16)],
+                PcodeOpcode::FloatAdd,
+                Some(run_vn(reg, out, 10)),
+                vec![run_vn(reg, st0, 10), run_vn(reg, st1, 10)],
             ),
         );
-        for i in 0..16 {
+        for i in 0..10 {
             assert_eq!(emu.state.get_shadow_memory(reg, out + i), None, "byte {i}");
         }
         assert!(emu.metrics.shadow_width_truncations > before);
