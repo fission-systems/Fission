@@ -17,6 +17,7 @@
 //! and the two programs' behavior is compared (see `semantic_fuzz`, ADR 0026).
 
 mod cleanup;
+mod delivery;
 mod preflight;
 mod remote;
 mod semantic_fuzz;
@@ -36,6 +37,10 @@ usage: cargo xtask preflight [--fast] [--full] [--debug | --release] [--base REF
        cargo xtask audit [--strict]
        cargo xtask stats
        cargo xtask codegen workspace-catalog [--check]
+       cargo xtask docs check [--base REF | --anchors-only]
+       cargo xtask dist <plan|pack> --target TRIPLE --binary FILE --out NEW_DIR
+       cargo xtask resources <list|check|verify> [...]
+       cargo xtask coverage summary --lcov FILE --threshold PERCENT [--crate NAME] [--format text|json]
 
 preflight:
 
@@ -92,6 +97,11 @@ Inspect declared workspace dependencies, architecture policy and tracked Rust
 source counts; render or check the deterministic workspace catalog.
 Uses the existing Python 3 toolchain; no automatic source rewrites.
 
+docs / dist / resources / coverage:
+Check documentation, plan or explicitly package an existing binary, inspect
+resource pins and verify local archives, or summarize existing LCOV evidence.
+No resource installation, remote dispatch or release publication.
+
 semantic-fuzz:
 End-to-end semantic differential testing with Csmith (Linux). See
 `cargo xtask semantic-fuzz help` and docs/SEMANTIC_FUZZ.md.";
@@ -101,6 +111,9 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some(command @ ("deps" | "audit" | "stats" | "codegen")) => {
             workspace::run(command, &args[1..])
+        }
+        Some(command @ ("docs" | "dist" | "resources" | "coverage")) => {
+            delivery::run(command, &args[1..])
         }
         Some("preflight") => match preflight::Options::parse(&args[1..]) {
             Ok(options) => preflight::run(&options),

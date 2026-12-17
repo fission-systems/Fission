@@ -215,6 +215,12 @@ pub struct Solver {
     restart_unit: Option<u64>,
     /// Per-lowering-call bounds applied to every backend this solver builds.
     lowering_budget: crate::aig::LoweringBudget,
+    /// Whether each fresh backend computes context-independent known bits.
+    known_bits_enabled: bool,
+    /// Whether each fresh backend computes context-independent modular ranges.
+    range_enabled: bool,
+    /// Whether each fresh backend uses abstract-analysis-guided adaptive lowering.
+    adaptive_lowering_enabled: bool,
     /// Lemma cap for every array theory this solver builds.
     max_array_lemmas: usize,
     /// Why the most recent query was `Unknown`, if it was.
@@ -284,9 +290,31 @@ fn array_sort_widths(sort: &Sort) -> Option<(u32, u32)> {
 
 impl Solver {
     pub fn new() -> Self {
+        Self::with_abstract_analysis(true, true)
+    }
+
+    /// Build a solver with context-independent known-bits analysis enabled or
+    /// disabled from the start (range analysis stays enabled).
+    pub fn with_known_bits_enabled(enabled: bool) -> Self {
+        Self::with_abstract_analysis(enabled, true)
+    }
+
+    /// Build a solver with known-bits and range analysis configured directly,
+    /// without a post-construction backend rebuild.
+    pub fn with_abstract_analysis(known_bits: bool, range: bool) -> Self {
+        Self::with_modes(known_bits, range, true)
+    }
+
+    /// Build a solver with adaptive lowering enabled or disabled from the
+    /// start (known-bits and range analysis stay enabled).
+    pub fn with_adaptive_lowering_enabled(enabled: bool) -> Self {
+        Self::with_modes(true, true, enabled)
+    }
+
+    fn with_modes(known_bits: bool, range: bool, adaptive_lowering: bool) -> Self {
         let sat = crate::sat::SatSolver::new();
         let restart_unit = sat.restart_unit();
-        Self {
+        let mut solver = Self {
             assertions: Vec::new(),
             model: HashMap::new(),
             nodes: HashMap::new(),
@@ -302,6 +330,9 @@ impl Solver {
             conflict_budget: None,
             restart_unit,
             lowering_budget: crate::aig::LoweringBudget::default(),
+            known_bits_enabled: known_bits,
+            range_enabled: range,
+            adaptive_lowering_enabled: adaptive_lowering,
             max_array_lemmas: crate::theory::array::ArrayTheory::new().max_lemmas(),
             last_unknown: None,
             query_epoch: 0,
@@ -310,7 +341,18 @@ impl Solver {
             published_model: None,
             nodes_revision: 0,
             declared_var_sorts: None,
-        }
+        };
+        let known_applied = solver.bv_theory.aig.set_known_bits_enabled(known_bits);
+        let range_applied = solver.bv_theory.aig.set_range_enabled(range);
+        let adaptive_applied = solver
+            .bv_theory
+            .aig
+            .set_adaptive_lowering_enabled(adaptive_lowering);
+        debug_assert!(
+            known_applied && range_applied && adaptive_applied,
+            "a fresh backend accepts every lowering mode"
+        );
+        solver
     }
 
     fn fresh_bv_theory(
@@ -361,6 +403,57 @@ impl Solver {
     #[must_use]
     pub fn lowering_budget(&self) -> crate::aig::LoweringBudget {
         self.lowering_budget
+    }
+
+    /// Enable or disable context-independent known-bits analysis and its
+    /// rewrites. The setting is kept across backend rebuilds; disabling does
+    /// no analysis work and never changes a verdict or model. Changing the
+    /// setting rebuilds the backend so every assertion and cached lowering
+    /// uses one consistent canonicalization mode.
+    pub fn set_known_bits_enabled(&mut self, enabled: bool) {
+        if self.known_bits_enabled == enabled {
+            return;
+        }
+        self.known_bits_enabled = enabled;
+        self.rebuild_backend();
+    }
+
+    #[must_use]
+    pub fn known_bits_enabled(&self) -> bool {
+        self.known_bits_enabled
+    }
+
+    /// Enable or disable context-independent modular range analysis. Changing
+    /// the setting always rebuilds the backend so assertions, assumptions and
+    /// cached lowerings stay in one mode.
+    pub fn set_range_enabled(&mut self, enabled: bool) {
+        if self.range_enabled == enabled {
+            return;
+        }
+        self.range_enabled = enabled;
+        self.rebuild_backend();
+    }
+
+    #[must_use]
+    pub fn range_enabled(&self) -> bool {
+        self.range_enabled
+    }
+
+    /// Enable or disable abstract-analysis-guided adaptive lowering. Changing
+    /// the setting rebuilds the backend so assertions, assumptions and cached
+    /// lowerings stay in one mode; the canonical DAG and its analysis results
+    /// are unchanged.
+    pub fn set_adaptive_lowering_enabled(&mut self, enabled: bool) {
+        if self.adaptive_lowering_enabled == enabled {
+            return;
+        }
+        self.adaptive_lowering_enabled = enabled;
+        self.rebuild_backend();
+    }
+
+    #[must_use]
+    pub fn adaptive_lowering_enabled(&self) -> bool {
+        self.adaptive_lowering_enabled
     }
 
     /// Cap the array-axiom lemmas one array theory may emit. Reaching the cap
@@ -458,6 +551,19 @@ impl Solver {
     /// from a removed or replaced assertion must not outlive it.
     fn rebuild_backend(&mut self) {
         self.bv_theory = Self::fresh_bv_theory(self.lowering_budget);
+        let known_applied = self
+            .bv_theory
+            .aig
+            .set_known_bits_enabled(self.known_bits_enabled);
+        let range_applied = self.bv_theory.aig.set_range_enabled(self.range_enabled);
+        let adaptive_applied = self
+            .bv_theory
+            .aig
+            .set_adaptive_lowering_enabled(self.adaptive_lowering_enabled);
+        debug_assert!(
+            known_applied && range_applied && adaptive_applied,
+            "a fresh backend accepts every lowering mode"
+        );
         self.array_theory = self.fresh_array_theory();
         let analysis_profiling = self.sat.analysis_profiling();
         self.sat = crate::sat::SatSolver::new();
