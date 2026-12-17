@@ -97,7 +97,8 @@ pub use pipeline::adapters::{NativeDecompilerBackend, NativeDecompilerSource};
 
 pub use context::DecompContext;
 pub use fission_knowledge::{
-    KnowledgeClaimProvenance, KnowledgeKind, KnowledgeProvenance, KnowledgeRecord, KnowledgeStatus,
+    KnowledgeApplicationSite, KnowledgeClaimProvenance, KnowledgeKind, KnowledgeProvenance,
+    KnowledgeRecord, KnowledgeStatus,
 };
 pub use orchestration::engine::{
     NirEngineMode, NirRoutingDecision, NirRoutingResolver, NirSelection, NirSource, NirSurfaceKind,

@@ -81,6 +81,7 @@ pub fn aggregate_hint(record: &TypeDbRecord) -> Option<crate::NirStructTypeHint>
         name: record.qualified_name.clone(),
         size,
         fields,
+        knowledge_id: None,
     })
 }
 
@@ -179,8 +180,12 @@ fn select_usable_layout(resolution: &TypeResolution) -> LayoutSelection<'_> {
     }
 }
 
-fn prototype_hints_for_layout(layout: &ResolvedLayout) -> Option<crate::NirFunctionHints> {
+fn prototype_hints_for_layout(
+    layout: &ResolvedLayout,
+    knowledge_id: Option<&str>,
+) -> Option<crate::NirFunctionHints> {
     use crate::NirFunctionHints;
+    use crate::midend_core::ir::NirHintSourceTags;
     let mut param_names = Vec::with_capacity(layout.parameters.len());
     let mut param_type_names = std::collections::HashMap::new();
     for (index, parameter) in layout.parameters.iter().enumerate() {
@@ -214,20 +219,45 @@ fn prototype_hints_for_layout(layout: &ResolvedLayout) -> Option<crate::NirFunct
     {
         return None;
     }
-    Some(NirFunctionHints {
+    let mut hints = NirFunctionHints {
         param_names,
         param_type_names,
         variadic_fixed_arity,
         return_type_name,
         ..Default::default()
-    })
+    };
+    if let Some(knowledge_id) = knowledge_id {
+        let mut tags = NirHintSourceTags::default();
+        for (index, name) in hints.param_names.iter().enumerate() {
+            if !name.trim().is_empty() {
+                tags.param_names.insert(index, knowledge_id.to_owned());
+            }
+        }
+        for (index, type_name) in &hints.param_type_names {
+            if !type_name.trim().is_empty() {
+                tags.param_type_names
+                    .insert(*index, knowledge_id.to_owned());
+            }
+        }
+        if hints
+            .return_type_name
+            .as_deref()
+            .is_some_and(|name| !name.trim().is_empty())
+        {
+            tags.return_type_name = Some(knowledge_id.to_owned());
+        }
+        hints.knowledge_sources = tags;
+    }
+    Some(hints)
 }
 
 pub fn fkb_prototype_hints_from_resolution(
     resolution: &TypeResolution,
 ) -> Option<crate::NirFunctionHints> {
     match select_usable_layout(resolution) {
-        LayoutSelection::Selected(layout) => prototype_hints_for_layout(layout),
+        LayoutSelection::Selected(layout) => {
+            prototype_hints_for_layout(layout, Some(layout.provenance.entity_id.as_str()))
+        }
         _ => None,
     }
 }
@@ -270,6 +300,7 @@ fn aggregate_hint_for_layout(
         name: resolution.qualified_name.clone(),
         size,
         fields,
+        knowledge_id: Some(layout.provenance.entity_id.clone()),
     })
 }
 
@@ -304,7 +335,9 @@ pub fn fkb_prototype_resolution(
     };
     match select_usable_layout(&resolution) {
         LayoutSelection::Selected(layout) => {
-            let Some(hints) = prototype_hints_for_layout(layout) else {
+            let Some(hints) =
+                prototype_hints_for_layout(layout, Some(layout.provenance.entity_id.as_str()))
+            else {
                 return KnowledgeResolution::NotFound;
             };
             KnowledgeResolution::Resolved(FkbHintSelection {

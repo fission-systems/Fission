@@ -2,12 +2,13 @@
 
 use fission_knowledge::provenance::knowledge_provenance_enabled;
 use fission_knowledge::{
-    FKB_SOURCE, KnowledgeKind, KnowledgeProvenance, KnowledgeRecord, KnowledgeStatus,
+    FKB_SOURCE, KnowledgeApplicationSite, KnowledgeKind, KnowledgeProvenance, KnowledgeRecord,
+    KnowledgeStatus,
 };
 use fission_loader::loader::LoadedBinary;
 use fission_static::analysis::decomp::facts::{FactProvenance, FactStore};
 
-use crate::{NirFunctionHints, NirHintStats, typedb};
+use crate::{NirHintStats, typedb};
 
 fn token_in_text(text: &str, token: &str) -> bool {
     if token.is_empty() {
@@ -33,33 +34,23 @@ fn token_in_text(text: &str, token: &str) -> bool {
     false
 }
 
-fn prototype_hint_applied(stats: Option<&NirHintStats>, hints: &NirFunctionHints) -> bool {
-    let Some(stats) = stats else {
-        return false;
-    };
-    let has_names = hints.param_names.iter().any(|name| !name.trim().is_empty());
-    (has_names && stats.explicit_param_name_hits > 0)
-        || (!hints.param_type_names.is_empty() && stats.explicit_param_type_hits > 0)
-        || (hints.return_type_name.is_some() && stats.explicit_return_type_hit > 0)
-}
-
-fn struct_hint_applied(
-    stats: Option<&NirHintStats>,
-    hint: &crate::NirStructTypeHint,
-    code: Option<&str>,
-) -> bool {
-    let Some(stats) = stats else {
-        return false;
-    };
-    if stats.debug_struct_field_hits == 0 && stats.debug_struct_promotions == 0 {
-        return false;
-    }
-    let Some(code) = code else {
-        return false;
-    };
-    hint.fields
+fn application_sites(
+    events: &[crate::midend_core::ir::NirKnowledgeApplication],
+    knowledge_id: &str,
+) -> Vec<KnowledgeApplicationSite> {
+    let mut sites = events
         .iter()
-        .any(|field| token_in_text(code, &field.name))
+        .filter(|event| event.knowledge_id == knowledge_id)
+        .map(|event| KnowledgeApplicationSite {
+            location: event.location.clone(),
+            parameter_index: event.parameter_index,
+            field_name: event.field_name.clone(),
+            field_offset: event.field_offset,
+        })
+        .collect::<Vec<_>>();
+    sites.sort();
+    sites.dedup();
+    sites
 }
 
 fn prototype_record(
@@ -148,7 +139,6 @@ fn append_prototype_records(
     fact_store: &FactStore,
     address: u64,
     hint_stats: Option<&NirHintStats>,
-    code: Option<&str>,
 ) {
     let Some(name_fact) = fact_store.chosen_name_fact(address) else {
         return;
@@ -167,38 +157,59 @@ fn append_prototype_records(
     match typedb::prototype_hint_outcome(binary, &symbol) {
         typedb::PrototypeHintOutcome::NotFound => {}
         typedb::PrototypeHintOutcome::Ambiguous { reason, candidates } => {
-            for provenance in candidates {
+            if candidates.is_empty() {
                 records.push(prototype_record(
                     KnowledgeStatus::Ambiguous,
                     &symbol,
                     address,
-                    Some(provenance),
                     None,
-                    Some(reason.clone()),
+                    None,
+                    Some(reason),
                 ));
+            } else {
+                for provenance in candidates {
+                    records.push(prototype_record(
+                        KnowledgeStatus::Ambiguous,
+                        &symbol,
+                        address,
+                        Some(provenance),
+                        None,
+                        Some(reason.clone()),
+                    ));
+                }
             }
         }
         typedb::PrototypeHintOutcome::Rejected { reason, candidates } => {
-            for provenance in candidates {
+            if candidates.is_empty() {
                 records.push(prototype_record(
                     KnowledgeStatus::Rejected,
                     &symbol,
                     address,
-                    Some(provenance),
                     None,
-                    Some(reason.clone()),
+                    None,
+                    Some(reason),
                 ));
+            } else {
+                for provenance in candidates {
+                    records.push(prototype_record(
+                        KnowledgeStatus::Rejected,
+                        &symbol,
+                        address,
+                        Some(provenance),
+                        None,
+                        Some(reason.clone()),
+                    ));
+                }
             }
         }
         typedb::PrototypeHintOutcome::Resolved {
-            hints,
-            source,
+            hints: _,
+            source: _,
             provenance,
             structural_provenance,
         } => {
             let Some(provenance) = provenance else {
                 // Legacy TypeDB fallback is not an FKB provenance record.
-                let _ = (source, hints, structural_provenance);
                 return;
             };
             records.push(prototype_record(
@@ -209,11 +220,13 @@ fn append_prototype_records(
                 structural_provenance.clone(),
                 None,
             ));
+            let events = hint_stats
+                .map(|stats| stats.knowledge_applications.as_slice())
+                .unwrap_or(&[]);
+            let sites = application_sites(events, &provenance.entity_id);
+            let applied = !sites.is_empty();
             let higher_priority_present = binary.user_signatures.contains_key(&address)
                 || fact_store.preferred_debug_function(address).is_some();
-            let applied = !higher_priority_present
-                && prototype_hint_applied(hint_stats, &hints)
-                && code.is_some_and(|text| token_in_text(text, &symbol));
             let (status, reason) = if applied {
                 (KnowledgeStatus::Applied, None)
             } else if higher_priority_present {
@@ -224,7 +237,10 @@ fn append_prototype_records(
             } else {
                 (
                     KnowledgeStatus::Eligible,
-                    Some("resolved but no NIR type-hint application recorded".to_owned()),
+                    Some(
+                        "resolved but no source-attributed NIR/HIR prototype application recorded"
+                            .to_owned(),
+                    ),
                 )
             };
             if status != KnowledgeStatus::Eligible {
@@ -237,14 +253,18 @@ fn append_prototype_records(
                     None,
                 ));
             }
-            records.push(prototype_record(
+            let mut record = prototype_record(
                 status,
                 &symbol,
                 address,
                 Some(provenance),
                 structural_provenance,
                 reason,
-            ));
+            );
+            if applied {
+                record = record.with_applications(sites);
+            }
+            records.push(record);
         }
     }
 }
@@ -258,11 +278,12 @@ fn append_struct_records(
 ) {
     let set = typedb::fkb_aggregate_hint_set(binary);
     for issue in set.ambiguous {
-        let location = format!(
-            "struct_fields:{}",
-            issue.name.as_deref().unwrap_or("<unknown>")
-        );
-        for provenance in issue.candidates {
+        let issue_name = issue.name.as_deref().unwrap_or("<unknown>");
+        if !code.is_some_and(|text| token_in_text(text, issue_name)) {
+            continue;
+        }
+        let location = format!("struct_fields:{issue_name}");
+        if issue.candidates.is_empty() {
             records.push(
                 KnowledgeRecord::new(
                     KnowledgeKind::StructFields,
@@ -270,19 +291,34 @@ fn append_struct_records(
                     FKB_SOURCE,
                 )
                 .with_target_address(address)
-                .with_location(location.clone())
+                .with_location(location)
                 .with_name(issue.name.clone().unwrap_or_default())
-                .with_reason(issue.reason.clone())
-                .with_provenance(provenance),
+                .with_reason(issue.reason),
             );
+        } else {
+            for provenance in issue.candidates {
+                records.push(
+                    KnowledgeRecord::new(
+                        KnowledgeKind::StructFields,
+                        KnowledgeStatus::Ambiguous,
+                        FKB_SOURCE,
+                    )
+                    .with_target_address(address)
+                    .with_location(location.clone())
+                    .with_name(issue.name.clone().unwrap_or_default())
+                    .with_reason(issue.reason.clone())
+                    .with_provenance(provenance),
+                );
+            }
         }
     }
     for issue in set.rejected {
-        let location = format!(
-            "struct_fields:{}",
-            issue.name.as_deref().unwrap_or("<unknown>")
-        );
-        for provenance in issue.candidates {
+        let issue_name = issue.name.as_deref().unwrap_or("<unknown>");
+        if !code.is_some_and(|text| token_in_text(text, issue_name)) {
+            continue;
+        }
+        let location = format!("struct_fields:{issue_name}");
+        if issue.candidates.is_empty() {
             records.push(
                 KnowledgeRecord::new(
                     KnowledgeKind::StructFields,
@@ -290,16 +326,35 @@ fn append_struct_records(
                     FKB_SOURCE,
                 )
                 .with_target_address(address)
-                .with_location(location.clone())
+                .with_location(location)
                 .with_name(issue.name.clone().unwrap_or_default())
-                .with_reason(issue.reason.clone())
-                .with_provenance(provenance),
+                .with_reason(issue.reason),
             );
+        } else {
+            for provenance in issue.candidates {
+                records.push(
+                    KnowledgeRecord::new(
+                        KnowledgeKind::StructFields,
+                        KnowledgeStatus::Rejected,
+                        FKB_SOURCE,
+                    )
+                    .with_target_address(address)
+                    .with_location(location.clone())
+                    .with_name(issue.name.clone().unwrap_or_default())
+                    .with_reason(issue.reason.clone())
+                    .with_provenance(provenance),
+                );
+            }
         }
     }
     for selected in set.resolved {
         let hint = selected.hints;
-        let relevant = code.is_none_or(|text| token_in_text(text, &hint.name));
+        let events = hint_stats
+            .map(|stats| stats.knowledge_applications.as_slice())
+            .unwrap_or(&[]);
+        let sites = application_sites(events, &selected.provenance.entity_id);
+        let applied = !sites.is_empty();
+        let relevant = applied || code.is_none_or(|text| token_in_text(text, &hint.name));
         if !relevant {
             continue;
         }
@@ -316,7 +371,6 @@ fn append_struct_records(
             .with_provenance(selected.provenance.clone())
             .with_structural_provenance(selected.structural_provenance.clone()),
         );
-        let applied = struct_hint_applied(hint_stats, &hint, code);
         if applied {
             records.push(
                 KnowledgeRecord::new(
@@ -330,23 +384,37 @@ fn append_struct_records(
                 .with_provenance(selected.provenance.clone())
                 .with_structural_provenance(selected.structural_provenance.clone()),
             );
+            records.push(
+                KnowledgeRecord::new(
+                    KnowledgeKind::StructFields,
+                    KnowledgeStatus::Applied,
+                    FKB_SOURCE,
+                )
+                .with_target_address(address)
+                .with_location(location)
+                .with_name(hint.name.clone())
+                .with_provenance(selected.provenance)
+                .with_structural_provenance(selected.structural_provenance)
+                .with_applications(sites),
+            );
+        } else {
+            records.push(
+                KnowledgeRecord::new(
+                    KnowledgeKind::StructFields,
+                    KnowledgeStatus::Eligible,
+                    FKB_SOURCE,
+                )
+                .with_target_address(address)
+                .with_location(location)
+                .with_name(hint.name.clone())
+                .with_reason(
+                    "resolved but no source-attributed NIR/HIR struct application recorded"
+                        .to_owned(),
+                )
+                .with_provenance(selected.provenance)
+                .with_structural_provenance(selected.structural_provenance),
+            );
         }
-        let mut record = KnowledgeRecord::new(
-            KnowledgeKind::StructFields,
-            KnowledgeStatus::Applied,
-            FKB_SOURCE,
-        )
-        .with_target_address(address)
-        .with_location(location)
-        .with_name(hint.name.clone())
-        .with_provenance(selected.provenance)
-        .with_structural_provenance(selected.structural_provenance);
-        if !applied {
-            record.status = KnowledgeStatus::Eligible;
-            record.reason =
-                Some("resolved but no aggregate field/promotion hit recorded".to_owned());
-        }
-        records.push(record);
     }
 }
 
@@ -367,7 +435,7 @@ pub fn function_knowledge_records(
     }
     let mut records = fact_store.knowledge_records_for(address);
     reconcile_name_records(&mut records, fact_store, address);
-    append_prototype_records(&mut records, binary, fact_store, address, hint_stats, code);
+    append_prototype_records(&mut records, binary, fact_store, address, hint_stats);
     append_struct_records(&mut records, binary, address, hint_stats, code);
     if !records.iter().any(|record| {
         record.provenance.is_some()
@@ -398,4 +466,48 @@ pub fn function_knowledge_records(
         key(left).cmp(&key(right))
     });
     records
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::midend_core::ir::NirKnowledgeApplication;
+
+    #[test]
+    fn application_sites_filter_by_exact_knowledge_id() {
+        let events = vec![
+            NirKnowledgeApplication {
+                knowledge_id: "fkb:layout-a".to_string(),
+                location: "param_name".to_string(),
+                parameter_index: Some(0),
+                field_name: Some("buf".to_string()),
+                field_offset: None,
+            },
+            NirKnowledgeApplication {
+                knowledge_id: "fkb:layout-b".to_string(),
+                location: "param_name".to_string(),
+                parameter_index: Some(0),
+                field_name: Some("buf".to_string()),
+                field_offset: None,
+            },
+            NirKnowledgeApplication {
+                knowledge_id: String::new(),
+                location: "param_name".to_string(),
+                parameter_index: Some(0),
+                field_name: Some("buf".to_string()),
+                field_offset: None,
+            },
+        ];
+        let sites = application_sites(&events, "fkb:layout-a");
+        assert_eq!(
+            sites,
+            vec![KnowledgeApplicationSite {
+                location: "param_name".to_string(),
+                parameter_index: Some(0),
+                field_name: Some("buf".to_string()),
+                field_offset: None,
+            }]
+        );
+        assert!(application_sites(&events, "fkb:layout-c").is_empty());
+    }
 }

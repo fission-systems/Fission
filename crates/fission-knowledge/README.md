@@ -18,6 +18,7 @@ Resolver matches and type/layout resolutions carry `KnowledgeProvenance` with
 generation identity/manifest digest, entity/record ids, original shard claim
 and record digests, evidence/attestation refs, target context, and trust
 decision. Decompilation JSON emits `knowledge_provenance` records with
-candidate/eligible/applied/rejected/ambiguous/superseded status and application
-location; set `FISSION_KNOWLEDGE_PROVENANCE=0` to disable collection/output
+candidate/eligible/applied/rejected/ambiguous/superseded status,
+source-attributed NIR/HIR `applications` sites (parameter index, field name and
+offset), and application location; set `FISSION_KNOWLEDGE_PROVENANCE=0` to disable collection/output
 without changing analysis.

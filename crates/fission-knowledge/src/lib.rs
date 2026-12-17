@@ -14,8 +14,9 @@ pub use fission_kb::resolver::{ResolvedLayout, TypeResolution};
 pub use fission_kb::target::{ConsumerContext, TargetContext};
 pub mod provenance;
 pub use provenance::{
-    FKB_SOURCE, KnowledgeClaimProvenance, KnowledgeKind, KnowledgeProvenance, KnowledgeRecord,
-    KnowledgeStatus, LEGACY_FUNCTIONDB_SOURCE, LEGACY_TYPEDB_SOURCE,
+    FKB_SOURCE, KnowledgeApplicationSite, KnowledgeClaimProvenance, KnowledgeKind,
+    KnowledgeProvenance, KnowledgeRecord, KnowledgeStatus, LEGACY_FUNCTIONDB_SOURCE,
+    LEGACY_TYPEDB_SOURCE,
 };
 
 /// Environment variable selecting the installed/workspace FKB generation.

@@ -23,7 +23,7 @@ pub(super) struct LearnedFactOverlay {
     pub(super) native_type_facts: HashMap<u64, Vec<InferredTypeInfo>>,
     pub(super) structuring_hints: HashMap<u64, fission_midend_core::NirFunctionHints>,
     pub(super) calling_conventions: HashMap<u64, CallingConvention>,
-    pub(super) knowledge_records: Vec<KnowledgeRecord>,
+    pub(super) knowledge_records: HashMap<u64, Vec<KnowledgeRecord>>,
 }
 
 impl LearnedFactOverlay {

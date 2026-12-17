@@ -552,6 +552,7 @@ fn preview_type_hints_restore_debug_pointer_typedef_shape() {
                 offset: 12,
                 size: 4,
             }],
+            knowledge_id: None,
         },
     );
 
@@ -1037,6 +1038,7 @@ fn point_struct_type_hint() -> fission_midend_core::NirStructTypeHint {
                 size: 4,
             },
         ],
+        knowledge_id: None,
     }
 }
 
@@ -1714,6 +1716,7 @@ fn preview_type_hints_promotes_4byte_pointer_field_when_pointer_size_is_32bit() 
                 offset: 0,
                 size: 4,
             }],
+            knowledge_id: None,
         },
     );
 
@@ -1874,4 +1877,148 @@ fn declared_signedness_leaves_sign_blind_reads_and_agreeing_types_alone() {
     let rendered = print_hir_function(&func);
     assert!(rendered.contains("kind <= 3"), "rendered:\n{rendered}");
     assert!(!rendered.contains("(uint)kind"), "rendered:\n{rendered}");
+}
+
+#[test]
+fn knowledge_application_events_are_source_specific_for_prototype_hints() {
+    let make_func = || HirFunction {
+        name: "sample".to_string(),
+        params: vec![NirBinding {
+            name: "param_1".to_string(),
+            ty: NirType::Int {
+                bits: 64,
+                signed: true,
+            },
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        return_type: NirType::Unknown,
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Var("param_1".to_string())),
+            Default::default(),
+        )],
+        ..Default::default()
+    };
+    let mut hints = PreviewFunctionHints {
+        param_names: vec!["value".to_string()],
+        param_type_names: HashMap::from([(0, "int".to_string())]),
+        return_type_name: Some("int".to_string()),
+        ..Default::default()
+    };
+    hints
+        .knowledge_sources
+        .param_names
+        .insert(0, "fkb:prototype-a".to_string());
+    hints
+        .knowledge_sources
+        .param_type_names
+        .insert(0, "fkb:prototype-a".to_string());
+    hints.knowledge_sources.return_type_name = Some("fkb:prototype-a".to_string());
+    let mut context = PreviewTypeContext::default();
+    context.function_hints = Some(hints);
+    let mut func = make_func();
+    let stats = apply_preview_type_hints(&mut func, &context, &HashMap::default());
+    let locations = stats
+        .knowledge_applications
+        .iter()
+        .map(|event| {
+            (
+                event.knowledge_id.as_str(),
+                event.location.as_str(),
+                event.parameter_index,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(locations.contains(&("fkb:prototype-a", "param_name", Some(0))));
+    assert!(locations.contains(&("fkb:prototype-a", "param_type", Some(0))));
+    assert!(locations.contains(&("fkb:prototype-a", "return_type", None)));
+
+    // Identical hints supplied by another source (well-known/debug) carry no
+    // FKB source tag and therefore emit no FKB application events.
+    let mut untagged = context.clone();
+    untagged.function_hints.as_mut().unwrap().knowledge_sources = Default::default();
+    let mut func = make_func();
+    let stats = apply_preview_type_hints(&mut func, &untagged, &HashMap::default());
+    assert!(stats.knowledge_applications.is_empty());
+}
+
+#[test]
+fn knowledge_application_events_name_only_the_struct_layout_actually_applied() {
+    let struct_hint = |knowledge_id: Option<&str>| NirStructTypeHint {
+        name: "Node".to_string(),
+        size: 8,
+        fields: vec![NirStructFieldHint {
+            name: "value".to_string(),
+            type_name: "int".to_string(),
+            offset: 0,
+            size: 4,
+        }],
+        knowledge_id: knowledge_id.map(str::to_owned),
+    };
+    let mut func = HirFunction {
+        name: "sample".to_string(),
+        params: vec![NirBinding {
+            name: "ptr".to_string(),
+            ty: NirType::Ptr(Box::new(NirType::Aggregate {
+                size: 8,
+                fields: vec![StructField {
+                    offset: 0,
+                    ty: NirType::Unknown,
+                    name: "field_0".to_string(),
+                }],
+            })),
+            surface_type_name: Some("struct Node*".to_string()),
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        return_type: NirType::Unknown,
+        ..Default::default()
+    };
+    let mut context = PreviewTypeContext::default();
+    context
+        .struct_types
+        .insert("Node".to_string(), struct_hint(Some("fkb:struct-a")));
+    context
+        .struct_types
+        .insert("OtherNode".to_string(), struct_hint(Some("fkb:struct-b")));
+    let stats = apply_preview_type_hints(&mut func, &context, &HashMap::default());
+    let applied_ids = stats
+        .knowledge_applications
+        .iter()
+        .filter(|event| event.location == "struct_field")
+        .map(|event| event.knowledge_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(applied_ids, vec!["fkb:struct-a"]);
+    assert_eq!(stats.knowledge_applications[0].field_offset, Some(0));
+    assert_eq!(
+        stats.knowledge_applications[0].field_name.as_deref(),
+        Some("value")
+    );
+
+    // A DWARF-sourced layout (no FKB knowledge id) must not be attributed to
+    // FKB even when name, size and fields are identical.
+    let mut dwarfish_func = HirFunction {
+        params: vec![NirBinding {
+            name: "ptr".to_string(),
+            ty: NirType::Ptr(Box::new(NirType::Aggregate {
+                size: 8,
+                fields: vec![StructField {
+                    offset: 0,
+                    ty: NirType::Unknown,
+                    name: "field_0".to_string(),
+                }],
+            })),
+            surface_type_name: Some("struct Node*".to_string()),
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        ..Default::default()
+    };
+    let mut dwarf_context = PreviewTypeContext::default();
+    dwarf_context
+        .struct_types
+        .insert("Node".to_string(), struct_hint(None));
+    let stats = apply_preview_type_hints(&mut dwarfish_func, &dwarf_context, &HashMap::default());
+    assert!(stats.knowledge_applications.is_empty());
 }

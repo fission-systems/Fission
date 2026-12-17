@@ -11,7 +11,7 @@ keywords = ["fission", "knowledge-base", "resolver", "fpk2"]
 categories = ["development-tools::debugging"]
 
 [dependencies]
-fission-kb = { git = "https://github.com/fission-systems/fission-data", rev = "eb9dd1d4eccf424d173b5f27b2ed319aab65ffed" }
+fission-kb = { git = "https://github.com/fission-systems/fission-data", rev = "a86605fb466ce9f97860b24c03264e5c59e3fff1" }
 serde = { version = "1.0", features = ["derive"] }
 
 [lints]

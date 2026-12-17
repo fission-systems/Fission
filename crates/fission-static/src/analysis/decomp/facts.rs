@@ -9,6 +9,7 @@ use fission_analysis_db::{
     SnapshotIntegrityIssue, SnapshotPublication, SymbolKind,
 };
 use fission_cspec::{infer_entry_register_param_arity, register_model_for_language};
+use fission_knowledge::provenance::knowledge_provenance_enabled;
 use fission_knowledge::{
     FKB_SOURCE, FissionKnowledge, KnowledgeKind, KnowledgeProvenance, KnowledgeRecord,
     KnowledgeStatus, LEGACY_FUNCTIONDB_SOURCE,
@@ -782,6 +783,9 @@ impl FactStore {
         // duplicate address, matching candidate collection.
         let mut functions_by_address = HashMap::new();
         for function in &binary.functions {
+            if function.is_import || function.is_export || function.size == 0 {
+                continue;
+            }
             functions_by_address
                 .entry(function.address)
                 .or_insert(function);
@@ -1303,26 +1307,36 @@ impl FactStore {
         provenance: FactProvenance,
         knowledge_provenance: Option<KnowledgeProvenance>,
     ) {
+        let knowledge_provenance = knowledge_provenance.filter(|_| knowledge_provenance_enabled());
         self.learned
             .ingest_name_fact(address, name, provenance, knowledge_provenance);
         self.cache_revision = next_fact_store_revision();
     }
 
     pub fn push_knowledge_record(&mut self, record: KnowledgeRecord) {
-        self.learned.knowledge_records.push(record);
+        if !knowledge_provenance_enabled() {
+            return;
+        }
+        let Some(address) = record.target_address else {
+            return;
+        };
+        self.learned
+            .knowledge_records
+            .entry(address)
+            .or_default()
+            .push(record);
     }
 
     pub fn knowledge_records_for(&self, address: u64) -> Vec<KnowledgeRecord> {
         self.learned
             .knowledge_records
-            .iter()
-            .filter(|record| record.target_address == Some(address))
+            .get(&address)
             .cloned()
-            .collect()
+            .unwrap_or_default()
     }
 
-    pub fn knowledge_records(&self) -> &[KnowledgeRecord] {
-        &self.learned.knowledge_records
+    pub fn knowledge_records(&self) -> impl Iterator<Item = &KnowledgeRecord> {
+        self.learned.knowledge_records.values().flatten()
     }
 
     pub fn clear_name_facts_by_provenance(&mut self, address: u64, provenance: FactProvenance) {
@@ -2158,6 +2172,37 @@ mod tests {
         let mut store = FactStore::default();
         store.ingest_fkb_matches_with_knowledge(&binary, &knowledge);
         assert_eq!(store.resolved_name(0x401100), Some("restored_fkb_name"));
+    }
+
+    #[test]
+    fn fkb_duplicate_address_first_entry_import_is_excluded_consistently() {
+        let code: [u8; 11] = [
+            0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
+        ];
+        let mut binary = synthetic_linux_elf(&code, "fkb-import-first.bin");
+        binary.functions = vec![
+            FunctionInfo {
+                address: 0x401100,
+                name: "imported".to_string(),
+                size: code.len() as u64,
+                is_import: true,
+                kind: Some("code".to_string()),
+                ..Default::default()
+            },
+            FunctionInfo {
+                address: 0x401100,
+                size: code.len() as u64,
+                kind: Some("code".to_string()),
+                ..Default::default()
+            },
+        ];
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-knowledge/tests/fixtures/mini-generation");
+        let knowledge = FissionKnowledge::open(&fixture).expect("mini FKB generation");
+        let mut store = FactStore::default();
+        store.ingest_fkb_matches_with_knowledge(&binary, &knowledge);
+        assert_eq!(store.resolved_name(0x401100), Some("restored_fkb_name"));
+        assert!(!store.knowledge_records_for(0x401100).is_empty());
     }
 
     #[test]

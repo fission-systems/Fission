@@ -763,7 +763,7 @@ dependencies = [
 [[package]]
 name = "fission-kb"
 version = "0.1.0"
-source = "git+https://github.com/fission-systems/fission-data?rev=eb9dd1d4eccf424d173b5f27b2ed319aab65ffed#eb9dd1d4eccf424d173b5f27b2ed319aab65ffed"
+source = "git+https://github.com/fission-systems/fission-data?rev=a86605fb466ce9f97860b24c03264e5c59e3fff1#a86605fb466ce9f97860b24c03264e5c59e3fff1"
 dependencies = [
  "flate2",
  "serde",

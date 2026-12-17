@@ -36,6 +36,18 @@ pub enum KnowledgeKind {
     StructFields,
 }
 
+/// One concrete NIR/HIR location where source knowledge was applied.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct KnowledgeApplicationSite {
+    pub location: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameter_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_offset: Option<u32>,
+}
+
 /// One traceable knowledge event for a decompiled function.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnowledgeRecord {
@@ -54,6 +66,8 @@ pub struct KnowledgeRecord {
     pub provenance: Option<KnowledgeProvenance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structural_provenance: Option<KnowledgeProvenance>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applications: Vec<KnowledgeApplicationSite>,
 }
 
 impl KnowledgeRecord {
@@ -69,6 +83,7 @@ impl KnowledgeRecord {
             reason: None,
             provenance: None,
             structural_provenance: None,
+            applications: Vec::new(),
         }
     }
 
@@ -105,6 +120,14 @@ impl KnowledgeRecord {
     #[must_use]
     pub fn with_structural_provenance(mut self, provenance: KnowledgeProvenance) -> Self {
         self.structural_provenance = Some(provenance);
+        self
+    }
+
+    #[must_use]
+    pub fn with_applications(mut self, mut applications: Vec<KnowledgeApplicationSite>) -> Self {
+        applications.sort();
+        applications.dedup();
+        self.applications = applications;
         self
     }
 }
