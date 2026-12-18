@@ -78,7 +78,7 @@ fn shared_subexpression_dag_reuses_lowering_and_bounds_width_inference() {
         stats.dag_cache_hits
     );
 
-    let mut solver = Solver::new();
+    let mut solver = Solver::with_equation_solving_enabled(false);
     let x_id = solver.register_var("sx".to_string(), 8);
     let sx = solver.node(x_id).unwrap().clone();
     let mut chain = sx.clone();

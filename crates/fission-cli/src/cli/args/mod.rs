@@ -1139,9 +1139,10 @@ pub struct SandboxArgs {
     #[arg(long)]
     pub max_inst: Option<u64>,
 
-    /// Strict execution contract: stop at the first userop, p-code opcode or
+    /// Strict execution contract: stop at the first p-code opcode or
     /// libc/Win32 procedure the emulator does not model, instead of counting
-    /// it and running on with a value nothing computed
+    /// it and running on with a value nothing computed (an unanswered userop
+    /// already stops the run by default)
     #[arg(long)]
     pub strict: bool,
 

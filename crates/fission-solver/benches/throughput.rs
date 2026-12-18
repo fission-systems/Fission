@@ -560,6 +560,100 @@ fn main() {
         black_box((verdict, solver.bv_theory().aig.node_count()));
     });
 
+    // Word-level equation solving: normalize/solve modular linear equations
+    // before bit-blasting (odd inverse, gcd low-bit solution, multi-variable
+    // elimination) instead of lowering the multiplication/subtraction circuit.
+    let eqx = SymExpr::new_var("eqx", 32);
+    let eqy = SymExpr::new_var("eqy", 32);
+    let eq_odd = SymExpr::Eq(
+        Box::new(SymExpr::Mul(
+            Box::new(SymExpr::new_const(3, 32)),
+            Box::new(eqx.clone()),
+        )),
+        Box::new(SymExpr::new_const(15, 32)),
+    );
+    let eq_even = SymExpr::Eq(
+        Box::new(SymExpr::Mul(
+            Box::new(SymExpr::new_const(2, 32)),
+            Box::new(eqx.clone()),
+        )),
+        Box::new(SymExpr::new_const(6, 32)),
+    );
+    let eq_system = [
+        SymExpr::Eq(
+            Box::new(SymExpr::Add(Box::new(eqx.clone()), Box::new(eqy.clone()))),
+            Box::new(SymExpr::new_const(7, 32)),
+        ),
+        SymExpr::Eq(
+            Box::new(SymExpr::Add(
+                Box::new(SymExpr::Mul(
+                    Box::new(SymExpr::new_const(2, 32)),
+                    Box::new(eqx),
+                )),
+                Box::new(eqy),
+            )),
+            Box::new(SymExpr::new_const(9, 32)),
+        ),
+    ];
+    measure("equation_odd_on_solver_32bit", 100, || {
+        let mut solver = Solver::new();
+        solver.assert(eq_odd.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((
+            verdict,
+            solver.bv_theory().aig.node_count(),
+            solver.equation_stats().equations_normalized,
+        ));
+    });
+    measure("equation_odd_off_solver_32bit", 100, || {
+        let mut solver = Solver::with_equation_solving_enabled(false);
+        solver.assert(eq_odd.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+    measure("equation_even_on_solver_32bit", 100, || {
+        let mut solver = Solver::new();
+        solver.assert(eq_even.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((
+            verdict,
+            solver.bv_theory().aig.node_count(),
+            solver.equation_stats().equations_normalized,
+        ));
+    });
+    measure("equation_even_off_solver_32bit", 100, || {
+        let mut solver = Solver::with_equation_solving_enabled(false);
+        solver.assert(eq_even.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+    measure("equation_system_on_solver_32bit", 100, || {
+        let mut solver = Solver::new();
+        for assertion in &eq_system {
+            solver.assert(assertion.clone());
+        }
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((
+            verdict,
+            solver.bv_theory().aig.node_count(),
+            solver.equation_stats().solved_variables,
+        ));
+    });
+    measure("equation_system_off_solver_32bit", 100, || {
+        let mut solver = Solver::with_equation_solving_enabled(false);
+        for assertion in &eq_system {
+            solver.assert(assertion.clone());
+        }
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+
     // A tiny direct CDCL problem: 8 variables, a satisfiable chain of binary
     // clauses plus a 3-clause contradiction only when the last unit is added.
     let clauses: Vec<Vec<Lit>> = vec![

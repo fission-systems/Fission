@@ -41,6 +41,7 @@ pub use concolic::{CONCOLIC_PATH_STATE_VERSION, ConcolicPathState, GuestRuntimeS
 pub use contract::{ExecutionContract, UnsupportedExecution, UnsupportedKind};
 pub use core::{
     Emulator, GuestTrap, RunOutcome, SymbolicAddressPolicy, TtdSeekIncomplete, TtdSeekRefused,
+    UnansweredUserop, UnansweredUseropCause, UnansweredUseropPolicy,
 };
 pub use metrics::{
     BudgetReport, CoverageReport, EmulatorMetrics, ExploredStateReport, MachineStateReport,

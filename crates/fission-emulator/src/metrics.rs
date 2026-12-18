@@ -33,8 +33,10 @@ pub struct EmulatorMetrics {
     pub hle_misses: BTreeMap<String, u64>,
     /// `CALLOTHER` names no environment answered (name → count).
     ///
-    /// The trait's default `dispatch_userop` logs a warning and returns zero,
-    /// so an unanswered userop is a wrong value the run never mentions. On a
+    /// Under `UnansweredUseropPolicy::ContinueAsZero` (not the default; the DIR
+    /// harness uses it) the run goes on with an output of zero, so an
+    /// unanswered userop is a wrong value the run never mentions beyond this
+    /// counter. The default, `Fail`, stops instead. On a
     /// Cortex-M image that is every `bx`: `setISAMode` is the single most
     /// common userop in the benchmark corpus.
     #[serde(default)]

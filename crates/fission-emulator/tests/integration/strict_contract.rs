@@ -1,11 +1,14 @@
-//! The strict execution contract: an unmodelled event stops the run with a
-//! typed error instead of a value nothing computed.
+//! The strict execution contract: an unmodelled opcode or HLE procedure stops
+//! the run with a typed error instead of a value nothing computed.
 //!
-//! The permissive default is pinned by `unanswered_dispatch_is_counted`; these
-//! tests run the same machines under `ExecutionContract::Strict`.
+//! An unanswered userop is the other owner's event (`UnansweredUseropPolicy`,
+//! pinned by `unanswered_dispatch_is_counted`); the first test below pins that
+//! the contract does not duplicate it.
 
 use fission_emulator::os::{BareMetalEnv, HleResult, OsEnvironment};
-use fission_emulator::{ExecutionContract, UnsupportedExecution, UnsupportedKind};
+use fission_emulator::{
+    ExecutionContract, UnansweredUserop, UnsupportedExecution, UnsupportedKind,
+};
 use fission_loader::loader::LoadedBinary;
 
 use crate::userop_dispatch::x64_machine;
@@ -51,20 +54,15 @@ fn unsupported(err: &anyhow::Error) -> &UnsupportedExecution {
 }
 
 #[test]
-fn strict_run_stops_at_an_unanswered_userop() {
+fn an_unanswered_userop_is_the_policys_error_not_the_contracts() {
+    // Strict adds nothing here: the typed policy already stops the run, and
+    // the error is `UnansweredUserop`, never `UnsupportedExecution`.
     let mut emu = x64_machine(&RDTSC, 1).with_contract(ExecutionContract::Strict);
     let env: Box<dyn OsEnvironment> = Box::new(FailingUserops);
     emu.os = env.into();
-    let err = emu
-        .run()
-        .expect_err("a strict run must not continue past it");
-    let u = unsupported(&err);
-    assert_eq!(u.kind, UnsupportedKind::Userop);
-    assert_eq!(u.name, "rdtsc (dispatch error)");
-    assert_eq!(
-        emu.metrics.exit_reason.as_deref(),
-        Some("unsupported:userop:rdtsc (dispatch error)")
-    );
+    let err = emu.run().expect_err("the default policy fails closed");
+    assert!(err.downcast_ref::<UnansweredUserop>().is_some(), "{err:#}");
+    assert!(err.downcast_ref::<UnsupportedExecution>().is_none());
 }
 
 #[test]
@@ -79,13 +77,14 @@ fn strict_run_stops_at_an_hle_procedure_with_no_model() {
 }
 
 #[test]
-fn permissive_run_is_unchanged() {
-    let mut emu = x64_machine(&RDTSC, 1);
+fn permissive_contract_runs_on_past_an_hle_miss() {
+    let mut emu = x64_machine(&SYSCALL, 1);
     assert_eq!(emu.contract, ExecutionContract::Permissive);
-    let env: Box<dyn OsEnvironment> = Box::new(FailingUserops);
+    let env: Box<dyn OsEnvironment> = Box::new(BareMetalEnv::new());
     emu.os = env.into();
-    emu.run().expect("permissive default keeps running");
+    emu.run().expect("the permissive default keeps running");
     assert_eq!(emu.inst_count, 1);
+    assert!(!emu.metrics.hle_misses.is_empty());
 }
 
 #[test]

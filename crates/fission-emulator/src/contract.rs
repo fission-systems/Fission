@@ -1,8 +1,8 @@
 //! The execution contract: what the engine does when it meets something it
 //! cannot model.
 //!
-//! The default engine is *permissive*: an unanswered userop, a p-code opcode
-//! the evaluator lacks, or an HLE procedure with no model is counted in
+//! The default engine is *permissive*: a p-code opcode the evaluator lacks, or
+//! an HLE procedure with no model, is counted in
 //! [`EmulatorMetrics`](crate::metrics::EmulatorMetrics) and the run goes on
 //! with whatever value happens to be in the output. That keeps a sandbox run
 //! useful on real malware and firmware, and it is wrong for a consumer that
@@ -12,7 +12,13 @@
 //! [`ExecutionContract::Strict`] closes that gap. The run stops at the first
 //! such event with an [`UnsupportedExecution`] error that names what was
 //! missing, so a caller can report *Unsupported* (an explicit unknown) instead
-//! of a verdict built on a fabricated value. Unknown Linux syscalls are not
+//! of a verdict built on a fabricated value.
+//!
+//! A userop nothing answers is deliberately *not* part of this contract: it has
+//! its own typed owner, [`UnansweredUseropPolicy`](crate::UnansweredUseropPolicy)
+//! (default `Fail`, raising [`UnansweredUserop`](crate::UnansweredUserop)), and
+//! a second switch for the same event would let the two drift apart. Unknown
+//! Linux syscalls are not
 //! such an event: they return `ENOSYS`, which is what the kernel does, and the
 //! guest sees an honest failure.
 
@@ -33,8 +39,6 @@ pub enum ExecutionContract {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnsupportedKind {
-    /// A `CALLOTHER` no environment answered.
-    Userop,
     /// A p-code opcode the evaluator does not implement.
     Opcode,
     /// A libc / Win32 procedure with no model (a fake success otherwise).
@@ -44,7 +48,6 @@ pub enum UnsupportedKind {
 impl UnsupportedKind {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Userop => "userop",
             Self::Opcode => "opcode",
             Self::HleProcedure => "hle_procedure",
         }
@@ -62,12 +65,9 @@ pub struct UnsupportedExecution {
 
 /// The first unmodelled event recorded in `metrics`, if any.
 ///
-/// Order is fixed (userop, opcode, HLE; names sorted) so the report is
+/// Order is fixed (opcode, HLE; names sorted) so the report is
 /// deterministic.
 pub(crate) fn first_unsupported(metrics: &EmulatorMetrics) -> Option<(UnsupportedKind, String)> {
-    if let Some(name) = metrics.unhandled_userops.keys().next() {
-        return Some((UnsupportedKind::Userop, name.clone()));
-    }
     if let Some(name) = metrics.unimplemented_opcodes.keys().next() {
         return Some((UnsupportedKind::Opcode, name.clone()));
     }
@@ -82,6 +82,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_unanswered_userop_is_not_this_contracts_event() {
+        let mut m = EmulatorMetrics::default();
+        m.note_unhandled_userop("rdtsc");
+        assert_eq!(first_unsupported(&m), None);
+    }
+
+    #[test]
     fn clean_metrics_have_no_unsupported_event() {
         assert_eq!(first_unsupported(&EmulatorMetrics::default()), None);
     }
@@ -90,13 +97,13 @@ mod tests {
     fn unsupported_events_are_reported_in_a_fixed_order() {
         let mut m = EmulatorMetrics::default();
         m.note_hle_miss("CreateFileW");
-        m.note_unhandled_userop("zeta");
-        m.note_unhandled_userop("alpha");
+        m.unimplemented_opcodes.insert("zeta".into(), 1);
+        m.unimplemented_opcodes.insert("alpha".into(), 1);
         assert_eq!(
             first_unsupported(&m),
-            Some((UnsupportedKind::Userop, "alpha".into()))
+            Some((UnsupportedKind::Opcode, "alpha".into()))
         );
-        m.unhandled_userops.clear();
+        m.unimplemented_opcodes.clear();
         assert_eq!(
             first_unsupported(&m),
             Some((UnsupportedKind::HleProcedure, "CreateFileW".into()))
