@@ -55,6 +55,9 @@ pub(crate) struct PreviewBuilder<'a> {
     /// which definition reaches a given use, so a hit is by construction the
     /// name of that value.
     pub(crate) materialized_output_names: HashMap<(usize, usize, VarnodeKey), String>,
+    /// The name a merged read or a guarded write gave a definition lowered
+    /// after it: `merged_read_name_claim`.
+    pub(crate) merged_read_name_claims: HashMap<MaterializedVarnodeKey, String>,
     pub(crate) block_defs: Vec<HashMap<VarnodeKey, Vec<usize>>>,
     /// Per (use site, storage): the definition the legacy scan settles on,
     /// whether it is the only one reaching the use, and whether a call may

@@ -1458,8 +1458,10 @@ impl<'a> PreviewBuilder<'a> {
             .filter(|_| op.output.as_ref().is_some_and(|out| out == output))
             .unwrap_or_else(|| pcode_output_type_from_size(op.opcode, output.size));
 
-        let mut name = None;
-        if is_register_space_id(output.space_id) {
+        // A merged read lowered first already printed this definition's
+        // name (`merged_read_name_claim`).
+        let mut name = self.merged_read_name_claims.get(&key).cloned();
+        if name.is_none() && is_register_space_id(output.space_id) {
             let namer = self.register_namer();
             let is_param_reg = namer
                 .register_name_with_param_owned(output.offset, output.size)
