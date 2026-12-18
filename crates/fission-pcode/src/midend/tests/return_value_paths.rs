@@ -170,6 +170,40 @@ fn an_argument_register_left_untouched_is_the_argument_handed_back() {
     );
 }
 
+/// `xmm0`, SysV's floating-point return register and first float argument.
+fn xmm0() -> Varnode {
+    reg(0x1100, 8)
+}
+
+#[test]
+fn a_float_return_register_that_is_also_an_argument_register_is_not_judged_by_rax() {
+    // One arm computes a result in `rax` and `xmm0`; the early exit leaves
+    // everything alone. `xmm0` carries the first float argument in, so the early exit
+    // may be handing that argument back: the integer register being
+    // unwritten there proves nothing.
+    let abi = CallingConvention::SystemVAmd64;
+    let mut func = early_exit_over_writing_arm(false, abi);
+    let arm_address = func.blocks[1].start_address;
+    func.blocks[1].ops.insert(
+        1,
+        op(
+            9,
+            arm_address,
+            PcodeOpcode::Copy,
+            Some(xmm0()),
+            vec![cst(7, 8)],
+        ),
+    );
+    let mut options = preview_options_for(abi);
+    options.cspec_float_return_offset = Some(0x1100);
+    let code = crate::midend::render_mechanical_preview(&func, "f", BASE, &options)
+        .expect("preview render");
+    assert!(
+        !code.lines().any(|line| line.starts_with("void ")),
+        "a function that works in xmm0 may return it on every path:\n{code}"
+    );
+}
+
 const TAIL_TARGET: u64 = 0x6000;
 
 /// `if (flag) return; goto ext;` -- the second arm leaves by a jump to an

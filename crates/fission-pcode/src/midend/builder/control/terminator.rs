@@ -1084,6 +1084,37 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 
+    /// Whether the function reads or writes a floating-point return carrier.
+    ///
+    /// A float result lives in a register that is also an argument register
+    /// (`xmm0` on SysV and Win64), so an untouched one on a path to `ret` can
+    /// be the argument handed back, and a function that computes in it may
+    /// return it. Only a function that never touches one can be judged by the
+    /// integer return register alone.
+    fn function_touches_float_return_carrier(&self) -> bool {
+        let carriers: Vec<Varnode> = self
+            .register_namer()
+            .float_return_registers()
+            .into_iter()
+            .filter(|carrier| is_register_space_id(carrier.space_id))
+            .collect();
+        if carriers.is_empty() {
+            return false;
+        }
+        self.pcode.blocks.iter().any(|block| {
+            block.ops.iter().any(|op| {
+                op.output.iter().chain(op.inputs.iter()).any(|vn| {
+                    !vn.is_constant
+                        && is_register_space_id(vn.space_id)
+                        && carriers.iter().any(|carrier| {
+                            vn.offset < carrier.offset + u64::from(carrier.size)
+                                && carrier.offset < vn.offset + u64::from(vn.size)
+                        })
+                })
+            })
+        })
+    }
+
     /// Whether some path from the function entry reaches a `ret` on which
     /// nothing wrote the ABI return register: no instruction defines it and no
     /// call (which leaves its result there) intervenes.
@@ -1114,6 +1145,9 @@ impl<'a> PreviewBuilder<'a> {
             .integer_param_slot_for_varnode(&ret_vn)
             .is_some()
         {
+            return false;
+        }
+        if self.function_touches_float_return_carrier() {
             return false;
         }
         let mut visited = HashSet::default();
