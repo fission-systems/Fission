@@ -886,7 +886,18 @@ fission_cli sandbox ./crackme.elf --stdin-mock X --sym-explore \
 Inputs are named `stdin_<address>` after the buffer byte they were read into,
 in read order; `inputs: null` means the solver found the path unsatisfiable or
 could not decide. `--sym-max-steps` bounds the rounds (default 64); at most 64
-states are listed, and the rest are counted in `omitted`.
+states are listed, and the rest are counted in `omitted`. The report also
+carries `reasons` (outcome/failure counters such as `solver_unknown` or
+`replay_fallback`) and `replay_successes` / `replay_fallbacks` when non-zero.
+Forks whose solver model could not be replayed are parked in the `unverified`
+stash and listed under `unverified` (when present); they are never reported
+as `found`. Run failures are parked in `errored`, not `deadended`.
+
+Additional symbolic inputs for `--sym-explore`:
+
+- `--sym-argv`: Linux ELF `argv[1..]` strings are symbolic.
+- `--sym-range ADDR:SIZE` (repeatable): mark a guest memory range symbolic,
+  for example a loaded file buffer at a known address.
 
 ### Time travel and snapshots
 
@@ -1722,6 +1733,12 @@ Requests a more Ghidra-compatible output mode.
 
 Use this when you want output closer to current benchmark and comparison surfaces.
 
+#### `--no-stats` (alias `--brief`)
+
+Omits the `preview_build_stats` and `preview_hint_stats` telemetry objects from
+JSON rows. Useful for scripts and agent calls that only need `code` and the
+recovered variables/mappings. Conflicts with `--benchmark`.
+
 #### `--benchmark`
 
 Adds timing metadata in JSON output.
@@ -2456,7 +2473,7 @@ before 1.0.
 fission_cli skill
 ```
 
-Prints `skills/fission/SKILL.md`, compiled into the binary, so an agent reads the
+Prints `crates/fission-cli/SKILL.md`, compiled into the binary, so an agent reads the
 guide that matches the version it is about to drive. A unit test checks every
 `fission_cli ...` line in the guide against the real command tree (subcommands,
 nested subcommands, flags) and every error code it names against the registry,
@@ -2595,7 +2612,7 @@ On timeout the server kills the child and, on Unix, every process in its process
 
 The Claude Code plugin in `packaging/claude-plugin/` (listed by
 `.claude-plugin/marketplace.json`) starts this server and ships the `skill`
-guide as its `fission-cli` skill; after editing `skills/fission/SKILL.md`, run
+guide as its `fission-cli` skill; after editing `crates/fission-cli/SKILL.md`, run
 `scripts/release/sync_claude_plugin_skill.sh <fission_cli>` (a test fails until
 the copy matches). Design:
 [`proposals/2026-12-04-agent-plugin-and-mcp.md`](proposals/2026-12-04-agent-plugin-and-mcp.md).

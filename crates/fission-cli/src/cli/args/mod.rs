@@ -1199,6 +1199,20 @@ pub struct SandboxArgs {
     #[arg(long, value_name = "N", default_value_t = 64, requires = "sym_explore")]
     pub sym_max_steps: u64,
 
+    /// Treat Linux ELF argv[1..] strings as symbolic inputs for --sym-explore
+    #[arg(long, requires = "sym_explore")]
+    pub sym_argv: bool,
+
+    /// Mark a guest memory range ADDR:SIZE as symbolic input for --sym-explore
+    /// (repeatable; e.g. a loaded file buffer at a known address)
+    #[arg(
+        long = "sym-range",
+        value_name = "ADDR:SIZE",
+        value_parser = parse_memory_range,
+        requires = "sym_explore"
+    )]
+    pub sym_ranges: Vec<(u64, usize)>,
+
     /// Accepted and ignored: the emulator has only the p-code interpreter
     /// now, so there is no other engine to choose. Kept so existing command
     /// lines keep working.
@@ -2425,6 +2439,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                     args.no_header = decomp.no_header;
                     args.no_warnings = decomp.no_warnings;
                     args.ghidra_compat = decomp.ghidra_compat;
+                    args.no_stats = decomp.no_stats;
                     args.benchmark = decomp.benchmark;
                     args.debug_decomp = decomp.debug_decomp;
                     args.debug_decomp_bundle = decomp.debug_decomp_bundle;
@@ -3289,6 +3304,48 @@ mod tests {
         assert!(parsed.ghidra_compat);
         assert!(parsed.benchmark);
         assert!(parsed.json);
+    }
+
+    #[test]
+    fn canonical_decomp_accepts_no_stats_and_brief_alias() {
+        let parsed = parse_canonical(&[
+            "fission_cli",
+            "decomp",
+            "bin.exe",
+            "--addr",
+            "0x1400",
+            "--no-stats",
+            "--json",
+        ]);
+        assert!(parsed.no_stats);
+        assert!(parsed.json);
+
+        let parsed = parse_canonical(&[
+            "fission_cli",
+            "decomp",
+            "bin.exe",
+            "--addr",
+            "0x1400",
+            "--brief",
+            "--json",
+        ]);
+        assert!(parsed.no_stats);
+        assert!(parsed.json);
+    }
+
+    #[test]
+    fn decomp_no_stats_conflicts_with_benchmark() {
+        let err = CliArgs::try_parse_from([
+            "fission_cli",
+            "decomp",
+            "bin.exe",
+            "--addr",
+            "0x1400",
+            "--no-stats",
+            "--benchmark",
+        ])
+        .expect_err("--no-stats and --benchmark are mutually exclusive");
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
     }
 
     #[test]

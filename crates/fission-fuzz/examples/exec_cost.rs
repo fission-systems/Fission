@@ -115,7 +115,7 @@ fn main() {
 /// keeps decoded blocks. Each row times only the restore; the run between
 /// restores is untimed.
 fn restore_cost(fixture: &std::path::Path, n: u32) -> Vec<serde_json::Value> {
-    use fission_emulator::sym::state::ConcolicPathState;
+    use fission_emulator::ConcolicPathState;
     let binary = fission_loader::loader::LoadedBinary::from_file(fixture).unwrap();
     let mut state = fission_emulator::MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).unwrap();

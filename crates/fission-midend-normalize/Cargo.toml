@@ -19,6 +19,11 @@ indexmap = "2"
 rustc-hash = "2.1"
 tracing = "0.1"
 
+[dev-dependencies]
+# Proves the pure bit-vector rewrite rules (issue #1685); workspace crate,
+# no external dependency.
+fission-solver = { path = "../fission-solver" }
+
 [[bench]]
 name = "throughput"
 harness = false

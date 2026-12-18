@@ -21,6 +21,7 @@ impl Serialize for StreamingBudgetExhausted {
 pub(crate) struct StreamingRecordJson<'a> {
     pub record: &'a CliRustDecompileRecord,
     pub benchmark: bool,
+    pub no_stats: bool,
     pub debug_decomp: Option<&'a serde_json::Value>,
 }
 
@@ -37,6 +38,7 @@ impl Serialize for StreamingRecordJson<'_> {
                 fallback_reason,
                 build_stats,
                 hint_stats,
+                knowledge_provenance,
                 decomp_sec,
                 variables,
                 line_mappings,
@@ -70,14 +72,19 @@ impl Serialize for StreamingRecordJson<'_> {
                 map.serialize_entry("line_mapping_source", "fission_statement_origin")?;
                 map.serialize_entry("line_mappings", line_mappings)?;
                 map.serialize_entry("name", &entry.func.name)?;
+                if !knowledge_provenance.is_empty() {
+                    map.serialize_entry("knowledge_provenance", knowledge_provenance)?;
+                }
                 if self.benchmark {
                     map.serialize_entry("postprocess_sec", &0.0f64)?;
                 }
-                if let Some(stats) = build_stats {
-                    map.serialize_entry("preview_build_stats", stats)?;
-                }
-                if let Some(stats) = hint_stats {
-                    map.serialize_entry("preview_hint_stats", stats)?;
+                if !self.no_stats {
+                    if let Some(stats) = build_stats {
+                        map.serialize_entry("preview_build_stats", stats)?;
+                    }
+                    if let Some(stats) = hint_stats {
+                        map.serialize_entry("preview_hint_stats", stats)?;
+                    }
                 }
                 map.serialize_entry("size", &entry.func.size)?;
                 map.serialize_entry("variables", variables)?;
@@ -205,7 +212,11 @@ impl Serialize for StreamingRecordJson<'_> {
     }
 }
 
-pub(crate) fn record_to_json(entry: &CliRustDecompileRecord, benchmark: bool) -> serde_json::Value {
+pub(crate) fn record_to_json(
+    entry: &CliRustDecompileRecord,
+    benchmark: bool,
+    no_stats: bool,
+) -> serde_json::Value {
     let addr_str = format!("0x{:x}", entry.func.address);
     match &entry.outcome {
         CliRustOutcome::Success {
@@ -215,6 +226,7 @@ pub(crate) fn record_to_json(entry: &CliRustDecompileRecord, benchmark: bool) ->
             fallback_reason,
             build_stats,
             hint_stats,
+            knowledge_provenance,
             decomp_sec,
             variables,
             line_mappings,
@@ -241,6 +253,9 @@ pub(crate) fn record_to_json(entry: &CliRustDecompileRecord, benchmark: bool) ->
             });
             // Absent for C, so a default run's JSON is unchanged; present
             // whenever `code` is in another language.
+            if !knowledge_provenance.is_empty() {
+                obj["knowledge_provenance"] = serde_json::json!(knowledge_provenance);
+            }
             if *code_language != fission_decompiler::OutputLanguage::C {
                 obj["code_language"] = serde_json::json!(code_language.as_str());
             }
@@ -249,11 +264,13 @@ pub(crate) fn record_to_json(entry: &CliRustDecompileRecord, benchmark: bool) ->
             if let Some(prehir) = code_prehir {
                 obj["code_prehir"] = serde_json::json!(prehir);
             }
-            if let Some(stats) = build_stats {
-                obj["preview_build_stats"] = serde_json::json!(stats);
-            }
-            if let Some(stats) = hint_stats {
-                obj["preview_hint_stats"] = serde_json::json!(stats);
+            if !no_stats {
+                if let Some(stats) = build_stats {
+                    obj["preview_build_stats"] = serde_json::json!(stats);
+                }
+                if let Some(stats) = hint_stats {
+                    obj["preview_hint_stats"] = serde_json::json!(stats);
+                }
             }
             if benchmark {
                 obj["decomp_sec"] =
@@ -476,15 +493,17 @@ mod tests {
     fn assert_streaming_matches_dom(
         record: &CliRustDecompileRecord,
         benchmark: bool,
+        no_stats: bool,
         debug_decomp: Option<&serde_json::Value>,
     ) {
-        let mut expected = record_to_json(record, benchmark);
+        let mut expected = record_to_json(record, benchmark, no_stats);
         if let Some(debug) = debug_decomp {
             expected["debug_decomp"] = debug.clone();
         }
         let streaming = StreamingRecordJson {
             record,
             benchmark,
+            no_stats,
             debug_decomp,
         };
         let encoded = serde_json::to_string_pretty(&streaming).expect("stream serialize");
@@ -532,6 +551,7 @@ mod tests {
             fallback_reason: None,
             build_stats: None,
             hint_stats: None,
+            knowledge_provenance: Vec::new(),
             decomp_sec: 0.0,
             variables: Vec::new(),
             line_mappings: Vec::new(),
@@ -559,6 +579,7 @@ mod tests {
                     fallback_reason: None,
                     build_stats: Some(Default::default()),
                     hint_stats: Some(Default::default()),
+                    knowledge_provenance: Vec::new(),
                     decomp_sec: 0.1234567,
                     variables: Vec::new(),
                     line_mappings: Vec::new(),
@@ -614,8 +635,10 @@ mod tests {
 
         for record in &cases {
             for benchmark in [false, true] {
-                assert_streaming_matches_dom(record, benchmark, None);
-                assert_streaming_matches_dom(record, benchmark, Some(&debug_val));
+                for no_stats in [false, true] {
+                    assert_streaming_matches_dom(record, benchmark, no_stats, None);
+                    assert_streaming_matches_dom(record, benchmark, no_stats, Some(&debug_val));
+                }
             }
         }
     }

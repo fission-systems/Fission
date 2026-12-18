@@ -8,6 +8,7 @@ area:solver:
   - changed-files:
       - any-glob-to-any-file:
           - crates/fission-solver/**
+          - crates/fission-sym/**
 
 area:verify:
   - changed-files:
@@ -78,7 +79,7 @@ area:qa:
           - scripts/corpus/**
           - scripts/benchmark/**
           - scripts/test/**
-          - bench/**
+          - crates/fission-emulator/benches/differential/**
 
 area:ci:
   - changed-files:

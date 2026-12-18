@@ -119,6 +119,11 @@ pub struct DecompArgs {
     #[arg(long)]
     pub ghidra_compat: bool,
 
+    /// Omit preview_build_stats and preview_hint_stats from JSON output (alias: --brief).
+    /// Reduces output size for scripts and agents. Conflicts with --benchmark.
+    #[arg(long, visible_alias = "brief", conflicts_with = "benchmark")]
+    pub no_stats: bool,
+
     /// Benchmark mode: record per-function timing in JSON output
     #[arg(long)]
     pub benchmark: bool,

@@ -51,7 +51,7 @@ pub(crate) struct FunctionRenderResult {
 #[cfg(test)]
 impl FunctionRenderResult {
     pub(crate) fn json_entry(&self) -> serde_json::Value {
-        record_to_json(&self.record, false)
+        record_to_json(&self.record, false, false)
     }
 
     pub(crate) fn plain_output(&self) -> String {
@@ -68,6 +68,7 @@ struct RustSleighRender {
     fallback_reason: Option<String>,
     build_stats: Option<fission_decompiler::NirBuildStats>,
     hint_stats: Option<fission_decompiler::NirHintStats>,
+    knowledge_provenance: Vec<fission_decompiler::KnowledgeRecord>,
     evidence: fission_decompiler::RustSleighPipelineEvidence,
     /// The variables this decompilation recovered, for a consumer that wants
     /// them as data rather than as printed declarations.
@@ -143,6 +144,7 @@ fn render_with_rust_sleigh(
         fallback_reason: result.fallback_reason,
         build_stats: result.build_stats,
         hint_stats: result.hint_stats,
+        knowledge_provenance: result.knowledge_provenance,
         evidence: result.evidence,
         variables,
         line_mappings,
@@ -539,6 +541,7 @@ pub(crate) fn render_one_function_inner(
                     fallback_reason: rendered.fallback_reason,
                     build_stats: rendered.build_stats.clone(),
                     hint_stats: rendered.hint_stats.clone(),
+                    knowledge_provenance: rendered.knowledge_provenance,
                     decomp_sec,
                     variables: rendered.variables,
                     line_mappings,
@@ -737,7 +740,7 @@ pub(crate) fn decomp_address_value(
             .iter()
             .map(|func| {
                 let res = render_one_function_inner(&binary, &facts, func, config);
-                record_to_json(&res.record, false)
+                record_to_json(&res.record, false, false)
             })
             .collect(),
     ))
@@ -900,6 +903,7 @@ fn run_with_functions(
             .map(|entry| StreamingRecordJson {
                 record: &entry.record,
                 benchmark: cli.benchmark,
+                no_stats: cli.no_stats,
                 debug_decomp: cli
                     .debug_decomp
                     .then_some(entry.debug_bundle.as_ref())

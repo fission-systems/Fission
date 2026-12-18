@@ -40,7 +40,7 @@ when all acceptance criteria are verified. -->
 - [ ] **Verification / solver** (`crates/fission-dir/`, `crates/fission-solver/`)
 - [ ] **Emulator / dynamic / TTD** (`crates/fission-emulator/`, `crates/fission-dynamic/`, `crates/fission-ttd/`)
 - [ ] **CLI / JSON contract** (`crates/fission-cli/`)
-- [ ] **Benchmark scripts** (`benchmark/config/`, `scripts/quality/`; see [`docs/BENCHMARK_FRESHBENCH.md`](../docs/BENCHMARK_FRESHBENCH.md))
+- [ ] **Benchmark scripts** (`scripts/quality/`; see [`docs/BENCHMARK_FRESHBENCH.md`](../docs/BENCHMARK_FRESHBENCH.md))
 - [ ] **Docs / process only** (no semantic code paths)
 - [ ] **CI / release plumbing** (`.github/`, `docs/RELEASE.md`)
 

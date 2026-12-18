@@ -148,6 +148,8 @@ fission_cli --contract v1 decomp ./target.bin --addresses-file addrs.txt --json
   `fell_back: true`; do not read its `code` as a result.
 - `--timeout-ms` sets a per-call time limit. A function that hits it is reported as
   a timeout; retry that address alone with a larger value.
+- For scripted or agent use, add `--no-stats` (alias `--brief`) to omit the large
+  `preview_build_stats` and `preview_hint_stats` telemetry objects from JSON rows.
 
 ### Treat the C as an estimate
 

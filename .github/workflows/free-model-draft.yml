@@ -1,5 +1,7 @@
 name: Free-model draft
 
+# Legacy issue automation: manual-only after free PR review migration.
+
 # An issue labelled `agent:free` gets a draft fix from an OpenCode Zen free
 # model, opened as a draft PR labelled `agent:free-draft`
 # (scripts/ci/free_model_draft.py). It is for simple issues only: typos, docs,
@@ -65,8 +67,6 @@ name: Free-model draft
 #   it ready, which starts CI (`ready_for_review`).
 
 on:
-  issues:
-    types: [labeled]
   workflow_dispatch:
     inputs:
       issue:
@@ -180,7 +180,7 @@ jobs:
           SEED: ${{ github.run_number }}
           RUST_READY: "1"
         run: bash scripts/ci/free_model_draft_loop.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: free-model-draft
           path: ${{ runner.temp }}/draft/edits.patch
@@ -192,7 +192,7 @@ jobs:
         env:
           DRAFT: ${{ runner.temp }}/draft
         run: python3 scripts/ci/free_agent_metrics.py finish --draft "$DRAFT" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: free-agent-metrics-${{ github.run_id }}

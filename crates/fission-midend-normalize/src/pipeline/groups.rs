@@ -12,7 +12,8 @@ use super::super::cleanup::{
 };
 use super::super::global_opt::{
     apply_bit_consume_dead_code_pass, apply_conditional_const_pass, apply_cse_pass,
-    apply_gvn_join_hoist_pass, apply_licm_pass, apply_nz_mask_simplification_pass, apply_sccp_pass,
+    apply_gvn_join_hoist_pass, apply_licm_pass, apply_nz_mask_simplification_pass,
+    apply_opaque_predicate_pass, apply_sccp_pass,
 };
 use super::super::idioms::{
     apply_branch_prefix_hoist_pass, apply_split_flow_pass, apply_subflow_pruning,
@@ -208,6 +209,16 @@ pub fn build_normalize_pipeline() -> Pipeline {
                         "cleanup_defuse_6",
                         concept,
                         cleanup_after_entry_param_promotion,
+                    )],
+                ))
+                // Guards that are constant for every input but not by exact
+                // constants (odd square mod 8): decided from known bits.
+                .pass(gated_followup(
+                    fn_pass("opaque_predicate", concept, apply_opaque_predicate_pass),
+                    vec![fn_pass(
+                        "cleanup_opaque_predicate",
+                        concept,
+                        cleanup_after_sccp,
                     )],
                 ))
                 // SCCP: global sparse constant propagation on structured HIR
