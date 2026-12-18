@@ -144,6 +144,7 @@ fission_cli --contract v1 decomp ./target.bin --addresses-file addrs.txt --json
 - Each item has `code`, `variables` (name, type, size, stack offset), `line_mappings`
   (printed line to instruction addresses, only where provable), `globals` (name, C
   type, address), `frame` (stack slots by frame offset), `declared_callees`,
+  `return_type` (the signature's return type, as printed),
   `engine_used`, `fell_back` and `fallback_reason`. A failed item carries an `error` string and
   `fell_back: true`; do not read its `code` as a result.
 - `--timeout-ms` sets a per-call time limit. A function that hits it is reported as
