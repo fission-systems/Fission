@@ -40,6 +40,50 @@ fn arm32_callable_target_expr(expr: &PreHirExpr) -> PreHirExpr {
     }
 }
 
+/// Rewrite `return expr;` as `return;` throughout `body`, keeping the effects
+/// of `expr` as a statement when it has any.
+fn drop_returned_values(body: &mut Vec<PreHirStmt>) {
+    use std::rc::Rc;
+    fn recurse(body: &mut Rc<Vec<PreHirStmt>>) {
+        drop_returned_values(Rc::make_mut(body));
+    }
+    let mut index = 0;
+    while index < body.len() {
+        match &mut body[index] {
+            PreHirStmt::Block(inner) => recurse(inner),
+            PreHirStmt::While { body: inner, .. }
+            | PreHirStmt::DoWhile { body: inner, .. }
+            | PreHirStmt::For { body: inner, .. } => recurse(inner),
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                recurse(then_body);
+                recurse(else_body);
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                for case in cases.iter_mut() {
+                    recurse(&mut case.body);
+                }
+                recurse(default);
+            }
+            PreHirStmt::Return(value @ Some(_), origin) => {
+                let origin = *origin;
+                let Some(expr) = value.take() else {
+                    unreachable!("matched `Some` above")
+                };
+                if crate::midend::expr_has_side_effecting_call(&expr) {
+                    body.insert(index, PreHirStmt::Expr(expr, origin));
+                    index += 1;
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+}
+
 fn is_arm32_callable_mask(value: i64) -> bool {
     value == 0xffff_fffe || value == -2
 }
@@ -52,19 +96,6 @@ impl<'a> PreviewBuilder<'a> {
         self.type_context
             .and_then(|context| context.call_result_is_source_value.get(target))
             .is_some_and(|is_source_value| !is_source_value)
-    }
-
-    /// Whether a tail call's result is not what the function returns: the
-    /// callee is proven to produce none, or the function returns nothing
-    /// ([`Self::return_register_unwritten_on_a_return_path`]) and the value
-    /// the jump hands through is the callee's own. The call stays as a
-    /// statement; the path ends in a bare `return`.
-    pub(in crate::midend::builder) fn call_result_is_not_the_function_result(
-        &self,
-        target: &str,
-    ) -> bool {
-        self.call_result_is_proven_non_source(target)
-            || self.return_register_unwritten_on_a_return_path()
     }
 
     fn final_call_result_is_proven_non_source(
@@ -1185,6 +1216,19 @@ impl<'a> PreviewBuilder<'a> {
         false
     }
 
+    /// Strip the value from every `return` of a function that returns nothing
+    /// ([`Self::return_register_unwritten_on_a_return_path`]).
+    ///
+    /// Done on the finished body rather than while lowering: structuring then
+    /// sees the same graph a value-returning function has, and this only
+    /// rewrites the `return`s it leaves. A call keeps its place as a
+    /// statement, since dropping it would drop its effects.
+    pub(in crate::midend::builder) fn drop_return_values(&self, body: &mut Vec<PreHirStmt>) {
+        if self.return_register_unwritten_on_a_return_path() {
+            drop_returned_values(body);
+        }
+    }
+
     fn side_effect_consumes_primary_return_register_before(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -1316,12 +1360,6 @@ impl<'a> PreviewBuilder<'a> {
         pred_idx: usize,
         return_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        // An edge that bypasses the join returns what the join would, and a
-        // function with a path that never writes the return register returns
-        // nothing.
-        if self.return_register_unwritten_on_a_return_path() {
-            return Ok(None);
-        }
         let return_pcode_idx = self.pcode_block_idx(return_idx);
         let Some(return_block) = self.pcode.blocks.get(return_pcode_idx) else {
             return Ok(None);
@@ -1533,9 +1571,6 @@ impl<'a> PreviewBuilder<'a> {
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        if self.return_register_unwritten_on_a_return_path() {
-            return Ok(None);
-        }
         let expr = self.lower_return_terminator_impl(idx, block, term_idx)?;
         Ok(expr.filter(|expr| !self.expr_repeats_an_emitted_call(expr)))
     }
