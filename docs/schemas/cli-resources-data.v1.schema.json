@@ -314,6 +314,7 @@
             "required": [
               "exists",
               "fid_databases",
+              "flirt_signatures",
               "path"
             ],
             "properties": {
@@ -322,6 +323,10 @@
               },
               "fid_databases": {
                 "type": "integer"
+              },
+              "flirt_signatures": {
+                "type": "integer",
+                "description": "IDA FLIRT `.sig` files in the directory, by extension. Whether each parses and applies to a program is decided when a program is analysed."
               },
               "path": {
                 "type": "string"

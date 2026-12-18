@@ -41,6 +41,7 @@ mod functiondb_identify_cli;
 mod fuzz_cli;
 mod fuzz_snapshot_cli;
 mod host_file_and_output_safety;
+mod identify_flirt_cli;
 mod identify_no_fid_databases_cli;
 mod ignored_flags_cli;
 mod json_contract_cli;
