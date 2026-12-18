@@ -6,6 +6,7 @@ mod crc_perm;
 mod lane_ops;
 mod opmask;
 mod packed_fp;
+mod string_cmp;
 mod wide_integer;
 
 pub(super) fn opmask_name(name: &str) -> Option<&'static str> {
@@ -45,6 +46,7 @@ pub(super) fn is_known(name: &str) -> bool {
         || opmask::descriptor(name).is_some()
         || packed_fp::shape(name).is_some()
         || lane_ops::is_known(name)
+        || string_cmp::is_known(name)
         || matches!(
             name,
             "roundss"
@@ -247,6 +249,9 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
         };
         return wide_integer::ternary_logic(name, &a, &b, &c, imm)
             .is_some_and(|r| write_sse_result(emu, out, &r, UpperBitsPolicy::PreserveUpper));
+    }
+    if string_cmp::is_known(name) {
+        return string_cmp::answer(emu, name, op, out);
     }
     if let Some((_, widths, operands)) = wide_integer::descriptor(name) {
         use wide_integer::Operands;

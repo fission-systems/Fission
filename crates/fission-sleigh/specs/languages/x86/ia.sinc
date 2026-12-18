@@ -11248,29 +11248,31 @@ define pcodeop crc32;
 :CRC32 Reg64, rm64 is $(LONGMODE_ON) & vexMode=0 & opsize=2 & $(PRE_F2) & $(REX_W) & byte=0x0F; byte=0x38; byte=0xF1; Reg64 ... & rm64 { Reg64 = crc32(Reg64, rm64); }
 @endif
 
+define pcodeop pcmpestr_flags;
+define pcodeop pcmpistr_flags;
 define pcodeop pcmpestri;
-:PCMPESTRI XmmReg, m128, imm8     is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x61 & check_ECX_dest; XmmReg ... & m128; imm8 { ECX = pcmpestri(XmmReg, m128, imm8:8, EAX, EDX); build check_ECX_dest; }
-:PCMPESTRI XmmReg1, XmmReg2, imm8 is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x61 & check_ECX_dest; xmmmod=3 & XmmReg1 & XmmReg2; imm8 { ECX = pcmpestri(XmmReg1, XmmReg2, imm8:8, EAX, EDX); build check_ECX_dest; }
+:PCMPESTRI XmmReg, m128, imm8     is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x61 & check_ECX_dest; XmmReg ... & m128; imm8 { local f:1 = pcmpestr_flags(XmmReg, m128, imm8:8, EAX, EDX); ECX = pcmpestri(XmmReg, m128, imm8:8, EAX, EDX); build check_ECX_dest; CF = (f & 1) != 0; ZF = ((f >> 1) & 1) != 0; SF = ((f >> 2) & 1) != 0; OF = ((f >> 3) & 1) != 0; AF = 0; PF = 0; }
+:PCMPESTRI XmmReg1, XmmReg2, imm8 is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x61 & check_ECX_dest; xmmmod=3 & XmmReg1 & XmmReg2; imm8 { local f:1 = pcmpestr_flags(XmmReg1, XmmReg2, imm8:8, EAX, EDX); ECX = pcmpestri(XmmReg1, XmmReg2, imm8:8, EAX, EDX); build check_ECX_dest; CF = (f & 1) != 0; ZF = ((f >> 1) & 1) != 0; SF = ((f >> 2) & 1) != 0; OF = ((f >> 3) & 1) != 0; AF = 0; PF = 0; }
 @ifdef IA64
-:PCMPESTRI XmmReg, m128, imm8     is vexMode=0 & $(REX_W) & opsize=2 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x61 & check_ECX_dest; XmmReg ... & m128; imm8 { ECX = pcmpestri(XmmReg, m128, imm8:8, RAX, RDX); build check_ECX_dest; }
-:PCMPESTRI XmmReg1, XmmReg2, imm8 is vexMode=0 & $(REX_W) & opsize=2 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x61 & check_ECX_dest; xmmmod=3 & XmmReg1 & XmmReg2; imm8 { ECX = pcmpestri(XmmReg1, XmmReg2, imm8:8, RAX, RDX); build check_ECX_dest; }
+:PCMPESTRI XmmReg, m128, imm8     is vexMode=0 & $(REX_W) & opsize=2 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x61 & check_ECX_dest; XmmReg ... & m128; imm8 { local f:1 = pcmpestr_flags(XmmReg, m128, imm8:8, RAX, RDX); ECX = pcmpestri(XmmReg, m128, imm8:8, RAX, RDX); build check_ECX_dest; CF = (f & 1) != 0; ZF = ((f >> 1) & 1) != 0; SF = ((f >> 2) & 1) != 0; OF = ((f >> 3) & 1) != 0; AF = 0; PF = 0; }
+:PCMPESTRI XmmReg1, XmmReg2, imm8 is vexMode=0 & $(REX_W) & opsize=2 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x61 & check_ECX_dest; xmmmod=3 & XmmReg1 & XmmReg2; imm8 { local f:1 = pcmpestr_flags(XmmReg1, XmmReg2, imm8:8, RAX, RDX); ECX = pcmpestri(XmmReg1, XmmReg2, imm8:8, RAX, RDX); build check_ECX_dest; CF = (f & 1) != 0; ZF = ((f >> 1) & 1) != 0; SF = ((f >> 2) & 1) != 0; OF = ((f >> 3) & 1) != 0; AF = 0; PF = 0; }
 @endif
 
 define pcodeop pcmpestrm;
-:PCMPESTRM XmmReg, m128, imm8     is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x60; XmmReg ... & m128; imm8 { XMM0 = pcmpestrm(XmmReg, m128, imm8:8, EAX, EDX); }
-:PCMPESTRM XmmReg1, XmmReg2, imm8 is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x60; xmmmod=3 & XmmReg1 & XmmReg2; imm8 { XMM0 = pcmpestrm(XmmReg1, XmmReg2, imm8:8, EAX, EDX); }
+:PCMPESTRM XmmReg, m128, imm8     is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x60; XmmReg ... & m128; imm8 { local f:1 = pcmpestr_flags(XmmReg, m128, imm8:8, EAX, EDX); XMM0 = pcmpestrm(XmmReg, m128, imm8:8, EAX, EDX); CF = (f & 1) != 0; ZF = ((f >> 1) & 1) != 0; SF = ((f >> 2) & 1) != 0; OF = ((f >> 3) & 1) != 0; AF = 0; PF = 0; }
+:PCMPESTRM XmmReg1, XmmReg2, imm8 is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x60; xmmmod=3 & XmmReg1 & XmmReg2; imm8 { local f:1 = pcmpestr_flags(XmmReg1, XmmReg2, imm8:8, EAX, EDX); XMM0 = pcmpestrm(XmmReg1, XmmReg2, imm8:8, EAX, EDX); CF = (f & 1) != 0; ZF = ((f >> 1) & 1) != 0; SF = ((f >> 2) & 1) != 0; OF = ((f >> 3) & 1) != 0; AF = 0; PF = 0; }
 @ifdef IA64
-:PCMPESTRM XmmReg, m128, imm8     is vexMode=0 & $(REX_W) & opsize=2 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x60; XmmReg ... & m128; imm8 { XMM0 = pcmpestrm(XmmReg, m128, imm8:8, RAX, RDX); }
-:PCMPESTRM XmmReg1, XmmReg2, imm8 is vexMode=0 & $(REX_W) & opsize=2 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x60; xmmmod=3 & XmmReg1 & XmmReg2; imm8 { XMM0 = pcmpestrm(XmmReg1, XmmReg2, imm8:8, RAX, RDX); }
+:PCMPESTRM XmmReg, m128, imm8     is vexMode=0 & $(REX_W) & opsize=2 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x60; XmmReg ... & m128; imm8 { local f:1 = pcmpestr_flags(XmmReg, m128, imm8:8, RAX, RDX); XMM0 = pcmpestrm(XmmReg, m128, imm8:8, RAX, RDX); CF = (f & 1) != 0; ZF = ((f >> 1) & 1) != 0; SF = ((f >> 2) & 1) != 0; OF = ((f >> 3) & 1) != 0; AF = 0; PF = 0; }
+:PCMPESTRM XmmReg1, XmmReg2, imm8 is vexMode=0 & $(REX_W) & opsize=2 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x60; xmmmod=3 & XmmReg1 & XmmReg2; imm8 { local f:1 = pcmpestr_flags(XmmReg1, XmmReg2, imm8:8, RAX, RDX); XMM0 = pcmpestrm(XmmReg1, XmmReg2, imm8:8, RAX, RDX); CF = (f & 1) != 0; ZF = ((f >> 1) & 1) != 0; SF = ((f >> 2) & 1) != 0; OF = ((f >> 3) & 1) != 0; AF = 0; PF = 0; }
 @endif
 
 define pcodeop pcmpistri;
-:PCMPISTRI XmmReg, m128, imm8     is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x63 & check_ECX_dest; XmmReg ... & m128; imm8 { ECX = pcmpistri(XmmReg, m128, imm8:8); build check_ECX_dest; }
-:PCMPISTRI XmmReg1, XmmReg2, imm8 is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x63 & check_ECX_dest; xmmmod=3 & XmmReg1 & XmmReg2; imm8 { ECX = pcmpistri(XmmReg1, XmmReg2, imm8:8); build check_ECX_dest;}
+:PCMPISTRI XmmReg, m128, imm8     is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x63 & check_ECX_dest; XmmReg ... & m128; imm8 { local f:1 = pcmpistr_flags(XmmReg, m128, imm8:8); ECX = pcmpistri(XmmReg, m128, imm8:8); build check_ECX_dest; CF = (f & 1) != 0; ZF = ((f >> 1) & 1) != 0; SF = ((f >> 2) & 1) != 0; OF = ((f >> 3) & 1) != 0; AF = 0; PF = 0; }
+:PCMPISTRI XmmReg1, XmmReg2, imm8 is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x63 & check_ECX_dest; xmmmod=3 & XmmReg1 & XmmReg2; imm8 { local f:1 = pcmpistr_flags(XmmReg1, XmmReg2, imm8:8); ECX = pcmpistri(XmmReg1, XmmReg2, imm8:8); build check_ECX_dest; CF = (f & 1) != 0; ZF = ((f >> 1) & 1) != 0; SF = ((f >> 2) & 1) != 0; OF = ((f >> 3) & 1) != 0; AF = 0; PF = 0; }
 
 define pcodeop pcmpistrm;
-:PCMPISTRM XmmReg, m128, imm8     is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x62; XmmReg ... & m128; imm8 { XMM0 = pcmpistrm(XmmReg, m128, imm8:8); }
-:PCMPISTRM XmmReg1, XmmReg2, imm8 is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x62; xmmmod=3 & XmmReg1 & XmmReg2; imm8 { XMM0 = pcmpistrm(XmmReg1, XmmReg2, imm8:8); }
+:PCMPISTRM XmmReg, m128, imm8     is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x62; XmmReg ... & m128; imm8 { local f:1 = pcmpistr_flags(XmmReg, m128, imm8:8); XMM0 = pcmpistrm(XmmReg, m128, imm8:8); CF = (f & 1) != 0; ZF = ((f >> 1) & 1) != 0; SF = ((f >> 2) & 1) != 0; OF = ((f >> 3) & 1) != 0; AF = 0; PF = 0; }
+:PCMPISTRM XmmReg1, XmmReg2, imm8 is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x3A; byte=0x62; xmmmod=3 & XmmReg1 & XmmReg2; imm8 { local f:1 = pcmpistr_flags(XmmReg1, XmmReg2, imm8:8); XMM0 = pcmpistrm(XmmReg1, XmmReg2, imm8:8); CF = (f & 1) != 0; ZF = ((f >> 1) & 1) != 0; SF = ((f >> 2) & 1) != 0; OF = ((f >> 3) & 1) != 0; AF = 0; PF = 0; }
 
 :PCMPGTQ XmmReg1, XmmReg2_m128     is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x38; byte=0x37; XmmReg1 ... & XmmReg2_m128 
 { 
