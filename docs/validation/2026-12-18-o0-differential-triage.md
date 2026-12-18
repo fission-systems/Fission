@@ -150,7 +150,7 @@ PY
    `fission-midend-normalize` (see [the project map](../PROJECT_MAP.md)).
 3. Establish the same invariant on independent functions from at least two
    programs and mixed optimization levels, including outside the sample.
-   Fill the [change proposal](../templates/DECOMPILER_CHANGE_PROPOSAL.md)
+   Fill `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md` in the repository
    before changing production recovery code. Do not optimize to sample tags,
    node counts or peer pseudocode.
 4. Add synthetic positive and negative controls at the owning crate and run
