@@ -1200,6 +1200,20 @@ pub struct SandboxArgs {
     #[arg(long, value_name = "N", default_value_t = 64, requires = "sym_explore")]
     pub sym_max_steps: u64,
 
+    /// Treat Linux ELF argv[1..] strings as symbolic inputs for --sym-explore
+    #[arg(long, requires = "sym_explore")]
+    pub sym_argv: bool,
+
+    /// Mark a guest memory range ADDR:SIZE as symbolic input for --sym-explore
+    /// (repeatable; e.g. a loaded file buffer at a known address)
+    #[arg(
+        long = "sym-range",
+        value_name = "ADDR:SIZE",
+        value_parser = parse_memory_range,
+        requires = "sym_explore"
+    )]
+    pub sym_ranges: Vec<(u64, usize)>,
+
     /// Accepted and ignored: the emulator has only the p-code interpreter
     /// now, so there is no other engine to choose. Kept so existing command
     /// lines keep working.

@@ -2459,6 +2459,7 @@ mod tests {
                         fallback_reason: None,
                         build_stats: None,
                         hint_stats: None,
+                        knowledge_provenance: Vec::new(),
                         decomp_sec: 0.001,
                         variables: Vec::new(),
                         line_mappings: Vec::new(),

@@ -9,6 +9,11 @@ use fission_analysis_db::{
     SnapshotIntegrityIssue, SnapshotPublication, SymbolKind,
 };
 use fission_cspec::{infer_entry_register_param_arity, register_model_for_language};
+use fission_knowledge::provenance::knowledge_provenance_enabled;
+use fission_knowledge::{
+    FKB_SOURCE, FissionKnowledge, KnowledgeKind, KnowledgeProvenance, KnowledgeRecord,
+    KnowledgeStatus, LEGACY_FUNCTIONDB_SOURCE,
+};
 use fission_loader::loader::LoadedBinary;
 use fission_loader::loader::types::{
     DwarfFrameBase, DwarfFunctionInfo, InferredFieldInfo, InferredTypeInfo, PdbFunctionInfo,
@@ -91,6 +96,14 @@ pub struct FlirtScan {
 pub struct NameFact {
     pub name: String,
     pub provenance: FactProvenance,
+    pub knowledge_provenance: Option<KnowledgeProvenance>,
+}
+
+#[derive(Debug, Clone)]
+struct FunctionNameCandidate {
+    name: String,
+    source: &'static str,
+    provenance: Option<KnowledgeProvenance>,
 }
 
 #[derive(Debug, Clone)]
@@ -615,24 +628,31 @@ impl FactStore {
     /// decompilation alike. Ambiguous code with several symbol names is left
     /// unnamed rather than guessing.
     fn ingest_functiondb_matches(&mut self, binary: &LoadedBinary) {
+        let fkb_knowledge = FissionKnowledge::from_env_cached();
         let paths = fission_core::PATHS.all_function_database_paths();
-        if paths.is_empty() {
+        let (databases, _errors) = if paths.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            discover_function_databases(&paths)
+        };
+        if fkb_knowledge.is_none() && databases.is_empty() {
             return;
         }
-        let (databases, _errors) = discover_function_databases(&paths);
-        if databases.is_empty() {
-            return;
-        }
-        self.ingest_functiondb_matches_with_databases(binary, &databases);
+        self.ingest_reconciled_functiondb_matches(binary, fkb_knowledge.as_deref(), &databases);
     }
 
-    fn ingest_functiondb_matches_with_databases(
+    fn collect_functiondb_name_candidates(
         &mut self,
         binary: &LoadedBinary,
+        knowledge: Option<&FissionKnowledge>,
         databases: &[FunctionDatabase],
-    ) {
+    ) -> std::collections::BTreeMap<u64, Vec<FunctionNameCandidate>> {
+        let fkb = knowledge.and_then(|resolver| {
+            crate::analysis::decomp::fkb_consumer_context(binary).map(|context| (resolver, context))
+        });
         let mut seen = HashSet::new();
-        let mut matches = Vec::new();
+        let mut candidates: std::collections::BTreeMap<u64, Vec<FunctionNameCandidate>> =
+            std::collections::BTreeMap::new();
         for function in &binary.functions {
             if function.is_import || function.is_export || function.size == 0 {
                 continue;
@@ -652,26 +672,269 @@ impl FactStore {
             if bytes.len() != size {
                 continue;
             }
-            let mut names: Vec<String> = Vec::new();
-            for database in databases {
-                for record in database.identify_bytes(bytes) {
-                    if !names.iter().any(|name| name == &record.symbol) {
-                        names.push(record.symbol.clone());
+            let mut add_candidate = |candidate: FunctionNameCandidate| {
+                let list = candidates.entry(function.address).or_default();
+                if !list.iter().any(|existing| {
+                    existing.name == candidate.name
+                        && existing.source == candidate.source
+                        && existing.provenance.as_ref().map(|p| &p.entity_id)
+                            == candidate.provenance.as_ref().map(|p| &p.entity_id)
+                }) {
+                    list.push(candidate);
+                }
+            };
+            if let Some((resolver, context)) = fkb.as_ref() {
+                match resolver.identify_function_bytes_detailed(bytes, context) {
+                    Ok((eligible, rejected)) => {
+                        for candidate in eligible {
+                            let Some(name) = candidate.symbol_name.clone() else {
+                                continue;
+                            };
+                            let provenance = candidate.provenance.clone();
+                            self.push_knowledge_record(
+                                KnowledgeRecord::new(
+                                    KnowledgeKind::FunctionName,
+                                    KnowledgeStatus::Candidate,
+                                    FKB_SOURCE,
+                                )
+                                .with_name(name.clone())
+                                .with_target_address(function.address)
+                                .with_location("function_name")
+                                .with_provenance(provenance.clone()),
+                            );
+                            self.push_knowledge_record(
+                                KnowledgeRecord::new(
+                                    KnowledgeKind::FunctionName,
+                                    KnowledgeStatus::Eligible,
+                                    FKB_SOURCE,
+                                )
+                                .with_name(name.clone())
+                                .with_target_address(function.address)
+                                .with_location("function_name")
+                                .with_provenance(provenance.clone()),
+                            );
+                            add_candidate(FunctionNameCandidate {
+                                name,
+                                source: FKB_SOURCE,
+                                provenance: Some(provenance),
+                            });
+                        }
+                        for candidate in rejected {
+                            let Some(name) = candidate.symbol_name.clone() else {
+                                continue;
+                            };
+                            let provenance = candidate.provenance.clone();
+                            let reason = candidate.trust.reason.clone().unwrap_or_else(|| {
+                                format!(
+                                    "trust policy '{}' does not permit analysis use",
+                                    candidate.trust.consumer_policy
+                                )
+                            });
+                            self.push_knowledge_record(
+                                KnowledgeRecord::new(
+                                    KnowledgeKind::FunctionName,
+                                    KnowledgeStatus::Candidate,
+                                    FKB_SOURCE,
+                                )
+                                .with_name(name.clone())
+                                .with_target_address(function.address)
+                                .with_location("function_name")
+                                .with_provenance(provenance.clone()),
+                            );
+                            self.push_knowledge_record(
+                                KnowledgeRecord::new(
+                                    KnowledgeKind::FunctionName,
+                                    KnowledgeStatus::Rejected,
+                                    FKB_SOURCE,
+                                )
+                                .with_name(name)
+                                .with_target_address(function.address)
+                                .with_location("function_name")
+                                .with_reason(reason)
+                                .with_provenance(provenance),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        self.push_knowledge_record(
+                            KnowledgeRecord::new(
+                                KnowledgeKind::FunctionName,
+                                KnowledgeStatus::Rejected,
+                                FKB_SOURCE,
+                            )
+                            .with_target_address(function.address)
+                            .with_location("function_name")
+                            .with_reason(format!("FKB function resolution failed: {error}")),
+                        );
                     }
                 }
             }
+            for database in databases {
+                for record in database.identify_bytes(bytes) {
+                    let name = record.symbol.clone();
+                    self.push_knowledge_record(
+                        KnowledgeRecord::new(
+                            KnowledgeKind::FunctionName,
+                            KnowledgeStatus::Candidate,
+                            LEGACY_FUNCTIONDB_SOURCE,
+                        )
+                        .with_name(name.clone())
+                        .with_target_address(function.address)
+                        .with_location("function_name"),
+                    );
+                    self.push_knowledge_record(
+                        KnowledgeRecord::new(
+                            KnowledgeKind::FunctionName,
+                            KnowledgeStatus::Eligible,
+                            LEGACY_FUNCTIONDB_SOURCE,
+                        )
+                        .with_name(name.clone())
+                        .with_target_address(function.address)
+                        .with_location("function_name"),
+                    );
+                    add_candidate(FunctionNameCandidate {
+                        name,
+                        source: LEGACY_FUNCTIONDB_SOURCE,
+                        provenance: None,
+                    });
+                }
+            }
+        }
+        candidates
+    }
+
+    fn ingest_reconciled_functiondb_matches(
+        &mut self,
+        binary: &LoadedBinary,
+        knowledge: Option<&FissionKnowledge>,
+        databases: &[FunctionDatabase],
+    ) {
+        let candidates = self.collect_functiondb_name_candidates(binary, knowledge, databases);
+        // Build our own address lookup once rather than relying on
+        // `LoadedBinary`'s derived index: callers/tests that construct or
+        // mutate `binary.functions` directly may not refresh that index. This
+        // is still O(F) once + O(1) per candidate, not O(F^2). Prefer the first
+        // duplicate address, matching candidate collection.
+        let mut functions_by_address = HashMap::new();
+        for function in &binary.functions {
+            if function.is_import || function.is_export || function.size == 0 {
+                continue;
+            }
+            functions_by_address
+                .entry(function.address)
+                .or_insert(function);
+        }
+        for (address, candidates) in candidates {
+            let names = candidates
+                .iter()
+                .map(|candidate| candidate.name.as_str())
+                .collect::<std::collections::BTreeSet<_>>();
             if names.len() != 1 {
+                let conflict = names.iter().copied().collect::<Vec<_>>().join(", ");
+                for candidate in candidates {
+                    let mut record = KnowledgeRecord::new(
+                        KnowledgeKind::FunctionName,
+                        KnowledgeStatus::Ambiguous,
+                        candidate.source,
+                    )
+                    .with_name(candidate.name)
+                    .with_target_address(address)
+                    .with_location("function_name")
+                    .with_reason(format!("conflicting name candidates: {conflict}"));
+                    if let Some(provenance) = candidate.provenance {
+                        record = record.with_provenance(provenance);
+                    }
+                    self.push_knowledge_record(record);
+                }
                 continue;
             }
-            let chosen = &names[0];
-            if !function.name_is_generic() && function.name != *chosen {
+            let chosen = *names.iter().next().expect("one candidate name");
+            let Some(function) = functions_by_address.get(&address).copied() else {
+                continue;
+            };
+            if !function.name_is_generic() && function.name != chosen {
+                for candidate in candidates {
+                    let mut record = KnowledgeRecord::new(
+                        KnowledgeKind::FunctionName,
+                        KnowledgeStatus::Superseded,
+                        candidate.source,
+                    )
+                    .with_name(candidate.name)
+                    .with_target_address(address)
+                    .with_location("function_name")
+                    .with_reason(format!(
+                        "existing non-generic function name '{}'",
+                        function.name
+                    ));
+                    if let Some(provenance) = candidate.provenance {
+                        record = record.with_provenance(provenance);
+                    }
+                    self.push_knowledge_record(record);
+                }
                 continue;
             }
-            matches.push((function.address, chosen.clone()));
+            let applied_index = candidates
+                .iter()
+                .position(|candidate| candidate.provenance.is_some())
+                .unwrap_or(0);
+            let applied = candidates[applied_index].clone();
+            let provenance = applied.provenance.clone();
+            self.ingest_name_fact_with_provenance(
+                address,
+                chosen.to_owned(),
+                FactProvenance::StrongFunctionDb,
+                provenance.clone(),
+            );
+            let mut applied_record = KnowledgeRecord::new(
+                KnowledgeKind::FunctionName,
+                KnowledgeStatus::Applied,
+                applied.source,
+            )
+            .with_name(chosen.to_owned())
+            .with_target_address(address)
+            .with_location("function_name");
+            if let Some(provenance) = provenance {
+                applied_record = applied_record.with_provenance(provenance);
+            }
+            self.push_knowledge_record(applied_record);
+            for (index, candidate) in candidates.iter().enumerate() {
+                if index == applied_index {
+                    continue;
+                }
+                let mut record = KnowledgeRecord::new(
+                    KnowledgeKind::FunctionName,
+                    KnowledgeStatus::Superseded,
+                    candidate.source,
+                )
+                .with_name(candidate.name.clone())
+                .with_target_address(address)
+                .with_location("function_name")
+                .with_reason(format!(
+                    "same name resolved from applied source '{}'",
+                    applied.source
+                ));
+                if let Some(provenance) = candidate.provenance.clone() {
+                    record = record.with_provenance(provenance);
+                }
+                self.push_knowledge_record(record);
+            }
         }
-        for (address, name) in matches {
-            self.ingest_name_fact(address, name, FactProvenance::StrongFunctionDb);
-        }
+    }
+
+    fn ingest_fkb_matches_with_knowledge(
+        &mut self,
+        binary: &LoadedBinary,
+        knowledge: &FissionKnowledge,
+    ) {
+        self.ingest_reconciled_functiondb_matches(binary, Some(knowledge), &[]);
+    }
+
+    fn ingest_functiondb_matches_with_databases(
+        &mut self,
+        binary: &LoadedBinary,
+        databases: &[FunctionDatabase],
+    ) {
+        self.ingest_reconciled_functiondb_matches(binary, None, databases);
     }
 
     fn ingest_signature_matches(&mut self, binary: &LoadedBinary) {
@@ -1324,8 +1587,46 @@ impl FactStore {
     }
 
     pub fn ingest_name_fact(&mut self, address: u64, name: String, provenance: FactProvenance) {
-        self.learned.ingest_name_fact(address, name, provenance);
+        self.ingest_name_fact_with_provenance(address, name, provenance, None);
+    }
+
+    pub fn ingest_name_fact_with_provenance(
+        &mut self,
+        address: u64,
+        name: String,
+        provenance: FactProvenance,
+        knowledge_provenance: Option<KnowledgeProvenance>,
+    ) {
+        let knowledge_provenance = knowledge_provenance.filter(|_| knowledge_provenance_enabled());
+        self.learned
+            .ingest_name_fact(address, name, provenance, knowledge_provenance);
         self.cache_revision = next_fact_store_revision();
+    }
+
+    pub fn push_knowledge_record(&mut self, record: KnowledgeRecord) {
+        if !knowledge_provenance_enabled() {
+            return;
+        }
+        let Some(address) = record.target_address else {
+            return;
+        };
+        self.learned
+            .knowledge_records
+            .entry(address)
+            .or_default()
+            .push(record);
+    }
+
+    pub fn knowledge_records_for(&self, address: u64) -> Vec<KnowledgeRecord> {
+        self.learned
+            .knowledge_records
+            .get(&address)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn knowledge_records(&self) -> impl Iterator<Item = &KnowledgeRecord> {
+        self.learned.knowledge_records.values().flatten()
     }
 
     pub fn clear_name_facts_by_provenance(&mut self, address: u64, provenance: FactProvenance) {
@@ -2878,6 +3179,233 @@ mod tests {
         let mut ambiguous_store = FactStore::default();
         ambiguous_store.ingest_functiondb_matches_with_databases(&binary, &[ambiguous]);
         assert_eq!(ambiguous_store.resolved_name(0x401100), None);
+    }
+    fn synthetic_linux_elf(code: &[u8], name: &str) -> LoadedBinary {
+        use fission_core::architecture::ArchitectureDescriptor;
+
+        let mut bytes = vec![0xCCu8; 0x1000];
+        bytes[..16].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let note: [u8; 32] = [
+            0x04, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, b'G', b'N',
+            b'U', 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+        ];
+        bytes[0x80..0xA0].copy_from_slice(&note);
+        bytes[0x100..0x100 + code.len()].copy_from_slice(code);
+        let mut binary = LoadedBinaryBuilder::new(name.to_string(), DataBuffer::Heap(bytes))
+            .format("ELF64")
+            .image_base(0x400000)
+            .entry_point(0x401100)
+            .arch_spec("x86:LE:64:default")
+            .architecture(ArchitectureDescriptor::new(
+                "x86",
+                "little",
+                64,
+                "default",
+                Some("gcc".to_string()),
+                "synthetic",
+            ))
+            .is_64bit(true)
+            .add_section(SectionInfo {
+                name: ".text".to_string(),
+                virtual_address: 0x401000,
+                virtual_size: 0x1000,
+                file_offset: 0,
+                file_size: 0x1000,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .add_section(SectionInfo {
+                name: ".note.ABI-tag".to_string(),
+                virtual_address: 0x400080,
+                virtual_size: 32,
+                file_offset: 0x80,
+                file_size: 32,
+                is_executable: false,
+                is_readable: true,
+                is_writable: false,
+            })
+            .add_function(FunctionInfo {
+                address: 0x401100,
+                size: code.len() as u64,
+                kind: Some("code".to_string()),
+                ..Default::default()
+            })
+            .build()
+            .expect("synthetic binary");
+        binary
+    }
+
+    #[test]
+    fn fkb_knowledge_restores_an_unnamed_function() {
+        let code: [u8; 11] = [
+            0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
+        ];
+        let binary = synthetic_linux_elf(&code, "fkb.bin");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-knowledge/tests/fixtures/mini-generation");
+        let knowledge = FissionKnowledge::open(&fixture).expect("mini FKB generation");
+        let mut store = FactStore::default();
+        store.ingest_fkb_matches_with_knowledge(&binary, &knowledge);
+        assert_eq!(store.resolved_name(0x401100), Some("restored_fkb_name"));
+        assert_eq!(
+            store.chosen_name_fact(0x401100).map(|fact| fact.provenance),
+            Some(FactProvenance::StrongFunctionDb)
+        );
+        let fact = store
+            .chosen_name_fact(0x401100)
+            .expect("chosen FKB name fact");
+        let provenance = fact
+            .knowledge_provenance
+            .as_ref()
+            .expect("FKB name fact preserves claim provenance");
+        assert!(provenance.generation_id.starts_with("phase1/mini/"));
+        assert_eq!(provenance.generation_manifest_sha256.len(), 64);
+        assert_eq!(provenance.claims.len(), 1);
+        assert!(provenance.claims[0].claim_sha256.is_some());
+        assert!(provenance.claims[0].record_sha256.is_some());
+        assert!(!provenance.evidence_refs.is_empty());
+        assert_eq!(provenance.trust.verification, "tested");
+        assert_eq!(provenance.trust.consumer_policy, "strong_hint");
+        let records = store.knowledge_records_for(0x401100);
+        let statuses = records
+            .iter()
+            .filter(|record| record.kind == KnowledgeKind::FunctionName)
+            .map(|record| record.status)
+            .collect::<Vec<_>>();
+        assert!(statuses.contains(&KnowledgeStatus::Candidate));
+        assert!(statuses.contains(&KnowledgeStatus::Eligible));
+        assert!(statuses.contains(&KnowledgeStatus::Applied));
+        let applied = records
+            .iter()
+            .find(|record| {
+                record.kind == KnowledgeKind::FunctionName
+                    && record.status == KnowledgeStatus::Applied
+            })
+            .expect("applied name record");
+        assert_eq!(applied.source, FKB_SOURCE);
+        assert_eq!(
+            applied.provenance.as_ref().map(|p| &p.entity_id),
+            Some(&provenance.entity_id)
+        );
+    }
+
+    #[test]
+    fn fkb_duplicate_function_address_uses_first_entry() {
+        let code: [u8; 11] = [
+            0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
+        ];
+        let mut binary = synthetic_linux_elf(&code, "fkb-duplicate-address.bin");
+        binary.functions = vec![
+            FunctionInfo {
+                address: 0x401100,
+                size: code.len() as u64,
+                kind: Some("code".to_string()),
+                ..Default::default()
+            },
+            FunctionInfo {
+                address: 0x401100,
+                name: "second_non_generic".to_string(),
+                size: code.len() as u64,
+                kind: Some("code".to_string()),
+                ..Default::default()
+            },
+        ];
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-knowledge/tests/fixtures/mini-generation");
+        let knowledge = FissionKnowledge::open(&fixture).expect("mini FKB generation");
+        let mut store = FactStore::default();
+        store.ingest_fkb_matches_with_knowledge(&binary, &knowledge);
+        assert_eq!(store.resolved_name(0x401100), Some("restored_fkb_name"));
+    }
+
+    #[test]
+    fn fkb_duplicate_address_first_entry_import_is_excluded_consistently() {
+        let code: [u8; 11] = [
+            0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
+        ];
+        let mut binary = synthetic_linux_elf(&code, "fkb-import-first.bin");
+        binary.functions = vec![
+            FunctionInfo {
+                address: 0x401100,
+                name: "imported".to_string(),
+                size: code.len() as u64,
+                is_import: true,
+                kind: Some("code".to_string()),
+                ..Default::default()
+            },
+            FunctionInfo {
+                address: 0x401100,
+                size: code.len() as u64,
+                kind: Some("code".to_string()),
+                ..Default::default()
+            },
+        ];
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-knowledge/tests/fixtures/mini-generation");
+        let knowledge = FissionKnowledge::open(&fixture).expect("mini FKB generation");
+        let mut store = FactStore::default();
+        store.ingest_fkb_matches_with_knowledge(&binary, &knowledge);
+        assert_eq!(store.resolved_name(0x401100), Some("restored_fkb_name"));
+        assert!(!store.knowledge_records_for(0x401100).is_empty());
+    }
+
+    #[test]
+    fn fkb_knowledge_restores_linked_function_using_relocations() {
+        let linked: [u8; 11] = [
+            0x55, 0x48, 0x89, 0xE5, 0xB8, 0x3C, 0x12, 0x00, 0x00, 0x5D, 0xC3,
+        ];
+        let binary = synthetic_linux_elf(&linked, "fkb-linked.bin");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-knowledge/tests/fixtures/mini-generation");
+        let knowledge = FissionKnowledge::open(&fixture).expect("mini FKB generation");
+        let mut store = FactStore::default();
+        store.ingest_fkb_matches_with_knowledge(&binary, &knowledge);
+        assert_eq!(store.resolved_name(0x401100), Some("restored_fkb_name"));
+    }
+
+    #[test]
+    fn fkb_and_legacy_functiondb_name_conflict_is_not_restored() {
+        let code: [u8; 11] = [
+            0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
+        ];
+        let binary = synthetic_linux_elf(&code, "fkb-conflict.bin");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-knowledge/tests/fixtures/mini-generation");
+        let knowledge = FissionKnowledge::open(&fixture).expect("mini FKB generation");
+        let record = functiondb_record_json(&code, "legacy_conflicting_name");
+        let pack = fission_signatures::fpk::pack_with(
+            &[format!("legacy_conflicting_name|{record}")],
+            fission_signatures::functiondb::FUNCTION_FPK_KIND,
+            fission_signatures::fpk::CODEC_ZLIB,
+            0,
+            64 * 1024,
+        );
+        let legacy = FunctionDatabase::from_bytes(pack, "legacy.fpk").expect("FunctionDB");
+        let mut store = FactStore::default();
+        store.ingest_reconciled_functiondb_matches(&binary, Some(&knowledge), &[legacy]);
+        assert_eq!(store.resolved_name(0x401100), None);
+        let records = store.knowledge_records_for(0x401100);
+        assert!(records.iter().all(|record| {
+            !(record.kind == KnowledgeKind::FunctionName
+                && record.status == KnowledgeStatus::Applied)
+        }));
+        let ambiguous = records
+            .iter()
+            .filter(|record| {
+                record.kind == KnowledgeKind::FunctionName
+                    && record.status == KnowledgeStatus::Ambiguous
+            })
+            .collect::<Vec<_>>();
+        assert!(ambiguous.iter().any(|record| record.source == FKB_SOURCE));
+        assert!(
+            ambiguous
+                .iter()
+                .any(|record| record.source == LEGACY_FUNCTIONDB_SOURCE)
+        );
+        assert!(ambiguous.iter().any(|record| record.provenance.is_some()));
+        assert!(ambiguous.iter().any(|record| record.provenance.is_none()));
     }
 
     fn inferred_type(

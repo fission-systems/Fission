@@ -6,6 +6,7 @@
 
 pub mod cache;
 pub mod facts;
+pub mod fkb_target;
 mod flirt_anchors;
 mod flirt_decode;
 
@@ -13,3 +14,4 @@ pub use facts::{
     FactProvenance, FactStore, FlirtIdentification, FlirtScan, FunctionFacts, NameFact,
     ProgramPublicationDiagnostics, TypeFact, log_type_diag,
 };
+pub use fkb_target::fkb_consumer_context;

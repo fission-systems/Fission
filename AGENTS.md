@@ -26,7 +26,7 @@ Every workspace crate follows this layout ([ADR 0029](docs/adr/0029-standard-cra
 
 ## Child AGENTS (read the nearest before editing there)
 
-`crates/fission-cli/`, `crates/fission-loader/`, `crates/fission-sleigh/`, `crates/fission-analysis-db/`, `crates/fission-solver/` (pure Rust, no SMT bindings), `crates/fission-emulator/` (p-code interpreter only; the Cranelift JIT was removed in #1607), `crates/fission-midend-normalize/src/`, `crates/fission-pcode-ir/` (leaf), `crates/fission-midend-core/`, `crates/fission-midend-prehir/`, `crates/fission-midend-structuring/`, `crates/fission-decompiler/`, `crates/fission-dir/` (verification tool), `crates/fission-static/`, `crates/fission-cspec/`, `crates/fission-pcode/src/midend/` (+ `builder/`, `structuring/`), `crates/fission-pcode/src/render/`, `crates/fission-presentation/`, `crates/fission-causal/` (experimental CSIC; no production dependents), `crates/fission-quotient/`.
+`crates/fission-cli/`, `crates/fission-loader/`, `crates/fission-sleigh/`, `crates/fission-analysis-db/`, `crates/fission-solver/` (pure Rust, no SMT bindings), `crates/fission-emulator/` (p-code interpreter only; the Cranelift JIT was removed in #1607), `crates/fission-sym/` (concolic exploration driver over the emulator), `crates/fission-midend-normalize/src/`, `crates/fission-pcode-ir/` (leaf), `crates/fission-midend-core/`, `crates/fission-midend-prehir/`, `crates/fission-midend-structuring/`, `crates/fission-decompiler/`, `crates/fission-dir/` (verification tool), `crates/fission-static/`, `crates/fission-cspec/`, `crates/fission-pcode/src/midend/` (+ `builder/`, `structuring/`), `crates/fission-pcode/src/render/`, `crates/fission-presentation/`, `crates/fission-causal/` (experimental CSIC; no production dependents), `crates/fission-quotient/`.
 
 ## Where to look
 
@@ -42,6 +42,7 @@ Every workspace crate follows this layout ([ADR 0029](docs/adr/0029-standard-cra
 | Canonical program metadata | `crates/fission-analysis-db/` (ADR 0010; read-only downstream; no new parallel fact maps elsewhere) |
 | Static facts | `crates/fission-static/src/analysis/` (`decomp/` has `FactStore`) |
 | ABI / register model | `crates/fission-cspec/` |
+| Concolic path exploration (`sandbox --sym-explore`) | `crates/fission-sym/` (`SimulationManager`, `SimState`, `DFS`/`DirectedSearch`); symbolic execution semantics stay in `crates/fission-emulator/` |
 | Semantic verification | `fission_cli verify` (`crates/fission-dir/`); CI gate `scripts/ci/verify_gate.py` with `.github/verify-gate/{manifest,baseline}.txt` |
 | End-to-end semantic fuzzing (Csmith) | `cargo xtask semantic-fuzz` (`xtask/src/semantic_fuzz/`, `docs/SEMANTIC_FUZZ.md`); a bug finder, external to `verify` and not correctness evidence. Its sandboxed host execution is the narrow exception accepted in ADR 0026: Csmith-generated programs and their reconstructions only, never corpus or user binaries |
 | Benchmark | FreshBench ([fission-systems/freshbench](https://github.com/fission-systems/freshbench), `docs/BENCHMARK_FRESHBENCH.md`); the FreshBench sample set is go/stop evidence only |

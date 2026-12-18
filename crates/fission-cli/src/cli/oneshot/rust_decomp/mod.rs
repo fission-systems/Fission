@@ -68,6 +68,7 @@ struct RustSleighRender {
     fallback_reason: Option<String>,
     build_stats: Option<fission_decompiler::NirBuildStats>,
     hint_stats: Option<fission_decompiler::NirHintStats>,
+    knowledge_provenance: Vec<fission_decompiler::KnowledgeRecord>,
     evidence: fission_decompiler::RustSleighPipelineEvidence,
     /// The variables this decompilation recovered, for a consumer that wants
     /// them as data rather than as printed declarations.
@@ -143,6 +144,7 @@ fn render_with_rust_sleigh(
         fallback_reason: result.fallback_reason,
         build_stats: result.build_stats,
         hint_stats: result.hint_stats,
+        knowledge_provenance: result.knowledge_provenance,
         evidence: result.evidence,
         variables,
         line_mappings,
@@ -539,6 +541,7 @@ pub(crate) fn render_one_function_inner(
                     fallback_reason: rendered.fallback_reason,
                     build_stats: rendered.build_stats.clone(),
                     hint_stats: rendered.hint_stats.clone(),
+                    knowledge_provenance: rendered.knowledge_provenance,
                     decomp_sec,
                     variables: rendered.variables,
                     line_mappings,

@@ -14,6 +14,7 @@
 //! A new file here must be declared below; `every_file_is_a_module` fails
 //! when one is not, so a test cannot be silently left out.
 
+mod adaptive_lowering;
 mod affine_lowering_equivalence;
 mod arith;
 mod arith_uninterpreted_functions;
@@ -27,6 +28,7 @@ mod constructor_folds;
 mod dag_lowering_bounds;
 mod dag_lowering_review_fixes;
 mod drat_checker_contract;
+mod equation_solving;
 mod folding_agrees_with_lowering;
 mod fp_const_folding_semantics;
 mod fp_extended80;
@@ -39,9 +41,11 @@ mod fp_symbolic_predicates;
 mod fp_to_ieee_bv;
 mod incremental;
 mod issue_regressions;
+mod known_bits;
 mod oracle_scope_identity;
 mod output_commands;
 mod preprocess_equivalence;
+mod range;
 mod real_terms;
 mod sat_against_brute_force;
 mod sat_core_bruteforce;
@@ -62,6 +66,7 @@ mod unsat_cores;
 mod validation_budget_follows_lowering_budget;
 mod validation_reference_model;
 mod wide_bitvectors;
+mod word_simplify;
 
 #[test]
 fn every_file_is_a_module() {

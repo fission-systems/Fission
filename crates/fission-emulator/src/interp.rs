@@ -1200,6 +1200,52 @@ impl Emulator {
                     if self.halt_requested {
                         return Ok(InterpExit::Halt);
                     }
+                    if matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic)
+                        && matches!(
+                            op.opcode,
+                            PcodeOpcode::BranchInd | PcodeOpcode::CallInd | PcodeOpcode::Return
+                        )
+                        && let Some(limit) = self.symbolic_address_limit()
+                        && let target_vn = &op.inputs[0]
+                        && !target_vn.is_constant
+                        && let Some(node) = crate::shadow_ops::operand_node(
+                            self,
+                            target_vn.space_id,
+                            target_vn.offset,
+                            target_vn.size as usize,
+                        )
+                        && let Some(expr) = self.solver.nodes().get(&node).cloned()
+                    {
+                        let report = self.solver.eval_detailed(&expr, limit.saturating_add(1));
+                        if matches!(
+                            report.termination,
+                            fission_solver::solver::EvalTermination::Exhausted
+                        ) && report.values.len() <= limit
+                        {
+                            let mut targets = report.values;
+                            if !targets.contains(&addr) {
+                                targets.push(addr);
+                            }
+                            targets.sort_unstable();
+                            targets.dedup();
+                            if targets.len() >= 2 && targets.len() <= limit {
+                                let branch_pc = self.pc;
+                                self.sym_events.push(crate::core::SymBranch {
+                                    step_index: self.inst_count,
+                                    pc: branch_pc,
+                                    condition_val_taken: true,
+                                    condition_node: Some(node),
+                                    alt_rel_idx: None,
+                                    alt_addr: Some(addr),
+                                    indirect_targets: targets,
+                                    target_node: Some(node),
+                                });
+                                if self.concolic_stop_on_branch {
+                                    self.sym_stop_requested = true;
+                                }
+                            }
+                        }
+                    }
                     return Ok(InterpExit::Branch(addr));
                 }
                 StepResult::CBranch {
@@ -1244,6 +1290,8 @@ impl Emulator {
                                     condition_node: Some(node),
                                     alt_rel_idx: None,
                                     alt_addr: Some(alt_addr),
+                                    indirect_targets: Vec::new(),
+                                    target_node: None,
                                 });
                                 if self.concolic_stop_on_branch {
                                     self.sym_stop_requested = true;
@@ -1441,11 +1489,162 @@ impl Emulator {
         Ok(())
     }
 
+    /// The expression of input `k` of `op` before it ran, built from all of
+    /// its bytes, or `None` when no byte of it is symbolic. Also `None`, and
+    /// counted as a shadow truncation, when it cannot be built: its shadow
+    /// was cut at 64 bytes, or its wide bytes could not be read.
+    fn snapshot_operand_expression(
+        &mut self,
+        op: &fission_pcode_ir::ir::PcodeOp,
+        snapshot: &SymbolicOpSnapshot,
+        k: usize,
+    ) -> Option<fission_solver::SymExpr> {
+        let vn = op.inputs.get(k)?;
+        if vn.is_constant {
+            return None;
+        }
+        let nodes = snapshot.shadows.get(k)?;
+        if nodes.iter().all(Option::is_none) {
+            return None;
+        }
+        let size = vn.size as usize;
+        if size == 0 || nodes.len() != size {
+            self.metrics.note_shadow_width_truncation();
+            return None;
+        }
+        let concrete: Vec<u8> = if size <= 8 {
+            let value = snapshot.values.get(k).copied().unwrap_or(0);
+            crate::pcode::state::encode_u64(value, size, self.state.spaces_layout.big_endian)
+                [..size]
+                .to_vec()
+        } else {
+            match snapshot.wide_bytes.get(k).cloned().flatten() {
+                Some(bytes) => bytes,
+                None => {
+                    self.metrics.note_shadow_width_truncation();
+                    return None;
+                }
+            }
+        };
+        let lead = snapshot.leads.get(k).copied().unwrap_or(0);
+        crate::shadow_ops::span_value(self, nodes, &concrete, lead)
+            .and_then(|value| value.expr(self))
+    }
+
+    /// Whether any byte of the inputs `ks` was symbolic before the op.
+    fn snapshot_any_symbolic(&self, snapshot: &SymbolicOpSnapshot, ks: &[usize]) -> bool {
+        ks.iter().any(|&k| {
+            snapshot
+                .shadows
+                .get(k)
+                .is_some_and(|bytes| bytes.iter().any(Option::is_some))
+        })
+    }
+
+    /// Input `k`'s whole value before the op as an expression of its own
+    /// width: its symbolic expression, or its concrete value as a constant
+    /// (one wider than eight bytes from its bytes as they were). `None` when
+    /// it cannot be had (a symbolic operand with no expression, a wide
+    /// constant varnode).
+    fn snapshot_operand_value(
+        &mut self,
+        op: &fission_pcode_ir::ir::PcodeOp,
+        snapshot: &SymbolicOpSnapshot,
+        k: usize,
+    ) -> Option<fission_solver::SymExpr> {
+        use fission_solver::SymExpr;
+        if self.snapshot_any_symbolic(snapshot, &[k]) {
+            return self.snapshot_operand_expression(op, snapshot, k);
+        }
+        let vn = op.inputs.get(k)?;
+        let size = vn.size as usize;
+        let bits = (size * 8) as u32;
+        if size == 0 {
+            return None;
+        }
+        if size <= 8 {
+            let value = snapshot.values.get(k).copied().unwrap_or(0);
+            return Some(SymExpr::new_const(value, bits));
+        }
+        let mut bytes = snapshot.wide_bytes.get(k).cloned().flatten()?;
+        if self.state.spaces_layout.big_endian {
+            bytes.reverse();
+        }
+        SymExpr::new_bv_from_le_bytes(&bytes, bits)
+    }
+
+    /// The output expression of a SubPiece or Piece, or `None` when it is
+    /// concrete.
+    fn piece_expression(
+        &mut self,
+        op: &fission_pcode_ir::ir::PcodeOp,
+        snapshot: &SymbolicOpSnapshot,
+    ) -> Option<fission_solver::SymExpr> {
+        use fission_solver::SymExpr;
+        let out = op.output.as_ref()?;
+        let out_bits = u32::from(out.size).checked_mul(8)?;
+        if out_bits == 0 || out.size > 8 {
+            if op
+                .inputs
+                .iter()
+                .zip(&snapshot.shadows)
+                .any(|(vn, nodes)| !vn.is_constant && nodes.iter().any(Option::is_some))
+            {
+                self.metrics.note_shadow_width_truncation();
+            }
+            return None;
+        }
+        match op.opcode {
+            PcodeOpcode::SubPiece => {
+                let input = self.snapshot_operand_expression(op, snapshot, 0)?;
+                let input_bits = input.get_bit_width();
+                let lsb = u32::try_from(snapshot.values.get(1).copied().unwrap_or(0))
+                    .ok()?
+                    .checked_mul(8)?;
+                if lsb >= input_bits {
+                    return None;
+                }
+                let needed = lsb.checked_add(out_bits)?;
+                let input = if needed > input_bits {
+                    SymExpr::Concat(
+                        Box::new(SymExpr::new_const(0, needed - input_bits)),
+                        Box::new(input),
+                    )
+                } else {
+                    input
+                };
+                Some(SymExpr::Extract {
+                    expr: Box::new(input),
+                    lsb,
+                    size: out_bits,
+                })
+            }
+            PcodeOpcode::Piece => {
+                let high = self.snapshot_operand_expression(op, snapshot, 0);
+                let low = self.snapshot_operand_expression(op, snapshot, 1);
+                if high.is_none() && low.is_none() {
+                    return None;
+                }
+                let operand = |k: usize, expr: Option<SymExpr>| {
+                    expr.unwrap_or_else(|| {
+                        let bits = op.inputs.get(k).map_or(8, |vn| u32::from(vn.size) * 8);
+                        SymExpr::new_const(snapshot.values.get(k).copied().unwrap_or(0), bits)
+                    })
+                };
+                Some(SymExpr::Concat(
+                    Box::new(operand(0, high)),
+                    Box::new(operand(1, low)),
+                ))
+            }
+            _ => None,
+        }
+    }
+
     /// The inputs of `op` as they were before it ran: concrete values and
     /// per-byte shadow nodes.
     fn snapshot_symbolic_op(&mut self, op: &fission_pcode_ir::ir::PcodeOp) -> SymbolicOpSnapshot {
-        let values = op.inputs.iter().map(|vn| self.varnode_value(vn)).collect();
-        let shadows = op
+        let values: Vec<u64> = op.inputs.iter().map(|vn| self.varnode_value(vn)).collect();
+        let shadows: Vec<Vec<Option<u32>>> = op
             .inputs
             .iter()
             .map(|vn| {
@@ -1457,7 +1656,113 @@ impl Emulator {
                     .collect()
             })
             .collect();
-        SymbolicOpSnapshot { values, shadows }
+        let store_plan = if op.opcode == PcodeOpcode::Store && op.inputs.len() >= 3 {
+            // The pointer's whole value, not byte 0's node: byte 0 can hold
+            // a slice.
+            let ptr = &op.inputs[1];
+            let addr_node = (!ptr.is_constant)
+                .then(|| {
+                    crate::shadow_ops::operand_node(
+                        self,
+                        ptr.space_id,
+                        ptr.offset,
+                        ptr.size as usize,
+                    )
+                })
+                .flatten();
+            let value_vn = &op.inputs[2];
+            let value = if value_vn.is_constant {
+                crate::shadow_ops::StoreValue::Constant(value_vn.constant_val as u64)
+            } else {
+                crate::shadow_ops::StoreValue::Varnode {
+                    space_id: value_vn.space_id,
+                    offset: value_vn.offset,
+                }
+            };
+            crate::shadow_ops::plan_symbolic_address_store(
+                self,
+                op.inputs[0].constant_val as u64,
+                values.get(1).copied().unwrap_or(0),
+                u64::from(value_vn.size),
+                value,
+                addr_node,
+            )
+        } else {
+            None
+        };
+        // Where each input's first byte sits in the run of bytes sharing its
+        // node, read before the step: the concrete write clears the output's
+        // shadow, which can be the bytes just before an input (`EAX =
+        // zext(AH)` clears AL).
+        let leads = op
+            .inputs
+            .iter()
+            .zip(&shadows)
+            .map(|(vn, bytes)| {
+                if vn.is_constant {
+                    0
+                } else {
+                    crate::shadow_ops::shadow_run_lead(
+                        self,
+                        vn.space_id,
+                        vn.offset,
+                        bytes.first().copied().flatten(),
+                    )
+                }
+            })
+            .collect();
+        // The run of a wide value right after each byte range this op
+        // writes, with where it sits now (see `apply_symbolic_shadow_to_op`).
+        let mut runs_after = Vec::new();
+        if let Some(out) = op.output.as_ref().filter(|o| !o.is_constant) {
+            runs_after.extend(crate::shadow_ops::watch_run_after_write(
+                self,
+                out.space_id,
+                out.offset,
+                u64::from(out.size),
+            ));
+        }
+        if op.opcode == PcodeOpcode::Store && op.inputs.len() >= 3 {
+            let mem_sp = op.inputs[0].constant_val as u64;
+            let size = u64::from(op.inputs[2].size);
+            let concrete = values.get(1).copied().unwrap_or(0);
+            let targets = store_plan
+                .as_ref()
+                .map_or_else(|| vec![concrete], |plan| plan.targets.clone());
+            for target in targets {
+                runs_after.extend(crate::shadow_ops::watch_run_after_write(
+                    self, mem_sp, target, size,
+                ));
+            }
+        }
+        // The bytes of each input wider than `values` holds, when the op
+        // reads anything symbolic: the output can overwrite them
+        // (`pxor xmm1, xmm0` writes its concrete operand).
+        let any_symbolic = shadows.iter().flatten().any(Option::is_some);
+        let wide_bytes = op
+            .inputs
+            .iter()
+            .map(|vn| {
+                (any_symbolic
+                    && !vn.is_constant
+                    && vn.size > 8
+                    && u64::from(vn.size) <= crate::shadow_ops::MAX_OPERAND_BYTES)
+                    .then(|| {
+                        self.state
+                            .read_space_readonly(vn.space_id, vn.offset, vn.size as usize)
+                            .ok()
+                    })
+                    .flatten()
+            })
+            .collect();
+        SymbolicOpSnapshot {
+            values,
+            wide_bytes,
+            shadows,
+            leads,
+            store_plan,
+            runs_after,
+        }
     }
 
     /// Propagate symbolic expressions through `op`, which has just run.
@@ -1476,22 +1781,112 @@ impl Emulator {
         op: &fission_pcode_ir::ir::PcodeOp,
         snapshot: &SymbolicOpSnapshot,
     ) {
+        self.apply_symbolic_shadow_to_outputs(op, snapshot);
+        // A byte's slice is read from its place in its run, which counts
+        // back over the bytes just written: a run right after a write
+        // (`AH` after `mov al, 5`) that the write moved gets the slices it
+        // had.
+        for &run in &snapshot.runs_after {
+            crate::shadow_ops::fix_run_after_write(self, run);
+        }
+    }
+
+    fn apply_symbolic_shadow_to_outputs(
+        &mut self,
+        op: &fission_pcode_ir::ir::PcodeOp,
+        snapshot: &SymbolicOpSnapshot,
+    ) {
         use crate::shadow_ops::{
-            SymBinOpKind, SymUnOpKind, apply_shadow_copy_from_snapshot, shadow_binop, shadow_load,
-            shadow_store, shadow_unop,
+            SymBinOpKind, SymUnOpKind, apply_shadow_copy_from_snapshot, shadow_binop_values,
+            shadow_load, shadow_store, shadow_unop_values,
         };
 
         // Copy / Cast / IntZExt / IntSExt already captured per-byte input shadows in
         // `snapshot`; apply directly from the snapshot before the in-place restore loop
         // so overlaps, >64B truncations, and defined input widths match JIT identically.
-        if matches!(
-            op.opcode,
-            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
-        ) {
+        // A widening writes the widened value: its whole expression, at the
+        // output's width, on every output byte. Repeating the narrow input's
+        // node on the upper bytes would read back (LOAD, SUBPIECE) as copies
+        // of the input, not as its zero or sign extension.
+        if matches!(op.opcode, PcodeOpcode::IntZExt | PcodeOpcode::IntSExt) {
+            let Some(out) = op.output.as_ref().filter(|o| !o.is_constant) else {
+                return;
+            };
+            let out_size = (out.size as usize).min(crate::shadow_ops::MAX_SHADOW_BYTES);
+            // A vector-width input: its bytes carry across one by one into the
+            // low bytes (as a vector LOAD does) and the rest of the output is
+            // concrete, which is exact for a zero extension.
+            if let Some(in0) = op
+                .inputs
+                .first()
+                .filter(|vn| !vn.is_constant && vn.size > 8)
+            {
+                let bytes = snapshot.shadows.first().map(Vec::as_slice).unwrap_or(&[]);
+                if op.opcode == PcodeOpcode::IntSExt && bytes.iter().any(Option::is_some) {
+                    self.metrics.note_shadow_width_truncation();
+                }
+                let nodes: Vec<Option<u32>> = (0..out_size)
+                    .map(|i| {
+                        (op.opcode == PcodeOpcode::IntZExt && i < in0.size as usize)
+                            .then(|| bytes.get(i).copied().flatten())
+                            .flatten()
+                    })
+                    .collect();
+                let lead = snapshot.leads.first().copied().unwrap_or(0);
+                crate::shadow_ops::carry_shadow_bytes(self, out.space_id, out.offset, &nodes, lead);
+                return;
+            }
+            let input = self.snapshot_operand_expression(op, snapshot, 0);
+            // Up to eight bytes carry the expression; wider outputs (a
+            // widening into a vector register) keep it on their low eight
+            // bytes and leave the rest concrete: exact for a zero extension,
+            // a lost dependency (not a wrong value) for a sign extension.
+            let wide_bytes = out_size.min(8);
+            let widened = input.map(|input| {
+                let bits = (wide_bytes * 8) as u32;
+                let input_bits = input.get_bit_width();
+                if input_bits >= bits {
+                    crate::shadow_ops::resize_expression(input, bits)
+                } else if op.opcode == PcodeOpcode::IntZExt {
+                    fission_solver::SymExpr::Concat(
+                        Box::new(fission_solver::SymExpr::new_const(0, bits - input_bits)),
+                        Box::new(input),
+                    )
+                } else {
+                    // Sign extension: put the input in the high bits, then
+                    // shift it back down arithmetically.
+                    fission_solver::SymExpr::Ashr(
+                        Box::new(fission_solver::SymExpr::Concat(
+                            Box::new(input),
+                            Box::new(fission_solver::SymExpr::new_const(0, bits - input_bits)),
+                        )),
+                        Box::new(fission_solver::SymExpr::new_const(
+                            u64::from(bits - input_bits),
+                            bits,
+                        )),
+                    )
+                }
+            });
+            if out_size > 8 && op.opcode == PcodeOpcode::IntSExt && widened.is_some() {
+                self.metrics.note_shadow_width_truncation();
+            }
+            let node = widened.map(|expr| self.solver.register_node(expr));
+            for i in 0..out_size {
+                let at = out.offset + i as u64;
+                match node {
+                    Some(node) if i < wide_bytes => {
+                        self.state.set_shadow_memory(out.space_id, at, node)
+                    }
+                    _ => self.state.clear_shadow_memory(out.space_id, at),
+                }
+            }
+            return;
+        }
+
+        if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast) {
             if let Some(out) = op.output.as_ref().filter(|o| !o.is_constant)
                 && let Some(in0) = op.inputs.first()
             {
-                let extend_high = matches!(op.opcode, PcodeOpcode::IntZExt | PcodeOpcode::IntSExt);
                 let src_snap = (!in0.is_constant)
                     .then(|| snapshot.shadows.first().map(Vec::as_slice))
                     .flatten();
@@ -1502,7 +1897,7 @@ impl Emulator {
                     u64::from(out.size),
                     src_snap,
                     u64::from(in0.size),
-                    extend_high,
+                    snapshot.leads.first().copied().unwrap_or(0),
                 );
             }
             return;
@@ -1527,6 +1922,35 @@ impl Emulator {
             }
         }
         let value = |k: usize| snapshot.values.get(k).copied().unwrap_or(0);
+
+        // SubPiece/Piece take a slice of a value and join two values. The
+        // output's expression is that slice (`Extract`) or that join
+        // (`Concat`) of the inputs' expressions: a byte of the input's shadow
+        // can be its whole value, so moving shadow bytes across would give
+        // the output the wrong value.
+        if matches!(op.opcode, PcodeOpcode::SubPiece | PcodeOpcode::Piece) {
+            let Some(out) = op.output.as_ref().filter(|o| !o.is_constant) else {
+                return;
+            };
+            let out_size = (out.size as usize).min(crate::shadow_ops::MAX_SHADOW_BYTES);
+            let expr = self.piece_expression(op, snapshot);
+            match expr.map(|expr| self.solver.register_node(expr)) {
+                Some(node) => {
+                    for i in 0..out_size {
+                        self.state
+                            .set_shadow_memory(out.space_id, out.offset + i as u64, node);
+                    }
+                }
+                None => {
+                    for i in 0..out_size {
+                        self.state
+                            .clear_shadow_memory(out.space_id, out.offset + i as u64);
+                    }
+                }
+            }
+            return;
+        }
+
         match op.opcode {
             PcodeOpcode::Load => {
                 if let Some(out) = &op.output {
@@ -1534,6 +1958,9 @@ impl Emulator {
                         let space_id = op.inputs[0].constant_val as u64;
                         let in1 = &op.inputs[1];
                         let addr = value(1);
+                        let addr_node = self
+                            .snapshot_operand_expression(op, snapshot, 1)
+                            .map(|expr| self.solver.register_node(expr));
                         shadow_load(
                             self,
                             out.space_id,
@@ -1544,6 +1971,7 @@ impl Emulator {
                             if in1.is_constant { 0 } else { in1.space_id },
                             if in1.is_constant { 0 } else { in1.offset },
                             in1.size as u64,
+                            addr_node,
                         );
                     }
                 }
@@ -1566,6 +1994,7 @@ impl Emulator {
                         if in1.is_constant { 0 } else { in1.space_id },
                         if in1.is_constant { 0 } else { in1.offset },
                         in1.size as u64,
+                        snapshot.store_plan.as_ref(),
                     );
                 }
             }
@@ -1575,6 +2004,13 @@ impl Emulator {
             | PcodeOpcode::IntAnd
             | PcodeOpcode::IntOr
             | PcodeOpcode::IntXor
+            | PcodeOpcode::IntLeft
+            | PcodeOpcode::IntRight
+            | PcodeOpcode::IntSRight
+            | PcodeOpcode::IntDiv
+            | PcodeOpcode::IntSDiv
+            | PcodeOpcode::IntRem
+            | PcodeOpcode::IntSRem
             | PcodeOpcode::IntEqual
             | PcodeOpcode::IntNotEqual
             | PcodeOpcode::IntLess
@@ -1606,6 +2042,13 @@ impl Emulator {
                             PcodeOpcode::IntAnd => SymBinOpKind::And as u32,
                             PcodeOpcode::IntOr => SymBinOpKind::Or as u32,
                             PcodeOpcode::IntXor => SymBinOpKind::Xor as u32,
+                            PcodeOpcode::IntLeft => SymBinOpKind::Shl as u32,
+                            PcodeOpcode::IntRight => SymBinOpKind::Lshr as u32,
+                            PcodeOpcode::IntSRight => SymBinOpKind::Ashr as u32,
+                            PcodeOpcode::IntDiv => SymBinOpKind::Udiv as u32,
+                            PcodeOpcode::IntSDiv => SymBinOpKind::Sdiv as u32,
+                            PcodeOpcode::IntRem => SymBinOpKind::Urem as u32,
+                            PcodeOpcode::IntSRem => SymBinOpKind::Srem as u32,
                             PcodeOpcode::IntEqual => SymBinOpKind::Eq as u32,
                             PcodeOpcode::IntNotEqual => SymBinOpKind::Neq as u32,
                             PcodeOpcode::IntLess => SymBinOpKind::Ult as u32,
@@ -1629,19 +2072,29 @@ impl Emulator {
                             PcodeOpcode::PtrSub => SymBinOpKind::Add as u32,
                             _ => unreachable!(),
                         };
-                        shadow_binop(
+                        // Each operand's whole value, built from all of its
+                        // bytes as they were before the op: byte 0's node
+                        // alone can be a slice, or concrete while another
+                        // byte is symbolic.
+                        let (a_expr, b_expr) = if self.snapshot_any_symbolic(snapshot, &[0, 1]) {
+                            (
+                                self.snapshot_operand_value(op, snapshot, 0),
+                                self.snapshot_operand_value(op, snapshot, 1),
+                            )
+                        } else {
+                            (None, None)
+                        };
+                        shadow_binop_values(
                             self,
                             out.space_id,
                             out.offset,
                             out.size as u64,
-                            if in0.is_constant { 0 } else { in0.space_id },
-                            if in0.is_constant { 0 } else { in0.offset },
+                            a_expr,
                             a_val,
-                            if in0.is_constant { 8 } else { in0.size as u64 },
-                            if in1.is_constant { 0 } else { in1.space_id },
-                            if in1.is_constant { 0 } else { in1.offset },
+                            u64::from(in0.size),
+                            b_expr,
                             b_val,
-                            if in1.is_constant { 8 } else { in1.size as u64 },
+                            u64::from(in1.size),
                             kind,
                         );
                     }
@@ -1650,6 +2103,8 @@ impl Emulator {
             PcodeOpcode::IntNegate
             | PcodeOpcode::Int2Comp
             | PcodeOpcode::BoolNegate
+            | PcodeOpcode::PopCount
+            | PcodeOpcode::LzCount
             | PcodeOpcode::FloatNeg
             | PcodeOpcode::FloatAbs
             | PcodeOpcode::FloatSqrt
@@ -1663,11 +2118,12 @@ impl Emulator {
                 if let Some(out) = &op.output {
                     if !out.is_constant && !op.inputs.is_empty() {
                         let in0 = &op.inputs[0];
-                        let a_val = value(0);
                         let kind = match op.opcode {
                             PcodeOpcode::IntNegate => SymUnOpKind::Not as u32,
                             PcodeOpcode::Int2Comp => SymUnOpKind::Neg as u32,
                             PcodeOpcode::BoolNegate => SymUnOpKind::BoolNot as u32,
+                            PcodeOpcode::PopCount => SymUnOpKind::PopCount as u32,
+                            PcodeOpcode::LzCount => SymUnOpKind::LzCount as u32,
                             PcodeOpcode::FloatNeg => SymUnOpKind::FloatNeg as u32,
                             PcodeOpcode::FloatAbs => SymUnOpKind::FloatAbs as u32,
                             PcodeOpcode::FloatSqrt => SymUnOpKind::FloatSqrt as u32,
@@ -1682,15 +2138,14 @@ impl Emulator {
                             PcodeOpcode::FloatFloat2Float => SymUnOpKind::FloatFloat2Float as u32,
                             _ => unreachable!(),
                         };
-                        shadow_unop(
+                        let a_expr = self.snapshot_operand_expression(op, snapshot, 0);
+                        shadow_unop_values(
                             self,
                             out.space_id,
                             out.offset,
                             out.size as u64,
-                            if in0.is_constant { 0 } else { in0.space_id },
-                            if in0.is_constant { 0 } else { in0.offset },
-                            a_val,
-                            if in0.is_constant { 8 } else { in0.size as u64 },
+                            a_expr,
+                            u64::from(in0.size),
                             kind,
                         );
                     }
@@ -1716,7 +2171,18 @@ impl Emulator {
 /// from before the op ran.
 pub(crate) struct SymbolicOpSnapshot {
     values: Vec<u64>,
+    /// The concrete bytes of each input wider than eight bytes, as stored,
+    /// when the op reads a symbolic byte (`None` otherwise).
+    wide_bytes: Vec<Option<Vec<u8>>>,
     shadows: Vec<Vec<Option<u32>>>,
+    /// Each input's run lead (see `shadow_ops::shadow_run_lead`), before
+    /// the op ran.
+    leads: Vec<usize>,
+    /// The run of a wide value right after each byte range the op writes,
+    /// with where it sat before the write.
+    runs_after: Vec<crate::shadow_ops::RunAfterWrite>,
+    /// A STORE through a symbolic pointer, planned before the write.
+    store_plan: Option<crate::shadow_ops::SymbolicStorePlan>,
 }
 
 #[cfg(test)]
@@ -2227,6 +2693,205 @@ mod tests {
         emu.apply_symbolic_shadow_to_op(op, &snapshot);
     }
 
+    fn node_expr(emu: &Emulator, space: u64, at: u64) -> fission_solver::SymExpr {
+        let id = emu.state.get_shadow_memory(space, at).expect("shadow");
+        emu.solver.nodes().get(&id).expect("node").clone()
+    }
+
+    fn sat(
+        emu: &mut Emulator,
+        constraints: &[fission_solver::SymExpr],
+    ) -> fission_solver::SatResult {
+        emu.solver
+            .check_sat_with_oracle(None, constraints)
+            .expect("solver")
+    }
+
+    /// A STORE through a symbolic pointer, run in the interpreter's order
+    /// (snapshot, concrete write, shadow): off the concrete target the
+    /// memory keeps the byte that was there before the store.
+    #[test]
+    fn a_symbolic_pointer_store_keeps_the_old_byte_off_its_target() {
+        use fission_solver::{SatResult, SymExpr};
+        let mut emu = test_emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        emu.set_symbolic_address_policy(crate::core::SymbolicAddressPolicy::Concretize {
+            max_targets: 4,
+        });
+        let ram = emu.state.ram_space();
+        let reg = emu.state.register_space();
+        let base = 0x1000_0000u64;
+        emu.state.page_map.map_region(
+            base,
+            0x1000,
+            crate::pcode::page_map::prot::VALID | crate::pcode::page_map::prot::RW,
+            true,
+        );
+        emu.state.write_space(ram, base, &[0xAA, 0xBB]).unwrap();
+        let ptr_reg = 0x800u64;
+        emu.state
+            .write_space(reg, ptr_reg, &base.to_le_bytes())
+            .unwrap();
+        let p = emu.solver.register_var("p".to_string(), 64);
+        let p_expr = emu.solver.nodes().get(&p).unwrap().clone();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, ptr_reg + i, p);
+        }
+        let at = |addr: u64| SymExpr::new_eq(p_expr.clone(), SymExpr::new_const(addr, 64));
+        emu.solver
+            .try_assert(SymExpr::Or(Box::new(at(base)), Box::new(at(base + 1))))
+            .unwrap();
+        let op = PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::Store,
+            address: 0,
+            output: None,
+            inputs: vec![
+                constant(ram as i64, 8),
+                Varnode {
+                    space_id: reg,
+                    offset: ptr_reg,
+                    size: 8,
+                    is_constant: false,
+                    constant_val: 0,
+                },
+                constant(0x55, 1),
+            ],
+            asm_mnemonic: None,
+        };
+        step_symbolic(&mut emu, &op);
+        assert_eq!(emu.state.read_space(ram, base, 1).unwrap(), [0x55]);
+        let byte0 = node_expr(&emu, ram, base);
+        let byte1 = node_expr(&emu, ram, base + 1);
+        let is = |expr: &SymExpr, value: u64| {
+            SymExpr::new_eq(expr.clone(), SymExpr::new_const(value, 8))
+        };
+        // On the concrete target the stored byte; off it, the old 0xAA.
+        assert_eq!(
+            sat(
+                &mut emu,
+                &[
+                    at(base),
+                    SymExpr::new_neq(byte0.clone(), SymExpr::new_const(0x55, 8))
+                ]
+            ),
+            SatResult::Unsat
+        );
+        assert_eq!(
+            sat(&mut emu, &[at(base + 1), is(&byte0, 0x55)]),
+            SatResult::Unsat
+        );
+        assert_eq!(
+            sat(&mut emu, &[at(base + 1), is(&byte0, 0xAA)]),
+            SatResult::Sat
+        );
+        // The other target: the stored byte there, its old 0xBB otherwise.
+        assert_eq!(
+            sat(
+                &mut emu,
+                &[
+                    at(base + 1),
+                    SymExpr::new_neq(byte1.clone(), SymExpr::new_const(0x55, 8))
+                ]
+            ),
+            SatResult::Unsat
+        );
+        assert_eq!(
+            sat(
+                &mut emu,
+                &[
+                    at(base),
+                    SymExpr::new_neq(byte1, SymExpr::new_const(0xBB, 8))
+                ]
+            ),
+            SatResult::Unsat
+        );
+    }
+
+    /// SUBPIECE takes its slice of the input's expression and PIECE joins
+    /// two: neither copies a shadow byte that holds a whole wider value.
+    #[test]
+    fn subpiece_and_piece_build_the_slice_and_the_join() {
+        use fission_solver::{SatResult, SymExpr};
+        let mut emu = test_emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        let reg = emu.state.register_space();
+        let vn = |offset: u64, size: u32| Varnode {
+            space_id: reg,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let (wide, high, low, out) = (0x800u64, 0x810u64, 0x820u64, 0x830u64);
+
+        let x = emu.solver.register_var("x".to_string(), 64);
+        let x_expr = emu.solver.nodes().get(&x).unwrap().clone();
+        emu.state
+            .write_space(reg, wide, &0x1122_3344_5566_7788u64.to_le_bytes())
+            .unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, wide + i, x);
+        }
+        let subpiece = PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::SubPiece,
+            address: 0,
+            output: Some(vn(out, 4)),
+            inputs: vec![vn(wide, 8), constant(4, 4)],
+            asm_mnemonic: None,
+        };
+        step_symbolic(&mut emu, &subpiece);
+        let slice = node_expr(&emu, reg, out);
+        assert_eq!(slice.get_bit_width(), 32);
+        let x_is = SymExpr::new_eq(x_expr, SymExpr::new_const(0x1122_3344_5566_7788, 64));
+        assert_eq!(
+            sat(
+                &mut emu,
+                &[
+                    x_is,
+                    SymExpr::new_neq(slice, SymExpr::new_const(0x1122_3344, 32))
+                ]
+            ),
+            SatResult::Unsat
+        );
+
+        let y = emu.solver.register_var("y".to_string(), 32);
+        let y_expr = emu.solver.nodes().get(&y).unwrap().clone();
+        emu.state
+            .write_space(reg, high, &0x1234_5678u32.to_le_bytes())
+            .unwrap();
+        emu.state
+            .write_space(reg, low, &0xCAFE_BABEu32.to_le_bytes())
+            .unwrap();
+        for i in 0..4 {
+            emu.state.set_shadow_memory(reg, high + i, y);
+            emu.state.clear_shadow_memory(reg, low + i);
+        }
+        let piece = PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::Piece,
+            address: 0,
+            output: Some(vn(out, 8)),
+            inputs: vec![vn(high, 4), vn(low, 4)],
+            asm_mnemonic: None,
+        };
+        step_symbolic(&mut emu, &piece);
+        let joined = node_expr(&emu, reg, out);
+        assert_eq!(joined.get_bit_width(), 64);
+        let y_is = SymExpr::new_eq(y_expr, SymExpr::new_const(0x1234_5678, 32));
+        assert_eq!(
+            sat(
+                &mut emu,
+                &[
+                    y_is,
+                    SymExpr::new_neq(joined, SymExpr::new_const(0x1234_5678_CAFE_BABE, 64))
+                ]
+            ),
+            SatResult::Unsat
+        );
+    }
+
     #[test]
     fn boolean_pointer_and_float_ops_keep_a_symbolic_input_symbolic() {
         let mut emu = test_emulator();
@@ -2325,17 +2990,1269 @@ mod tests {
                 asm_mnemonic: None,
             };
             step_symbolic(&mut emu, &op);
+            let widened = emu
+                .state
+                .get_shadow_memory(reg, out)
+                .unwrap_or_else(|| panic!("{opcode:?}: the output lost the input's expression"));
             for i in 0..8 {
                 assert_eq!(
                     emu.state.get_shadow_memory(reg, out + i),
-                    Some(x),
+                    Some(widened),
                     "{opcode:?}: output byte {i} lost the input's expression"
                 );
             }
+            // The upper bytes are the extension, not repeats of the input.
+            let widened = emu.solver.nodes().get(&widened).unwrap().clone();
+            assert_eq!(widened.get_bit_width(), 64);
+            let x_expr = emu.solver.nodes().get(&x).unwrap().clone();
+            let expected = if opcode == PcodeOpcode::IntZExt {
+                0x0000_0000_8000_0001
+            } else {
+                0xFFFF_FFFF_8000_0001
+            };
+            assert_eq!(
+                emu.solver
+                    .check_sat_with_oracle(
+                        None,
+                        &[
+                            fission_solver::SymExpr::new_eq(
+                                x_expr,
+                                fission_solver::SymExpr::new_const(0x8000_0001, 32)
+                            ),
+                            fission_solver::SymExpr::new_neq(
+                                widened,
+                                fission_solver::SymExpr::new_const(expected, 64)
+                            ),
+                        ]
+                    )
+                    .unwrap(),
+                fission_solver::SatResult::Unsat,
+                "{opcode:?}"
+            );
             for i in 0..8 {
                 emu.state.clear_shadow_memory(reg, out + i);
             }
         }
+    }
+
+    /// The x86-64 shape of every 32-bit register write: ZEXT into the full
+    /// register, a spill to memory, a reload. The reloaded value is the
+    /// zero-extended input, not the input repeated in both halves.
+    #[test]
+    fn a_zero_extended_spill_reloads_as_the_extended_value() {
+        use fission_solver::{SatResult, SymExpr};
+        let mut emu = test_emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        let reg = emu.state.register_space();
+        let ram = emu.state.ram_space();
+        let base = 0x1000_0000u64;
+        emu.state.page_map.map_region(
+            base,
+            0x1000,
+            crate::pcode::page_map::prot::VALID | crate::pcode::page_map::prot::RW,
+            true,
+        );
+        let vn = |offset: u64, size: u32| Varnode {
+            space_id: reg,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let (eax, rax, rdx) = (0x900u64, 0x910u64, 0x920u64);
+        let x = emu.solver.register_var("x".to_string(), 32);
+        let x_expr = emu.solver.nodes().get(&x).unwrap().clone();
+        emu.state
+            .write_space(reg, eax, &1u32.to_le_bytes())
+            .unwrap();
+        for i in 0..4 {
+            emu.state.set_shadow_memory(reg, eax + i, x);
+        }
+        let op = |opcode, output, inputs| PcodeOp {
+            seq_num: 0,
+            opcode,
+            address: 0,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        };
+        step_symbolic(
+            &mut emu,
+            &op(PcodeOpcode::IntZExt, Some(vn(rax, 8)), vec![vn(eax, 4)]),
+        );
+        step_symbolic(
+            &mut emu,
+            &op(
+                PcodeOpcode::Store,
+                None,
+                vec![
+                    constant(ram as i64, 8),
+                    constant(base as i64, 8),
+                    vn(rax, 8),
+                ],
+            ),
+        );
+        step_symbolic(
+            &mut emu,
+            &op(
+                PcodeOpcode::Load,
+                Some(vn(rdx, 8)),
+                vec![constant(ram as i64, 8), constant(base as i64, 8)],
+            ),
+        );
+        let reloaded = node_expr(&emu, reg, rdx);
+        assert_eq!(reloaded.get_bit_width(), 64);
+        assert_eq!(
+            sat(
+                &mut emu,
+                &[
+                    SymExpr::new_eq(x_expr.clone(), SymExpr::new_const(1, 32)),
+                    SymExpr::new_neq(reloaded.clone(), SymExpr::new_const(1, 64)),
+                ]
+            ),
+            SatResult::Unsat
+        );
+        // Its low half alone, reloaded, is the input.
+        step_symbolic(
+            &mut emu,
+            &op(
+                PcodeOpcode::Load,
+                Some(vn(rdx, 4)),
+                vec![constant(ram as i64, 8), constant(base as i64, 8)],
+            ),
+        );
+        let low = node_expr(&emu, reg, rdx);
+        assert_eq!(
+            sat(
+                &mut emu,
+                &[
+                    SymExpr::new_eq(x_expr, SymExpr::new_const(0xDEAD_BEEF, 32)),
+                    SymExpr::new_neq(low, SymExpr::new_const(0xDEAD_BEEF, 32)),
+                ]
+            ),
+            SatResult::Unsat
+        );
+    }
+
+    /// SUBPIECE out of a register wider than eight bytes (`movq rax, xmm0`)
+    /// keeps its input symbolic.
+    #[test]
+    fn a_subpiece_of_a_vector_register_keeps_its_slice() {
+        use fission_solver::{SatResult, SymExpr};
+        let mut emu = test_emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        let reg = emu.state.register_space();
+        let vn = |offset: u64, size: u32| Varnode {
+            space_id: reg,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let (xmm, out) = (0xA00u64, 0xA40u64);
+        let x = emu.solver.register_var("x".to_string(), 64);
+        let x_expr = emu.solver.nodes().get(&x).unwrap().clone();
+        emu.state.write_space(reg, xmm, &[7; 16]).unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, xmm + i, x);
+        }
+        for i in 8..16 {
+            emu.state.clear_shadow_memory(reg, xmm + i);
+        }
+        step_symbolic(
+            &mut emu,
+            &PcodeOp {
+                seq_num: 0,
+                opcode: PcodeOpcode::SubPiece,
+                address: 0,
+                output: Some(vn(out, 8)),
+                inputs: vec![vn(xmm, 16), constant(0, 4)],
+                asm_mnemonic: None,
+            },
+        );
+        let slice = node_expr(&emu, reg, out);
+        assert_eq!(slice.get_bit_width(), 64);
+        assert_eq!(
+            sat(
+                &mut emu,
+                &[
+                    SymExpr::new_eq(x_expr, SymExpr::new_const(0x1234, 64)),
+                    SymExpr::new_neq(slice, SymExpr::new_const(0x1234, 64)),
+                ]
+            ),
+            SatResult::Unsat
+        );
+    }
+
+    /// `movzx eax, ah`: the output overlaps the bytes just before the input,
+    /// and the concrete write clears them. The input's place in RAX's run of
+    /// bytes is read before the step, so the slice is byte 1, not byte 0.
+    #[test]
+    fn a_zero_extension_of_ah_takes_byte_one_of_rax() {
+        use fission_solver::{SatResult, SymExpr};
+        let mut emu = test_emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        let reg = emu.state.register_space();
+        let vn = |offset: u64, size: u32| Varnode {
+            space_id: reg,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let rax = 0x900u64;
+        let x = emu.solver.register_var("x".to_string(), 64);
+        let x_expr = emu.solver.nodes().get(&x).unwrap().clone();
+        emu.state
+            .write_space(reg, rax, &0x1122_3344_5566_7788u64.to_le_bytes())
+            .unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, rax + i, x);
+        }
+        step_symbolic(
+            &mut emu,
+            &PcodeOp {
+                seq_num: 0,
+                opcode: PcodeOpcode::IntZExt,
+                address: 0,
+                output: Some(vn(rax, 4)),
+                inputs: vec![vn(rax + 1, 1)],
+                asm_mnemonic: None,
+            },
+        );
+        assert_eq!(emu.state.read_space(reg, rax, 4).unwrap(), [0x77, 0, 0, 0]);
+        let eax = node_expr(&emu, reg, rax);
+        assert_eq!(eax.get_bit_width(), 32);
+        assert_eq!(
+            sat(
+                &mut emu,
+                &[
+                    SymExpr::new_eq(x_expr, SymExpr::new_const(0x1122_3344_5566_7788, 64)),
+                    SymExpr::new_neq(eax, SymExpr::new_const(0x77, 32)),
+                ]
+            ),
+            SatResult::Unsat
+        );
+    }
+
+    /// A zero extension of a vector register (`vmovdqa xmm1, xmm0` writes
+    /// YMM1 as ZEXT of XMM0): every input byte keeps its own node and the
+    /// bytes above it are concrete.
+    #[test]
+    fn a_vector_zero_extension_keeps_every_input_byte() {
+        let mut emu = test_emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        let reg = emu.state.register_space();
+        let vn = |offset: u64, size: u32| Varnode {
+            space_id: reg,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let (xmm, ymm) = (0xA00u64, 0xA40u64);
+        let x = emu.solver.register_var("x".to_string(), 64);
+        let y = emu.solver.register_var("y".to_string(), 64);
+        emu.state.write_space(reg, xmm, &[7; 16]).unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, xmm + i, x);
+            emu.state.set_shadow_memory(reg, xmm + 8 + i, y);
+        }
+        for i in 0..32 {
+            emu.state.set_shadow_memory(reg, ymm + i, x);
+        }
+        step_symbolic(
+            &mut emu,
+            &PcodeOp {
+                seq_num: 0,
+                opcode: PcodeOpcode::IntZExt,
+                address: 0,
+                output: Some(vn(ymm, 32)),
+                inputs: vec![vn(xmm, 16)],
+                asm_mnemonic: None,
+            },
+        );
+        for i in 0..8 {
+            assert_eq!(
+                emu.state.get_shadow_memory(reg, ymm + i),
+                Some(x),
+                "byte {i}"
+            );
+            assert_eq!(
+                emu.state.get_shadow_memory(reg, ymm + 8 + i),
+                Some(y),
+                "byte {}",
+                8 + i
+            );
+        }
+        for i in 16..32 {
+            assert_eq!(emu.state.get_shadow_memory(reg, ymm + i), None, "byte {i}");
+        }
+    }
+
+    /// COPY gives each output byte its own source byte's node: a concrete
+    /// source byte stays concrete rather than taking byte 0's expression.
+    #[test]
+    fn a_copy_leaves_a_concrete_source_byte_concrete() {
+        let mut emu = test_emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        let reg = emu.state.register_space();
+        let vn = |offset: u64, size: u32| Varnode {
+            space_id: reg,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let (src, dst) = (0x900u64, 0x910u64);
+        let b = emu.solver.register_var("b".to_string(), 8);
+        emu.state
+            .write_space(reg, src, &0x0102_0304_0506_0708u64.to_le_bytes())
+            .unwrap();
+        emu.state.set_shadow_memory(reg, src, b);
+        step_symbolic(
+            &mut emu,
+            &PcodeOp {
+                seq_num: 0,
+                opcode: PcodeOpcode::Copy,
+                address: 0,
+                output: Some(vn(dst, 8)),
+                inputs: vec![vn(src, 8)],
+                asm_mnemonic: None,
+            },
+        );
+        assert_eq!(emu.state.get_shadow_memory(reg, dst), Some(b));
+        for i in 1..8 {
+            assert_eq!(emu.state.get_shadow_memory(reg, dst + i), None, "byte {i}");
+        }
+    }
+
+    /// A 16-byte LOAD (`movdqu xmm0, [mem]`) carries each memory byte's own
+    /// node, so a SUBPIECE of its high half is the second value, not the
+    /// first one's.
+    #[test]
+    fn a_vector_load_keeps_each_half() {
+        use fission_solver::{SatResult, SymExpr};
+        let mut emu = test_emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        let reg = emu.state.register_space();
+        let ram = emu.state.ram_space();
+        let base = 0x1000_0000u64;
+        emu.state.page_map.map_region(
+            base,
+            0x1000,
+            crate::pcode::page_map::prot::VALID | crate::pcode::page_map::prot::RW,
+            true,
+        );
+        let vn = |offset: u64, size: u32| Varnode {
+            space_id: reg,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let (xmm, out) = (0xA00u64, 0xA40u64);
+        let x = emu.solver.register_var("x".to_string(), 64);
+        let y = emu.solver.register_var("y".to_string(), 64);
+        let y_expr = emu.solver.nodes().get(&y).unwrap().clone();
+        emu.state.write_space(ram, base, &[3; 16]).unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(ram, base + i, x);
+            emu.state.set_shadow_memory(ram, base + 8 + i, y);
+        }
+        let op = |opcode, output, inputs| PcodeOp {
+            seq_num: 0,
+            opcode,
+            address: 0,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        };
+        step_symbolic(
+            &mut emu,
+            &op(
+                PcodeOpcode::Load,
+                Some(vn(xmm, 16)),
+                vec![constant(ram as i64, 8), constant(base as i64, 8)],
+            ),
+        );
+        for i in 0..8 {
+            assert_eq!(
+                emu.state.get_shadow_memory(reg, xmm + i),
+                Some(x),
+                "byte {i}"
+            );
+            assert_eq!(
+                emu.state.get_shadow_memory(reg, xmm + 8 + i),
+                Some(y),
+                "byte {}",
+                8 + i
+            );
+        }
+        step_symbolic(
+            &mut emu,
+            &op(
+                PcodeOpcode::SubPiece,
+                Some(vn(out, 8)),
+                vec![vn(xmm, 16), constant(8, 4)],
+            ),
+        );
+        let high = node_expr(&emu, reg, out);
+        assert_eq!(
+            sat(
+                &mut emu,
+                &[
+                    SymExpr::new_eq(y_expr, SymExpr::new_const(0xCAFE, 64)),
+                    SymExpr::new_neq(high, SymExpr::new_const(0xCAFE, 64)),
+                ]
+            ),
+            SatResult::Unsat
+        );
+    }
+
+    /// A register space, a mapped RAM page at `0x1000_0000`, and a 64-bit
+    /// symbol `x`, for the run-position tests below.
+    fn run_setup() -> (Emulator, u64, u64, u32, fission_solver::SymExpr) {
+        let mut emu = test_emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        let reg = emu.state.register_space();
+        let ram = emu.state.ram_space();
+        emu.state.page_map.map_region(
+            0x1000_0000,
+            0x1000,
+            crate::pcode::page_map::prot::VALID | crate::pcode::page_map::prot::RW,
+            true,
+        );
+        let x = emu.solver.register_var("x".to_string(), 64);
+        let x_expr = emu.solver.nodes().get(&x).unwrap().clone();
+        (emu, reg, ram, x, x_expr)
+    }
+
+    fn run_op(opcode: PcodeOpcode, output: Option<Varnode>, inputs: Vec<Varnode>) -> PcodeOp {
+        PcodeOp {
+            seq_num: 0,
+            opcode,
+            address: 0,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    }
+
+    fn run_vn(space_id: u64, offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    const RUN_X: u64 = 0x1122_3344_5566_7788;
+
+    /// With `x == RUN_X`, the shadow at `space:at` is the concrete value
+    /// there (`size` bytes, little-endian), and nothing else.
+    fn shadow_is_concrete(
+        emu: &mut Emulator,
+        x_expr: &fission_solver::SymExpr,
+        space: u64,
+        at: u64,
+        size: usize,
+    ) -> bool {
+        use fission_solver::{SatResult, SymExpr};
+        let bytes = emu.state.read_space(space, at, size).unwrap();
+        let concrete = SymExpr::new_bv_from_le_bytes(&bytes, (size * 8) as u32).unwrap();
+        let shadow = node_expr(emu, space, at);
+        let width = shadow.get_bit_width();
+        assert_eq!(width as usize, size * 8, "shadow width");
+        // It still depends on `x` (a constant would pass the check below).
+        let depends =
+            sat(emu, &[SymExpr::new_neq(shadow.clone(), concrete.clone())]) == SatResult::Sat;
+        depends
+            && sat(
+                emu,
+                &[
+                    SymExpr::new_eq(x_expr.clone(), SymExpr::new_const(RUN_X, 64)),
+                    SymExpr::new_neq(shadow, concrete),
+                ],
+            ) == SatResult::Unsat
+    }
+
+    /// `mov cl, ah` then `movzx edx, cl`: CL holds byte 1 of RAX, so EDX is
+    /// 0x77, not AL's 0x88.
+    #[test]
+    fn a_copy_of_ah_carries_byte_one() {
+        let (mut emu, reg, _ram, x, x_expr) = run_setup();
+        let (rax, rcx, rdx) = (0x900u64, 0x920u64, 0x940u64);
+        emu.state
+            .write_space(reg, rax, &RUN_X.to_le_bytes())
+            .unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, rax + i, x);
+        }
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::Copy,
+                Some(run_vn(reg, rcx, 1)),
+                vec![run_vn(reg, rax + 1, 1)],
+            ),
+        );
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::IntZExt,
+                Some(run_vn(reg, rdx, 4)),
+                vec![run_vn(reg, rcx, 1)],
+            ),
+        );
+        assert_eq!(emu.state.read_space(reg, rdx, 4).unwrap(), [0x77, 0, 0, 0]);
+        assert!(shadow_is_concrete(&mut emu, &x_expr, reg, rdx, 4));
+    }
+
+    /// `mov [m], ah` then `movzx edx, byte [m]`: the stored byte is byte 1
+    /// of RAX.
+    #[test]
+    fn a_store_of_ah_carries_byte_one() {
+        let (mut emu, reg, ram, x, x_expr) = run_setup();
+        let (rax, rdx, m) = (0x900u64, 0x940u64, 0x1000_0010u64);
+        emu.state
+            .write_space(reg, rax, &RUN_X.to_le_bytes())
+            .unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, rax + i, x);
+        }
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::Store,
+                None,
+                vec![
+                    constant(ram as i64, 8),
+                    constant(m as i64, 8),
+                    run_vn(reg, rax + 1, 1),
+                ],
+            ),
+        );
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::Load,
+                Some(run_vn(reg, rdx, 1)),
+                vec![constant(ram as i64, 8), constant(m as i64, 8)],
+            ),
+        );
+        assert_eq!(emu.state.read_space(reg, rdx, 1).unwrap(), [0x77]);
+        assert!(shadow_is_concrete(&mut emu, &x_expr, reg, rdx, 1));
+    }
+
+    /// A 16-byte LOAD that starts four bytes into an 8-byte value
+    /// (`movdqu xmm0, [m+4]`): its low four bytes are the value's high half.
+    #[test]
+    fn a_vector_load_from_the_middle_of_a_value_takes_its_slice() {
+        let (mut emu, reg, ram, x, x_expr) = run_setup();
+        let (xmm, out, m) = (0xA00u64, 0xA80u64, 0x1000_0010u64);
+        emu.state.write_space(ram, m, &RUN_X.to_le_bytes()).unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(ram, m + i, x);
+        }
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::Load,
+                Some(run_vn(reg, xmm, 16)),
+                vec![constant(ram as i64, 8), constant((m + 4) as i64, 8)],
+            ),
+        );
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::SubPiece,
+                Some(run_vn(reg, out, 4)),
+                vec![run_vn(reg, xmm, 16), constant(0, 4)],
+            ),
+        );
+        assert_eq!(
+            emu.state.read_space(reg, out, 4).unwrap(),
+            0x1122_3344u32.to_le_bytes()
+        );
+        assert!(shadow_is_concrete(&mut emu, &x_expr, reg, out, 4));
+    }
+
+    /// A vector ZEXT whose input starts four bytes into a value: the
+    /// output's low bytes are the value's high half.
+    #[test]
+    fn a_vector_zero_extension_from_the_middle_of_a_value_takes_its_slice() {
+        let (mut emu, reg, _ram, x, x_expr) = run_setup();
+        let (xmm, ymm, out) = (0xA00u64, 0xA40u64, 0xA80u64);
+        emu.state
+            .write_space(reg, xmm - 4, &RUN_X.to_le_bytes())
+            .unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, xmm - 4 + i, x);
+        }
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::IntZExt,
+                Some(run_vn(reg, ymm, 32)),
+                vec![run_vn(reg, xmm, 16)],
+            ),
+        );
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::SubPiece,
+                Some(run_vn(reg, out, 4)),
+                vec![run_vn(reg, ymm, 32), constant(0, 4)],
+            ),
+        );
+        assert_eq!(
+            emu.state.read_space(reg, out, 4).unwrap(),
+            0x1122_3344u32.to_le_bytes()
+        );
+        assert!(shadow_is_concrete(&mut emu, &x_expr, reg, out, 4));
+    }
+
+    /// `mov [m], rax; mov [m+4], rax; mov rdx, [m]` and the same two stores
+    /// the other way round: the second store must not join the first one's
+    /// bytes into one run of the value.
+    #[test]
+    fn overlapping_stores_of_one_value_reload_as_written() {
+        for offsets in [[0u64, 4], [4, 0]] {
+            let (mut emu, reg, ram, x, x_expr) = run_setup();
+            let (rax, rdx, m) = (0x900u64, 0x940u64, 0x1000_0010u64);
+            emu.state
+                .write_space(reg, rax, &RUN_X.to_le_bytes())
+                .unwrap();
+            for i in 0..8 {
+                emu.state.set_shadow_memory(reg, rax + i, x);
+            }
+            for off in offsets {
+                step_symbolic(
+                    &mut emu,
+                    &run_op(
+                        PcodeOpcode::Store,
+                        None,
+                        vec![
+                            constant(ram as i64, 8),
+                            constant((m + off) as i64, 8),
+                            run_vn(reg, rax, 8),
+                        ],
+                    ),
+                );
+            }
+            for at in [0u64, 4, 8] {
+                step_symbolic(
+                    &mut emu,
+                    &run_op(
+                        PcodeOpcode::Load,
+                        Some(run_vn(reg, rdx, 4)),
+                        vec![constant(ram as i64, 8), constant((m + at) as i64, 8)],
+                    ),
+                );
+                assert!(
+                    shadow_is_concrete(&mut emu, &x_expr, reg, rdx, 4),
+                    "stores at {offsets:?}, load at m+{at}"
+                );
+            }
+        }
+    }
+
+    /// `mov [m+8], rax; mov [m+4], eax`: the second store's bytes end
+    /// right where the first value starts, and the first value is still
+    /// read from its own start.
+    #[test]
+    fn a_store_ending_at_a_copy_of_its_value_does_not_join_it() {
+        let (mut emu, reg, ram, x, x_expr) = run_setup();
+        let (rax, rdx, m) = (0x900u64, 0x940u64, 0x1000_0010u64);
+        emu.state
+            .write_space(reg, rax, &RUN_X.to_le_bytes())
+            .unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, rax + i, x);
+        }
+        for (off, size) in [(8u64, 8u32), (4, 4)] {
+            step_symbolic(
+                &mut emu,
+                &run_op(
+                    PcodeOpcode::Store,
+                    None,
+                    vec![
+                        constant(ram as i64, 8),
+                        constant((m + off) as i64, 8),
+                        run_vn(reg, rax, size),
+                    ],
+                ),
+            );
+        }
+        for at in [4u64, 8, 12] {
+            step_symbolic(
+                &mut emu,
+                &run_op(
+                    PcodeOpcode::Load,
+                    Some(run_vn(reg, rdx, 4)),
+                    vec![constant(ram as i64, 8), constant((m + at) as i64, 8)],
+                ),
+            );
+            assert!(
+                shadow_is_concrete(&mut emu, &x_expr, reg, rdx, 4),
+                "load at m+{at}"
+            );
+        }
+    }
+
+    /// `mov rcx, rax` and `mov rax, rcx`, with the two registers next to
+    /// each other as in the x86-64 register file: the bytes land in phase,
+    /// so both registers keep the value's whole node.
+    #[test]
+    fn aligned_register_moves_keep_the_whole_value() {
+        for (src, dst) in [(0x900u64, 0x908u64), (0x908, 0x900)] {
+            let (mut emu, reg, _ram, x, _x_expr) = run_setup();
+            emu.state
+                .write_space(reg, src, &RUN_X.to_le_bytes())
+                .unwrap();
+            for i in 0..8 {
+                emu.state.set_shadow_memory(reg, src + i, x);
+            }
+            step_symbolic(
+                &mut emu,
+                &run_op(
+                    PcodeOpcode::Copy,
+                    Some(run_vn(reg, dst, 8)),
+                    vec![run_vn(reg, src, 8)],
+                ),
+            );
+            for at in [src, dst] {
+                for i in 0..8 {
+                    assert_eq!(
+                        emu.state.get_shadow_memory(reg, at + i),
+                        Some(x),
+                        "{src:#x} -> {dst:#x}: byte {i} at {at:#x}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A STORE through a symbolic pointer models every target whether the
+    /// pointer register holds the pointer's node (`mov rcx, rax` first) or
+    /// its eight byte slices.
+    #[test]
+    fn a_symbolic_store_takes_the_pointers_whole_value() {
+        use fission_solver::{SatResult, SymExpr};
+        for sliced in [false, true] {
+            let (mut emu, reg, ram, _x, _x_expr) = run_setup();
+            emu.set_symbolic_address_policy(crate::core::SymbolicAddressPolicy::Concretize {
+                max_targets: 4,
+            });
+            let base = 0x1000_0010u64;
+            emu.state.write_space(ram, base, &[0xAA]).unwrap();
+            emu.state.write_space(ram, base + 0x100, &[0xBB]).unwrap();
+            let p = emu.solver.register_var("p".to_string(), 64);
+            let p_expr = emu.solver.nodes().get(&p).unwrap().clone();
+            let at = |addr: u64| SymExpr::new_eq(p_expr.clone(), SymExpr::new_const(addr, 64));
+            emu.solver
+                .try_assert(SymExpr::Or(Box::new(at(base)), Box::new(at(base + 0x100))))
+                .unwrap();
+            let (rax, rcx) = (0x900u64, 0x908u64);
+            emu.state
+                .write_space(reg, rax, &base.to_le_bytes())
+                .unwrap();
+            for i in 0..8 {
+                let node = if sliced {
+                    emu.solver.register_node(SymExpr::Extract {
+                        expr: Box::new(p_expr.clone()),
+                        lsb: (i * 8) as u32,
+                        size: 8,
+                    })
+                } else {
+                    p
+                };
+                emu.state.set_shadow_memory(reg, rax + i, node);
+            }
+            step_symbolic(
+                &mut emu,
+                &run_op(
+                    PcodeOpcode::Copy,
+                    Some(run_vn(reg, rcx, 8)),
+                    vec![run_vn(reg, rax, 8)],
+                ),
+            );
+            step_symbolic(
+                &mut emu,
+                &run_op(
+                    PcodeOpcode::Store,
+                    None,
+                    vec![
+                        constant(ram as i64, 8),
+                        run_vn(reg, rcx, 8),
+                        constant(0x55, 1),
+                    ],
+                ),
+            );
+            let here = node_expr(&emu, ram, base);
+            assert_eq!(
+                sat(
+                    &mut emu,
+                    &[
+                        at(base + 0x100),
+                        SymExpr::new_neq(here, SymExpr::new_const(0xAA, 8))
+                    ]
+                ),
+                SatResult::Unsat,
+                "sliced={sliced}: off its target the byte keeps 0xAA"
+            );
+            let there = node_expr(&emu, ram, base + 0x100);
+            assert_eq!(
+                sat(
+                    &mut emu,
+                    &[
+                        at(base + 0x100),
+                        SymExpr::new_neq(there, SymExpr::new_const(0x55, 8))
+                    ]
+                ),
+                SatResult::Unsat,
+                "sliced={sliced}: the other target takes the store"
+            );
+        }
+    }
+
+    /// A 4-byte copy of a value's low half, then an 8-byte LOAD of the
+    /// value right after it: the loaded value keeps its own place.
+    #[test]
+    fn a_load_next_to_part_of_its_value_keeps_its_place() {
+        let (mut emu, reg, ram, x, x_expr) = run_setup();
+        let (rax, low, loaded, out, m) = (0x900u64, 0xB00u64, 0xB04u64, 0xC00u64, 0x1000_0020u64);
+        emu.state
+            .write_space(reg, rax, &RUN_X.to_le_bytes())
+            .unwrap();
+        emu.state.write_space(ram, m, &RUN_X.to_le_bytes()).unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, rax + i, x);
+            emu.state.set_shadow_memory(ram, m + i, x);
+        }
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::Copy,
+                Some(run_vn(reg, low, 4)),
+                vec![run_vn(reg, rax, 4)],
+            ),
+        );
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::Load,
+                Some(run_vn(reg, loaded, 8)),
+                vec![constant(ram as i64, 8), constant(m as i64, 8)],
+            ),
+        );
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::SubPiece,
+                Some(run_vn(reg, out, 4)),
+                vec![run_vn(reg, loaded, 8), constant(0, 4)],
+            ),
+        );
+        assert!(shadow_is_concrete(&mut emu, &x_expr, reg, out, 4));
+        // The copied half still reads as the value's low half.
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::SubPiece,
+                Some(run_vn(reg, out, 4)),
+                vec![run_vn(reg, low, 4), constant(0, 4)],
+            ),
+        );
+        assert!(shadow_is_concrete(&mut emu, &x_expr, reg, out, 4));
+    }
+
+    /// Ten 8-byte stores of one value in a row (`rep stosq`), and eight
+    /// in a row then one just before them: each lands in phase with its
+    /// neighbour, but a run is counted back only so far, so every part of
+    /// the block still reads as the value's own bytes.
+    #[test]
+    fn a_long_block_of_one_value_reads_back_everywhere() {
+        for order in [
+            (0..10u64).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 0],
+        ] {
+            a_block_of_one_value_reads_back(&order);
+        }
+    }
+
+    fn a_block_of_one_value_reads_back(order: &[u64]) {
+        let (mut emu, reg, ram, x, x_expr) = run_setup();
+        let (rax, rdx, m) = (0x900u64, 0x940u64, 0x1000_0100u64);
+        emu.state
+            .write_space(reg, rax, &RUN_X.to_le_bytes())
+            .unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, rax + i, x);
+        }
+        let end = 8 * (order.iter().max().unwrap() + 1);
+        for &k in order {
+            step_symbolic(
+                &mut emu,
+                &run_op(
+                    PcodeOpcode::Store,
+                    None,
+                    vec![
+                        constant(ram as i64, 8),
+                        constant((m + 8 * k) as i64, 8),
+                        run_vn(reg, rax, 8),
+                    ],
+                ),
+            );
+        }
+        for at in (0..end).step_by(4) {
+            step_symbolic(
+                &mut emu,
+                &run_op(
+                    PcodeOpcode::Load,
+                    Some(run_vn(reg, rdx, 4)),
+                    vec![constant(ram as i64, 8), constant((m + at) as i64, 8)],
+                ),
+            );
+            assert!(
+                shadow_is_concrete(&mut emu, &x_expr, reg, rdx, 4),
+                "stores {order:?}, load at m+{at}"
+            );
+        }
+    }
+
+    /// A LOAD through a pointer held as its eight byte slices reads every
+    /// target, not only the one byte 0 alone can name.
+    #[test]
+    fn a_symbolic_load_takes_the_pointers_whole_value() {
+        use fission_solver::{SatResult, SymExpr};
+        let (mut emu, reg, ram, _x, _x_expr) = run_setup();
+        emu.set_symbolic_address_policy(crate::core::SymbolicAddressPolicy::Concretize {
+            max_targets: 4,
+        });
+        let base = 0x1000_0010u64;
+        emu.state.write_space(ram, base, &[0xAA]).unwrap();
+        emu.state.write_space(ram, base + 0x100, &[0xBB]).unwrap();
+        let p = emu.solver.register_var("p".to_string(), 64);
+        let p_expr = emu.solver.nodes().get(&p).unwrap().clone();
+        let at = |addr: u64| SymExpr::new_eq(p_expr.clone(), SymExpr::new_const(addr, 64));
+        emu.solver
+            .try_assert(SymExpr::Or(Box::new(at(base)), Box::new(at(base + 0x100))))
+            .unwrap();
+        let (rax, rdx) = (0x900u64, 0x940u64);
+        emu.state
+            .write_space(reg, rax, &base.to_le_bytes())
+            .unwrap();
+        for i in 0..8 {
+            let slice = emu.solver.register_node(SymExpr::Extract {
+                expr: Box::new(p_expr.clone()),
+                lsb: (i * 8) as u32,
+                size: 8,
+            });
+            emu.state.set_shadow_memory(reg, rax + i, slice);
+        }
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::Load,
+                Some(run_vn(reg, rdx, 1)),
+                vec![constant(ram as i64, 8), run_vn(reg, rax, 8)],
+            ),
+        );
+        assert_eq!(emu.state.read_space(reg, rdx, 1).unwrap(), [0xAA]);
+        let loaded = node_expr(&emu, reg, rdx);
+        assert_eq!(
+            sat(
+                &mut emu,
+                &[
+                    at(base + 0x100),
+                    SymExpr::new_neq(loaded, SymExpr::new_const(0xBB, 8))
+                ]
+            ),
+            SatResult::Unsat
+        );
+    }
+
+    /// A binary op reads each operand's whole value from its bytes: here RAX
+    /// holds its value as eight byte slices, so byte 0's node alone is only
+    /// the low byte.
+    #[test]
+    fn a_binop_on_a_value_held_as_slices_reads_the_whole_value() {
+        use fission_solver::SymExpr;
+        let (mut emu, reg, _ram, _x, x_expr) = run_setup();
+        let (rax, rcx) = (0x900u64, 0x920u64);
+        emu.state
+            .write_space(reg, rax, &RUN_X.to_le_bytes())
+            .unwrap();
+        for i in 0..8 {
+            let slice = emu.solver.register_node(SymExpr::Extract {
+                expr: Box::new(x_expr.clone()),
+                lsb: (i * 8) as u32,
+                size: 8,
+            });
+            emu.state.set_shadow_memory(reg, rax + i, slice);
+        }
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::IntAdd,
+                Some(run_vn(reg, rcx, 8)),
+                vec![run_vn(reg, rax, 8), constant(1, 8)],
+            ),
+        );
+        assert_eq!(
+            emu.state.read_space(reg, rcx, 8).unwrap(),
+            (RUN_X + 1).to_le_bytes()
+        );
+        assert!(shadow_is_concrete(&mut emu, &x_expr, reg, rcx, 8));
+        // A unary op the same way (`neg rax`).
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::Int2Comp,
+                Some(run_vn(reg, rcx, 8)),
+                vec![run_vn(reg, rax, 8)],
+            ),
+        );
+        assert_eq!(
+            emu.state.read_space(reg, rcx, 8).unwrap(),
+            RUN_X.wrapping_neg().to_le_bytes()
+        );
+        assert!(shadow_is_concrete(&mut emu, &x_expr, reg, rcx, 8));
+    }
+
+    /// `mov al, bl` then `add rax, 1`: RAX is BL's byte under the rest of
+    /// the old RAX, not BL's whole register; and a register whose byte 0
+    /// is concrete (`mov al, 5`) still adds its symbolic upper bytes.
+    #[test]
+    fn a_binop_on_a_partly_overwritten_register_reads_each_byte() {
+        use fission_solver::{SatResult, SymExpr};
+        let (mut emu, reg, _ram, x, x_expr) = run_setup();
+        let (rax, rbx, rcx) = (0x900u64, 0x918u64, 0x930u64);
+        let y = emu.solver.register_var("y".to_string(), 64);
+        let y_expr = emu.solver.nodes().get(&y).unwrap().clone();
+        let y_val = 0x0102_0304_0506_0708u64;
+        emu.state
+            .write_space(reg, rax, &y_val.to_le_bytes())
+            .unwrap();
+        emu.state
+            .write_space(reg, rbx, &RUN_X.to_le_bytes())
+            .unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, rax + i, y);
+            emu.state.set_shadow_memory(reg, rbx + i, x);
+        }
+        let add_one = run_op(
+            PcodeOpcode::IntAdd,
+            Some(run_vn(reg, rcx, 8)),
+            vec![run_vn(reg, rax, 8), constant(1, 8)],
+        );
+        let agrees = |emu: &mut Emulator| {
+            let concrete = u64::from_le_bytes(
+                emu.state
+                    .read_space(reg, rcx, 8)
+                    .unwrap()
+                    .try_into()
+                    .unwrap(),
+            );
+            let shadow = node_expr(emu, reg, rcx);
+            sat(
+                emu,
+                &[
+                    SymExpr::new_eq(x_expr.clone(), SymExpr::new_const(RUN_X, 64)),
+                    SymExpr::new_eq(y_expr.clone(), SymExpr::new_const(y_val, 64)),
+                    SymExpr::new_neq(shadow, SymExpr::new_const(concrete, 64)),
+                ],
+            ) == SatResult::Unsat
+        };
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::Copy,
+                Some(run_vn(reg, rax, 1)),
+                vec![run_vn(reg, rbx, 1)],
+            ),
+        );
+        step_symbolic(&mut emu, &add_one);
+        assert_eq!(
+            emu.state.read_space(reg, rcx, 8).unwrap(),
+            ((y_val & !0xFF) + 0x89).to_le_bytes()
+        );
+        assert!(agrees(&mut emu), "after mov al, bl");
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::Copy,
+                Some(run_vn(reg, rax, 1)),
+                vec![constant(5, 1)],
+            ),
+        );
+        step_symbolic(&mut emu, &add_one);
+        assert!(
+            emu.state.get_shadow_memory(reg, rcx).is_some(),
+            "the upper bytes are still symbolic"
+        );
+        assert!(agrees(&mut emu), "after mov al, 5");
+    }
+
+    /// `div rcx`: x86 divides the 16-byte RDX:RAX, so the p-code's operands
+    /// are sixteen bytes wide. The quotient's expression is the 128-bit
+    /// division, exact for the concrete run.
+    #[test]
+    fn a_sixteen_byte_division_is_exact() {
+        let (mut emu, reg, _ram, x, x_expr) = run_setup();
+        let (dividend, divisor, quotient) = (0xA00u64, 0xA20u64, 0xA40u64);
+        // RDX:RAX = 3:x, divided by 0x1_0000_0001.
+        let mut high = RUN_X.to_le_bytes().to_vec();
+        high.extend_from_slice(&3u64.to_le_bytes());
+        emu.state.write_space(reg, dividend, &high).unwrap();
+        let mut d = 0x1_0000_0001u64.to_le_bytes().to_vec();
+        d.extend_from_slice(&[0; 8]);
+        emu.state.write_space(reg, divisor, &d).unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, dividend + i, x);
+        }
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::IntDiv,
+                Some(run_vn(reg, quotient, 16)),
+                vec![run_vn(reg, dividend, 16), run_vn(reg, divisor, 16)],
+            ),
+        );
+        let want = ((3u128 << 64) | u128::from(RUN_X)) / 0x1_0000_0001u128;
+        assert_eq!(
+            emu.state.read_space(reg, quotient, 16).unwrap(),
+            want.to_le_bytes()
+        );
+        assert!(shadow_is_concrete(&mut emu, &x_expr, reg, quotient, 16));
+    }
+
+    /// `pxor xmm1, xmm0` with XMM0 symbolic: the output overwrites XMM1, the
+    /// concrete operand, which is still read as it was before the op.
+    #[test]
+    fn a_vector_binop_reads_the_operand_it_overwrites() {
+        let (mut emu, reg, _ram, x, x_expr) = run_setup();
+        let (xmm0, xmm1) = (0xA00u64, 0xA20u64);
+        let mut low = RUN_X.to_le_bytes().to_vec();
+        low.extend_from_slice(&[3; 8]);
+        emu.state.write_space(reg, xmm0, &low).unwrap();
+        emu.state.write_space(reg, xmm1, &[5; 16]).unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, xmm0 + i, x);
+        }
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::IntXor,
+                Some(run_vn(reg, xmm1, 16)),
+                vec![run_vn(reg, xmm1, 16), run_vn(reg, xmm0, 16)],
+            ),
+        );
+        assert!(shadow_is_concrete(&mut emu, &x_expr, reg, xmm1, 16));
+    }
+
+    /// An x87 add on 10-byte floats has no expression here (floats are
+    /// modelled at 4 and 8 bytes): its output is concrete and the
+    /// truncation counted, not an 8-byte float on ten bytes.
+    #[test]
+    fn a_ten_byte_float_binop_is_left_concrete_and_counted() {
+        let (mut emu, reg, _ram, x, _x_expr) = run_setup();
+        let (st0, st1, out) = (0xA00u64, 0xA20u64, 0xA40u64);
+        emu.state.write_space(reg, st0, &[0; 10]).unwrap();
+        emu.state.write_space(reg, st1, &[0; 10]).unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, st0 + i, x);
+        }
+        for i in 0..10 {
+            emu.state.set_shadow_memory(reg, out + i, x);
+        }
+        let before = emu.metrics.shadow_width_truncations;
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::FloatAdd,
+                Some(run_vn(reg, out, 10)),
+                vec![run_vn(reg, st0, 10), run_vn(reg, st1, 10)],
+            ),
+        );
+        for i in 0..10 {
+            assert_eq!(emu.state.get_shadow_memory(reg, out + i), None, "byte {i}");
+        }
+        assert!(emu.metrics.shadow_width_truncations > before);
+    }
+
+    /// A unary float op on a 10-byte x87 value, and a cast that writes one
+    /// (`fild`), have no expression here: the output is concrete and the
+    /// truncation counted, not a 64-bit float on ten bytes.
+    #[test]
+    fn a_ten_byte_float_unop_or_cast_is_left_concrete_and_counted() {
+        let (mut emu, reg, _ram, x, _x_expr) = run_setup();
+        let (src, out) = (0xA00u64, 0xA40u64);
+        emu.state.write_space(reg, src, &[0; 10]).unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, src + i, x);
+        }
+        for (opcode, in_size) in [
+            (PcodeOpcode::FloatNeg, 10),
+            (PcodeOpcode::FloatInt2Float, 8),
+        ] {
+            for i in 0..10 {
+                emu.state.set_shadow_memory(reg, out + i, x);
+            }
+            let before = emu.metrics.shadow_width_truncations;
+            step_symbolic(
+                &mut emu,
+                &run_op(
+                    opcode,
+                    Some(run_vn(reg, out, 10)),
+                    vec![run_vn(reg, src, in_size)],
+                ),
+            );
+            for i in 0..10 {
+                assert_eq!(
+                    emu.state.get_shadow_memory(reg, out + i),
+                    None,
+                    "{opcode:?} byte {i}"
+                );
+            }
+            assert!(emu.metrics.shadow_width_truncations > before, "{opcode:?}");
+        }
+    }
+
+    /// `mov al, 5` then `movzx eax, ah`: AH is still byte 1 of the old RAX
+    /// after a write to the byte before it.
+    #[test]
+    fn a_write_to_al_leaves_ah_its_own_byte() {
+        let (mut emu, reg, _ram, x, x_expr) = run_setup();
+        let (rax, rdx) = (0x900u64, 0x940u64);
+        emu.state
+            .write_space(reg, rax, &RUN_X.to_le_bytes())
+            .unwrap();
+        for i in 0..8 {
+            emu.state.set_shadow_memory(reg, rax + i, x);
+        }
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::Copy,
+                Some(run_vn(reg, rax, 1)),
+                vec![constant(5, 1)],
+            ),
+        );
+        step_symbolic(
+            &mut emu,
+            &run_op(
+                PcodeOpcode::IntZExt,
+                Some(run_vn(reg, rdx, 4)),
+                vec![run_vn(reg, rax + 1, 1)],
+            ),
+        );
+        assert_eq!(emu.state.read_space(reg, rdx, 4).unwrap(), [0x77, 0, 0, 0]);
+        assert!(shadow_is_concrete(&mut emu, &x_expr, reg, rdx, 4));
     }
 
     /// Every opcode `CompactOp::of` accepts has a closure, so no compact op
