@@ -40,8 +40,8 @@ on the host emulator), so a count is events over all replays, not distinct sites
 | What was dropped | Runs where seen | Which runs |
 |---|---:|---|
 | operand of an **answered** userop (`pshufb`, `pmaddubsw`, `pmulld`, `psadbw`, `pmovzxbw`) | 6 of 6 | the SSE probe that only uses answered userops, both modes |
-| operand of an **unanswered** userop (`pcmpistri`) | 6 of 6 | the two probes that use it: `sym` stops with `run_error`, `taint` exits 1 with `unanswered userop` (fail-closed, as P0-2a intends) |
-| syscall ABI registers, all `exit` / `exit_group` (`nr=60`, `nr=231`) | 13 of 62 completed runs | exit status derived from the input; the syscall never returns |
+| operand of an **unanswered** userop (`pcmpistri`) | 6 of 6 completed (the `sym` runs) | the two probes that use it: `sym` stops with `reasons: run_error`; the 6 `taint` runs exit 1 with `unanswered userop` before any report (fail-closed, as P0-2a intends) |
+| syscall ABI registers, all `exit` / `exit_group` (`nr=60`, `nr=231`) | 14 of 62 completed runs | exit status derived from the input; the syscall never returns |
 | anything else | 0 | every other fixture and probe |
 
 62 of 74 runs completed. Of the 12 that did not, 6 are the intended `Fail` stops above and **6 are
@@ -81,7 +81,7 @@ userops; it is why the comparison is a pair and not an absolute.)
 ## What this says about the options
 
 - **Fail on every counted drop is wrong as stated.** The only drops in ordinary programs are on
-  `exit`/`exit_group` registers (13 runs), which lose nothing; failing there would stop any program
+  `exit`/`exit_group` registers (14 runs), which lose nothing; failing there would stop any program
   whose exit status depends on its input. A refinement is needed: ignore a supervisor call that
   does not return, and judge the rest per syscall.
 - **For a userop operand the loss is real and invisible.** An answered userop with a symbolic
