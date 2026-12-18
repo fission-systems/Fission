@@ -1548,6 +1548,12 @@ impl Emulator {
 
     /// Count a `CALLOTHER` that ran with a symbolic or tainted argument: no shadow model connects
     /// its result to its arguments, so that dependency is gone from here on. Count only.
+    ///
+    /// Two sources are counted under separate keys. The operands the op names are counted under the
+    /// userop's name. A supervisor call (`syscall`, `svc`, ...) names none: its arguments are
+    /// registers the p-code never mentions, so those are counted under `"<name> [registers] nr=<number>"` when
+    /// any register of the syscall ABI (number and six arguments) carries a shadow, with the raw
+    /// syscall number appended. That one is an upper bound: the handler may use fewer than six.
     fn note_callother_shadow_dependency(
         &mut self,
         op: &fission_pcode_ir::ir::PcodeOp,
@@ -1555,18 +1561,37 @@ impl Emulator {
         taint: Option<&crate::core::TaintOpSnapshot>,
     ) {
         let arguments: Vec<usize> = (1..op.inputs.len()).collect();
-        let carried = symbolic.is_some_and(|s| self.snapshot_any_symbolic(s, &arguments))
+        let named_operands = symbolic.is_some_and(|s| self.snapshot_any_symbolic(s, &arguments))
             || taint.is_some_and(|t| t.any_argument_tainted());
-        if !carried {
-            return;
-        }
         let id = op.inputs.first().map_or(0, |vn| vn.constant_val as u32);
         let name = self
             .userop_map
             .get(&id)
             .cloned()
             .unwrap_or_else(|| format!("userop_{id}"));
-        self.metrics.note_shadow_dependency_dropped(&name);
+        if named_operands {
+            self.metrics.note_shadow_dependency_dropped(&name);
+        }
+        if crate::os::env::is_syscall_userop(&name) && self.syscall_registers_shadowed() {
+            let number = self.raw_syscall_number();
+            self.metrics
+                .note_shadow_dependency_dropped(&format!("{name} [registers] nr={number}"));
+        }
+    }
+
+    /// Whether any register of the syscall ABI holds a shadowed byte.
+    fn syscall_registers_shadowed(&mut self) -> bool {
+        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
+        std::iter::once(abi.number)
+            .chain(abi.args.iter().copied())
+            .any(|register| {
+                self.register_location(register)
+                    .map(|(space, offset, size)| {
+                        (0..u64::from(size).min(8))
+                            .any(|i| self.state.get_shadow_memory(space, offset + i).is_some())
+                    })
+                    .unwrap_or(false)
+            })
     }
 
     /// Whether any byte of the inputs `ks` was symbolic before the op.
@@ -2461,6 +2486,40 @@ mod tests {
             emu.metrics.shadow_dependencies_dropped.get("mystery_op"),
             Some(&1)
         );
+    }
+
+    /// A syscall names no operands; its arguments are registers. A symbolic argument register is
+    /// counted under `"syscall [registers] nr=<number>"`, a concrete one is not.
+    #[test]
+    fn syscall_with_a_symbolic_argument_register_is_counted_separately() {
+        for (shadowed, expected) in [(true, Some(&1)), (false, None)] {
+            let mut emu = test_emulator();
+            emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+            emu.userop_map.insert(0xD31, "syscall".to_string());
+            emu.write_register_u64("RAX", 39).expect("getpid");
+            if shadowed {
+                let (space, offset, size) = emu.register_location("RDI").expect("RDI");
+                let node = emu.solver.register_var("arg".to_string(), 64);
+                for i in 0..u64::from(size) {
+                    emu.state.set_shadow_memory(space, offset + i, node);
+                }
+            }
+            emu.interpret_translation_block(&callother_insn(0xD31, false))
+                .expect("getpid runs");
+            assert_eq!(
+                emu.metrics
+                    .shadow_dependencies_dropped
+                    .get("syscall [registers] nr=39"),
+                expected,
+                "shadowed: {shadowed}"
+            );
+            assert!(
+                !emu.metrics
+                    .shadow_dependencies_dropped
+                    .contains_key("syscall"),
+                "no named operand carried a shadow"
+            );
+        }
     }
 
     /// Controls: concrete arguments, or no shadow mode, lose nothing and count nothing.

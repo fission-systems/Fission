@@ -48,7 +48,10 @@ pub struct EmulatorMetrics {
     /// inputs, so a symbolic or taint consumer downstream sees a constant (symbolic) or an
     /// untainted value (taint) where the real dependency exists. Count only: the run is not
     /// changed or stopped. A non-empty map means symbolic or taint results are incomplete at
-    /// those userops.
+    /// those userops. A supervisor call names no operands, so it is counted under
+    /// `"<name> [registers] nr=<number>"` when any register of the syscall ABI was shadowed
+    /// (an upper bound: the handler may read fewer than six, and one that never returns, such as
+    /// `exit`, loses nothing by it).
     #[serde(default)]
     pub shadow_dependencies_dropped: BTreeMap<String, u64>,
     /// Unimplemented Linux syscall numbers (fake RAX=0 path).

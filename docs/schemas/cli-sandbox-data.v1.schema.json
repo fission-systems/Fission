@@ -483,7 +483,7 @@
               "type": "integer"
             },
             "shadow_dependencies_dropped": {
-              "description": "CALLOTHERs that ran with a symbolic or tainted argument while a shadow mode was on, by userop name: no shadow model relates the userop's result to its arguments, so that dependency is dropped. Count only.",
+              "description": "CALLOTHERs that ran with a symbolic or tainted argument while a shadow mode was on, by userop name (a supervisor call whose ABI registers carried a shadow is keyed `<name> [registers] nr=<number>`, an upper bound): no shadow model relates the userop's result to its arguments, so that dependency is dropped. Count only.",
               "type": "object",
               "additionalProperties": {
                 "type": "integer"
