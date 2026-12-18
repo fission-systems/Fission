@@ -75,6 +75,7 @@ mod model;
 mod rng;
 mod target_aarch64;
 mod target_x86_64;
+mod userop_evidence;
 
 mod native;
 
@@ -165,6 +166,8 @@ struct Stats {
     divergences: BTreeMap<String, Vec<Divergence>>,
     /// SLEIGH constructors the cases selected.
     coverage: coverage::Coverage,
+    /// Which userops the CPU has checked (`userop_evidence.rs`).
+    userops: userop_evidence::Ledger,
     /// Constructor-directed cases run.
     directed_cases: u64,
     /// The verify-gate source (`gate.rs`), when it ran.
@@ -373,6 +376,17 @@ impl<'a> Harness<'a> {
                         }
                     }
                 }
+                if mutate.is_none() {
+                    self.record_userop_evidence(
+                        stats,
+                        &lifted,
+                        &page,
+                        input,
+                        &n,
+                        (mask, lane),
+                        diffs.is_empty(),
+                    );
+                }
                 if !diffs.is_empty() {
                     diverge(stats, diffs);
                 }
@@ -408,12 +422,75 @@ impl<'a> Harness<'a> {
                 }],
             ),
             (Err(FissionFail::Unmodeled(msg)), _) => {
+                for name in userop_evidence::unanswered_names(&msg) {
+                    stats.userops.entry(&name).unanswered += 1;
+                }
                 note(stats, &format!("Fission could not execute: {msg}"));
                 let e = stats
                     .unmodeled
                     .entry(mn.clone())
                     .or_insert((0, format!("{case_id}: {msg}")));
                 e.0 += 1;
+            }
+        }
+    }
+
+    /// Record, for each userop the lift calls, whether this compared case is
+    /// evidence for it (`userop_evidence.rs`): the baseline agreed with the
+    /// CPU and the same run with that userop answered by zero does not.
+    #[allow(clippy::too_many_arguments)]
+    fn record_userop_evidence(
+        &mut self,
+        stats: &mut Stats,
+        lifted: &Lifted,
+        page: &[u8],
+        input: &CpuState,
+        native: &CpuState,
+        (mask, lane): (Mask, Option<u32>),
+        agreed: bool,
+    ) {
+        let table = self.fission.emu.userop_map.clone();
+        let name_of = |op: &PcodeOp| {
+            let id = op
+                .inputs
+                .first()
+                .map(|v| v.constant_val as u32)
+                .unwrap_or(0);
+            table
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| format!("userop_{id}"))
+        };
+        for name in userop_evidence::userops_in(&lifted.ops, name_of) {
+            stats.userops.entry(&name).compared += 1;
+            if !userop_evidence::has_output(&lifted.ops, &name, name_of) {
+                stats.userops.entry(&name).no_output += 1;
+                continue;
+            }
+            if !agreed {
+                continue;
+            }
+            stats.userops.entry(&name).agreed += 1;
+            let variant = Lifted {
+                mnemonic: lifted.mnemonic.clone(),
+                text: lifted.text.clone(),
+                len: lifted.len,
+                ops: userop_evidence::answer_with_zero(&lifted.ops, &name, name_of),
+            };
+            let ran = self
+                .fission
+                .run(&variant, self.insn_pc, page, input, &self.extra);
+            let e = stats.userops.entry(&name);
+            match ran {
+                Ok(f) => {
+                    let diffs = model::compare(self.target.isa, mask, lane, input, native, &f);
+                    if diffs.is_empty() {
+                        e.not_discriminating += 1;
+                    } else {
+                        e.witnessed += 1;
+                    }
+                }
+                Err(_) => e.variant_failed += 1,
             }
         }
     }
@@ -1049,6 +1126,24 @@ fn native_differential() {
     );
     if let Some(gate) = &stats.gate {
         gate.print();
+    }
+    stats.userops.print_summary();
+    stats.userops.assert_accounted();
+    if isa == "x86_64" && only.is_none() && exact.is_none() {
+        // The sensitivity control must not die quietly: AES-NI is on every
+        // x86-64 CI host, so when `aesdec` compared at all the zero-answer
+        // variant has to have told it apart from the real answer.
+        if let Some(e) = stats.userops.userops.get("aesdec").filter(|e| e.agreed > 0) {
+            assert!(
+                e.witnessed > 0,
+                "aesdec agreed with the CPU in {} cases but no zero-answer variant diverged: the userop witness is broken",
+                e.agreed
+            );
+        }
+    }
+    if let Some(path) = std::env::var_os("FISSION_NATIVE_DIFF_USEROP_LEDGER") {
+        std::fs::write(&path, stats.userops.markdown(isa, &host_cpu(), seed))
+            .unwrap_or_else(|e| panic!("write the userop ledger to {path:?}: {e}"));
     }
     println!(
         "   cases {} | compared {} | both faulted {} | Fission faulted outside the buffer (CPU not run) {} | undecodable {} | skipped {}",
