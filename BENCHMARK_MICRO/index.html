@@ -781,6 +781,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#gate-history-and-report" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Gate, history and report
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1909,6 +1920,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#gate-history-and-report" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Gate, history and report
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2065,6 +2087,22 @@ still be flagged. Iteration, sample and deallocation counts are diagnostic.
 Overlapping observations are inconclusive, not evidence of equivalence.
 The diff command is informational, not a statistical significance test or a CI
 performance gate. Use repeated alternating base/head runs to confirm candidates.</p>
+<h3 id="gate-history-and-report">Gate, history and report<a class="headerlink" href="#gate-history-and-report" title="Permanent link">&para;</a></h3>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>bench<span class="w"> </span>gate<span class="w"> </span>target/microbench/base<span class="w"> </span>target/microbench/head<span class="w"> </span>--threshold<span class="w"> </span><span class="m">5</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>bench<span class="w"> </span><span class="nb">history</span><span class="w"> </span>target/microbench/base<span class="w"> </span>target/microbench/head
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>bench<span class="w"> </span>report<span class="w"> </span>target/microbench/head
+</span></code></pre></div>
+<p>The gate checks primary p50, p95, sampled median, throughput and allocation
+metrics. It exits nonzero for regression candidates, unresolved adverse
+median changes at the threshold, fewer than three repetitions per side,
+incompatible or invalid input, and identical measurement run identities.
+A successful <code>no_candidate</code> result is not proof of equivalent performance.
+The gate prints JSON; it does not install or modify a GitHub Actions workflow.</p>
+<p>History accepts explicit, validated run directories, rejects duplicate
+measurement identities and incompatible reports, and sorts by measurement
+start time. Report and history output retain the manifest, observed values
+and per-series min/median/max, not an average across unlike benchmark cases.
+They are local JSON exports, not a FreshBench ingestion protocol.</p>
 <h2 id="methodology">Methodology<a class="headerlink" href="#methodology" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Inputs are constructed in code in the benchmark process. Benchmarks never
