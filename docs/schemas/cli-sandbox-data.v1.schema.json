@@ -431,6 +431,7 @@
             "memory_faults",
             "reg_cache_hits",
             "reg_cache_misses",
+            "shadow_dependencies_dropped",
             "shadow_width_truncations",
             "soft_chains",
             "stop_pc",
@@ -480,6 +481,13 @@
             },
             "reg_cache_misses": {
               "type": "integer"
+            },
+            "shadow_dependencies_dropped": {
+              "description": "CALLOTHERs that ran with a symbolic or tainted argument while a shadow mode was on, by userop name: no shadow model relates the userop's result to its arguments, so that dependency is dropped. Count only.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer"
+              }
             },
             "shadow_width_truncations": {
               "type": "integer"
