@@ -74,8 +74,20 @@ guards, proof scope and remaining obligations. The default build checks
 [`localRewrite_sound`](FissionFormal/Solver/Rewrite.lean), audits
 `Fission.Solver` under the same axiom profile and runs the
 [matcher examples](Tests/Solver.lean). The theorem covers ten local
-add, subtract and XOR cases. Nested rules, abstract interpretation,
-DAG traversal and Rust conformance remain open.
+add, subtract and XOR cases.
+
+## FVI-04 — Structural word simplification
+
+[`structural_sound`](FissionFormal/Solver/Soundness.lean) proves value
+preservation for the recursive scalar tree model with analyses disabled.
+[`pass_valid`](FissionFormal/Solver/Validity.lean) proves that every valid
+input stays in the supported fragment. The default build runs the
+[structural and boundary tests](Tests/Structural.lean).
+
+The general theorem `pass_sound` requires every supplied analysis fact to
+contain the concrete result. See the [evidence map](SOLVER_REWRITES.md#fvi-04-evidence-by-rule-family)
+for per-rule theorems, the abstract cache, the measured comparison and
+open work on production analysis, DAG traversal and Rust conformance.
 
 ## Rust integration tests
 
