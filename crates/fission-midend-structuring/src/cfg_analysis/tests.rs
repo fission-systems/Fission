@@ -1,5 +1,55 @@
 use super::*;
 
+fn build_predecessor_index_map(successors: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut predecessors = vec![Vec::new(); successors.len()];
+    for (from, targets) in successors.iter().enumerate() {
+        for &to in targets {
+            predecessors[to].push(from);
+        }
+    }
+    predecessors
+}
+
+/// Textbook dominator-set dataflow (`Dom(entry) = {entry}`,
+/// `Dom(n) = {n} ∪ ⋂ Dom(p)` over predecessors `p`), iterated to a fixed
+/// point from the all-nodes set. The immediate dominator of `n` is the strict
+/// dominator with the largest dominator set. It shares no code with Cooper's
+/// algorithm in `ImmDomTree`, so it serves as an independent reference.
+fn reference_immediate_dominators(successors: &[Vec<usize>], entry: usize) -> Vec<Option<usize>> {
+    let node_count = successors.len();
+    let predecessors = build_predecessor_index_map(successors);
+    let all: Vec<bool> = vec![true; node_count];
+    let mut dom: Vec<Vec<bool>> = vec![all; node_count];
+    dom[entry] = (0..node_count).map(|i| i == entry).collect();
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for n in (0..node_count).filter(|&n| n != entry) {
+            let mut next = vec![true; node_count];
+            for &p in &predecessors[n] {
+                for (slot, &bit) in next.iter_mut().zip(&dom[p]) {
+                    *slot &= bit;
+                }
+            }
+            next[n] = true;
+            if next != dom[n] {
+                dom[n] = next;
+                changed = true;
+            }
+        }
+    }
+
+    let set_size = |n: usize| dom[n].iter().filter(|&&bit| bit).count();
+    (0..node_count)
+        .map(|n| {
+            (0..node_count)
+                .filter(|&d| d != n && dom[n][d])
+                .max_by_key(|&d| set_size(d))
+        })
+        .collect()
+}
+
 #[test]
 fn cfg_analysis_classifies_diamond_edges() {
     let successors = vec![vec![1, 2], vec![3], vec![3], vec![]];
@@ -78,30 +128,21 @@ fn imm_dom_tree_and_dominance_frontier_match_diamond_shape() {
     assert!(!df.contains(0, 3));
 }
 
-/// Cross-check immediate dominators against `petgraph` (reference implementation).
+/// Cross-check immediate dominators against an independent reference
+/// (dominator-set dataflow). This test used `petgraph` until the extraction
+/// into this crate disabled it; the dev-dependency was then dropped as unused.
 #[test]
-fn imm_dom_matches_petgraph_diamond() {
-    use petgraph::algo::dominators::simple_fast;
-    use petgraph::graph::DiGraph;
-
+fn imm_dom_matches_reference_dataflow_diamond() {
     let successors = vec![vec![1, 2], vec![3], vec![3], vec![]];
     let predecessors = build_predecessor_index_map(&successors);
     let imm_dom = ImmDomTree::compute(&successors, &predecessors);
 
-    let mut g = DiGraph::<(), ()>::new();
-    let nodes: Vec<_> = (0..4).map(|_| g.add_node(())).collect();
-    for (u, sucs) in successors.iter().enumerate() {
-        for &v in sucs {
-            g.add_edge(nodes[u], nodes[v], ());
-        }
-    }
-
-    let doms = simple_fast(&g, nodes[0]);
-    for i in 0..4 {
-        let pg = doms.immediate_dominator(nodes[i]).map(|ix| ix.index());
+    let reference = reference_immediate_dominators(&successors, 0);
+    assert_eq!(reference, vec![None, Some(0), Some(0), Some(0)]);
+    for (i, expected) in reference.into_iter().enumerate() {
         assert_eq!(
             imm_dom.immediate_dominator(i),
-            pg,
+            expected,
             "immediate dominator mismatch at node {i}"
         );
     }

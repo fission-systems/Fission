@@ -1661,19 +1661,54 @@ impl<'a> PreviewBuilder<'a> {
         binding
     }
 
+    /// The register-named local a read of `size` bytes goes through.
+    ///
+    /// The name may already be declared by a narrower definition of the same
+    /// register: a 32-bit write (`xor ebx, ebx`) is named after the whole
+    /// register, and which of the two is lowered first depends on block order.
+    /// The declaration has to hold the value the read takes, so a narrower
+    /// integer declaration is widened to the read (unsigned, register-sized,
+    /// as `bind_materialized_output_to_existing_name` does for definitions).
+    /// Kept narrow, the evaluator would truncate the wider value to the
+    /// declared width. A scalar-SSA plan binding is left alone: it holds
+    /// exactly one storage piece (`sil` named `rsi`), and a wider legacy read
+    /// of the register does not make the piece wider.
     pub(super) fn ensure_live_register_binding(&mut self, name: &str, size: u32) -> String {
         if self.used_param_local_names.contains(name) {
             return name.to_string();
         }
-        self.temps
-            .entry(name.to_string())
-            .or_insert_with(|| PreHirBinding {
-                name: name.to_string(),
-                ty: type_from_size(size, false),
-                surface_type_name: None,
-                origin: Some(NirBindingOrigin::TempPreserved),
-                initializer: None,
-            });
+        let read_bits = size.saturating_mul(8);
+        let narrower = match self.temps.get(name).map(|binding| &binding.ty) {
+            None => {
+                self.temps.insert(
+                    name.to_string(),
+                    PreHirBinding {
+                        name: name.to_string(),
+                        ty: type_from_size(size, false),
+                        surface_type_name: None,
+                        origin: Some(NirBindingOrigin::TempPreserved),
+                        initializer: None,
+                    },
+                );
+                false
+            }
+            Some(NirType::Int { bits, .. }) => *bits < read_bits,
+            Some(_) => false,
+        };
+        if narrower
+            && !self
+                .ssa_emission
+                .bindings
+                .values()
+                .any(|bound| bound == name)
+            && !self.ssa_emission.lane_webs.iter().any(|web| web == name)
+            && let Some(binding) = self.temps.get_mut(name)
+        {
+            binding.ty = NirType::Int {
+                bits: read_bits,
+                signed: false,
+            };
+        }
         name.to_string()
     }
 
@@ -1725,10 +1760,6 @@ impl<'a> PreviewBuilder<'a> {
 fn is_compiler_runtime_param_suppressed_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("crtstartup") || lower.contains("__dyn_tls_")
-}
-
-pub(super) fn test_refine_partitions(accesses: &[(i64, u32)]) -> Vec<(i64, u32)> {
-    self::materialize::test_refine_partitions(accesses)
 }
 
 #[cfg(test)]

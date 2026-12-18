@@ -18,10 +18,13 @@
 
 use anyhow::{Context, Result};
 use fission_mcp::{
-    ArgvError, ChildCommand, DEFAULT_CALL_TIMEOUT_SECS, Server, ServerInfo, ToolRunner,
+    ArgvError, ChildCommand, CompletionArgument, CompletionRef, CompletionResult,
+    DEFAULT_CALL_TIMEOUT_SECS, Prompt, PromptArgument, PromptError, PromptMessage, PromptResult,
+    Resource, ResourceContents, ResourceError, ResourceTemplate, Server, ServerInfo, ToolRunner,
 };
 use serde_json::{Map, Value};
 use std::ffi::OsString;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// Shown to the agent at connection time. The full guide is `fission_cli skill`.
@@ -242,7 +245,7 @@ fn push_each(
 
 /// The command line (after `--contract v1`) for one tool call.
 fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, ArgvError> {
-    let definitions = tool_definitions();
+    let definitions = tool_definitions_cached();
     let definition = definitions
         .iter()
         .find(|definition| definition["name"] == tool)
@@ -273,7 +276,34 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
     // Words after a `--`, which must come last: the guest's own argv.
     let mut guest_argv: Vec<String> = Vec::new();
     let mut argv = match tool {
-        "info" => vec!["info".to_string(), args.binary()?],
+        "info" => {
+            let detections = args.flag("detections")?;
+            let identity = args.flag("identity")?;
+            let imports = args.flag("imports")?;
+            let exports = args.flag("exports")?;
+            if imports && exports {
+                return Err(invalid("give at most one of `imports` or `exports`"));
+            }
+            if (imports || exports) && (detections || identity) {
+                return Err(invalid(
+                    "`detections` and `identity` apply to binary info, not `imports` or `exports`",
+                ));
+            }
+            let mut argv = vec!["info".to_string(), args.binary()?];
+            if detections {
+                argv.push("--detections".to_string());
+            }
+            if identity {
+                argv.push("--identity".to_string());
+            }
+            if imports {
+                argv.push("--imports".to_string());
+            }
+            if exports {
+                argv.push("--exports".to_string());
+            }
+            argv
+        }
         "list_functions" => vec!["list".to_string(), args.binary()?],
         "decompile" => {
             let mut argv = vec!["decomp".to_string(), args.binary()?];
@@ -286,6 +316,7 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
                     ));
                 }
             }
+            push_string(&mut argv, &args, "lang", "lang")?;
             if let Some(timeout) = args.integer("timeout_ms")? {
                 argv.push(flag("timeout-ms", timeout));
             }
@@ -349,16 +380,23 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
         }
         "search" => {
             let mut argv = vec!["search".to_string(), args.binary()?];
+            let crypto = args.flag("crypto")?;
             let given = ["bytes", "text", "value"]
                 .iter()
                 .filter(|key| args.map.get(**key).is_some_and(|value| !value.is_null()))
-                .count();
+                .count()
+                + usize::from(crypto);
             if given != 1 {
-                return Err(invalid("give exactly one of `bytes`, `text` or `value`"));
+                return Err(invalid(
+                    "give exactly one of `bytes`, `text`, `value` or `crypto: true`",
+                ));
             }
             push_string(&mut argv, &args, "bytes", "bytes")?;
             push_string(&mut argv, &args, "text", "text")?;
             push_string(&mut argv, &args, "value", "value")?;
+            if crypto {
+                argv.push("--crypto".to_string());
+            }
             push_integer(&mut argv, &args, "value_size", "value-size")?;
             push_each(&mut argv, &args, "sections", "section")?;
             push_integer(&mut argv, &args, "limit", "limit")?;
@@ -499,11 +537,17 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
             let explore = args.flag("sym_explore")?;
             let find = args.string("find")?;
             let avoid = args.strings("avoid")?;
+            let sym_argv = args.flag("sym_argv")?;
+            let sym_ranges = args.strings("sym_ranges")?;
             if !explore
-                && (find.is_some() || !avoid.is_empty() || args.integer("sym_max_steps")?.is_some())
+                && (find.is_some()
+                    || !avoid.is_empty()
+                    || args.integer("sym_max_steps")?.is_some()
+                    || sym_argv
+                    || !sym_ranges.is_empty())
             {
                 return Err(invalid(
-                    "`find`, `avoid` and `sym_max_steps` need `sym_explore`",
+                    "`find`, `avoid`, `sym_max_steps`, `sym_argv` and `sym_ranges` need `sym_explore`",
                 ));
             }
             if find.is_none() && !avoid.is_empty() {
@@ -515,6 +559,8 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
             push_string(&mut argv, &args, "find", "find")?;
             push_each(&mut argv, &args, "avoid", "avoid")?;
             push_integer(&mut argv, &args, "sym_max_steps", "sym-max-steps")?;
+            push_flag(&mut argv, &args, "sym_argv", "sym-argv")?;
+            push_each(&mut argv, &args, "sym_ranges", "sym-range")?;
             guest_argv = args
                 .strings("args")?
                 .into_iter()
@@ -642,6 +688,19 @@ impl ToolRunner for FissionTools {
         tool_argv(tool, arguments)
     }
 
+    fn call_timeout(&self, tool: &str, arguments: &Map<String, Value>) -> Option<Duration> {
+        if std::env::var_os("FISSION_MCP_CALL_TIMEOUT_SECS").is_some() {
+            return None;
+        }
+        if !matches!(tool, "sandbox" | "decompile") {
+            return None;
+        }
+        let timeout_ms = arguments.get("timeout_ms").and_then(Value::as_u64)?;
+        let capped_ms = timeout_ms.min(MAX_SANDBOX_TIMEOUT_MS);
+        let with_grace = Duration::from_millis(capped_ms).saturating_add(Duration::from_secs(5));
+        Some(with_grace.max(Duration::from_secs(DEFAULT_CALL_TIMEOUT_SECS)))
+    }
+
     fn removed_env_vars(&self) -> &'static [&'static str] {
         HOST_FILE_ENV_VARS
     }
@@ -655,6 +714,319 @@ impl ToolRunner for FissionTools {
             &[]
         }
     }
+
+    fn resources(&self) -> Vec<Resource> {
+        vec![
+            Resource {
+                uri: "fission://skill".to_string(),
+                name: "fission-skill".to_string(),
+                title: Some("Fission Agent Skill Guide".to_string()),
+                description: Some(
+                    "Workflow guide, command selection, and output caveats compiled into this build"
+                        .to_string(),
+                ),
+                mime_type: Some("text/markdown".to_string()),
+            },
+            Resource {
+                uri: "fission://instructions".to_string(),
+                name: "fission-instructions".to_string(),
+                title: Some("Fission MCP Server Instructions".to_string()),
+                description: Some("Short connection-time summary for Fission MCP tools".to_string()),
+                mime_type: Some("text/plain".to_string()),
+            },
+        ]
+    }
+
+    fn read_resource(&self, uri: &str) -> Result<Vec<ResourceContents>, ResourceError> {
+        if let Some(name) = uri.strip_prefix("fission://tool/") {
+            let Some(tool) = tool_definitions_cached()
+                .iter()
+                .find(|t| t["name"].as_str() == Some(name))
+            else {
+                return Err(ResourceError::NotFound(uri.to_string()));
+            };
+            let body = serde_json::to_string_pretty(tool)
+                .map_err(|e| ResourceError::Internal(e.to_string()))?;
+            return Ok(vec![ResourceContents::text(
+                uri,
+                Some("application/json"),
+                body,
+            )]);
+        }
+        if let Some(section) = uri.strip_prefix("fission://skill/") {
+            let Some(body) = find_skill_section(section) else {
+                return Err(ResourceError::NotFound(uri.to_string()));
+            };
+            return Ok(vec![ResourceContents::text(
+                uri,
+                Some("text/markdown"),
+                body,
+            )]);
+        }
+        match uri {
+            "fission://skill" => Ok(vec![ResourceContents::text(
+                uri,
+                Some("text/markdown"),
+                crate::cli::skill::SKILL_MD,
+            )]),
+            "fission://instructions" => Ok(vec![ResourceContents::text(
+                uri,
+                Some("text/plain"),
+                INSTRUCTIONS,
+            )]),
+            other => Err(ResourceError::NotFound(other.to_string())),
+        }
+    }
+
+    fn resource_templates(&self) -> Vec<ResourceTemplate> {
+        vec![
+            ResourceTemplate {
+                uri_template: "fission://tool/{name}".to_string(),
+                name: "fission-tool-schema".to_string(),
+                title: Some("Fission MCP Tool Schema".to_string()),
+                description: Some(
+                    "Full JSON definition (inputSchema, outputSchema, annotations, description) for one Fission tool"
+                        .to_string(),
+                ),
+                mime_type: Some("application/json".to_string()),
+            },
+            ResourceTemplate {
+                uri_template: "fission://skill/{section}".to_string(),
+                name: "fission-skill-section".to_string(),
+                title: Some("Fission Skill Guide Section".to_string()),
+                description: Some(
+                    "One `##` section of `fission_cli skill` addressed by lowercase hyphenated slug"
+                        .to_string(),
+                ),
+                mime_type: Some("text/markdown".to_string()),
+            },
+        ]
+    }
+
+    fn prompts(&self) -> Vec<Prompt> {
+        vec![
+            Prompt {
+                name: "triage_binary".to_string(),
+                title: Some("Triage a binary".to_string()),
+                description: Some(
+                    "Initial reverse-engineering triage workflow using Fission read-only tools"
+                        .to_string(),
+                ),
+                arguments: vec![PromptArgument {
+                    name: "binary".to_string(),
+                    description: Some("Path to the target ELF, PE, or Mach-O binary".to_string()),
+                    required: true,
+                }],
+            },
+            Prompt {
+                name: "audit_function".to_string(),
+                title: Some("Audit and verify a function".to_string()),
+                description: Some(
+                    "Decompile, inspect assembly/xrefs, and verify semantics for one function"
+                        .to_string(),
+                ),
+                arguments: vec![
+                    PromptArgument {
+                        name: "binary".to_string(),
+                        description: Some("Path to the target binary".to_string()),
+                        required: true,
+                    },
+                    PromptArgument {
+                        name: "target".to_string(),
+                        description: Some("Function entry hex address or exact name".to_string()),
+                        required: true,
+                    },
+                ],
+            },
+            Prompt {
+                name: "find_vuln_leads".to_string(),
+                title: Some("Find vulnerability leads".to_string()),
+                description: Some(
+                    "Trace sink-to-source leads and validate reachability inside the emulator"
+                        .to_string(),
+                ),
+                arguments: vec![
+                    PromptArgument {
+                        name: "binary".to_string(),
+                        description: Some("Path to the target binary".to_string()),
+                        required: true,
+                    },
+                    PromptArgument {
+                        name: "sinks".to_string(),
+                        description: Some(
+                            "Optional comma-separated sink specifications".to_string(),
+                        ),
+                        required: false,
+                    },
+                ],
+            },
+        ]
+    }
+
+    fn get_prompt(
+        &self,
+        name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<PromptResult, PromptError> {
+        let required_arg = |key: &str| -> Result<String, PromptError> {
+            arguments
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .ok_or_else(|| PromptError::InvalidArguments(format!("`{key}` is required")))
+        };
+        match name {
+            "triage_binary" => {
+                let binary = required_arg("binary")?;
+                Ok(PromptResult {
+                    description: Some("Binary triage workflow".to_string()),
+                    messages: vec![PromptMessage::user(format!(
+                        "Triage `{binary}` using Fission MCP tools:\n\
+                         1. Call `info` and `program_metadata` to confirm format, ISA, entry point, and protections.\n\
+                         2. Call `list_functions` and `strings` (narrow with `min_len`/filters if large) to map key subsystems.\n\
+                         3. Inspect suspicious callers/callees via `xrefs` and `callgraph`.\n\
+                         4. Decompile priority functions with `decompile` and confirm critical branches or bounds with `verify` or `disassemble`."
+                    ))],
+                })
+            }
+            "audit_function" => {
+                let binary = required_arg("binary")?;
+                let target = required_arg("target")?;
+                let selector = if target.starts_with("0x") || target.starts_with("0X") {
+                    format!("`address: \"{target}\"`")
+                } else {
+                    format!("`name: \"{target}\"`")
+                };
+                Ok(PromptResult {
+                    description: Some("Function audit and verification workflow".to_string()),
+                    messages: vec![PromptMessage::user(format!(
+                        "Audit function {target} in `{binary}`:\n\
+                         1. Call `decompile` with {selector}.\n\
+                         2. Call `disassemble` (`function: true`) and `xrefs` to check callers, callees, and data references.\n\
+                         3. If control flow or width looks uncertain, inspect `raw_pcode` and run `verify` (reporting exact checked run counts next to the verdict)."
+                    ))],
+                })
+            }
+            "find_vuln_leads" => {
+                let binary = required_arg("binary")?;
+                let sinks_note = arguments
+                    .get("sinks")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!(" focusing on sinks: {s}"))
+                    .unwrap_or_default();
+                Ok(PromptResult {
+                    description: Some("Vulnerability lead discovery workflow".to_string()),
+                    messages: vec![PromptMessage::user(format!(
+                        "Find and validate potential vulnerability leads in `{binary}`{sinks_note}:\n\
+                         1. Run `leads` (and `strings`/`xrefs` for interesting error/input paths).\n\
+                         2. Decompile candidate functions and verify critical checks with `verify`/`disassemble`.\n\
+                         3. Validate concrete or symbolic reachability inside Fission's emulator using `sandbox` (`taint: true` / `sym_explore: true`) or `fuzz`."
+                    ))],
+                })
+            }
+            other => Err(PromptError::UnknownPrompt(other.to_string())),
+        }
+    }
+
+    fn complete(
+        &self,
+        reference: &CompletionRef,
+        argument: &CompletionArgument,
+        _context: &Map<String, Value>,
+    ) -> CompletionResult {
+        let candidates: Vec<String> = match (reference, argument.name.as_str()) {
+            (CompletionRef::Resource { uri }, "name") if uri == "fission://tool/{name}" => {
+                tool_definitions_cached()
+                    .iter()
+                    .filter_map(|t| t["name"].as_str().map(str::to_string))
+                    .collect()
+            }
+            (CompletionRef::Resource { uri }, "section") if uri == "fission://skill/{section}" => {
+                skill_sections()
+                    .iter()
+                    .map(|(slug, _)| slug.clone())
+                    .collect()
+            }
+            (CompletionRef::Prompt { name }, "sinks") if name == "find_vuln_leads" => [
+                "system:0",
+                "popen:0",
+                "strcpy:0",
+                "strcat:0",
+                "sprintf:0",
+                "memcpy:2",
+                "doSystemCmd:0",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+            (CompletionRef::Prompt { name }, "target") if name == "audit_function" => {
+                vec!["0x".to_string(), "main".to_string()]
+            }
+            _ => Vec::new(),
+        };
+        let prefix = argument.value.as_str();
+        let filtered = candidates
+            .into_iter()
+            .filter(|c| c.starts_with(prefix))
+            .collect();
+        CompletionResult::from_values(filtered)
+    }
+}
+
+fn slugify_heading(heading: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in heading.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    slug
+}
+
+fn skill_sections() -> &'static [(String, String)] {
+    static SECTIONS: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    SECTIONS.get_or_init(|| {
+        let mut sections = Vec::new();
+        let mut current_slug: Option<String> = None;
+        let mut current_body = String::new();
+        for line in crate::cli::skill::SKILL_MD.lines() {
+            if let Some(heading) = line.strip_prefix("## ") {
+                if let Some(slug) = current_slug.take() {
+                    sections.push((slug, current_body.trim_end().to_string()));
+                    current_body.clear();
+                }
+                current_slug = Some(slugify_heading(heading));
+                current_body.push_str(line);
+                current_body.push('\n');
+            } else if current_slug.is_some() {
+                current_body.push_str(line);
+                current_body.push('\n');
+            }
+        }
+        if let Some(slug) = current_slug {
+            sections.push((slug, current_body.trim_end().to_string()));
+        }
+        sections
+    })
+}
+
+fn find_skill_section(slug: &str) -> Option<&'static str> {
+    skill_sections()
+        .iter()
+        .find(|(candidate, _)| candidate == slug)
+        .map(|(_, body)| body.as_str())
 }
 
 fn server_info() -> ServerInfo {

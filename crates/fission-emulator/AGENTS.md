@@ -29,7 +29,8 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 | `BlockCache` | `src/block_cache.rs` | Guest PC → `PreparedBlock`; page-level SMC invalidation |
 | Shadow ops | `src/shadow_ops.rs` | Taint/symbolic propagation for COPY/LOAD/STORE/binop/unop |
 | Float semantics | `src/float_ops.rs`, `src/softfloat.rs` | Size dispatch over a pure-integer IEEE 754 implementation (binary16/32/64; x87 compare/convert exact, arithmetic via binary64); guest NaN rules from `NanPolicy` + `DefaultNan`. The `softfloat` feature is a no-op alias |
-| `SymbolicExecutor` | `src/sym/mod.rs` | TTD-backed concolic exploration driver |
+| Concolic state | `src/concolic.rs` | Full guest-state checkpoint (`ConcolicPathState`, `GuestRuntimeState`) |
+| Exploration driver | `crates/fission-sym/` | `SimulationManager` / `SymbolicExecutor` (separate crate; depends on this one) |
 | `TraceLog` | `src/trace.rs` | Per-instruction audit trail |
 | Linux HLE | `src/os/linux/mod.rs` | Linux syscall HLE + `image_info` + `signal` delivery |
 | Windows HLE | `src/os/windows/hle.rs` | Win32 HLE; PE `image_info` (stack/PEB/TEB/heap) |
@@ -55,6 +56,8 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 | Task | Location |
 |---|---|
 | Implement a P-Code opcode | `src/pcode/eval.rs` |
+| `CPOOLREF` (JVM/Dalvik constant pool) | `Evaluator::cpool_handle` in `src/pcode/eval.rs`; the lookup is `fission_loader::loader::cpool::resolve_cpool` (in the loader, not `fission-cspec`: the emulator must not reach the decompiler side, `fission-fuzz` `dependency_boundary`) (ADR 0030). Returns a nonzero handle for a constant `ref`; anything it cannot know is left unwritten and counted in `unimplemented_opcodes`, never `0` |
+| JVM / Dalvik machine description | `ArchInfo::jvm` / `ArchInfo::dalvik` (`src/arch/mod.rs`), `JvmCc` / `DalvikCc`; oracle `tests/integration/jvm_dalvik_machine.rs`. Constant-pool `CallOther`s (`invoke*`, `ldc`, `getstatic`...) are not expanded yet (ADR 0031), so methods that use them do not run |
 | Block execution, userops (CallOther), dead-op skipping | `src/interp.rs` |
 | Block cache / SMC invalidation | `src/block_cache.rs`, `interp.rs` (`smc_write`) |
 | Guest page map / mmap / brk | `src/pcode/page_map.rs`, `src/os/linux/syscall.rs` |
@@ -63,7 +66,7 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 | Symbolic / taint helpers | `src/pcode/eval.rs`, `src/pcode/state.rs` |
 | Change TTD snapshot interval or format | `src/core.rs` — `run()` loop, `ttd_seek()` |
 | Add a new architecture | `src/arch/` — implement `CallingConvention` trait and register map |
-| Change exploration strategy | `src/sym/mod.rs` — `SymbolicExecutor::explore()` |
+| Change exploration strategy | `crates/fission-sym/src/manager.rs` — `SimulationManager::explore()` |
 
 ## Core Data Flow
 
@@ -92,12 +95,13 @@ TTD snapshot (every N instructions)
   → collect trace_shadow_writes as ShadowDelta
   → call ttd.record_step_with_memory(regs, 0, mem_deltas, shadow_deltas)
 
-SymbolicExecutor.explore()
-  → emu.run() → drain sym_events into queue
-  → pop SymBranch from queue
-  → emu.ttd_seek(step) → restore registers + memory + shadow
-  → force PC to alt_addr (or log rel_idx limitation)
-  → repeat
+fission-sym: SimulationManager.explore()
+  → restore SimState (ConcolicPathState snapshot)
+  → emu.run() until the next symbolic CBranch or halt
+  → fork concrete/alternate states with path constraints
+  → solver check_sat_with_oracle: Feasible → active, Infeasible → unsat,
+    Unknown → undecided (never pruned as unsat)
+  → repeat until no active states or the step bound
 ```
 
 ## Anti-Patterns
@@ -146,6 +150,7 @@ None currently. Add them if `os/`, `arch/`, or `sym/` grow large enough to warra
 ## References
 
 - `crates/fission-ttd/` — TTD recording and snapshot primitives
+- `crates/fission-sym/` — Concolic exploration driver over this crate
 - `crates/fission-solver/` — Pure-Rust SMT constraint engine
 - `crates/fission-sleigh/` — Produces P-Code ops consumed by this evaluator
 - `crates/fission-cli/src/cli/oneshot/mod.rs` — CLI surface integrating the emulator

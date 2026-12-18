@@ -130,6 +130,102 @@
       },
       "additionalProperties": true
     },
+    "constant_pool": {
+      "description": "Constant-pool entries that instructions of a Java class file or DEX refer to (ADR 0030). Ordered by `(space, token)`, which is the lookup key; absent for every other format.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "provenance",
+          "space",
+          "token"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "space": {
+            "description": "The index space `token` belongs to: a class file has one pool, a DEX one table per kind of item.",
+            "type": "string",
+            "enum": [
+              "class_file_pool",
+              "dex_strings",
+              "dex_types",
+              "dex_fields",
+              "dex_methods"
+            ]
+          },
+          "token": {
+            "description": "The index an instruction carries.",
+            "type": "integer",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "class",
+              "field",
+              "method",
+              "interface_method",
+              "string",
+              "integer",
+              "long",
+              "float",
+              "double",
+              "method_handle",
+              "method_type",
+              "dynamic",
+              "invoke_dynamic"
+            ]
+          },
+          "owner": {
+            "description": "Declaring class, in the file's spelling.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "descriptor": {
+            "type": "string"
+          },
+          "value": {
+            "description": "A literal: one externally tagged key, `int`, `long`, `float` (bits), `double` (bits) or `string`.",
+            "type": "object"
+          },
+          "provenance": {
+            "type": "object",
+            "required": [
+              "confidence",
+              "source"
+            ],
+            "properties": {
+              "confidence": {
+                "type": "string",
+                "enum": [
+                  "proven",
+                  "high",
+                  "medium",
+                  "low"
+                ]
+              },
+              "detail": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "constant_pool"
+                ]
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      }
+    },
     "functions": {
       "type": "array",
       "items": {
@@ -228,6 +324,19 @@
         },
         "additionalProperties": true
       }
+    },
+    "integrity_report": {
+      "description": "Typed snapshot integrity check report.",
+      "type": "object",
+      "required": [
+        "issues"
+      ],
+      "properties": {
+        "issues": {
+          "type": "array"
+        }
+      },
+      "additionalProperties": true
     },
     "memory_blocks": {
       "description": "Address ranges the image maps; `id` is what `functions[].memory_block` refers to.",

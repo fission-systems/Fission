@@ -324,7 +324,7 @@ fn half_precision_conversions_and_comparisons() {
 const AARCH64_CODE: u64 = 0x5000_0000;
 
 fn aarch64_machine(insns: &[u32]) -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/aarch64_control_flow.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/aarch64_control_flow.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
@@ -621,7 +621,7 @@ const TEST_CODE: u64 = 0x5000_0000;
 
 fn setup_machine(fixture: &str, code: &[u8], pad_word: &[u8], count: u64) -> Emulator {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
@@ -1428,7 +1428,7 @@ fn trunc_out_of_range_follows_the_arch_rule_at_four_bytes() {
 /// register names are the v7 frontend's). Runs exactly one instruction.
 fn one_insn_machine(language: &str, arch: ArchInfo, insn: [u8; 4], pad: [u8; 4]) -> Emulator {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-loader/testdata/arm_mixed_mode.elf");
+        .join("../fission-loader/fixtures/arm_mixed_mode.elf");
     let mut binary = LoadedBinary::from_file(&path).expect("load");
     // The emulator names registers and userops after the binary's own
     // language; point it at the frontend under test instead.

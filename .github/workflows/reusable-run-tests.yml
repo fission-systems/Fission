@@ -95,6 +95,10 @@ env:
   # as a pass. See crates/fission-core/src/test_inputs.rs.
   FISSION_REQUIRE_TEST_INPUTS: "1"
 
+# Callers grant job permissions; this caps the token at read for every job here.
+permissions:
+  contents: read
+
 jobs:
   test:
     # The single-lane job keeps its historical name.
@@ -272,7 +276,7 @@ jobs:
 
       - name: Keep the JUnit report for the defect reporter
         if: ${{ always() && inputs.evidence_name != '' && matrix.lane != 'extras' && github.event_name != 'pull_request' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: defect-evidence-junit-${{ inputs.evidence_name }}-${{ matrix.lane }}${{ matrix.part && format('-{0}', matrix.part) || '' }}
           path: target/nextest/ci/*.xml

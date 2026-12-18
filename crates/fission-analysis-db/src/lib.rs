@@ -6,7 +6,8 @@
 //!
 //! # Row identity
 //!
-//! A row ID (`FunctionId`, `MemoryBlockId`, `SymbolId`, `RelocationId`) in a
+//! A row ID (`FunctionId`, `MemoryBlockId`, `SymbolId`, `RelocationId`,
+//! `ConstantPoolId`) in a
 //! published [`ProgramSnapshot`] is that row's canonical table index, and it is
 //! scoped to that one snapshot: publishing a replacement renumbers rows, so an
 //! ID must not be carried from one snapshot into another. Facts that need to
@@ -68,3 +69,4 @@ typed_id!(MemoryBlockId);
 typed_id!(FunctionId);
 typed_id!(SymbolId);
 typed_id!(RelocationId);
+typed_id!(ConstantPoolId);

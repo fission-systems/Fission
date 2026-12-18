@@ -2916,6 +2916,155 @@ fn x86_32_store_global(address: u64, global: u64, src: Varnode) -> Vec<PcodeOp> 
     )
 }
 
+#[test]
+fn x86_32_call_argument_loaded_from_global_keeps_pre_store_value() {
+    let ram = |offset, size| Varnode {
+        space_id: 3,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let register = |offset, size| Varnode {
+        space_id: 4,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let unique = |offset, size| Varnode {
+        space_id: 2,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let op = |seq_num, address, opcode, output, inputs| PcodeOp {
+        seq_num,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let esp = register(0x10, 4);
+    let global = ram(0x404000, 4);
+    let mut options = preview_options_for(CallingConvention::X86_32);
+    options.sections.push((0x404000, 0x404004));
+    // Runtime Rust-Sleigh p-code captured from the issue's x86-32 PE shape:
+    // push 1; push [0x404000]; mov [0x404000], ecx; call callee; ret.
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x401000,
+            successors: vec![],
+            ops: vec![
+                op(
+                    0,
+                    0x401000,
+                    PcodeOpcode::Copy,
+                    Some(unique(0x88500, 4)),
+                    vec![cst(1, 4)],
+                ),
+                op(
+                    1,
+                    0x401000,
+                    PcodeOpcode::IntSub,
+                    Some(esp.clone()),
+                    vec![esp.clone(), cst(4, 4)],
+                ),
+                op(
+                    2,
+                    0x401000,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![cst(3, 8), esp.clone(), unique(0x88500, 4)],
+                ),
+                op(
+                    3,
+                    0x401002,
+                    PcodeOpcode::Copy,
+                    Some(unique(0x41600, 4)),
+                    vec![global.clone()],
+                ),
+                op(
+                    4,
+                    0x401002,
+                    PcodeOpcode::IntSub,
+                    Some(esp.clone()),
+                    vec![esp.clone(), cst(4, 4)],
+                ),
+                op(
+                    5,
+                    0x401002,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![cst(3, 8), esp.clone(), unique(0x41600, 4)],
+                ),
+                op(
+                    6,
+                    0x401008,
+                    PcodeOpcode::Copy,
+                    Some(global),
+                    vec![register(4, 4)],
+                ),
+                op(
+                    7,
+                    0x40100e,
+                    PcodeOpcode::IntSub,
+                    Some(esp.clone()),
+                    vec![esp.clone(), cst(4, 4)],
+                ),
+                op(
+                    8,
+                    0x40100e,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![cst(3, 8), esp.clone(), cst(0x401013, 4)],
+                ),
+                op(9, 0x40100e, PcodeOpcode::Call, None, vec![ram(0x401014, 4)]),
+                op(
+                    10,
+                    0x401013,
+                    PcodeOpcode::Load,
+                    Some(register(0x284, 4)),
+                    vec![cst(3, 8), esp.clone()],
+                ),
+                op(
+                    11,
+                    0x401013,
+                    PcodeOpcode::IntAdd,
+                    Some(esp.clone()),
+                    vec![esp, cst(4, 4)],
+                ),
+                op(
+                    12,
+                    0x401013,
+                    PcodeOpcode::Return,
+                    None,
+                    vec![register(0x284, 4)],
+                ),
+            ],
+        }],
+    };
+    let rendered =
+        render_mlil_preview(&func, "caller", 0x401000, &options).expect("preview render");
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("sub_401014(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(
+        rendered
+            .lines()
+            .any(|line| line.contains("tmp_404000") && line.contains(" = ecx;")),
+        "the global write was dropped:\n{rendered}"
+    );
+    assert!(
+        !call.contains("tmp_404000"),
+        "call must use the value captured before the global write:\n{rendered}"
+    );
+}
+
 /// `pop reg`: `reg = *esp; esp += 4`.
 fn x86_32_pop(address: u64, dest: Varnode) -> Vec<PcodeOp> {
     let esp = reg(0x10, 4);

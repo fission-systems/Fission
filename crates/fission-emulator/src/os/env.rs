@@ -17,6 +17,10 @@ pub enum HleResult {
     Halt(u32),
     /// Jump to `pc` without popping a return address (e.g. `__libc_start_main` → main).
     JumpTo(u64),
+    /// No stub answers the named import and strict HLE is on
+    /// ([`Emulator::set_strict_hle`]): the handler changed nothing, and the
+    /// run stops at the import instead of making up a return value.
+    Unimplemented(String),
 }
 
 /// Abstraction over an OS execution environment.
@@ -123,11 +127,26 @@ pub trait OsEnvironment: Send + Sync {
     }
 
     /// The content of a snapshot [`Self::capture_concolic_state`] produced,
-    /// as deterministic text, for tests that compare two machines. An
-    /// environment with private state overrides it; the default says only
-    /// that the snapshot is opaque.
+    /// as deterministic text, for tests that compare two machines. This is a
+    /// diagnostic description, not an equality contract. An environment with
+    /// private state overrides it; the default says only that the snapshot is
+    /// opaque.
     fn describe_concolic_state(&self, _snapshot: &(dyn std::any::Any + Send + Sync)) -> String {
         "opaque".to_string()
+    }
+
+    /// Whether two captured OS snapshots are semantically equal.
+    ///
+    /// The default is fail-closed: an opaque snapshot has no proven equality
+    /// contract, so state-merging callers must not treat two independently
+    /// captured snapshots as interchangeable. Implementations that can prove
+    /// complete equality may override this.
+    fn concolic_states_equal(
+        &self,
+        _a: &(dyn std::any::Any + Send + Sync),
+        _b: &(dyn std::any::Any + Send + Sync),
+    ) -> bool {
+        false
     }
 
     /// Restore private OS-layer mutable state from a snapshot produced by
@@ -341,8 +360,7 @@ pub fn answer_processor_userop(emu: &mut Emulator, name: &str, inputs: &[u64]) -
             bytes[4..8].copy_from_slice(&ebx.to_le_bytes());
             bytes[8..12].copy_from_slice(&edx.to_le_bytes());
             bytes[12..16].copy_from_slice(&ecx.to_le_bytes());
-            let ram = emu.state.ram_space();
-            if emu.state.write_space(ram, address, &bytes).is_err() {
+            if emu.state.write_ram_unwatched(address, &bytes).is_err() {
                 return false;
             }
             emu.callother_result = address;
