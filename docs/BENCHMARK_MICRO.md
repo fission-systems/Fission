@@ -1,6 +1,6 @@
 # Crate microbenchmarks
 
-Every workspace crate under `crates/` ships a standalone,
+Every workspace package (including `xtask`) ships a standalone,
 zero-extra-dependency benchmark target named for what it measures
 ([ADR 0029](adr/0029-standard-crate-layout.md)): `[[bench]] harness = false`,
 one of `throughput`, `latency`, `scaling`, `allocation`, `memory`,
@@ -38,11 +38,63 @@ loading cases are conditional: they run only when
 `large` subdirectories, and are skipped otherwise. They are never synthesized
 from repository fixtures.
 
+
+### Workspace runner
+
+`cargo xtask bench` discovers bench targets from locked Cargo metadata, including
+nested workspace members and `xtask` itself. It does not depend on a hard-coded
+crate list or add a Rust dependency.
+
+```bash
+cargo xtask bench --list
+cargo xtask bench -p fission-knowledge -p xtask --repeat 3
+cargo xtask bench --profile quick-release --repeat 3 --jobs 2
+cargo xtask bench --profile release --out target/microbench/release-baseline
+```
+
+Without package filters the runner selects all workspace bench targets; the
+default is one repetition, two Cargo build jobs, and the `quick-release`
+profile. `--jobs` controls compilation concurrency (1–4), not the number of
+simultaneous benchmarks or threads inside a benchmark. Targets execute
+sequentially in sorted package/target order, repeated for each round. Missing
+bench targets are reported rather than silently excluded. Cargo enables a
+target's declared required features when necessary.
+
+Each run creates a new directory, by default
+`target/microbench/<unix-ms>-<pid>/`. An existing output directory is rejected:
+
+- `manifest.json`: schema version, commit and dirty status, Cargo/Rust versions,
+  host CPU/OS/architecture when available, profile, jobs, repeats, and target plan.
+- `summary.json`: each target/repetition's status, exit code, command wall
+  time (including possible Cargo compilation), log paths, notes and measurements.
+- `results.csv`: long-format rows keyed by package, target, repetition, case,
+  kind and metric, with a status on every row.
+- `logs/`: separate raw stdout and stderr for every completed command.
+
+Reports are checkpointed after each command. Failed commands, malformed or
+duplicate measurement rows, missing measurements and pending runs are distinct
+from successful measurements; any partial metrics from a failed command retain
+that failure status. The command returns nonzero if a selected package lacks a
+bench, or a command fails or produces invalid/no measurement rows. The optional
+static PE corpus cases are explicitly noted when absent, without treating them
+as a required synthetic benchmark.
+
+Throughput, allocation and sampled-scaling rows preserve their original
+statistical meanings: for instance, static scaling reports a sample median,
+not an invented p95. Units are normalized to nanoseconds, operations/second
+and allocation counters. The runner does not yet compute a baseline diff,
+measure peak RSS, hash executables, control CPU affinity, or impose per-target
+timeouts. Do not treat command wall time as per-case latency. The existing
+noise/repetition guidance below still applies. Run full sweeps on an
+appropriately provisioned machine, not concurrently with other heavy builds.
+
 ## Methodology
 
 - Inputs are constructed in code in the benchmark process. Benchmarks never
   reference the repository `benchmark/` corpus or read the tested crate's
-  production fixtures.
+  production fixtures. The knowledge resolver uses its existing tiny synthetic
+  test generation for verified FPK2 lookups; query inputs are constructed in
+  code, and opening the generation is excluded from warm-query timings.
 - Setup runs before the measured closure. Warmup runs first, then each sample
   is timed separately; iteration counts are fixed per case and chosen so the
   target runs in a few seconds.

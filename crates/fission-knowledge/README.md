@@ -22,3 +22,10 @@ candidate/eligible/applied/rejected/ambiguous/superseded status,
 source-attributed NIR/HIR `applications` sites (parameter index, field name and
 offset), and application location; set `FISSION_KNOWLEDGE_PROVENANCE=0` to disable collection/output
 without changing analysis.
+
+## Microbenchmarks
+
+Run `cargo bench --profile quick-release -p fission-knowledge --bench throughput`.
+Measures eligible/rejected target contexts, warm resolver queries on the synthetic
+mini-generation, byte-length scaling for misses, and provenance application-site
+canonicalization scaling and allocations. No installed FKB is required.
