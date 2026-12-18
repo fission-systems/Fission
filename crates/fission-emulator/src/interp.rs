@@ -2378,6 +2378,49 @@ mod tests {
         u64::from_le_bytes(bytes.try_into().unwrap())
     }
 
+    /// Nothing opts in: a fresh emulator stops on an unanswered userop.
+    #[test]
+    fn unanswered_userop_default_policy_is_fail() {
+        let mut emu = test_emulator();
+        assert_eq!(
+            emu.unanswered_userop_policy(),
+            crate::core::UnansweredUseropPolicy::Fail
+        );
+        emu.os = std::sync::Arc::new(NoAnswerEnv);
+        emu.userop_map.insert(0xD16, "mystery_op".to_string());
+        seed_output(&mut emu);
+
+        let err = emu
+            .interpret_translation_block(&callother_insn(0xD16, true))
+            .err()
+            .expect("the default stops on an unanswered userop");
+        assert!(
+            err.downcast_ref::<crate::core::UnansweredUserop>()
+                .is_some()
+        );
+        assert_eq!(read_output(&mut emu), SENTINEL);
+    }
+
+    /// `stop` is answered for the EVM only. On any other processor the same
+    /// name means something else (a low-power halt on most), so it stays
+    /// unanswered: the name is not the meaning. The x86 emulator is the
+    /// negative control for the EVM guard.
+    #[test]
+    fn stop_is_not_answered_outside_the_evm() {
+        let mut emu = test_emulator();
+        assert!(emu.arch.name.starts_with("x86:"));
+        emu.userop_map.insert(0xD17, "stop".to_string());
+
+        let err = emu
+            .interpret_translation_block(&callother_insn(0xD17, false))
+            .err()
+            .expect("`stop` on x86 is not the EVM's");
+        let typed = err
+            .downcast_ref::<crate::core::UnansweredUserop>()
+            .expect("typed unanswered-userop error");
+        assert_eq!(typed.name, "stop");
+    }
+
     /// Legacy policy: the unanswered userop is counted and its output is the
     /// invented `0`. This pins the behaviour `Fail` exists to remove.
     #[test]
@@ -2385,11 +2428,8 @@ mod tests {
         let mut emu = test_emulator();
         emu.os = std::sync::Arc::new(NoAnswerEnv);
         emu.userop_map.insert(0xD10, "mystery_op".to_string());
+        emu.set_unanswered_userop_policy(crate::core::UnansweredUseropPolicy::ContinueAsZero);
         seed_output(&mut emu);
-        assert_eq!(
-            emu.unanswered_userop_policy(),
-            crate::core::UnansweredUseropPolicy::ContinueAsZero
-        );
 
         emu.interpret_translation_block(&callother_insn(0xD10, true))
             .expect("legacy policy runs on");
@@ -2482,6 +2522,7 @@ mod tests {
     fn unanswered_userop_fail_policy_covers_the_vector_path() {
         let mut emu = test_emulator();
         emu.userop_map.insert(0xD14, "NEON_umaxp".to_string());
+        emu.set_unanswered_userop_policy(crate::core::UnansweredUseropPolicy::ContinueAsZero);
 
         emu.interpret_translation_block(&callother_insn(0xD14, false))
             .expect("legacy policy runs on");

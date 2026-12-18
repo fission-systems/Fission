@@ -301,6 +301,26 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
     })
 }
 
+/// Userops whose meaning belongs to one architecture, answered only there.
+///
+/// A name is not a meaning: `stop` is declared as a pcodeop by about twenty
+/// SLEIGH processors (RL78, HCS08/HCS12, 65816, S12Z, 78K0, Z8, 68000, Hexagon,
+/// CSKY, ...) and on most of them it is a low-power halt, not what it is on the
+/// EVM. So this is keyed on the language, and every other processor's `stop`
+/// stays unanswered (an error under `UnansweredUseropPolicy::Fail`) until its
+/// own semantics are modeled.
+///
+/// - EVM `stop`: `STOP` lifts to `stop(); return [0:4];`. The userop is a
+///   marker with no operands and no output; the termination is the `return`
+///   that follows it, so there is nothing for the userop itself to do.
+fn answer_architecture_scoped_userop(emu: &mut Emulator, name: &str) -> bool {
+    if name == "stop" && emu.arch.name.starts_with("EVM:") {
+        emu.callother_result = 0;
+        return true;
+    }
+    false
+}
+
 /// Answer a processor userop. Returns whether it was one.
 ///
 /// The result, if the op has an output, is left in `emu.callother_result`.
@@ -315,6 +335,9 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
 /// work queue if the deliberate silences are taken out of it.
 pub fn answer_processor_userop(emu: &mut Emulator, name: &str, inputs: &[u64]) -> bool {
     use ProcessorUserop::*;
+    if answer_architecture_scoped_userop(emu, name) {
+        return true;
+    }
     let Some(op) = classify_processor_userop(name) else {
         return false;
     };

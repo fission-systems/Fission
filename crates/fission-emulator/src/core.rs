@@ -51,19 +51,20 @@ impl Default for SymbolicAddressPolicy {
 /// answers.
 ///
 /// An unanswered userop has no modeled meaning here, so any value it "returns"
-/// is invented. [`Self::Fail`] is the only policy that never lets such a value
-/// reach guest state; [`Self::ContinueAsZero`] is the historical behaviour and
-/// is kept only so a caller that reads `metrics.unhandled_userops` itself (the
-/// DIR harness) can keep running past the first miss.
+/// is invented. [`Self::Fail`], the default, is the only policy that never lets
+/// such a value reach guest state; [`Self::ContinueAsZero`] is the historical
+/// behaviour and is kept only for a caller that reads
+/// `metrics.unhandled_userops` itself and must run past the first miss (the
+/// DIR harness, which attributes every later effect to it).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum UnansweredUseropPolicy {
     /// Count the userop in `metrics.unhandled_userops`, run it as a no-op and
     /// write `0` to its output. The run goes on with a value nothing answered.
-    #[default]
     ContinueAsZero,
     /// Stop the instruction with [`UnansweredUserop`] before any value is
     /// written. The error is not a [`GuestTrap`]: a trap is something the
     /// guest did, this is something the emulator cannot say.
+    #[default]
     Fail,
 }
 
