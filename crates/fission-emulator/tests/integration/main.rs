@@ -92,6 +92,7 @@ mod unimplemented_call_stops;
 mod unimplemented_opcode_is_reported;
 mod unmodelled_data_import;
 mod userop_dispatch;
+mod vector_gather;
 mod vector_operand_fault;
 mod vector_userops;
 mod watchpoints;

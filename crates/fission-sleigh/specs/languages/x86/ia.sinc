@@ -1305,6 +1305,503 @@ z_vm64z: "zmmword ptr "^vMem64z is vMem64z { export vMem64z; }
 z_vm64z: "zmmword ptr "^vMem32z is vMem32z { export vMem32z; }
 @endif
 
+##
+## VSIB lane addresses (gathers)
+##
+## The vaddr32*/vaddr64* operands above fold the whole index vector into one
+## expression, which is no address for any single element.  A gather needs the
+## effective address of each lane (base + disp + sext(index[i]) * scale), so
+## these twins export one 8-byte address per lane; the instruction then loads
+## only the lanes its mask selects.
+
+gaddr32_i32x: [Base + Xmm_vsib*ss]	is mod=0 & r_m=4; Xmm_vsib & Base & ss	{
+	local lanes:32 = 0;
+	local e0:4 = Base + (Xmm_vsib[0,32] * ss);
+	lanes[0,64] = zext(e0);
+	local e1:4 = Base + (Xmm_vsib[32,32] * ss);
+	lanes[64,64] = zext(e1);
+	local e2:4 = Base + (Xmm_vsib[64,32] * ss);
+	lanes[128,64] = zext(e2);
+	local e3:4 = Base + (Xmm_vsib[96,32] * ss);
+	lanes[192,64] = zext(e3);
+	export lanes;
+}
+gaddr32_i32x: [Xmm_vsib*ss + simm32_32]	is mod=0 & r_m=4; Xmm_vsib & base=5 & ss;	simm32_32	{
+	local lanes:32 = 0;
+	local e0:4 = simm32_32 + (Xmm_vsib[0,32] * ss);
+	lanes[0,64] = zext(e0);
+	local e1:4 = simm32_32 + (Xmm_vsib[32,32] * ss);
+	lanes[64,64] = zext(e1);
+	local e2:4 = simm32_32 + (Xmm_vsib[64,32] * ss);
+	lanes[128,64] = zext(e2);
+	local e3:4 = simm32_32 + (Xmm_vsib[96,32] * ss);
+	lanes[192,64] = zext(e3);
+	export lanes;
+}
+gaddr32_i32x: [Base + Xmm_vsib*ss + simm8_32]	is mod=1 & r_m=4; Xmm_vsib & Base & ss;	simm8_32	{
+	local lanes:32 = 0;
+	local e0:4 = Base + simm8_32 + (Xmm_vsib[0,32] * ss);
+	lanes[0,64] = zext(e0);
+	local e1:4 = Base + simm8_32 + (Xmm_vsib[32,32] * ss);
+	lanes[64,64] = zext(e1);
+	local e2:4 = Base + simm8_32 + (Xmm_vsib[64,32] * ss);
+	lanes[128,64] = zext(e2);
+	local e3:4 = Base + simm8_32 + (Xmm_vsib[96,32] * ss);
+	lanes[192,64] = zext(e3);
+	export lanes;
+}
+gaddr32_i32x: [Base + Xmm_vsib*ss + simm32_32]	is mod=2 & r_m=4; Xmm_vsib & Base & ss;	simm32_32	{
+	local lanes:32 = 0;
+	local e0:4 = Base + simm32_32 + (Xmm_vsib[0,32] * ss);
+	lanes[0,64] = zext(e0);
+	local e1:4 = Base + simm32_32 + (Xmm_vsib[32,32] * ss);
+	lanes[64,64] = zext(e1);
+	local e2:4 = Base + simm32_32 + (Xmm_vsib[64,32] * ss);
+	lanes[128,64] = zext(e2);
+	local e3:4 = Base + simm32_32 + (Xmm_vsib[96,32] * ss);
+	lanes[192,64] = zext(e3);
+	export lanes;
+}
+
+@ifdef IA64
+gaddr64_i32x: [Base64 + Xmm_vsib*ss]	is mod=0 & r_m=4; Xmm_vsib & Base64 & ss	{
+	local lanes:32 = 0;
+	local e0:8 = Base64 + (sext(Xmm_vsib[0,32]) * ss);
+	lanes[0,64] = e0;
+	local e1:8 = Base64 + (sext(Xmm_vsib[32,32]) * ss);
+	lanes[64,64] = e1;
+	local e2:8 = Base64 + (sext(Xmm_vsib[64,32]) * ss);
+	lanes[128,64] = e2;
+	local e3:8 = Base64 + (sext(Xmm_vsib[96,32]) * ss);
+	lanes[192,64] = e3;
+	export lanes;
+}
+gaddr64_i32x: [Xmm_vsib*ss + simm32_64]	is mod=0 & r_m=4; Xmm_vsib & base64=5 & ss;	simm32_64	{
+	local lanes:32 = 0;
+	local e0:8 = simm32_64 + (sext(Xmm_vsib[0,32]) * ss);
+	lanes[0,64] = e0;
+	local e1:8 = simm32_64 + (sext(Xmm_vsib[32,32]) * ss);
+	lanes[64,64] = e1;
+	local e2:8 = simm32_64 + (sext(Xmm_vsib[64,32]) * ss);
+	lanes[128,64] = e2;
+	local e3:8 = simm32_64 + (sext(Xmm_vsib[96,32]) * ss);
+	lanes[192,64] = e3;
+	export lanes;
+}
+gaddr64_i32x: [Base64 + Xmm_vsib*ss + simm8_64]	is mod=1 & r_m=4; Xmm_vsib & Base64 & ss;	simm8_64	{
+	local lanes:32 = 0;
+	local e0:8 = Base64 + simm8_64 + (sext(Xmm_vsib[0,32]) * ss);
+	lanes[0,64] = e0;
+	local e1:8 = Base64 + simm8_64 + (sext(Xmm_vsib[32,32]) * ss);
+	lanes[64,64] = e1;
+	local e2:8 = Base64 + simm8_64 + (sext(Xmm_vsib[64,32]) * ss);
+	lanes[128,64] = e2;
+	local e3:8 = Base64 + simm8_64 + (sext(Xmm_vsib[96,32]) * ss);
+	lanes[192,64] = e3;
+	export lanes;
+}
+gaddr64_i32x: [Base64 + Xmm_vsib*ss + simm32_64]	is mod=2 & r_m=4; Xmm_vsib & Base64 & ss;	simm32_64	{
+	local lanes:32 = 0;
+	local e0:8 = Base64 + simm32_64 + (sext(Xmm_vsib[0,32]) * ss);
+	lanes[0,64] = e0;
+	local e1:8 = Base64 + simm32_64 + (sext(Xmm_vsib[32,32]) * ss);
+	lanes[64,64] = e1;
+	local e2:8 = Base64 + simm32_64 + (sext(Xmm_vsib[64,32]) * ss);
+	lanes[128,64] = e2;
+	local e3:8 = Base64 + simm32_64 + (sext(Xmm_vsib[96,32]) * ss);
+	lanes[192,64] = e3;
+	export lanes;
+}
+@endif
+
+gMem_i32x: segWide^gaddr32_i32x	is addrsize=1 & segWide; gaddr32_i32x	{ export gaddr32_i32x; }
+gMem_i32x: segWide^gaddr32_i32x	is addrsize=1 & segWide & highseg=1; gaddr32_i32x	{ export gaddr32_i32x; }
+@ifdef IA64
+gMem_i32x: segWide^gaddr64_i32x	is addrsize=2 & segWide; gaddr64_i32x	{ export gaddr64_i32x; }
+gMem_i32x: segWide^gaddr64_i32x	is addrsize=2 & segWide & highseg=1; gaddr64_i32x	{ export gaddr64_i32x; }
+@endif
+dg_i32x: "dword ptr "^gMem_i32x is gMem_i32x { export gMem_i32x; }
+qg_i32x: "qword ptr "^gMem_i32x is gMem_i32x { export gMem_i32x; }
+
+gaddr32_i32y: [Base + Ymm_vsib*ss]	is mod=0 & r_m=4; Ymm_vsib & Base & ss	{
+	local lanes:64 = 0;
+	local e0:4 = Base + (Ymm_vsib[0,32] * ss);
+	lanes[0,64] = zext(e0);
+	local e1:4 = Base + (Ymm_vsib[32,32] * ss);
+	lanes[64,64] = zext(e1);
+	local e2:4 = Base + (Ymm_vsib[64,32] * ss);
+	lanes[128,64] = zext(e2);
+	local e3:4 = Base + (Ymm_vsib[96,32] * ss);
+	lanes[192,64] = zext(e3);
+	local e4:4 = Base + (Ymm_vsib[128,32] * ss);
+	lanes[256,64] = zext(e4);
+	local e5:4 = Base + (Ymm_vsib[160,32] * ss);
+	lanes[320,64] = zext(e5);
+	local e6:4 = Base + (Ymm_vsib[192,32] * ss);
+	lanes[384,64] = zext(e6);
+	local e7:4 = Base + (Ymm_vsib[224,32] * ss);
+	lanes[448,64] = zext(e7);
+	export lanes;
+}
+gaddr32_i32y: [Ymm_vsib*ss + simm32_32]	is mod=0 & r_m=4; Ymm_vsib & base=5 & ss;	simm32_32	{
+	local lanes:64 = 0;
+	local e0:4 = simm32_32 + (Ymm_vsib[0,32] * ss);
+	lanes[0,64] = zext(e0);
+	local e1:4 = simm32_32 + (Ymm_vsib[32,32] * ss);
+	lanes[64,64] = zext(e1);
+	local e2:4 = simm32_32 + (Ymm_vsib[64,32] * ss);
+	lanes[128,64] = zext(e2);
+	local e3:4 = simm32_32 + (Ymm_vsib[96,32] * ss);
+	lanes[192,64] = zext(e3);
+	local e4:4 = simm32_32 + (Ymm_vsib[128,32] * ss);
+	lanes[256,64] = zext(e4);
+	local e5:4 = simm32_32 + (Ymm_vsib[160,32] * ss);
+	lanes[320,64] = zext(e5);
+	local e6:4 = simm32_32 + (Ymm_vsib[192,32] * ss);
+	lanes[384,64] = zext(e6);
+	local e7:4 = simm32_32 + (Ymm_vsib[224,32] * ss);
+	lanes[448,64] = zext(e7);
+	export lanes;
+}
+gaddr32_i32y: [Base + Ymm_vsib*ss + simm8_32]	is mod=1 & r_m=4; Ymm_vsib & Base & ss;	simm8_32	{
+	local lanes:64 = 0;
+	local e0:4 = Base + simm8_32 + (Ymm_vsib[0,32] * ss);
+	lanes[0,64] = zext(e0);
+	local e1:4 = Base + simm8_32 + (Ymm_vsib[32,32] * ss);
+	lanes[64,64] = zext(e1);
+	local e2:4 = Base + simm8_32 + (Ymm_vsib[64,32] * ss);
+	lanes[128,64] = zext(e2);
+	local e3:4 = Base + simm8_32 + (Ymm_vsib[96,32] * ss);
+	lanes[192,64] = zext(e3);
+	local e4:4 = Base + simm8_32 + (Ymm_vsib[128,32] * ss);
+	lanes[256,64] = zext(e4);
+	local e5:4 = Base + simm8_32 + (Ymm_vsib[160,32] * ss);
+	lanes[320,64] = zext(e5);
+	local e6:4 = Base + simm8_32 + (Ymm_vsib[192,32] * ss);
+	lanes[384,64] = zext(e6);
+	local e7:4 = Base + simm8_32 + (Ymm_vsib[224,32] * ss);
+	lanes[448,64] = zext(e7);
+	export lanes;
+}
+gaddr32_i32y: [Base + Ymm_vsib*ss + simm32_32]	is mod=2 & r_m=4; Ymm_vsib & Base & ss;	simm32_32	{
+	local lanes:64 = 0;
+	local e0:4 = Base + simm32_32 + (Ymm_vsib[0,32] * ss);
+	lanes[0,64] = zext(e0);
+	local e1:4 = Base + simm32_32 + (Ymm_vsib[32,32] * ss);
+	lanes[64,64] = zext(e1);
+	local e2:4 = Base + simm32_32 + (Ymm_vsib[64,32] * ss);
+	lanes[128,64] = zext(e2);
+	local e3:4 = Base + simm32_32 + (Ymm_vsib[96,32] * ss);
+	lanes[192,64] = zext(e3);
+	local e4:4 = Base + simm32_32 + (Ymm_vsib[128,32] * ss);
+	lanes[256,64] = zext(e4);
+	local e5:4 = Base + simm32_32 + (Ymm_vsib[160,32] * ss);
+	lanes[320,64] = zext(e5);
+	local e6:4 = Base + simm32_32 + (Ymm_vsib[192,32] * ss);
+	lanes[384,64] = zext(e6);
+	local e7:4 = Base + simm32_32 + (Ymm_vsib[224,32] * ss);
+	lanes[448,64] = zext(e7);
+	export lanes;
+}
+
+@ifdef IA64
+gaddr64_i32y: [Base64 + Ymm_vsib*ss]	is mod=0 & r_m=4; Ymm_vsib & Base64 & ss	{
+	local lanes:64 = 0;
+	local e0:8 = Base64 + (sext(Ymm_vsib[0,32]) * ss);
+	lanes[0,64] = e0;
+	local e1:8 = Base64 + (sext(Ymm_vsib[32,32]) * ss);
+	lanes[64,64] = e1;
+	local e2:8 = Base64 + (sext(Ymm_vsib[64,32]) * ss);
+	lanes[128,64] = e2;
+	local e3:8 = Base64 + (sext(Ymm_vsib[96,32]) * ss);
+	lanes[192,64] = e3;
+	local e4:8 = Base64 + (sext(Ymm_vsib[128,32]) * ss);
+	lanes[256,64] = e4;
+	local e5:8 = Base64 + (sext(Ymm_vsib[160,32]) * ss);
+	lanes[320,64] = e5;
+	local e6:8 = Base64 + (sext(Ymm_vsib[192,32]) * ss);
+	lanes[384,64] = e6;
+	local e7:8 = Base64 + (sext(Ymm_vsib[224,32]) * ss);
+	lanes[448,64] = e7;
+	export lanes;
+}
+gaddr64_i32y: [Ymm_vsib*ss + simm32_64]	is mod=0 & r_m=4; Ymm_vsib & base64=5 & ss;	simm32_64	{
+	local lanes:64 = 0;
+	local e0:8 = simm32_64 + (sext(Ymm_vsib[0,32]) * ss);
+	lanes[0,64] = e0;
+	local e1:8 = simm32_64 + (sext(Ymm_vsib[32,32]) * ss);
+	lanes[64,64] = e1;
+	local e2:8 = simm32_64 + (sext(Ymm_vsib[64,32]) * ss);
+	lanes[128,64] = e2;
+	local e3:8 = simm32_64 + (sext(Ymm_vsib[96,32]) * ss);
+	lanes[192,64] = e3;
+	local e4:8 = simm32_64 + (sext(Ymm_vsib[128,32]) * ss);
+	lanes[256,64] = e4;
+	local e5:8 = simm32_64 + (sext(Ymm_vsib[160,32]) * ss);
+	lanes[320,64] = e5;
+	local e6:8 = simm32_64 + (sext(Ymm_vsib[192,32]) * ss);
+	lanes[384,64] = e6;
+	local e7:8 = simm32_64 + (sext(Ymm_vsib[224,32]) * ss);
+	lanes[448,64] = e7;
+	export lanes;
+}
+gaddr64_i32y: [Base64 + Ymm_vsib*ss + simm8_64]	is mod=1 & r_m=4; Ymm_vsib & Base64 & ss;	simm8_64	{
+	local lanes:64 = 0;
+	local e0:8 = Base64 + simm8_64 + (sext(Ymm_vsib[0,32]) * ss);
+	lanes[0,64] = e0;
+	local e1:8 = Base64 + simm8_64 + (sext(Ymm_vsib[32,32]) * ss);
+	lanes[64,64] = e1;
+	local e2:8 = Base64 + simm8_64 + (sext(Ymm_vsib[64,32]) * ss);
+	lanes[128,64] = e2;
+	local e3:8 = Base64 + simm8_64 + (sext(Ymm_vsib[96,32]) * ss);
+	lanes[192,64] = e3;
+	local e4:8 = Base64 + simm8_64 + (sext(Ymm_vsib[128,32]) * ss);
+	lanes[256,64] = e4;
+	local e5:8 = Base64 + simm8_64 + (sext(Ymm_vsib[160,32]) * ss);
+	lanes[320,64] = e5;
+	local e6:8 = Base64 + simm8_64 + (sext(Ymm_vsib[192,32]) * ss);
+	lanes[384,64] = e6;
+	local e7:8 = Base64 + simm8_64 + (sext(Ymm_vsib[224,32]) * ss);
+	lanes[448,64] = e7;
+	export lanes;
+}
+gaddr64_i32y: [Base64 + Ymm_vsib*ss + simm32_64]	is mod=2 & r_m=4; Ymm_vsib & Base64 & ss;	simm32_64	{
+	local lanes:64 = 0;
+	local e0:8 = Base64 + simm32_64 + (sext(Ymm_vsib[0,32]) * ss);
+	lanes[0,64] = e0;
+	local e1:8 = Base64 + simm32_64 + (sext(Ymm_vsib[32,32]) * ss);
+	lanes[64,64] = e1;
+	local e2:8 = Base64 + simm32_64 + (sext(Ymm_vsib[64,32]) * ss);
+	lanes[128,64] = e2;
+	local e3:8 = Base64 + simm32_64 + (sext(Ymm_vsib[96,32]) * ss);
+	lanes[192,64] = e3;
+	local e4:8 = Base64 + simm32_64 + (sext(Ymm_vsib[128,32]) * ss);
+	lanes[256,64] = e4;
+	local e5:8 = Base64 + simm32_64 + (sext(Ymm_vsib[160,32]) * ss);
+	lanes[320,64] = e5;
+	local e6:8 = Base64 + simm32_64 + (sext(Ymm_vsib[192,32]) * ss);
+	lanes[384,64] = e6;
+	local e7:8 = Base64 + simm32_64 + (sext(Ymm_vsib[224,32]) * ss);
+	lanes[448,64] = e7;
+	export lanes;
+}
+@endif
+
+gMem_i32y: segWide^gaddr32_i32y	is addrsize=1 & segWide; gaddr32_i32y	{ export gaddr32_i32y; }
+gMem_i32y: segWide^gaddr32_i32y	is addrsize=1 & segWide & highseg=1; gaddr32_i32y	{ export gaddr32_i32y; }
+@ifdef IA64
+gMem_i32y: segWide^gaddr64_i32y	is addrsize=2 & segWide; gaddr64_i32y	{ export gaddr64_i32y; }
+gMem_i32y: segWide^gaddr64_i32y	is addrsize=2 & segWide & highseg=1; gaddr64_i32y	{ export gaddr64_i32y; }
+@endif
+dg_i32y: "dword ptr "^gMem_i32y is gMem_i32y { export gMem_i32y; }
+qg_i32y: "qword ptr "^gMem_i32y is gMem_i32y { export gMem_i32y; }
+
+@ifdef IA64
+gaddr32_i64x: [Base + Xmm_vsib*ss]	is mod=0 & r_m=4; Xmm_vsib & Base & ss	{
+	local lanes:16 = 0;
+	local t0:8 = Xmm_vsib[0,64] * ss;
+	local e0:4 = Base + t0:4;
+	lanes[0,64] = zext(e0);
+	local t1:8 = Xmm_vsib[64,64] * ss;
+	local e1:4 = Base + t1:4;
+	lanes[64,64] = zext(e1);
+	export lanes;
+}
+gaddr32_i64x: [Xmm_vsib*ss + simm32_32]	is mod=0 & r_m=4; Xmm_vsib & base=5 & ss;	simm32_32	{
+	local lanes:16 = 0;
+	local t0:8 = Xmm_vsib[0,64] * ss;
+	local e0:4 = simm32_32 + t0:4;
+	lanes[0,64] = zext(e0);
+	local t1:8 = Xmm_vsib[64,64] * ss;
+	local e1:4 = simm32_32 + t1:4;
+	lanes[64,64] = zext(e1);
+	export lanes;
+}
+gaddr32_i64x: [Base + Xmm_vsib*ss + simm8_32]	is mod=1 & r_m=4; Xmm_vsib & Base & ss;	simm8_32	{
+	local lanes:16 = 0;
+	local t0:8 = Xmm_vsib[0,64] * ss;
+	local e0:4 = Base + simm8_32 + t0:4;
+	lanes[0,64] = zext(e0);
+	local t1:8 = Xmm_vsib[64,64] * ss;
+	local e1:4 = Base + simm8_32 + t1:4;
+	lanes[64,64] = zext(e1);
+	export lanes;
+}
+gaddr32_i64x: [Base + Xmm_vsib*ss + simm32_32]	is mod=2 & r_m=4; Xmm_vsib & Base & ss;	simm32_32	{
+	local lanes:16 = 0;
+	local t0:8 = Xmm_vsib[0,64] * ss;
+	local e0:4 = Base + simm32_32 + t0:4;
+	lanes[0,64] = zext(e0);
+	local t1:8 = Xmm_vsib[64,64] * ss;
+	local e1:4 = Base + simm32_32 + t1:4;
+	lanes[64,64] = zext(e1);
+	export lanes;
+}
+
+gaddr64_i64x: [Base64 + Xmm_vsib*ss]	is mod=0 & r_m=4; Xmm_vsib & Base64 & ss	{
+	local lanes:16 = 0;
+	local e0:8 = Base64 + (Xmm_vsib[0,64] * ss);
+	lanes[0,64] = e0;
+	local e1:8 = Base64 + (Xmm_vsib[64,64] * ss);
+	lanes[64,64] = e1;
+	export lanes;
+}
+gaddr64_i64x: [Xmm_vsib*ss + simm32_64]	is mod=0 & r_m=4; Xmm_vsib & base64=5 & ss;	simm32_64	{
+	local lanes:16 = 0;
+	local e0:8 = simm32_64 + (Xmm_vsib[0,64] * ss);
+	lanes[0,64] = e0;
+	local e1:8 = simm32_64 + (Xmm_vsib[64,64] * ss);
+	lanes[64,64] = e1;
+	export lanes;
+}
+gaddr64_i64x: [Base64 + Xmm_vsib*ss + simm8_64]	is mod=1 & r_m=4; Xmm_vsib & Base64 & ss;	simm8_64	{
+	local lanes:16 = 0;
+	local e0:8 = Base64 + simm8_64 + (Xmm_vsib[0,64] * ss);
+	lanes[0,64] = e0;
+	local e1:8 = Base64 + simm8_64 + (Xmm_vsib[64,64] * ss);
+	lanes[64,64] = e1;
+	export lanes;
+}
+gaddr64_i64x: [Base64 + Xmm_vsib*ss + simm32_64]	is mod=2 & r_m=4; Xmm_vsib & Base64 & ss;	simm32_64	{
+	local lanes:16 = 0;
+	local e0:8 = Base64 + simm32_64 + (Xmm_vsib[0,64] * ss);
+	lanes[0,64] = e0;
+	local e1:8 = Base64 + simm32_64 + (Xmm_vsib[64,64] * ss);
+	lanes[64,64] = e1;
+	export lanes;
+}
+
+gMem_i64x: segWide^gaddr32_i64x	is addrsize=1 & segWide; gaddr32_i64x	{ export gaddr32_i64x; }
+gMem_i64x: segWide^gaddr32_i64x	is addrsize=1 & segWide & highseg=1; gaddr32_i64x	{ export gaddr32_i64x; }
+gMem_i64x: segWide^gaddr64_i64x	is addrsize=2 & segWide; gaddr64_i64x	{ export gaddr64_i64x; }
+gMem_i64x: segWide^gaddr64_i64x	is addrsize=2 & segWide & highseg=1; gaddr64_i64x	{ export gaddr64_i64x; }
+dg_i64x: "dword ptr "^gMem_i64x is gMem_i64x { export gMem_i64x; }
+qg_i64x: "qword ptr "^gMem_i64x is gMem_i64x { export gMem_i64x; }
+@endif
+
+@ifdef IA64
+gaddr32_i64y: [Base + Ymm_vsib*ss]	is mod=0 & r_m=4; Ymm_vsib & Base & ss	{
+	local lanes:32 = 0;
+	local t0:8 = Ymm_vsib[0,64] * ss;
+	local e0:4 = Base + t0:4;
+	lanes[0,64] = zext(e0);
+	local t1:8 = Ymm_vsib[64,64] * ss;
+	local e1:4 = Base + t1:4;
+	lanes[64,64] = zext(e1);
+	local t2:8 = Ymm_vsib[128,64] * ss;
+	local e2:4 = Base + t2:4;
+	lanes[128,64] = zext(e2);
+	local t3:8 = Ymm_vsib[192,64] * ss;
+	local e3:4 = Base + t3:4;
+	lanes[192,64] = zext(e3);
+	export lanes;
+}
+gaddr32_i64y: [Ymm_vsib*ss + simm32_32]	is mod=0 & r_m=4; Ymm_vsib & base=5 & ss;	simm32_32	{
+	local lanes:32 = 0;
+	local t0:8 = Ymm_vsib[0,64] * ss;
+	local e0:4 = simm32_32 + t0:4;
+	lanes[0,64] = zext(e0);
+	local t1:8 = Ymm_vsib[64,64] * ss;
+	local e1:4 = simm32_32 + t1:4;
+	lanes[64,64] = zext(e1);
+	local t2:8 = Ymm_vsib[128,64] * ss;
+	local e2:4 = simm32_32 + t2:4;
+	lanes[128,64] = zext(e2);
+	local t3:8 = Ymm_vsib[192,64] * ss;
+	local e3:4 = simm32_32 + t3:4;
+	lanes[192,64] = zext(e3);
+	export lanes;
+}
+gaddr32_i64y: [Base + Ymm_vsib*ss + simm8_32]	is mod=1 & r_m=4; Ymm_vsib & Base & ss;	simm8_32	{
+	local lanes:32 = 0;
+	local t0:8 = Ymm_vsib[0,64] * ss;
+	local e0:4 = Base + simm8_32 + t0:4;
+	lanes[0,64] = zext(e0);
+	local t1:8 = Ymm_vsib[64,64] * ss;
+	local e1:4 = Base + simm8_32 + t1:4;
+	lanes[64,64] = zext(e1);
+	local t2:8 = Ymm_vsib[128,64] * ss;
+	local e2:4 = Base + simm8_32 + t2:4;
+	lanes[128,64] = zext(e2);
+	local t3:8 = Ymm_vsib[192,64] * ss;
+	local e3:4 = Base + simm8_32 + t3:4;
+	lanes[192,64] = zext(e3);
+	export lanes;
+}
+gaddr32_i64y: [Base + Ymm_vsib*ss + simm32_32]	is mod=2 & r_m=4; Ymm_vsib & Base & ss;	simm32_32	{
+	local lanes:32 = 0;
+	local t0:8 = Ymm_vsib[0,64] * ss;
+	local e0:4 = Base + simm32_32 + t0:4;
+	lanes[0,64] = zext(e0);
+	local t1:8 = Ymm_vsib[64,64] * ss;
+	local e1:4 = Base + simm32_32 + t1:4;
+	lanes[64,64] = zext(e1);
+	local t2:8 = Ymm_vsib[128,64] * ss;
+	local e2:4 = Base + simm32_32 + t2:4;
+	lanes[128,64] = zext(e2);
+	local t3:8 = Ymm_vsib[192,64] * ss;
+	local e3:4 = Base + simm32_32 + t3:4;
+	lanes[192,64] = zext(e3);
+	export lanes;
+}
+
+gaddr64_i64y: [Base64 + Ymm_vsib*ss]	is mod=0 & r_m=4; Ymm_vsib & Base64 & ss	{
+	local lanes:32 = 0;
+	local e0:8 = Base64 + (Ymm_vsib[0,64] * ss);
+	lanes[0,64] = e0;
+	local e1:8 = Base64 + (Ymm_vsib[64,64] * ss);
+	lanes[64,64] = e1;
+	local e2:8 = Base64 + (Ymm_vsib[128,64] * ss);
+	lanes[128,64] = e2;
+	local e3:8 = Base64 + (Ymm_vsib[192,64] * ss);
+	lanes[192,64] = e3;
+	export lanes;
+}
+gaddr64_i64y: [Ymm_vsib*ss + simm32_64]	is mod=0 & r_m=4; Ymm_vsib & base64=5 & ss;	simm32_64	{
+	local lanes:32 = 0;
+	local e0:8 = simm32_64 + (Ymm_vsib[0,64] * ss);
+	lanes[0,64] = e0;
+	local e1:8 = simm32_64 + (Ymm_vsib[64,64] * ss);
+	lanes[64,64] = e1;
+	local e2:8 = simm32_64 + (Ymm_vsib[128,64] * ss);
+	lanes[128,64] = e2;
+	local e3:8 = simm32_64 + (Ymm_vsib[192,64] * ss);
+	lanes[192,64] = e3;
+	export lanes;
+}
+gaddr64_i64y: [Base64 + Ymm_vsib*ss + simm8_64]	is mod=1 & r_m=4; Ymm_vsib & Base64 & ss;	simm8_64	{
+	local lanes:32 = 0;
+	local e0:8 = Base64 + simm8_64 + (Ymm_vsib[0,64] * ss);
+	lanes[0,64] = e0;
+	local e1:8 = Base64 + simm8_64 + (Ymm_vsib[64,64] * ss);
+	lanes[64,64] = e1;
+	local e2:8 = Base64 + simm8_64 + (Ymm_vsib[128,64] * ss);
+	lanes[128,64] = e2;
+	local e3:8 = Base64 + simm8_64 + (Ymm_vsib[192,64] * ss);
+	lanes[192,64] = e3;
+	export lanes;
+}
+gaddr64_i64y: [Base64 + Ymm_vsib*ss + simm32_64]	is mod=2 & r_m=4; Ymm_vsib & Base64 & ss;	simm32_64	{
+	local lanes:32 = 0;
+	local e0:8 = Base64 + simm32_64 + (Ymm_vsib[0,64] * ss);
+	lanes[0,64] = e0;
+	local e1:8 = Base64 + simm32_64 + (Ymm_vsib[64,64] * ss);
+	lanes[64,64] = e1;
+	local e2:8 = Base64 + simm32_64 + (Ymm_vsib[128,64] * ss);
+	lanes[128,64] = e2;
+	local e3:8 = Base64 + simm32_64 + (Ymm_vsib[192,64] * ss);
+	lanes[192,64] = e3;
+	export lanes;
+}
+
+gMem_i64y: segWide^gaddr32_i64y	is addrsize=1 & segWide; gaddr32_i64y	{ export gaddr32_i64y; }
+gMem_i64y: segWide^gaddr32_i64y	is addrsize=1 & segWide & highseg=1; gaddr32_i64y	{ export gaddr32_i64y; }
+gMem_i64y: segWide^gaddr64_i64y	is addrsize=2 & segWide; gaddr64_i64y	{ export gaddr64_i64y; }
+gMem_i64y: segWide^gaddr64_i64y	is addrsize=2 & segWide & highseg=1; gaddr64_i64y	{ export gaddr64_i64y; }
+dg_i64y: "dword ptr "^gMem_i64y is gMem_i64y { export gMem_i64y; }
+qg_i64y: "qword ptr "^gMem_i64y is gMem_i64y { export gMem_i64y; }
+@endif
+
 Reg32_m8:     Rmr32     is mod=3 & Rmr32                     { export Rmr32; }
 Reg32_m8:     m8        is m8                                { local tmp:4 = zext(m8); export tmp; }
 Reg32_m16:    Rmr32     is mod=3 & Rmr32                     { export Rmr32; }

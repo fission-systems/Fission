@@ -12,90 +12,554 @@
 	YmmReg1[128,128] = part2;
 }
 
-# VGATHERDPD/VGATHERQPD 5-251 PAGE 2075 LINE 106903
-define pcodeop vgatherdpd ;
-:VGATHERDPD XmmReg1, q_vm32x, vexVVVV_XmmReg is $(VEX_DDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x92; (XmmReg1 & ZmmReg1) ... & q_vm32x {
-# TODO full semantics necessary for VSIB memory data access, leave out of data flow for now
-#	XmmReg1 = vgatherdpd(XmmReg1, q_vm32x, vexVVVV_XmmReg);
-	local tmp:16 = vgatherdpd(XmmReg1, vexVVVV_XmmReg);
-	ZmmReg1 = zext(tmp);
-	vexVVVV_XmmReg = 0;
-}
+# VGATHERDPS/VGATHERQPS/VGATHERDPD/VGATHERQPD/VPGATHERDD/VPGATHERQD/VPGATHERDQ/VPGATHERQQ
+# (SDM Vol. 2 5-251/5-256/5-273/5-280).  Element i is loaded only when the sign bit of mask element i
+# is set, from base + disp + sext(index[i]) * scale; every mask element is cleared as its element
+# completes, so a fault leaves the finished elements written and the rest of the mask intact.
+# The per-lane addresses come from the gaddr* VSIB operands in ia.sinc.
 
-# VGATHERDPD/VGATHERQPD 5-251 PAGE 2075 LINE 106908
+:VGATHERDPS XmmReg1, dg_i32x, vexVVVV_XmmReg is $(VEX_DDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x92; (XmmReg1 & ZmmReg1) ... & dg_i32x & vexVVVV_ZmmReg {
 @ifdef IA64
-define pcodeop vgatherqpd ;
-:VGATHERQPD XmmReg1, q_vm64x, vexVVVV_XmmReg is $(LONGMODE_ON) & $(VEX_DDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x93; (XmmReg1 & ZmmReg1) ... & q_vm64x {
-# TODO full semantics necessary for VSIB memory data access, leave out of data flow for now
-#	XmmReg1 = vgatherqpd(XmmReg1, q_vm64x, vexVVVV_XmmReg);
-	local tmp:16 = vgatherqpd(XmmReg1, vexVVVV_XmmReg);
-	ZmmReg1 = zext(tmp);
-	vexVVVV_XmmReg = 0;
-}
+	local p0:8 = dg_i32x[0,64];
+@else
+	local p0:4 = dg_i32x[0,32];
 @endif
-
-# VGATHERDPD/VGATHERQPD 5-251 PAGE 2075 LINE 106913
-:VGATHERDPD YmmReg1, q_vm32x, vexVVVV_YmmReg is $(VEX_DDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x92; (YmmReg1 & ZmmReg1) ... & q_vm32x {
-# TODO full semantics necessary for VSIB memory data access, leave out of data flow for now
-#	YmmReg1 = vgatherdpd(YmmReg1, q_vm32x, vexVVVV_YmmReg);
-	YmmReg1 = vgatherdpd(YmmReg1, vexVVVV_YmmReg);
-	ZmmReg1 = zext(YmmReg1);
-	vexVVVV_YmmReg = 0;
-}
-
-# VGATHERDPD/VGATHERQPD 5-251 PAGE 2075 LINE 106918
+	if (vexVVVV_XmmReg[31,1] == 0) goto <skip0>;
+	XmmReg1[0,32] = *:4 p0;
+	<skip0>
+	vexVVVV_XmmReg[0,32] = 0;
 @ifdef IA64
-:VGATHERQPD YmmReg1, q_vm64y, vexVVVV_YmmReg is $(LONGMODE_ON) & $(VEX_DDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x93; (YmmReg1 & ZmmReg1) ... & q_vm64y {
-# TODO full semantics necessary for VSIB memory data access, leave out of data flow for now
-#	YmmReg1 = vgatherqpd(YmmReg1, q_vm64y, vexVVVV_YmmReg);
-	YmmReg1 = vgatherqpd(YmmReg1, vexVVVV_YmmReg);
-	ZmmReg1 = zext(YmmReg1);
-	vexVVVV_YmmReg = 0;
-}
+	local p1:8 = dg_i32x[64,64];
+@else
+	local p1:4 = dg_i32x[64,32];
 @endif
-
-
-# VGATHERDPS/VGATHERQPS 5-256 PAGE 2080 LINE 107130
-define pcodeop vgatherdps ;
-:VGATHERDPS XmmReg1, d_vm32x, vexVVVV_XmmReg is $(VEX_DDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x92; (XmmReg1 & ZmmReg1) ... & d_vm32x {
-# TODO full semantics necessary for VSIB memory data access, leave out of data flow for now
-#	XmmReg1 = vgatherdps(XmmReg1, d_vm32x, vexVVVV_XmmReg);
-	local tmp:16 = vgatherdps(XmmReg1, vexVVVV_XmmReg);
-	ZmmReg1 = zext(tmp);
-	vexVVVV_XmmReg = 0;
-}
-
-# VGATHERDPS/VGATHERQPS 5-256 PAGE 2080 LINE 107135
+	if (vexVVVV_XmmReg[63,1] == 0) goto <skip1>;
+	XmmReg1[32,32] = *:4 p1;
+	<skip1>
+	vexVVVV_XmmReg[32,32] = 0;
 @ifdef IA64
-define pcodeop vgatherqps ;
-:VGATHERQPS XmmReg1, d_vm64x, vexVVVV_XmmReg is $(LONGMODE_ON) & $(VEX_DDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x93; (XmmReg1 & ZmmReg1) ... & d_vm64x {
-# TODO full semantics necessary for VSIB memory data access, leave out of data flow for now
-#	XmmReg1 = vgatherqps(XmmReg1, d_vm64x, vexVVVV_XmmReg);
-	local tmp:16 = vgatherqps(XmmReg1, vexVVVV_XmmReg);
-	ZmmReg1 = zext(tmp);
-	vexVVVV_XmmReg = 0;
-}
+	local p2:8 = dg_i32x[128,64];
+@else
+	local p2:4 = dg_i32x[128,32];
 @endif
-
-# VGATHERDPS/VGATHERQPS 5-256 PAGE 2080 LINE 107140
-:VGATHERDPS YmmReg1, d_vm32y, vexVVVV_YmmReg is $(VEX_DDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x92; (YmmReg1 & ZmmReg1) ... & d_vm32y {
-# TODO full semantics necessary for VSIB memory data access, leave out of data flow for now
-#	YmmReg1 = vgatherdps(YmmReg1, d_vm32y, vexVVVV_YmmReg);
-	YmmReg1 = vgatherdps(YmmReg1, vexVVVV_YmmReg);
-	ZmmReg1 = zext(YmmReg1);
-	vexVVVV_YmmReg = 0;
-}
-
-# VGATHERDPS/VGATHERQPS 5-256 PAGE 2080 LINE 107145
+	if (vexVVVV_XmmReg[95,1] == 0) goto <skip2>;
+	XmmReg1[64,32] = *:4 p2;
+	<skip2>
+	vexVVVV_XmmReg[64,32] = 0;
 @ifdef IA64
-:VGATHERQPS XmmReg1, d_vm64y, vexVVVV_XmmReg is $(LONGMODE_ON) & $(VEX_DDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x93; (XmmReg1 & ZmmReg1) ... & d_vm64y {
-# TODO full semantics necessary for VSIB memory data access, leave out of data flow for now
-#	XmmReg1 = vgatherqps(XmmReg1, d_vm64y, vexVVVV_XmmReg);
-	XmmReg1 = vgatherqps(XmmReg1, vexVVVV_XmmReg);
+	local p3:8 = dg_i32x[192,64];
+@else
+	local p3:4 = dg_i32x[192,32];
+@endif
+	if (vexVVVV_XmmReg[127,1] == 0) goto <skip3>;
+	XmmReg1[96,32] = *:4 p3;
+	<skip3>
+	vexVVVV_XmmReg[96,32] = 0;
+	vexVVVV_ZmmReg = 0;
 	ZmmReg1 = zext(XmmReg1);
-	vexVVVV_XmmReg = 0;
+}
+
+:VGATHERDPS YmmReg1, dg_i32y, vexVVVV_YmmReg is $(VEX_DDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x92; (YmmReg1 & ZmmReg1) ... & dg_i32y & vexVVVV_ZmmReg {
+@ifdef IA64
+	local p0:8 = dg_i32y[0,64];
+@else
+	local p0:4 = dg_i32y[0,32];
+@endif
+	if (vexVVVV_YmmReg[31,1] == 0) goto <skip0>;
+	YmmReg1[0,32] = *:4 p0;
+	<skip0>
+	vexVVVV_YmmReg[0,32] = 0;
+@ifdef IA64
+	local p1:8 = dg_i32y[64,64];
+@else
+	local p1:4 = dg_i32y[64,32];
+@endif
+	if (vexVVVV_YmmReg[63,1] == 0) goto <skip1>;
+	YmmReg1[32,32] = *:4 p1;
+	<skip1>
+	vexVVVV_YmmReg[32,32] = 0;
+@ifdef IA64
+	local p2:8 = dg_i32y[128,64];
+@else
+	local p2:4 = dg_i32y[128,32];
+@endif
+	if (vexVVVV_YmmReg[95,1] == 0) goto <skip2>;
+	YmmReg1[64,32] = *:4 p2;
+	<skip2>
+	vexVVVV_YmmReg[64,32] = 0;
+@ifdef IA64
+	local p3:8 = dg_i32y[192,64];
+@else
+	local p3:4 = dg_i32y[192,32];
+@endif
+	if (vexVVVV_YmmReg[127,1] == 0) goto <skip3>;
+	YmmReg1[96,32] = *:4 p3;
+	<skip3>
+	vexVVVV_YmmReg[96,32] = 0;
+@ifdef IA64
+	local p4:8 = dg_i32y[256,64];
+@else
+	local p4:4 = dg_i32y[256,32];
+@endif
+	if (vexVVVV_YmmReg[159,1] == 0) goto <skip4>;
+	YmmReg1[128,32] = *:4 p4;
+	<skip4>
+	vexVVVV_YmmReg[128,32] = 0;
+@ifdef IA64
+	local p5:8 = dg_i32y[320,64];
+@else
+	local p5:4 = dg_i32y[320,32];
+@endif
+	if (vexVVVV_YmmReg[191,1] == 0) goto <skip5>;
+	YmmReg1[160,32] = *:4 p5;
+	<skip5>
+	vexVVVV_YmmReg[160,32] = 0;
+@ifdef IA64
+	local p6:8 = dg_i32y[384,64];
+@else
+	local p6:4 = dg_i32y[384,32];
+@endif
+	if (vexVVVV_YmmReg[223,1] == 0) goto <skip6>;
+	YmmReg1[192,32] = *:4 p6;
+	<skip6>
+	vexVVVV_YmmReg[192,32] = 0;
+@ifdef IA64
+	local p7:8 = dg_i32y[448,64];
+@else
+	local p7:4 = dg_i32y[448,32];
+@endif
+	if (vexVVVV_YmmReg[255,1] == 0) goto <skip7>;
+	YmmReg1[224,32] = *:4 p7;
+	<skip7>
+	vexVVVV_YmmReg[224,32] = 0;
+	vexVVVV_ZmmReg = 0;
+	ZmmReg1 = zext(YmmReg1);
+}
+
+@ifdef IA64
+:VGATHERQPS XmmReg1, dg_i64x, vexVVVV_XmmReg is $(LONGMODE_ON) & $(VEX_DDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x93; (XmmReg1 & ZmmReg1) ... & dg_i64x & vexVVVV_ZmmReg {
+	local p0:8 = dg_i64x[0,64];
+	if (vexVVVV_XmmReg[31,1] == 0) goto <skip0>;
+	XmmReg1[0,32] = *:4 p0;
+	<skip0>
+	vexVVVV_XmmReg[0,32] = 0;
+	local p1:8 = dg_i64x[64,64];
+	if (vexVVVV_XmmReg[63,1] == 0) goto <skip1>;
+	XmmReg1[32,32] = *:4 p1;
+	<skip1>
+	vexVVVV_XmmReg[32,32] = 0;
+	XmmReg1[64,64] = 0;
+	vexVVVV_ZmmReg = 0;
+	ZmmReg1 = zext(XmmReg1);
 }
 @endif
+
+@ifdef IA64
+:VGATHERQPS XmmReg1, dg_i64y, vexVVVV_XmmReg is $(LONGMODE_ON) & $(VEX_DDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x93; (XmmReg1 & ZmmReg1) ... & dg_i64y & vexVVVV_ZmmReg {
+	local p0:8 = dg_i64y[0,64];
+	if (vexVVVV_XmmReg[31,1] == 0) goto <skip0>;
+	XmmReg1[0,32] = *:4 p0;
+	<skip0>
+	vexVVVV_XmmReg[0,32] = 0;
+	local p1:8 = dg_i64y[64,64];
+	if (vexVVVV_XmmReg[63,1] == 0) goto <skip1>;
+	XmmReg1[32,32] = *:4 p1;
+	<skip1>
+	vexVVVV_XmmReg[32,32] = 0;
+	local p2:8 = dg_i64y[128,64];
+	if (vexVVVV_XmmReg[95,1] == 0) goto <skip2>;
+	XmmReg1[64,32] = *:4 p2;
+	<skip2>
+	vexVVVV_XmmReg[64,32] = 0;
+	local p3:8 = dg_i64y[192,64];
+	if (vexVVVV_XmmReg[127,1] == 0) goto <skip3>;
+	XmmReg1[96,32] = *:4 p3;
+	<skip3>
+	vexVVVV_XmmReg[96,32] = 0;
+	vexVVVV_ZmmReg = 0;
+	ZmmReg1 = zext(XmmReg1);
+}
+@endif
+
+:VGATHERDPD XmmReg1, qg_i32x, vexVVVV_XmmReg is $(VEX_DDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x92; (XmmReg1 & ZmmReg1) ... & qg_i32x & vexVVVV_ZmmReg {
+@ifdef IA64
+	local p0:8 = qg_i32x[0,64];
+@else
+	local p0:4 = qg_i32x[0,32];
+@endif
+	if (vexVVVV_XmmReg[63,1] == 0) goto <skip0>;
+	XmmReg1[0,64] = *:8 p0;
+	<skip0>
+	vexVVVV_XmmReg[0,64] = 0;
+@ifdef IA64
+	local p1:8 = qg_i32x[64,64];
+@else
+	local p1:4 = qg_i32x[64,32];
+@endif
+	if (vexVVVV_XmmReg[127,1] == 0) goto <skip1>;
+	XmmReg1[64,64] = *:8 p1;
+	<skip1>
+	vexVVVV_XmmReg[64,64] = 0;
+	vexVVVV_ZmmReg = 0;
+	ZmmReg1 = zext(XmmReg1);
+}
+
+:VGATHERDPD YmmReg1, qg_i32x, vexVVVV_YmmReg is $(VEX_DDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x92; (YmmReg1 & ZmmReg1) ... & qg_i32x & vexVVVV_ZmmReg {
+@ifdef IA64
+	local p0:8 = qg_i32x[0,64];
+@else
+	local p0:4 = qg_i32x[0,32];
+@endif
+	if (vexVVVV_YmmReg[63,1] == 0) goto <skip0>;
+	YmmReg1[0,64] = *:8 p0;
+	<skip0>
+	vexVVVV_YmmReg[0,64] = 0;
+@ifdef IA64
+	local p1:8 = qg_i32x[64,64];
+@else
+	local p1:4 = qg_i32x[64,32];
+@endif
+	if (vexVVVV_YmmReg[127,1] == 0) goto <skip1>;
+	YmmReg1[64,64] = *:8 p1;
+	<skip1>
+	vexVVVV_YmmReg[64,64] = 0;
+@ifdef IA64
+	local p2:8 = qg_i32x[128,64];
+@else
+	local p2:4 = qg_i32x[128,32];
+@endif
+	if (vexVVVV_YmmReg[191,1] == 0) goto <skip2>;
+	YmmReg1[128,64] = *:8 p2;
+	<skip2>
+	vexVVVV_YmmReg[128,64] = 0;
+@ifdef IA64
+	local p3:8 = qg_i32x[192,64];
+@else
+	local p3:4 = qg_i32x[192,32];
+@endif
+	if (vexVVVV_YmmReg[255,1] == 0) goto <skip3>;
+	YmmReg1[192,64] = *:8 p3;
+	<skip3>
+	vexVVVV_YmmReg[192,64] = 0;
+	vexVVVV_ZmmReg = 0;
+	ZmmReg1 = zext(YmmReg1);
+}
+
+@ifdef IA64
+:VGATHERQPD XmmReg1, qg_i64x, vexVVVV_XmmReg is $(LONGMODE_ON) & $(VEX_DDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x93; (XmmReg1 & ZmmReg1) ... & qg_i64x & vexVVVV_ZmmReg {
+	local p0:8 = qg_i64x[0,64];
+	if (vexVVVV_XmmReg[63,1] == 0) goto <skip0>;
+	XmmReg1[0,64] = *:8 p0;
+	<skip0>
+	vexVVVV_XmmReg[0,64] = 0;
+	local p1:8 = qg_i64x[64,64];
+	if (vexVVVV_XmmReg[127,1] == 0) goto <skip1>;
+	XmmReg1[64,64] = *:8 p1;
+	<skip1>
+	vexVVVV_XmmReg[64,64] = 0;
+	vexVVVV_ZmmReg = 0;
+	ZmmReg1 = zext(XmmReg1);
+}
+@endif
+
+@ifdef IA64
+:VGATHERQPD YmmReg1, qg_i64y, vexVVVV_YmmReg is $(LONGMODE_ON) & $(VEX_DDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x93; (YmmReg1 & ZmmReg1) ... & qg_i64y & vexVVVV_ZmmReg {
+	local p0:8 = qg_i64y[0,64];
+	if (vexVVVV_YmmReg[63,1] == 0) goto <skip0>;
+	YmmReg1[0,64] = *:8 p0;
+	<skip0>
+	vexVVVV_YmmReg[0,64] = 0;
+	local p1:8 = qg_i64y[64,64];
+	if (vexVVVV_YmmReg[127,1] == 0) goto <skip1>;
+	YmmReg1[64,64] = *:8 p1;
+	<skip1>
+	vexVVVV_YmmReg[64,64] = 0;
+	local p2:8 = qg_i64y[128,64];
+	if (vexVVVV_YmmReg[191,1] == 0) goto <skip2>;
+	YmmReg1[128,64] = *:8 p2;
+	<skip2>
+	vexVVVV_YmmReg[128,64] = 0;
+	local p3:8 = qg_i64y[192,64];
+	if (vexVVVV_YmmReg[255,1] == 0) goto <skip3>;
+	YmmReg1[192,64] = *:8 p3;
+	<skip3>
+	vexVVVV_YmmReg[192,64] = 0;
+	vexVVVV_ZmmReg = 0;
+	ZmmReg1 = zext(YmmReg1);
+}
+@endif
+
+:VPGATHERDD XmmReg1, dg_i32x, vexVVVV_XmmReg is $(VEX_DDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x90; (XmmReg1 & ZmmReg1) ... & dg_i32x & vexVVVV_ZmmReg {
+@ifdef IA64
+	local p0:8 = dg_i32x[0,64];
+@else
+	local p0:4 = dg_i32x[0,32];
+@endif
+	if (vexVVVV_XmmReg[31,1] == 0) goto <skip0>;
+	XmmReg1[0,32] = *:4 p0;
+	<skip0>
+	vexVVVV_XmmReg[0,32] = 0;
+@ifdef IA64
+	local p1:8 = dg_i32x[64,64];
+@else
+	local p1:4 = dg_i32x[64,32];
+@endif
+	if (vexVVVV_XmmReg[63,1] == 0) goto <skip1>;
+	XmmReg1[32,32] = *:4 p1;
+	<skip1>
+	vexVVVV_XmmReg[32,32] = 0;
+@ifdef IA64
+	local p2:8 = dg_i32x[128,64];
+@else
+	local p2:4 = dg_i32x[128,32];
+@endif
+	if (vexVVVV_XmmReg[95,1] == 0) goto <skip2>;
+	XmmReg1[64,32] = *:4 p2;
+	<skip2>
+	vexVVVV_XmmReg[64,32] = 0;
+@ifdef IA64
+	local p3:8 = dg_i32x[192,64];
+@else
+	local p3:4 = dg_i32x[192,32];
+@endif
+	if (vexVVVV_XmmReg[127,1] == 0) goto <skip3>;
+	XmmReg1[96,32] = *:4 p3;
+	<skip3>
+	vexVVVV_XmmReg[96,32] = 0;
+	vexVVVV_ZmmReg = 0;
+	ZmmReg1 = zext(XmmReg1);
+}
+
+:VPGATHERDD YmmReg1, dg_i32y, vexVVVV_YmmReg is $(VEX_DDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x90; (YmmReg1 & ZmmReg1) ... & dg_i32y & vexVVVV_ZmmReg {
+@ifdef IA64
+	local p0:8 = dg_i32y[0,64];
+@else
+	local p0:4 = dg_i32y[0,32];
+@endif
+	if (vexVVVV_YmmReg[31,1] == 0) goto <skip0>;
+	YmmReg1[0,32] = *:4 p0;
+	<skip0>
+	vexVVVV_YmmReg[0,32] = 0;
+@ifdef IA64
+	local p1:8 = dg_i32y[64,64];
+@else
+	local p1:4 = dg_i32y[64,32];
+@endif
+	if (vexVVVV_YmmReg[63,1] == 0) goto <skip1>;
+	YmmReg1[32,32] = *:4 p1;
+	<skip1>
+	vexVVVV_YmmReg[32,32] = 0;
+@ifdef IA64
+	local p2:8 = dg_i32y[128,64];
+@else
+	local p2:4 = dg_i32y[128,32];
+@endif
+	if (vexVVVV_YmmReg[95,1] == 0) goto <skip2>;
+	YmmReg1[64,32] = *:4 p2;
+	<skip2>
+	vexVVVV_YmmReg[64,32] = 0;
+@ifdef IA64
+	local p3:8 = dg_i32y[192,64];
+@else
+	local p3:4 = dg_i32y[192,32];
+@endif
+	if (vexVVVV_YmmReg[127,1] == 0) goto <skip3>;
+	YmmReg1[96,32] = *:4 p3;
+	<skip3>
+	vexVVVV_YmmReg[96,32] = 0;
+@ifdef IA64
+	local p4:8 = dg_i32y[256,64];
+@else
+	local p4:4 = dg_i32y[256,32];
+@endif
+	if (vexVVVV_YmmReg[159,1] == 0) goto <skip4>;
+	YmmReg1[128,32] = *:4 p4;
+	<skip4>
+	vexVVVV_YmmReg[128,32] = 0;
+@ifdef IA64
+	local p5:8 = dg_i32y[320,64];
+@else
+	local p5:4 = dg_i32y[320,32];
+@endif
+	if (vexVVVV_YmmReg[191,1] == 0) goto <skip5>;
+	YmmReg1[160,32] = *:4 p5;
+	<skip5>
+	vexVVVV_YmmReg[160,32] = 0;
+@ifdef IA64
+	local p6:8 = dg_i32y[384,64];
+@else
+	local p6:4 = dg_i32y[384,32];
+@endif
+	if (vexVVVV_YmmReg[223,1] == 0) goto <skip6>;
+	YmmReg1[192,32] = *:4 p6;
+	<skip6>
+	vexVVVV_YmmReg[192,32] = 0;
+@ifdef IA64
+	local p7:8 = dg_i32y[448,64];
+@else
+	local p7:4 = dg_i32y[448,32];
+@endif
+	if (vexVVVV_YmmReg[255,1] == 0) goto <skip7>;
+	YmmReg1[224,32] = *:4 p7;
+	<skip7>
+	vexVVVV_YmmReg[224,32] = 0;
+	vexVVVV_ZmmReg = 0;
+	ZmmReg1 = zext(YmmReg1);
+}
+
+@ifdef IA64
+:VPGATHERQD XmmReg1, dg_i64x, vexVVVV_XmmReg is $(LONGMODE_ON) & $(VEX_DDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x91; (XmmReg1 & ZmmReg1) ... & dg_i64x & vexVVVV_ZmmReg {
+	local p0:8 = dg_i64x[0,64];
+	if (vexVVVV_XmmReg[31,1] == 0) goto <skip0>;
+	XmmReg1[0,32] = *:4 p0;
+	<skip0>
+	vexVVVV_XmmReg[0,32] = 0;
+	local p1:8 = dg_i64x[64,64];
+	if (vexVVVV_XmmReg[63,1] == 0) goto <skip1>;
+	XmmReg1[32,32] = *:4 p1;
+	<skip1>
+	vexVVVV_XmmReg[32,32] = 0;
+	XmmReg1[64,64] = 0;
+	vexVVVV_ZmmReg = 0;
+	ZmmReg1 = zext(XmmReg1);
+}
+@endif
+
+@ifdef IA64
+:VPGATHERQD XmmReg1, dg_i64y, vexVVVV_XmmReg is $(LONGMODE_ON) & $(VEX_DDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x91; (XmmReg1 & ZmmReg1) ... & dg_i64y & vexVVVV_ZmmReg {
+	local p0:8 = dg_i64y[0,64];
+	if (vexVVVV_XmmReg[31,1] == 0) goto <skip0>;
+	XmmReg1[0,32] = *:4 p0;
+	<skip0>
+	vexVVVV_XmmReg[0,32] = 0;
+	local p1:8 = dg_i64y[64,64];
+	if (vexVVVV_XmmReg[63,1] == 0) goto <skip1>;
+	XmmReg1[32,32] = *:4 p1;
+	<skip1>
+	vexVVVV_XmmReg[32,32] = 0;
+	local p2:8 = dg_i64y[128,64];
+	if (vexVVVV_XmmReg[95,1] == 0) goto <skip2>;
+	XmmReg1[64,32] = *:4 p2;
+	<skip2>
+	vexVVVV_XmmReg[64,32] = 0;
+	local p3:8 = dg_i64y[192,64];
+	if (vexVVVV_XmmReg[127,1] == 0) goto <skip3>;
+	XmmReg1[96,32] = *:4 p3;
+	<skip3>
+	vexVVVV_XmmReg[96,32] = 0;
+	vexVVVV_ZmmReg = 0;
+	ZmmReg1 = zext(XmmReg1);
+}
+@endif
+
+:VPGATHERDQ XmmReg1, qg_i32x, vexVVVV_XmmReg is $(VEX_DDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x90; (XmmReg1 & ZmmReg1) ... & qg_i32x & vexVVVV_ZmmReg {
+@ifdef IA64
+	local p0:8 = qg_i32x[0,64];
+@else
+	local p0:4 = qg_i32x[0,32];
+@endif
+	if (vexVVVV_XmmReg[63,1] == 0) goto <skip0>;
+	XmmReg1[0,64] = *:8 p0;
+	<skip0>
+	vexVVVV_XmmReg[0,64] = 0;
+@ifdef IA64
+	local p1:8 = qg_i32x[64,64];
+@else
+	local p1:4 = qg_i32x[64,32];
+@endif
+	if (vexVVVV_XmmReg[127,1] == 0) goto <skip1>;
+	XmmReg1[64,64] = *:8 p1;
+	<skip1>
+	vexVVVV_XmmReg[64,64] = 0;
+	vexVVVV_ZmmReg = 0;
+	ZmmReg1 = zext(XmmReg1);
+}
+
+:VPGATHERDQ YmmReg1, qg_i32x, vexVVVV_YmmReg is $(VEX_DDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x90; (YmmReg1 & ZmmReg1) ... & qg_i32x & vexVVVV_ZmmReg {
+@ifdef IA64
+	local p0:8 = qg_i32x[0,64];
+@else
+	local p0:4 = qg_i32x[0,32];
+@endif
+	if (vexVVVV_YmmReg[63,1] == 0) goto <skip0>;
+	YmmReg1[0,64] = *:8 p0;
+	<skip0>
+	vexVVVV_YmmReg[0,64] = 0;
+@ifdef IA64
+	local p1:8 = qg_i32x[64,64];
+@else
+	local p1:4 = qg_i32x[64,32];
+@endif
+	if (vexVVVV_YmmReg[127,1] == 0) goto <skip1>;
+	YmmReg1[64,64] = *:8 p1;
+	<skip1>
+	vexVVVV_YmmReg[64,64] = 0;
+@ifdef IA64
+	local p2:8 = qg_i32x[128,64];
+@else
+	local p2:4 = qg_i32x[128,32];
+@endif
+	if (vexVVVV_YmmReg[191,1] == 0) goto <skip2>;
+	YmmReg1[128,64] = *:8 p2;
+	<skip2>
+	vexVVVV_YmmReg[128,64] = 0;
+@ifdef IA64
+	local p3:8 = qg_i32x[192,64];
+@else
+	local p3:4 = qg_i32x[192,32];
+@endif
+	if (vexVVVV_YmmReg[255,1] == 0) goto <skip3>;
+	YmmReg1[192,64] = *:8 p3;
+	<skip3>
+	vexVVVV_YmmReg[192,64] = 0;
+	vexVVVV_ZmmReg = 0;
+	ZmmReg1 = zext(YmmReg1);
+}
+
+@ifdef IA64
+:VPGATHERQQ XmmReg1, qg_i64x, vexVVVV_XmmReg is $(LONGMODE_ON) & $(VEX_DDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x91; (XmmReg1 & ZmmReg1) ... & qg_i64x & vexVVVV_ZmmReg {
+	local p0:8 = qg_i64x[0,64];
+	if (vexVVVV_XmmReg[63,1] == 0) goto <skip0>;
+	XmmReg1[0,64] = *:8 p0;
+	<skip0>
+	vexVVVV_XmmReg[0,64] = 0;
+	local p1:8 = qg_i64x[64,64];
+	if (vexVVVV_XmmReg[127,1] == 0) goto <skip1>;
+	XmmReg1[64,64] = *:8 p1;
+	<skip1>
+	vexVVVV_XmmReg[64,64] = 0;
+	vexVVVV_ZmmReg = 0;
+	ZmmReg1 = zext(XmmReg1);
+}
+@endif
+
+@ifdef IA64
+:VPGATHERQQ YmmReg1, qg_i64y, vexVVVV_YmmReg is $(LONGMODE_ON) & $(VEX_DDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x91; (YmmReg1 & ZmmReg1) ... & qg_i64y & vexVVVV_ZmmReg {
+	local p0:8 = qg_i64y[0,64];
+	if (vexVVVV_YmmReg[63,1] == 0) goto <skip0>;
+	YmmReg1[0,64] = *:8 p0;
+	<skip0>
+	vexVVVV_YmmReg[0,64] = 0;
+	local p1:8 = qg_i64y[64,64];
+	if (vexVVVV_YmmReg[127,1] == 0) goto <skip1>;
+	YmmReg1[64,64] = *:8 p1;
+	<skip1>
+	vexVVVV_YmmReg[64,64] = 0;
+	local p2:8 = qg_i64y[128,64];
+	if (vexVVVV_YmmReg[191,1] == 0) goto <skip2>;
+	YmmReg1[128,64] = *:8 p2;
+	<skip2>
+	vexVVVV_YmmReg[128,64] = 0;
+	local p3:8 = qg_i64y[192,64];
+	if (vexVVVV_YmmReg[255,1] == 0) goto <skip3>;
+	YmmReg1[192,64] = *:8 p3;
+	<skip3>
+	vexVVVV_YmmReg[192,64] = 0;
+	vexVVVV_ZmmReg = 0;
+	ZmmReg1 = zext(YmmReg1);
+}
+@endif
+
 
 # PCMPEQQ 4-250 PAGE 1370 LINE 71171
 :VPCMPEQQ YmmReg1, vexVVVV_YmmReg, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_WIG) & vexVVVV_YmmReg; byte=0x29; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256
@@ -108,90 +572,6 @@ define pcodeop vgatherqps ;
 	ZmmReg1 = zext(YmmReg1);
 }
 
-# VPGATHERDD/VPGATHERQD 5-273 PAGE 2097 LINE 107884
-define pcodeop vpgatherdd ;
-:VPGATHERDD XmmReg1, d_vm32x, vexVVVV_XmmReg is $(VEX_DDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x90; (XmmReg1 & ZmmReg1) ... & d_vm32x {
-# TODO full semantics necessary for VSIB memory data access, leave out of data flow for now
-#	XmmReg1 = vpgatherdd(XmmReg1, d_vm32x, vexVVVV_XmmReg);
-	local tmp:16 = vpgatherdd(XmmReg1, vexVVVV_XmmReg);
-	ZmmReg1 = zext(tmp);
-	vexVVVV_XmmReg = 0;
-}
-
-# VPGATHERDD/VPGATHERQD 5-273 PAGE 2097 LINE 107888
-@ifdef IA64
-define pcodeop vpgatherqd ;
-:VPGATHERQD XmmReg1, d_vm64x, vexVVVV_XmmReg is $(LONGMODE_ON) & $(VEX_DDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x91; (XmmReg1 & ZmmReg1) ... & d_vm64x {
-# TODO full semantics necessary for VSIB memory data access, leave out of data flow for now
-#	XmmReg1 = vpgatherqd(XmmReg1, d_vm64x, vexVVVV_XmmReg);
-	local tmp:16 = vpgatherqd(XmmReg1, vexVVVV_XmmReg);
-	ZmmReg1 = zext(tmp);
-	vexVVVV_XmmReg = 0;
-}
-@endif
-
-# VPGATHERDD/VPGATHERQD 5-273 PAGE 2097 LINE 107892
-:VPGATHERDD YmmReg1, d_vm32y, vexVVVV_YmmReg is $(VEX_DDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x90; (YmmReg1 & ZmmReg1) ... & d_vm32y {
-# TODO full semantics necessary for VSIB memory data access, leave out of data flow for now
-#	YmmReg1 = vpgatherdd(YmmReg1, d_vm32y, vexVVVV_YmmReg);
-	YmmReg1 = vpgatherdd(YmmReg1, vexVVVV_YmmReg);
-	ZmmReg1 = zext(YmmReg1);
-	vexVVVV_YmmReg = 0;
-}
-
-# VPGATHERDD/VPGATHERQD 5-273 PAGE 2097 LINE 107896
-@ifdef IA64
-:VPGATHERQD XmmReg1, d_vm64y, vexVVVV_XmmReg is $(LONGMODE_ON) & $(VEX_DDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x91; (XmmReg1 & ZmmReg1) ... & d_vm64y {
-# TODO full semantics necessary for VSIB memory data access, leave out of data flow for now
-#	XmmReg1 = vpgatherqd(XmmReg1, d_vm64y, vexVVVV_XmmReg);
-	local tmp:16 = vpgatherqd(XmmReg1, vexVVVV_XmmReg);
-	ZmmReg1 = zext(tmp);
-	vexVVVV_XmmReg = 0;
-}
-@endif
-
-
-# VPGATHERDQ/VPGATHERQQ 5-280 PAGE 2104 LINE 108234
-define pcodeop vpgatherdq ;
-:VPGATHERDQ XmmReg1, q_vm32x, vexVVVV_XmmReg is $(VEX_DDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x90; (XmmReg1 & ZmmReg1) ... & q_vm32x {
-# TODO full semantics necessary for VSIB memory data access, leave out of data flow for now
-#	XmmReg1 = vpgatherdq(XmmReg1, q_vm32x, vexVVVV_XmmReg);
-	local tmp:16 = vpgatherdq(XmmReg1, vexVVVV_XmmReg);
-	ZmmReg1 = zext(tmp);
-	vexVVVV_XmmReg = 0;
-}
-
-# VPGATHERDQ/VPGATHERQQ 5-280 PAGE 2104 LINE 108238
-@ifdef IA64
-define pcodeop vpgatherqq ;
-:VPGATHERQQ XmmReg1, q_vm64x, vexVVVV_XmmReg is $(LONGMODE_ON) & $(VEX_DDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x91; (XmmReg1 & ZmmReg1) ... & q_vm64x {
-# TODO full semantics necessary for VSIB memory data access, leave out of data flow for now
-#	XmmReg1 = vpgatherqq(XmmReg1, q_vm64x, vexVVVV_XmmReg);
-	local tmp:16 = vpgatherqq(XmmReg1, vexVVVV_XmmReg);
-	ZmmReg1 = zext(tmp);
-	vexVVVV_XmmReg = 0;
-}
-@endif
-
-# VPGATHERDQ/VPGATHERQQ 5-280 PAGE 2104 LINE 108242
-:VPGATHERDQ YmmReg1, q_vm32x, vexVVVV_YmmReg is $(VEX_DDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x90; (YmmReg1 & ZmmReg1) ... & q_vm32x {
-# TODO full semantics necessary for VSIB memory data access, leave out of data flow for now
-#	YmmReg1 = vpgatherdq(YmmReg1, q_vm32x, vexVVVV_YmmReg);
-	YmmReg1 = vpgatherdq(YmmReg1, vexVVVV_YmmReg);
-	ZmmReg1 = zext(YmmReg1);
-	vexVVVV_YmmReg = 0;
-}
-
-# VPGATHERDQ/VPGATHERQQ 5-280 PAGE 2104 LINE 108246
-@ifdef IA64
-:VPGATHERQQ YmmReg1, q_vm64y, vexVVVV_YmmReg is $(LONGMODE_ON) & $(VEX_DDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x91; (YmmReg1 & ZmmReg1) ... & q_vm64y {
-# TODO full semantics necessary for VSIB memory data access, leave out of data flow for now
-#	YmmReg1 = vpgatherqq(YmmReg1, q_vm64y, vexVVVV_YmmReg);
-	YmmReg1 = vpgatherqq(YmmReg1, vexVVVV_YmmReg);
-	ZmmReg1 = zext(YmmReg1);
-	vexVVVV_YmmReg = 0;
-}
-@endif
 
 
 # PMOVMSKB 4-338 PAGE 1458 LINE 75655
