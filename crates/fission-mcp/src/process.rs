@@ -108,7 +108,8 @@ enum ChildOutcomeOrIo {
 }
 
 /// Run `command` with its output captured; `None` when it outlives `timeout`,
-/// in which case it and (on Unix) every process it started are killed.
+/// in which case it and every process it started are killed (process group on
+/// Unix, Job Object on Windows).
 pub fn output_with_timeout(command: &mut Command, timeout: Duration) -> io::Result<Option<Output>> {
     match output_until_with_limit(command, timeout, MAX_CHILD_OUTPUT_BYTES, &|| false)? {
         ChildOutcome::Exited(output) => Ok(Some(output)),
@@ -141,6 +142,13 @@ pub(crate) fn output_until_with_limit(
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
     let mut child = command.spawn()?;
+    // Windows: put the child in a kill-on-close Job Object so grandchildren
+    // die with it. Assigned after spawn: a grandchild created before
+    // AssignProcessToJobObject can escape the job (same gap as the decompiler
+    // worker; `std::process` cannot assign at create). Failure falls back to
+    // killing only the direct child.
+    #[cfg(windows)]
+    let job = job::Job::contain(&child).ok();
     // Both pipes are drained while the child runs: either could fill up and
     // block it. Readers signal `PipeSignal` on EOF or error so fast children
     // wake immediately without sleeping the full poll interval.
@@ -198,6 +206,9 @@ pub(crate) fn output_until_with_limit(
             stderr,
         })),
         Err(err) => {
+            #[cfg(windows)]
+            kill_tree(&mut child, job.as_ref());
+            #[cfg(not(windows))]
             kill_tree(&mut child);
             // Reap the direct child; it may also have exited on its own between
             // try_wait and the kill. Readers still running are not joined: a pipe
@@ -211,13 +222,16 @@ pub(crate) fn output_until_with_limit(
     }
 }
 
-/// Stop the child and, on Unix, every process in its group.
+/// Stop the child and every process in its group / Job Object.
 ///
-/// Private on purpose: it signals the child's process-group id, which is only
-/// the child's own group while the child is not yet reaped. After `wait` or a
-/// successful `try_wait` the pid may belong to an unrelated process, so the
-/// only caller, [`output_until_with_limit`], calls it before it reaps.
-fn kill_tree(child: &mut std::process::Child) {
+/// Private on purpose: on Unix it signals the child's process-group id, which
+/// is only the child's own group while the child is not yet reaped. After
+/// `wait` or a successful `try_wait` the pid may belong to an unrelated
+/// process, so the only caller, [`output_until_with_limit`], calls it before
+/// it reaps. One function (not split by `cfg`) so wasm32-wasip1 and other
+/// non-Unix / non-Windows targets still compile: those cfgs are empty and
+/// only `child.kill()` runs.
+fn kill_tree(child: &mut std::process::Child, #[cfg(windows)] job: Option<&job::Job>) {
     #[cfg(unix)]
     if let Ok(group) = libc::pid_t::try_from(child.id()) {
         // SAFETY: killpg only sends a signal; the group is the one the child
@@ -227,5 +241,76 @@ fn kill_tree(child: &mut std::process::Child) {
             libc::killpg(group, libc::SIGKILL);
         }
     }
+    #[cfg(windows)]
+    if let Some(job) = job {
+        job.terminate();
+    }
     let _ = child.kill();
+}
+
+/// Windows Job Object: every process the tool child creates joins the job
+/// (no breakaway is granted), so TerminateJobObject — or closing the last
+/// handle via KILL_ON_JOB_CLOSE — ends the whole tree.
+#[cfg(windows)]
+mod job {
+    use std::io;
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject,
+    };
+
+    pub(super) struct Job(HANDLE);
+
+    impl Job {
+        pub(super) fn contain(child: &Child) -> io::Result<Self> {
+            // SAFETY: null attributes/name create an anonymous job.
+            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let job = Self(handle);
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: `info` is a valid JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+            // of the size passed, for the matching information class.
+            let ok = unsafe {
+                SetInformationJobObject(
+                    job.0,
+                    JobObjectExtendedLimitInformation,
+                    (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: both handles are valid and owned for this call.
+            let ok = unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(job)
+        }
+
+        pub(super) fn terminate(&self) {
+            // SAFETY: valid job handle owned by `self`.
+            unsafe {
+                TerminateJobObject(self.0, 1);
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: closing the handle we created; KILL_ON_JOB_CLOSE
+            // ends any process still in the job.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
 }

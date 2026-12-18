@@ -226,7 +226,17 @@ jobs:
           set -euo pipefail
           cargo clippy --locked --all-targets \
             -p fission-dynamic -p fission-cli -p fission-util -p fission-core -p fission-decompiler \
+            -p fission-mcp \
             -- -D warnings -A clippy::style -A clippy::complexity
+      - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
+        with:
+          tool: nextest
+      - name: fission-mcp Windows process-tree tests
+        # Job Object timeout coverage is cfg(windows)-only; Linux jobs never run it.
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo nextest run --locked -p fission-mcp
 
   # scripts/ci-only / scripts-only: syntax + owner boundary scripts (no cargo test matrix)
   script-checks:
