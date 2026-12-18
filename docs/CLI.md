@@ -1690,6 +1690,9 @@ Besides `code`, each record has `variables` (recovered locals and parameters,
 with types), `line_mappings` (which instructions each output line came from),
 and, from the same render:
 
+- `return_type`: the function's return type, spelled as its printed signature
+  spells it, so a consumer does not parse it out of `code` (absent when the
+  record was rendered without its typed tree, as the out-of-process worker does);
 - `globals`: every global the code declares, with its C `type` and `address`
   (`null` when several symbols share the name);
 - `frame`: stack slots whose offset from the canonical frame address is proven
