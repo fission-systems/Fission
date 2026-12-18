@@ -191,6 +191,35 @@ pub struct SimVFS {
 }
 
 impl SimVFS {
+    /// Full content equality of two VFS snapshots (files, cursors, seeds,
+    /// aliases and symlinks included).
+    pub fn exact_eq(&self, other: &Self) -> bool {
+        self.host_files == other.host_files
+            && self.next_fd == other.next_fd
+            && self.symlinks == other.symlinks
+            && self.host_aliases == other.host_aliases
+            && self.path_seeds.len() == other.path_seeds.len()
+            && self.path_seeds.iter().all(|(name, content)| {
+                other
+                    .path_seeds
+                    .get(name)
+                    .is_some_and(|other_content| other_content.as_ref() == content.as_ref())
+            })
+            && self.files.len() == other.files.len()
+            && self.files.iter().all(|(fd, file)| {
+                other.files.get(fd).is_some_and(|other_file| {
+                    file.name == other_file.name
+                        && file.cursor == other_file.cursor
+                        && file.eof == other_file.eof
+                        && file.access == other_file.access
+                        && file.mappable == other_file.mappable
+                        && file.host_path == other_file.host_path
+                        && (std::sync::Arc::ptr_eq(&file.content, &other_file.content)
+                            || file.content.as_ref() == other_file.content.as_ref())
+                })
+            })
+    }
+
     pub fn new() -> Self {
         let mut files = HashMap::new();
         let mut stdin = SimFile::new("stdin", Vec::new());
@@ -337,6 +366,107 @@ impl SimVFS {
     /// [`HostFiles::Allow`].
     pub fn host_path_exists(&self, path: &str) -> bool {
         self.host_files == HostFiles::Allow && Path::new(path).is_file()
+    }
+
+    /// Remove `path` from the guest namespace. A path that exists on the host
+    /// (`HostFiles::Allow`), seeded or not, is not removable (`EACCES`): the
+    /// host is never modified and the guest never sees a false success. Unknown paths are `ENOENT`.
+    pub fn unlink(&mut self, path: &str) -> std::result::Result<(), i32> {
+        // A file the host still has would stay visible after a "successful"
+        // unlink, so it is refused whether or not it is also seeded.
+        if self.host_path_exists(path) {
+            return Err(13);
+        }
+        let seeded = self.path_seeds.remove(path);
+        let aliased = self.host_aliases.remove(path);
+        if seeded.is_none() && aliased.is_none() {
+            return Err(2);
+        }
+        // `seed_path`/`alias_host` also register the basename; drop it when
+        // it still names the same content.
+        if let Some(base) = Path::new(path).file_name().and_then(|s| s.to_str()) {
+            if base != path {
+                if let (Some(c), Some(b)) = (&seeded, self.path_seeds.get(base)) {
+                    if Arc::ptr_eq(c, b) {
+                        self.path_seeds.remove(base);
+                    }
+                }
+                if let (Some(h), Some(b)) = (&aliased, self.host_aliases.get(base)) {
+                    if h == b {
+                        self.host_aliases.remove(base);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The direct children `(name, is_dir)` of directory `path`, or `None`
+    /// when no such directory exists. The VFS keeps no directory objects: `.`
+    /// and `/` always exist, any other directory exists when a seeded or
+    /// aliased path lies beneath it. Sorted by name.
+    pub fn dir_entries(&self, path: &str) -> Option<Vec<(String, bool)>> {
+        if path.is_empty() {
+            return None;
+        }
+        let mut dir = path;
+        while let Some(rest) = dir.strip_prefix("./") {
+            dir = rest;
+        }
+        let trimmed = dir.trim_end_matches('/');
+        let dir = match trimmed {
+            "" if dir.starts_with('/') => "/",
+            "" | "." => "",
+            other => other,
+        };
+        let prefix = match dir {
+            "" | "/" => dir.to_string(),
+            d => format!("{d}/"),
+        };
+        // Basename aliases made by `seed_path`/`alias_host` are not entries.
+        let seeds = self.path_seeds.iter().map(|(k, v)| {
+            let alias = !k.contains('/')
+                && self.path_seeds.iter().any(|(o, ov)| {
+                    o.contains('/') && Arc::ptr_eq(v, ov) && o.rsplit('/').next() == Some(k)
+                });
+            (k, alias)
+        });
+        let aliases = self.host_aliases.iter().map(|(k, v)| {
+            let alias = !k.contains('/')
+                && self
+                    .host_aliases
+                    .iter()
+                    .any(|(o, ov)| o.contains('/') && v == ov && o.rsplit('/').next() == Some(k));
+            (k, alias)
+        });
+        let mut children: BTreeMap<String, bool> = BTreeMap::new();
+        for (key, alias) in seeds.chain(aliases) {
+            if alias {
+                continue;
+            }
+            let mut key = key.as_str();
+            while let Some(rest) = key.strip_prefix("./") {
+                key = rest;
+            }
+            if prefix.is_empty() && key.starts_with('/') {
+                continue;
+            }
+            let Some(rest) = key.strip_prefix(prefix.as_str()) else {
+                continue;
+            };
+            let rest = rest.trim_end_matches('/');
+            if rest.is_empty() {
+                continue;
+            }
+            let (name, is_dir) = match rest.split_once('/') {
+                Some((first, _)) => (first, true),
+                None => (rest, false),
+            };
+            let entry = children.entry(name.to_string()).or_insert(is_dir);
+            *entry |= is_dir;
+        }
+        let exists = matches!(dir, "" | "/") || !children.is_empty();
+        exists.then(|| children.into_iter().collect())
     }
 
     pub fn contains_fd(&self, fd: u64) -> bool {

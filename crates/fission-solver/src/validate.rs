@@ -97,6 +97,7 @@ pub enum DagOp {
         mode: DagNodeId,
         a: DagNodeId,
         b: Option<DagNodeId>,
+        c: Option<DagNodeId>,
         flags: bool,
     },
     Ite {
@@ -589,7 +590,7 @@ struct DagWalkFrame<'a> {
     expr: &'a SymExpr,
     depth: usize,
     next_child: u8,
-    children: [Option<DagNodeId>; 3],
+    children: [Option<DagNodeId>; 4],
 }
 
 impl ValidatedDag {
@@ -751,7 +752,7 @@ impl ValidatedDag {
             expr: root,
             depth: 0,
             next_child: 0,
-            children: [None, None, None],
+            children: [None, None, None, None],
         }];
 
         while let Some(frame) = stack.last_mut() {
@@ -897,6 +898,7 @@ impl ValidatedDag {
                 (SymExpr::FpEval { mode, .. }, 0) => Some(mode.as_ref()),
                 (SymExpr::FpEval { a, .. }, 1) => Some(a.as_ref()),
                 (SymExpr::FpEval { b: Some(b), .. }, 2) => Some(b.as_ref()),
+                (SymExpr::FpEval { c: Some(c), .. }, 3) => Some(c.as_ref()),
                 (
                     SymExpr::FNeg(a)
                     | SymExpr::FAbs(a)
@@ -998,7 +1000,7 @@ impl ValidatedDag {
                     expr: child_expr,
                     depth: cur_depth + 1,
                     next_child: 0,
-                    children: [None, None, None],
+                    children: [None, None, None, None],
                 });
                 continue;
             }
@@ -1144,6 +1146,7 @@ impl ValidatedDag {
         let c0 = frame.children[0];
         let c1 = frame.children[1];
         let c2 = frame.children[2];
+        let c3 = frame.children[3];
         let op_name_str = op_name(expr);
         let req = |child: Option<DagNodeId>| {
             child.ok_or(ValidationError::MalformedNode { op: op_name_str })
@@ -1284,9 +1287,12 @@ impl ValidatedDag {
                 let mode = req(c0)?;
                 let a = req(c1)?;
                 let b = c2;
+                let c = c3;
                 let nm = self.node(mode);
                 let na = self.node(a);
-                if nm.sort != Sort::BitVector(3) || op.binary() != b.is_some() {
+                if nm.sort != Sort::BitVector(3)
+                    || op.operands() != 1 + usize::from(b.is_some()) + usize::from(c.is_some())
+                {
                     return Err(ValidationError::InvalidFloatOperand {
                         op: "FpEval mode/arity",
                         sort: nm.sort.clone(),
@@ -1327,12 +1333,25 @@ impl ValidatedDag {
                     }
                     h = h.max(nb.height);
                 }
+                if let Some(c) = c {
+                    let nc = self.node(c);
+                    let wc = expect_float_like_node(nc, "FpEval")?;
+                    if w != wc {
+                        return Err(ValidationError::MismatchedOperandWidths {
+                            op: "FpEval",
+                            lhs_bits: w,
+                            rhs_bits: wc,
+                        });
+                    }
+                    h = h.max(nc.height);
+                }
                 (
                     DagOp::FpEval {
                         op: *op,
                         mode,
                         a,
                         b,
+                        c,
                         flags: *flags,
                     },
                     if *flags { Sort::BitVector(5) } else { target },

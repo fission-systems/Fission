@@ -127,12 +127,6 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    /// Whether the upper 32 bits of the register read `vn`, being lowered at
-    /// the current site, are consumed. See `param_width_evidence`.
-    ///
-    /// The answer is a pure function of the read's site and varnode, and the
-    /// same read is lowered many times (speculative lowering, inlining), so it
-    /// is computed once.
     /// Whether the entry value of the upper lane `value` of a parameter
     /// register is consumed (see `upper_lane_value_is_consumed`).
     pub(in crate::midend::builder) fn register_upper_lane_is_consumed(
@@ -151,6 +145,12 @@ impl<'a> PreviewBuilder<'a> {
         )
     }
 
+    /// Whether the upper 32 bits of the register read `vn`, being lowered at
+    /// the current site, are consumed. See `param_width_evidence`.
+    ///
+    /// The answer is a pure function of the read's site and varnode, and the
+    /// same read is lowered many times (speculative lowering, inlining), so it
+    /// is computed once.
     fn register_read_upper_half_is_consumed(&self, vn: &Varnode) -> bool {
         let Some(site) = self.current_lowering_site else {
             return false;
@@ -285,7 +285,12 @@ impl<'a> PreviewBuilder<'a> {
         if !self.options.is_64bit
             && !matches!(
                 self.options.calling_convention,
-                CallingConvention::Arm32 | CallingConvention::PowerPc32 | CallingConvention::Mips32
+                CallingConvention::Arm32
+                    | CallingConvention::PowerPc32
+                    | CallingConvention::LoongArch32
+                    | CallingConvention::Mips32
+                    | CallingConvention::RiscV32
+                    | CallingConvention::Generic
             )
         {
             return None;
@@ -1672,6 +1677,16 @@ impl<'a> PreviewBuilder<'a> {
                 CallingConvention::Mips64 => match ptr.offset {
                     0xe8 => Some((StackBase::Rsp, 0)),
                     0xf0 => Some((StackBase::Rbp, 0)),
+                    _ => None,
+                },
+                CallingConvention::RiscV32 => match ptr.offset {
+                    0x2008 => Some((StackBase::Rsp, 0)),
+                    0x2020 => Some((StackBase::Rbp, 0)),
+                    _ => None,
+                },
+                CallingConvention::RiscV64 => match ptr.offset {
+                    0x2010 => Some((StackBase::Rsp, 0)),
+                    0x2040 => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::AArch64 => match ptr.offset {

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 fn fixture() -> Vec<u8> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/macho_x64_calls");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/macho_x64_calls");
     std::fs::read(path).expect("fixture")
 }
 

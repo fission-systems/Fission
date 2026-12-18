@@ -769,7 +769,7 @@ fn walk_function_boundaries_terminates_on_noreturn_call() {
 
 fn arm_mixed_mode_fixture(name: &str) -> fission_loader::LoadedBinary {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-loader/testdata")
+        .join("../fission-loader/fixtures")
         .join(name);
     fission_loader::LoadedBinary::from_file(&path).expect("load mixed ARM/Thumb fixture")
 }
@@ -1258,7 +1258,7 @@ fn a_swept_run_gives_back_each_instruction_it_packed_and_only_from_its_own_bytes
 fn function_discovery_decodes_each_instruction_about_once() {
     let _guard = sleigh_runtime_discovery_lock();
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-loader/testdata/go_hello_linux_amd64.elf");
+        .join("../fission-loader/fixtures/go_hello_linux_amd64.elf");
     let mut binary = fission_loader::LoadedBinary::from_file(&path).unwrap();
     let report = super::discover_functions_with_runtime(&mut binary);
     let swept = report.decoded_instruction_count;
@@ -1495,7 +1495,7 @@ fn an_x86_64_jump_through_a_slot_after_setting_an_argument_is_not_a_thunk() {
     assert_eq!(import_thunk_slot_at(&binary, 0x401150), None);
 }
 
-/// `fission-loader/testdata/arm_dyn_plt.c`, built ARM and Thumb. Every stub a
+/// `fission-loader/fixtures/arm_dyn_plt.c`, built ARM and Thumb. Every stub a
 /// call or tail call enters is named after the import its slot's
 /// `R_ARM_JUMP_SLOT` binds, at the stub's own address. Addresses and names
 /// are `llvm-objdump -d`'s `<name@plt>` labels on the call instructions.

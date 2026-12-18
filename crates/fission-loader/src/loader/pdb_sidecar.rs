@@ -1088,13 +1088,13 @@ mod tests {
         assert!(pdb_identity_matches(Some(&image), GUID, 4));
     }
 
-    /// Uses the committed `testdata/x64_pdb_struct_test.exe` and its `.pdb`.
+    /// Uses the committed `fixtures/x64_pdb_struct_test.exe` and its `.pdb`.
     /// It read a third-party sample from a `samples/` tree no checkout has,
     /// and returned without loading anything.
     #[test]
     fn loads_focused_pdb_function_facts_from_repo_sample() {
         let sample = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_pdb_struct_test.exe");
+            .join("fixtures/x64_pdb_struct_test.exe");
         let binary = LoadedBinary::from_file(&sample).expect("load the committed PDB fixture");
 
         assert!(
@@ -1250,7 +1250,7 @@ mod tests {
         ));
     }
 
-    /// `testdata/x64_pdb_struct_test.{exe,pdb}`: `clang-cl --target=
+    /// `fixtures/x64_pdb_struct_test.{exe,pdb}`: `clang-cl --target=
     /// x86_64-pc-windows-msvc /Zi /Od /GS- /c` + `lld-link /DEBUG`, from a
     /// source with `struct Point { int x; int y; long long z; };`. Small
     /// (2.5KB exe, 72KB pdb) and self-contained (`/nodefaultlib`, a custom
@@ -1266,7 +1266,7 @@ mod tests {
     #[test]
     fn analyze_pdb_extracts_real_struct_layout() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_pdb_struct_test.exe");
+            .join("fixtures/x64_pdb_struct_test.exe");
         assert!(path.is_file(), "missing fixture {}", path.display());
         let binary = LoadedBinary::from_file(&path).expect("load struct test PE");
 
@@ -1297,7 +1297,7 @@ mod tests {
     }
 
     /// `Widget::scale(int factor, long bias)` from
-    /// `testdata/x64_pdb_method_test.cpp`. Its CodeView type keeps `this`
+    /// `fixtures/x64_pdb_method_test.cpp`. Its CodeView type keeps `this`
     /// out of the argument list, but the function's own symbols list `this`
     /// as the first parameter, and parameter names are matched to types by
     /// position: leaving `this` out of the types gave `this` the type `int`,
@@ -1305,7 +1305,7 @@ mod tests {
     #[test]
     fn a_member_function_has_this_as_its_first_parameter() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_pdb_method_test.exe");
+            .join("fixtures/x64_pdb_method_test.exe");
         let binary = LoadedBinary::from_file(&path).expect("load PDB method fixture");
         let scale = binary
             .pdb_functions
@@ -1347,7 +1347,7 @@ mod tests {
     fn parameters_carry_the_byte_size_their_type_records_state() {
         let sizes = |exe: &str, function: &str| -> Vec<(String, Option<u64>)> {
             let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("testdata")
+                .join("fixtures")
                 .join(exe);
             let binary = LoadedBinary::from_file(&path).expect("load PDB fixture");
             let info = binary
@@ -1412,7 +1412,7 @@ mod tests {
         const THIS_POINTER_RECORD: usize = 0x7064;
         const LF_POINTER: u16 = 0x1002;
 
-        let testdata = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        let testdata = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
         let dir = fission_util::tempdir::tempdir().expect("tempdir");
         let exe = dir.path().join("x64_pdb_method_test.exe");
         std::fs::copy(testdata.join("x64_pdb_method_test.exe"), &exe).expect("copy exe");

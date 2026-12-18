@@ -47,6 +47,12 @@ pub(crate) fn parse_registers_cached(
     Ok(registers)
 }
 
+/// The `@define` macros of an entry spec after preprocessing (name to value,
+/// quotes stripped), for checks that compare a host table with the spec source.
+pub(crate) fn defines_of_entry_spec(entry_spec: &Path) -> Result<BTreeMap<String, String>> {
+    Ok(expand_entry_spec(entry_spec)?.defines)
+}
+
 struct ExpandedSpec {
     defines: BTreeMap<String, String>,
     lines: Vec<String>,

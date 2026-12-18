@@ -19,10 +19,10 @@ relocations into `RelocationsDb`, **Imp** imports/exports, **Ent** entry point,
 | Format | Detection | Loads? | Sec | Sym | Rel | Imp | Ent | Dbg | Notes |
 |---|---|---|---|---|---|---|---|---|---|
 | PE32 / PE32+ (`pe/`) | `MZ` + `PE\0\0` at `e_lfanew` | yes | yes | yes (COFF table, exports) | base relocs | IAT, delay-load, exports, forwarded exports (loader symbols, #1557) | yes | PDB sidecar, CodeView | Rich header, SEH/LSDA, MinGW pseudo-relocs, CRT entry; .NET ReadyToRun images for non-Windows hosts (`Machine` ^ OS) load as their native machine (#1557) |
-| ELF 32/64, LE/BE (`elf/`) | `\x7fELF` | yes | sections, or `PT_LOAD` when there are none | `.symtab`/`.dynsym`, versions | REL/RELA, ET_REL patching | PLT/GOT imports (PLT stubs decoded on x86/x86-64 only); a stub for a symbol the object defines is a `plt_thunk` to it (#1566) | yes | DWARF, `.gnu_debuglink`/build-id companions, eh_frame/LSDA | ET_REL (`.o`, `.ko`) maps sections at synthetic bases |
-| Mach-O 32/64 (`macho/`) | thin magics | yes | yes | yes | yes | indirect symbols (stubs, lazy/non-lazy pointers) | `LC_MAIN`/`LC_UNIXTHREAD` | DWARF | ObjC/Swift analyzers; no filetype gate, so kexts take the generic path (not verified on a real kext) |
+| ELF 32/64, LE/BE (`elf/`) | `\x7fELF` | yes | sections, or `PT_LOAD` when there are none | `.symtab`/`.dynsym`, versions | REL/RELA, Android-packed (`APS2`) and RELR expanded to RELA (`elf/packed_relocs.rs`), ET_REL patching | PLT/GOT imports (`.plt` entries decoded on x86 incl. position-independent i386, x86-64, AArch64, ARM and RISC-V, `elf/plt.rs`; checked on real NDK x86/x86-64/arm64/armv7 libraries); a stub for a symbol the object defines is a `plt_thunk` to it (#1566) | yes | DWARF, `.gnu_debuglink`/build-id companions, eh_frame/LSDA | ET_REL (`.o`, `.ko`) maps sections at synthetic bases |
+| Mach-O 32/64 (`macho/`) | thin magics | yes | yes | yes | yes | indirect symbols (stubs, lazy/non-lazy pointers) | `LC_MAIN`/`LC_UNIXTHREAD` | DWARF | ObjC/Swift analyzers; no filetype gate, so kexts take the generic path; `MH_KEXT_BUNDLE` images also name the slots of their `LC_DYSYMTAB` external relocations (checked on one real x86-64 kext, Lilu 1.7.2: 971/971) |
 | Universal (fat) Mach-O | `FAT_MAGIC`/`FAT_CIGAM` | yes, one slice | per slice | per slice | | | | | CLI `--arch` picks the slice; a universal static library is an archive per slice, read with `--member` (#1542) |
-| COFF object (`coff/`) | i386/AMD64/ARM/ARM64 machine + sane header | yes | yes | yes | **no** (`IMAGE_RELOCATION` not read) | externals | none | no | bigobj (`0000 FFFF` header) is not detected; short import objects are identified inside archives |
+| COFF object (`coff/`) | i386/AMD64/ARM/ARMNT/ARM64 machine + sane header; bigobj (`0000 FFFF`) | yes | yes | yes | yes: `IMAGE_RELOCATION` read, recorded, and applied for AMD64, I386, ARM64 and ARM/ARMNT data kinds (`coff/relocations.rs`); `SECTION`/`SECREL`, ARM branch and `MOV32` encodings are recorded, not applied | externals get slots after the last section | none | no | Thumb-2 (ARMNT) objects load as `ARM:LE:32:v8T` with every function a Thumb entry; short import objects are identified inside archives. Measured on clang objects for four targets, plus real MinGW-w64 (874) and MSVC (30) x64/x86 objects whose record tables equal `llvm-objdump -r` (`docs/validation/loader-coverage-2026-12-15.md`) |
 | UEFI TE (`formats/te.rs`) | `VZ` | yes | yes | header types | base relocs | | yes | | |
 | Raw image (`formats/raw.rs`) | never detected | with CLI `--base` + `--language` | one section | entry only | | | `--entry` | | |
 | Intel HEX (`formats/hex.rs`) | `:` + hex digits | with an explicit language (CLI `--language`); without one, `LoadSpecNotFound` | one per contiguous run | entry only | | | start record (type 03/05) when it lands on a record | | baseline: never loaded, although the 1.0 matrix listed it as best effort. Loaded data is the decoded image (`formats/sparse.rs`) |
@@ -32,10 +32,13 @@ relocations into `RelocationsDb`, **Imp** imports/exports, **Ent** entry point,
 | Unix a.out (`formats/aout.rs`) | OMAGIC/NMAGIC/ZMAGIC, LE or BE | **no**: header parsed, then `LoadSpecNotFound` | | | | | | | |
 | ELF core dump | `\x7fELF`, `ET_CORE` | yes, as plain ELF | `PT_LOAD` | | | | 0 | | notes (`NT_PRSTATUS`, `NT_FILE`) ignored; by code reading, no test |
 | Unix `ar` (`.a`, `.rlib`, MSVC `.lib`) (`containers/archive.rs`) | `!<arch>\n` | one member at a time: CLI `--member NAME[@N]`; `info` on the archive lists members; the pipeline still refuses the whole archive with `ContainerRequiresExtraction(UnixArchive)` | per member | per member | per member | per member | | | GNU, BSD and COFF naming; short imports identified, not loaded. GNU thin archives: `ContainerRequiresExtraction(ThinArchive)`. Added after the baseline (#1542) |
-| ZIP, gzip, xz, 7z, RAR, CAB, OLE CFB | magics (`containers/`) | no: `ContainerRequiresExtraction(..)` | | | | | | | |
-| Ghidra families (GZF, dyld cache, PEF, SOM, OMF) | magics | no: `UnsupportedLoaderFamily(..)` | | | | | | | |
+| ZIP, gzip, xz, 7z, CAB, OLE CFB (`containers/{zip,gzip,xz,sevenz,cab,cfb,bcj,members,inflate}.rs`) | magics | one member at a time, as for `ar`: CLI `--member NAME[@N]` (gzip: optional); `info` lists members with `format` `ZIP archive` / `gzip file` / `xz file` / `7z archive` / `cabinet` / `compound file` | per member | per member | per member | per member | | | DEFLATE and LZMA/LZMA2 in safe Rust (the LZMA decoder is the one UPX unpacking uses), capped at the header's size and 512 MiB; CRC-32 / CRC-64 / SHA-256 / CAB block checksums checked. xz: LZMA2 (+ x86 BCJ); 7z: Copy, LZMA, LZMA2, Deflate, x86 BCJ, header packed or plain; CAB: stored and MSZIP only; CFB: FAT, mini-stream and DIFAT. Encrypted 7z, BZip2/PPMd/ARM... filters, LZX, Quantum, cabinet sets listed and refused by name |
+| RAR | magic (`containers/`) | no: `ContainerRequiresExtraction(Rar)` | | | | | | | |
+| Ghidra families (GZF, dyld cache, PEF, SOM) | magics | no: `UnsupportedLoaderFamily(..)` | | | | | | | |
+| OMF-86 object (`formats/omf.rs`) | `THEADR`/`LHEADR` record | yes | per segment | `PUBDEF` | `FIXUPP` applied | `EXTDEF` | | | checked on NASM `-f obj` output against its listing and ndisasm |
 | UF2 (`formats/uf2.rs`) | three block magics in the first 512 bytes | with an explicit language; without one, `LoadSpecNotFound` naming the family IDs | one per contiguous run | | | | none (UF2 has no start address) | | added after the baseline (was "unknown"). `NOT_MAIN_FLASH` blocks skipped; file containers refused; families that disagree about an address refused |
-| JVM `.class`, Android DEX, WebAssembly module/component | class-file version where a universal header has its count; `dex\n`; `\0asm` | no: `UnsupportedLoaderFamily(JavaLoader / DexLoader / WebAssemblyLoader)` (#1575) | | | | | | | was "Not a Mach-O binary" (class) and "unknown binary format" |
+| JVM `.class`, Android DEX (`formats/{java_class,dex}.rs`) | class-file version where a universal header has its count; `dex\n` | yes: each method's code is one function in a `.code` section | `.code` | methods | constant-pool / index operands named in `relocation_symbols` | | | | the SLEIGH `cpool` operation is not answered by the loader; checked against javap (1,430 JDK 21 classes) and dexdump (6,962 methods) |
+| WebAssembly component | `\0asm`, layer 1 | its core modules are members (`moduleN`, `componentK/moduleN`), loaded as ordinary Wasm with `--member` | per module | | | | | | offsets and sizes checked against `wasm-tools objdump` |
 | anything else (XBE, LE/LX, ...) | none | no: `UnsupportedFormat: unknown binary format` | | | | | | | |
 
 An unsupported input always fails closed with a typed message
@@ -70,8 +73,10 @@ first within a rank.
    names, the MSVC/GNU symbol-index members) and load a chosen member through
    the existing ELF/COFF object loaders; short import objects in `.lib`s are
    identified, not loaded. **Done** (#1542).
-4. **COFF object relocations.** `IMAGE_RELOCATION` records are ignored, so a
-   `.obj`'s calls to externals have no targets. Same depth as ELF ET_REL.
+4. **COFF object relocations.** `IMAGE_RELOCATION` records were ignored, so a
+   `.obj`'s calls to externals had no targets. Same depth as ELF ET_REL.
+   **Done** (AMD64, I386, ARM64 and ARM data kinds applied; Thumb-2 branch and
+   `MOV32T` encodings recorded only).
 5. **ELF core dumps.** Already map; read `NT_PRSTATUS` (registers at the
    fault) and `NT_FILE` (which file each mapping came from) into typed facts.
 6. **MZ (16-bit real mode x86) and a.out.** Parsed already; need a load spec
@@ -92,6 +97,19 @@ not read, most frequent first: dyld shared caches; PLT stubs on non-x86 ELF
 (unnamed); COFF object relocations (item 4); .NET IL-only assemblies; PE images
 with no entry point reporting the image base as one.
 
+Since then (2026-12-15, `docs/validation/loader-coverage-2026-12-15.md`):
+non-x86 PLT entries for AArch64, ARM and RISC-V, COFF object relocations and
+bigobj, Thumb-2 COFF objects and Android-packed/RELR ELF relocations are read.
+Still refused, and what each needs before it can be added honestly:
+
+| Input | Why it is still refused | What a real implementation needs |
+|---|---|---|
+| dyld shared cache | one image is a Mach-O whose segments live at cache mappings; modern caches are split across `.01`, `.02`... and `.symbols` files | a real cache to test against (none can be built off Apple's toolchain), then a member-style `--image` selector |
+| JVM / Dalvik constant pool | the class and DEX loaders map the code and name each pool operand, but the SLEIGH `cpool` operation still has no loader-provided answer; `decomp` refuses both languages by name until it does (`fission-decompiler` `language_support.rs`) | [ADR 0030](../adr/0030-constant-pool-resolution-contract.md): typed pool facts from the loaders, one tag table per language; then a value model for operand-stack / frame-register machines ([ADR 0031](../adr/0031-stack-and-frame-value-model-for-bytecode-languages.md)) |
+| RAR; CAB LZX/Quantum; 7z BZip2/PPMd/AES and branch filters other than x86; xz filters other than x86 | each needs its own decoder or key; RAR is a proprietary format and there is no tool in reach to produce samples | a safe-Rust decoder per method, behind the same member contract |
+| GZF, PEF, SOM | no sample and no tool in reach to produce one; named by Ghidra's loader list only | samples, then a per-format parser |
+
 Dropped: Xbox XBE, LE/LX and NE (narrow audience; NE and LE also need 16-bit
-segmented addressing), Mach-O kexts as a separate item (they already take the
-Mach-O path).
+segmented addressing), Mach-O kexts as a separate item (they take the Mach-O path;
+the one real kext measured needed its `LC_DYSYMTAB` relocations read, which
+is now done for `MH_KEXT_BUNDLE`).

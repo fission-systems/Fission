@@ -8,3 +8,10 @@ publish = false
 
 # std only: this crate must never add a dependency to the workspace.
 [dependencies]
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "throughput"
+harness = false

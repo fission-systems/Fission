@@ -7,9 +7,9 @@
 
 use super::case::{CaseSpec, VERDICTS, Verdict};
 use super::csource;
-use super::json::Json;
 use super::mutate::{self, OPERATORS};
 use super::pipeline::{self, CaseResult, Settings, Source};
+use crate::json::Json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;

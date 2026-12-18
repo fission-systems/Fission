@@ -9,7 +9,7 @@ use std::process::Command;
 
 const GROUND_TRUTH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-dir/testdata/ground_truth_fixture.elf"
+    "/../fission-dir/fixtures/ground_truth_fixture.elf"
 );
 
 /// `sum_bytes(buf, n)`: a loop over a buffer (see `ground_truth_fixture.c`).

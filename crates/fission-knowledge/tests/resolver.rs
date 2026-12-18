@@ -1,0 +1,316 @@
+use std::path::Path;
+
+use fission_kb::resolver::FunctionFingerprint;
+use fission_knowledge::{
+    BinaryTargetFacts, FKB_GENERATION_ENV, FissionKnowledge, c_consumer_context,
+    consumer_context_from_binary_facts, elf_linux_os,
+};
+
+#[test]
+fn recovers_fixture_function_layout_and_prototype() {
+    let generation = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mini-generation");
+    let knowledge = FissionKnowledge::open(&generation).unwrap();
+    let context = c_consumer_context();
+    let code: [u8; 11] = [
+        0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
+    ];
+    let matches = knowledge.identify_function_bytes(&code, &context).unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].symbol_name.as_deref(), Some("restored_fkb_name"));
+    assert!(matches[0].dataset_id.ends_with("/O2"));
+    assert!(matches[0].is_analysis_usable());
+    let provenance = &matches[0].provenance;
+    assert_eq!(provenance.entity_id, matches[0].entity_id);
+    assert_eq!(provenance.generation_manifest_sha256.len(), 64);
+    assert_eq!(provenance.claims.len(), 1);
+    assert!(provenance.claims[0].claim_sha256.is_some());
+    assert!(provenance.claims[0].record_sha256.is_some());
+    assert!(!provenance.evidence_refs.is_empty());
+    assert_eq!(provenance.trust.consumer_policy, "strong_hint");
+    let resolution = knowledge
+        .resolve_type("mini_struct", &context)
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolution.kind, "struct");
+    assert_eq!(resolution.layouts[0].size, Some(16));
+    assert_eq!(
+        resolution.provenance.entity_id,
+        resolution.structural_entity_id
+    );
+    assert_eq!(
+        resolution.layouts[0].provenance.entity_id,
+        resolution.layouts[0].entity_id
+    );
+    let prototype = knowledge
+        .resolve_prototype("mini_add", &context)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        prototype.layouts[0].return_type_canonical.as_deref(),
+        Some("i32")
+    );
+    assert_eq!(prototype.layouts[0].parameters.len(), 1);
+    assert_eq!(
+        prototype.layouts[0].provenance.entity_id,
+        prototype.layouts[0].entity_id
+    );
+}
+
+#[test]
+fn identifies_linked_function_bytes_via_relocation_normalization() {
+    let generation = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mini-generation");
+    let knowledge = FissionKnowledge::open(&generation).unwrap();
+    let context = c_consumer_context();
+    // Linked bytes: relocation slot 5..9 holds a resolved value instead of the
+    // object-file bytes, so the raw hash differs but normalization matches.
+    let linked: [u8; 11] = [
+        0x55, 0x48, 0x89, 0xE5, 0xB8, 0x3C, 0x12, 0x00, 0x00, 0x5D, 0xC3,
+    ];
+    let matches = knowledge
+        .identify_function_bytes(&linked, &context)
+        .unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].symbol_name.as_deref(), Some("restored_fkb_name"));
+    assert!(matches[0].is_analysis_usable());
+    // Changing a non-relocation byte must not match.
+    let mut wrong = linked;
+    wrong[0] = 0;
+    assert!(
+        knowledge
+            .identify_function_bytes(&wrong, &context)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn recovers_real_zlib_function_and_types_when_generation_configured() {
+    let Ok(generation) = std::env::var(FKB_GENERATION_ENV) else {
+        // Optional resource: the integration check runs when a generation is provided.
+        return;
+    };
+    let knowledge = FissionKnowledge::open(Path::new(&generation)).unwrap();
+    let context = c_consumer_context();
+    let fingerprint = FunctionFingerprint {
+        code_sha256: Some(
+            "10835aeb5142a6adaffaff80d3a3464a40097c0c7971708564f72d690f094bc7".to_owned(),
+        ),
+        normalized_code_sha256: Some(
+            "10835aeb5142a6adaffaff80d3a3464a40097c0c7971708564f72d690f094bc7".to_owned(),
+        ),
+        size: Some(330),
+        symbol: None,
+    };
+    let matches = knowledge.identify_function(&fingerprint, &context).unwrap();
+    let matched = matches
+        .iter()
+        .find(|candidate| {
+            candidate.dataset_id.ends_with("/O2")
+                && candidate.symbol_name.as_deref() == Some("_tr_align")
+        })
+        .expect("zlib _tr_align identified");
+    assert_eq!(matched.trust.verification, "tested");
+    assert_eq!(matched.trust.consumer_policy, "strong_hint");
+    assert!(matched.is_analysis_usable());
+
+    let resolution = knowledge
+        .resolve_type("z_stream_s", &context)
+        .unwrap()
+        .expect("z_stream_s resolves");
+    assert_eq!(resolution.kind, "struct");
+    assert!(resolution.layouts.iter().any(|layout| {
+        layout.dataset_id.ends_with("/O2")
+            && layout.size == Some(112)
+            && layout.is_analysis_usable()
+    }));
+
+    let proto = knowledge
+        .resolve_prototype("adler32", &context)
+        .unwrap()
+        .expect("adler32 resolves");
+    assert!(
+        proto
+            .layouts
+            .iter()
+            .any(|layout| layout.dataset_id.ends_with("/O2") && layout.is_analysis_usable())
+    );
+}
+
+#[test]
+fn consumer_context_is_derived_from_loaded_binary_facts() {
+    let linux = consumer_context_from_binary_facts(&BinaryTargetFacts {
+        format: "ELF64",
+        arch_spec: "x86:LE:64:default",
+        processor: Some("x86"),
+        bitness: Some(64),
+        endian: Some("LE"),
+        abi: Some("gcc"),
+        os: Some("linux"),
+        language: Some("c"),
+    })
+    .expect("linux x86-64 context");
+    assert_eq!(
+        linux
+            .languages
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["c"]
+    );
+    assert_eq!(linux.targets[0].architecture, "x86_64");
+    assert_eq!(linux.targets[0].os, "linux");
+    assert_eq!(linux.targets[0].binary_format, "elf");
+    assert_eq!(linux.targets[0].data_model, "LP64");
+    assert_eq!(linux.targets[0].abi_ref, "abi:sysv-amd64");
+
+    // No positive language marker still uses C consumer syntax; an explicit
+    // non-C marker defers FKB application.
+    assert!(
+        consumer_context_from_binary_facts(&BinaryTargetFacts {
+            format: "ELF64",
+            arch_spec: "x86:LE:64:default",
+            processor: Some("x86"),
+            bitness: Some(64),
+            endian: Some("LE"),
+            abi: Some("gcc"),
+            os: Some("linux"),
+            language: None,
+        })
+        .is_some()
+    );
+    for language in ["C++", "Rust", "Go"] {
+        assert!(
+            consumer_context_from_binary_facts(&BinaryTargetFacts {
+                format: "ELF64",
+                arch_spec: "x86:LE:64:default",
+                processor: Some("x86"),
+                bitness: Some(64),
+                endian: Some("LE"),
+                abi: Some("gcc"),
+                os: Some("linux"),
+                language: Some(language),
+            })
+            .is_none()
+        );
+    }
+
+    // Fail closed on unsupported formats, unknown OS/ABI, and other targets.
+    for facts in [
+        BinaryTargetFacts {
+            format: "PE32+",
+            arch_spec: "x86:LE:64:default",
+            processor: Some("x86"),
+            bitness: Some(64),
+            endian: Some("LE"),
+            abi: Some("windows"),
+            os: Some("windows"),
+            language: Some("c"),
+        },
+        BinaryTargetFacts {
+            format: "ELF64",
+            arch_spec: "x86:LE:64:default",
+            processor: Some("x86"),
+            bitness: Some(64),
+            endian: Some("LE"),
+            abi: Some("gcc"),
+            os: Some("freebsd"),
+            language: Some("c"),
+        },
+        BinaryTargetFacts {
+            format: "ELF64",
+            arch_spec: "x86:LE:64:default",
+            processor: Some("x86"),
+            bitness: Some(64),
+            endian: Some("LE"),
+            abi: Some("gcc"),
+            os: None,
+            language: Some("c"),
+        },
+        BinaryTargetFacts {
+            format: "ELF64",
+            arch_spec: "x86:LE:64:default",
+            processor: Some("x86"),
+            bitness: Some(64),
+            endian: Some("LE"),
+            abi: None,
+            os: Some("linux"),
+            language: Some("c"),
+        },
+        BinaryTargetFacts {
+            format: "ELF64",
+            arch_spec: "x86:LE:64:default",
+            processor: Some("x86"),
+            bitness: Some(64),
+            endian: Some("LE"),
+            abi: Some("default"),
+            os: Some("linux"),
+            language: Some("c"),
+        },
+        BinaryTargetFacts {
+            format: "ELF64",
+            arch_spec: "AARCH64:LE:64:v8A",
+            processor: Some("AARCH64"),
+            bitness: Some(64),
+            endian: Some("LE"),
+            abi: Some("gcc"),
+            os: Some("linux"),
+            language: Some("c"),
+        },
+        BinaryTargetFacts {
+            format: "ELF64",
+            arch_spec: "RISCV:LE:64:RV64GC",
+            processor: Some("RISCV"),
+            bitness: Some(64),
+            endian: Some("LE"),
+            abi: Some("gcc"),
+            os: Some("linux"),
+            language: Some("c"),
+        },
+        BinaryTargetFacts {
+            format: "ELF32",
+            arch_spec: "ARM:LE:32:v8",
+            processor: Some("ARM"),
+            bitness: Some(32),
+            endian: Some("LE"),
+            abi: Some("gcc"),
+            os: Some("linux"),
+            language: Some("c"),
+        },
+    ] {
+        assert!(
+            consumer_context_from_binary_facts(&facts).is_none(),
+            "must defer unsupported/unknown target: {facts:?}"
+        );
+    }
+}
+
+#[test]
+fn elf_os_requires_linux_evidence() {
+    let mut header = [0u8; 16];
+    header[..4].copy_from_slice(b"\x7fELF");
+    header[4] = 2; // 64-bit
+    header[5] = 1; // little-endian
+    header[7] = 3; // ELFOSABI_LINUX
+    assert_eq!(elf_linux_os(&header, None), Some("linux"));
+
+    header[7] = 9; // FreeBSD
+    assert_eq!(elf_linux_os(&header, None), None);
+
+    header[7] = 0; // SYSV: ambiguous without a Linux ABI tag note
+    assert_eq!(elf_linux_os(&header, None), None);
+    let mut note = Vec::new();
+    note.extend_from_slice(&4u32.to_le_bytes()); // namesz
+    note.extend_from_slice(&16u32.to_le_bytes()); // descsz
+    note.extend_from_slice(&1u32.to_le_bytes()); // NT_GNU_ABI_TAG
+    note.extend_from_slice(b"GNU\0");
+    note.extend_from_slice(&0u32.to_le_bytes()); // ELF_NOTE_OS_LINUX
+    note.extend_from_slice(&3u32.to_le_bytes());
+    note.extend_from_slice(&2u32.to_le_bytes());
+    note.extend_from_slice(&0u32.to_le_bytes());
+    assert_eq!(elf_linux_os(&header, Some(&note)), Some("linux"));
+    let mut freebsd_note = note.clone();
+    freebsd_note[16..20].copy_from_slice(&3u32.to_le_bytes());
+    header[7] = 0;
+    assert_eq!(elf_linux_os(&header, Some(&freebsd_note)), None);
+    assert_eq!(elf_linux_os(b"not an elf", Some(&note)), None);
+}

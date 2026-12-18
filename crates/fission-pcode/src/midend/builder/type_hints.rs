@@ -962,6 +962,15 @@ fn apply_function_name_hints(
         renames.push((binding.name.clone(), new_name.to_string()));
         binding.name = new_name.to_string();
         stats.explicit_param_name_hits += 1;
+        if let Some(knowledge_id) = hints.knowledge_sources.param_names.get(&index) {
+            stats.knowledge_applications.push(NirKnowledgeApplication {
+                knowledge_id: knowledge_id.clone(),
+                location: "param_name".to_owned(),
+                parameter_index: Some(index),
+                field_name: Some(new_name.to_string()),
+                field_offset: None,
+            });
+        }
     }
 
     for binding in &mut func.locals {
@@ -1090,6 +1099,15 @@ fn apply_function_name_hints(
         if !type_name.is_empty() {
             binding.surface_type_name = Some(type_name.to_string());
             stats.explicit_param_type_hits += 1;
+            if let Some(knowledge_id) = hints.knowledge_sources.param_type_names.get(&index) {
+                stats.knowledge_applications.push(NirKnowledgeApplication {
+                    knowledge_id: knowledge_id.clone(),
+                    location: "param_type".to_owned(),
+                    parameter_index: Some(index),
+                    field_name: None,
+                    field_offset: None,
+                });
+            }
         }
     }
 
@@ -1133,6 +1151,15 @@ fn apply_function_name_hints(
     {
         func.surface_return_type_name = Some(return_type_name.to_string());
         stats.explicit_return_type_hit += 1;
+        if let Some(knowledge_id) = hints.knowledge_sources.return_type_name.as_ref() {
+            stats.knowledge_applications.push(NirKnowledgeApplication {
+                knowledge_id: knowledge_id.clone(),
+                location: "return_type".to_owned(),
+                parameter_index: None,
+                field_name: None,
+                field_offset: None,
+            });
+        }
         if let Some(NirType::Int { bits, signed }) = surface_integer_return_type(return_type_name) {
             func.return_type = NirType::Int { bits, signed };
             elide_surface_return_casts(&mut func.body, bits);
@@ -1251,6 +1278,17 @@ fn apply_debug_struct_promotions(
                 .collect(),
         }));
         stats.debug_struct_promotions += 1;
+        if let Some(knowledge_id) = struct_hint.knowledge_id.as_ref() {
+            for field in &struct_hint.fields {
+                stats.knowledge_applications.push(NirKnowledgeApplication {
+                    knowledge_id: knowledge_id.clone(),
+                    location: "struct_promotion".to_owned(),
+                    parameter_index: None,
+                    field_name: Some(field.name.clone()),
+                    field_offset: Some(field.offset),
+                });
+            }
+        }
     }
 }
 
@@ -2270,6 +2308,15 @@ fn apply_debug_struct_field_names(
             );
             field.name = hint_field.name.clone();
             stats.debug_struct_field_hits += 1;
+            if let Some(knowledge_id) = struct_hint.knowledge_id.as_ref() {
+                stats.knowledge_applications.push(NirKnowledgeApplication {
+                    knowledge_id: knowledge_id.clone(),
+                    location: "struct_field".to_owned(),
+                    parameter_index: None,
+                    field_name: Some(hint_field.name.clone()),
+                    field_offset: Some(field.offset),
+                });
+            }
         }
     }
 
@@ -2441,9 +2488,27 @@ fn ensure_missing_hinted_params(
             .map(ToOwned::to_owned);
         if name != default_name {
             stats.explicit_param_name_hits += 1;
+            if let Some(knowledge_id) = hints.knowledge_sources.param_names.get(&index) {
+                stats.knowledge_applications.push(NirKnowledgeApplication {
+                    knowledge_id: knowledge_id.clone(),
+                    location: "param_name".to_owned(),
+                    parameter_index: Some(index),
+                    field_name: Some(name.clone()),
+                    field_offset: None,
+                });
+            }
         }
         if surface_type_name.is_some() {
             stats.explicit_param_type_hits += 1;
+            if let Some(knowledge_id) = hints.knowledge_sources.param_type_names.get(&index) {
+                stats.knowledge_applications.push(NirKnowledgeApplication {
+                    knowledge_id: knowledge_id.clone(),
+                    location: "param_type".to_owned(),
+                    parameter_index: Some(index),
+                    field_name: None,
+                    field_offset: None,
+                });
+            }
         }
         func.params.push(NirBinding {
             name,

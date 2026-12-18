@@ -8,10 +8,10 @@ use fission_dir::{EmulatorHarness, RunPlan};
 use fission_loader::loader::LoadedBinary;
 use std::path::PathBuf;
 
-/// A MinGW x64 PE built from `fission-emulator/testdata/src/mingw_control_flow.c`.
+/// A MinGW x64 PE built from `fission-emulator/fixtures/src/mingw_control_flow.c`.
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-emulator/testdata/x64_mingw_control_flow.exe")
+        .join("../fission-emulator/fixtures/x64_mingw_control_flow.exe")
 }
 
 fn entry_of(binary: &LoadedBinary, name: &str) -> u64 {

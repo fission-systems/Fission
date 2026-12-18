@@ -122,7 +122,7 @@ fn encode_word_respects_endianness_and_pointer_width() {
 fn a_call_does_not_see_the_time_stamp_reads_of_the_call_before() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/testdata/ground_truth_fixture.elf"
+        "/fixtures/ground_truth_fixture.elf"
     );
     let mut harness = EmulatorHarness::build(std::path::Path::new(path), Some(1000))
         .expect("build harness from fixture");
@@ -150,7 +150,7 @@ fn a_call_does_not_see_the_time_stamp_reads_of_the_call_before() {
 fn install_scratch_expands_or_rewrites_when_buffer_grows() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/win_x64_write.exe"
+        "/../fission-emulator/fixtures/win_x64_write.exe"
     );
     let mut harness = EmulatorHarness::build(std::path::Path::new(path), Some(1000))
         .expect("build harness from fixture");
@@ -288,7 +288,7 @@ fn read_pointer_needs_every_byte_and_respects_width() {
 fn repeated_call_stubbed_reuses_hot_block_cache() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/win_x64_write.exe"
+        "/../fission-emulator/fixtures/win_x64_write.exe"
     );
     let binary = fission_loader::loader::LoadedBinary::from_file(std::path::Path::new(path))
         .expect("load win_x64_write");
@@ -316,7 +316,7 @@ fn repeated_call_stubbed_reuses_hot_block_cache() {
 fn nonreturning_exit_in_musl_fixture_halts_before_stray_runaway() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-causal/testdata/x64_xor_gate_o2.elf"
+        "/../fission-causal/fixtures/x64_xor_gate_o2.elf"
     );
     let binary = fission_loader::loader::LoadedBinary::from_file(std::path::Path::new(path))
         .expect("load x64_xor_gate_o2");

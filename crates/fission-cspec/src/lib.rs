@@ -37,6 +37,7 @@ pub(crate) type HashSet<K> = std::collections::HashSet<K, rustc_hash::FxBuildHas
 use std::path::Path;
 
 pub mod apply;
+pub mod cpool_tags;
 pub mod dwarf_regs;
 pub mod ldefs;
 pub mod loader;
@@ -137,6 +138,50 @@ pub struct CspecCallFixup {
     pub targets: Vec<String>,
 }
 
+/// A `<callotherfixup targetop="...">` block: how a decompiler should read a
+/// user-defined p-code op (CALLOTHER), as Ghidra applies it.
+///
+/// Fission only honors fixups whose `<body>` is empty: such a userop has no
+/// effect the decompiler models (the emulator still executes it). A
+/// non-empty body is recorded but not interpreted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CspecCallOtherFixup {
+    /// The userop name the fixup replaces, e.g. `"x87CheckPending"`.
+    pub targetop: String,
+    /// The `<body>` holds no p-code (only whitespace, comments or an empty
+    /// CDATA section).
+    pub empty_body: bool,
+}
+
+/// Known bits of one register in a register state (`<register name="..."
+/// mask="..." value="..."/>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CspecRegisterBits {
+    /// The register name, resolved against the SLEIGH register map by the consumer.
+    pub register: String,
+    /// Bits whose value the state fixes.
+    pub mask: u64,
+    /// The values of those bits.
+    pub value: u64,
+}
+
+/// Fission's `<fission_register_state>` extension: register bits the calling
+/// convention fixes at function entry and after a call returns.
+///
+/// Ghidra's `<tracked_set>` gives whole-register values at entry only. This
+/// element states partial values (a 3-bit field of a status word) and the
+/// alternatives a call may return in (an empty x87 stack, or one or two values
+/// on it), which a decompiler uses to prove instruction-local fault checks
+/// cannot fire. Each alternative lists the facts that hold together.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CspecRegisterState {
+    /// `<entry>`: the state at function entry.
+    pub entry: Vec<CspecRegisterBits>,
+    /// `<callreturn><state>...</state>...</callreturn>`: the states a call may
+    /// return in. Empty: nothing is known after a call.
+    pub call_return: Vec<Vec<CspecRegisterBits>>,
+}
+
 /// Parsed contents of a `.cspec` file.
 #[derive(Debug, Clone)]
 pub struct CspecDocument {
@@ -148,6 +193,10 @@ pub struct CspecDocument {
     pub prototypes: Vec<CspecPrototype>,
     /// All `<callfixup>` blocks in the document.
     pub callfixups: Vec<CspecCallFixup>,
+    /// All `<callotherfixup>` blocks in the document.
+    pub callotherfixups: Vec<CspecCallOtherFixup>,
+    /// The `<fission_register_state>` element, if any.
+    pub register_state: CspecRegisterState,
 }
 
 impl CspecDocument {
@@ -227,9 +276,23 @@ pub struct ResolvedCspec {
     /// Carried through unchanged from the raw `CspecDocument` -- target
     /// symbol names need no register resolution.
     pub callfixups: Vec<CspecCallFixup>,
+    /// Carried through unchanged from the raw `CspecDocument`.
+    pub callotherfixups: Vec<CspecCallOtherFixup>,
+    /// Carried through unchanged; register names are resolved by the consumer.
+    pub register_state: CspecRegisterState,
 }
 
 impl ResolvedCspec {
+    /// Userop names whose `<callotherfixup>` body is empty: CALLOTHERs a
+    /// decompiler drops.
+    pub fn callother_noops(&self) -> Vec<String> {
+        self.callotherfixups
+            .iter()
+            .filter(|fixup| fixup.empty_body)
+            .map(|fixup| fixup.targetop.clone())
+            .collect()
+    }
+
     /// See `CspecDocument::callfixup_targets`.
     pub fn callfixup_targets(&self, name: &str) -> Vec<String> {
         self.callfixups
@@ -281,6 +344,8 @@ impl CspecDocument {
             stack_pointer_offset: sp_offset,
             default_proto,
             callfixups: self.callfixups.clone(),
+            callotherfixups: self.callotherfixups.clone(),
+            register_state: self.register_state.clone(),
         }
     }
 }
@@ -478,6 +543,160 @@ enum ParseState {
     CallFixup,
 }
 
+/// Every `<callotherfixup targetop="...">` in `xml`, with whether its
+/// `<body>` is empty. The tokenizer drops CDATA, so this reads the raw text.
+fn parse_callother_fixups(xml: &str) -> Vec<CspecCallOtherFixup> {
+    const OPEN: &str = "<callotherfixup";
+    const CLOSE: &str = "</callotherfixup>";
+    let mut fixups = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find(OPEN) {
+        let element = &rest[start..];
+        let Some(tag_end) = element.find('>') else {
+            break;
+        };
+        let end = element
+            .find(CLOSE)
+            .map_or(element.len(), |i| i + CLOSE.len());
+        rest = &element[end..];
+        // `<callotherfixup` inside a comment is not an element.
+        if xml_scan_in_comment(xml, xml.len() - element.len()) {
+            continue;
+        }
+        let Some(targetop) = crate::xml_scan::extract_attr(&element[..tag_end], "targetop") else {
+            continue;
+        };
+        let content = &element[..end];
+        let body = content
+            .find("<body>")
+            .and_then(|open| {
+                let inner = &content[open + "<body>".len()..];
+                inner.find("</body>").map(|close| &inner[..close])
+            })
+            .unwrap_or("");
+        fixups.push(CspecCallOtherFixup {
+            targetop: targetop.to_string(),
+            empty_body: body_is_empty(body),
+        });
+    }
+    fixups
+}
+
+/// The first `<fission_register_state>` element of `xml` outside a comment.
+fn parse_register_state(xml: &str) -> CspecRegisterState {
+    const OPEN: &str = "<fission_register_state>";
+    const CLOSE: &str = "</fission_register_state>";
+    let mut search = 0;
+    let element = loop {
+        let Some(found) = xml[search..].find(OPEN) else {
+            return CspecRegisterState::default();
+        };
+        let start = search + found;
+        search = start + OPEN.len();
+        if xml_scan_in_comment(xml, start) {
+            continue;
+        }
+        let inner = &xml[search..];
+        break strip_xml_comments(&inner[..inner.find(CLOSE).unwrap_or(inner.len())]);
+    };
+    let section = |text: &str, open: &str, close: &str| -> Vec<String> {
+        let mut out = Vec::new();
+        let mut rest = text;
+        while let Some(start) = rest.find(open) {
+            let inner = &rest[start + open.len()..];
+            let end = inner.find(close).unwrap_or(inner.len());
+            out.push(inner[..end].to_string());
+            rest = &inner[(end + close.len()).min(inner.len())..];
+        }
+        out
+    };
+    let entry = section(&element, "<entry>", "</entry>")
+        .first()
+        .map(|body| parse_register_bits(body))
+        .unwrap_or_default();
+    let call_return = section(&element, "<callreturn>", "</callreturn>")
+        .first()
+        .map(|body| {
+            section(body, "<state>", "</state>")
+                .iter()
+                .map(|state| parse_register_bits(state))
+                .collect()
+        })
+        .unwrap_or_default();
+    CspecRegisterState { entry, call_return }
+}
+
+/// Every `<register name mask value/>` in `body`; entries with a missing or
+/// malformed attribute are skipped.
+fn parse_register_bits(body: &str) -> Vec<CspecRegisterBits> {
+    let number = |text: &str| -> Option<u64> {
+        let text = text.trim();
+        match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+            Some(hex) => u64::from_str_radix(hex, 16).ok(),
+            None => text.parse().ok(),
+        }
+    };
+    let mut out = Vec::new();
+    let mut rest = body;
+    while let Some(start) = rest.find("<register") {
+        let tag = &rest[start..];
+        let end = tag.find('>').unwrap_or(tag.len());
+        let attrs = &tag[..end];
+        rest = &tag[end..];
+        let field = |name| crate::xml_scan::extract_attr(attrs, name);
+        if let (Some(register), Some(mask), Some(value)) = (
+            field("name"),
+            field("mask").and_then(number),
+            field("value").and_then(number),
+        ) {
+            out.push(CspecRegisterBits {
+                register: register.to_string(),
+                mask,
+                value,
+            });
+        }
+    }
+    out
+}
+
+/// `text` without its XML comments.
+fn strip_xml_comments(text: &str) -> String {
+    let mut text = text.to_string();
+    while let Some(open) = text.find("<!--") {
+        let close = text[open..]
+            .find("-->")
+            .map_or(text.len(), |i| open + i + "-->".len());
+        text.replace_range(open..close, "");
+    }
+    text
+}
+
+/// Whether `offset` lies inside an XML comment of `xml`.
+fn xml_scan_in_comment(xml: &str, offset: usize) -> bool {
+    let before = &xml[..offset];
+    match (before.rfind("<!--"), before.rfind("-->")) {
+        (Some(open), Some(close)) => open > close,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// A fixup body with no p-code: whitespace, XML comments and CDATA markers
+/// only. A `#` line is a SLEIGH comment inside the CDATA.
+fn body_is_empty(body: &str) -> bool {
+    let mut text = body.to_string();
+    while let Some(open) = text.find("<!--") {
+        let close = text[open..]
+            .find("-->")
+            .map_or(text.len(), |i| open + i + "-->".len());
+        text.replace_range(open..close, "");
+    }
+    let text = text.replace("<![CDATA[", "").replace("]]>", "");
+    text.lines()
+        .map(|line| line.split('#').next().unwrap_or("").trim())
+        .all(str::is_empty)
+}
+
 struct CspecParser<'a> {
     xml: &'a str,
     state_stack: Vec<ParseState>,
@@ -540,6 +759,8 @@ impl<'a> CspecParser<'a> {
             default_proto: self.default_proto,
             prototypes: self.prototypes,
             callfixups: self.callfixups,
+            callotherfixups: parse_callother_fixups(self.xml),
+            register_state: parse_register_state(self.xml),
         }
     }
 
@@ -898,6 +1119,100 @@ fn parse_tag_body(body: &str) -> (String, HashMap<String, String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_empty_callotherfixup_body_is_a_decompiler_noop() {
+        let xml = r#"<compiler_spec>
+  <!-- <callotherfixup targetop="commented"><pcode><body><![CDATA[ ]]></body></pcode></callotherfixup> -->
+  <callotherfixup targetop="x87CheckPending">
+    <pcode>
+      <body><![CDATA[
+        # checked only by the emulator
+      ]]></body>
+    </pcode>
+  </callotherfixup>
+  <callotherfixup targetop="setISAMode">
+    <pcode incidentalcopy="true">
+      <input name="newTB"/>
+      <!-- NOP -->
+      <body><![CDATA[
+        r0 = r0;
+      ]]></body>
+    </pcode>
+  </callotherfixup>
+</compiler_spec>"#;
+        let doc = CspecDocument::parse_str(xml).expect("parse");
+        assert_eq!(
+            doc.callotherfixups,
+            vec![
+                CspecCallOtherFixup {
+                    targetop: "x87CheckPending".to_string(),
+                    empty_body: true,
+                },
+                CspecCallOtherFixup {
+                    targetop: "setISAMode".to_string(),
+                    empty_body: false,
+                },
+            ]
+        );
+        let resolved = doc.resolve(&SlaRegisterMap::default());
+        assert_eq!(
+            resolved.callother_noops(),
+            vec!["x87CheckPending".to_string()]
+        );
+    }
+
+    #[test]
+    fn the_register_state_lists_entry_facts_and_call_return_alternatives() {
+        let xml = r#"<compiler_spec>
+  <!-- <fission_register_state><entry><register name="X" mask="1" value="1"/></entry></fission_register_state> -->
+  <fission_register_state>
+    <entry>
+      <register name="FPUTagWord" mask="0xffff" value="0xffff"/>
+      <!-- <register name="Commented" mask="1" value="1"/> -->
+      <register name="FPUStatusWord" mask="0x3800" value="0"/>
+      <register name="NoValue" mask="0x1"/>
+    </entry>
+    <callreturn>
+      <state>
+        <register name="FPUTagWord" mask="0xffff" value="0xffff"/>
+      </state>
+      <state>
+        <register name="FPUTagWord" mask="0x3fff" value="0x3fff"/>
+        <register name="FPUStatusWord" mask="0x3800" value="0x3800"/>
+      </state>
+    </callreturn>
+  </fission_register_state>
+</compiler_spec>"#;
+        let bits = |register: &str, mask, value| CspecRegisterBits {
+            register: register.to_string(),
+            mask,
+            value,
+        };
+        let doc = CspecDocument::parse_str(xml).expect("parse");
+        assert_eq!(
+            doc.register_state,
+            CspecRegisterState {
+                entry: vec![
+                    bits("FPUTagWord", 0xffff, 0xffff),
+                    bits("FPUStatusWord", 0x3800, 0),
+                ],
+                call_return: vec![
+                    vec![bits("FPUTagWord", 0xffff, 0xffff)],
+                    vec![
+                        bits("FPUTagWord", 0x3fff, 0x3fff),
+                        bits("FPUStatusWord", 0x3800, 0x3800),
+                    ],
+                ],
+            }
+        );
+        assert_eq!(
+            CspecDocument::parse_str("<compiler_spec/>")
+                .expect("parse")
+                .register_state,
+            CspecRegisterState::default()
+        );
+    }
 
     /// Approximate x86-64 SLA register offsets (from ELEM_VARNODE_SYM in the .sla file).
     fn make_x64_reg_map() -> SlaRegisterMap {
@@ -1399,5 +1714,63 @@ mod seeded_options_tests {
                 .map(String::as_str),
             Some("third")
         );
+    }
+
+    #[test]
+    fn rare_languages_seed_sla_registers_without_x86_pollution() {
+        use fission_core::architecture::{
+            ArchitectureDescriptor, BinaryLoadSpec, CompilerSpecId, GhidraLanguageId,
+            LanguageCompilerSpecPair,
+        };
+
+        for (lang_id, compiler_id, bitness, is_be, expected_reg, expected_ptr_size) in [
+            ("RISCV:LE:64:default", "gcc", 64u8, false, "a0", 8u32),
+            ("sparc:BE:64:default", "default", 64u8, true, "o0", 8u32),
+            ("eBPF:BE:64:default", "default", 64u8, true, "r1", 8u32),
+            ("6502:LE:16:default", "default", 16u8, false, "a", 2u32),
+        ] {
+            let binary = LoadedBinaryBuilder::new("rare.elf".into(), DataBuffer::Heap(vec![]))
+                .format("ELF")
+                .architecture(ArchitectureDescriptor {
+                    processor: "test".to_string(),
+                    endian: if is_be { "big" } else { "little" }.to_string(),
+                    bitness,
+                    variant: "default".to_string(),
+                    abi: None,
+                    raw_machine: "ELF".to_string(),
+                })
+                .load_spec(BinaryLoadSpec {
+                    format: "ELF".to_string(),
+                    image_base: 0,
+                    pair: LanguageCompilerSpecPair {
+                        language_id: GhidraLanguageId(lang_id.to_string()),
+                        compiler_spec_id: CompilerSpecId(compiler_id.to_string()),
+                    },
+                    preferred: true,
+                    source: "test".to_string(),
+                })
+                .build()
+                .expect("fixture should build");
+
+            let opts = seed_nir_render_options(&binary);
+            // Which convention these languages get is `NirRenderOptions`'
+            // choice (the format's fallback until a measurement moves them);
+            // the register model below comes from the language either way.
+            assert_eq!(opts.pointer_size, expected_ptr_size, "{lang_id}");
+            let sla_map = opts
+                .sla_register_map
+                .as_ref()
+                .expect("sla_register_map seeded");
+            assert!(
+                sla_map.values().any(|name| name == expected_reg),
+                "{lang_id} should contain {expected_reg}, got {sla_map:?}"
+            );
+            assert!(
+                !sla_map
+                    .values()
+                    .any(|name| matches!(name.as_str(), "rax" | "esp")),
+                "{lang_id} leaked x86 registers into sla_register_map: {sla_map:?}"
+            );
+        }
     }
 }

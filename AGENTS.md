@@ -6,16 +6,27 @@ Crate list and directory roles: [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md). Sy
 
 ## Layout gotchas
 
-- Decompiler semantics are split across `fission-pcode` (`src/midend/`, `src/render/`) **and** the extracted crates `fission-midend-{core,prehir,normalize,structuring}` (ADR 0012). Normalize and structuring sources live in the extracted crates; `fission-pcode/src/midend/structuring/` and `.../builder/` hold only the host (`PreviewBuilder`) residual. Check which crate owns a pass before editing.
+- Decompiler semantics are split across `fission-pcode` (`src/midend/`, `src/render/`) **and** the extracted crates `fission-midend-{core,prehir,normalize,structuring}` (ADR 0012). Normalize and structuring sources live in the extracted crates; HIR presentation (readability polish before print) is `fission-presentation` (ADR 0028), the printer stays in `fission-pcode/src/render/`; `fission-pcode/src/midend/structuring/` and `.../builder/` hold only the host (`PreviewBuilder`) residual. Check which crate owns a pass before editing.
 - `fission-pcode-ir` is a leaf (no workspace deps); `fission-pcode` re-exports it. `fission-dir` is the internal verification tool (`verify`, `call`; ADR 0021), not an output surface.
-- Resources (ADR 0022): function-start patterns, typeinfo, ordinals and DIE are compiled into `fission_cli` from `crates/fission-resources/data/`; the FID packs are installed from `fission-systems/fission-data` by `scripts/install-resources.sh` (pinned in `resources.lock`); the SLEIGH spec source lives in `crates/fission-sleigh/specs/` and is compiled in too; so is the Ghidra data (`crates/fission-resources/data/ghidra-data/`); `utils/` holds only `MANIFEST.md` and the gitignored `utils/source/` (inputs for regenerating packed data). Resolve everything through `PathConfig` / `PATHS` / `resource_roots` in `fission-core` (override: `--resource-root`, `FISSION_RESOURCE_ROOT`). Never embed repo paths in code (CI: `scripts/test/check_resource_path_literals.sh`).
+- Resources (ADR 0022): function-start patterns, typeinfo, ordinals and DIE are compiled into `fission_cli` from `crates/fission-resources/data/`; the FID packs are an optional resource from the `fid-1` release of `fission-systems/fission-data`, installed by `scripts/install-resources.sh fid` (pinned in `resources.lock`; the default install skips optional resources, CI and `scripts/orca/setup.sh` name `fid`); the SLEIGH spec source lives in `crates/fission-sleigh/specs/` and is compiled in too; so is the Ghidra data (`crates/fission-resources/data/ghidra-data/`); the resource manifest is `docs/RESOURCES.md`; a checkout's `utils/` is untracked and holds only the gitignored `utils/source/` (inputs for regenerating packed data). Resolve everything through `PathConfig` / `PATHS` / `resource_roots` in `fission-core` (override: `--resource-root`, `FISSION_RESOURCE_ROOT`). Never embed repo paths in code (CI: `scripts/test/check_resource_path_literals.sh`).
 - `fission-sleigh` lifts from `.sla` images that `fission-slacomp` (the in-house SLEIGH compiler) compiles from `crates/fission-sleigh/specs/` on first use and checks against the element-stream digests in `compiled.sha256`; no `.sla` is checked in. Execution is `.sla` ConstructTpl only. No manual per-instruction mappings, no legacy fallbacks. A spec edit updates its digests (`crates/fission-sleigh/specs/README.md`).
 - `vendor/` (Ghidra, RetDec, QEMU...) is a read-only reference corpus. Consult it for invariants; never link, bind, shell out to, or copy from it.
+- Top-level directories follow [ADR 0032](docs/adr/0032-repository-layout-and-ownership-boundaries.md): twelve standard ones; `scripts/check/repo_layout.py` (CI) rejects a new one, and the seven older ones in its baseline move out one PR at a time, move-only.
 - Ignore as noise: `target-*/` dirs (untracked scratch builds), `workspace/` and `.claude/worktrees/` (gitignored; worktrees hold stale copies of every AGENTS.md).
+
+## Crate standard (Cargo layout and quality policy; ADR 0029)
+
+Every workspace crate follows this layout ([ADR 0029](docs/adr/0029-standard-crate-layout.md)); existing crates migrate one crate per PR, move-only, tracked in #2486, and `python3 scripts/check/crate_layout.py` reports what is left. Extend the existing owner rather than creating a parallel crate when a pass already has a home. A path exists only when it has content: no empty directories, placeholder files, or tests that assert nothing.
+
+- **Required Cargo layout:** `Cargo.toml`, `src/lib.rs` (or `src/main.rs` + `src/bin/` for executables), `tests/`, `benches/`, `examples/` when the crate exposes a library API, and `README.md`. Put build-time code generation in `build.rs` only when needed. Shared profiles live only in the root `Cargo.toml` (`quick-release` for fast `-O3` loops, `release` for shipping); new crates inherit `[lints] workspace = true` and must not define their own profiles.
+- **Tests by purpose:** unit tests that need private items stay beside the code in `src/`; public-API tests live in `tests/`, one top-level file per purpose (`integration`, `regression`, `invariants`, `property`, `differential`, `boundary`, `determinism`, `compatibility`, `concurrency`, `roundtrip`, `golden`), shared helpers in `tests/common/mod.rs`. Heavy crates (`fission-pcode`, `-cli`, `-emulator`, `-loader`, `-sleigh` and crates that link them) use one binary, `tests/integration/main.rs`, with the same purposes as modules. Keep crate-local fixtures in `fixtures/` (not `testdata/`) and construct synthetic inputs in code where possible; never reference the repo `benchmark/` corpus from crate source, tests, or benches (`scripts/test/no_benchmark_fixture_refs_in_crates.py`).
+- **Benchmarks (`benches/`, `[[bench]] harness = false`):** every workspace crate ships zero-extra-dependency bench targets named for what they measure (`throughput`, `latency`, `scaling`, `allocation`, `memory`, `cold_start`, `parallelism`), with the timing loop and counting allocator in `benches/common/mod.rs`, modeled on `crates/fission-mcp/benches/throughput.rs` (the per-crate `<crate>_bench.rs` files from #2466 are now named for what they measure, mostly `throughput.rs`; moving their shared harness into `benches/common/mod.rs` and splitting cases by purpose follows during the migration). It reports per-case mean/p50/p95/min/ops/s for throughput/latency micro cases, scales the primary operation across several input sizes, and reports heap allocations (`allocs/op`, `bytes/op`, `deallocs/op`) through a counting global allocator. Use synthetic in-code inputs, warm up before timing, keep total runtime to a few seconds, and keep setup outside the measured closure (use `std::hint::black_box`). Do not add `criterion`/`proptest` unless the owner explicitly approves; Fission's in-house harness is the convention. Run `cargo bench --profile quick-release -p <crate> --bench <name>`. Methodology and limits: `docs/BENCHMARK_MICRO.md`.
+- **Examples and fuzzing:** `examples/` holds runnable public-API usage examples (not just a renamed test) and must compile with the crate. Fuzzing is managed outside ordinary Cargo targets (cargo-fuzz or the crate's own fuzz harness in `fuzz/`), not as a Cargo test target.
+- **Quality verification ladder:** L0 `cargo fmt --check` / `cargo clippy -p <crate>` / `cargo check`; L1 unit + integration/regression/invariant/property/differential/boundary/determinism/roundtrip/golden tests + doctests + examples; L2 micro, scaling, and allocation benchmarks; L3 fuzzing / Miri / sanitizers where applicable; L4 end-to-end verification and FreshBench release checks. Every crate makes its applicable L0-L4 obligations explicit in `README.md` or `Cargo.toml` metadata rather than silently omitting a layer.
 
 ## Child AGENTS (read the nearest before editing there)
 
-`crates/fission-cli/`, `crates/fission-loader/`, `crates/fission-sleigh/`, `crates/fission-analysis-db/`, `crates/fission-solver/` (pure Rust, no SMT bindings), `crates/fission-emulator/` (p-code interpreter only; the Cranelift JIT was removed in #1607), `crates/fission-midend-normalize/src/`, `crates/fission-pcode/src/midend/` (+ `builder/`, `structuring/`), `crates/fission-pcode/src/render/`, `crates/fission-causal/` (experimental CSIC; no production dependents), `crates/fission-quotient/`.
+`crates/fission-cli/`, `crates/fission-loader/`, `crates/fission-sleigh/`, `crates/fission-analysis-db/`, `crates/fission-solver/` (pure Rust, no SMT bindings), `crates/fission-emulator/` (p-code interpreter only; the Cranelift JIT was removed in #1607), `crates/fission-sym/` (concolic exploration driver over the emulator), `crates/fission-midend-normalize/src/`, `crates/fission-pcode-ir/` (leaf), `crates/fission-midend-core/`, `crates/fission-midend-prehir/`, `crates/fission-midend-structuring/`, `crates/fission-decompiler/`, `crates/fission-dir/` (verification tool), `crates/fission-static/`, `crates/fission-cspec/`, `crates/fission-pcode/src/midend/` (+ `builder/`, `structuring/`), `crates/fission-pcode/src/render/`, `crates/fission-presentation/`, `crates/fission-causal/` (experimental CSIC; no production dependents), `crates/fission-quotient/`.
 
 ## Where to look
 
@@ -23,21 +34,23 @@ Crate list and directory roles: [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md). Sy
 |---|---|
 | NIR structuring / canonicalization | `crates/fission-midend-structuring/`, `crates/fission-pcode/src/midend/structuring/` |
 | NIR telemetry contract | `NirBuildStats` in `crates/fission-midend-core/src/ir/build_stats.rs` (canonical; no parallel counters) |
-| HIR presentation / printer | `crates/fission-pcode/src/render/` (ADR 0011) |
+| HIR presentation (polish passes, firewall) | `crates/fission-presentation/` (ADR 0011, 0028) |
+| HIR printer | `crates/fission-pcode/src/render/` (ADR 0011) |
 | Orchestration / Rust-Sleigh bridge | `crates/fission-decompiler/` |
 | CLI parsing/dispatch | `crates/fission-cli/src/cli/` (no semantic repair here) |
 | Loader facts / identity | `crates/fission-loader/src/loader/`, `.../identity/` |
 | Canonical program metadata | `crates/fission-analysis-db/` (ADR 0010; read-only downstream; no new parallel fact maps elsewhere) |
 | Static facts | `crates/fission-static/src/analysis/` (`decomp/` has `FactStore`) |
 | ABI / register model | `crates/fission-cspec/` |
+| Concolic path exploration (`sandbox --sym-explore`) | `crates/fission-sym/` (`SimulationManager`, `SimState`, `DFS`/`DirectedSearch`); symbolic execution semantics stay in `crates/fission-emulator/` |
 | Semantic verification | `fission_cli verify` (`crates/fission-dir/`); CI gate `scripts/ci/verify_gate.py` with `.github/verify-gate/{manifest,baseline}.txt` |
-| End-to-end semantic fuzzing (Csmith) | `cargo xtask semantic-fuzz` (`xtask/src/semantic_fuzz/`, `docs/SEMANTIC_FUZZ.md`); a bug finder, external to `verify` and not correctness evidence. Its sandboxed host execution is ADR 0026, still Proposed: until it is accepted, the native-execution rule below stands |
-| Benchmark | FreshBench ([fission-systems/freshbench](https://github.com/fission-systems/freshbench), `docs/BENCHMARK_FRESHBENCH.md`); `benchmark/patch_validation_pool/` is go/stop evidence only |
+| End-to-end semantic fuzzing (Csmith) | `cargo xtask semantic-fuzz` (`xtask/src/semantic_fuzz/`, `docs/SEMANTIC_FUZZ.md`); a bug finder, external to `verify` and not correctness evidence. Its sandboxed host execution is the narrow exception accepted in ADR 0026: Csmith-generated programs and their reconstructions only, never corpus or user binaries |
+| Benchmark | FreshBench ([fission-systems/freshbench](https://github.com/fission-systems/freshbench), `docs/BENCHMARK_FRESHBENCH.md`); the FreshBench sample set is go/stop evidence only |
 
 ## Commands
 
 ```bash
-cargo build -p fission-cli --release            # CI/release profile: fat LTO, slow
+cargo build -p fission-cli --release            # CI/release profile: thin LTO, slow
 cargo build --profile quick-release -p fission-cli   # fast dev loop, still -O3 runtime
 cargo nextest run -p fission-pcode <filter>     # default runner; nextest has fail-fast=true
 cargo test --doc -p <crate>                     # doctests are NOT run by nextest
@@ -59,8 +72,9 @@ cargo xtask remote nextest run -p fission-pcode # run a heavy cargo command on a
 ## CI gates that bite (`.github/workflows/ci.yml`; policy in `docs/CI_RELEASE_GATES.md`)
 
 - **Pass-Gate Lint** (`scripts/check/pass_gate_patterns.sh`) greps the NIR pipeline for `func_name ==`, `func_name.contains`, `addr == 0x..`; any hit fails. `MAX_STRUCTURING_PASSES` must stay declared in `crates/fission-pcode/src/midend/pass/manager.rs`.
-- **Owner boundaries** (`scripts/check/owner_boundaries.sh`): render must not import midend normalize/structuring; builder/normalize/structuring must not call `apply_hir_presentation`.
-- **Targeted tests** (`scripts/ci/targeted_test_gate.sh`): a PR touching `.rs` under `fission-pcode/src/{midend,render}` or `fission-midend-{core,normalize,structuring}` must add a test (a `#[test]` hunk or a tests-path file).
+- **Owner boundaries** (`scripts/check/owner_boundaries.sh`): render must not import midend normalize/structuring; `fission-presentation` must not import normalize/structuring/PreHIR/pcode; builder/normalize/structuring must not call or import presentation.
+- **Phase spec anchors** (`scripts/check/phase_spec_anchors.py`): every file, symbol and `IrStage`/`IrInvariant` list that `docs/architecture/PHASES.md` names must still match the code; a rename or move updates the spec in the same PR.
+- **Targeted tests** (`scripts/ci/targeted_test_gate.sh`): a PR touching `.rs` under `fission-pcode/src/{midend,render}` or `fission-midend-{core,normalize,structuring}` or `fission-presentation` must add a test (a `#[test]` hunk or a tests-path file).
 - **Verify gate**: a new `diverged` result not in `.github/verify-gate/baseline.txt` fails, and so does a baseline line that no longer reproduces; a fix removes its line in the same PR.
 - Local audits: `python3 scripts/test/no_benchmark_fixture_refs_in_crates.py`, `scripts/audit/{benchmark_smell_scan,ai_prompt_leak_scan,nir_boundary_scan,metric_gaming_scan}.py`.
 - Release tags only via `release-tag.yml` (needs ci.yml main push + ci-heavy green on the exact SHA, then release-e2e and cd.yml smoke); never auto-tag `main`.
@@ -101,7 +115,7 @@ freshbench sweep diff runs/before runs/after
 - Local runs are never official rankings; FreshBench publishes them.
 - Before production code for builder/materialize/normalize/structuring/type/HIR-readability quality work, fill `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md` (ADR 0006): measured row anchor, owner proof, invariant proof, validation matrix.
 - **Fitting the metric**: GED prices node count/degree only, so merging blocks, ternary-izing `if/else`, or duplicating code to avoid joins scores well and can read worse. Test: state why the output is better without mentioning the metric; if you cannot, it is metric-fitting.
-- Act only on shapes repeating in >=3 functions across 2 programs and mixed opt levels. The patch-validation pool is go/stop only, never a tuning target.
+- Act only on shapes repeating in >=3 functions across 2 programs and mixed opt levels. The FreshBench sample set is go/stop only, never a tuning target.
 - **AI overfit firewall** (ADR 0007): when asking another model for help, send only the structural failure pattern, owner evidence, invariant candidates, forbidden shortcuts and validation matrix. Redact function names, addresses, binary paths, row ids, compiler tuples; use `docs/templates/AI_DECOMPILER_REVIEW_PROMPT.md`.
 
 ## Stabilization workflow (#1293)

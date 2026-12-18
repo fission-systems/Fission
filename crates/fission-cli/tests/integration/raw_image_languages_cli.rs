@@ -119,7 +119,7 @@ fn languages_lists_what_language_accepts() {
 /// gets no `source` at all rather than an empty one.
 #[test]
 fn disasm_json_carries_the_dwarf_source_line() {
-    let with_lines = "crates/fission-loader/testdata/x64_dwarf5_strx.elf";
+    let with_lines = "crates/fission-loader/fixtures/x64_dwarf5_strx.elf";
     let out = run(&[
         "disasm",
         with_lines,
@@ -135,7 +135,7 @@ fn disasm_json_carries_the_dwarf_source_line() {
     assert_eq!(first["source"]["file"], "dwarf5_strx.c");
     assert_eq!(first["source"]["line"], 13);
 
-    let without = "crates/fission-sleigh/testdata/x64_static_switch_no_reloc.elf";
+    let without = "crates/fission-sleigh/fixtures/x64_static_switch_no_reloc.elf";
     let out = run(&[
         "disasm",
         without,
