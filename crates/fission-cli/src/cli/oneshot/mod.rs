@@ -1461,6 +1461,11 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
                 .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms)),
         )
         .with_max_inst(args.max_inst)
+        .with_contract(if args.strict {
+            fission_emulator::ExecutionContract::Strict
+        } else {
+            fission_emulator::ExecutionContract::Permissive
+        })
         // The guest's console reads reach this process's stdin only when a
         // person is at it. Piped or backgrounded, an open stdin that never
         // closes would block the run forever on the first REPL prompt.

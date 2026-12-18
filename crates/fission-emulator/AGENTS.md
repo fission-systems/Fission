@@ -49,7 +49,8 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 6. **Taint sources are explicit** — Only designated OS HLE handlers (e.g., `sys_read`) may tag new `SymExpr::Var` nodes as taint sources.
 7. **SMC invalidation** — Writes that touch EXEC-mapped guest pages (a STORE, or any op whose output varnode is in RAM) must invalidate `BlockCache` entries for those pages.
 8. **No host FPU for guest values** — Every float p-code op (`FLOAT_*`) is computed on raw bits by `softfloat.rs`; never `f32`/`f64` arithmetic, `as` float casts, `.sqrt()` or `.round()` on a guest value (#1930). The sign and payload of a produced NaN is a `DefaultNan` fact of the guest arch, not of the host. `softfloat::tests` diff non-NaN results against the host's IEEE arithmetic as an oracle; do not weaken that. (SSE/NEON userops in `arch/vector/` are a separate surface not yet moved over.)
-9. **Emulator is not a semantic repair layer** — If decompiler output is wrong, fix it in `fission-pcode`, not here.
+9. **A run says what it did not model** — `ExecutionContract::Strict` stops with `UnsupportedExecution` at the first unanswered userop, unimplemented opcode or HLE procedure with no model; the default `Permissive` counts them in `EmulatorMetrics` and runs on. A consumer that treats a run as ground truth must use Strict (or check those counters). An unreadable direct-RAM operand of a vector userop is a guest fault, never an "unanswered userop".
+10. **Emulator is not a semantic repair layer** — If decompiler output is wrong, fix it in `fission-pcode`, not here.
 
 ## Where To Look
 
@@ -59,6 +60,7 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 | `CPOOLREF` (JVM/Dalvik constant pool) | `Evaluator::cpool_handle` in `src/pcode/eval.rs`; the lookup is `fission_loader::loader::cpool::resolve_cpool` (in the loader, not `fission-cspec`: the emulator must not reach the decompiler side, `fission-fuzz` `dependency_boundary`) (ADR 0030). Returns a nonzero handle for a constant `ref`; anything it cannot know is left unwritten and counted in `unimplemented_opcodes`, never `0` |
 | JVM / Dalvik machine description | `ArchInfo::jvm` / `ArchInfo::dalvik` (`src/arch/mod.rs`), `JvmCc` / `DalvikCc`; oracle `tests/integration/jvm_dalvik_machine.rs`. Constant-pool `CallOther`s (`invoke*`, `ldc`, `getstatic`...) are not expanded yet (ADR 0031), so methods that use them do not run |
 | Block execution, userops (CallOther), dead-op skipping | `src/interp.rs` |
+| Strict execution contract (`sandbox --strict`): stop at an unmodelled userop / opcode / HLE procedure | `src/contract.rs`, `Emulator::enforce_contract` (`src/core.rs`) |
 | Block cache / SMC invalidation | `src/block_cache.rs`, `interp.rs` (`smc_write`) |
 | Guest page map / mmap / brk | `src/pcode/page_map.rs`, `src/os/linux/syscall.rs` |
 | Add a new syscall handler (Linux) | `src/os/linux/mod.rs` + `syscall.rs` |

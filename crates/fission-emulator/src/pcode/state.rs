@@ -131,10 +131,13 @@ impl AddressSpace {
             let take = (buf.len() - done).min(ps - offset);
             match self.get_page(current) {
                 Some(MemoryPage::Concrete(data)) => {
-                    buf[done..done + take].copy_from_slice(&data[offset..offset + take]);
+                    copy_small(&mut buf[done..done + take], &data[offset..offset + take]);
                 }
                 Some(MemoryPage::Symbolic { concrete, .. }) => {
-                    buf[done..done + take].copy_from_slice(&concrete[offset..offset + take]);
+                    copy_small(
+                        &mut buf[done..done + take],
+                        &concrete[offset..offset + take],
+                    );
                 }
                 Some(MemoryPage::ArrayTheory { .. }) | None => {}
             }
@@ -178,10 +181,10 @@ impl AddressSpace {
             let chunk = &data[done..done + take];
             match self.get_page_mut(current) {
                 MemoryPage::Concrete(page_data) => {
-                    Arc::make_mut(page_data)[offset..offset + take].copy_from_slice(chunk);
+                    copy_small(&mut Arc::make_mut(page_data)[offset..offset + take], chunk);
                 }
                 MemoryPage::Symbolic { concrete, shadow } => {
-                    Arc::make_mut(concrete)[offset..offset + take].copy_from_slice(chunk);
+                    copy_small(&mut Arc::make_mut(concrete)[offset..offset + take], chunk);
                     if clear_shadow {
                         // Concrete bytes replace whatever the shadow said about
                         // them, byte for byte.
@@ -405,6 +408,34 @@ pub(crate) fn le_load(bytes: &[u8]) -> u64 {
             buf[..bytes.len()].copy_from_slice(bytes);
             u64::from_le_bytes(buf)
         }
+    }
+}
+
+/// `dst.copy_from_slice(src)` for the widths a guest access has.
+///
+/// A slice copy of a length only known at run time is a call into libc's
+/// `memcpy`, which for a one- to eight-byte register or page access costs
+/// more than the copy (about a twentieth of an emulation-bound run's
+/// instructions). Matching the width gives each arm a constant length, which
+/// the compiler turns into a single load and store. Same contract as
+/// `copy_from_slice`: the lengths must be equal, or it panics.
+#[inline(always)]
+pub(crate) fn copy_small(dst: &mut [u8], src: &[u8]) {
+    match src.len() {
+        8 => <&mut [u8; 8]>::try_from(dst)
+            .expect("equal lengths")
+            .copy_from_slice(<&[u8; 8]>::try_from(src).expect("8 bytes")),
+        4 => <&mut [u8; 4]>::try_from(dst)
+            .expect("equal lengths")
+            .copy_from_slice(<&[u8; 4]>::try_from(src).expect("4 bytes")),
+        2 => <&mut [u8; 2]>::try_from(dst)
+            .expect("equal lengths")
+            .copy_from_slice(<&[u8; 2]>::try_from(src).expect("2 bytes")),
+        1 => {
+            assert_eq!(dst.len(), 1, "equal lengths");
+            dst[0] = src[0];
+        }
+        _ => dst.copy_from_slice(src),
     }
 }
 
@@ -871,7 +902,7 @@ impl MachineState {
         // Hot path: register space is the host register file, directly.
         if space_id == self.spaces_layout.register && self.host_reg_in_range(addr, size) {
             let start = addr as usize;
-            buf.copy_from_slice(&self.host_reg_file[start..start + size]);
+            copy_small(buf, &self.host_reg_file[start..start + size]);
             return Ok(());
         }
         if space_id == self.spaces_layout.unique
@@ -1225,7 +1256,7 @@ impl MachineState {
         // shadow may be there to clear.
         if host_ok && !self.register_shadowed {
             let start = addr as usize;
-            self.host_reg_file[start..start + data.len()].copy_from_slice(data);
+            copy_small(&mut self.host_reg_file[start..start + data.len()], data);
             return Ok(());
         }
         if space_id == self.spaces_layout.unique
@@ -1278,7 +1309,7 @@ impl MachineState {
         // invalidate any more.
         if is_reg && host_ok {
             let start = addr as usize;
-            self.host_reg_file[start..start + data.len()].copy_from_slice(data);
+            copy_small(&mut self.host_reg_file[start..start + data.len()], data);
         }
 
         Ok(())
@@ -1328,6 +1359,26 @@ impl MachineState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_small_copies_every_width_like_copy_from_slice() {
+        for len in 0..=17usize {
+            let src: Vec<u8> = (0..len as u8).map(|b| b.wrapping_mul(37) ^ 0xA5).collect();
+            let mut got = vec![0xEEu8; len + 2];
+            copy_small(&mut got[1..1 + len], &src);
+            assert_eq!(&got[1..1 + len], &src[..], "len {len}");
+            // Neighbours untouched.
+            assert_eq!(got[0], 0xEE, "len {len}");
+            assert_eq!(got[len + 1], 0xEE, "len {len}");
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn copy_small_refuses_unequal_lengths_like_copy_from_slice() {
+        let mut dst = [0u8; 8];
+        copy_small(&mut dst, &[1, 2, 3, 4]);
+    }
 
     fn mapped_state() -> MachineState {
         use crate::pcode::page_map::prot;

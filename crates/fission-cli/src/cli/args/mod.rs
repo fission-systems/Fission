@@ -1139,6 +1139,12 @@ pub struct SandboxArgs {
     #[arg(long)]
     pub max_inst: Option<u64>,
 
+    /// Strict execution contract: stop at the first userop, p-code opcode or
+    /// libc/Win32 procedure the emulator does not model, instead of counting
+    /// it and running on with a value nothing computed
+    #[arg(long)]
+    pub strict: bool,
+
     /// Mock UTF-8 standard input: the argument itself is the text the guest reads
     /// (`--stdin-mock -` feeds the one character `-`, not this process's stdin; use
     /// `--stdin-file -` to pipe)
