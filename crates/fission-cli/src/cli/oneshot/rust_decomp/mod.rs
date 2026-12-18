@@ -73,6 +73,8 @@ struct RustSleighRender {
     /// The variables this decompilation recovered, for a consumer that wants
     /// them as data rather than as printed declarations.
     variables: Vec<fission_decompiler::RecoveredVariable>,
+    /// The return type as the printed signature spells it.
+    return_type: Option<String>,
     line_mappings: Vec<fission_decompiler::RecoveredLineMapping>,
     globals: Vec<record::DecompiledGlobal>,
     frame: Vec<record::FrameSlot>,
@@ -124,6 +126,11 @@ fn render_with_rust_sleigh(
         .and_then(|output| output.recovered_variables.clone())
         .unwrap_or_default();
 
+    let return_type = result
+        .render_output
+        .as_ref()
+        .and_then(|output| output.recovered_return_type.clone());
+
     let line_mappings = result
         .render_output
         .as_ref()
@@ -147,6 +154,7 @@ fn render_with_rust_sleigh(
         knowledge_provenance: result.knowledge_provenance,
         evidence: result.evidence,
         variables,
+        return_type,
         line_mappings,
     })
 }
@@ -544,6 +552,7 @@ pub(crate) fn render_one_function_inner(
                     knowledge_provenance: rendered.knowledge_provenance,
                     decomp_sec,
                     variables: rendered.variables,
+                    return_type: rendered.return_type,
                     line_mappings,
                     globals: rendered.globals,
                     frame: rendered.frame,
