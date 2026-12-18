@@ -89,6 +89,14 @@ contain the concrete result. See the [evidence map](SOLVER_REWRITES.md#fvi-04-ev
 for per-rule theorems, the abstract cache, the measured comparison and
 open work on production analysis, DAG traversal and Rust conformance.
 
+## FVI-05 — Scalar Rust–Lean conformance
+
+From the repository root run
+`python3 formal/conformance/run.py --output target/fvi-504 --seed 504`.
+Use a new evidence directory. The [runner guide](conformance/README.md)
+describes the 23 rule IDs, separate budget controls, negative tests,
+versioned JSON Lines and limits of this finite comparison.
+
 ## Rust integration tests
 
 The Lean-backed tests are `#[ignore]`d so that a machine without Lean is
