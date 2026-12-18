@@ -4280,6 +4280,9 @@ runtime wrapper so batch throughput reflects user-facing functions rather than C
 with types), <code>line_mappings</code> (which instructions each output line came from),
 and, from the same render:</p>
 <ul>
+<li><code>return_type</code>: the function's return type, spelled as its printed signature
+  spells it, so a consumer does not parse it out of <code>code</code> (absent when the
+  record was rendered without its typed tree, as the out-of-process worker does);</li>
 <li><code>globals</code>: every global the code declares, with its C <code>type</code> and <code>address</code>
   (<code>null</code> when several symbols share the name);</li>
 <li><code>frame</code>: stack slots whose offset from the canonical frame address is proven
