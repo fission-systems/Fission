@@ -265,6 +265,17 @@ pub struct AbiModel {
     /// Every register of the register space, to name a register the slice
     /// reads memory through.
     pub registers: Vec<RegisterSlot>,
+    /// User-op indices the compiler spec declares no-ops for analysis (an
+    /// empty `<callotherfixup>`, as x86 does for the x87 pending-exception
+    /// check). The emulator oracle starts with no exception pending, so it
+    /// agrees.
+    pub noop_userops: std::collections::BTreeSet<u32>,
+    /// The register bits the calling convention fixes at entry, as
+    /// `(register, mask, value)` (the compiler spec's
+    /// `<fission_register_state>`): an empty x87 stack on x86.
+    pub entry_register_bits: Vec<(RegisterSlot, u64, u64)>,
+    /// The register states a call may return in, one per alternative.
+    pub call_return_register_bits: Vec<Vec<(RegisterSlot, u64, u64)>>,
 }
 
 impl AbiModel {
@@ -274,6 +285,62 @@ impl AbiModel {
         self.registers
             .iter()
             .find(|slot| slot.offset == offset && slot.size == size)
+    }
+
+    /// `pcode` without the instruction-local branches the calling
+    /// convention's register state proves constant (the x87 stack-fault checks
+    /// on an empty stack), or `None` when nothing folds. The same proof the
+    /// decompiler applies before building; the emulator oracle starts in the
+    /// state the facts describe.
+    #[must_use]
+    pub fn fold_abi_proven_branches(
+        &self,
+        pcode: &fission_pcode_ir::pcode::PcodeFunction,
+    ) -> Option<fission_pcode_ir::pcode::PcodeFunction> {
+        use fission_pcode_ir::pcode::optimizer::passes::{
+            BitFact, ByteOrder, KnownBitsAnalysis, KnownBitsConfig, StateFacts,
+            fold_proven_local_branches,
+        };
+        if self.entry_register_bits.is_empty() && self.call_return_register_bits.is_empty() {
+            return None;
+        }
+        let facts = |state: &[(RegisterSlot, u64, u64)]| -> StateFacts {
+            state
+                .iter()
+                .map(|(slot, mask, value)| BitFact {
+                    storage: fission_pcode_ir::pcode::Varnode {
+                        space_id: self.register_space,
+                        offset: slot.offset,
+                        size: slot.size,
+                        is_constant: false,
+                        constant_val: 0,
+                    },
+                    mask: *mask,
+                    value: *value,
+                })
+                .collect()
+        };
+        let config = KnownBitsConfig {
+            byte_order: if self.big_endian {
+                ByteOrder::Big
+            } else {
+                ByteOrder::Little
+            },
+            entry: facts(&self.entry_register_bits),
+            call_return: self
+                .call_return_register_bits
+                .iter()
+                .map(|state| facts(state))
+                .collect(),
+            noop_userops: self
+                .noop_userops
+                .iter()
+                .map(|&index| u64::from(index))
+                .collect(),
+            ..KnownBitsConfig::default()
+        };
+        let analysis = KnownBitsAnalysis::new(config).analyze(pcode);
+        fold_proven_local_branches(pcode, &analysis)
     }
 }
 
@@ -300,6 +367,44 @@ impl AbiModel {
             .context("the SLEIGH frontend has no compiled space table")?;
         let ram_space = layout.ram;
         let register_space = layout.register;
+        let cspec = fission_decompiler::disasm::cspec_analysis_facts(binary);
+        let noop_userops = frontend
+            .compiled_frontend()
+            .map(|compiled| {
+                compiled
+                    .userops
+                    .iter()
+                    .filter(|(_, name)| cspec.noop_userops.contains(name))
+                    .map(|(&index, _)| index)
+                    .collect()
+            })
+            .unwrap_or_default();
+        // A fact about a register the table lacks is dropped: it only ever
+        // adds knowledge.
+        let register_bits = |state: &[(String, u64, u64)]| -> Vec<(RegisterSlot, u64, u64)> {
+            state
+                .iter()
+                .filter_map(|(name, mask, value)| {
+                    let (_, &(space, offset, size)) = registers
+                        .iter()
+                        .find(|(key, _)| key.eq_ignore_ascii_case(name))?;
+                    (space == register_space).then(|| {
+                        let slot = RegisterSlot {
+                            name: name.to_ascii_uppercase(),
+                            offset,
+                            size,
+                        };
+                        (slot, *mask, *value)
+                    })
+                })
+                .collect()
+        };
+        let entry_register_bits = register_bits(&cspec.entry_register_bits);
+        let call_return_register_bits = cspec
+            .call_return_register_bits
+            .iter()
+            .map(|state| register_bits(state))
+            .collect();
         let lookup = |name: &str| -> Result<RegisterSlot> {
             let (space, offset, size) = registers
                 .iter()
@@ -366,6 +471,9 @@ impl AbiModel {
                 all.sort_by(|a, b| (a.offset, a.size, &a.name).cmp(&(b.offset, b.size, &b.name)));
                 all
             },
+            noop_userops,
+            entry_register_bits,
+            call_return_register_bits,
         })
     }
 }

@@ -3,7 +3,7 @@
 //! step, and a snapshot written to disk. Runs only checked-in or generated
 //! fixtures -- never a corpus binary.
 //!
-//! `x64_concolic_branch_sys.elf` (source: `fission-emulator/testdata/src/
+//! `x64_concolic_branch_sys.elf` (source: `fission-emulator/fixtures/src/
 //! build_concolic_sys.py`) reads one byte of stdin at entry 0x400078, exits 0
 //! from 0x4000a2 when it is `A`, and from 0x4000ab otherwise.
 use serde_json::Value;
@@ -14,11 +14,11 @@ use std::time::{Duration, Instant};
 
 const CONCOLIC: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-emulator/testdata/x64_concolic_branch_sys.elf"
+    "/../fission-emulator/fixtures/x64_concolic_branch_sys.elf"
 );
 const BINARY_STDIN: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-emulator/testdata/x64_binary_stdin_sys.elf"
+    "/../fission-emulator/fixtures/x64_binary_stdin_sys.elf"
 );
 
 fn run(args: &[&str]) -> Output {

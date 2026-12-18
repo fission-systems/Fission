@@ -1,7 +1,7 @@
 {
   "command": [
     "quotient",
-    "crates/fission-quotient/testdata/quotient_fixture.elf",
+    "crates/fission-quotient/fixtures/quotient_fixture.elf",
     "--name",
     "auth_step",
     "--json"

@@ -527,9 +527,97 @@ impl<'a> PreviewBuilder<'a> {
                     .filter(|output| {
                         self.register_namer().is_primary_return_register(output)
                             && !self.is_return_target_copy(op, output)
+                            && !self.is_unproduced_incidental_copy_register(output)
                     })
                     .map(|output| (op_idx, output.clone()))
             })
+    }
+
+    /// True when `vn` names a pspec `<incidentalcopy>` register and nothing in
+    /// the function gives any such register a value of its own.
+    ///
+    /// Ghidra's `<incidentalcopy>` contract: a COPY into one of these registers
+    /// is not evidence that the register carries a function output. x86 lists
+    /// the x87 stack `ST0`..`ST7`, which the physical-stack model rotates on
+    /// every push, pop, `FINCSTP` and `FNINIT`. When every write to the family
+    /// is such a rotation, `ST0` at the return holds some entry value of the
+    /// x87 stack, which this function did not produce and so is not its
+    /// return value. One real producer anywhere (a load, an arithmetic op, a
+    /// call that may leave a result) keeps today's behavior.
+    pub(in crate::midend::builder) fn is_unproduced_incidental_copy_register(
+        &self,
+        vn: &Varnode,
+    ) -> bool {
+        self.names_incidental_copy_register(vn)
+            && *self
+                .incidental_copy_rotation_cache
+                .get_or_init(|| self.incidental_copy_registers_only_rotate())
+    }
+
+    fn names_incidental_copy_register(&self, vn: &Varnode) -> bool {
+        let registers = &self.options.pspec_incidental_copy_registers;
+        if registers.is_empty() || !is_register_varnode(vn) {
+            return false;
+        }
+        // `hw_name_at` lowercases; the pspec keeps the spec's case.
+        self.sla_hw_name(vn.offset, vn.size)
+            .is_some_and(|name| registers.iter().any(|r| r.eq_ignore_ascii_case(&name)))
+    }
+
+    /// Every write to an incidental-copy register is a COPY whose source is
+    /// another one, directly or through a unique temp that is only ever such a
+    /// copy, and no call can leave a value in one.
+    fn incidental_copy_registers_only_rotate(&self) -> bool {
+        let ops = || self.pcode.blocks.iter().flat_map(|block| block.ops.iter());
+        if ops().any(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)) {
+            return false;
+        }
+        // Storage of the family, to catch a partial write that names none of it.
+        let ranges: Vec<(u64, u64)> = ops()
+            .flat_map(|op| op.output.iter().chain(op.inputs.iter()))
+            .filter(|vn| self.names_incidental_copy_register(vn))
+            .map(|vn| (vn.offset, vn.offset + u64::from(vn.size)))
+            .collect();
+        if ranges.is_empty() {
+            return false;
+        }
+        let mut rotation_temps: HashMap<(u64, u32), bool> = HashMap::default();
+        for op in ops() {
+            let Some(output) = op.output.as_ref() else {
+                continue;
+            };
+            if !is_unique_space_id(output.space_id) {
+                continue;
+            }
+            let copies_family = op.opcode == PcodeOpcode::Copy
+                && op.inputs.len() == 1
+                && self.names_incidental_copy_register(&op.inputs[0]);
+            *rotation_temps
+                .entry((output.offset, output.size))
+                .or_insert(true) &= copies_family;
+        }
+        ops().all(|op| {
+            let Some(output) = op.output.as_ref() else {
+                return true;
+            };
+            if !is_register_varnode(output) {
+                return true;
+            }
+            if !self.names_incidental_copy_register(output) {
+                let end = output.offset + u64::from(output.size);
+                return !ranges
+                    .iter()
+                    .any(|&(start, stop)| output.offset < stop && start < end);
+            }
+            op.opcode == PcodeOpcode::Copy
+                && op.inputs.len() == 1
+                && (self.names_incidental_copy_register(&op.inputs[0])
+                    || (is_unique_space_id(op.inputs[0].space_id)
+                        && rotation_temps
+                            .get(&(op.inputs[0].offset, op.inputs[0].size))
+                            .copied()
+                            .unwrap_or(false)))
+        })
     }
 
     fn arm32_return_pair_def_after_barrier(
@@ -727,6 +815,8 @@ impl<'a> PreviewBuilder<'a> {
                     | CallingConvention::PowerPc32
                     | CallingConvention::LoongArch32
                     | CallingConvention::Mips32
+                    | CallingConvention::RiscV32
+                    | CallingConvention::Generic
             )
     }
 
@@ -885,6 +975,19 @@ impl<'a> PreviewBuilder<'a> {
                 return None;
             }
             if !self.register_namer().is_primary_return_register(input) {
+                // Only treat `input` as a predecessor live-in if `return_block`
+                // does not write (or alias-clobber) `input` before this copy/ext;
+                // otherwise the edge-bypass return skips `return_block`'s computation.
+                let redefined_before_cursor = block.ops[..cursor_idx].iter().any(|prior| {
+                    prior.output.as_ref().is_some_and(|prior_out| {
+                        self.varnode_aliases_value(prior_out, input)
+                            || self.varnode_aliases_value(input, prior_out)
+                            || predicate_matching::varnodes_overlap(prior_out, input)
+                    })
+                });
+                if redefined_before_cursor {
+                    return None;
+                }
                 return Some(input.clone());
             }
 
@@ -2804,10 +2907,65 @@ impl<'a> PreviewBuilder<'a> {
 
         let predicate = self
             .match_test_branch_predicate(&peeled)
-            .or_else(|| self.match_cmp_branch_predicate(&peeled));
+            .or_else(|| self.match_cmp_branch_predicate(&peeled))
+            .filter(|predicate| !self.compare_operand_overwritten_before_branch(predicate));
         predicate
             .map(|predicate| self.lower_x86_branch_predicate(predicate))
             .transpose()
+    }
+
+    /// Whether a register the compare read is written again between the
+    /// compare and the branch that consumes its flags.
+    ///
+    /// A recovered predicate (`i < j`) names the operands. The machine tested
+    /// their values at the compare; when the register is rewritten before the
+    /// jump (`cmp rdx, rcx; mov rcx, rsi; jl`, how clang schedules the
+    /// update of a loop-carried `j` after its test, #1976), the name already
+    /// holds the new value at the branch. The flags were computed from the
+    /// old one, so the condition is read from them instead.
+    fn compare_operand_overwritten_before_branch(&self, predicate: &X86BranchPredicate) -> bool {
+        use X86BranchPredicate::{Eq, Ne, SGe, SGt, SLe, SLt, UGe, UGt, ULe, ULt};
+        let (Eq(operands) | Ne(operands) | ULt(operands) | ULe(operands) | UGt(operands)
+        | UGe(operands) | SLt(operands) | SLe(operands) | SGt(operands) | SGe(operands)) =
+            predicate
+        else {
+            return false;
+        };
+        let Some(branch) = self.current_lowering_site else {
+            return false;
+        };
+        if branch.block_idx != operands.site.block_idx || operands.site.op_idx >= branch.op_idx {
+            return false;
+        }
+        let Some(block) = self.pcode.blocks.get(branch.block_idx) else {
+            return false;
+        };
+        // The instruction that computed the flags may write one operand
+        // itself (`sub rax, rbx` -> rax): `restate_rebound_compare_inputs`
+        // owns that. Only a write after it, by another instruction, counts.
+        let from = operands
+            .result
+            .as_ref()
+            .map_or(operands.site.op_idx, |result| {
+                result.site.op_idx.max(operands.site.op_idx)
+            });
+        let flags_address = block.ops.get(from).map(|op| op.address);
+        let between = block
+            .ops
+            .get(from + 1..branch.op_idx.min(block.ops.len()))
+            .unwrap_or_default()
+            .iter()
+            .filter(|op| Some(op.address) != flags_address);
+        [&operands.lhs, &operands.rhs]
+            .into_iter()
+            .filter(|operand| is_register_varnode(operand))
+            .any(|operand| {
+                between.clone().any(|op| {
+                    op.output
+                        .as_ref()
+                        .is_some_and(|out| predicate_matching::varnodes_overlap(out, operand))
+                })
+            })
     }
 
     fn lower_wrapped_varnode(
@@ -2934,6 +3092,82 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// The name `vn` was captured under, when re-lowering its source at the
+    /// use would read memory that has been written since.
+    ///
+    /// `vn` is a register copied from a load (`mov eax, [n]`), then tested
+    /// after a store or call rewrote that memory (`lea edx, [rax-1]; mov [n],
+    /// edx; test eax, eax`): it holds the value from before the store, and
+    /// reading the slot again at the test sees the new one (#1976). Its
+    /// latest write may be the copy itself (x86-32) or the implicit
+    /// `rax = zext(eax)` view of it (x86-64), which re-reads `vn` and does
+    /// not define it. The terminator is first lowered before the block's
+    /// statements name the copy, so it is given the binding the statement
+    /// lowering will find, keyed by the definition.
+    ///
+    /// Without such a write between the copy and the use, or with a register
+    /// or constant source, the existing lowering is kept.
+    pub(in crate::midend::builder) fn snapshot_name_for_loaded_register(
+        &mut self,
+        vn: &Varnode,
+    ) -> Option<PreHirExpr> {
+        if !is_register_varnode(vn) {
+            return None;
+        }
+        let (site, latest) = self.lookup_def_site(vn)?;
+        let is_view = matches!(
+            latest.opcode,
+            PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
+        ) && latest.inputs.len() == 1
+            && latest.inputs[0] == *vn
+            && latest.output.as_ref().is_some_and(|out| out != vn);
+        let defines_vn = latest.output.as_ref() == Some(vn);
+        if !is_view && !defines_vn {
+            return None;
+        }
+        let use_site = self.current_lowering_site?;
+        if use_site.block_idx != site.block_idx {
+            return None;
+        }
+        let block = self.pcode.blocks.get(site.block_idx)?;
+        // The write itself, or the one the view re-reads.
+        let def_idx = if defines_vn {
+            site.op_idx
+        } else {
+            (0..site.op_idx)
+                .rev()
+                .find(|&idx| block.ops[idx].output.as_ref().is_some_and(|out| out == vn))?
+        };
+        let def_op = &block.ops[def_idx];
+        // Only a copy of a load: a register or constant source is not
+        // rewritten by a store, and keeps its existing lowering.
+        let copies_a_load = def_op.opcode == PcodeOpcode::Copy
+            && def_op.inputs.len() == 1
+            && block.ops[..def_idx].iter().rev().find_map(|op| {
+                (op.output.as_ref() == Some(&def_op.inputs[0])).then_some(op.opcode)
+            }) == Some(PcodeOpcode::Load);
+        if !copies_a_load {
+            return None;
+        }
+        let writes_memory = block.ops[def_idx + 1..use_site.op_idx.min(block.ops.len())]
+            .iter()
+            .any(|op| {
+                matches!(
+                    op.opcode,
+                    PcodeOpcode::Store
+                        | PcodeOpcode::Call
+                        | PcodeOpcode::CallInd
+                        | PcodeOpcode::CallOther
+                )
+            });
+        if !writes_memory {
+            return None;
+        }
+        // Returns the binding the statement lowering already made, if any.
+        let binding = self.ensure_temp_binding_for_output(def_op, vn, false);
+        Some(PreHirExpr::Var(binding.name))
+    }
+
     /// Lower a register used as a `test`/`cmp`-class flag input, freezing
     /// Copy/Cast/ZExt sources at their defining site.
     ///
@@ -2945,6 +3179,9 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
+        if let Some(name) = self.snapshot_name_for_loaded_register(vn) {
+            return Ok(name);
+        }
         if is_register_varnode(vn)
             && let Some((site, op)) = self.lookup_def_site(vn)
             && matches!(
@@ -3135,7 +3372,10 @@ impl<'a> PreviewBuilder<'a> {
     ///
     /// The rewrite applies only when the input lowered at the producer is the
     /// same expression as the difference lowered right after it, which is
-    /// exactly the case where the two values share one name.
+    /// exactly the case where the two values share one name. A read through a
+    /// widening view of that name (`(uint64_t)x` for a 64-bit read of a
+    /// 32-bit carrier, see `name_emitted_for_definition`) still names the same
+    /// variable, so the view is looked through for the comparison.
     fn restate_rebound_compare_inputs(
         &mut self,
         operands: &X86CompareOperands,
@@ -3169,7 +3409,7 @@ impl<'a> PreviewBuilder<'a> {
         // lowered `IntAdd`/`IntSub`, so it takes their storage type; the
         // compare's signedness view is applied to it by the caller.
         let ty = pcode_output_type_from_size(PcodeOpcode::IntSub, value.size);
-        if value == operands.lhs && lhs == post {
+        if value == operands.lhs && self.same_rebound_name(&lhs, &post) {
             let restored = PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
                 lhs: Box::new(post),
@@ -3178,7 +3418,7 @@ impl<'a> PreviewBuilder<'a> {
             };
             return Ok((restored, rhs));
         }
-        if value == operands.rhs && rhs == post {
+        if value == operands.rhs && self.same_rebound_name(&rhs, &post) {
             let restored = PreHirExpr::Binary {
                 op: PreHirBinaryOp::Sub,
                 lhs: Box::new(lhs.clone()),
@@ -3188,6 +3428,32 @@ impl<'a> PreviewBuilder<'a> {
             return Ok((lhs, restored));
         }
         Ok((lhs, rhs))
+    }
+
+    /// Whether a compare input lowered at the producer and the difference
+    /// lowered after it are the same variable: equal expressions, or the
+    /// input is a widening integer cast of exactly that variable.
+    fn same_rebound_name(&self, input: &PreHirExpr, post: &PreHirExpr) -> bool {
+        if input == post {
+            return true;
+        }
+        let PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: view_bits, ..
+            },
+            expr,
+        } = input
+        else {
+            return false;
+        };
+        let PreHirExpr::Var(name) = expr.as_ref() else {
+            return false;
+        };
+        matches!(post, PreHirExpr::Var(post_name) if post_name == name)
+            && matches!(
+                self.lookup_expr_source_type(expr),
+                NirType::Int { bits, .. } if bits > 0 && bits < *view_bits
+            )
     }
 
     fn lower_unsigned_compare_operands(

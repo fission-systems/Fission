@@ -883,7 +883,11 @@ impl<'c> CompiledTableEmitter<'c> {
                 let space = self.read_template_varnode(&op.inputs[0], state, 0)?;
                 let ptr = self.read_template_varnode(&op.inputs[1], state, 0)?;
                 let out = self.materialize_write_varnode(out_tpl, state, mnemonic)?;
-                self.emitter.emit_load(out.clone(), space, ptr, mnemonic)?;
+                if space.is_constant && space.constant_val == 0 {
+                    self.emit_const_space_deref(out.clone(), ptr, mnemonic)?;
+                } else {
+                    self.emitter.emit_load(out.clone(), space, ptr, mnemonic)?;
+                }
                 self.commit_template_write_target(out_tpl, out, state, mnemonic)
             }
             CompiledOpTplOpcode::SegmentOp
@@ -1524,10 +1528,32 @@ impl<'c> CompiledTableEmitter<'c> {
         };
 
         let ptr = self.dynamic_pointer(ptr, plus)?;
-        self.emitter
-            .emit_load(temp.clone(), space_id, ptr, "LOAD")?;
+        if space.index == 0 || &*space.name == "const" {
+            self.emit_const_space_deref(temp.clone(), ptr, "COPY")?;
+        } else {
+            self.emitter
+                .emit_load(temp.clone(), space_id, ptr, "LOAD")?;
+        }
 
         Ok(Some(temp))
+    }
+
+    /// SLEIGH `*[const]:N expr` treats the dynamic value as an immediate in the
+    /// constant space rather than a memory address to dereference via `LOAD`.
+    fn emit_const_space_deref(&mut self, out: Varnode, src: Varnode, mnemonic: &str) -> Result<()> {
+        if src.size == out.size {
+            self.emitter.emit_copy(out, src, mnemonic)
+        } else if src.size < out.size {
+            self.emitter
+                .append_checked(PcodeOpcode::IntZExt, Some(out), vec![src], mnemonic)
+        } else {
+            self.emitter.append_checked(
+                PcodeOpcode::SubPiece,
+                Some(out),
+                vec![src, const_varnode(0, 4)],
+                mnemonic,
+            )
+        }
     }
 
     fn resolve_varnode_tpl(
@@ -1978,6 +2004,7 @@ mod tests {
             sla_uniqmask: u64::MAX,
             sla_alignment: 1,
             sla_context_flow_mask: Vec::new(),
+            sla_register_names: Vec::new(),
             userops: std::sync::Arc::new(std::collections::BTreeMap::new()),
         }
     }

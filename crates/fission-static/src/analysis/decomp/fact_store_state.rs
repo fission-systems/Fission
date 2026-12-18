@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
 use super::{FactProvenance, NameFact};
+use fission_knowledge::{KnowledgeProvenance, KnowledgeRecord};
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct LearnedFactOverlay {
@@ -22,6 +23,7 @@ pub(super) struct LearnedFactOverlay {
     pub(super) native_type_facts: HashMap<u64, Vec<InferredTypeInfo>>,
     pub(super) structuring_hints: HashMap<u64, fission_midend_core::NirFunctionHints>,
     pub(super) calling_conventions: HashMap<u64, CallingConvention>,
+    pub(super) knowledge_records: HashMap<u64, Vec<KnowledgeRecord>>,
 }
 
 impl LearnedFactOverlay {
@@ -30,6 +32,7 @@ impl LearnedFactOverlay {
         address: u64,
         name: String,
         provenance: FactProvenance,
+        knowledge_provenance: Option<KnowledgeProvenance>,
     ) {
         let trimmed = name.trim();
         if trimmed.is_empty() {
@@ -39,6 +42,7 @@ impl LearnedFactOverlay {
         let fact = NameFact {
             name: trimmed.to_string(),
             provenance,
+            knowledge_provenance,
         };
         let facts = self.name_facts.entry(address).or_default();
         if !facts.iter().any(|current| current == &fact) {

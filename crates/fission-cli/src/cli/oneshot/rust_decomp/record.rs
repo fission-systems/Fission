@@ -97,6 +97,7 @@ pub(crate) enum CliRustOutcome {
         fallback_reason: Option<String>,
         build_stats: Option<NirBuildStats>,
         hint_stats: Option<NirHintStats>,
+        knowledge_provenance: Vec<fission_decompiler::KnowledgeRecord>,
         decomp_sec: f64,
         /// Recovered variables, so a consumer does not have to parse them
         /// back out of the printed declarations.

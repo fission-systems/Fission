@@ -11,7 +11,7 @@ use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 fn fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dyn_puts.elf")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dyn_puts.elf")
 }
 
 fn run_dyn(path: &std::path::Path, max_inst: u64) -> Result<Emulator> {
@@ -81,6 +81,8 @@ fn smoke_dyn_puts_lazy_bind() {
         std::env::set_var("FISSION_LAZY_BIND", "1");
     }
     let result = std::panic::catch_unwind(|| run_dyn(&path, 50_000));
+    // SAFETY: as for the `set_var` above; `run_dyn` has returned or unwound, so this test no longer
+    // holds the variable in use. Sound under nextest's process-per-test model only.
     unsafe {
         std::env::remove_var("FISSION_LAZY_BIND");
     }

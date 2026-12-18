@@ -30,6 +30,8 @@ fn sym_cbranch_gate_fires_when_shadow_live() {
         condition_node: Some(42),
         alt_rel_idx: None,
         alt_addr: Some(0x401010),
+        indirect_targets: Vec::new(),
+        target_node: None,
     };
     assert_eq!(ev.condition_node, Some(42));
     assert!(ev.condition_val_taken);
@@ -85,7 +87,7 @@ fn ttd_seek_recompute_on_hello_fixture() {
     use fission_sleigh::runtime::RuntimeSleighFrontend;
     use std::path::PathBuf;
 
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/linux_x64_hello_sys.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux_x64_hello_sys.elf");
     assert!(
         path.is_file(),
         "committed fixture missing: {}",

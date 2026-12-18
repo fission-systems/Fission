@@ -5,6 +5,7 @@ pub mod bounds;
 mod config;
 mod decode;
 mod evidence;
+mod language_support;
 
 pub use config::RustSleighDecompileConfig;
 pub use evidence::RustSleighPipelineEvidence;
@@ -24,6 +25,8 @@ pub struct RustSleighDecompileResult {
     pub fallback_reason: Option<String>,
     pub build_stats: Option<NirBuildStats>,
     pub hint_stats: Option<NirHintStats>,
+    /// Applied/candidate/rejected FKB knowledge provenance for this function.
+    pub knowledge_provenance: Vec<crate::KnowledgeRecord>,
     pub evidence: RustSleighPipelineEvidence,
     /// The `FactStore` this decompile ended up with, if the NIR render path
     /// ran (`None` on pcode-dump/architecture-unsupported fallbacks, which

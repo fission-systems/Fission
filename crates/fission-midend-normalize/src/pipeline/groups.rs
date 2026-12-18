@@ -12,7 +12,8 @@ use super::super::cleanup::{
 };
 use super::super::global_opt::{
     apply_bit_consume_dead_code_pass, apply_conditional_const_pass, apply_cse_pass,
-    apply_gvn_join_hoist_pass, apply_licm_pass, apply_nz_mask_simplification_pass, apply_sccp_pass,
+    apply_gvn_join_hoist_pass, apply_licm_pass, apply_nz_mask_simplification_pass,
+    apply_opaque_predicate_pass, apply_sccp_pass,
 };
 use super::super::idioms::{
     apply_branch_prefix_hoist_pass, apply_split_flow_pass, apply_subflow_pruning,
@@ -42,6 +43,7 @@ use super::stages::{
     run_stage_proto_recovery_head, run_stage_type_early, sccp_is_admitted,
     wide_dead_assignment_and_prune,
 };
+use fission_midend_core::ir::ValidationMode;
 use fission_midend_core::wave_stats;
 use fission_midend_prehir::PreHirFunction;
 use fission_midend_prehir::action_pipeline::{
@@ -207,6 +209,16 @@ pub fn build_normalize_pipeline() -> Pipeline {
                         "cleanup_defuse_6",
                         concept,
                         cleanup_after_entry_param_promotion,
+                    )],
+                ))
+                // Guards that are constant for every input but not by exact
+                // constants (odd square mod 8): decided from known bits.
+                .pass(gated_followup(
+                    fn_pass("opaque_predicate", concept, apply_opaque_predicate_pass),
+                    vec![fn_pass(
+                        "cleanup_opaque_predicate",
+                        concept,
+                        cleanup_after_sccp,
                     )],
                 ))
                 // SCCP: global sparse constant propagation on structured HIR
@@ -621,6 +633,16 @@ pub fn run_normalize_pipeline(
     perf: bool,
     decomp_facts: Option<&mut dyn fission_midend_core::ir::DecompFacts>,
 ) {
+    run_normalize_pipeline_with_mode(func, diag, perf, decomp_facts, ValidationMode::from_env());
+}
+
+pub(crate) fn run_normalize_pipeline_with_mode(
+    func: &mut PreHirFunction,
+    diag: bool,
+    perf: bool,
+    decomp_facts: Option<&mut dyn fission_midend_core::ir::DecompFacts>,
+    mode: ValidationMode,
+) {
     let total_start = Instant::now();
     wave_stats::reset_normalize_wave_stats();
     if fission_core::cancellation::is_current_cancelled()
@@ -647,14 +669,11 @@ pub fn run_normalize_pipeline(
             stats: None,
             decomp_facts,
         };
-        for group in &pipeline.groups {
-            if fission_core::cancellation::is_current_cancelled()
-                || fission_core::work_budget::is_exhausted()
-            {
-                break;
-            }
-            group.run(&mut ctx);
-        }
+        // Route through the pipeline driver so `FISSION_VERIFY_IR=each`
+        // (VerifyEach) checks every normalize pass contract, observing and
+        // recording the first violation without altering the output. The
+        // driver stops between groups on cancellation or an exhausted budget.
+        pipeline.run_with_mode(&mut ctx, mode);
     }
 
     if perf {
@@ -680,6 +699,94 @@ pub fn run_normalize_pipeline(
 mod tests {
     use super::*;
     // prelude via parent
+    use fission_core::cancellation::{CancellationToken, with_cancellation_scope};
+    use fission_core::work_budget::{StageWorkLimits, WorkMeter, WorkStage, with_work_scope};
+    use fission_midend_core::ir::IrInvariant;
+    use fission_midend_prehir::PreHirStmt;
+    use fission_midend_prehir::action_pipeline::{
+        clear_last_pipeline_validation_error, take_last_pipeline_validation_error,
+    };
+
+    fn malformed_fixture() -> PreHirFunction {
+        PreHirFunction {
+            name: "malformed".to_string(),
+            body: vec![PreHirStmt::Break],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn normalize_verify_each_records_first_failing_pass_without_changing_output() {
+        let mut off = malformed_fixture();
+        clear_last_pipeline_validation_error();
+        run_normalize_pipeline_with_mode(&mut off, false, false, None, ValidationMode::Off);
+        assert!(
+            take_last_pipeline_validation_error().is_none(),
+            "Off mode must not run per-pass contract checks"
+        );
+
+        let mut each = malformed_fixture();
+        clear_last_pipeline_validation_error();
+        run_normalize_pipeline_with_mode(&mut each, false, false, None, ValidationMode::VerifyEach);
+        let report = take_last_pipeline_validation_error()
+            .expect("VerifyEach must record the malformed PreHIR contract violation");
+        assert_eq!(report.pass, "pre:proto_recovery");
+        assert_eq!(report.revision, 0);
+        assert_eq!(
+            report.violations[0].invariant,
+            IrInvariant::StructuredControlExits
+        );
+        assert!(!report.proves_semantic_equivalence());
+        assert_eq!(
+            off, each,
+            "observing a violation must not change the normalized output"
+        );
+    }
+
+    #[test]
+    fn normalize_cancelled_verify_each_run_skips_passes_and_validation() {
+        let token = CancellationToken::new();
+        token.cancel();
+        let mut func = malformed_fixture();
+        let expected = func.clone();
+        clear_last_pipeline_validation_error();
+        with_cancellation_scope(token, || {
+            run_normalize_pipeline_with_mode(
+                &mut func,
+                false,
+                false,
+                None,
+                ValidationMode::VerifyEach,
+            );
+        });
+        assert!(take_last_pipeline_validation_error().is_none());
+        assert_eq!(func, expected, "a cancelled run must not touch the body");
+    }
+
+    #[test]
+    fn normalize_exhausted_work_budget_is_distinct_from_validation_failure() {
+        let meter = WorkMeter::new(StageWorkLimits {
+            normalize: 0,
+            ..StageWorkLimits::UNLIMITED
+        });
+        let mut func = malformed_fixture();
+        clear_last_pipeline_validation_error();
+        with_work_scope(meter.clone(), || {
+            assert!(meter.charge(WorkStage::Normalize, 1));
+            run_normalize_pipeline_with_mode(
+                &mut func,
+                false,
+                false,
+                None,
+                ValidationMode::VerifyEach,
+            );
+        });
+        assert!(meter.exhausted().is_some());
+        assert!(
+            take_last_pipeline_validation_error().is_none(),
+            "an exhausted budget stops before pass validation, not as a violation"
+        );
+    }
 
     #[test]
     fn normalize_pipeline_has_ghidra_ordered_groups() {
@@ -699,5 +806,50 @@ mod tests {
                 "cleanup",
             ]
         );
+    }
+
+    /// Every group of a normalize run, and the two fixed-point loops inside
+    /// the `merge` group, leave one record each in `fixpoint_metrics`, so a
+    /// report can tell a group that ran from one its gate skipped and a loop
+    /// that converged from one that hit its round cap.
+    #[test]
+    fn normalize_run_records_each_group_and_fixed_point_loop() {
+        let mut func = PreHirFunction {
+            name: "empty".to_string(),
+            ..Default::default()
+        };
+        run_normalize_pipeline(&mut func, false, false, None);
+        let metrics = fission_midend_core::wave_stats::take_normalize_wave_stats().fixpoint_metrics;
+
+        for name in build_normalize_pipeline().group_names() {
+            let key = format!("group:{name}");
+            let agg = metrics
+                .get(&key)
+                .unwrap_or_else(|| panic!("no fixpoint record for {key}"));
+            assert_eq!(agg.runs + agg.gate_skipped, 1, "{key}: {agg:?}");
+        }
+
+        // An empty body changes nothing, so every run of each loop converges
+        // on its first round. (The type-signature loop is entered from more
+        // than one stage, so it may run more than once.)
+        for key in [
+            super::super::run::TYPE_SIGNATURE_FIXPOINT_KEY,
+            super::super::stages::MERGE_TYPE_FIXPOINT_KEY,
+        ] {
+            let agg = metrics
+                .get(key)
+                .unwrap_or_else(|| panic!("no fixpoint record for {key}"));
+            assert!(agg.runs >= 1, "{key}: {agg:?}");
+            assert_eq!(agg.converged, agg.runs, "{key}: {agg:?}");
+            assert_eq!(
+                (agg.rounds_total, agg.rounds_max),
+                (agg.runs, 1),
+                "{key}: {agg:?}"
+            );
+            assert_eq!(
+                (agg.cycle, agg.round_cap_hit, agg.budget_stopped),
+                (0, 0, 0)
+            );
+        }
     }
 }

@@ -19,6 +19,76 @@
         "functions_matched": {
           "type": "integer"
         },
+        "functiondb_considered": {
+          "type": "integer",
+          "description": "Non-import functions with a known size considered for native FunctionDB matching."
+        },
+        "functiondb_matched": {
+          "type": "integer"
+        },
+        "functiondb_databases": {
+          "type": "integer"
+        },
+        "functiondb_functions": {
+          "type": "integer"
+        },
+        "functiondb_matches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "address",
+              "fission_name",
+              "name",
+              "library_family",
+              "library_version",
+              "object",
+              "dataset",
+              "source_file",
+              "source_line",
+              "binding",
+              "normalized_code_sha256"
+            ],
+            "properties": {
+              "address": {
+                "type": "string",
+                "pattern": "^0x[0-9a-f]+$"
+              },
+              "fission_name": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "library_family": {
+                "type": "string"
+              },
+              "library_version": {
+                "type": "string"
+              },
+              "object": {
+                "type": "string"
+              },
+              "dataset": {
+                "type": "string"
+              },
+              "source_file": {
+                "type": "string"
+              },
+              "source_line": {
+                "type": "integer"
+              },
+              "binding": {
+                "type": "string"
+              },
+              "normalized_code_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            },
+            "additionalProperties": true
+          }
+        },
         "matches": {
           "type": "array",
           "items": {
@@ -107,6 +177,15 @@
         },
         "specific_matched": {
           "type": "boolean"
+        },
+        "functiondb_matched": {
+          "type": "boolean"
+        },
+        "functiondb_matches": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
         }
       },
       "additionalProperties": true,
@@ -144,6 +223,15 @@
         "specific_hash": {
           "type": "string",
           "pattern": "^0x[0-9a-f]+$"
+        },
+        "functiondb_matched": {
+          "type": "boolean"
+        },
+        "functiondb_matches": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
         }
       },
       "additionalProperties": true,
@@ -175,6 +263,15 @@
         },
         "reason": {
           "type": "string"
+        },
+        "functiondb_matched": {
+          "type": "boolean"
+        },
+        "functiondb_matches": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
         }
       },
       "additionalProperties": true

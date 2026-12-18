@@ -34,9 +34,9 @@ pub(in crate::midend::builder) use self::loop_carried::LoopCarriedDefinitionProo
 pub(in crate::midend::builder) use self::no_consumer::SpaceOpIndex;
 use self::scans::DefinitionReachesReturnProof;
 
-struct SameBlockRegisterJoinProof {
-    binding_name: String,
-    prior_op_idx: usize,
+pub(in crate::midend::builder) struct SameBlockRegisterJoinProof {
+    pub(in crate::midend::builder) binding_name: String,
+    pub(in crate::midend::builder) prior_op_idx: usize,
     /// The guarded write is narrower than the variable it joins; the byte
     /// width it must be zero-extended to so the variable holds a clean value.
     widen_to_bytes: Option<u32>,
@@ -1153,8 +1153,15 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Ok(None);
         }
-        let snapshot_required =
-            self.def_reads_global_written_before_use(block, op_idx, op, output, None);
+        let call_argument_snapshot_required = self
+            .output_use_sites_in_block(block, op_idx, output)
+            .into_iter()
+            .any(|(use_idx, use_op)| {
+                use_op.opcode == PcodeOpcode::Store
+                    && self.recovered_call_arg_needs_value_snapshot(block, use_idx)
+            });
+        let snapshot_required = call_argument_snapshot_required
+            || self.def_reads_global_written_before_use(block, op_idx, op, output, None);
         // Ordinary `sub/add rsp, N` prologue/epilogue adjustments are always
         // invisible bookkeeping (their effect is fully captured by the
         // stack-slot addressing model elsewhere), so this stays suppressed
@@ -1434,8 +1441,26 @@ impl<'a> PreviewBuilder<'a> {
         };
         let mut lhs_name_is_proven_loop_carried = false;
         let mut guarded_join_widen_to: Option<u32> = None;
-        let mut lhs_name = if let Some(name) =
-            self.instruction_select_half_binding_name(block, op_idx, output)
+        let mut lhs_name = if let Some(name) = self
+            .materialized_vns
+            .get(&MaterializedVarnodeKey::new(output, op))
+            .filter(|_| {
+                self.early_named_definitions
+                    .contains(&MaterializedVarnodeKey::new(output, op))
+            })
+            .cloned()
+        {
+            // A read past a cmov's guard that arrived before this statement
+            // (a return is lowered ahead of its block) already named this
+            // write, and the default it selects against, as one variable.
+            self.bind_materialized_output_to_existing_name(
+                op,
+                output,
+                &name,
+                preserve_materialization,
+            );
+            name
+        } else if let Some(name) = self.instruction_select_half_binding_name(block, op_idx, output)
         {
             // The guarded half of one instruction's select must write the
             // variable its default half wrote; any other name splits the
@@ -1706,13 +1731,11 @@ mod materialize_tests;
 #[cfg(test)]
 mod cmov_default_join_tests;
 #[cfg(test)]
+mod cmov_merge_select_tests;
+#[cfg(test)]
 mod join_web_repair_tests;
 #[cfg(test)]
 mod join_web_tests;
-
-pub(super) fn test_refine_partitions(accesses: &[(i64, u32)]) -> Vec<(i64, u32)> {
-    self::incremental::refine_partitions(accesses)
-}
 
 /// Expression nodes carried by one statement -- diagnostics only, so a runaway
 /// expression can be attributed to the statement that carries it.

@@ -7,6 +7,9 @@ mod recorder;
 mod snapshot;
 mod types;
 
+// Recorded inputs a replay is fed (RFC #1076 P1).
+pub mod trace;
+
 pub use capability::{
     CapabilitySupport, TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
 };

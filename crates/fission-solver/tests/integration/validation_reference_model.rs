@@ -159,12 +159,15 @@ fn model(e: &SymExpr, vars: &mut Vec<(u32, Sort)>) -> Option<Info> {
             mode,
             a,
             b,
+            c,
             flags,
         } => {
             use fission_solver::{FloatLayout, FpConversion, FpOperation};
             let m = model(mode, vars)?;
             let aa = model(a, vars)?;
-            (bv_of(&m)? == 3 && op.binary() == b.is_some()).then_some(())?;
+            (bv_of(&m)? == 3
+                && op.operands() == 1 + usize::from(b.is_some()) + usize::from(c.is_some()))
+            .then_some(())?;
             let w = match op {
                 FpOperation::Convert(FpConversion::IntToFloat { .. }) => {
                     let w = bv_of(&aa)?;
@@ -188,7 +191,12 @@ fn model(e: &SymExpr, vars: &mut Vec<(u32, Sort)>) -> Option<Info> {
                 _ => return None,
             }
             let sort = if *flags { bv(5) } else { sort };
-            if let Some(b) = b {
+            if let (Some(b), Some(c)) = (b, c) {
+                let bb = model(b, vars)?;
+                let cc = model(c, vars)?;
+                (w == float_of(&bb, b)? && w == float_of(&cc, c)?).then_some(())?;
+                node(sort, false, &[&m, &aa, &bb, &cc])
+            } else if let Some(b) = b {
                 let bb = model(b, vars)?;
                 (w == float_of(&bb, b)?).then_some(())?;
                 node(sort, false, &[&m, &aa, &bb])

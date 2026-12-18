@@ -1,7 +1,7 @@
 {
   "command": [
     "verify",
-    "crates/fission-dir/testdata/ground_truth_fixture.elf",
+    "crates/fission-dir/fixtures/ground_truth_fixture.elf",
     "--addresses-file",
     "$TMP/fission-contract-33783-verify-batch/addrs.txt",
     "--tier",
