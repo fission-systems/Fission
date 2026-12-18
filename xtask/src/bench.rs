@@ -15,6 +15,9 @@ cargo xtask bench [--list] [-p PACKAGE]... [--profile PROFILE]
                  [--repeat N] [--jobs N] [--out DIR]
 cargo xtask bench validate DIR
 cargo xtask bench diff BASE HEAD [--threshold PERCENT]
+cargo xtask bench gate BASE HEAD [--threshold PERCENT]
+cargo xtask bench history DIR...
+cargo xtask bench report DIR
 
 Default: all workspace bench targets, quick-release profile, one repetition,
 two Cargo build jobs. Targets run sequentially. --list only discovers targets.
@@ -777,7 +780,10 @@ smoke: ok";
 }
 
 pub fn dispatch(args: &[String]) -> ExitCode {
-    if matches!(args.first().map(String::as_str), Some("validate" | "diff")) {
+    if matches!(
+        args.first().map(String::as_str),
+        Some("validate" | "diff" | "gate" | "history" | "report")
+    ) {
         return match compare::command(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
