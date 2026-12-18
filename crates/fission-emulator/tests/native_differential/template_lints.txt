@@ -18,7 +18,6 @@
 # and the violation new; the failure message pairs them for re-keying.
 
 # ── x86-64 ────────────────────────────────────────────────────────────────────
-x86_64 flags VCOMISD avx512.sinc:304 #1804 EVEX form writes the first operand, sets no flags
 x86_64 float-to-int FIST ia.sinc:6515 #1805 x87 store without the integer indefinite
 x86_64 float-to-int FIST ia.sinc:6523 #1805 x87 store without the integer indefinite
 x86_64 float-to-int FISTP ia.sinc:6531 #1805 x87 store without the integer indefinite
@@ -61,7 +60,7 @@ x86_64 zero-extend SCASB ia.sinc:5387 #1803 0x67 form: ESI/EDI/ECX not zero-exte
 x86_64 zero-extend SMSW ia.sinc:5542 #1802 32-bit result keeps bits 63:32
 x86_64 zero-extend STOSB ia.sinc:5558 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend STOSD ia.sinc:5560 #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend VEXTRACTPS avx512.sinc:798 #1875 EVEX r32 destination not zero-extended
+x86_64 zero-extend VEXTRACTPS avx512.sinc:794 #1875 EVEX r32 destination not zero-extended
 x86_64 zero-extend XSHA1 ia.sinc:11430 #1802 VIA PadLock 32-bit results keep bits 63:32
 x86_64 zero-extend XSHA256 ia.sinc:11435 #1802 VIA PadLock 32-bit results keep bits 63:32
 x86_64 zero-extend XSTORE ia.sinc:11395 #1802 VIA PadLock 32-bit results keep bits 63:32

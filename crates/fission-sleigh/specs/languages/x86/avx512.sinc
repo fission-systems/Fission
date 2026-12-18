@@ -300,21 +300,17 @@ define pcodeop vcmpss_avx512f ;
 }
 
 # COMISD 3-186 PAGE 756 LINE 40863
-define pcodeop vcomisd_avx512f ;
 :VCOMISD XmmReg1, XmmReg2_m64  is $(EVEX_NONE) & $(VEX_LIG) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W1); byte=0x2F; (XmmReg1 & ZmmReg1) ... & XmmReg2_m64
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	local tmp:16 = vcomisd_avx512f( XmmReg2_m64 );
-	ZmmReg1 = zext(tmp);
+	fucompe(XmmReg1[0,64], XmmReg2_m64[0,64]);
 }
 
 # COMISS 3-188 PAGE 758 LINE 40941
-define pcodeop vcomiss_avx512f ;
 :VCOMISS XmmReg1, XmmReg2_m32  is $(EVEX_NONE) & $(VEX_LIG) & $(VEX_PRE_NONE) & $(VEX_0F) & $(VEX_W0); byte=0x2F; (XmmReg1 & ZmmReg1) ... & XmmReg2_m32
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	local tmp:16 = vcomiss_avx512f( XmmReg2_m32 );
-	ZmmReg1 = zext(tmp);
+	fucompe(XmmReg1[0,32], XmmReg2_m32[0,32]);
 }
 
 # CVTDQ2PD 3-228 PAGE 798 LINE 43080

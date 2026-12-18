@@ -4,6 +4,7 @@ use fission_pcode_ir::ir::{PcodeOp, Varnode};
 
 mod crc_perm;
 mod crypto_ops;
+mod fp_convert;
 mod lane_ops;
 mod opmask;
 mod packed_fp;
@@ -50,6 +51,7 @@ pub(super) fn is_known(name: &str) -> bool {
         || lane_ops::is_known(name)
         || string_cmp::is_known(name)
         || vex_ops::is_known(name)
+        || fp_convert::is_known(name)
         || crypto_ops::is_known(name)
         || matches!(
             name,
@@ -154,7 +156,7 @@ fn host_fp_userop(name: &str) -> Option<(usize, &'static [usize], bool, bool)> {
         "sqrtpd" | "roundpd" => (8, &[2], false, false),
         "roundss" | "rcpss" | "rsqrtss" => (4, &[2], true, false),
         "roundsd" => (8, &[2], true, false),
-        _ => return vex_ops::flush_shape(name),
+        _ => return vex_ops::flush_shape(name).or_else(|| fp_convert::flush_shape(name)),
     })
 }
 
@@ -259,6 +261,9 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
     }
     if vex_ops::is_known(name) {
         return vex_ops::answer(emu, name, op, out);
+    }
+    if fp_convert::is_known(name) {
+        return fp_convert::answer(emu, name, op, out);
     }
     if crypto_ops::is_known(name) {
         return crypto_ops::answer(emu, name, op, out);

@@ -3598,16 +3598,32 @@ define pcodeop vcvtph2ps_f16c ;
 
 # VCVTPS2PH 5-37 PAGE 1861 LINE 96110
 define pcodeop vcvtps2ph_f16c ;
-:VCVTPS2PH XmmReg2_m64, XmmReg1, imm8 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x1D; XmmReg1 ... & XmmReg2_m64; imm8
+# The destination is split into a register and a memory constructor: assigning to the combined
+# `XmmReg2_m64`/`XmmReg2_m128` operand lifts to a write of a temporary (the memory form loads it),
+# so the store never happened.
+:VCVTPS2PH m64, XmmReg1, imm8 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x1D; XmmReg1 ... & m64; imm8
 {
-	XmmReg2_m64 = vcvtps2ph_f16c( XmmReg1, imm8:1 );
+	local tmp:8 = vcvtps2ph_f16c( XmmReg1, imm8:1 );
+	m64 = tmp;
+}
+
+:VCVTPS2PH XmmReg2, XmmReg1, imm8 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x1D; XmmReg1 & (mod=3 & XmmReg2 & ZmmReg2); imm8
+{
+	local tmp:8 = vcvtps2ph_f16c( XmmReg1, imm8:1 );
+	ZmmReg2 = zext(tmp);
 }
 
 # VCVTPS2PH 5-37 PAGE 1861 LINE 96113
-:VCVTPS2PH XmmReg2_m128, YmmReg1, imm8 is $(VEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x1D; (YmmReg1 & XmmReg2_m128_extend) ... & XmmReg2_m128; imm8
+:VCVTPS2PH m128, YmmReg1, imm8 is $(VEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x1D; YmmReg1 ... & m128; imm8
 {
-	XmmReg2_m128 = vcvtps2ph_f16c( YmmReg1, imm8:1 );
-	build XmmReg2_m128_extend;
+	local tmp:16 = vcvtps2ph_f16c( YmmReg1, imm8:1 );
+	m128 = tmp;
+}
+
+:VCVTPS2PH XmmReg2, YmmReg1, imm8 is $(VEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x1D; YmmReg1 & (mod=3 & XmmReg2 & ZmmReg2); imm8
+{
+	local tmp:16 = vcvtps2ph_f16c( YmmReg1, imm8:1 );
+	ZmmReg2 = zext(tmp);
 }
 
 
