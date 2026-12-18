@@ -8,6 +8,7 @@ pub mod block;
 pub mod block_cache;
 pub mod call_stack;
 pub mod concolic;
+pub mod concrete_capabilities;
 mod control_flow;
 pub mod core;
 pub mod float_ops;

@@ -69,6 +69,7 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 | Change TTD snapshot interval or format | `src/core.rs` — `run()` loop, `ttd_seek()` |
 | Add a new architecture | `src/arch/` — implement `CallingConvention` trait and register map |
 | Change exploration strategy | `crates/fission-sym/src/manager.rs` — `SimulationManager::explore()` |
+| What the concrete interpreter is independently checked to compute (`SemanticBackend::Concrete` capability column) | `src/concrete_capabilities.rs`: `CONCRETE_VERIFIED_X86_64_USEROPS` / `concrete_verified_capabilities()`, filed under the exact language id, never the family. A name is admitted only if every compared oracle case agreed, the zero-answer variant was told apart, none was unanswered and it has an output; `tests/native_differential` re-checks every entry on each x86-64 run, so edit the list only from a fresh ledger (`FISSION_NATIVE_DIFF_USEROP_LEDGER`). It is one backend's column: no other backend reads it. Notes: `docs/validation/2026-12-18-pcode-plus-p0-3b-concrete-capability-column.md` |
 
 ## Core Data Flow
 

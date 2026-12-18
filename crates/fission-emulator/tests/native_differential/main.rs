@@ -223,6 +223,20 @@ impl<'a> Harness<'a> {
             native.code_addr,
             native::REGION_LEN,
         );
+        if target.isa.name == "x86_64" {
+            // The concrete capability list is filed under this exact language id; evidence from
+            // another language would be evidence for nothing it claims.
+            let language = fission
+                .emu
+                .binary
+                .load_spec()
+                .map(|spec| spec.pair.language_id.as_str().to_string());
+            assert_eq!(
+                language.as_deref(),
+                Some(fission_emulator::concrete_capabilities::ORACLE_X86_64_LANGUAGE_ID),
+                "the x86-64 oracle run must lift under the language the capability list names"
+            );
+        }
         let tracer =
             fission_sleigh::runtime::ConstructorTracer::new(&fission.emu.sleigh).expect("tracer");
         Self {
@@ -719,6 +733,44 @@ fn staleness_checked(e: &BaselineEntry, run: RunSize) -> bool {
 
 /// The host CPU model, so a host-dependent result can be traced to the
 /// machine that produced it (CI runners differ in vendor and generation).
+/// Every userop `fission_emulator::concrete_capabilities` calls `Verified` must still meet the
+/// admission rule against this run: all compared cases agreed, none unanswered, and the zero
+/// answer was told apart in at least one. A name this host never reached (a feature it lacks) is
+/// skipped, not passed; a name that was reached and no longer qualifies fails the run.
+fn check_concrete_capability_list(ledger: &userop_evidence::Ledger) {
+    let mut failures = Vec::new();
+    let mut checked = 0usize;
+    let mut skipped = Vec::new();
+    for name in fission_emulator::concrete_capabilities::CONCRETE_VERIFIED_X86_64_USEROPS {
+        // Reached means the harness tried it, compared or not: a listed name that is now only
+        // ever unanswered has compared == 0 and must fail below, not be mistaken for unreached.
+        let Some(e) = ledger
+            .userops
+            .get(*name)
+            .filter(|e| e.compared > 0 || e.unanswered > 0)
+        else {
+            skipped.push(*name);
+            continue;
+        };
+        checked += 1;
+        if e.compared == 0 || e.compared != e.agreed || e.unanswered > 0 || e.witnessed == 0 {
+            failures.push(format!(
+                "{name}: compared {} agreed {} witnessed {} unanswered {}",
+                e.compared, e.agreed, e.witnessed, e.unanswered
+            ));
+        }
+    }
+    println!(
+        "   concrete capability list: {checked} entries re-checked, {} not reached on this host",
+        skipped.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "entries of the Concrete capability list no longer meet the oracle rule (fix the emulator or drop the entry):\n{}",
+        failures.join("\n")
+    );
+}
+
 fn host_cpu() -> String {
     #[cfg(target_os = "linux")]
     if let Ok(info) = std::fs::read_to_string("/proc/cpuinfo") {
@@ -1140,6 +1192,9 @@ fn native_differential() {
                 e.agreed
             );
         }
+    }
+    if isa == "x86_64" && only.is_none() && exact.is_none() {
+        check_concrete_capability_list(&stats.userops);
     }
     if let Some(path) = std::env::var_os("FISSION_NATIVE_DIFF_USEROP_LEDGER") {
         std::fs::write(&path, stats.userops.markdown(isa, &host_cpu(), seed))
