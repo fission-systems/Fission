@@ -1897,6 +1897,10 @@
 <td><a href="0032-repository-layout-and-ownership-boundaries/">0032</a></td>
 <td>Twelve standard top-level directories; a component lives where five questions (atomicity, ownership, lifecycle, reproducibility, single source) place it; <code>web/studio/</code> and <code>formal/</code> stay, finished research moves to <code>fission-research</code> and resource generation to <code>fission-data</code>; moves are move-only, one concern per PR; <code>scripts/check/repo_layout.py</code> blocks new top-level directories against a shrinking baseline (Accepted 2026-12-16)</td>
 </tr>
+<tr>
+<td><a href="0033-flirt-signatures-from-user-paths/">0033</a></td>
+<td>IDA FLIRT <code>.sig</code> files are read from the user's signature paths and never shipped; a FLIRT name is a weak, one-answer-or-none name for functions nothing else named (Proposed 2026-12-15; x86 only; references confirmed against decoded instructions, import names and the PE security cookie)</td>
+</tr>
 </tbody>
 </table>
 <p>New decisions: copy <a href="0000-template/"><code>0000-template.md</code></a>, bump the next number, link from this table.</p>

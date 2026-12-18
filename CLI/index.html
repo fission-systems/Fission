@@ -701,6 +701,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Overrides">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#ida-flirt-signatures" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        IDA FLIRT signatures
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -2341,6 +2358,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Overrides">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#ida-flirt-signatures" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        IDA FLIRT signatures
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -2839,7 +2873,7 @@
 </tr>
 <tr>
 <td><strong><code>--signature-path &lt;DIR&gt;</code></strong></td>
-<td>Global, repeatable. Adds a directory of FID databases (<code>&lt;stem&gt;.fn.fpk</code> packs or bare <code>.fidbf</code>) searched <strong>after</strong> the bundle; the language check still decides which apply to the program.</td>
+<td>Global, repeatable. Adds a directory of FID databases (<code>&lt;stem&gt;.fn.fpk</code> packs or bare <code>.fidbf</code>) and IDA FLIRT <code>*.sig</code> files searched <strong>after</strong> the bundle; the language check still decides which apply to the program.</td>
 </tr>
 <tr>
 <td><strong><code>--library-path &lt;DIR&gt;</code></strong></td>
@@ -2851,7 +2885,20 @@
 </tr>
 </tbody>
 </table>
-<p>A directory named through <code>--signature-path</code> or <code>FISSION_SIGNATURE_PATH</code> must exist and be a directory; otherwise the command fails (<code>input_not_found</code>, exit 3 under <code>--contract v1</code>) instead of quietly searching less. <code>fission_cli resources status</code> lists each one with the number of FID databases found in it. Only FID databases are read from these paths so far; FLIRT <code>.sig</code> files are not supported. <code>fission_cli fid build</code> makes such a directory from your own libraries (see <a href="#fid-build-command">FID Build Command</a>).</p>
+<p>A directory named through <code>--signature-path</code> or <code>FISSION_SIGNATURE_PATH</code> must exist and be a directory; otherwise the command fails (<code>input_not_found</code>, exit 3 under <code>--contract v1</code>) instead of quietly searching less. <code>fission_cli resources status</code> lists each one with the number of FID databases and of IDA FLIRT <code>.sig</code> files found in it. <code>fission_cli fid build</code> makes such a directory from your own libraries (see <a href="#fid-build-command">FID Build Command</a>).</p>
+<h4 id="ida-flirt-signatures">IDA FLIRT signatures<a class="headerlink" href="#ida-flirt-signatures" title="Permanent link">&para;</a></h4>
+<p>A <code>*.sig</code> file (extension compared without case) in a <code>--signature-path</code> or <code>FISSION_SIGNATURE_PATH</code> directory is read as an IDA FLIRT signature file, versions 5 to 10, compressed or not. Fission ships none: they are yours or IDA's, and <code>fission-data</code> carries no FLIRT data (<a href="../adr/0033-flirt-signatures-from-user-paths/">ADR 0033</a>).</p>
+<p>They name functions in whole-program runs (<code>decomp --all</code>, <code>inventory</code>), the same runs that apply FID, not in a single-function <code>decomp --addr</code>. What a <code>.sig</code> may and may not do:</p>
+<ul>
+<li><strong>Only functions nothing has named.</strong> A function with a symbol, an export or a PDB name keeps it, and so does one a FID match named; the loader's address-made <code>FUN_0x…</code> / <code>sub_…</code> name does not count as a name. The FLIRT name ranks below every symbol-backed source.</li>
+<li><strong>x86 and x86-64 programs only.</strong> A file for another processor is ignored.</li>
+<li><strong>One answer or none.</strong> A function is named when the modules that match its start agree on one name, the module fits in the function (its length is at most the function's extent) and the signature maker did not mark the name as an unresolved collision. Two modules that disagree, or the placeholder name <code>?</code>, give no name: a prefix and a short CRC leave room for look-alikes, and the shortest library stubs share their bytes with unrelated ones. A module that is told apart from its siblings only by a global variable it reads cannot be checked (no name is known for the variable), so it is never accepted -- but it still counts: if it would match the function under a different name than the confirmed modules give, the function stays unnamed.</li>
+<li><strong>Referenced functions are confirmed, not assumed.</strong> Some modules are told apart from their siblings only by what they call. Every reference is read from a decoded instruction (a byte pattern that merely looks like a <code>call</code>, such as the <code>E8</code> of <code>81 E8 imm32</code>, or a displacement followed by an immediate, is not one), so without a SLEIGH decoder for the program no reference is confirmed. Such a module matches when the <code>call rel32</code> / <code>jmp rel32</code> at each reference lands on a function that already carries exactly the name the module gives it (a demangled loader name counts as the decorated one), so naming runs in rounds (a callee named in one round confirms its callers in the next, at most eight rounds). A reference through an import slot (<code>call [mem]</code> / <code>jmp [mem]</code>, <code>FF 15</code> / <code>FF 25</code> with a 32-bit displacement) is confirmed against the loader's import table: the slot, read as an absolute address in 32-bit code and relative to the next instruction in 64-bit code, must be an import whose name is the one the module gives (<code>GetLastError</code>, or <code>__imp_GetLastError</code> as 64-bit signatures spell it). A reference to a global variable (<code>mov reg, [addr]</code>, <code>lea</code>, <code>push offset</code>) is confirmed only for the security cookie, whose address a PE declares in its load configuration: the module must say <code>___security_cookie</code> (32-bit signatures) or <code>__security_cookie</code> (64-bit ones) and the instruction must read that address, and a module that says the cookie while the instruction reads another variable, or says another variable while it reads the cookie, is rejected. A reference to any other variable, to a function nothing has named yet (it may be named in a later round), or to an import by ordinal is not confirmed, and that module does not match.</li>
+<li><strong>Applied last, within limits.</strong> FLIRT runs after symbols, PDB names, ELF <code>main</code> recovery and user renames. A module's other public names label other functions only where every matching module agrees, the name is not <code>?</code>, and it lies inside the module; two sources that disagree about one address leave it unnamed. A <code>.sig</code> larger than 256 MiB (or inflating past it) is refused.</li>
+<li><strong>Names are as the file spells them</strong>, decorated (<code>_strlen</code>, <code>?f@@YAXXZ</code>).</li>
+<li><strong>A file that cannot be read is reported</strong>, as a <code>warn</code> log line naming the file and the reason; it is not skipped silently.</li>
+<li><strong><code>identify</code> reports FLIRT in its own block.</strong> With at least one readable <code>.sig</code> for the binary, <code>identify --json</code> adds <code>flirt: {signature_files, functions_matched, matches: [{address, fission_name, name, library, module_length, module_offset}]}</code> and <code>identify --function ADDR --json</code> adds <code>flirt: {matched, name, library, module_length, module_offset}</code> (<code>{matched: false}</code> when no <code>.sig</code> names it); the text output gains matching <code>flirt:</code> lines. It is what the <code>.sig</code> files name, independent of the FID answer, and only for functions nothing else has named, so the FID counters (<code>functions_matched</code>, <code>matched</code>) keep meaning FID. A <code>module_offset</code> other than 0 is a module's inner public name, at that many bytes from the function start. <code>fission_name</code> is the name Fission shows (<code>sub_&lt;addr&gt;</code> for an unnamed function). The FID <code>fid_no_databases</code> warning is unchanged by a <code>.sig</code>: FLIRT is a separate search, so with no FID database it is still given, and says the <code>.sig</code> files were searched separately. Without a readable <code>.sig</code> there is no <code>flirt</code> key and the output is unchanged.</li>
+</ul>
 <p>After those, detection considers executable-adjacent paths (<code>fission-data</code>, <code>share/fission</code>, common Unix prefixes), user data directories (<code>XDG_DATA_HOME</code>, platform data dirs), then existing workspace discovery (<code>FISSION_ROOT</code>, or a checkout found upward from the working directory), then legacy CWD-relative search paths. Missing optional corpora keep prior <strong>degraded</strong> behavior (optional <code>None</code> paths); pipelines must not fail closed solely because DiE or type corpora are absent.</p>
 <p>Two resources are <strong>required</strong>: the SLEIGH specs (a <code>sleigh-specs/</code> tree with <code>languages/</code> and either <code>compiled.sha256</code> or, in a bundle built before <a href="../adr/0022-one-binary-embedded-resources/">ADR 0022</a> step 2, <code>compiled/</code>; only the source is used, and the digests come from the binary) and the Ghidra data (<code>ghidra-data/</code>, with <code>Ghidra/</code>). Both are compiled in, so one is missing only when an explicit override names an incomplete tree or the embedded Ghidra data fails its digest check. Without them the loader cannot pick a language and no function can be lifted, so discovery would keep only entry points and exports. Every command that loads a binary therefore checks for both first and fails with <code>resource_root_missing</code> (exit 6 under <code>--contract v1</code>, 1 otherwise), naming each missing resource and every bundle root it searched.</p>
 <h3 id="inspect-resolution">Inspect resolution<a class="headerlink" href="#inspect-resolution" title="Permanent link">&para;</a></h3>
