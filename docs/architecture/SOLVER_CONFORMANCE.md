@@ -933,8 +933,192 @@ gap covers, not by effort.
   `quick-release`, alternating A/B/A/B/A/B): p50 1.40-1.44 ms for the
   30-check script with a fresh solver per check vs 0.163-0.165 ms reused,
   about 8.6x faster.
+- A local word-level simplifier (`src/simplify.rs`) runs inside the persistent
+  hash-consed expression DAG owned by `AigManager` (`src/expr_dag.rs`): the DAG
+  stores canonical simplified nodes and a separately bounded alias table for
+  raw ops rewritten to them, so repeated lowerings reuse the rewritten result
+  without re-walking rules or cloning a tree. Equal-width 1..=64-bit BV
+  identities, constant folds, nested constants, shifts, comparisons, extracts,
+  concat and constant-condition `Ite` are removed; array/FP operation nodes are
+  never rewritten (their pure BV children use the same canonical DAG). Every
+  rewrite preserves the original sort and bit width: mixed-width native `Ite`
+  has the wider branch's width, and selecting a narrower branch is refused
+  rather than changing the result width or a parent `Concat` value. A
+  literal-constant (or simplified-constant) `Ite` skips its dead branch before
+  interning only when a bounded width check proves the selected branch preserves
+  the result width; otherwise both branches are interned and the full Ite is
+  lowered with zero-extension. All walks are iterative under the lowering
+  budget's depth, visit, unique-node and AIG limits, with node-id equality
+  instead of recursive structural comparison; public `simplify_expr`
+  materializes through a bounded iterative rebuild and falls back to an
+  iterative clone. `ArraySelect` AIG bits are keyed by canonical `DagNodeId` and
+  `get_array_select_bits` mirrors interning's rewrite and constant-Ite
+  selection semantics read-only: a canonical key hit resolves directly, an
+  alias cache miss re-applies the same rewrite rules to the existing canonical
+  result, and an elided Ite dead branch is not traversed. Equivalent raw index
+  forms therefore share model bits regardless of `set_dag_alias_limit`, and
+  lookup allocates no DAG or AIG nodes. The same
+  normalization runs on model evaluation, so the original assertion is true in
+  the published model. It measured about 10.9x p50 faster on a synthetic 8-bit
+  constant-condition `Ite` with a dead branch
+  (`solver_check_sat_simplifiable_8bit`, 302-309 us vs 27.5-28.8 us,
+  `quick-release`, alternating runs), with existing tiny SAT/UNSAT cases
+  within a few percent. The cached-lowering microbenchmark
+  `bv_lower_cached_simplifiable_8bit` measured p50 458-500 ns with the
+  previous tree simplifier vs 416-417 ns with the persistent DAG (about
+  1.1-1.2x faster).
+- Known-bits analysis (`src/known_bits.rs`) caches context-independent
+  `known_zero`/`known_one` masks (1 through 512 bits) on every canonical
+  persistent-DAG node when enabled, bottom-up. Transfer functions cover
+  constants/variables, AND/OR/XOR, Extract/Concat, constant shifts, Ite branch
+  intersection, Add/Sub carry/borrow, Mul trailing zeros and comparison interval
+  bounds; unsupported/foreign shapes stay unknown and only expression-derived
+  facts are cached (scope-aware assertion facts are future work). Rewrites are
+  restricted to pure 1..=64-bit shapes and preserve sort/width: fully known
+  results and impossible equality/range comparisons become constants before
+  AIG lowering. `AigManager`/`Solver` expose an enable/disable switch (default
+  on; disabled does no analysis work) for A/B testing; `AigManager` accepts a
+  mode change only while pristine and returns false once it has interned or
+  lowered anything (keeping canonical lookup independent of post-population
+  mode changes), while `Solver` always rebuilds its backend on a mode change,
+  including assumption-only DAG/CNF/array state, and
+  `Solver::with_known_bits_enabled` constructs directly in either mode.
+  `KnownBits` fields are private with validated constructors/getters.
+  Incremental and push/pop checks preserve semantics with either setting. Tests
+  cover exhaustive 1..=4-bit soundness, sampled 8/16/32/64-bit soundness,
+  512-bit masks/shifts, alias-cache independence, AIG/CNF reduction, and the z3
+  differential (including 500 random formulas and 500 incremental scripts).
+  On the synthetic `known_bits_on_solver_8bit` A/B case p50 was 48.0-49.6 us
+  enabled vs 61.6-63.3 us disabled (about 1.27-1.28x faster, 22-24% lower latency);
+  the representative query lowered to 227 AIG/CNF variables and 633 clauses vs
+  278 and 786 disabled; general tiny cases stayed within a few percent and
+  benchmark-process max RSS was 5.55 MB vs 5.65 MB.
+- Modular range propagation (`src/range.rs`) caches context-independent
+  1..=64-bit `RangeValue`s (`Empty`, `Full`, `Interval`, `Wrapped`) on
+  canonical DAG nodes with private fields and validated constructors. Add/Sub/
+  Mul use `u128`/`i128` overflow-aware modular spans and zero-extend mixed-width
+  operands to the result width; constant shifts, Extract/Concat, Ite union
+  (circular interval hull) and unsigned/signed comparisons are handled.
+  KnownBits-to-Range fallback sharpens bitwise operations, and one bounded
+  bidirectional reduced-product pass (`REDUCED_PRODUCT_ROUNDS = 1`) refines
+  cached known bits with range-derived bits and then narrows the range with the
+  refined known-bits bounds only when the circular-hull candidate stays a
+  subset of both inputs; wrapped zero-extension keeps the `[0, 2^w-1]` interval
+  hull so new high zero bits are retained. Singleton ranges fold pure 1..=64-bit
+  comparisons/results to constants while preserving original width; FP/array/
+  wide (>64) shapes return `None` and keep existing lowering. `AigManager`
+  only allows mode changes while pristine; `Solver` rebuilds on any range-mode
+  toggle (including assumption-only state) and offers
+  `with_abstract_analysis(known_bits, range)` for direct construction.
+  Verified by exhaustive 1..=4-bit concrete containment, exhaustive abstract
+  operand-pair Add/Sub/Mul/shift checks, sampled 8/16/32/64-bit soundness, all
+  small abstract bounds, wraparound `[250,255] + 5` -> `Wrapped(255,4)`,
+  mixed-width arithmetic, cross-domain/bidirectional reduced-product tests, a
+  2x2 Known-Bits/Range A/B matrix, lifecycle tests and the z3 differential. On
+  `range_on_solver_8bit` p50 was 48.8-51.7 us enabled vs 64.8-67.6 us disabled
+  across runs (about 1.3x faster); the representative query reduced to 227
+  AIG/CNF variables and 633 clauses vs 279 and 789; benchmark-process max RSS
+  varied around 5.8-6.5 MB vs 5.87 MB and general tiny cases stayed within a
+  few percent.
+- Adaptive lowering (`src/aig.rs`) turns cached known bits/ranges into smaller
+  circuits for pure 1..=64-bit bitvectors only; wide (>64), FP and array terms
+  keep the plain fallback and leave adaptive counters untouched. The default-on
+  pass performs known-bit output substitution, effective-width Add/Sub/Mul,
+  constant-bit carry-chain pruning, comparator narrowing, constant
+  multiplication, range-aware non-constant multiplication and constant-divisor
+  division specialization. Range-aware `Mul` scans only non-`FALSE` bit
+  positions, uses the sparser operand as outer rows, skips zero rows/inner terms
+  and adds rows at a dynamic effective span (16-bit masked 8x8: 64 candidate
+  pairs vs 136). Constant multiplication chooses among shift-add, Mersenne
+  `(a << k) - a` and negative-complement strategies by a static
+  `CircuitCost { and_gates, carry_depth, alloc_bits }` score. Constant-divisor
+  `Udiv`/`Urem` (and its use inside signed division's magnitude core)
+  specializes zero, one, power-of-two shift/mask and arbitrary constants with a
+  reduced remainder width and effective dividend width, preserving SMT-LIB
+  truncation/remainder/modulus/zero-divisor semantics. Demand-driven lowering
+  activates only for pure expressions containing an Extract/shift: top-down
+  demand masks lower only requested bits (skipping undemanded sum gates while
+  carries propagate), keep full `dag_lowered` vectors distinct from partial
+  `PartialLoweredEntry { bits: Vec<Option<AigLit>> }`/`dag_partial` entries,
+  merge later demanded bits and promote to full only when complete. All choices
+  preserve sort/width; ON/OFF miters, solver tests, alias-cache-off and
+  assumption-only lifecycles agree. `AigManager::set_adaptive_lowering_enabled`
+  accepts a change only on a pristine manager and returns false once populated;
+  direct `BvTheorySolver` use therefore rejects post-CNF mode changes and
+  `Solver` constructors/setters rebuild. ON/OFF miter tests use two
+  independent managers tied by shared input SAT variables, not an in-manager
+  test hook. Model evaluation is read-only for the backend: it lowers on a
+  scratch `AigManager` clone and evaluates resulting AIG literals structurally
+  from SAT-assigned input leaves, including AND gates materialized after the
+  SAT call, so post-SAT model completion is exact rather than default-zero CNF
+  completion; missing demanded bits record an unsupported note (never a silent
+  release-build FALSE). Tests cover random 2/3/4/8-bit terms in both affine
+  modes, exhaustive 1..=4-bit shapes, 8/16/32/64-bit boundaries, exhaustive
+  constant-divisor and signed division boundaries, random demand-driven
+  extracts and partial-cache completion, wide fallback, targeted
+  reduction/metrics, original-assertion and post-partial read-only model
+  evaluation, a 16-combination adaptive/affine/known-bits/range matrix checked
+  by an independent concrete AST interpreter, and 64-bit dense constant
+  multiplication/complement boundaries. On the 16-bit `x * 255` query the
+  adaptive circuit lowered to 172 AIG/CNF variables and 420 clauses vs 655 and
+  1,869 off; a masked 8-bit comparator lowered to 29 nodes/21 variables/39
+  clauses vs 39/31/69. `adaptive_lowering_on_16bit` p50 was 7.50-7.58 us vs
+  24.88-25.25 us off (about 3.3x faster), with 49 allocs/19,334 bytes per
+  lowering vs 65 allocs/58,518 bytes; `adaptive_solver_on_16bit` p50 was
+  23.1-24.1 us vs 116.3-121.5 us off across runs (about 5x faster). P1
+  benchmarks: 16-bit `Udiv(x, 10)` lowered to 388 nodes/vars and 1,068 clauses
+  vs 883/883/2,553, p50 15.3-15.6 us vs 31.9-32.4 us (about 2.1x), solver
+  71.9-73.4 us vs 168.5-173.5 us (about 2.3x), with 83 allocs/33,194 bytes vs
+  84/60,146; extracted-low-byte `Add(x, y)` demand lowering produced 91
+  nodes/75 vars/177 clauses vs 147/147/345, p50 5.63-5.67 us vs 7.33-7.38 us
+  (about 1.3x), solver 19.2-19.5 us vs 31.1-31.9 us (about 1.6x), and 64
+  allocs/14,156 bytes vs 51/19,778; 32-bit masked `Mul` took 18.0-18.2 us vs
+  24.4-24.5 us off. General tiny SAT/UNSAT/simplifiable cases stayed within a
+  few percent around the earlier baseline; benchmark-process max RSS was about
+  5.82-5.87 MB. The z3 differential reports 0 disagreements across 500 random,
+  300 mixed-width, 150 array, 5,710 sat/1,194 unsat incremental, and 200 wide
+  cases (199 agree, 1 conflict-budget give-up); `FISSION_DIFF_ADAPTIVE=0` runs
+  the same differential with adaptive lowering off.
+- Word-level modular equation solving (`src/equations.rs`) runs before AIG
+  lowering for pure `1..=64`-bit same-width equalities and query assumptions.
+  `Eq` sides normalize as affine forms over `Z / 2^w Z` (`Add`/`Sub`, constant
+  `Mul`; arbitrary pure nonlinear subterms remain opaque atoms, so odd factors
+  or solvable even factors around products are specialized). A common power of
+  two either proves contradiction (gcd does not divide the constant) or is
+  divided out, leaving an odd pivot solved with Newton-doubling
+  `odd_modular_inverse`; `3x = 15 (mod 2^32)` becomes `x = 5` and
+  `6x = 15` becomes `Unsat` without lowering gates. Pivot choice compares the
+  estimated RHS `CircuitCost` across odd candidates and prefers coefficient
+  `+/-1` variables over a heavy inverse coefficient. Even solvable equations
+  become low-bit equalities with high bits free. Full-width variable pivots
+  become definitions `x = rhs` retained as equivalent assertions after a
+  direct/transitive occurs check (cyclic relations are kept as equivalent
+  assertions but not registered as substitutions), and `EquationScope`
+  propagates them through later persistent assertions and a cloned query-local
+  scope used for assumptions (no leakage across queries; assertion edits and
+  rebuilds reset it). Top-level Boolean `And` conjunctions flatten iteratively
+  under a bounded total-node cap; public normalization validates malformed
+  `Extract`/width/`Concat` inputs through an iterative width cache and returns
+  `None`/`NotLinear` on invalid or over-budget shapes. Array/FP/wide/non-pure
+  shapes are unchanged. Models remain exact because every solved relation is
+  equivalent and retained: tests evaluate every original assertion and system
+  under the published model, cover odd/even/signed-width small exhaustive
+  solvability, 32-bit examples, multi-variable systems, nonlinear product
+  coefficients, conjunction solving, scoped assumption propagation without
+  leakage, assertion-edit reset, occurs-check rejection, malformed inputs,
+  bounded deep/wide walks, and full small solution-set enumeration with equation
+  solving ON/OFF. `cargo test -p fission-solver` passes 453 tests / 23 ignored;
+  the z3 differential has 0 disagreements on 500 random, 300 mixed-width, 150
+  array, 5,710 sat/1,194 unsat incremental, and 200 wide cases (199 agree, 1
+  conflict-budget give-up). `equation_odd_on_solver_32bit` measured p50
+  11.8-12.3 us vs 55.1-55.8 us off (about 4.6x faster), 63 vs 276 AIG/CNF
+  variables; `equation_system_on_solver_32bit` measured 60.8-62.3 us vs
+  107.9-109.9 us off (about 1.76x), 306 vs 559 variables; even `2x = 6` stayed
+  near parity (12.0-12.7 us vs 12.2-12.3 us off, 61 vs 62 variables) because
+  adaptive constant shifting was already near optimal. Benchmark-process max
+  RSS was about 6.21 MB.
 - No tactic pipeline equivalent to z3's simplifier, no word-level rewriting
-  beyond the lowering, no halving of the remaining 512-bit/2M-AIG caps and no
-  parallel or cube-and-conquer search; speed against z3 has not been measured
-  as a whole (only per operation).
+  beyond that local pass and lowering, no change to the remaining 512-bit/2M-AIG
+  caps, and no parallel or cube-and-conquer search; speed against z3 has not
+  been measured as a whole (only per operation).
 - No interpolation, quantifier elimination, Horn clauses or model counting.

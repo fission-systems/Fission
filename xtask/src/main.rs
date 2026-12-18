@@ -20,10 +20,12 @@
 
 mod bench;
 mod cleanup;
+mod delivery;
 mod json;
 mod preflight;
 mod remote;
 mod semantic_fuzz;
+mod workspace;
 
 use std::process::ExitCode;
 use xtask::workflow;
@@ -36,6 +38,14 @@ usage: cargo xtask preflight [--fast] [--full] [--debug | --release] [--base REF
                           [--] <cargo arguments...>
        cargo xtask semantic-fuzz <run|reproduce|minimize|report|self-test> [...]
        cargo xtask bench [--list] [-p PACKAGE] [--profile PROFILE] [--repeat N] [--jobs N] [--out DIR]
+       cargo xtask deps [-p PACKAGE]
+       cargo xtask audit [--strict]
+       cargo xtask stats
+       cargo xtask codegen workspace-catalog [--check]
+       cargo xtask docs check [--base REF | --anchors-only]
+       cargo xtask dist <plan|pack> --target TRIPLE --binary FILE --out NEW_DIR
+       cargo xtask resources <list|check|verify> [...]
+       cargo xtask coverage summary --lcov FILE --threshold PERCENT [--crate NAME] [--format text|json]
 
 preflight:
 
@@ -91,6 +101,16 @@ bench:
 Run workspace microbenchmarks and collect JSON, CSV and raw logs.
 See `cargo xtask bench --help` and docs/BENCHMARK_MICRO.md.
 
+deps / audit / stats / codegen:
+Inspect declared workspace dependencies, architecture policy and tracked Rust
+source counts; render or check the deterministic workspace catalog.
+Uses the existing Python 3 toolchain; no automatic source rewrites.
+
+docs / dist / resources / coverage:
+Check documentation, plan or explicitly package an existing binary, inspect
+resource pins and verify local archives, or summarize existing LCOV evidence.
+No resource installation, remote dispatch or release publication.
+
 semantic-fuzz:
 End-to-end semantic differential testing with Csmith (Linux). See
 `cargo xtask semantic-fuzz help` and docs/SEMANTIC_FUZZ.md.";
@@ -99,6 +119,12 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("bench") => bench::dispatch(&args[1..]),
+        Some(command @ ("deps" | "audit" | "stats" | "codegen")) => {
+            workspace::run(command, &args[1..])
+        }
+        Some(command @ ("docs" | "dist" | "resources" | "coverage")) => {
+            delivery::run(command, &args[1..])
+        }
         Some("preflight") => match preflight::Options::parse(&args[1..]) {
             Ok(options) => preflight::run(&options),
             Err(message) => {
