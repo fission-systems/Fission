@@ -276,3 +276,64 @@ fn a_tail_call_in_a_function_that_returns_a_value_keeps_the_value() {
     let code = render_with_import(&early_exit_over_tail_call(true));
     assert!(code.contains("return ext_call("), "{code}");
 }
+
+/// `if (flag) { rax = 1 }` falling into one shared `ret`: the arm that skips
+/// the write reaches the `ret` with the register untouched, so the shared
+/// return -- and the edge of the arm that wrote it -- returns nothing.
+fn diamond_into_shared_ret() -> PcodeFunction {
+    let writing_arm = BASE + 0x8;
+    let join = BASE + 0x10;
+    PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: BASE,
+                successors: vec![],
+                ops: vec![op(
+                    0,
+                    BASE,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(join as i64, 8), reg(0x206, 1)],
+                )],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: writing_arm,
+                successors: vec![],
+                ops: vec![
+                    op(
+                        1,
+                        writing_arm,
+                        PcodeOpcode::Copy,
+                        Some(reg(0x0, 8)),
+                        vec![cst(1, 8)],
+                    ),
+                    op(
+                        2,
+                        writing_arm,
+                        PcodeOpcode::Branch,
+                        None,
+                        vec![cst(join as i64, 8)],
+                    ),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: join,
+                successors: vec![],
+                ops: ret(3, join, CallingConvention::SystemVAmd64),
+            },
+        ],
+    }
+}
+
+#[test]
+fn a_shared_ret_one_arm_reaches_without_writing_the_register_returns_nothing() {
+    let code = render(&diamond_into_shared_ret(), CallingConvention::SystemVAmd64);
+    assert!(
+        !code.contains("return 1"),
+        "the arm that skips the write reaches the same `ret`:\n{code}"
+    );
+    assert!(code.lines().any(|line| line.starts_with("void ")), "{code}");
+}

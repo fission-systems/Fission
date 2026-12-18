@@ -1282,6 +1282,12 @@ impl<'a> PreviewBuilder<'a> {
         pred_idx: usize,
         return_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        // An edge that bypasses the join returns what the join would, and a
+        // function with a path that never writes the return register returns
+        // nothing.
+        if self.return_register_unwritten_on_a_return_path() {
+            return Ok(None);
+        }
         let return_pcode_idx = self.pcode_block_idx(return_idx);
         let Some(return_block) = self.pcode.blocks.get(return_pcode_idx) else {
             return Ok(None);
