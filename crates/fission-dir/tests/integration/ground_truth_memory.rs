@@ -204,23 +204,28 @@ fn a_function_declared_void_has_no_return_value_to_compare() {
 }
 
 /// A `void` the binary does not declare is the decompiler's own claim.
-/// `dispatch` is `void` in the fixture's DWARF and the machine leaves a value
-/// in `rax` on `op > 299`; the same printed code with that provenance taken
-/// away (as for a `void` the decompiler inferred from bare returns, or took
-/// from a runtime signature) is a function that drops a return value, and the
-/// register is compared again. The control: with the provenance it is not.
+/// `dispatch_value` (`fixtures/void_tail_call_fixture.c`) is `void` in the
+/// fixture's DWARF, and every exit of it is a tail jump to an `int` function,
+/// so the machine leaves that callee's result in `rax`. The same printed code
+/// with that provenance taken away (as for a `void` the decompiler inferred
+/// from bare returns, or took from a runtime signature) is a function that
+/// drops a return value, and the register is compared again. The control:
+/// with the provenance it is not.
 #[test]
 fn a_void_without_debug_info_does_not_turn_the_return_comparison_off() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-sleigh/fixtures/x64_dense_switch_300.so");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/void_tail_call_fixture.so");
     let binary = LoadedBinary::from_file(&path).expect("load fixture");
     let facts = FactStore::from_binary(&binary);
     let address = {
         let inner = binary.inner();
-        inner.functions[*inner.function_name_index.get("dispatch").expect("dispatch")].address
+        inner.functions[*inner
+            .function_name_index
+            .get("dispatch_value")
+            .expect("dispatch_value")]
+        .address
     };
     let func = FunctionInfo {
-        name: "dispatch".to_string(),
+        name: "dispatch_value".to_string(),
         address,
         ..Default::default()
     };
