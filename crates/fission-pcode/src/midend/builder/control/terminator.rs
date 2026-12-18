@@ -54,6 +54,19 @@ impl<'a> PreviewBuilder<'a> {
             .is_some_and(|is_source_value| !is_source_value)
     }
 
+    /// Whether a tail call's result is not what the function returns: the
+    /// callee is proven to produce none, or the function returns nothing
+    /// ([`Self::return_register_unwritten_on_a_return_path`]) and the value
+    /// the jump hands through is the callee's own. The call stays as a
+    /// statement; the path ends in a bare `return`.
+    pub(in crate::midend::builder) fn call_result_is_not_the_function_result(
+        &self,
+        target: &str,
+    ) -> bool {
+        self.call_result_is_proven_non_source(target)
+            || self.return_register_unwritten_on_a_return_path()
+    }
+
     fn final_call_result_is_proven_non_source(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -1033,6 +1046,111 @@ impl<'a> PreviewBuilder<'a> {
             .any(|block_idx| self.block_has_primary_return_def_before_terminator(block_idx))
     }
 
+    /// Whether the block writes the ABI return register, or calls something
+    /// that does, before `end`. A write inside a guarded (cmov) skip counts:
+    /// this is the "may be defined" side of [`Self::return_register_unwritten_on_a_return_path`].
+    fn block_writes_primary_return_register_before(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        end: usize,
+    ) -> bool {
+        // Any write that touches a return carrier, whatever its width: a
+        // 16-byte `pxor xmm0, xmm0` defines the float result as surely as a
+        // `movsd`, though only the low lane is the register the ABI names.
+        let carriers: Vec<Varnode> = self
+            .register_namer()
+            .return_registers()
+            .into_iter()
+            .filter(|carrier| is_register_space_id(carrier.space_id))
+            .collect();
+        block.ops.iter().enumerate().take(end).any(|(op_idx, op)| {
+            let is_call = matches!(
+                op.opcode,
+                PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+            ) && !self.call_is_return_target_artifact(block, op_idx);
+            is_call
+                || op.output.as_ref().is_some_and(|output| {
+                    (self.register_namer().is_primary_return_register(output)
+                        || (is_register_space_id(output.space_id)
+                            && carriers.iter().any(|carrier| {
+                                // The ABI's carrier is spelled in one register
+                                // space and the lifter's p-code in another
+                                // (`is_register_space_id` accepts both).
+                                output.offset < carrier.offset + u64::from(carrier.size)
+                                    && carrier.offset < output.offset + u64::from(output.size)
+                            })))
+                        && !self.is_return_target_copy(op, output)
+                })
+        })
+    }
+
+    /// Whether some path from the function entry reaches a `ret` on which
+    /// nothing wrote the ABI return register: no instruction defines it and no
+    /// call (which leaves its result there) intervenes.
+    ///
+    /// Source code that returns a value computes it on every path to the
+    /// return, so the register is written on all of them; a function with such
+    /// a path leaves the register as the caller had it and returns nothing.
+    /// That the other paths use the register as scratch (a loop cursor, an
+    /// address) does not make it a result.
+    ///
+    /// Only where the entry value of the register cannot be an argument: on an
+    /// ABI whose return register is also its first argument register
+    /// (`x0`, `r0`) an untouched register is the argument handed back.
+    pub(in crate::midend::builder) fn return_register_unwritten_on_a_return_path(&self) -> bool {
+        if !self.uses_primary_return_registers() {
+            return false;
+        }
+        let Some(ret_vn) = self
+            .register_namer()
+            .primary_return_registers()
+            .into_iter()
+            .next()
+        else {
+            return false;
+        };
+        if self
+            .register_namer()
+            .integer_param_slot_for_varnode(&ret_vn)
+            .is_some()
+        {
+            return false;
+        }
+        let mut visited = HashSet::default();
+        let mut work = vec![0usize];
+        while let Some(idx) = work.pop() {
+            if !visited.insert(idx) {
+                continue;
+            }
+            let Some(block) = self.pcode.blocks.get(self.pcode_block_idx(idx)) else {
+                return false;
+            };
+            let term_idx = self.block_terminator_index(block);
+            let end = term_idx.unwrap_or(block.ops.len());
+            if self.block_writes_primary_return_register_before(block, end) {
+                continue;
+            }
+            if let Some(term) =
+                term_idx.filter(|&term| block.ops[term].opcode == PcodeOpcode::Return)
+            {
+                // A `ret` whose operand is a value, not the return address,
+                // hands that value back itself.
+                let carries_value = block.ops[term]
+                    .inputs
+                    .last()
+                    .is_some_and(|input| !self.return_input_is_control_target(input));
+                if !carries_value {
+                    return true;
+                }
+                continue;
+            }
+            if let Some(succs) = self.successors.get(idx) {
+                work.extend(succs.iter().map(|&succ| succ as usize));
+            }
+        }
+        false
+    }
+
     fn side_effect_consumes_primary_return_register_before(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -1375,6 +1493,9 @@ impl<'a> PreviewBuilder<'a> {
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        if self.return_register_unwritten_on_a_return_path() {
+            return Ok(None);
+        }
         let expr = self.lower_return_terminator_impl(idx, block, term_idx)?;
         Ok(expr.filter(|expr| !self.expr_repeats_an_emitted_call(expr)))
     }

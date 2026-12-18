@@ -1232,7 +1232,7 @@ impl<'a> PreviewBuilder<'a> {
             let result_is_proven_non_source = matches!(
                 target_expr.as_ref(),
                 Some(PreHirExpr::Call { target, .. })
-                    if self.call_result_is_proven_non_source(target)
+                    if self.call_result_is_not_the_function_result(target)
             );
             if result_is_proven_non_source {
                 let call = target_expr.expect("call target was checked above");
@@ -1269,7 +1269,7 @@ impl<'a> PreviewBuilder<'a> {
                     if !matches!(
                         &call,
                         PreHirExpr::Call { target, .. }
-                            if this.call_result_is_proven_non_source(target)
+                            if this.call_result_is_not_the_function_result(target)
                     ) =>
                 {
                     PreHirStmt::Return(Some(call), Default::default())
