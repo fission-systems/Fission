@@ -11,7 +11,7 @@ use super::{
 
 // Exact userop names present in avx.sinc, avx2.sinc and avx512.sinc.
 // Operations with a different signature (e.g. mask-output comparisons,
-// horizontal subtract's third operand, cross-128-bit permutes) are excluded.
+// cross-128-bit permutes) are excluded.
 const SUPPORTED: &[&str] = &[
     "vpabsb_avx",
     "vpabsb_avx2",
@@ -43,6 +43,8 @@ const SUPPORTED: &[&str] = &[
     "vpackuswb_avx2",
     "vpackuswb_avx512bw",
     "vpackuswb_avx512vl",
+    "vpaddq_avx",
+    "vpaddq_avx2",
     "vpaddsb_avx",
     "vpaddsb_avx2",
     "vpaddsb_avx512bw",
@@ -99,6 +101,12 @@ const SUPPORTED: &[&str] = &[
     "vphaddsw_avx2",
     "vphaddw_avx",
     "vphaddw_avx2",
+    "vphsubd_avx",
+    "vphsubd_avx2",
+    "vphsubsw_avx",
+    "vphsubsw_avx2",
+    "vphsubw_avx",
+    "vphsubw_avx2",
     "vpmaddubsw_avx",
     "vpmaddubsw_avx2",
     "vpmaddubsw_avx512bw",
@@ -183,6 +191,10 @@ const SUPPORTED: &[&str] = &[
     "vpmulld_avx2",
     "vpmulld_avx512f",
     "vpmulld_avx512vl",
+    "vpmullw_avx",
+    "vpmullw_avx2",
+    "vpmuludq_avx",
+    "vpmuludq_avx2",
     "vpor_avx",
     "vpor_avx2",
     "vpord_avx512f",
@@ -254,6 +266,8 @@ const SUPPORTED: &[&str] = &[
     "vpsrlvq_avx512vl",
     "vpsrlvw_avx512bw",
     "vpsrlvw_avx512vl",
+    "vpsubb_avx",
+    "vpsubb_avx2",
     "vpsubsb_avx",
     "vpsubsb_avx2",
     "vpsubsb_avx512bw",
@@ -270,6 +284,8 @@ const SUPPORTED: &[&str] = &[
     "vpsubusw_avx2",
     "vpsubusw_avx512bw",
     "vpsubusw_avx512vl",
+    "vpsubw_avx",
+    "vpsubw_avx2",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -344,7 +360,10 @@ pub(super) fn evaluate(name: &str, a: &[u8], b: Option<&[u8]>, imm: Option<u8>) 
                 }
                 Some(out)
             }
-            "phaddw" | "phaddd" | "phaddsw" => horiz_add_sub(a, b, op),
+            "phaddw" | "phaddd" | "phaddsw" | "phsubw" | "phsubd" | "phsubsw" => {
+                horiz_add_sub(a, b, op)
+            }
+            "paddq" | "psubb" | "psubw" | "pmullw" | "pmuludq" => lane_arith(a, b, op),
             "pmulhw" => pmul_words(a, b, MulWordKind::SignedHigh),
             "pmulhuw" => pmul_words(a, b, MulWordKind::UnsignedHigh),
             "pmulhrsw" => pmul_words(a, b, MulWordKind::SignedRoundScale),
@@ -385,6 +404,29 @@ pub(super) fn evaluate(name: &str, a: &[u8], b: Option<&[u8]>, imm: Option<u8>) 
 
 // Unlike packed shifts, rotates reduce the unsigned count modulo the
 // element width. Native integer rotate primitives implement exactly that.
+/// Modular lane arithmetic that SLEIGH leaves as a userop in the VEX forms.
+fn lane_arith(a: &[u8], b: &[u8], op: &str) -> Option<Vec<u8>> {
+    let width = match op {
+        "psubb" => 1,
+        "psubw" | "pmullw" => 2,
+        "paddq" | "pmuludq" => 8,
+        _ => return None,
+    };
+    let mut out = Vec::with_capacity(a.len());
+    for (x, y) in a.chunks_exact(width).zip(b.chunks_exact(width)) {
+        let (x, y) = (read_elem_u64(x, 0, width), read_elem_u64(y, 0, width));
+        let r = match op {
+            "psubb" | "psubw" => x.wrapping_sub(y),
+            "paddq" => x.wrapping_add(y),
+            "pmullw" => x.wrapping_mul(y),
+            // PMULUDQ: the low dword of each qword, widened to a qword.
+            _ => (x & 0xFFFF_FFFF) * (y & 0xFFFF_FFFF),
+        };
+        out.extend_from_slice(&r.to_le_bytes()[..width]);
+    }
+    Some(out)
+}
+
 fn rotate_lanes(a: &[u8], b: &[u8], imm: Option<u8>, op: &str) -> Option<Vec<u8>> {
     let width = element_width(op)?;
     let left = op.starts_with("prol");
@@ -546,7 +588,29 @@ mod tests {
         assert!(evaluate("vpshufd_avx2", &[0; 32], None, None).is_none());
         assert!(evaluate("vpshufd_avx2", &[0; 16], None, Some(0)).is_none());
         assert!(evaluate("vpshufb_avx512bw", &[0; 32], Some(&[0; 32]), None).is_none());
-        assert!(descriptor("vphsubw_avx2").is_none());
+        // Horizontal subtract has the same two-source shape as horizontal
+        // add (the SLEIGH spec used to pass the destination as a third
+        // operand); each 128-bit lane is its own (a0-a1, a2-a3, b0-b1, ...).
+        assert!(descriptor("vphsubw_avx2").is_some());
+        assert!(descriptor("vphsubd_avx512vl").is_none());
+        let a: Vec<u8> = [10i32, 3, 7, 9, 100, 1, 50, 20]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let b: Vec<u8> = [1i32, 4, 8, 2, 5, 5, 0, 9]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let want: Vec<u8> = [7i32, -2, -3, 6, 99, 30, 0, -9]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        assert_eq!(evaluate("vphsubd_avx2", &a, Some(&b), None), Some(want));
+        let a: Vec<u8> = [5i64, 1].iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(
+            evaluate("vpaddq_avx", &a, Some(&a), None),
+            Some([10i64, 2].iter().flat_map(|v| v.to_le_bytes()).collect())
+        );
         let data = [i64::MIN, -3]
             .into_iter()
             .flat_map(i64::to_le_bytes)

@@ -1109,9 +1109,18 @@ define pcodeop vhsubps_avx ;
 
 # INSERTPS 3-454 PAGE 1024 LINE 53780
 define pcodeop vinsertps_avx ;
-:VINSERTPS XmmReg1, vexVVVV_XmmReg, XmmReg2_m32, imm8 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_WIG) & vexVVVV_XmmReg; byte=0x21; (XmmReg1 & ZmmReg1) ... & XmmReg2_m32; imm8
+:VINSERTPS XmmReg1, vexVVVV_XmmReg, XmmReg2, imm8 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_WIG) & vexVVVV_XmmReg; byte=0x21; (XmmReg1 & ZmmReg1) & (mod=0x3 & XmmReg2); imm8
 {
-	local tmp:16 = vinsertps_avx( vexVVVV_XmmReg, XmmReg2_m32, imm8:1 );
+	local tmp:16 = vinsertps_avx( vexVVVV_XmmReg, XmmReg2, imm8:1 );
+	ZmmReg1 = zext(tmp);
+}
+
+# The memory form reads one dword and has no COUNT_S: the userop takes the
+# 4-byte operand itself (as the legacy INSERTPS m32 constructor does), not a
+# zero-extended 16-byte value whose COUNT_S would select a lane that is zero.
+:VINSERTPS XmmReg1, vexVVVV_XmmReg, m32, imm8 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_WIG) & vexVVVV_XmmReg; byte=0x21; (XmmReg1 & ZmmReg1) ... & m32; imm8
+{
+	local tmp:16 = vinsertps_avx( vexVVVV_XmmReg, m32, imm8:1 );
 	ZmmReg1 = zext(tmp);
 }
 
@@ -2140,7 +2149,7 @@ define pcodeop vphminposuw_avx ;
 define pcodeop vphsubw_avx ;
 :VPHSUBW XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_WIG) & vexVVVV_XmmReg; byte=0x05; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
-	local tmp:16 = vphsubw_avx( XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 );
+	local tmp:16 = vphsubw_avx( vexVVVV_XmmReg, XmmReg2_m128 );
 	ZmmReg1 = zext(tmp);
 }
 
@@ -2148,7 +2157,7 @@ define pcodeop vphsubw_avx ;
 define pcodeop vphsubd_avx ;
 :VPHSUBD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_WIG) & vexVVVV_XmmReg; byte=0x06; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
-	local tmp:16 = vphsubd_avx( XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 );
+	local tmp:16 = vphsubd_avx( vexVVVV_XmmReg, XmmReg2_m128 );
 	ZmmReg1 = zext(tmp);
 }
 
@@ -2156,7 +2165,7 @@ define pcodeop vphsubd_avx ;
 define pcodeop vphsubsw_avx ;
 :VPHSUBSW XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_WIG) & vexVVVV_XmmReg; byte=0x07; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
-	local tmp:16 = vphsubsw_avx( XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 );
+	local tmp:16 = vphsubsw_avx( vexVVVV_XmmReg, XmmReg2_m128 );
 	ZmmReg1 = zext(tmp);
 }
 

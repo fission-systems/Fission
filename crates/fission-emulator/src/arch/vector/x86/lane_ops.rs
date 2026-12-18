@@ -97,8 +97,18 @@ fn is_pmov(base: &str) -> bool {
     )
 }
 
+/// `vaesdec_vaes` -> `aesdec`: the 256/512-bit AES rounds apply the 128-bit
+/// round to every 128-bit lane independently.
+fn vaes_base(name: &str) -> Option<&'static str> {
+    let base = name.strip_prefix('v')?.strip_suffix("_vaes")?;
+    AES_NAMES
+        .iter()
+        .copied()
+        .find(|aes| *aes == base && !matches!(*aes, "aesimc" | "aeskeygenassist"))
+}
+
 pub(super) fn is_known(name: &str) -> bool {
-    if AES_NAMES.contains(&name) {
+    if AES_NAMES.contains(&name) || vaes_base(name).is_some() {
         return true;
     }
     let Some((base, _)) = vex_base(name) else {
@@ -113,6 +123,9 @@ pub(super) fn is_known(name: &str) -> bool {
 pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode) -> bool {
     if AES_NAMES.contains(&name) {
         return answer_aes(emu, name, op, out);
+    }
+    if let Some(base) = vaes_base(name) {
+        return answer_vaes(emu, base, op, out);
     }
     let Some((base, width)) = vex_base(name) else {
         return false;
@@ -387,6 +400,27 @@ fn aes_keygenassist(src: &[u8], rcon: u8) -> Option<[u8; 16]> {
     out[8..12].copy_from_slice(&x3.to_le_bytes());
     out[12..16].copy_from_slice(&(x3.rotate_right(8) ^ rcon).to_le_bytes());
     Some(out)
+}
+
+fn answer_vaes(emu: &mut Emulator, base: &str, op: &PcodeOp, out: &Varnode) -> bool {
+    let size = out.size as usize;
+    if !matches!(size, 16 | 32 | 64) || op.inputs.len() != 3 {
+        return false;
+    }
+    let (Ok(state), Ok(key)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
+        return false;
+    };
+    if state.len() != size || key.len() != size {
+        return false;
+    }
+    let mut result = Vec::with_capacity(size);
+    for (s, k) in state.chunks_exact(16).zip(key.chunks_exact(16)) {
+        match aes_round(base, s, k) {
+            Some(r) => result.extend_from_slice(&r),
+            None => return false,
+        }
+    }
+    write_sse_result(emu, out, &result, UpperBitsPolicy::PreserveUpper)
 }
 
 fn answer_aes(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode) -> bool {

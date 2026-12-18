@@ -3,10 +3,12 @@
 use fission_pcode_ir::ir::{PcodeOp, Varnode};
 
 mod crc_perm;
+mod crypto_ops;
 mod lane_ops;
 mod opmask;
 mod packed_fp;
 mod string_cmp;
+mod vex_ops;
 mod wide_integer;
 
 pub(super) fn opmask_name(name: &str) -> Option<&'static str> {
@@ -47,6 +49,8 @@ pub(super) fn is_known(name: &str) -> bool {
         || packed_fp::shape(name).is_some()
         || lane_ops::is_known(name)
         || string_cmp::is_known(name)
+        || vex_ops::is_known(name)
+        || crypto_ops::is_known(name)
         || matches!(
             name,
             "roundss"
@@ -150,7 +154,7 @@ fn host_fp_userop(name: &str) -> Option<(usize, &'static [usize], bool, bool)> {
         "sqrtpd" | "roundpd" => (8, &[2], false, false),
         "roundss" | "rcpss" | "rsqrtss" => (4, &[2], true, false),
         "roundsd" => (8, &[2], true, false),
-        _ => return None,
+        _ => return vex_ops::flush_shape(name),
     })
 }
 
@@ -252,6 +256,12 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
     }
     if string_cmp::is_known(name) {
         return string_cmp::answer(emu, name, op, out);
+    }
+    if vex_ops::is_known(name) {
+        return vex_ops::answer(emu, name, op, out);
+    }
+    if crypto_ops::is_known(name) {
+        return crypto_ops::answer(emu, name, op, out);
     }
     if let Some((_, widths, operands)) = wide_integer::descriptor(name) {
         use wide_integer::Operands;
@@ -1330,6 +1340,21 @@ fn f32_add(a: u32, b: u32) -> u32 {
     }
 }
 
+fn f32_sub(a: u32, b: u32) -> u32 {
+    if is_nan32(a) {
+        return a | 0x0040_0000;
+    }
+    if is_nan32(b) {
+        return b | 0x0040_0000;
+    }
+    let res = f32::from_bits(a) - f32::from_bits(b);
+    if res.is_nan() {
+        X86_QNAN32
+    } else {
+        res.to_bits()
+    }
+}
+
 fn f32_mul(a: u32, b: u32) -> u32 {
     if is_nan32(a) {
         return a | 0x0040_0000;
@@ -1368,6 +1393,21 @@ fn f64_add(a: u64, b: u64) -> u64 {
         return b | 0x0008_0000_0000_0000;
     }
     let res = f64::from_bits(a) + f64::from_bits(b);
+    if res.is_nan() {
+        X86_QNAN64
+    } else {
+        res.to_bits()
+    }
+}
+
+fn f64_sub(a: u64, b: u64) -> u64 {
+    if is_nan64(a) {
+        return a | 0x0008_0000_0000_0000;
+    }
+    if is_nan64(b) {
+        return b | 0x0008_0000_0000_0000;
+    }
+    let res = f64::from_bits(a) - f64::from_bits(b);
     if res.is_nan() {
         X86_QNAN64
     } else {

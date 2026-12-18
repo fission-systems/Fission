@@ -91,8 +91,8 @@ pub(crate) fn answer_vector_userop_checked(
     Ok(r)
 }
 
-/// A memory operand the guest cannot read is a guest fault, not an op nothing
-/// answers.
+/// A memory operand the guest cannot read (or an output it cannot write) is a
+/// guest fault, not an op nothing answers.
 ///
 /// The `answer` functions read their operands with `read_bytes` and report any
 /// failure as "not handled", which the interpreter counts as an unanswered
@@ -107,6 +107,19 @@ fn propagate_operand_fault(emu: &mut Emulator, op: &PcodeOp) -> anyhow::Result<(
             emu.state
                 .read_space(vn.space_id, vn.offset, vn.size as usize)?;
         }
+    }
+    // A store through the op's own output (`vmovhps [mem], xmm`): the answer
+    // may have been computed and only the write refused. Writing the current
+    // bytes back raises the same fault and changes nothing when it succeeds.
+    if let Some(out) = op.output.as_ref()
+        && !out.is_constant
+        && out.space_id == ram
+        && out.size > 0
+    {
+        let current = emu
+            .state
+            .read_space(out.space_id, out.offset, out.size as usize)?;
+        emu.state.write_space(out.space_id, out.offset, &current)?;
     }
     Ok(())
 }

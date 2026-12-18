@@ -1020,7 +1020,9 @@ const DENIED: &[&str] = &[
 /// one host is the reference: SDM 2, RCPPS / RCPSS / RSQRTPS / RSQRTSS, only
 /// bound the approximation ("|Relative Error| <= 1.5 * 2^-12"), and Intel
 /// and AMD return different bits. Fission computes the exact value.
-const APPROXIMATE: &[&str] = &["RCPPS", "RCPSS", "RSQRTPS", "RSQRTSS"];
+const APPROXIMATE: &[&str] = &[
+    "RCPPS", "RCPSS", "RSQRTPS", "RSQRTSS", "VRCPPS", "VRCPSS", "VRSQRTPS", "VRSQRTSS",
+];
 
 fn skip(bytes: &[u8], lifted: &Lifted, fission: &FissionMachine) -> Option<String> {
     // Legacy prefixes, then REX, then the opcode.
