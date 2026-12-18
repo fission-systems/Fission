@@ -1341,7 +1341,8 @@ impl Emulator {
                                 .get(&userop_id)
                                 .cloned()
                                 .unwrap_or_else(|| format!("userop_{userop_id}"));
-                            self.metrics.note_unhandled_userop(&name);
+                            self.note_unanswered_userop(&name);
+                            self.settle_unanswered_userop()?;
                         }
                         idx += 1;
                         continue;
@@ -1448,6 +1449,7 @@ impl Emulator {
             return Ok(());
         }
         self.callother_result = 0;
+        self.pending_unanswered_userop = None;
         let os = std::sync::Arc::clone(&self.os);
         let result = if crate::os::env::is_syscall_userop(&userop_name) {
             os.dispatch_hle(self, "syscall").unwrap_or_else(|e| {
@@ -1463,11 +1465,17 @@ impl Emulator {
                     tracing::warn!("CallOther dispatch error: {:?}", e);
                     // A failed dispatch is swallowed into a no-op: the output
                     // keeps whatever it held, which nothing answered.
-                    self.metrics
-                        .note_unhandled_userop(&format!("{userop_name} (dispatch error)"));
+                    self.note_unanswered_userop_cause(
+                        &userop_name,
+                        crate::core::UnansweredUseropCause::HandlerFailed(format!("{e:#}")),
+                    );
                     HleResult::Continue
                 })
         };
+        // Under `UnansweredUseropPolicy::Fail` this stops here, before the
+        // caller writes `callother_result` (a `0` nothing computed) to the
+        // userop's output varnode.
+        self.settle_unanswered_userop()?;
         match result {
             HleResult::Schedule => self.task_switch_requested = true,
             HleResult::Deadlock => {
@@ -2291,6 +2299,231 @@ mod tests {
             u64::from_le_bytes(value.try_into().unwrap()),
             emu.fs_base + 0x2A
         );
+    }
+
+    /// An environment with no answer for any userop: it takes the trait's
+    /// default `dispatch_userop`.
+    struct NoAnswerEnv;
+
+    impl OsEnvironment for NoAnswerEnv {
+        fn patch_imports(&self, _state: &mut MachineState, _binary: &LoadedBinary) -> Result<()> {
+            Ok(())
+        }
+
+        fn resolve_stub(&self, _binary: &LoadedBinary, _magic_addr: u64) -> Option<String> {
+            None
+        }
+
+        fn dispatch_hle(&self, _emu: &mut Emulator, _func_name: &str) -> Result<HleResult> {
+            Ok(HleResult::Continue)
+        }
+    }
+
+    /// An environment whose userop handler exists and errors.
+    struct HandlerFailsEnv;
+
+    impl OsEnvironment for HandlerFailsEnv {
+        fn patch_imports(&self, _state: &mut MachineState, _binary: &LoadedBinary) -> Result<()> {
+            Ok(())
+        }
+
+        fn resolve_stub(&self, _binary: &LoadedBinary, _magic_addr: u64) -> Option<String> {
+            None
+        }
+
+        fn dispatch_hle(&self, _emu: &mut Emulator, _func_name: &str) -> Result<HleResult> {
+            Ok(HleResult::Continue)
+        }
+
+        fn dispatch_userop(
+            &self,
+            _emu: &mut Emulator,
+            _userop_name: &str,
+            _input_vals: &[u64],
+            _output_size: u32,
+        ) -> Result<HleResult> {
+            anyhow::bail!("handler could not decide")
+        }
+    }
+
+    /// One `CALLOTHER` of `userop_id` that writes `register(0, 8)`, or writes
+    /// nothing when `with_output` is false.
+    fn callother_insn(userop_id: u32, with_output: bool) -> [GuestInsn; 1] {
+        [GuestInsn {
+            pc: 0x1000,
+            len: 4,
+            ops: vec![PcodeOp {
+                seq_num: 0,
+                opcode: PcodeOpcode::CallOther,
+                address: 0x1000,
+                output: with_output.then(|| register(0, 8)),
+                inputs: vec![constant(i64::from(userop_id), 4)],
+                asm_mnemonic: Some("CALLOTHER".to_string()),
+            }],
+        }]
+    }
+
+    const SENTINEL: u64 = 0xFEED_FACE_CAFE_BEEF;
+
+    fn seed_output(emu: &mut Emulator) {
+        let space = emu.state.register_space();
+        emu.state
+            .write_space(space, 0, &SENTINEL.to_le_bytes())
+            .expect("seed output register");
+    }
+
+    fn read_output(emu: &mut Emulator) -> u64 {
+        let space = emu.state.register_space();
+        let bytes = emu.state.read_space(space, 0, 8).expect("read output");
+        u64::from_le_bytes(bytes.try_into().unwrap())
+    }
+
+    /// Legacy policy: the unanswered userop is counted and its output is the
+    /// invented `0`. This pins the behaviour `Fail` exists to remove.
+    #[test]
+    fn unanswered_userop_continue_policy_writes_invented_zero_and_counts() {
+        let mut emu = test_emulator();
+        emu.os = std::sync::Arc::new(NoAnswerEnv);
+        emu.userop_map.insert(0xD10, "mystery_op".to_string());
+        seed_output(&mut emu);
+        assert_eq!(
+            emu.unanswered_userop_policy(),
+            crate::core::UnansweredUseropPolicy::ContinueAsZero
+        );
+
+        emu.interpret_translation_block(&callother_insn(0xD10, true))
+            .expect("legacy policy runs on");
+
+        assert_eq!(read_output(&mut emu), 0, "the output is the invented zero");
+        assert_eq!(emu.metrics.unhandled_userops.get("mystery_op"), Some(&1));
+    }
+
+    /// Strict policy: the same instruction stops with a typed error, the
+    /// output is never written, and the miss is still counted.
+    #[test]
+    fn unanswered_userop_fail_policy_stops_before_writing_a_value() {
+        let mut emu = test_emulator();
+        emu.os = std::sync::Arc::new(NoAnswerEnv);
+        emu.userop_map.insert(0xD11, "mystery_op".to_string());
+        emu.set_unanswered_userop_policy(crate::core::UnansweredUseropPolicy::Fail);
+        seed_output(&mut emu);
+
+        let err = emu
+            .interpret_translation_block(&callother_insn(0xD11, true))
+            .err()
+            .expect("an unanswered userop must stop the run");
+
+        let typed = err
+            .downcast_ref::<crate::core::UnansweredUserop>()
+            .expect("typed unanswered-userop error");
+        assert_eq!(typed.name, "mystery_op");
+        assert_eq!(typed.cause, crate::core::UnansweredUseropCause::NoHandler);
+        assert!(
+            err.downcast_ref::<GuestTrap>().is_none(),
+            "an unanswered userop is not evidence of guest behaviour"
+        );
+        assert_eq!(read_output(&mut emu), SENTINEL, "no value was invented");
+        assert_eq!(emu.metrics.unhandled_userops.get("mystery_op"), Some(&1));
+    }
+
+    /// A handler that exists and fails is not an answer either.
+    #[test]
+    fn unanswered_userop_fail_policy_reports_a_failing_handler() {
+        let mut emu = test_emulator();
+        emu.os = std::sync::Arc::new(HandlerFailsEnv);
+        emu.userop_map.insert(0xD12, "flaky_op".to_string());
+        emu.set_unanswered_userop_policy(crate::core::UnansweredUseropPolicy::Fail);
+        seed_output(&mut emu);
+
+        let err = emu
+            .interpret_translation_block(&callother_insn(0xD12, true))
+            .err()
+            .expect("a failed handler must stop the run");
+
+        let typed = err
+            .downcast_ref::<crate::core::UnansweredUserop>()
+            .expect("typed unanswered-userop error");
+        assert!(matches!(
+            typed.cause,
+            crate::core::UnansweredUseropCause::HandlerFailed(ref why)
+                if why.contains("handler could not decide")
+        ));
+        assert_eq!(read_output(&mut emu), SENTINEL);
+        assert_eq!(
+            emu.metrics
+                .unhandled_userops
+                .get("flaky_op (dispatch error)"),
+            Some(&1)
+        );
+    }
+
+    /// A userop with no output has no value to invent, but its effect is
+    /// unmodeled all the same: it must stop under `Fail` too.
+    #[test]
+    fn unanswered_userop_fail_policy_stops_a_userop_with_no_output() {
+        let mut emu = test_emulator();
+        emu.os = std::sync::Arc::new(NoAnswerEnv);
+        emu.userop_map.insert(0xD13, "effect_only_op".to_string());
+        emu.set_unanswered_userop_policy(crate::core::UnansweredUseropPolicy::Fail);
+
+        let err = emu
+            .interpret_translation_block(&callother_insn(0xD13, false))
+            .err()
+            .expect("an effect nothing models must stop the run");
+        assert!(
+            err.downcast_ref::<crate::core::UnansweredUserop>()
+                .is_some()
+        );
+    }
+
+    /// The vector layer's own "recognized but not answered" path (a known
+    /// NEON op with no output) goes through the same policy.
+    #[test]
+    fn unanswered_userop_fail_policy_covers_the_vector_path() {
+        let mut emu = test_emulator();
+        emu.userop_map.insert(0xD14, "NEON_umaxp".to_string());
+
+        emu.interpret_translation_block(&callother_insn(0xD14, false))
+            .expect("legacy policy runs on");
+        assert_eq!(emu.metrics.unhandled_userops.get("NEON_umaxp"), Some(&1));
+
+        emu.set_unanswered_userop_policy(crate::core::UnansweredUseropPolicy::Fail);
+        let err = emu
+            .interpret_translation_block(&callother_insn(0xD14, false))
+            .err()
+            .expect("the vector path must honour the policy");
+        let typed = err
+            .downcast_ref::<crate::core::UnansweredUserop>()
+            .expect("typed unanswered-userop error");
+        assert_eq!(typed.name, "NEON_umaxp");
+    }
+
+    /// Negative control for over-trapping: an answered userop is untouched by
+    /// the strict policy.
+    #[test]
+    fn unanswered_userop_fail_policy_leaves_an_answered_userop_alone() {
+        let mut emu = test_emulator();
+        emu.userop_map.insert(0xD15, "segment_fs".to_string());
+        emu.fs_base = 0x7FFF_0000_0000;
+        emu.set_unanswered_userop_policy(crate::core::UnansweredUseropPolicy::Fail);
+
+        let insns = [GuestInsn {
+            pc: 0x1000,
+            len: 4,
+            ops: vec![PcodeOp {
+                seq_num: 0,
+                opcode: PcodeOpcode::CallOther,
+                address: 0x1000,
+                output: Some(register(0, 8)),
+                inputs: vec![constant(0xD15, 4), constant(0x2A, 8)],
+                asm_mnemonic: Some("CALLOTHER".to_string()),
+            }],
+        }];
+        emu.interpret_translation_block(&insns)
+            .expect("an answered userop runs under the strict policy");
+
+        assert_eq!(read_output(&mut emu), emu.fs_base + 0x2A);
+        assert!(emu.metrics.unhandled_userops.is_empty());
     }
 
     #[test]

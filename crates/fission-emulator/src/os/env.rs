@@ -102,7 +102,7 @@ pub trait OsEnvironment: Send + Sync {
         // A no-op behind a warning is a wrong value the run never mentions.
         // Recording it is what lets a report say which of the userops a corpus
         // reaches are actually answered.
-        emu.metrics.note_unhandled_userop(userop_name);
+        emu.note_unanswered_userop(userop_name);
         Ok(HleResult::Continue)
     }
 

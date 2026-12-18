@@ -39,6 +39,7 @@ pub use call_stack::{CallFrame, FrameOrigin};
 pub use concolic::{CONCOLIC_PATH_STATE_VERSION, ConcolicPathState, GuestRuntimeState};
 pub use core::{
     Emulator, GuestTrap, RunOutcome, SymbolicAddressPolicy, TtdSeekIncomplete, TtdSeekRefused,
+    UnansweredUserop, UnansweredUseropCause, UnansweredUseropPolicy,
 };
 pub use metrics::{
     BudgetReport, CoverageReport, EmulatorMetrics, ExploredStateReport, MachineStateReport,
