@@ -269,6 +269,27 @@ fn a_void_without_debug_info_does_not_turn_the_return_comparison_off() {
     );
 }
 
+/// `histadd` (`fixtures/guarded_exit_fixture.c`) returns early when
+/// `line_equal` finds the line already there. Its early exits share one
+/// epilogue and the code after the test is reached from two places, and the
+/// printed code once called `line_equal` without testing its result: the
+/// jump to the epilogue inside the guard was dropped, so `dup_line` ran for
+/// a line that was already there. The machine calls it once.
+#[test]
+fn an_early_exit_on_a_call_result_still_tests_the_result() {
+    let report = check_in("guarded_exit_fixture.so", "histadd");
+    assert!(
+        !matches!(report.outcome, VerifyOutcome::Diverged(_)),
+        "histadd: {:?}",
+        report.outcome
+    );
+    assert!(
+        report.denominators.checked_runs > 0,
+        "{:?}",
+        report.denominators
+    );
+}
+
 /// An `-O0` frame (`fixtures/ground_truth_fixture_o0.c`): the buffer passed
 /// to a call lives in the whole-frame backing, counted from the steady-state
 /// stack pointer, while the frame pointer is the base the scalar slots are
