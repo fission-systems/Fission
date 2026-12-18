@@ -1172,6 +1172,12 @@ m64:  "qword ptr" Mem  	is Mem      { export *:8 Mem; }
 m80:  "tword ptr" Mem   is Mem      { export *:10 Mem; }
 m128: "xmmword ptr" Mem	is Mem      { export *:16 Mem; }
 m256: "ymmword ptr" Mem	is Mem      { export *:32 Mem; }
+
+# The effective address of a 128/256-bit memory operand, for instructions whose
+# element accesses are individually conditional (VMASKMOV*, VPMASKMOV*): the
+# whole-operand `m128`/`m256` would read or write masked-off elements too.
+maskAddr128: "xmmword ptr" Mem	is Mem      { export Mem; }
+maskAddr256: "ymmword ptr" Mem	is Mem      { export Mem; }
 m512: "zmmword ptr" Mem is Mem      { export *:64 Mem; }
 
 m32fp: "float ptr" Mem              is Mem      { export *:4 Mem; }
@@ -8124,8 +8130,68 @@ maskMovDI: segWide^EDI is addrsize=1 & segWide & highseg=1 & EDI  { tmp:$(SIZE) 
 maskMovDI: segWide^RDI is $(LONGMODE_ON) & addrsize=2 & segWide & RDI                { tmp:$(SIZE) = RDI; export *:16 tmp; }
 maskMovDI: segWide^RDI is $(LONGMODE_ON) & addrsize=2 & segWide & highseg=1 & RDI    { tmp:$(SIZE) = segWide + RDI; export *:16 tmp; }
 @endif
+# The implicit [DI/EDI/RDI] destination of MASKMOVDQU, as an address: the store is
+# per byte and only for bytes whose mask bit is set, so the whole 16-byte
+# operand must not be accessed.
+maskMovDIaddr: seg16^DI    is addrsize=0 & seg16 & DI              { tmp:$(SIZE) = segment(seg16,DI); export tmp; }
+maskMovDIaddr: segWide^EDI is addrsize=1 & segWide & EDI              { tmp:$(SIZE) = zext(EDI); export tmp; }
+maskMovDIaddr: segWide^EDI is addrsize=1 & segWide & highseg=1 & EDI  { tmp:$(SIZE) = segWide + zext(EDI); export tmp; }
+@ifdef IA64
+maskMovDIaddr: segWide^RDI is $(LONGMODE_ON) & addrsize=2 & segWide & RDI                { tmp:$(SIZE) = RDI; export tmp; }
+maskMovDIaddr: segWide^RDI is $(LONGMODE_ON) & addrsize=2 & segWide & highseg=1 & RDI    { tmp:$(SIZE) = segWide + RDI; export tmp; }
+@endif
 define pcodeop maskmovdqu;
-:MASKMOVDQU        XmmReg1, XmmReg2   is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0xF7 & maskMovDI; XmmReg1 & XmmReg2		{ maskMovDI = maskmovdqu(XmmReg1, XmmReg2); }
+:MASKMOVDQU        XmmReg1, XmmReg2   is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0xF7 & maskMovDIaddr; XmmReg1 & XmmReg2
+{
+	if (XmmReg2[7,1] == 0) goto <skip0>;
+	*:1 (maskMovDIaddr + 0) = XmmReg1[0,8];
+	<skip0>
+	if (XmmReg2[15,1] == 0) goto <skip1>;
+	*:1 (maskMovDIaddr + 1) = XmmReg1[8,8];
+	<skip1>
+	if (XmmReg2[23,1] == 0) goto <skip2>;
+	*:1 (maskMovDIaddr + 2) = XmmReg1[16,8];
+	<skip2>
+	if (XmmReg2[31,1] == 0) goto <skip3>;
+	*:1 (maskMovDIaddr + 3) = XmmReg1[24,8];
+	<skip3>
+	if (XmmReg2[39,1] == 0) goto <skip4>;
+	*:1 (maskMovDIaddr + 4) = XmmReg1[32,8];
+	<skip4>
+	if (XmmReg2[47,1] == 0) goto <skip5>;
+	*:1 (maskMovDIaddr + 5) = XmmReg1[40,8];
+	<skip5>
+	if (XmmReg2[55,1] == 0) goto <skip6>;
+	*:1 (maskMovDIaddr + 6) = XmmReg1[48,8];
+	<skip6>
+	if (XmmReg2[63,1] == 0) goto <skip7>;
+	*:1 (maskMovDIaddr + 7) = XmmReg1[56,8];
+	<skip7>
+	if (XmmReg2[71,1] == 0) goto <skip8>;
+	*:1 (maskMovDIaddr + 8) = XmmReg1[64,8];
+	<skip8>
+	if (XmmReg2[79,1] == 0) goto <skip9>;
+	*:1 (maskMovDIaddr + 9) = XmmReg1[72,8];
+	<skip9>
+	if (XmmReg2[87,1] == 0) goto <skip10>;
+	*:1 (maskMovDIaddr + 10) = XmmReg1[80,8];
+	<skip10>
+	if (XmmReg2[95,1] == 0) goto <skip11>;
+	*:1 (maskMovDIaddr + 11) = XmmReg1[88,8];
+	<skip11>
+	if (XmmReg2[103,1] == 0) goto <skip12>;
+	*:1 (maskMovDIaddr + 12) = XmmReg1[96,8];
+	<skip12>
+	if (XmmReg2[111,1] == 0) goto <skip13>;
+	*:1 (maskMovDIaddr + 13) = XmmReg1[104,8];
+	<skip13>
+	if (XmmReg2[119,1] == 0) goto <skip14>;
+	*:1 (maskMovDIaddr + 14) = XmmReg1[112,8];
+	<skip14>
+	if (XmmReg2[127,1] == 0) goto <skip15>;
+	*:1 (maskMovDIaddr + 15) = XmmReg1[120,8];
+	<skip15>
+}
 
 define pcodeop maxpd;
 :MAXPD        XmmReg, m128        is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0x5F; XmmReg ... & m128 { XmmReg = maxpd(XmmReg, m128); }

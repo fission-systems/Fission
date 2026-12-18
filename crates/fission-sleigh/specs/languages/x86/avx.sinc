@@ -1148,9 +1148,56 @@ define pcodeop vldmxcsr_avx ;
 }
 
 # MASKMOVDQU 4-8 PAGE 1128 LINE 59041
-:VMASKMOVDQU XmmReg1, XmmReg2 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_WIG); byte=0xF7; XmmReg1 & mod=0x3 & XmmReg2 & maskMovDI
+:VMASKMOVDQU XmmReg1, XmmReg2 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_WIG); byte=0xF7; XmmReg1 & mod=0x3 & XmmReg2 & maskMovDIaddr
 {
-	 maskMovDI = maskmovdqu( XmmReg1, XmmReg2 );
+	if (XmmReg2[7,1] == 0) goto <skip0>;
+	*:1 (maskMovDIaddr + 0) = XmmReg1[0,8];
+	<skip0>
+	if (XmmReg2[15,1] == 0) goto <skip1>;
+	*:1 (maskMovDIaddr + 1) = XmmReg1[8,8];
+	<skip1>
+	if (XmmReg2[23,1] == 0) goto <skip2>;
+	*:1 (maskMovDIaddr + 2) = XmmReg1[16,8];
+	<skip2>
+	if (XmmReg2[31,1] == 0) goto <skip3>;
+	*:1 (maskMovDIaddr + 3) = XmmReg1[24,8];
+	<skip3>
+	if (XmmReg2[39,1] == 0) goto <skip4>;
+	*:1 (maskMovDIaddr + 4) = XmmReg1[32,8];
+	<skip4>
+	if (XmmReg2[47,1] == 0) goto <skip5>;
+	*:1 (maskMovDIaddr + 5) = XmmReg1[40,8];
+	<skip5>
+	if (XmmReg2[55,1] == 0) goto <skip6>;
+	*:1 (maskMovDIaddr + 6) = XmmReg1[48,8];
+	<skip6>
+	if (XmmReg2[63,1] == 0) goto <skip7>;
+	*:1 (maskMovDIaddr + 7) = XmmReg1[56,8];
+	<skip7>
+	if (XmmReg2[71,1] == 0) goto <skip8>;
+	*:1 (maskMovDIaddr + 8) = XmmReg1[64,8];
+	<skip8>
+	if (XmmReg2[79,1] == 0) goto <skip9>;
+	*:1 (maskMovDIaddr + 9) = XmmReg1[72,8];
+	<skip9>
+	if (XmmReg2[87,1] == 0) goto <skip10>;
+	*:1 (maskMovDIaddr + 10) = XmmReg1[80,8];
+	<skip10>
+	if (XmmReg2[95,1] == 0) goto <skip11>;
+	*:1 (maskMovDIaddr + 11) = XmmReg1[88,8];
+	<skip11>
+	if (XmmReg2[103,1] == 0) goto <skip12>;
+	*:1 (maskMovDIaddr + 12) = XmmReg1[96,8];
+	<skip12>
+	if (XmmReg2[111,1] == 0) goto <skip13>;
+	*:1 (maskMovDIaddr + 13) = XmmReg1[104,8];
+	<skip13>
+	if (XmmReg2[119,1] == 0) goto <skip14>;
+	*:1 (maskMovDIaddr + 14) = XmmReg1[112,8];
+	<skip14>
+	if (XmmReg2[127,1] == 0) goto <skip15>;
+	*:1 (maskMovDIaddr + 15) = XmmReg1[120,8];
+	<skip15>
 }
 
 # MAXPD 4-12 PAGE 1132 LINE 59201
@@ -3200,56 +3247,160 @@ define pcodeop vunpcklps_avx ;
 
 # VMASKMOV 5-318 PAGE 2142 LINE 110151
 define pcodeop vmaskmovps_avx ;
-:VMASKMOVPS XmmReg1, vexVVVV_XmmReg, m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x2C; (XmmReg1 & ZmmReg1) ... & m128
+:VMASKMOVPS XmmReg1, vexVVVV_XmmReg, maskAddr128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x2C; (XmmReg1 & ZmmReg1) ... & maskAddr128
 {
-	local tmp:16 = vmaskmovps_avx( vexVVVV_XmmReg, m128 );
-	ZmmReg1 = zext(tmp);
+	local r:16 = 0;
+	if (vexVVVV_XmmReg[31,1] == 0) goto <skip0>;
+	r[0,32] = *:4 (maskAddr128 + 0);
+	<skip0>
+	if (vexVVVV_XmmReg[63,1] == 0) goto <skip1>;
+	r[32,32] = *:4 (maskAddr128 + 4);
+	<skip1>
+	if (vexVVVV_XmmReg[95,1] == 0) goto <skip2>;
+	r[64,32] = *:4 (maskAddr128 + 8);
+	<skip2>
+	if (vexVVVV_XmmReg[127,1] == 0) goto <skip3>;
+	r[96,32] = *:4 (maskAddr128 + 12);
+	<skip3>
+	ZmmReg1 = zext(r);
 }
 
 # VMASKMOV 5-318 PAGE 2142 LINE 110154
-:VMASKMOVPS YmmReg1, vexVVVV_YmmReg, m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x2C; (YmmReg1 & ZmmReg1) ... & m256
+:VMASKMOVPS YmmReg1, vexVVVV_YmmReg, maskAddr256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x2C; (YmmReg1 & ZmmReg1) ... & maskAddr256
 {
-	local tmp:32 = vmaskmovps_avx( vexVVVV_YmmReg, m256 );
-	ZmmReg1 = zext(tmp);
+	local r:32 = 0;
+	if (vexVVVV_YmmReg[31,1] == 0) goto <skip0>;
+	r[0,32] = *:4 (maskAddr256 + 0);
+	<skip0>
+	if (vexVVVV_YmmReg[63,1] == 0) goto <skip1>;
+	r[32,32] = *:4 (maskAddr256 + 4);
+	<skip1>
+	if (vexVVVV_YmmReg[95,1] == 0) goto <skip2>;
+	r[64,32] = *:4 (maskAddr256 + 8);
+	<skip2>
+	if (vexVVVV_YmmReg[127,1] == 0) goto <skip3>;
+	r[96,32] = *:4 (maskAddr256 + 12);
+	<skip3>
+	if (vexVVVV_YmmReg[159,1] == 0) goto <skip4>;
+	r[128,32] = *:4 (maskAddr256 + 16);
+	<skip4>
+	if (vexVVVV_YmmReg[191,1] == 0) goto <skip5>;
+	r[160,32] = *:4 (maskAddr256 + 20);
+	<skip5>
+	if (vexVVVV_YmmReg[223,1] == 0) goto <skip6>;
+	r[192,32] = *:4 (maskAddr256 + 24);
+	<skip6>
+	if (vexVVVV_YmmReg[255,1] == 0) goto <skip7>;
+	r[224,32] = *:4 (maskAddr256 + 28);
+	<skip7>
+	ZmmReg1 = zext(r);
 }
 
 # VMASKMOV 5-318 PAGE 2142 LINE 110157
 define pcodeop vmaskmovpd_avx ;
-:VMASKMOVPD XmmReg1, vexVVVV_XmmReg, m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x2D; (XmmReg1 & ZmmReg1) ... & m128
+:VMASKMOVPD XmmReg1, vexVVVV_XmmReg, maskAddr128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x2D; (XmmReg1 & ZmmReg1) ... & maskAddr128
 {
-	local tmp:16 = vmaskmovpd_avx( vexVVVV_XmmReg, m128 );
-	ZmmReg1 = zext(tmp);
+	local r:16 = 0;
+	if (vexVVVV_XmmReg[63,1] == 0) goto <skip0>;
+	r[0,64] = *:8 (maskAddr128 + 0);
+	<skip0>
+	if (vexVVVV_XmmReg[127,1] == 0) goto <skip1>;
+	r[64,64] = *:8 (maskAddr128 + 8);
+	<skip1>
+	ZmmReg1 = zext(r);
 }
 
 # VMASKMOV 5-318 PAGE 2142 LINE 110160
-:VMASKMOVPD YmmReg1, vexVVVV_YmmReg, m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x2D; (YmmReg1 & ZmmReg1) ... & m256
+:VMASKMOVPD YmmReg1, vexVVVV_YmmReg, maskAddr256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x2D; (YmmReg1 & ZmmReg1) ... & maskAddr256
 {
-	local tmp:32 = vmaskmovpd_avx( vexVVVV_YmmReg, m256 );
-	ZmmReg1 = zext(tmp);
+	local r:32 = 0;
+	if (vexVVVV_YmmReg[63,1] == 0) goto <skip0>;
+	r[0,64] = *:8 (maskAddr256 + 0);
+	<skip0>
+	if (vexVVVV_YmmReg[127,1] == 0) goto <skip1>;
+	r[64,64] = *:8 (maskAddr256 + 8);
+	<skip1>
+	if (vexVVVV_YmmReg[191,1] == 0) goto <skip2>;
+	r[128,64] = *:8 (maskAddr256 + 16);
+	<skip2>
+	if (vexVVVV_YmmReg[255,1] == 0) goto <skip3>;
+	r[192,64] = *:8 (maskAddr256 + 24);
+	<skip3>
+	ZmmReg1 = zext(r);
 }
 
 # VMASKMOV 5-318 PAGE 2142 LINE 110163
-:VMASKMOVPS m128, vexVVVV_XmmReg, XmmReg1 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x2E; XmmReg1 ... & m128
+:VMASKMOVPS maskAddr128, vexVVVV_XmmReg, XmmReg1 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x2E; XmmReg1 ... & maskAddr128
 {
-	m128 = vmaskmovps_avx( vexVVVV_XmmReg, XmmReg1 );
+	if (vexVVVV_XmmReg[31,1] == 0) goto <skip0>;
+	*:4 (maskAddr128 + 0) = XmmReg1[0,32];
+	<skip0>
+	if (vexVVVV_XmmReg[63,1] == 0) goto <skip1>;
+	*:4 (maskAddr128 + 4) = XmmReg1[32,32];
+	<skip1>
+	if (vexVVVV_XmmReg[95,1] == 0) goto <skip2>;
+	*:4 (maskAddr128 + 8) = XmmReg1[64,32];
+	<skip2>
+	if (vexVVVV_XmmReg[127,1] == 0) goto <skip3>;
+	*:4 (maskAddr128 + 12) = XmmReg1[96,32];
+	<skip3>
 }
 
 # VMASKMOV 5-318 PAGE 2142 LINE 110166
-:VMASKMOVPS m256, vexVVVV_YmmReg, YmmReg1 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x2E; YmmReg1 ... & m256
+:VMASKMOVPS maskAddr256, vexVVVV_YmmReg, YmmReg1 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x2E; YmmReg1 ... & maskAddr256
 {
-	m256 = vmaskmovps_avx( vexVVVV_YmmReg, YmmReg1 );
+	if (vexVVVV_YmmReg[31,1] == 0) goto <skip0>;
+	*:4 (maskAddr256 + 0) = YmmReg1[0,32];
+	<skip0>
+	if (vexVVVV_YmmReg[63,1] == 0) goto <skip1>;
+	*:4 (maskAddr256 + 4) = YmmReg1[32,32];
+	<skip1>
+	if (vexVVVV_YmmReg[95,1] == 0) goto <skip2>;
+	*:4 (maskAddr256 + 8) = YmmReg1[64,32];
+	<skip2>
+	if (vexVVVV_YmmReg[127,1] == 0) goto <skip3>;
+	*:4 (maskAddr256 + 12) = YmmReg1[96,32];
+	<skip3>
+	if (vexVVVV_YmmReg[159,1] == 0) goto <skip4>;
+	*:4 (maskAddr256 + 16) = YmmReg1[128,32];
+	<skip4>
+	if (vexVVVV_YmmReg[191,1] == 0) goto <skip5>;
+	*:4 (maskAddr256 + 20) = YmmReg1[160,32];
+	<skip5>
+	if (vexVVVV_YmmReg[223,1] == 0) goto <skip6>;
+	*:4 (maskAddr256 + 24) = YmmReg1[192,32];
+	<skip6>
+	if (vexVVVV_YmmReg[255,1] == 0) goto <skip7>;
+	*:4 (maskAddr256 + 28) = YmmReg1[224,32];
+	<skip7>
 }
 
 # VMASKMOV 5-318 PAGE 2142 LINE 110168
-:VMASKMOVPD m128, vexVVVV_XmmReg, XmmReg1 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x2F; XmmReg1 ... & m128
+:VMASKMOVPD maskAddr128, vexVVVV_XmmReg, XmmReg1 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x2F; XmmReg1 ... & maskAddr128
 {
-	m128 = vmaskmovpd_avx( vexVVVV_XmmReg, XmmReg1 );
+	if (vexVVVV_XmmReg[63,1] == 0) goto <skip0>;
+	*:8 (maskAddr128 + 0) = XmmReg1[0,64];
+	<skip0>
+	if (vexVVVV_XmmReg[127,1] == 0) goto <skip1>;
+	*:8 (maskAddr128 + 8) = XmmReg1[64,64];
+	<skip1>
 }
 
 # VMASKMOV 5-318 PAGE 2142 LINE 110171
-:VMASKMOVPD m256, vexVVVV_YmmReg, YmmReg1 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x2F; YmmReg1 ... & m256
+:VMASKMOVPD maskAddr256, vexVVVV_YmmReg, YmmReg1 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x2F; YmmReg1 ... & maskAddr256
 {
-	m256 = vmaskmovpd_avx( vexVVVV_YmmReg, YmmReg1 );
+	if (vexVVVV_YmmReg[63,1] == 0) goto <skip0>;
+	*:8 (maskAddr256 + 0) = YmmReg1[0,64];
+	<skip0>
+	if (vexVVVV_YmmReg[127,1] == 0) goto <skip1>;
+	*:8 (maskAddr256 + 8) = YmmReg1[64,64];
+	<skip1>
+	if (vexVVVV_YmmReg[191,1] == 0) goto <skip2>;
+	*:8 (maskAddr256 + 16) = YmmReg1[128,64];
+	<skip2>
+	if (vexVVVV_YmmReg[255,1] == 0) goto <skip3>;
+	*:8 (maskAddr256 + 24) = YmmReg1[192,64];
+	<skip3>
 }
 
 # VPERM2F128 5-358 PAGE 2182 LINE 112216

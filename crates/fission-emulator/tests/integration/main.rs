@@ -54,6 +54,7 @@ mod linux_libc_files;
 mod linux_mmap_validation;
 mod linux_process_identity;
 mod linux_signal_syscalls;
+mod masked_vector_memory;
 mod metrics_unit;
 mod mini_dynlink_closure;
 mod observe_coverage;
