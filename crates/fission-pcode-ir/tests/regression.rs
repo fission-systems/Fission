@@ -11,7 +11,7 @@ use fission_pcode_ir::{
     ImplementationAvailability, IntrinsicDeclaration, IntrinsicEffects, IntrinsicIdentity,
     IntrinsicRegistry, IntrinsicScope, IntrinsicSignature, IntrinsicValueKind,
     IntrinsicWidthConstraint, OperandDecl, PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode,
-    SemanticProvenance, Varnode,
+    SemanticBackend, SemanticProvenance, Varnode,
 };
 use fission_pcode_ir::{PcodeOptimizer, PcodeOptimizerConfig};
 use std::collections::BTreeMap;
@@ -42,7 +42,7 @@ fn scope() -> IntrinsicScope {
     IntrinsicScope::new("x86:LE:64:default", "spec-1")
 }
 
-fn verified_by(backend: &str) -> IntrinsicDeclaration {
+fn verified_by(backend: SemanticBackend) -> IntrinsicDeclaration {
     IntrinsicDeclaration {
         identity: IntrinsicIdentity {
             scope: scope(),
@@ -70,19 +70,22 @@ fn verified_by(backend: &str) -> IntrinsicDeclaration {
         },
         effects: IntrinsicEffects::pure_total(),
         provenance: SemanticProvenance::VerifiedImplementation {
-            backend: backend.to_string(),
+            backend,
             witness: "unit".to_string(),
         },
-        availability: ImplementationAvailability::Verified {
-            backend: backend.to_string(),
-        },
+        availability: ImplementationAvailability::Verified { backend },
     }
 }
 
 fn registry_claiming_backend_a() -> IntrinsicRegistry {
-    let mut registry =
-        IntrinsicRegistry::new(scope(), BTreeMap::from([(USEROP_ID, "crc32".to_string())]));
-    registry.register(verified_by("backend-a")).unwrap();
+    let mut registry = IntrinsicRegistry::new(
+        SemanticBackend::Concrete,
+        scope(),
+        BTreeMap::from([(USEROP_ID, "crc32".to_string())]),
+    );
+    registry
+        .register(verified_by(SemanticBackend::Concrete))
+        .unwrap();
     registry
 }
 
@@ -129,13 +132,16 @@ fn backend_mismatch_downgrades_provenance_and_is_not_proof_eligible() {
     assert!(registry.declaration(USEROP_ID).unwrap().is_proof_eligible());
 
     let mut other_backend = BackendIntrinsicCapabilities::new();
-    other_backend.register(
-        "x86",
-        "crc32",
-        ImplementationAvailability::Verified {
-            backend: "backend-b".to_string(),
-        },
-    );
+    other_backend
+        .register(
+            SemanticBackend::Symbolic,
+            "x86",
+            "crc32",
+            ImplementationAvailability::Verified {
+                backend: SemanticBackend::Symbolic,
+            },
+        )
+        .unwrap();
     let issues = registry.validate_against_backend(&other_backend);
     assert!(
         matches!(
@@ -167,13 +173,16 @@ fn backend_mismatch_downgrades_provenance_and_is_not_proof_eligible() {
 fn backend_mismatch_keeps_dead_callother_in_dce() {
     let mut registry = registry_claiming_backend_a();
     let mut other_backend = BackendIntrinsicCapabilities::new();
-    other_backend.register(
-        "x86",
-        "crc32",
-        ImplementationAvailability::Verified {
-            backend: "backend-b".to_string(),
-        },
-    );
+    other_backend
+        .register(
+            SemanticBackend::Symbolic,
+            "x86",
+            "crc32",
+            ImplementationAvailability::Verified {
+                backend: SemanticBackend::Symbolic,
+            },
+        )
+        .unwrap();
     registry.validate_against_backend(&other_backend);
 
     let mut func = dead_crc_function();
@@ -193,13 +202,16 @@ fn backend_mismatch_keeps_dead_callother_in_dce() {
 fn matching_verified_backend_keeps_proof_eligibility() {
     let mut registry = registry_claiming_backend_a();
     let mut same_backend = BackendIntrinsicCapabilities::new();
-    same_backend.register(
-        "x86",
-        "crc32",
-        ImplementationAvailability::Verified {
-            backend: "backend-a".to_string(),
-        },
-    );
+    same_backend
+        .register(
+            SemanticBackend::Concrete,
+            "x86",
+            "crc32",
+            ImplementationAvailability::Verified {
+                backend: SemanticBackend::Concrete,
+            },
+        )
+        .unwrap();
     assert!(registry.validate_against_backend(&same_backend).is_empty());
     assert!(registry.declaration(USEROP_ID).unwrap().is_proof_eligible());
 
@@ -217,12 +229,14 @@ fn matching_verified_backend_keeps_proof_eligibility() {
 fn verified_backend_a() -> BackendIntrinsicCapabilities {
     let mut caps = BackendIntrinsicCapabilities::new();
     caps.register(
+        SemanticBackend::Concrete,
         "x86",
         "crc32",
         ImplementationAvailability::Verified {
-            backend: "backend-a".to_string(),
+            backend: SemanticBackend::Concrete,
         },
-    );
+    )
+    .unwrap();
     caps
 }
 
@@ -261,13 +275,16 @@ fn optimizer_driver_consults_registry_for_dead_callother() {
 fn optimizer_driver_keeps_callother_after_backend_mismatch() {
     let mut registry = registry_claiming_backend_a();
     let mut other = BackendIntrinsicCapabilities::new();
-    other.register(
-        "x86",
-        "crc32",
-        ImplementationAvailability::Verified {
-            backend: "backend-b".to_string(),
-        },
-    );
+    other
+        .register(
+            SemanticBackend::Symbolic,
+            "x86",
+            "crc32",
+            ImplementationAvailability::Verified {
+                backend: SemanticBackend::Symbolic,
+            },
+        )
+        .unwrap();
     registry.validate_against_backend(&other);
 
     let mut func = dead_crc_function();
@@ -275,4 +292,117 @@ fn optimizer_driver_keeps_callother_after_backend_mismatch() {
         .with_intrinsics(registry)
         .optimize(&mut func);
     assert_eq!(func.blocks[0].ops.len(), 2);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Backends are independent (P-code+ P0-3a): what one verifies says nothing about another.
+// ---------------------------------------------------------------------------------------------
+
+fn verified_on(backend: SemanticBackend) -> BackendIntrinsicCapabilities {
+    let mut caps = BackendIntrinsicCapabilities::new();
+    caps.register(
+        backend,
+        "x86",
+        "crc32",
+        ImplementationAvailability::Verified { backend },
+    )
+    .unwrap();
+    caps
+}
+
+/// `Verified` on one backend leaves every other backend at `DeclaredOnly`, for the exact language
+/// id and through the family fallback alike, and answers `any_verified_on` for that backend only.
+#[test]
+fn verification_on_one_backend_is_invisible_to_every_other() {
+    for verified in SemanticBackend::ALL {
+        let caps = verified_on(verified);
+        for asked in SemanticBackend::ALL {
+            let expected = if asked == verified {
+                ImplementationAvailability::Verified { backend: verified }
+            } else {
+                ImplementationAvailability::DeclaredOnly
+            };
+            for language in ["x86:LE:64:default", "x86"] {
+                assert_eq!(
+                    caps.availability_on(asked, language, "crc32"),
+                    expected,
+                    "verified on {verified}, asked {asked}, language {language}"
+                );
+            }
+            assert_eq!(caps.any_verified_on(asked), asked == verified);
+            assert_eq!(
+                caps.supports_verified_on(asked, "x86:LE:64:default", "crc32"),
+                asked == verified
+            );
+        }
+    }
+}
+
+/// A table entry cannot speak for a different backend than the one it is filed under.
+#[test]
+fn capability_entry_naming_another_backend_is_rejected() {
+    let mut caps = BackendIntrinsicCapabilities::new();
+    let err = caps
+        .register(
+            SemanticBackend::Symbolic,
+            "x86",
+            "crc32",
+            ImplementationAvailability::Verified {
+                backend: SemanticBackend::Concrete,
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        ContractViolation::BackendMismatch {
+            expected: SemanticBackend::Symbolic,
+            found: SemanticBackend::Concrete,
+            ..
+        }
+    ));
+    assert!(!caps.any_verified_on(SemanticBackend::Symbolic));
+    assert!(!caps.any_verified_on(SemanticBackend::Concrete));
+}
+
+/// A registry belongs to one backend: a declaration that claims verification by another is
+/// refused outright rather than carried along.
+#[test]
+fn registry_rejects_declaration_for_another_backend() {
+    let mut registry = IntrinsicRegistry::new(
+        SemanticBackend::Symbolic,
+        scope(),
+        BTreeMap::from([(USEROP_ID, "crc32".to_string())]),
+    );
+    let err = registry
+        .register(verified_by(SemanticBackend::Concrete))
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        ContractViolation::BackendMismatch {
+            expected: SemanticBackend::Symbolic,
+            found: SemanticBackend::Concrete,
+            ..
+        }
+    ));
+    assert!(registry.declaration(USEROP_ID).is_none());
+}
+
+/// A Concrete-verified declaration stays proof eligible when Concrete is verified, and is
+/// downgraded when only *Symbolic* is: independent backends, no promotion across them.
+#[test]
+fn concrete_claim_survives_concrete_evidence_but_not_symbolic_evidence() {
+    let mut kept = registry_claiming_backend_a();
+    assert!(
+        kept.validate_against_backend(&verified_on(SemanticBackend::Concrete))
+            .is_empty()
+    );
+    assert!(kept.declaration(USEROP_ID).unwrap().is_proof_eligible());
+
+    let mut downgraded = registry_claiming_backend_a();
+    let issues = downgraded.validate_against_backend(&verified_on(SemanticBackend::Symbolic));
+    assert_eq!(issues.len(), 1);
+    let decl = downgraded.declaration(USEROP_ID).unwrap();
+    assert!(!decl.is_proof_eligible());
+    assert_eq!(decl.availability, ImplementationAvailability::DeclaredOnly);
+    decl.validate().unwrap();
 }

@@ -588,6 +588,13 @@ pub(crate) struct TaintOpSnapshot {
     loaded_bytes: Vec<Option<u32>>,
 }
 
+impl TaintOpSnapshot {
+    /// Whether any input past the first (for `CALLOTHER`, the userop id) carried taint.
+    pub(crate) fn any_argument_tainted(&self) -> bool {
+        self.inputs.iter().skip(1).any(|bytes| !bytes.is_empty())
+    }
+}
+
 impl Emulator {
     /// Construct an emulator for the given binary.
     ///

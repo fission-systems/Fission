@@ -37,8 +37,9 @@ pub use pcode::{
     IntrinsicOrderingEffect, IntrinsicRegisterEffect, IntrinsicRegistry, IntrinsicScope,
     IntrinsicSignature, IntrinsicValueKind, IntrinsicWidthConstraint, OperandDecl, PcodeBasicBlock,
     PcodeFunction, PcodeInputContract, PcodeOp, PcodeOpCategory, PcodeOpcode, PcodeOutputContract,
-    PcodeShapeContract, PcodeValidationError, SemanticProvenance, ValidatedPcodeFunction, Varnode,
-    graph, intrinsic, ir, language_family, optimizer, pcode_has_indirect_control_flow,
+    PcodeShapeContract, PcodeValidationError, SemanticBackend, SemanticProvenance,
+    ValidatedPcodeFunction, Varnode, graph, intrinsic, ir, language_family, optimizer,
+    pcode_has_indirect_control_flow,
 };
 
 // Re-export midend surface (public names historically exported via `nir`).

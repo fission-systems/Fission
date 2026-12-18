@@ -1163,6 +1163,13 @@ impl Emulator {
             if let Some(snapshot) = &symbolic_snapshot {
                 self.apply_symbolic_shadow_to_op(op, snapshot);
             }
+            if op.opcode == PcodeOpcode::CallOther {
+                self.note_callother_shadow_dependency(
+                    op,
+                    symbolic_snapshot.as_ref(),
+                    taint_snapshot.as_ref(),
+                );
+            }
 
             match step {
                 StepResult::Next => idx += 1,
@@ -1537,6 +1544,29 @@ impl Emulator {
         let lead = snapshot.leads.get(k).copied().unwrap_or(0);
         crate::shadow_ops::span_value(self, nodes, &concrete, lead)
             .and_then(|value| value.expr(self))
+    }
+
+    /// Count a `CALLOTHER` that ran with a symbolic or tainted argument: no shadow model connects
+    /// its result to its arguments, so that dependency is gone from here on. Count only.
+    fn note_callother_shadow_dependency(
+        &mut self,
+        op: &fission_pcode_ir::ir::PcodeOp,
+        symbolic: Option<&SymbolicOpSnapshot>,
+        taint: Option<&crate::core::TaintOpSnapshot>,
+    ) {
+        let arguments: Vec<usize> = (1..op.inputs.len()).collect();
+        let carried = symbolic.is_some_and(|s| self.snapshot_any_symbolic(s, &arguments))
+            || taint.is_some_and(|t| t.any_argument_tainted());
+        if !carried {
+            return;
+        }
+        let id = op.inputs.first().map_or(0, |vn| vn.constant_val as u32);
+        let name = self
+            .userop_map
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("userop_{id}"));
+        self.metrics.note_shadow_dependency_dropped(&name);
     }
 
     /// Whether any byte of the inputs `ks` was symbolic before the op.
@@ -2376,6 +2406,75 @@ mod tests {
         let space = emu.state.register_space();
         let bytes = emu.state.read_space(space, 0, 8).expect("read output");
         u64::from_le_bytes(bytes.try_into().unwrap())
+    }
+
+    /// `CALLOTHER` of `userop_id` reading `register(0x40, 8)` into `register(0, 8)`.
+    fn callother_with_argument(userop_id: u32) -> [GuestInsn; 1] {
+        let mut insn = callother_insn(userop_id, true);
+        insn[0].ops[0].inputs.push(register(0x40, 8));
+        insn
+    }
+
+    /// Run the argument-reading `CALLOTHER` under `mode` with the argument shadowed or not, and
+    /// return the emulator and whether the output still has a shadow.
+    fn run_callother_with_shadowed_argument(
+        mode: crate::observe::ShadowMode,
+        shadowed: bool,
+    ) -> (Emulator, bool) {
+        let mut emu = test_emulator();
+        emu.os = std::sync::Arc::new(NoAnswerEnv);
+        emu.userop_map.insert(0xD20, "mystery_op".to_string());
+        emu.set_unanswered_userop_policy(crate::core::UnansweredUseropPolicy::ContinueAsZero);
+        emu.set_shadow_mode(mode);
+        let reg = emu.state.register_space();
+        if shadowed {
+            let node = emu.solver.register_var("arg".to_string(), 64);
+            for i in 0..8 {
+                emu.state.set_shadow_memory(reg, 0x40 + i, node);
+            }
+        }
+        emu.interpret_translation_block(&callother_with_argument(0xD20))
+            .expect("legacy policy runs on");
+        let output_shadowed = (0..8).any(|i| emu.state.get_shadow_memory(reg, i).is_some());
+        (emu, output_shadowed)
+    }
+
+    /// A userop with no shadow model severs the argument's symbolic dependency: its concrete
+    /// answer is written and the output carries no expression. The run counts it.
+    #[test]
+    fn callother_with_a_symbolic_argument_is_counted_as_a_dropped_dependency() {
+        let (emu, output_shadowed) =
+            run_callother_with_shadowed_argument(crate::observe::ShadowMode::Symbolic, true);
+        assert!(!output_shadowed, "the dependency really is gone");
+        assert_eq!(
+            emu.metrics.shadow_dependencies_dropped.get("mystery_op"),
+            Some(&1)
+        );
+    }
+
+    /// Same for taint: the userop's output is untainted although its argument was tainted.
+    #[test]
+    fn callother_with_a_tainted_argument_is_counted_as_a_dropped_dependency() {
+        let (emu, _) =
+            run_callother_with_shadowed_argument(crate::observe::ShadowMode::Taint, true);
+        assert_eq!(
+            emu.metrics.shadow_dependencies_dropped.get("mystery_op"),
+            Some(&1)
+        );
+    }
+
+    /// Controls: concrete arguments, or no shadow mode, lose nothing and count nothing.
+    #[test]
+    fn callother_without_a_shadowed_argument_counts_no_dropped_dependency() {
+        for mode in [
+            crate::observe::ShadowMode::Symbolic,
+            crate::observe::ShadowMode::Taint,
+        ] {
+            let (emu, _) = run_callother_with_shadowed_argument(mode, false);
+            assert!(emu.metrics.shadow_dependencies_dropped.is_empty());
+        }
+        let (emu, _) = run_callother_with_shadowed_argument(crate::observe::ShadowMode::Off, true);
+        assert!(emu.metrics.shadow_dependencies_dropped.is_empty());
     }
 
     /// Nothing opts in: a fresh emulator stops on an unanswered userop.

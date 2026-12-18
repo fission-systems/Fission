@@ -41,6 +41,16 @@ pub struct EmulatorMetrics {
     /// common userop in the benchmark corpus.
     #[serde(default)]
     pub unhandled_userops: BTreeMap<String, u64>,
+    /// `CALLOTHER`s that ran with a symbolic or tainted input while a shadow mode was on, so the
+    /// output's (or the effect's) dependency on that input was dropped (name → count).
+    ///
+    /// The userop's concrete answer is written either way; no shadow model relates it to its
+    /// inputs, so a symbolic or taint consumer downstream sees a constant (symbolic) or an
+    /// untainted value (taint) where the real dependency exists. Count only: the run is not
+    /// changed or stopped. A non-empty map means symbolic or taint results are incomplete at
+    /// those userops.
+    #[serde(default)]
+    pub shadow_dependencies_dropped: BTreeMap<String, u64>,
     /// Unimplemented Linux syscall numbers (fake RAX=0 path).
     #[serde(default)]
     pub unknown_syscalls: BTreeMap<u64, u64>,
@@ -91,6 +101,13 @@ impl EmulatorMetrics {
 
     pub fn note_unhandled_userop(&mut self, name: &str) {
         *self.unhandled_userops.entry(name.to_string()).or_insert(0) += 1;
+    }
+
+    pub fn note_shadow_dependency_dropped(&mut self, userop: &str) {
+        *self
+            .shadow_dependencies_dropped
+            .entry(userop.to_string())
+            .or_insert(0) += 1;
     }
 
     pub fn note_hle_miss(&mut self, name: &str) {

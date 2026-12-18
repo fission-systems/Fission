@@ -8,7 +8,7 @@ use crate::{
     render_nir_with_context_output,
 };
 use fission_loader::loader::LoadedBinary;
-use fission_pcode::{BackendIntrinsicCapabilities, PcodeOpcode};
+use fission_pcode::{BackendIntrinsicCapabilities, PcodeOpcode, SemanticBackend};
 use fission_static::analysis::decomp::facts::FactStore;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
@@ -127,7 +127,7 @@ pub(crate) fn optimizer_for_request(
     let Some(language_id) = language_id else {
         return optimizer;
     };
-    if !capabilities.any_verified()
+    if !capabilities.any_verified_on(SemanticBackend::PcodeOptimizer)
         || !pcode
             .blocks
             .iter()
@@ -136,7 +136,11 @@ pub(crate) fn optimizer_for_request(
     {
         return optimizer;
     }
-    match fission_sleigh::runtime::intrinsic_registry_for_language(language_id, capabilities) {
+    match fission_sleigh::runtime::intrinsic_registry_for_language(
+        language_id,
+        SemanticBackend::PcodeOptimizer,
+        capabilities,
+    ) {
         Some(registry) => optimizer.with_intrinsics(registry),
         None => optimizer,
     }
@@ -1063,15 +1067,19 @@ mod tests {
             .expect("x86 crc32 userop")
     }
 
-    fn verified_x86_crc32() -> BackendIntrinsicCapabilities {
-        let mut caps = BackendIntrinsicCapabilities::new();
+    fn verify_x86_crc32_on(caps: &mut BackendIntrinsicCapabilities, backend: SemanticBackend) {
         caps.register(
+            backend,
             "x86",
             "crc32",
-            fission_pcode::ImplementationAvailability::Verified {
-                backend: "unit-test".to_string(),
-            },
-        );
+            fission_pcode::ImplementationAvailability::Verified { backend },
+        )
+        .expect("register capability");
+    }
+
+    fn verified_x86_crc32() -> BackendIntrinsicCapabilities {
+        let mut caps = BackendIntrinsicCapabilities::new();
+        verify_x86_crc32_on(&mut caps, SemanticBackend::PcodeOptimizer);
         caps
     }
 
@@ -1110,7 +1118,33 @@ mod tests {
 
     #[test]
     fn production_backend_verifies_no_userop() {
-        assert!(!production_intrinsic_capabilities().any_verified());
+        for backend in SemanticBackend::ALL {
+            assert!(!production_intrinsic_capabilities().any_verified_on(backend));
+        }
+    }
+
+    /// Evidence for one backend is not evidence for the optimizer: `Verified` on the concrete
+    /// interpreter or the symbolic shadow must leave dead-code elimination keeping the `CallOther`.
+    #[test]
+    fn optimizer_ignores_verification_recorded_for_other_backends() {
+        let id = x86_crc32_userop_id();
+        for backend in SemanticBackend::ALL {
+            if backend == SemanticBackend::PcodeOptimizer {
+                continue;
+            }
+            let mut caps = BackendIntrinsicCapabilities::new();
+            verify_x86_crc32_on(&mut caps, backend);
+            let mut pcode = crc32_dead_function(id);
+            let options = NirRenderOptions::default();
+            let mut optimizer =
+                optimizer_for_request(&pcode, Some("x86:LE:64:default"), &options, &caps);
+            optimizer.optimize(&mut pcode);
+            assert_eq!(
+                pcode.blocks[0].ops.len(),
+                2,
+                "Verified on {backend} must not let the optimizer drop the CallOther"
+            );
+        }
     }
 
     fn test_binary_with_code(name: &str, lang: &str, code: Vec<u8>) -> LoadedBinary {
