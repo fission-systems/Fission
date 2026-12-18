@@ -770,6 +770,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#validate-and-compare-baselines" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Validate and compare baselines
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1887,6 +1898,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#validate-and-compare-baselines" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Validate and compare baselines
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2015,11 +2037,34 @@ as a required synthetic benchmark.</p>
 <p>Throughput, allocation and sampled-scaling rows preserve their original
 statistical meanings: for instance, static scaling reports a sample median,
 not an invented p95. Units are normalized to nanoseconds, operations/second
-and allocation counters. The runner does not yet compute a baseline diff,
-measure peak RSS, hash executables, control CPU affinity, or impose per-target
-timeouts. Do not treat command wall time as per-case latency. The existing
+and allocation counters. The runner does not yet measure peak RSS, hash executables, control CPU
+affinity, or impose per-target timeouts. Do not treat command wall time as per-case latency. The existing
 noise/repetition guidance below still applies. Run full sweeps on an
 appropriately provisioned machine, not concurrently with other heavy builds.</p>
+<h3 id="validate-and-compare-baselines">Validate and compare baselines<a class="headerlink" href="#validate-and-compare-baselines" title="Permanent link">&para;</a></h3>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>bench<span class="w"> </span>validate<span class="w"> </span>target/microbench/base
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>bench<span class="w"> </span>diff<span class="w"> </span>target/microbench/base<span class="w"> </span>target/microbench/head<span class="w"> </span>--threshold<span class="w"> </span><span class="m">5</span>
+</span></code></pre></div>
+<p>Validation requires a complete successful target/repetition matrix. It reparses
+each raw stdout log and checks normalized measurements against summary.json
+and results.csv. Missing logs, duplicate or missing runs, failed commands and
+inconsistent measurements are errors. This is a consistency check, not
+cryptographic attestation.</p>
+<p>Comparison outputs JSON with per-metric min, median and max across repetitions,
+percentage change (null for a nonzero head over a zero baseline), and a
+classification. Clean worktrees, matching profile, recorded host properties,
+toolchain, target plan, build jobs and exact case/metric sets are required.
+Reports using the optional PE corpus are rejected because corpus identity is
+not yet recorded. Matching recorded host properties do not prove identical
+machines or load.</p>
+<p>A regression/improvement candidate requires at least three repetitions per
+side, nonoverlapping observed ranges in the relevant direction, and a median
+change at or above the threshold (default 5%). A zero-to-nonzero change in an
+allocation metric has no finite percentage; nonoverlapping observations can
+still be flagged. Iteration, sample and deallocation counts are diagnostic.
+Overlapping observations are inconclusive, not evidence of equivalence.
+The diff command is informational, not a statistical significance test or a CI
+performance gate. Use repeated alternating base/head runs to confirm candidates.</p>
 <h2 id="methodology">Methodology<a class="headerlink" href="#methodology" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Inputs are constructed in code in the benchmark process. Benchmarks never
