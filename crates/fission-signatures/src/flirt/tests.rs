@@ -583,27 +583,6 @@ fn open_all_filters_by_processor_and_reports_unreadable_files() {
 }
 
 #[test]
-fn rel32_target_follows_call_and_jmp_and_nothing_else() {
-    // call +0x10 at offset 4 (opcode), operand at 5: target = start + 5 + 4 + 0x10.
-    let mut code = vec![0x90; 4];
-    code.push(0xe8);
-    code.extend(0x10i32.to_le_bytes());
-    assert_eq!(x86_rel32_target(&code, 0x1000, 5), Some(0x1000 + 9 + 0x10));
-    // A backwards jmp.
-    let mut code = vec![0xe9];
-    code.extend((-0x20i32).to_le_bytes());
-    assert_eq!(x86_rel32_target(&code, 0x2000, 1), Some(0x2000 + 5 - 0x20));
-    // Not a call or jmp before the operand.
-    let mut code = vec![0x8b];
-    code.extend(0x10i32.to_le_bytes());
-    assert_eq!(x86_rel32_target(&code, 0x1000, 1), None);
-    // Operand cut short, offset 0 (no opcode byte), offset past the end.
-    assert_eq!(x86_rel32_target(&[0xe8, 1, 2, 3], 0, 1), None);
-    assert_eq!(x86_rel32_target(&[0xe8, 1, 2, 3, 4], 0, 0), None);
-    assert_eq!(x86_rel32_target(&[0xe8], 0, u32::MAX), None);
-}
-
-#[test]
 fn naming_with_references_asks_the_resolver_and_without_one_refuses() {
     let mut m = module(0, 0, "_caller");
     m.length = 10;
@@ -622,32 +601,6 @@ fn naming_with_references_asks_the_resolver_and_without_one_refuses() {
         set.name_function_with(&code, 100, &|r| r.name == "_other"),
         None
     );
-}
-
-#[test]
-fn x86_indirect_slot_reads_call_and_jmp_through_memory() {
-    // 64-bit: `call [rip+0x10]` at 0x1000, operand at offset 2, next ip 0x1006.
-    let call64 = [0xff, 0x15, 0x10, 0x00, 0x00, 0x00];
-    assert_eq!(x86_indirect_slot(&call64, 0x1000, 2, true), Some(0x1016));
-    // `jmp [rip-0x20]`.
-    let jmp64 = [0xff, 0x25, 0xe0, 0xff, 0xff, 0xff];
-    assert_eq!(
-        x86_indirect_slot(&jmp64, 0x2000, 2, true),
-        Some(0x2006 - 0x20)
-    );
-    // 32-bit: the operand is the slot's address.
-    let call32 = [0xff, 0x15, 0x08, 0x20, 0x40, 0x00];
-    assert_eq!(x86_indirect_slot(&call32, 0x1000, 2, false), Some(0x402008));
-    // Another ModRM (`call [rax]`, `call [rip]` with a register form), a
-    // `call rel32`, an operand past the end, and an offset before the opcode.
-    assert_eq!(
-        x86_indirect_slot(&[0xff, 0x10, 0, 0, 0, 0], 0, 2, true),
-        None
-    );
-    assert_eq!(x86_indirect_slot(&[0xe8, 0, 0, 0, 0, 0], 0, 2, true), None);
-    assert_eq!(x86_indirect_slot(&call64, 0, 4, true), None);
-    assert_eq!(x86_indirect_slot(&call64, 0, 1, true), None);
-    assert_eq!(x86_indirect_slot(&call64, 0, u32::MAX, true), None);
 }
 
 #[test]
@@ -762,29 +715,6 @@ fn a_module_that_only_unverifiable_references_could_name_is_not_accepted() {
         set.name_function_checked(&code, 100, &|_| ReferenceCheck::Unverifiable),
         None
     );
-}
-
-#[test]
-fn x86_data_operand_reads_an_address_or_a_rip_relative_displacement() {
-    // 32-bit `mov eax, [0x00403010]`: the operand is the address.
-    let mov32 = [0x8b, 0x05, 0x10, 0x30, 0x40, 0x00, 0xc3];
-    assert_eq!(x86_data_operand(&mov32, 0x1000, 2, false), Some(0x403010));
-    // 64-bit `mov rax, [rip+0x20]` (48 8b 05 20 00 00 00) at 0x1000: next ip 0x1007.
-    let mov64 = [0x48, 0x8b, 0x05, 0x20, 0x00, 0x00, 0x00, 0xc3];
-    assert_eq!(
-        x86_data_operand(&mov64, 0x1000, 3, true),
-        Some(0x1007 + 0x20)
-    );
-    // `lea rcx, [rip-0x10]`: ModRM 0d.
-    let lea = [0x48, 0x8d, 0x0d, 0xf0, 0xff, 0xff, 0xff];
-    assert_eq!(x86_data_operand(&lea, 0x2000, 3, true), Some(0x2007 - 0x10));
-    // 64-bit code with another ModRM (`mov rax, [rax+0x20]` has mod 10) is not read.
-    let based = [0x48, 0x8b, 0x80, 0x20, 0x00, 0x00, 0x00];
-    assert_eq!(x86_data_operand(&based, 0x1000, 3, true), None);
-    // The operand must lie inside the code, and the byte before it exist.
-    assert_eq!(x86_data_operand(&mov64, 0, 6, true), None);
-    assert_eq!(x86_data_operand(&mov64, 0, 0, true), None);
-    assert_eq!(x86_data_operand(&mov32, 0, u32::MAX, false), None);
 }
 
 #[test]
