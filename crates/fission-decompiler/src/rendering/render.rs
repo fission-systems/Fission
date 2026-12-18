@@ -358,6 +358,7 @@ pub(crate) fn render_nir_from_pcode_with_decomp_context_and_isolation<'bin>(
                     declared_callees: Default::default(),
                     printed_hir: None,
                     recovered_variables: None,
+                    recovered_return_type: None,
                     build_stats,
                     hint_stats,
                 };

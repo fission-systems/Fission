@@ -102,6 +102,10 @@ pub(crate) enum CliRustOutcome {
         /// Recovered variables, so a consumer does not have to parse them
         /// back out of the printed declarations.
         variables: Vec<fission_decompiler::RecoveredVariable>,
+        /// The return type as the printed signature spells it, so a consumer
+        /// does not have to parse it out of the code. Absent when the render
+        /// carried no typed tree.
+        return_type: Option<String>,
         line_mappings: Vec<fission_decompiler::RecoveredLineMapping>,
         /// The file-scope objects the code declares.
         globals: Vec<DecompiledGlobal>,
