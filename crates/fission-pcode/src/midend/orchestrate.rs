@@ -96,6 +96,10 @@ pub struct NirDecompileOutput {
     /// The callees `code` calls with a declared, not recovered, prototype.
     pub declared_callees: std::collections::BTreeSet<String>,
     pub recovered_variables: Option<Vec<crate::render::RecoveredVariable>>,
+    /// The return type as the printed signature spells it, read from
+    /// `printed_hir`. `None` when the output was produced without the tree
+    /// (the out-of-process worker returns text only).
+    pub recovered_return_type: Option<String>,
     pub build_stats: Option<PreviewBuildStats>,
     pub hint_stats: Option<PreviewHintStats>,
 }
@@ -704,6 +708,10 @@ fn render_mlil_preview_with_binary_and_context_output(
     // The types reported beside the code are spelled the way the code spells
     // them: a function's same-sized layouts that cannot share a definition
     // are named by the printed tree.
+    let recovered_return_type =
+        crate::render::with_printed_aggregate_names(&printed_hir, options, |names| {
+            crate::render::recovered_return_type(&printed_hir, names)
+        });
     let recovered_variables =
         crate::render::with_printed_aggregate_names(&printed_hir, options, |names| {
             let mut variables = crate::render::recovered_variables_with_instruction_addresses(
@@ -790,6 +798,7 @@ fn render_mlil_preview_with_binary_and_context_output(
         declared_callees: crate::render::printed_declared_callees(&printed_hir, options),
         printed_hir: Some(printed_hir),
         recovered_variables: Some(recovered_variables),
+        recovered_return_type: Some(recovered_return_type),
         build_stats: Some(build_stats),
         hint_stats,
     })

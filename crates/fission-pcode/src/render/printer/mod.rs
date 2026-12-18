@@ -669,11 +669,18 @@ pub fn print_unknown_arity_extern(return_type: &str, name: &str) -> String {
     )
 }
 
-fn print_hir_function_impl(func: &HirFunction, ctx: PrintCtx<'_>) -> String {
-    let return_type = func
-        .surface_return_type_name
+/// The return type exactly as the function's signature line spells it.
+///
+/// One spelling for the printer and for the structured `return_type` a
+/// consumer reads beside the code, so the two cannot drift apart.
+pub(crate) fn printed_return_type_name(func: &HirFunction) -> String {
+    func.surface_return_type_name
         .clone()
-        .unwrap_or_else(|| print_return_type(&func.return_type));
+        .unwrap_or_else(|| print_return_type(&func.return_type))
+}
+
+fn print_hir_function_impl(func: &HirFunction, ctx: PrintCtx<'_>) -> String {
+    let return_type = printed_return_type_name(func);
     let function_name = if ctx.sanitize_symbols {
         sanitize_c_identifier(&func.name)
     } else {

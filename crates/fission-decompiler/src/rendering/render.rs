@@ -358,6 +358,7 @@ pub(crate) fn render_nir_from_pcode_with_decomp_context_and_isolation<'bin>(
                     declared_callees: Default::default(),
                     printed_hir: None,
                     recovered_variables: None,
+                    recovered_return_type: None,
                     build_stats,
                     hint_stats,
                 };
@@ -847,6 +848,60 @@ mod tests {
             "expected nir_options_with_recovery to apply cspec overrides: {:?}",
             options.cspec_alloca_probe_targets
         );
+    }
+
+    /// A function called `main` receives `argc`/`argv` in the argument
+    /// registers like any other function; only the binary's own entry stub is
+    /// entered without arguments. Printed, the body read `rdi`/`rsi` as
+    /// uninitialized locals while the signature declared `argc`/`argv`.
+    #[test]
+    fn a_function_named_main_reads_its_register_arguments_as_parameters() {
+        let frontend =
+            fission_sleigh::runtime::RuntimeSleighFrontend::new_for_language("x86:LE:64:default")
+                .expect("load x86-64 SLEIGH");
+        // A free address: the lifted bytes stand in for a function there.
+        let entry = 0x2000_0000;
+        // lea eax, [rdi + rsi]; ret
+        let pcode = frontend
+            .lift_raw_pcode_function(&[0x8d, 0x04, 0x37, 0xc3], entry)
+            .expect("lift sum");
+        let binary = LoadedBinary::from_file(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../fission-emulator/fixtures/x64_binary_stdin_sys.elf"),
+        )
+        .expect("load x86-64 ELF fixture");
+        let mut options = nir_options_with_recovery(&binary, false, false);
+        options.pe_x64_only = false;
+        let render = |name: &str| {
+            let decomp_ctx =
+                crate::context::DecompContext::from_facts(&binary, FactStore::default(), entry);
+            let (output, _) = render_nir_from_pcode_with_decomp_context(
+                &pcode,
+                &binary,
+                entry,
+                name,
+                false,
+                None,
+                decomp_ctx,
+                options.clone(),
+                false,
+                false,
+            )
+            .expect("render")
+            .expect("output");
+            output.code
+        };
+        for name in ["f", "main"] {
+            let code = render(name);
+            assert!(
+                code.contains("param_1") && code.contains("param_2"),
+                "{name} must read its register arguments as parameters:\n{code}"
+            );
+            assert!(
+                !code.contains("rdi") && !code.contains("rsi"),
+                "{name} must not read an argument register as a local:\n{code}"
+            );
+        }
     }
 
     #[test]
