@@ -4,6 +4,7 @@ pub mod bios;
 pub mod cgc;
 pub mod dex;
 pub mod dol;
+pub mod ftab;
 pub mod gb;
 pub mod gba;
 pub mod hex;

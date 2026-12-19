@@ -116,8 +116,8 @@ carries the definition of done at the end of this page.
 | `pyc` | Python bytecode | **Unknown** | M | `CPython` (manifest entry is 3.12; gate by version magic) | `python -m py_compile` fixture matching the shipped language; check code-object offsets against `dis`; fail closed on unknown magic |
 | `dis` | Inferno Dis virtual machine | **Unknown** | M–L | no manifest processor (new SLEIGH spec needed for lifting) | Identify with a typed refusal first if only naming is wanted; a spec-built bytecode fixture |
 | `pebble` | Pebble watch app (process image; resource packs not detected) | **Loaded** (`app_size` bytes at address 0, entry offset marked Thumb) | done | `ARM` (`ARM:LE:32:v7`) | Hand-built `fixtures/pebble/hello.pbapp` from the `PBLAPP\0\0` process-info layout; code bytes decode with `llvm-mc --disassemble --triple=thumbv7-none-eabi` to `movs r0, #42; bx lr`; boundary sweep covers all header/code words |
-| `ftab` | Apple C4000 FTAB firmware container | **Unknown** | S | caller language / baseband (not pinned) | Synthetic FTAB header with entries; member boundaries vs entry table; shares parser with `xtr.ftab` |
-| `gns1` | Apple C4000 GNS1 baseband firmware | **Unknown** | M | caller language / baseband (not pinned) | Synthetic segment table from the public layout; region bases (0x12000000 / 0x15000000 / internal 0x10000000) vs spec; mutation sweep |
+| `ftab` | Apple C4000 FTAB firmware container | **Loaded** (entries + embedded GNS1 sections; explicit language required) | done | caller language (not pinned) | Hand-built `fixtures/ftab/hello.ftab` with `rkos` and embedded GNS1 entries; integration tests cover entry/segment mapping and rejection of bad counts/tags/ranges; boundary sweep covers header/table/payload words |
+| `gns1` | Apple C4000 GNS1 baseband firmware | **Loaded** (region A/B segment translation, text/data sections; explicit language required) | done | caller language (not pinned) | Hand-built `fixtures/gns1/hello.gns1` from the public segment-table layout; integration tests cover region-A text at 0x10000000, region-B data at 0x15000100, explicit-language requirement and malformed tables; boundary sweep covers table/data words |
 | `mbn` | Qualcomm MBN/SBL baseband firmware | **Unknown** | M | `ARM` | Public header docs + synthetic segment/hash table fixture; map segments, validate sizes, mutation sweep |
 | `mdt` | Qualcomm MDT firmware (wraps ELF) | **Unknown** | M | `ARM`, `Hexagon` (MDT wraps ELF) | Synthetic header; one embedded ELF member checked through the existing ELF loader; mutation sweep |
 | `mclf` | Samsung MobiCore MCLF trustlet/driver | **Loaded** (`.text`/`.data`/`.bss`, Thumb-bit entry, little- or big-endian header) | done | `ARM` (`ARM:LE:32:v7`, `ARM:BE:32:v7`) | Hand-built `fixtures/mclf/hello.mclf` from the MCLF header layout; Thumb bytes decode with `llvm-mc --disassemble --triple=thumbv7-none-eabi` to `movs r0, #42; bx lr`; boundary sweep covers header, code and data words |
@@ -194,13 +194,13 @@ Reviewed and deliberately outside the loader matrix:
 
 - **Loaded today** covers radare2's mainstream set: ELF, Mach-O/fat, PE/PE+,
   COFF, TE, OMF-86, MZ (DOS), PSX EXE, DOL, NRO, NSO, CGC, MCLF, GBA, Game
-  Boy, NES, Pebble app, AVR, BIOS, DEX, Java class, WebAssembly and UF2, plus
-  container formats beyond radare2's loader list (ZIP, gzip, XZ, 7z, CAB,
-  CFB, ar, UPX).
+  Boy, NES, Pebble app, AVR, BIOS, FTAB, GNS1, DEX, Java class, WebAssembly
+  and UF2, plus container formats beyond radare2's loader list (ZIP, gzip, XZ,
+  7z, CAB, CFB, ar, UPX).
 - **Cheapest parity wins** are formats whose ISA is already in the manifest
-  and whose layout is a header plus a handful of regions: `ftab` and the
-  remaining console ROMs. Each is an `S` loader plus the shared
-  fixture/oracle/mutation harness.
+  and whose layout is a header plus a handful of regions: the remaining
+  console ROMs and the remaining baseband firmware formats (`mbn`, `mdt`).
+  Each is an `S`/`M` loader plus the shared fixture/oracle/mutation harness.
 - **Medium work** is mostly symbols/relocations or a second image:
   `xcoff64`, `p9`, `qnx`, `hunk`, `rel`, `nds`/`3ds`, `bootimg`, `mdmp`,
   `dmp64`, `art`, `lua`, `pyc`, `mbn`/`mdt`. A few of these are better

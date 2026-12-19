@@ -1,8 +1,8 @@
 use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
     formats::{
-        aout, avr, bios, cgc, dex, dol, gb, gba, hex, java_class, mclf, mz_ne, nes, nro, nso, omf,
-        pebble, psxexe, te, uf2, wasm,
+        aout, avr, bios, cgc, dex, dol, ftab, gb, gba, hex, java_class, mclf, mz_ne, nes, nro, nso,
+        omf, pebble, psxexe, te, uf2, wasm,
     },
     macho, pe,
 };
@@ -42,6 +42,8 @@ pub enum DetectedFormat {
     Pebble,
     Avr,
     Bios,
+    Ftab,
+    Gns1,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,6 +202,8 @@ impl LoaderPipeline {
             DetectedFormat::Pebble => pebble::PebbleLoader::parse(data, path),
             DetectedFormat::Avr => avr::AvrLoader::parse(data, path),
             DetectedFormat::Bios => bios::BiosLoader::parse(data, path),
+            DetectedFormat::Ftab => ftab::FtabLoader::parse_with_language(data, path, language),
+            DetectedFormat::Gns1 => ftab::Gns1Loader::parse_with_language(data, path, language),
         }
     }
 
@@ -297,6 +301,12 @@ impl LoaderPipeline {
         }
         if let Some(container) = containers::detect_container(bytes)? {
             return Ok(LoaderRoute::Container(container));
+        }
+        if ftab::FtabLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Ftab));
+        }
+        if ftab::Gns1Loader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Gns1));
         }
         // DOL has no magic; its shape check runs after the container magics
         // so an archive that happens to fill the header fields is not taken

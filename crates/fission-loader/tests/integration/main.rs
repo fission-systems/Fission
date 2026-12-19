@@ -30,6 +30,7 @@ mod detector_wrapper_evidence;
 mod dex_loader;
 mod dol_loader;
 mod elf_plt_stubs;
+mod ftab_loader;
 mod gb_loader;
 mod gba_loader;
 mod identity_coverage_and_truncation;
