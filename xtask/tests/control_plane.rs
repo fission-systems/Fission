@@ -138,6 +138,33 @@ assert plan['recordable'] is True
 }
 
 #[test]
+fn formal_startup_error_identifies_the_operation() {
+    let empty = TestDirectory::new();
+    for (args, expected) in [
+        (&["report", "--json"][..], r#""command": "report""#),
+        (&["--json", "audit"][..], r#""command": "audit""#),
+        (
+            &["--base", "report", "check", "--json"][..],
+            r#""command": "check""#,
+        ),
+        (&["--json"][..], r#""command": null"#),
+        (&["unknown", "--json"][..], r#""command": null"#),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .env("PATH", &empty.0)
+            .current_dir(&empty.0)
+            .arg("formal")
+            .args(args)
+            .output()
+            .expect("execute xtask without Python");
+        assert_eq!(output.status.code(), Some(2));
+        let message = String::from_utf8(output.stdout).unwrap();
+        assert!(message.contains("tool_error"), "{message}");
+        assert!(message.contains(expected), "{message}");
+    }
+}
+
+#[test]
 fn formal_dispatch_preserves_structured_argument_errors() {
     // Invalid options exercise the real adapter without invoking Lean or Cargo.
     let result = run(&["formal", "check", "--timeout", "0", "--json"]);
