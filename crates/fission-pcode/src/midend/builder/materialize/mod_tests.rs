@@ -6034,6 +6034,7 @@ fn ssa_conditional_edge_initializes_skipped_redefinition_from_immutable_formal()
             name: "Node".into(),
             size: 16,
             fields: Vec::new(),
+            knowledge_id: None,
         },
     );
     let mut declined = PreviewBuilder::new(&pcode, &options, Some(&context));

@@ -29,7 +29,8 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | [`crates/fission-signatures`](https://github.com/fission-systems/Fission/tree/main/crates/fission-signatures) | Signature datasets / lookup |
 | [`crates/fission-static`](https://github.com/fission-systems/Fission/tree/main/crates/fission-static) | Static facts, orchestration helpers, analysis services (`analysis`, `utils`) |
 | [`crates/fission-dynamic`](https://github.com/fission-systems/Fission/tree/main/crates/fission-dynamic) | Dynamic analysis support |
-| [`crates/fission-emulator`](https://github.com/fission-systems/Fission/tree/main/crates/fission-emulator) | P-code execution engine and OS high-level emulation; backs the execution differential |
+| [`crates/fission-emulator`](https://github.com/fission-systems/Fission/tree/main/crates/fission-emulator) | P-code execution engine, OS high-level emulation and full guest-state checkpoints (`ConcolicPathState`); backs the execution differential |
+| [`crates/fission-sym`](https://github.com/fission-systems/Fission/tree/main/crates/fission-sym) | Concolic path exploration (`SimulationManager` / `SymbolicExecutor`, `SimState`, DFS / DirectedSearch) over the emulator; backs `sandbox --sym-explore` |
 | [`crates/fission-solver`](https://github.com/fission-systems/Fission/tree/main/crates/fission-solver) | Native SMT/SAT stack (AST, AIG, CNF, SAT, theory) used by symbolic and concolic paths |
 | [`crates/fission-ttd`](https://github.com/fission-systems/Fission/tree/main/crates/fission-ttd) | Time-travel / trace-adjacent support |
 | `crates/fission-fuzz` | Coverage-guided fuzzing of guest code inside the emulator (`docs/proposals/2026-12-04-fission-fuzz.md`); dynamic side only, reached through `fission_cli fuzz` behind the `fuzz` cargo feature |
@@ -48,15 +49,12 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 
 | Path | Purpose |
 |------|---------|
-| [`bench/`](https://github.com/fission-systems/Fission/tree/main/bench) | Emulator throughput comparison against Unicorn and Ghidra's `PcodeEmulator`, with the sources to reproduce it |
-| [`benchmark/`](https://github.com/fission-systems/Fission/tree/main/benchmark) | Corpus configs and patch-validation pool (benchmark: see [`BENCHMARK_FRESHBENCH.md`](BENCHMARK_FRESHBENCH.md)) |
-| [`docs/`](index.md) | Versioned guides: architecture, CLI, evaluation, changelog, onboarding (this tree) |
-| [`image/`](https://github.com/fission-systems/Fission/tree/main/image) | Logo and mark artwork (the READMEs link `fission-logo.svg`, and `fission-logo-dark.svg` for dark mode) |
-| [`nix/`](https://github.com/fission-systems/Fission/tree/main/nix), `flake.nix` | Nix package (source build), checked by `distribution-smoke.yml`; see [`DISTRIBUTION.md`](DISTRIBUTION.md) |
+| [`crates/fission-emulator/benches/differential/`](https://github.com/fission-systems/Fission/tree/main/crates/fission-emulator/benches/differential) | Emulator throughput comparison against Unicorn and Ghidra's `PcodeEmulator`, with the sources to reproduce it |
+| [`docs/`](index.md) | Versioned guides: architecture, CLI, evaluation, changelog, onboarding (this tree); logo and mark artwork in `docs/assets/branding/` (the READMEs link `fission-logo.svg` and `fission-logo-dark.svg`) |
+| [`packaging/nix/`](https://github.com/fission-systems/Fission/tree/main/packaging/nix), `flake.nix` | Nix package (source build), checked by `distribution-smoke.yml`; see [`DISTRIBUTION.md`](DISTRIBUTION.md) |
 | [`packaging/`](https://github.com/fission-systems/Fission/tree/main/packaging) | Container image definition, built from the release archives; the Claude Code plugin (`claude-plugin/`: the `fission-cli` skill and `fission_cli mcp`), listed by `.claude-plugin/marketplace.json` |
 | [`scripts/`](https://github.com/fission-systems/Fission/tree/main/scripts) | Benchmark/test helpers (`scripts/quality`, `scripts/ci`, `scripts/release`, `scripts/test`) |
 | [`skills/`](https://github.com/fission-systems/Fission/tree/main/skills) | Agent usage skill, embedded in and printed by `fission_cli skill` |
-| [`utils/`](https://github.com/fission-systems/Fission/tree/main/utils) | [`MANIFEST.md`](https://github.com/fission-systems/Fission/blob/main/utils/MANIFEST.md) and the gitignored `source/` (packer inputs). Runtime data is compiled in from `crates/fission-resources/data/` and `crates/fission-sleigh/specs/` (ADR 0022) |
 | `vendor/` (local) | Optional reference trees described in [`THIRD_PARTY.md`](https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md); gitignored, never committed |
 | [`xtask/`](https://github.com/fission-systems/Fission/tree/main/xtask) | `cargo xtask preflight` (the CI Fast Gate checks, run locally), `cleanup`, `remote` |
 | [`.github/workflows/`](https://github.com/fission-systems/Fission/tree/main/.github/workflows) | CI/CD: `ci.yml` (L0), `ci-heavy.yml` (L1), `release-e2e.yml` (L2), `release-tag.yml`, `cd.yml` (L3), `reusable-*.yml` |

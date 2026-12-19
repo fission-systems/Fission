@@ -1,6 +1,6 @@
 //! A Windows PE reaches `main` and exits.
 //!
-//! The fixtures are MinGW-built PEs compiled from `testdata/src/
+//! The fixtures are MinGW-built PEs compiled from `fixtures/src/
 //! mingw_control_flow.c`. Running a foreign OS's binaries is the point of the
 //! emulator; running someone else's samples is not what this test is for.
 //!
@@ -19,7 +19,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 fn testdata(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(name)
 }
 

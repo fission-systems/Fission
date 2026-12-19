@@ -140,10 +140,11 @@ re-decoded once in strict mode (`pipeline/rust_sleigh/pipeline.rs`).
 - **Between groups:** the pipeline stops on cancellation or an exhausted work
   budget (`fission_core::work_budget`, stage `Normalize`).
 - **Invariant checks:** `PREHIR_BUILD_STAGE` before (after the build) and
-  `PREHIR_STAGE` after normalization, both in `orchestrate.rs`.
-  **Gap:** `run_normalize_pipeline` calls `ActionGroup::run`, which runs with
-  `ValidationMode::Off`, so `FISSION_VERIFY_IR=each` does not check normalize
-  passes one by one; only the two boundaries are checked.
+  `PREHIR_STAGE` after normalization, both in `orchestrate.rs`. Under
+  `FISSION_VERIFY_IR=each`, `run_normalize_pipeline` drives the pipeline
+  through `Pipeline::run_with_mode`, so each pass's `PassContract` is checked
+  before and after it; the first violation is recorded without changing the
+  output, and cancellation or an exhausted budget stops between groups.
 
 ### P7 — control-flow structuring
 
@@ -203,7 +204,6 @@ costs the function its output.
 Known gaps, as of this revision:
 - `IrStage::Pcode` is never constructed; P2's output is checked by
   `PcodeFunction::validate`, which reports outside this framework.
-- P6 passes are not checked individually under `VerifyEach` (see P6).
 - These checks are **structural**. They are not semantic evidence; semantic
   equivalence is `fission_cli verify`'s call (ADR 0018, ADR 0021).
 

@@ -322,7 +322,7 @@ fn zero_extension_before_an_arithmetic_shift_is_kept() {
 #[test]
 fn shared_scan_exit_returns_the_pointer_it_found() {
     let (outcome, checked, planned) = ground_truth_at(
-        "../../fission-emulator/testdata/x64_static_printf_malloc.elf",
+        "../../fission-emulator/fixtures/x64_static_printf_malloc.elf",
         0x1006560,
     );
     assert!(

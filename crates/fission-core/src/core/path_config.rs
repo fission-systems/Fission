@@ -152,6 +152,20 @@ fn non_x86_fid_files(processor: &str, is_64bit: bool) -> Option<(&'static str, &
     }
 }
 
+fn collect_function_fpks(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_function_fpks(&path, out);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("fpk") {
+            out.push(path);
+        }
+    }
+}
+
 /// Third-party statically-linked library FID databases, keyed by the DIE
 /// (Detect-It-Easy) `DetectionType::Library` name that should trigger them
 /// (see `get_library_fid_paths`). All three OpenSSL builds are tried since
@@ -183,6 +197,10 @@ pub struct PathConfig {
     pub signatures_base: Option<PathBuf>,
     /// FID database directory (`.fidbf` files, both raw and Java-packed)
     pub fid_dir: Option<PathBuf>,
+    /// Native FunctionDB directory (`databases/functions/.../*.fpk`)
+    pub functions_dir: Option<PathBuf>,
+    /// Native TypeDB directory (`databases/types/.../*.fpk`)
+    pub types_dir: Option<PathBuf>,
     /// Java-packed FID database directory (`.fidb` files, Ghidra original format)
     pub fidb_java_dir: Option<PathBuf>,
     /// GDT (type info) directory
@@ -316,6 +334,47 @@ impl PathConfig {
             })
             .or_else(|| legacy_dir(legacy, FID_SEARCH_DIRS));
 
+        let functions_dir = crate::core::resource_roots::resolve_functions_dir_from_roots(
+            crate::core::resource_roots::explicit_bundle_roots(),
+        )
+        .or_else(|| {
+            workspace_root
+                .as_ref()
+                .map(|root| root.join("databases").join("functions"))
+                .filter(|path| path.is_dir())
+        })
+        .or_else(|| {
+            crate::core::resource_roots::resolve_functions_dir_from_roots(
+                crate::core::resource_roots::ambient_bundle_roots(),
+            )
+        })
+        .or_else(|| {
+            signatures_base
+                .as_ref()
+                .map(|base| base.join("functions"))
+                .filter(|path| path.is_dir())
+        });
+        let types_dir = crate::core::resource_roots::resolve_types_dir_from_roots(
+            crate::core::resource_roots::explicit_bundle_roots(),
+        )
+        .or_else(|| {
+            workspace_root
+                .as_ref()
+                .map(|root| root.join("databases").join("types"))
+                .filter(|path| path.is_dir())
+        })
+        .or_else(|| {
+            crate::core::resource_roots::resolve_types_dir_from_roots(
+                crate::core::resource_roots::ambient_bundle_roots(),
+            )
+        })
+        .or_else(|| {
+            signatures_base
+                .as_ref()
+                .map(|base| base.join("types"))
+                .filter(|path| path.is_dir())
+        });
+
         // Ghidra's Java-packed FID databases now live under `source/`, unshipped:
         // every one has a `.fidbf` sibling, so `find_fid_file` never falls back
         // to them. The search dirs stay for a tree that predates the move.
@@ -354,6 +413,8 @@ impl PathConfig {
             utils_root,
             signatures_base,
             fid_dir,
+            functions_dir,
+            types_dir,
             fidb_java_dir,
             gdt_dir,
             die_dir,
@@ -467,7 +528,7 @@ impl PathConfig {
 
     /// `wdk_signatures.txt` (pipe-separated Windows Driver Kit kernel-mode API
     /// signatures, extracted from angr's vendored WDK prototype JSON via
-    /// `scripts/angr_wdk_extract_signatures.py`), if present.
+    /// `repack_signatures wdk-extract`), if present.
     pub fn get_wdk_signatures_path(&self) -> Option<PathBuf> {
         if let Some(path) = self.signature_table_path("wdk_signatures.txt", "typeinfo/win32") {
             return Some(path);
@@ -614,7 +675,7 @@ impl PathConfig {
 
     /// JSON file under the DLL-ordinal-export-name corpus (e.g.
     /// `x86_ordinals.json`, extracted from RetDec's vendored ordinal tables
-    /// via `scripts/retdec_ordinals_extract.py`).
+    /// via `repack_signatures ordinals-extract`).
     pub fn get_ordinals_json_path(&self, filename: &str) -> Option<PathBuf> {
         if let Some(ref base) = self.signatures_base {
             let path = base.join("ordinals").join(filename);
@@ -633,7 +694,7 @@ impl PathConfig {
     }
 
     /// JSON file under the Rust typeinfo corpus (e.g. `rust_structures.json`,
-    /// extracted from `rust-common.gdt` via `scripts/gdt_extract_structs.py`).
+    /// extracted from `rust-common.gdt` via `repack_signatures gdt-structs`).
     pub fn get_rust_typeinfo_json_path(&self, filename: &str) -> Option<PathBuf> {
         self.get_typeinfo_json_path_in("rust", filename)
     }
@@ -768,6 +829,42 @@ impl PathConfig {
         paths
     }
 
+    /// The IDA FLIRT signature files (`*.sig`) in the user's own signature
+    /// directories (`--signature-path`, `FISSION_SIGNATURE_PATH`). There is no
+    /// bundle copy: Fission ships none, so a `.sig` is only ever the user's.
+    pub fn all_flirt_signature_paths(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        for dir in crate::resource_roots::user_signature_dirs() {
+            for path in Self::flirt_signatures_in_dir(&dir) {
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+        paths
+    }
+
+    /// The `*.sig` files directly in `dir` (extension compared without case),
+    /// sorted so the order never depends on the filesystem.
+    pub(crate) fn flirt_signatures_in_dir(dir: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("sig"))
+            })
+            .collect();
+        paths.sort();
+        paths
+    }
+
     /// The FID databases in one directory: a packed `<stem>.fn.fpk` (named by the
     /// `.fidbf` the loaders expect, which resolves its packed siblings) or a bare
     /// `.fidbf`. Sorted, so the order never depends on the filesystem.
@@ -785,6 +882,27 @@ impl PathConfig {
                 name.ends_with(".fidbf").then(|| dir.join(&name))
             })
             .collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
+    /// Every native FunctionDB FPK under the resolved FunctionDB directory.
+    /// Sorted for deterministic load and error ordering.
+    pub fn all_function_database_paths(&self) -> Vec<PathBuf> {
+        self.all_database_paths_in(self.functions_dir.as_deref())
+    }
+
+    pub fn all_type_database_paths(&self) -> Vec<PathBuf> {
+        self.all_database_paths_in(self.types_dir.as_deref())
+    }
+
+    fn all_database_paths_in(&self, dir: Option<&Path>) -> Vec<PathBuf> {
+        let Some(dir) = dir else {
+            return Vec::new();
+        };
+        let mut paths = Vec::new();
+        collect_function_fpks(dir, &mut paths);
         paths.sort();
         paths.dedup();
         paths
@@ -1309,6 +1427,58 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn function_database_paths_are_discovered_recursively_and_sorted() {
+        let root = fission_util::tempdir::tempdir().unwrap();
+        let functions = root.path().join("databases/functions");
+        let dataset = functions.join("zlib/1.3.1/linux-x86_64-gcc-13.3.0/O2");
+        std::fs::create_dir_all(&dataset).unwrap();
+        std::fs::write(dataset.join("functions.fpk"), b"not-opened").unwrap();
+        std::fs::write(functions.join("notes.txt"), b"ignored").unwrap();
+        let config = PathConfig {
+            utils_root: None,
+            signatures_base: None,
+            fid_dir: None,
+            functions_dir: Some(functions.clone()),
+            types_dir: None,
+            fidb_java_dir: None,
+            gdt_dir: None,
+            die_dir: None,
+            patterns_dir: None,
+            workspace_root: None,
+        };
+        assert_eq!(
+            config.all_function_database_paths(),
+            vec![dataset.join("functions.fpk")]
+        );
+    }
+
+    #[test]
+    fn type_database_paths_are_discovered_recursively_and_sorted() {
+        let root = fission_util::tempdir::tempdir().unwrap();
+        let types = root.path().join("databases/types");
+        let dataset = types.join("zlib/1.3.1/linux-x86_64-gcc-13.3.0/O2");
+        std::fs::create_dir_all(&dataset).unwrap();
+        std::fs::write(dataset.join("types.fpk"), b"not-opened").unwrap();
+        std::fs::write(types.join("notes.txt"), b"ignored").unwrap();
+        let config = PathConfig {
+            utils_root: None,
+            signatures_base: None,
+            fid_dir: None,
+            functions_dir: None,
+            types_dir: Some(types.clone()),
+            fidb_java_dir: None,
+            gdt_dir: None,
+            die_dir: None,
+            patterns_dir: None,
+            workspace_root: None,
+        };
+        assert_eq!(
+            config.all_type_database_paths(),
+            vec![dataset.join("types.fpk")]
+        );
+    }
 
     #[test]
     fn test_path_config_detect() {

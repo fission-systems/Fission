@@ -11,13 +11,15 @@
 //! The constant pool is not mapped. Instead every instruction that carries a
 //! pool index (`invoke*`, `get/put*`, `new`, `ldc*`, ...) gets the referenced
 //! entry, rendered as text, in `relocation_symbols` at the instruction's
-//! address, so a call is named where it is made. The SLEIGH `cpool` operation
-//! the JVM specification uses to read the pool is **not** answered by this
-//! loader: lifting a method still shows the raw index.
+//! address, so a call is named where it is made. The same entries are also
+//! kept as typed `PoolRecord`s (`LoadedBinary::pool_records`), in the file's own
+//! spelling, for whoever resolves the SLEIGH `cpool` operation the JVM
+//! specification uses to read the pool. This loader does not resolve it:
+//! lifting a method still shows the raw index.
 
 use crate::loader::types::{
     ArchitectureDescriptor, BinaryLoadSpec, DataBuffer, FunctionInfo, LoadedBinary,
-    LoadedBinaryBuilder, SectionInfo,
+    LoadedBinaryBuilder, PoolConstant, PoolKind, PoolRecord, PoolSpace, SectionInfo,
 };
 use crate::prelude::*;
 use std::collections::{BTreeMap, HashMap};
@@ -73,11 +75,27 @@ enum Entry {
     Double(f64),
     Class(u16),
     String(u16),
-    Ref { class: u16, name_and_type: u16 },
-    NameAndType { name: u16, descriptor: u16 },
-    MethodHandle { kind: u8, reference: u16 },
+    /// `tag` is 9 (Fieldref), 10 (Methodref) or 11 (InterfaceMethodref).
+    Ref {
+        tag: u8,
+        class: u16,
+        name_and_type: u16,
+    },
+    NameAndType {
+        name: u16,
+        descriptor: u16,
+    },
+    MethodHandle {
+        kind: u8,
+        reference: u16,
+    },
     MethodType(u16),
-    Dynamic { bootstrap: u16, name_and_type: u16 },
+    /// `tag` is 17 (Dynamic) or 18 (InvokeDynamic).
+    Dynamic {
+        tag: u8,
+        bootstrap: u16,
+        name_and_type: u16,
+    },
     Module(u16),
     Package(u16),
 }
@@ -113,6 +131,117 @@ impl Pool {
         }
     }
 
+    /// The entry an instruction's pool operand names, as typed data in the
+    /// file's own spelling (internal names such as `java/io/PrintStream`).
+    /// `None` for entries no instruction can load (`Utf8`, `NameAndType`,
+    /// `Module`, `Package`) and for a reference that does not resolve.
+    ///
+    /// Not kept: a `MethodHandle`'s reference kind and the bootstrap-method
+    /// index of a `Dynamic` / `InvokeDynamic` entry.
+    fn record(&self, index: u16) -> Option<PoolRecord> {
+        let mut record = PoolRecord {
+            space: PoolSpace::ClassFilePool,
+            token: u32::from(index),
+            kind: PoolKind::Class,
+            owner: None,
+            name: None,
+            descriptor: None,
+            value: None,
+        };
+        match self.get(index)? {
+            Entry::Unusable | Entry::Utf8(_) | Entry::NameAndType { .. } => return None,
+            Entry::Module(_) | Entry::Package(_) => return None,
+            Entry::Integer(v) => {
+                record.kind = PoolKind::Integer;
+                record.value = Some(PoolConstant::Int(*v));
+            }
+            Entry::Long(v) => {
+                record.kind = PoolKind::Long;
+                record.value = Some(PoolConstant::Long(*v));
+            }
+            Entry::Float(v) => {
+                record.kind = PoolKind::Float;
+                record.value = Some(PoolConstant::Float(v.to_bits()));
+            }
+            Entry::Double(v) => {
+                record.kind = PoolKind::Double;
+                record.value = Some(PoolConstant::Double(v.to_bits()));
+            }
+            Entry::Class(name) => {
+                record.name = Some(self.utf8(*name)?.to_string());
+            }
+            Entry::String(s) => {
+                let text = self.utf8(*s)?.to_string();
+                record.kind = PoolKind::String;
+                record.value = Some(PoolConstant::String(text));
+            }
+            Entry::Ref {
+                tag,
+                class,
+                name_and_type,
+            } => {
+                let (name, descriptor) = self.name_and_type(*name_and_type)?;
+                record.kind = match tag {
+                    9 => PoolKind::Field,
+                    10 => PoolKind::Method,
+                    _ => PoolKind::InterfaceMethod,
+                };
+                record.owner = Some(self.class_internal_name(*class)?);
+                record.name = Some(name);
+                record.descriptor = Some(descriptor);
+            }
+            Entry::MethodHandle { reference, .. } => {
+                let (owner, name, descriptor) = self.member_ref(*reference)?;
+                record.kind = PoolKind::MethodHandle;
+                record.owner = Some(owner);
+                record.name = Some(name);
+                record.descriptor = Some(descriptor);
+            }
+            Entry::MethodType(d) => {
+                record.kind = PoolKind::MethodType;
+                record.descriptor = Some(self.utf8(*d)?.to_string());
+            }
+            Entry::Dynamic {
+                tag, name_and_type, ..
+            } => {
+                let (name, descriptor) = self.name_and_type(*name_and_type)?;
+                record.kind = if *tag == 17 {
+                    PoolKind::Dynamic
+                } else {
+                    PoolKind::InvokeDynamic
+                };
+                record.name = Some(name);
+                record.descriptor = Some(descriptor);
+            }
+        }
+        Some(record)
+    }
+
+    /// `(owner, name, descriptor)` of a Fieldref / Methodref /
+    /// InterfaceMethodref, and nothing for any other entry: a method handle
+    /// names one of these (JVMS 4.4.8), so a handle that names itself or
+    /// another handle is malformed, not something to follow.
+    fn member_ref(&self, index: u16) -> Option<(String, String, String)> {
+        match self.get(index)? {
+            Entry::Ref {
+                class,
+                name_and_type,
+                ..
+            } => {
+                let (name, descriptor) = self.name_and_type(*name_and_type)?;
+                Some((self.class_internal_name(*class)?, name, descriptor))
+            }
+            _ => None,
+        }
+    }
+
+    fn class_internal_name(&self, index: u16) -> Option<String> {
+        match self.get(index)? {
+            Entry::Class(name) => self.utf8(*name).map(str::to_string),
+            _ => None,
+        }
+    }
+
     /// An entry as one line of text: `pkg.Class.method:(I)V`, `"text"`, `42`.
     fn describe(&self, index: u16) -> Option<String> {
         Some(match self.get(index)? {
@@ -127,6 +256,7 @@ impl Pool {
             Entry::Ref {
                 class,
                 name_and_type,
+                ..
             } => {
                 let (name, descriptor) = self.name_and_type(*name_and_type)?;
                 format!("{}.{name}:{descriptor}", self.class_name(*class)?)
@@ -136,12 +266,17 @@ impl Pool {
                 format!("{name}:{descriptor}")
             }
             Entry::MethodHandle { kind, reference } => {
-                format!("handle{kind}:{}", self.describe(*reference)?)
+                let (owner, name, descriptor) = self.member_ref(*reference)?;
+                format!(
+                    "handle{kind}:{}.{name}:{descriptor}",
+                    owner.replace('/', ".")
+                )
             }
             Entry::MethodType(d) => self.utf8(*d)?.to_string(),
             Entry::Dynamic {
                 bootstrap,
                 name_and_type,
+                ..
             } => {
                 let (name, descriptor) = self.name_and_type(*name_and_type)?;
                 format!("#{bootstrap}.{name}:{descriptor}")
@@ -206,6 +341,7 @@ fn read_pool(c: &mut Cursor<'_>) -> Result<Pool> {
             8 => (Entry::String(c.u16()?), false),
             9..=11 => (
                 Entry::Ref {
+                    tag,
                     class: c.u16()?,
                     name_and_type: c.u16()?,
                 },
@@ -228,6 +364,7 @@ fn read_pool(c: &mut Cursor<'_>) -> Result<Pool> {
             16 => (Entry::MethodType(c.u16()?), false),
             17 | 18 => (
                 Entry::Dynamic {
+                    tag,
                     bootstrap: c.u16()?,
                     name_and_type: c.u16()?,
                 },
@@ -393,6 +530,7 @@ impl JavaClassLoader {
         let mut image: Vec<u8> = Vec::new();
         let mut functions = Vec::new();
         let mut relocation_symbols: HashMap<u64, String> = HashMap::new();
+        let mut pool_records: BTreeMap<u16, PoolRecord> = BTreeMap::new();
         let mut entry_point = CODE_BASE;
         let mut entry_found = false;
         for method in &methods {
@@ -418,6 +556,9 @@ impl JavaClassLoader {
                 if let Some(index) = cp {
                     if let Some(text) = pool.describe(index) {
                         relocation_symbols.insert(address + at as u64, text);
+                    }
+                    if let Some(record) = pool.record(index) {
+                        pool_records.insert(index, record);
                     }
                 }
                 at += len;
@@ -484,6 +625,7 @@ impl JavaClassLoader {
             .add_functions(functions)
             .add_global_symbols(global_symbols.into_iter().collect())
             .add_relocation_symbols(relocation_symbols)
+            .add_pool_records(pool_records.into_values())
             .build()
     }
 }

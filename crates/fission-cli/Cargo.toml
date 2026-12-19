@@ -74,6 +74,7 @@ fission-decompiler = { path = "../fission-decompiler" }
 fission-sleigh = { path = "../fission-sleigh" }
 
 fission-emulator = { path = "../fission-emulator" }
+fission-sym = { path = "../fission-sym" }
 fission-fuzz = { path = "../fission-fuzz", optional = true }
 fission-dir = { path = "../fission-dir" }
 fission-crypto = { path = "../fission-crypto" }
@@ -120,6 +121,12 @@ disabled-strategies = ["quick-install", "compile"]
 
 [package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
 pkg-fmt = "zip"
+
+# The wasm module's op handler, to check its answers against the command's
+# (tests/integration/emu_wasm_parity_cli.rs). A dev-dependency cycle: the
+# module depends on this crate.
+[dev-dependencies]
+fission-wasm = { path = "../fission-wasm" }
 
 [[bench]]
 name = "throughput"

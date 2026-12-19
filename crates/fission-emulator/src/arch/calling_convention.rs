@@ -317,6 +317,8 @@ pub fn win32_stdcall_pop_known(func_name: &str) -> Option<u64> {
 
         // 2 args (8 bytes)
         "GetProcAddress"
+        | "NtGetContextThread"
+        | "GetThreadContext"
         | "GetConsoleMode"
         | "SetConsoleMode"
         | "GetFileSize"
@@ -1321,6 +1323,49 @@ impl CallingConvention for EvmCc {
     }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         n as u64 * 32
+    }
+}
+
+/// JVM bytecode (`JVM.cspec`): parameters are in the `parameterSpace` (the
+/// callee's locals), not in registers; the result is `cat2_return_value`.
+pub struct JvmCc;
+impl CallingConvention for JvmCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["cat2_return_value"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "cat2_return_value"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Dalvik bytecode (`Dalvik_Base.cspec`): parameters are the highest frame
+/// registers (mapped from the `0x100` input block on entry), the result is
+/// `resultregw`.
+pub struct DalvikCc;
+impl CallingConvention for DalvikCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["resultregw"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "resultregw"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
     }
 }
 
@@ -4201,6 +4246,11 @@ mod cspec_parity_tests {
             (ArchInfo::lm32(false), "lm32:LE:32:default"),
             (ArchInfo::lm32(true), "lm32:BE:32:default"),
             (ArchInfo::evm(), "EVM:BE:32:Cancun"),
+            (ArchInfo::jvm(), "JVM:BE:32:default"),
+            (
+                ArchInfo::dalvik("Dalvik:LE:32:default"),
+                "Dalvik:LE:32:default",
+            ),
             (ArchInfo::w65816(), "65816:LE:16:default"),
             (
                 ArchInfo::m6800("MC6800:BE:16:default"),

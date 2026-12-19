@@ -55,6 +55,9 @@ pub(crate) struct PreviewBuilder<'a> {
     /// which definition reaches a given use, so a hit is by construction the
     /// name of that value.
     pub(crate) materialized_output_names: HashMap<(usize, usize, VarnodeKey), String>,
+    /// The name a merged read or a guarded write gave a definition lowered
+    /// after it: `merged_read_name_claim`.
+    pub(crate) merged_read_name_claims: HashMap<MaterializedVarnodeKey, String>,
     pub(crate) block_defs: Vec<HashMap<VarnodeKey, Vec<usize>>>,
     /// Per (use site, storage): the definition the legacy scan settles on,
     /// whether it is the only one reaching the use, and whether a call may
@@ -139,6 +142,9 @@ pub(crate) struct PreviewBuilder<'a> {
     pub(crate) used_param_local_names: HashSet<String>,
     pub(crate) temp_next_id: u32,
     pub(crate) materialized_vns: HashMap<MaterializedVarnodeKey, String>,
+    /// Definitions named by a read that arrived before their statement did (a
+    /// terminator is lowered ahead of its block); the statement keeps the name.
+    pub(crate) early_named_definitions: HashSet<MaterializedVarnodeKey>,
     /// Def-sites currently being expanded by
     /// `try_lower_materialized_output_rhs`. Predecessor-value recovery can
     /// route from a join back through a loop predecessor to the same

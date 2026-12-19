@@ -5,7 +5,7 @@ use std::process::{Command, Output};
 
 fn run(sample: &str, json: bool, args: &[&str]) -> Output {
     let binary = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-emulator/testdata")
+        .join("../fission-emulator/fixtures")
         .join(sample);
     let mut command = Command::new(env!("CARGO_BIN_EXE_fission_cli"));
     command

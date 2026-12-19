@@ -16,6 +16,9 @@ pub(crate) fn collect_target_functions(
             .map(|func| vec![func.clone()])
             .unwrap_or_default();
         let mut selection = select_explicit_functions(functions, cli.include_nonuser_functions);
+        // Keep the requested address distinct from the resolved entry: the
+        // response belongs to the address the caller asked for.
+        selection.requested_addresses = vec![Some(addr); selection.functions.len()];
         // The address asked for, not the function it resolved to: an address
         // in `.rodata` is not made code by a function record that covers it.
         selection.non_executable = non_executable_address(binary, addr).into_iter().collect();
@@ -33,8 +36,13 @@ pub(crate) fn collect_target_functions(
                 .iter()
                 .filter_map(|(address, _)| non_executable_address(binary, *address))
                 .collect();
+            let requested_addresses = requested
+                .iter()
+                .map(|(address, _)| Some(*address))
+                .collect();
             let functions = requested.into_iter().map(|(_, func)| func).collect();
             let mut selection = select_explicit_functions(functions, cli.include_nonuser_functions);
+            selection.requested_addresses = requested_addresses;
             selection.non_executable = non_executable;
             return Ok(selection);
         }
@@ -118,6 +126,7 @@ mod tests {
         )
         .expect("select");
         assert_eq!(by_addr.functions[0].address, 0x1000);
+        assert_eq!(by_addr.requested_addresses, vec![Some(0x1180)]);
         assert_eq!(by_addr.non_executable.len(), 1);
         assert_eq!(by_addr.non_executable[0].address, 0x1180);
 
@@ -138,6 +147,51 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         let by_file = by_file.expect("select");
         assert_eq!(by_file.functions[0].address, 0x1000);
+        assert_eq!(by_file.requested_addresses, by_addr.requested_addresses);
         assert_eq!(by_file.non_executable, by_addr.non_executable);
+    }
+
+    /// Every line of `--addresses-file` keeps its own request identity, even
+    /// when several lines resolve to the same canonical function entry.
+    #[test]
+    fn duplicate_address_file_lines_keep_one_identity_per_request() {
+        use fission_loader::loader::FunctionInfo;
+        let binary = LoadedBinaryBuilder::new("test.bin".into(), DataBuffer::Heap(vec![0; 0x100]))
+            .format("ELF")
+            .is_64bit(true)
+            .add_function(FunctionInfo {
+                name: "one".to_string(),
+                address: 0x1000,
+                size: 0x20,
+                ..Default::default()
+            })
+            .build()
+            .expect("build test binary");
+        let file = std::env::temp_dir().join(format!(
+            "fission-duplicate-addrs-{}-{}.txt",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::write(&file, "0x1004\n0x1000\n0x1004\n").expect("write addresses");
+        let cli = OneShotArgs {
+            decomp_all: true,
+            addresses_file: Some(file.clone()),
+            ..OneShotArgs::default()
+        };
+        let selection = collect_target_functions(&cli, &binary).expect("select");
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(selection.functions.len(), 3);
+        assert_eq!(
+            selection
+                .functions
+                .iter()
+                .map(|func| func.address)
+                .collect::<Vec<_>>(),
+            vec![0x1000, 0x1000, 0x1000]
+        );
+        assert_eq!(
+            selection.requested_addresses,
+            vec![Some(0x1004), Some(0x1000), Some(0x1004)]
+        );
     }
 }

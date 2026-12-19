@@ -21,8 +21,7 @@ use crate::pcode::page_map::{MmapPlacementError, PAGE_SIZE, guest_addr_span, pag
 use anyhow::Result;
 
 fn ram_write(emu: &mut Emulator, addr: u64, data: &[u8]) -> Result<()> {
-    let ram = emu.state.ram_space();
-    emu.state.write_space(ram, addr, data)
+    emu.hle_write(addr, data)
 }
 
 /// Lay `stat` out the way the `stat`-family syscall in progress reports it
@@ -188,7 +187,6 @@ pub(crate) fn read_to_guest(emu: &mut Emulator, fd: u64, buf: u64, count: u64) -
         return -EFAULT;
     }
 
-    let ram = emu.state.ram_space();
     let mut committed = 0usize;
 
     match source {
@@ -202,14 +200,22 @@ pub(crate) fn read_to_guest(emu: &mut Emulator, fd: u64, buf: u64, count: u64) -
                 if guest_addr_span(dst, is_64bit) < want as u64 {
                     break;
                 }
-                let Ok(chunk) = emu.vfs.peek_read(fd, want) else {
+                // Owned: the write below needs the whole emulator.
+                let Ok(mut chunk) = emu.vfs.peek_read(fd, want).map(<[u8]>::to_vec) else {
                     break;
                 };
                 if chunk.is_empty() {
                     break;
                 }
+                for (i, byte) in chunk.iter_mut().enumerate() {
+                    if let Some(override_byte) =
+                        emu.symbolic_input_override(dst.wrapping_add(i as u64))
+                    {
+                        *byte = override_byte;
+                    }
+                }
                 let chunk_len = chunk.len();
-                if emu.state.write_space(ram, dst, chunk).is_err() {
+                if emu.hle_write(dst, &chunk).is_err() {
                     break;
                 }
                 let _ = emu.vfs.commit_read(fd, chunk_len, false);
@@ -239,14 +245,22 @@ pub(crate) fn read_to_guest(emu: &mut Emulator, fd: u64, buf: u64, count: u64) -
                 if guest_addr_span(dst, is_64bit) < want as u64 {
                     break;
                 }
-                let Some(chunk) = emu
+                let Some(mut chunk) = emu
                     .stdin_buffer
                     .as_deref()
                     .and_then(|b| b.get(committed..committed + want))
+                    .map(<[u8]>::to_vec)
                 else {
                     break;
                 };
-                if emu.state.write_space(ram, dst, chunk).is_err() {
+                for (i, byte) in chunk.iter_mut().enumerate() {
+                    if let Some(override_byte) =
+                        emu.symbolic_input_override(dst.wrapping_add(i as u64))
+                    {
+                        *byte = override_byte;
+                    }
+                }
+                if emu.hle_write(dst, &chunk).is_err() {
                     break;
                 }
                 committed += want;
@@ -273,7 +287,13 @@ pub(crate) fn read_to_guest(emu: &mut Emulator, fd: u64, buf: u64, count: u64) -
             if n == 0 {
                 return 0;
             }
-            if emu.state.write_space(ram, buf, &tmp[..n]).is_err() {
+            for (i, byte) in tmp[..n].iter_mut().enumerate() {
+                if let Some(override_byte) = emu.symbolic_input_override(buf.wrapping_add(i as u64))
+                {
+                    *byte = override_byte;
+                }
+            }
+            if emu.hle_write(buf, &tmp[..n]).is_err() {
                 // Unreachable while `writable_len` holds, but the host has
                 // already given these bytes up: keep them for the next read
                 // rather than lose them.
