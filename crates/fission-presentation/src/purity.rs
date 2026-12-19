@@ -127,3 +127,187 @@ pub(super) fn stmt_clobbers_memory(stmt: &HirStmt, globals: &HashSet<String>) ->
         _ => true,
     }
 }
+
+/// Whether `name` is one the builder mints for a stack slot.
+///
+/// The origin alone is not enough by the time presentation runs: a binding
+/// pruned by a name-based liveness pass and then put back by
+/// `rescue_undeclared_bindings` comes back as `Temp`, losing the one field
+/// that said it was a frame slot. `local_2` -- the second half of a six-byte
+/// string `main` passes to two callees -- arrives here exactly that way. The
+/// prefixes are the same ones `partition.rs` and `slots.rs` already key on.
+pub(super) fn name_is_stack_slot(name: &str) -> bool {
+    name.starts_with("local_")
+        || name.starts_with("stack_")
+        || name.starts_with("home_")
+        || name.starts_with("arg_out_")
+        || name.starts_with("ret_scaffold_")
+}
+
+/// Names whose writes are observable memory: file-scope globals, stack-backed
+/// locals, and locals whose address is taken anywhere in the function.
+///
+/// Seed folding and select-join cleanup must not erase a write to one of
+/// these or move a read across one: a store is an effect, and a pointer (or
+/// callee) can observe it even when the name itself is not read back.
+pub(super) fn protected_store_targets(
+    func: &HirFunction,
+    globals: &HashSet<String>,
+) -> HashSet<String> {
+    let mut protected = globals.clone();
+    for binding in &func.locals {
+        if matches!(
+            binding.origin,
+            Some(
+                NirBindingOrigin::StackOffset(_)
+                    | NirBindingOrigin::DerivedFromStackOffset(_)
+                    | NirBindingOrigin::HomeSlot(_)
+                    | NirBindingOrigin::OutgoingArgSlot(_)
+            )
+        ) || name_is_stack_slot(&binding.name)
+        {
+            protected.insert(binding.name.clone());
+        }
+        if let Some(initializer) = &binding.initializer {
+            collect_address_taken_in_expr(initializer, &mut protected);
+        }
+    }
+    for binding in &func.params {
+        if let Some(initializer) = &binding.initializer {
+            collect_address_taken_in_expr(initializer, &mut protected);
+        }
+    }
+    for stmt in &func.body {
+        collect_address_taken_in_stmt(stmt, &mut protected);
+    }
+    protected
+}
+
+fn collect_address_taken_in_stmt(stmt: &HirStmt, out: &mut HashSet<String>) {
+    match stmt {
+        HirStmt::Assign { lhs, rhs, .. } => {
+            collect_address_taken_in_lvalue(lhs, out);
+            collect_address_taken_in_expr(rhs, out);
+        }
+        HirStmt::Expr(e, _) | HirStmt::Return(Some(e), _) | HirStmt::VaStart { va_list: e, .. } => {
+            collect_address_taken_in_expr(e, out);
+        }
+        HirStmt::Return(None, _)
+        | HirStmt::Label(_)
+        | HirStmt::Goto(_)
+        | HirStmt::Break
+        | HirStmt::Continue => {}
+        HirStmt::Block(body) => {
+            for s in body {
+                collect_address_taken_in_stmt(s, out);
+            }
+        }
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
+            collect_address_taken_in_expr(cond, out);
+            for s in body {
+                collect_address_taken_in_stmt(s, out);
+            }
+        }
+        HirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            collect_address_taken_in_expr(cond, out);
+            for s in then_body {
+                collect_address_taken_in_stmt(s, out);
+            }
+            for s in else_body {
+                collect_address_taken_in_stmt(s, out);
+            }
+        }
+        HirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            if let Some(s) = init {
+                collect_address_taken_in_stmt(s, out);
+            }
+            if let Some(c) = cond {
+                collect_address_taken_in_expr(c, out);
+            }
+            if let Some(s) = update {
+                collect_address_taken_in_stmt(s, out);
+            }
+            for s in body {
+                collect_address_taken_in_stmt(s, out);
+            }
+        }
+        HirStmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            collect_address_taken_in_expr(expr, out);
+            for case in cases {
+                for s in &case.body {
+                    collect_address_taken_in_stmt(s, out);
+                }
+            }
+            for s in default {
+                collect_address_taken_in_stmt(s, out);
+            }
+        }
+    }
+}
+
+fn collect_address_taken_in_lvalue(lhs: &HirLValue, out: &mut HashSet<String>) {
+    match lhs {
+        HirLValue::Var(_) => {}
+        HirLValue::Deref { ptr, .. } => collect_address_taken_in_expr(ptr, out),
+        HirLValue::Index { base, index, .. } => {
+            collect_address_taken_in_expr(base, out);
+            collect_address_taken_in_expr(index, out);
+        }
+        HirLValue::FieldAccess { base, .. } => collect_address_taken_in_expr(base, out),
+    }
+}
+
+fn collect_address_taken_in_expr(expr: &HirExpr, out: &mut HashSet<String>) {
+    match expr {
+        HirExpr::AddressOfLocal(name) => {
+            out.insert(name.clone());
+        }
+        HirExpr::Var(_) | HirExpr::AddressOfGlobal(_) | HirExpr::Const(_, _) => {}
+        HirExpr::Cast { expr, .. } | HirExpr::Unary { expr, .. } => {
+            collect_address_taken_in_expr(expr, out);
+        }
+        HirExpr::Binary { lhs, rhs, .. } => {
+            collect_address_taken_in_expr(lhs, out);
+            collect_address_taken_in_expr(rhs, out);
+        }
+        HirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            collect_address_taken_in_expr(cond, out);
+            collect_address_taken_in_expr(then_expr, out);
+            collect_address_taken_in_expr(else_expr, out);
+        }
+        HirExpr::Call { args, .. } => {
+            for arg in args {
+                collect_address_taken_in_expr(arg, out);
+            }
+        }
+        HirExpr::Load { ptr, .. }
+        | HirExpr::PtrOffset { base: ptr, .. }
+        | HirExpr::FieldAccess { base: ptr, .. }
+        | HirExpr::AggregateCopy { src: ptr, .. } => collect_address_taken_in_expr(ptr, out),
+        HirExpr::Index { base, index, .. } => {
+            collect_address_taken_in_expr(base, out);
+            collect_address_taken_in_expr(index, out);
+        }
+    }
+}
