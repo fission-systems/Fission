@@ -160,11 +160,6 @@ pub(super) fn checked_handle_index(handle_index: i64, role: &str) -> Result<usiz
         .map_err(|_| anyhow!("{role} handle index {handle_index} does not fit usize"))
 }
 
-pub(super) fn build_operand_section_index(operand_index: usize) -> Result<i32> {
-    i32::try_from(operand_index)
-        .map_err(|_| anyhow!("BUILD operand index {operand_index} exceeds i32"))
-}
-
 pub(super) fn exported_build_handle_key(operand_index: usize) -> Result<i64> {
     let index = i64::try_from(operand_index)
         .map_err(|_| anyhow!("BUILD operand index {operand_index} exceeds i64"))?;
@@ -177,8 +172,8 @@ pub(super) fn exported_build_handle_key(operand_index: usize) -> Result<i64> {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_operand_section_index, checked_handle_index, exported_build_handle_key,
-        i64_to_u64_bits, nonnegative_handle_index, u64_to_i64_bits,
+        checked_handle_index, exported_build_handle_key, i64_to_u64_bits, nonnegative_handle_index,
+        u64_to_i64_bits,
     };
 
     #[test]
@@ -187,9 +182,6 @@ mod tests {
         assert!(checked_handle_index(-1, "test").is_err());
         assert_eq!(nonnegative_handle_index(3), Some(3));
         assert_eq!(nonnegative_handle_index(-1), None);
-
-        assert_eq!(build_operand_section_index(7).unwrap(), 7);
-        assert!(build_operand_section_index(i32::MAX as usize + 1).is_err());
 
         assert_eq!(exported_build_handle_key(0).unwrap(), -1);
         assert_eq!(exported_build_handle_key(2).unwrap(), -3);

@@ -380,6 +380,11 @@ pub struct Emulator {
     /// compiled before the breakpoint existed runs straight through it.
     /// Use [`Self::set_breakpoint`] / [`Self::clear_breakpoint`].
     breakpoints: std::collections::BTreeSet<u64>,
+    /// Call sites intercepted only when their instruction's p-code reaches the
+    /// `CALL` op, after parallel-prefix work earlier in the same instruction.
+    pub(crate) prefix_call_sites: std::collections::BTreeSet<u64>,
+    /// Set when the interpreter stopped just before such a call op.
+    pub(crate) pending_prefix_call_stop: Option<u64>,
     /// Bounded static postdominator proofs used to end control-taint scopes.
     control_reconvergence_cache: std::collections::HashMap<(u64, u64, u64), Option<u64>>,
 
@@ -411,6 +416,15 @@ pub struct Emulator {
     /// ARM has an encoding for nearly every 32-bit word -- so the emulator
     /// executed plausible nonsense instead.
     pub(crate) decode_context: Option<fission_sleigh::runtime::PackedContextOverride>,
+    /// Decode-time `globalset` context overrides queued for target addresses
+    /// (for example Blackfin LSETUP's `lpend = 1` at the loop end).
+    pub(crate) context_commit_overrides:
+        std::collections::BTreeMap<u64, fission_sleigh::runtime::PackedContextOverride>,
+    /// Flowing SLEIGH context bits active at the current `pc` after the last
+    /// executed instruction. Explicit target commits live in
+    /// `context_commit_overrides`; this carries inherited flow across a
+    /// translation-block boundary, a single step, or a cached-block entry.
+    pub(crate) flowing_context: Option<fission_sleigh::runtime::PackedContextOverride>,
     /// ARMv7-M system registers. See [`crate::arch::cortex_m`]; inert on every
     /// other architecture, because nothing reaches for them.
     pub cortex_m: crate::arch::cortex_m::CortexMState,
@@ -588,6 +602,41 @@ pub(crate) struct TaintOpSnapshot {
     loaded_bytes: Vec<Option<u32>>,
 }
 
+fn merge_decode_context(
+    base: Option<fission_sleigh::runtime::PackedContextOverride>,
+    pending: Option<fission_sleigh::runtime::PackedContextOverride>,
+) -> Option<fission_sleigh::runtime::PackedContextOverride> {
+    match (base, pending) {
+        (Some(base), Some(pending)) => Some(base.merge_override(pending)),
+        (Some(base), None) => Some(base),
+        (None, Some(pending)) => Some(pending),
+        (None, None) => None,
+    }
+}
+
+fn effective_decode_context(
+    base: Option<fission_sleigh::runtime::PackedContextOverride>,
+    flowing: &mut Option<fission_sleigh::runtime::PackedContextOverride>,
+    pending_at_current: Option<fission_sleigh::runtime::PackedContextOverride>,
+    flow_masks: &[u32],
+) -> Option<fission_sleigh::runtime::PackedContextOverride> {
+    if let Some(pending_flow) = pending_at_current.and_then(|p| p.retain_flow_mask(flow_masks)) {
+        *flowing = merge_decode_context(*flowing, Some(pending_flow));
+    }
+    merge_decode_context(merge_decode_context(base, *flowing), pending_at_current)
+}
+
+/// A decoded translation block plus the flowing context after each
+/// instruction, in the same order as `insns`. The interpreter publishes the
+/// entry for the instruction it actually finishes on, so a page boundary,
+/// breakpoint, watchpoint, budget slice, or single step carries the same bits
+/// as an uninterrupted block.
+pub(crate) struct CollectedTranslationBlock {
+    pub(crate) insns: Vec<crate::block::GuestInsn>,
+    pub(crate) flowing_after: Vec<Option<fission_sleigh::runtime::PackedContextOverride>>,
+    pub(crate) entry_context: Option<fission_sleigh::runtime::PackedContextOverride>,
+}
+
 impl TaintOpSnapshot {
     /// Whether any input past the first (for `CALLOTHER`, the userop id) carried taint.
     pub(crate) fn any_argument_tainted(&self) -> bool {
@@ -596,6 +645,19 @@ impl TaintOpSnapshot {
 }
 
 impl Emulator {
+    /// The effective decode context at `address` under the current runtime
+    /// state: the image/ISA base override, the flowing context from the
+    /// previous executed instruction, and any address-targeted globalset.
+    fn decode_context_at(
+        &self,
+        address: u64,
+    ) -> Option<fission_sleigh::runtime::PackedContextOverride> {
+        let pending = self.context_commit_overrides.get(&address).copied();
+        merge_decode_context(
+            merge_decode_context(self.decode_context, self.flowing_context),
+            pending,
+        )
+    }
     /// Construct an emulator for the given binary.
     ///
     /// `arch` and `os` are chosen by the caller (typically the CLI / sandbox
@@ -811,6 +873,8 @@ impl Emulator {
             current_insn_pc: 0,
             current_insn_len: 0,
             breakpoints: std::collections::BTreeSet::new(),
+            prefix_call_sites: std::collections::BTreeSet::new(),
+            pending_prefix_call_stop: None,
             control_reconvergence_cache: std::collections::HashMap::new(),
             halt_requested: false,
             strict_hle: false,
@@ -818,6 +882,8 @@ impl Emulator {
             task_switch_requested: false,
             magic_range,
             decode_context,
+            context_commit_overrides: std::collections::BTreeMap::new(),
+            flowing_context: None,
             cortex_m: crate::arch::cortex_m::CortexMState::at_reset(),
             image_info: None,
             pe_image_info: None,
@@ -2164,6 +2230,12 @@ impl Emulator {
     }
 
     /// Set or clear the optional allowlist of guest code addresses permitted during a run.
+    /// Call sites whose stub breakpoint is deferred until the instruction's
+    /// p-code reaches its `CALL` op (parallel packet prefix work runs first).
+    pub fn set_prefix_call_sites(&mut self, sites: std::collections::BTreeSet<u64>) {
+        self.prefix_call_sites = sites;
+    }
+
     pub fn set_allowed_code_pcs(&mut self, allowed: Option<Arc<std::collections::BTreeSet<u64>>>) {
         self.allowed_code_pcs = allowed
             .filter(|allowed| !allowed.is_empty())
@@ -2806,8 +2878,9 @@ impl Emulator {
     /// is the same answer on every architecture -- and it is what "step over"
     /// needs in order to know whether there is anything to step over.
     pub fn instruction_at_pc(&mut self) -> Result<InstructionShape> {
-        let insns = self.collect_translation_block()?;
-        let first = insns
+        let collected = self.collect_translation_block()?;
+        let first = collected
+            .insns
             .first()
             .ok_or_else(|| anyhow::anyhow!("no instruction at 0x{:X}", self.pc))?;
         let is_call = first.ops.iter().any(|op| {
@@ -4464,14 +4537,23 @@ impl Emulator {
     ///
     /// `pub(crate)`: the single-step and budget-tail paths run slices of the
     /// same `GuestInsn` sequence rather than deciding where a block ends.
-    pub(crate) fn collect_translation_block(&mut self) -> Result<Vec<crate::block::GuestInsn>> {
+    pub(crate) fn collect_translation_block(&mut self) -> Result<CollectedTranslationBlock> {
         use crate::block::GuestInsn;
         use fission_pcode_ir::ir::PcodeOpcode;
 
         let mut out = Vec::new();
+        let mut flowing_after = Vec::new();
+        let mut crossbuild_contexts: std::collections::BTreeMap<
+            u64,
+            fission_sleigh::runtime::PackedContextOverride,
+        > = std::collections::BTreeMap::new();
         let mut cur = self.pc;
         let page = cur & !0xFFF;
         let ram = self.state.ram_space();
+        let flow_masks = self.sleigh.flowing_context_masks().to_vec();
+        let entry_context = self.decode_context_at(self.pc);
+        let mut flowing_override: Option<fission_sleigh::runtime::PackedContextOverride> =
+            self.flowing_context;
 
         for _ in 0..MAX_TB_INSNS {
             if (cur & !0xFFF) != page {
@@ -4498,10 +4580,79 @@ impl Emulator {
                 .read_space(ram, cur, 16)
                 .map_err(|_| anyhow::anyhow!("Failed to fetch instruction bytes at 0x{:X}", cur))?;
 
-            let (pcode_ops, inst_len, details) = self
+            let pending = self.context_commit_overrides.get(&cur).copied();
+            let decode_context = effective_decode_context(
+                self.decode_context,
+                &mut flowing_override,
+                pending,
+                &flow_masks,
+            );
+            let decode_error = |error: anyhow::Error| {
+                anyhow::anyhow!("Decode/lift failed at 0x{:X}: {:#}", cur, error)
+            };
+            crossbuild_contexts.insert(cur, decode_context.unwrap_or_default());
+            let (pcode_ops, inst_len, details) = match self
                 .sleigh
-                .decode_and_lift_with_context_override(&bytes_vec, cur, self.decode_context)
-                .map_err(|e| anyhow::anyhow!("Decode/lift failed at 0x{:X}: {:#}", cur, e))?;
+                .decode_and_lift_with_context_override(&bytes_vec, cur, decode_context)
+            {
+                Ok(decoded) => decoded,
+                Err(first_error) => {
+                    // A CROSSBUILD decode may read words earlier in the same
+                    // instruction packet (Hexagon). Retry with a window that
+                    // includes the preceding bytes of the current page; if
+                    // that cannot help, keep the original decode error.
+                    let page_base = cur & !0xFFF;
+                    if cur == page_base {
+                        return Err(decode_error(first_error));
+                    }
+                    let window_base = cur.saturating_sub(16).max(page_base);
+                    let retry = (|| -> Result<_> {
+                        let window_len = usize::try_from(cur - window_base + 16)
+                            .map_err(|_| anyhow::anyhow!("decode window length overflow"))?;
+                        let window = self.state.read_space(ram, window_base, window_len)?;
+                        let instruction_offset = usize::try_from(cur - window_base)
+                            .map_err(|_| anyhow::anyhow!("decode instruction offset overflow"))?;
+                        self.sleigh.decode_and_lift_in_window_with_context_history(
+                            &window[instruction_offset..],
+                            cur,
+                            &window,
+                            window_base,
+                            decode_context,
+                            &crossbuild_contexts,
+                        )
+                    })();
+                    match retry {
+                        Ok(decoded) => decoded,
+                        Err(_) => return Err(decode_error(first_error)),
+                    }
+                }
+            };
+
+            let mut queued_commit = false;
+            for &(target_addr, word_index, mask, value) in &details.pending_context_commits {
+                let flow_word = flow_masks.get(word_index as usize).copied().unwrap_or(0);
+                let flow_mask = mask & flow_word;
+                if target_addr == cur && flow_mask != 0 {
+                    let entry = flowing_override.get_or_insert_with(
+                        fission_sleigh::runtime::PackedContextOverride::default,
+                    );
+                    entry.merge_commit_word(word_index, flow_mask, value)?;
+                } else {
+                    let entry = self
+                        .context_commit_overrides
+                        .entry(target_addr)
+                        .or_default();
+                    let old_entry = *entry;
+                    entry.merge_commit_word(word_index, mask, value)?;
+                    if *entry != old_entry {
+                        queued_commit = true;
+                    }
+                }
+            }
+            if queued_commit {
+                // A block decoded earlier at the target lacks this context.
+                self.block_cache.flush_all();
+            }
 
             let table = std::sync::Arc::as_ptr(&details.userops) as usize;
             if table != self.registered_userops {
@@ -4560,6 +4711,7 @@ impl Emulator {
                 len,
                 ops: pcode_ops,
             });
+            flowing_after.push(flowing_override);
             cur = cur.wrapping_add(len as u64);
             if terminates || touches_memory {
                 break;
@@ -4569,7 +4721,12 @@ impl Emulator {
         if out.is_empty() {
             anyhow::bail!("TB collection produced no instructions at 0x{:X}", self.pc);
         }
-        Ok(out)
+        debug_assert_eq!(out.len(), flowing_after.len());
+        Ok(CollectedTranslationBlock {
+            insns: out,
+            flowing_after,
+            entry_context,
+        })
     }
 
     pub fn run_instruction(&mut self) -> Result<bool> {
@@ -4593,8 +4750,12 @@ impl Emulator {
             if let Some(fault) = self.fetch_fault() {
                 return self.deliver_fetch_fault(fault);
             }
-            let insns = self.collect_translation_block()?;
-            return self.run_block_interpreted(&insns[..1]);
+            let block = self.collect_translation_block()?;
+            return self.run_block_interpreted(
+                &block.insns[..1],
+                &block.flowing_after[..1],
+                block.entry_context,
+            );
         }
 
         // An instruction budget means exactly that many instructions. A block
@@ -4610,7 +4771,7 @@ impl Emulator {
                 if let Some(fault) = self.fetch_fault() {
                     return self.deliver_fetch_fault(fault);
                 }
-                let insns = self.collect_translation_block().map_err(|e| {
+                let block = self.collect_translation_block().map_err(|e| {
                     self.metrics.decode_errors += 1;
                     self.trace.push(TraceEntry::DecodeError {
                         pc: self.pc,
@@ -4618,8 +4779,12 @@ impl Emulator {
                     });
                     e
                 })?;
-                let take = (remaining as usize).clamp(1, insns.len());
-                return self.run_block_interpreted(&insns[..take]);
+                let take = (remaining as usize).clamp(1, block.insns.len());
+                return self.run_block_interpreted(
+                    &block.insns[..take],
+                    &block.flowing_after[..take],
+                    block.entry_context,
+                );
             }
         }
 
@@ -4628,7 +4793,12 @@ impl Emulator {
         //   1. Cache hit  → interpret the decoded block.
         //   2. Cache miss → decode the block, cache it, interpret it.
 
-        if let Some(block) = self.block_cache.lookup(self.pc) {
+        let entry_context = self.decode_context_at(self.pc);
+        if let Some(block) = self
+            .block_cache
+            .lookup(self.pc)
+            .filter(|block| block.entry_context() == entry_context)
+        {
             if block.self_loop && self.skip_self_loop() {
                 return Ok(!self.halt_requested);
             }
@@ -4648,7 +4818,7 @@ impl Emulator {
         if let Some(fault) = self.fetch_fault() {
             return self.deliver_fetch_fault(fault);
         }
-        let insns = self.collect_translation_block().map_err(|e| {
+        let collected = self.collect_translation_block().map_err(|e| {
             self.metrics.decode_errors += 1;
             self.trace.push(TraceEntry::DecodeError {
                 pc: self.pc,
@@ -4656,7 +4826,11 @@ impl Emulator {
             });
             e
         })?;
-
+        let CollectedTranslationBlock {
+            insns,
+            flowing_after,
+            entry_context,
+        } = collected;
         let start_pc = insns[0].pc;
         let code_revision = if !self.observers.is_empty() {
             let shape: Vec<(u64, u32)> = insns.iter().map(|i| (i.pc, i.len)).collect();
@@ -4668,8 +4842,10 @@ impl Emulator {
         };
 
         self.active_block_revision = code_revision;
-        let block = std::sync::Arc::new(crate::interp::PreparedBlock::new(
+        let block = std::sync::Arc::new(crate::interp::PreparedBlock::new_with_flow(
             insns,
+            flowing_after,
+            entry_context,
             self.state.register_space(),
             self.state.unique_space(),
         )?);
@@ -4730,9 +4906,16 @@ impl Emulator {
 
     /// Interpret one block and settle `pc`, matching `run_instruction`'s
     /// contract: `Ok(false)` means the run should stop.
-    fn run_block_interpreted(&mut self, insns: &[crate::block::GuestInsn]) -> Result<bool> {
-        let block = crate::interp::PreparedBlock::new(
+    fn run_block_interpreted(
+        &mut self,
+        insns: &[crate::block::GuestInsn],
+        flowing_after: &[Option<fission_sleigh::runtime::PackedContextOverride>],
+        entry_context: Option<fission_sleigh::runtime::PackedContextOverride>,
+    ) -> Result<bool> {
+        let block = crate::interp::PreparedBlock::new_with_flow(
             insns.to_vec(),
+            flowing_after.to_vec(),
+            entry_context,
             self.state.register_space(),
             self.state.unique_space(),
         )?;
@@ -4754,7 +4937,11 @@ impl Emulator {
                 self.active_block_revision = Some(rev);
             }
         }
-        let exit = match self.interpret_prepared_block(block) {
+        let exit_result = self.interpret_prepared_block(block);
+        if let Some(flowing) = block.flowing_after_pc(self.current_instruction_pc()) {
+            self.flowing_context = flowing;
+        }
+        let exit = match exit_result {
             Ok(exit) => exit,
             Err(error) => {
                 self.finish_block_observation(true);
@@ -4781,6 +4968,11 @@ impl Emulator {
             InterpExit::Branch(pc) | InterpExit::FallThrough(pc) => {
                 self.pc = pc_override.unwrap_or(pc);
                 Ok(!self.halt_requested)
+            }
+            InterpExit::PrefixCall(site) => {
+                self.pc = site;
+                self.pending_prefix_call_stop = Some(site);
+                Ok(false)
             }
             InterpExit::Halt => {
                 // Leave `pc` just past the instruction that halted. It used to
@@ -4893,6 +5085,7 @@ impl Emulator {
                 && !self.ttd_replaying
                 && !self.seek_is_settling()
                 && self.is_breakpoint(self.pc)
+                && !self.prefix_call_sites.contains(&self.pc)
             {
                 break RunOutcome::HitBreakpoint(self.pc);
             }
@@ -5049,6 +5242,9 @@ impl Emulator {
             }
 
             if !self.run_instruction()? {
+                if let Some(site) = self.pending_prefix_call_stop.take() {
+                    break RunOutcome::HitBreakpoint(site);
+                }
                 // `run_instruction` returns `Ok(!self.halt_requested)`
                 // (see its doc), so `Ok(false)` means EITHER a genuine
                 // execution failure OR a clean halt set *during* this call --
@@ -5881,6 +6077,37 @@ mod tests {
         emu.record_ttd_snapshot();
         emu.ttd_seek(step).expect("seek back");
         assert_eq!(emu.decode_context, early);
+    }
+
+    /// Decode-time context state is part of the guest runtime: a rewind must
+    /// restore both flowing context and address-targeted globalset overrides,
+    /// or replay decodes under a context a straight run never had.
+    #[test]
+    fn a_seek_restores_flowing_context_and_context_commits() {
+        use fission_sleigh::runtime::PackedContextOverride;
+        let early_flow = Some(PackedContextOverride::new(0x11, 0xff));
+        let late_flow = Some(PackedContextOverride::new(0x22, 0xff));
+        let early_commit = PackedContextOverride::new(0x44, 0x0f);
+        let mut early_commits = std::collections::BTreeMap::new();
+        early_commits.insert(0x2000, early_commit);
+
+        let mut emu = hand_recorded_emulator();
+        emu.step_instruction().expect("step");
+        let genuine_flow = emu.flowing_context;
+        let genuine_commits = emu.context_commit_overrides.clone();
+        emu.flowing_context = early_flow;
+        emu.context_commit_overrides = early_commits.clone();
+        emu.ttd_commit_hand_change();
+        let step = emu.inst_count;
+        emu.flowing_context = genuine_flow;
+        emu.context_commit_overrides = genuine_commits;
+        emu.step_instruction().expect("step");
+        emu.flowing_context = late_flow;
+        emu.context_commit_overrides.insert(0x3000, early_commit);
+        emu.record_ttd_snapshot();
+        emu.ttd_seek(step).expect("seek back");
+        assert_eq!(emu.flowing_context, early_flow);
+        assert_eq!(emu.context_commit_overrides, early_commits);
     }
 
     /// Measurement, not a gate: bytes retained for a guest that writes

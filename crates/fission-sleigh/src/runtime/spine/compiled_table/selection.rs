@@ -126,10 +126,12 @@ impl DecisionProbeEvaluator for CompiledDecisionProbeEvaluator<'_, '_> {
                     .cursor
                     .checked_add(usize::from(offset))
                     .ok_or_else(|| anyhow!("instruction byte probe cursor overflow"))?;
-                let byte = self
-                    .ctx
-                    .read_byte(absolute)
-                    .ok_or_else(|| anyhow!("missing instruction byte probe at offset {offset}"))?;
+                // A decision probe can inspect bytes past the end of a
+                // shorter instruction (SLEIGH's decision tree assumes a
+                // max-length instruction window). A missing byte reads as
+                // zero; the terminal leaf pattern check still rejects any
+                // constructor whose own bytes are not present.
+                let byte = self.ctx.read_byte(absolute).unwrap_or(0);
                 smallvec::smallvec![(byte & mask) >> shift]
             }
             CompiledDecisionProbe::ContextBitSlice {
@@ -171,9 +173,12 @@ impl DecisionProbeEvaluator for CompiledDecisionProbeEvaluator<'_, '_> {
                     let absolute = start
                         .checked_add(i)
                         .ok_or_else(|| anyhow!("instruction bit probe range overflow"))?;
-                    let byte = self.ctx.read_byte(absolute).ok_or_else(|| {
-                        anyhow!("instruction bit read out of range at bit {start_bit}")
-                    })?;
+                    // Ghidra's SLA decision tree probes a fixed maximum-width
+                    // instruction window. Reading a byte past the supplied
+                    // slice means the candidate ends before this probe field,
+                    // so zero-fill it; the terminal pattern check still
+                    // enforces that the selected constructor's bytes exist.
+                    let byte = self.ctx.read_byte(absolute).unwrap_or(0);
                     word = append_decision_probe_byte(word, byte)?;
                 }
                 let shift = (8 * byte_cnt_u32)
