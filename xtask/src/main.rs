@@ -21,6 +21,7 @@
 mod bench;
 mod cleanup;
 mod delivery;
+mod formal;
 mod json;
 mod preflight;
 mod remote;
@@ -38,6 +39,7 @@ usage: cargo xtask preflight [--fast] [--full] [--debug | --release] [--base REF
                           [--] <cargo arguments...>
        cargo xtask semantic-fuzz <run|reproduce|minimize|report|self-test> [...]
        cargo xtask bench [--list] [-p PACKAGE] [--profile PROFILE] [--repeat N] [--jobs N] [--out DIR]
+       cargo xtask formal <check|prove|conformance|audit|coverage|impact|report> [...]
        cargo xtask deps [-p PACKAGE]
        cargo xtask audit [--strict]
        cargo xtask stats
@@ -101,6 +103,9 @@ bench:
 Run workspace microbenchmarks and collect JSON, CSV and raw logs.
 See `cargo xtask bench --help` and docs/BENCHMARK_MICRO.md.
 
+formal:
+Run optional Lean and Rust verification tooling. See cargo xtask formal --help.
+
 deps / audit / stats / codegen:
 Inspect declared workspace dependencies, architecture policy and tracked Rust
 source counts; render or check the deterministic workspace catalog.
@@ -118,6 +123,7 @@ End-to-end semantic differential testing with Csmith (Linux). See
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("formal") => formal::run(&args[1..]),
         Some("bench") => bench::dispatch(&args[1..]),
         Some(command @ ("deps" | "audit" | "stats" | "codegen")) => {
             workspace::run(command, &args[1..])
