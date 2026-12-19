@@ -36,7 +36,38 @@ Where `release.lean-lang.org` is unreachable, download
 `leanprover/lean4`, unpack it, and register it with
 `elan toolchain link leanprover/lean4:v4.36.0 <unpacked dir>`.
 
-## Tests
+## FVI-02 — Fixed-width words
+
+The default `lake build` also builds the `Tests` root. It imports
+[`FissionFormal.Foundation.BitVector`](FissionFormal/Foundation/BitVector.lean)
+through [boundary tests](Tests/Foundation.lean) and audits the transitive
+axiom dependencies of theorems under `Fission.Foundation` against the
+strict profile (`propext`, `Quot.sound`, `Classical.choice`). This includes
+generated theorem declarations. Counts are diagnostics only. Run
+`lake env leanchecker FissionFormal.Foundation.BitVector` after building
+for Lean's own kernel recheck. This check shares Lean's kernel with the
+build. The independent comparator replay below covers P-code challenges.
+
+Use `BitVec w` directly for mathematical words. Widths count bits. Use
+`wordWidth` and `decode` at the 1–64 bit scalar simplifier boundary.
+`masked` models the low bits of a `u64`, including the all-ones mask at 64.
+`wrap_arithmetic` connects host wrapping and truncation to modular
+arithmetic for every pair of payloads. Shifts take unsigned counts,
+rotations reduce counts modulo width, and signed values use two's complement.
+
+| Value contract | Division by zero | Remainder at zero | Signed minimum / −1 |
+| --- | --- | --- | --- |
+| `Evaluator` | 0 | 0 | minimum |
+| `SMT` | all ones, except signed negative dividend gives 1 | dividend, including signed modulus | minimum |
+
+`Evaluator` models only the equal-width integer value policy of
+[`eval.rs`](../crates/fission-emulator/src/pcode/eval.rs) for byte-sized
+varnodes up to eight bytes. The mathematical tests also exercise one bit.
+Warnings, effects, Rust refinement and instruction lifting remain outside
+these theorems. `SMT` distinguishes signed remainder from signed modulus.
+The existing challenge import root and `Fission.PCode` stay unchanged.
+
+## Rust integration tests
 
 The Lean-backed tests are `#[ignore]`d so that a machine without Lean is
 unaffected. Run them explicitly; `FISSION_LAKE` selects a `lake` other than
