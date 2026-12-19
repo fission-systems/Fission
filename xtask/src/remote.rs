@@ -368,47 +368,70 @@ struct Finding {
     line: u64,
 }
 
-/// Findings in a `git diff -U0` stream: added lines only (a removed secret is
-/// not published). The value itself is never kept.
-fn scan_diff(diff: impl std::io::BufRead) -> Vec<Finding> {
-    let mut findings: Vec<Finding> = Vec::new();
-    let mut path = String::new();
-    let mut line_no = 0u64;
-    let mut diff = diff;
-    let mut raw = Vec::new();
-    loop {
-        raw.clear();
-        match diff.read_until(b'\n', &mut raw) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let text = String::from_utf8_lossy(&raw);
-        let line = text.trim_end_matches(['\n', '\r']);
+/// Where the scan of a `git diff -U0` stream stands: the file and new-file
+/// line the next added line is at, and what it found so far.
+#[derive(Default)]
+struct DiffScan {
+    path: String,
+    line_no: u64,
+    findings: Vec<Finding>,
+}
+
+/// The new file's first line in a hunk header `-a,b +c,d @@`: `c`.
+fn hunk_start(header: &str) -> u64 {
+    header
+        .split_whitespace()
+        .find_map(|part| part.strip_prefix('+'))
+        .and_then(|range| range.split(',').next())
+        .and_then(|start| start.parse().ok())
+        .unwrap_or(0)
+}
+
+impl DiffScan {
+    fn line(&mut self, line: &str) {
         if let Some(name) = line.strip_prefix("+++ ") {
-            path = name.strip_prefix("b/").unwrap_or(name).to_string();
-        } else if let Some(hunk) = line.strip_prefix("@@ ") {
-            // `@@ -a,b +c,d @@`: the new file continues at line c.
-            line_no = hunk
-                .split_whitespace()
-                .find_map(|part| part.strip_prefix('+'))
-                .and_then(|range| range.split(',').next())
-                .and_then(|start| start.parse().ok())
-                .unwrap_or(0);
+            self.path = name.strip_prefix("b/").unwrap_or(name).to_string();
+        } else if let Some(header) = line.strip_prefix("@@ ") {
+            self.line_no = hunk_start(header);
         } else if let Some(added) = line.strip_prefix('+') {
-            if let Some(what) = secret_in_line(added) {
-                // One finding per file and kind: a key block is many lines.
-                if !findings.iter().any(|f| f.path == path && f.what == what) {
-                    findings.push(Finding {
-                        path: path.clone(),
-                        what,
-                        line: line_no,
-                    });
-                }
-            }
-            line_no += 1;
+            self.added(added);
         }
     }
-    findings
+
+    fn added(&mut self, text: &str) {
+        let line = self.line_no;
+        self.line_no += 1;
+        let Some(what) = secret_in_line(text) else {
+            return;
+        };
+        // One finding per file and kind: a key block is many lines.
+        if self
+            .findings
+            .iter()
+            .any(|f| f.path == self.path && f.what == what)
+        {
+            return;
+        }
+        self.findings.push(Finding {
+            path: self.path.clone(),
+            what,
+            line,
+        });
+    }
+}
+
+/// Findings in a `git diff -U0` stream: added lines only (a removed secret is
+/// not published). The value itself is never kept.
+fn scan_diff(mut diff: impl std::io::BufRead) -> Vec<Finding> {
+    let mut scan = DiffScan::default();
+    let mut raw = Vec::new();
+    while {
+        raw.clear();
+        matches!(diff.read_until(b'\n', &mut raw), Ok(n) if n > 0)
+    } {
+        scan.line(String::from_utf8_lossy(&raw).trim_end_matches(['\n', '\r']));
+    }
+    scan.findings
 }
 
 /// Counts and findings for the change from `head` to `commit`.
