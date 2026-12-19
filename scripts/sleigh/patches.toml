@@ -107,6 +107,11 @@ form = "in-out"
 args = ["AARCH64/AARCH64neon.sinc"]
 
 [[patch]]
+id = "aarch64_vector_fp_fixes"
+form = "in-place"
+args = ["AARCH64/AARCH64neon.sinc", "AARCH64/AARCH64instructions.sinc"]
+
+[[patch]]
 id = "aarch64_sve_dataflow_and_while_flags"
 form = "in-place"
 args = ["AARCH64"]
@@ -155,6 +160,11 @@ args = ["x86/lockable.sinc"]
 id = "x86_kuna_parity"
 form = "in-place"
 args = ["x86"]
+
+[[patch]]
+id = "x86_vex_scalar_preserve"
+form = "in-place"
+args = ["x86/avx.sinc"]
 
 [[patch]]
 id = "x86_x87_stack_state"
