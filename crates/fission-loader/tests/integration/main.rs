@@ -14,6 +14,7 @@
 //! when one is not, so a test cannot be silently left out.
 
 mod android_packed_relocations;
+mod aout_loader;
 mod archive_members;
 mod cab_members;
 mod cfb_members;
