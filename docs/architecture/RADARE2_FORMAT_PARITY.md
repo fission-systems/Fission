@@ -137,7 +137,7 @@ carries the definition of done at the end of this page.
 | `nin3ds` | Nintendo 3DS firmware | **Unknown** | M | `ARM` | Synthetic CCI/NCCH or a public homebrew sample; partition offsets vs spec; mutation sweep |
 | `ninds` | Nintendo DS ROM | **Unknown** | M | `ARM` | `devkitARM` NDS sample; header, ARM9/ARM7 sections, overlay table vs spec |
 | `ningb` | Game Boy ROM | **Unknown** | S | `SM83` | Homebrew `.gb` or synthetic fixture; entry 0x100, ROM bank mapping; check checksum handling is not guessed |
-| `ningba` | Game Boy Advance ROM | **Unknown** | S | `ARM` | `devkitARM` GBA sample or synthetic; header + entry 0x08000000 + ROM map |
+| `ningba` | Game Boy Advance ROM | **Loaded** (whole ROM at 0x08000000, entry at image start) | done | `ARM` (`ARM:LE:32:v4t`) | Hand-built `fixtures/gba/hello.gba` from the GBA header layout (Nintendo logo + fixed 0x96 byte); branch/code bytes decode with `llvm-mc --disassemble --triple=armv4t-none-eabi` to `b #184; mov r0, #42; bx lr`; boundary sweep covers the full header and code words |
 | `z64` | Nintendo 64 ROM | **Unknown** | S | `MIPS` (also `N64RSP`) | `libdragon`/homebrew z64 or synthetic header; byte-order normalization, entry vectors vs spec; mutation sweep |
 | `nro` | Nintendo Switch NRO | **Loaded** (offset-0 ABI layout at flat base 0x08000000; text/rodata/data/BSS) | done | `AARCH64` (`AARCH64:LE:64:v8A`) | Hand-built `fixtures/nro/hello.nro` from the NRO0 layout; branch/code bytes decode with `llvm-mc --disassemble --triple=aarch64-unknown-none-elf` to `b #128; mov w0, #42; ret`; boundary sweep covers all header/segment/code words |
 | `nso` | Nintendo Switch NSO | **Unknown** | S | `AARCH64` | `devkitPro` sample or synthetic; segment table + MOD0; verify segment bounds and import table offsets |
@@ -193,12 +193,12 @@ Reviewed and deliberately outside the loader matrix:
 ## Reading this matrix
 
 - **Loaded today** covers radare2's mainstream set: ELF, Mach-O/fat, PE/PE+,
-  COFF, TE, OMF-86, MZ (DOS), PSX EXE, DOL, NRO, CGC, MCLF, DEX, Java class,
-  WebAssembly and UF2, plus container formats beyond radare2's loader list
-  (ZIP, gzip, XZ, 7z, CAB, CFB, ar, UPX).
+  COFF, TE, OMF-86, MZ (DOS), PSX EXE, DOL, NRO, CGC, MCLF, GBA, DEX, Java
+  class, WebAssembly and UF2, plus container formats beyond radare2's loader
+  list (ZIP, gzip, XZ, 7z, CAB, CFB, ar, UPX).
 - **Cheapest parity wins** are formats whose ISA is already in the manifest
   and whose layout is a header plus a handful of regions: `nso`, `pebble`,
-  `ftab`, `bios`, `avr`, the 8/16-bit console ROMs, and a load spec for the
+  `ftab`, `bios`, `avr`, the remaining console ROMs, and a load spec for the
   already-parsed `a.out` header. Each is an `S` loader plus the shared
   fixture/oracle/mutation harness.
 - **Medium work** is mostly symbols/relocations or a second image:

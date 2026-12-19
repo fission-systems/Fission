@@ -27,6 +27,7 @@ mod detector_wrapper_evidence;
 mod dex_loader;
 mod dol_loader;
 mod elf_plt_stubs;
+mod gba_loader;
 mod identity_coverage_and_truncation;
 mod java_class;
 mod macho_indirect_symbols;

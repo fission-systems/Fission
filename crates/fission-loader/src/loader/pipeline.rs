@@ -1,6 +1,8 @@
 use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
-    formats::{aout, cgc, dex, dol, hex, java_class, mclf, mz_ne, nro, omf, psxexe, te, uf2, wasm},
+    formats::{
+        aout, cgc, dex, dol, gba, hex, java_class, mclf, mz_ne, nro, omf, psxexe, te, uf2, wasm,
+    },
     macho, pe,
 };
 use crate::prelude::*;
@@ -32,6 +34,7 @@ pub enum DetectedFormat {
     Nro,
     Cgc,
     Mclf,
+    Gba,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,6 +186,7 @@ impl LoaderPipeline {
             DetectedFormat::Nro => nro::NroLoader::parse(data, path),
             DetectedFormat::Cgc => cgc::CgcLoader::parse(data, path),
             DetectedFormat::Mclf => mclf::MclfLoader::parse(data, path),
+            DetectedFormat::Gba => gba::GbaLoader::parse(data, path),
         }
     }
 
@@ -218,6 +222,9 @@ impl LoaderPipeline {
         }
         if mclf::MclfLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Mclf));
+        }
+        if gba::GbaLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Gba));
         }
         if coff::CoffLoader::looks_like_coff_object(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Coff));
