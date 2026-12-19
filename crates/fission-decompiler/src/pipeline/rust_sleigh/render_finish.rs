@@ -126,6 +126,29 @@ mod tests {
     use fission_loader::loader::{DataBuffer, LoadedBinary, LoadedBinaryBuilder};
     use fission_static::analysis::decomp::facts::FactStore;
 
+    /// An output language's refusal is about the printed syntax, not the
+    /// lift: it must not set off the strict re-decode, which would print a
+    /// different (truncated) lift in its place.
+    #[test]
+    fn an_output_language_refusal_does_not_retry_the_lift() {
+        use crate::{
+            MlilPreviewError, OutputLanguage, RenderSurfaceError, UnsupportedOutputLanguage,
+        };
+        for refusal in [
+            RenderSurfaceError::PythonLimit("python: block nesting exceeds CPython's limit"),
+            RenderSurfaceError::Unsupported(UnsupportedOutputLanguage(OutputLanguage::Python)),
+        ] {
+            let message = refusal.into_preview_error().to_string();
+            assert!(
+                !super::should_retry_with_strict_indirect_stop(&message),
+                "{message}"
+            );
+        }
+        assert!(super::should_retry_with_strict_indirect_stop(
+            &MlilPreviewError::UnsupportedPattern("x").to_string()
+        ));
+    }
+
     #[test]
     fn apply_spec_overrides_carries_alloca_probe_targets_into_render_options() {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -279,6 +302,13 @@ pub(crate) fn finish_rust_sleigh_render(
         evidence
             .pipeline_stage_status
             .insert("nir_render".into(), "success".into());
+        let knowledge_provenance = crate::knowledge::function_knowledge_records(
+            binary,
+            fact_store,
+            entry_address,
+            selection.hint_stats.as_ref(),
+            Some(&code),
+        );
         return Ok(RustSleighDecompileResult {
             code,
             render_output: selection.render_output,
@@ -286,6 +316,7 @@ pub(crate) fn finish_rust_sleigh_render(
             fallback_reason: selection.fallback_reason,
             build_stats: selection.build_stats,
             hint_stats: selection.hint_stats,
+            knowledge_provenance,
             evidence: evidence.clone(),
             learned_facts,
         });
@@ -304,13 +335,22 @@ pub(crate) fn finish_rust_sleigh_render(
         evidence
             .pipeline_stage_status
             .insert("nir_render".into(), "pcode_dump_arch_unsupported".into());
+        let code = render_pcode_text(name, pcode);
+        let knowledge_provenance = crate::knowledge::function_knowledge_records(
+            binary,
+            fact_store,
+            entry_address,
+            None,
+            Some(&code),
+        );
         return Ok(RustSleighDecompileResult {
-            code: render_pcode_text(name, pcode),
+            code,
             render_output: None,
             fell_back: true,
             fallback_reason: Some("nir_unsupported_arch:pcode_dump".to_string()),
             build_stats: None,
             hint_stats: None,
+            knowledge_provenance,
             evidence: evidence.clone(),
             learned_facts,
         });

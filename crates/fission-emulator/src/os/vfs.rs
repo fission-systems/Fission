@@ -191,6 +191,35 @@ pub struct SimVFS {
 }
 
 impl SimVFS {
+    /// Full content equality of two VFS snapshots (files, cursors, seeds,
+    /// aliases and symlinks included).
+    pub fn exact_eq(&self, other: &Self) -> bool {
+        self.host_files == other.host_files
+            && self.next_fd == other.next_fd
+            && self.symlinks == other.symlinks
+            && self.host_aliases == other.host_aliases
+            && self.path_seeds.len() == other.path_seeds.len()
+            && self.path_seeds.iter().all(|(name, content)| {
+                other
+                    .path_seeds
+                    .get(name)
+                    .is_some_and(|other_content| other_content.as_ref() == content.as_ref())
+            })
+            && self.files.len() == other.files.len()
+            && self.files.iter().all(|(fd, file)| {
+                other.files.get(fd).is_some_and(|other_file| {
+                    file.name == other_file.name
+                        && file.cursor == other_file.cursor
+                        && file.eof == other_file.eof
+                        && file.access == other_file.access
+                        && file.mappable == other_file.mappable
+                        && file.host_path == other_file.host_path
+                        && (std::sync::Arc::ptr_eq(&file.content, &other_file.content)
+                            || file.content.as_ref() == other_file.content.as_ref())
+                })
+            })
+    }
+
     pub fn new() -> Self {
         let mut files = HashMap::new();
         let mut stdin = SimFile::new("stdin", Vec::new());

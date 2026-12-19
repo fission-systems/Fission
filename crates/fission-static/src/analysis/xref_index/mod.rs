@@ -8,9 +8,12 @@ pub use build::{
     XrefIndex, XrefIndexBuilder, build_xref_index, build_xref_index_with_options,
     push_disassembly_layer, push_loader_seeds, resolve_enclosing_function,
 };
-pub(crate) use build::{resolve_enclosing_function_ranges, sorted_function_ranges};
+pub(crate) use build::{
+    resolve_enclosing_function_ranges, sorted_function_ranges, sorted_function_ranges_in_sections,
+};
 pub use model::{
     FunctionXrefsSummary, XrefEvidence, XrefId, XrefIndexSummary, XrefKind, XrefRecord, XrefSource,
     XrefSourceCategory, XrefSourceLayer, XrefTarget,
 };
 pub use pcode::push_pcode_layer;
+mod jump_table;

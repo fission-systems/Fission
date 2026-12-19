@@ -12,7 +12,7 @@ Run `fission_cli --help` for the installed command list and
 | Task | Commands |
 |---|---|
 | Inspect binaries | `info`, `list`, `disasm`, `strings`, `hex`, `search` |
-| Decompile and examine IR | `decomp`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
+| Decompile and examine IR | `decomp`, `runtime`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
 | Follow references and recognize functions | `xrefs`, `callgraph`, `leads`, `identify`, `similar`, `fid` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
@@ -96,15 +96,17 @@ On Unix, `install.sh` stores immutable versioned generations under `<prefix>/lib
 
 ### Installing FID databases
 
-FID databases are not part of every bundle and are not compiled in ([ADR 0022](adr/0022-one-binary-embedded-resources.md)). They come from [`fission-systems/fission-data`](https://github.com/fission-systems/fission-data) releases, pinned by version and SHA-256 in [`resources.lock`](https://github.com/fission-systems/Fission/blob/main/resources.lock):
+FID databases are not part of every bundle and are not compiled in ([ADR 0022](adr/0022-one-binary-embedded-resources.md)). They are the legacy Ghidra-derived corpus from the [`fission-systems/fission-data`](https://github.com/fission-systems/fission-data) `fid-1` release, which that repository no longer builds or ships but keeps published, pinned by version and SHA-256 in [`resources.lock`](https://github.com/fission-systems/Fission/blob/main/resources.lock). They are an **optional** resource: the installer's default run skips them and says so, so name `fid` to install them:
 
 ```sh
-scripts/install-resources.sh                 # checkout; archives ship it as bin/fission-install-resources
+scripts/install-resources.sh fid             # checkout; archives ship it as bin/fission-install-resources
 ```
 
 ```powershell
-scripts\install-resources.ps1                # Windows; archives ship bin\fission-install-resources.ps1
+scripts\install-resources.ps1 fid            # Windows; archives ship bin\fission-install-resources.ps1
 ```
+
+Without FID, `identify` reports that it searched nothing (`fid_no_databases`, see [FID Build Command](#fid-build-command)); FunctionDB, TypeDB and the embedded resources work the same.
 
 The installer downloads the pinned archive, refuses it unless its SHA-256 matches the lock and every pack matches the archive's own sums, and unpacks it into the per-user bundle (`~/Library/Application Support/fission/resources` on macOS, `${XDG_DATA_HOME:-~/.local/share}/fission/resources` on Linux, `%LOCALAPPDATA%\fission\resources` on Windows). `--dest DIR` installs elsewhere, `--archive FILE` installs an archive you already downloaded (still hash-checked), and a second run with the same pin is a no-op. When the resolved bundle has no `signatures/fid`, FID databases are taken from an installed bundle, never from the working directory.
 
@@ -114,11 +116,26 @@ The installer downloads the pinned archive, refuses it unless its SHA-256 matche
 |-----------|--------|
 | **`--resource-root <DIR>`** | Global CLI flag (may appear **before** the subcommand). Stored via `fission_core::resource_roots::set_cli_resource_bundle_root` during canonical parsing. Must be applied **before the first read of `PATHS`** in-process (`PATHS` is lazily initialized once). |
 | **`FISSION_RESOURCE_ROOT`** | Environment variable pointing at a bundle root directory (typically containing a `signatures` subdirectory). |
-| **`--signature-path <DIR>`** | Global, repeatable. Adds a directory of FID databases (`<stem>.fn.fpk` packs or bare `.fidbf`) searched **after** the bundle; the language check still decides which apply to the program. |
+| **`--signature-path <DIR>`** | Global, repeatable. Adds a directory of FID databases (`<stem>.fn.fpk` packs or bare `.fidbf`) and IDA FLIRT `*.sig` files searched **after** the bundle; the language check still decides which apply to the program. |
 | **`--library-path <DIR>`** | Global, repeatable. Directories searched (after the analysed file's own directory) for the DLLs a PE imports from, to name imports by ordinal; see [PE imports by ordinal](#pe-imports-by-ordinal). |
 | **`FISSION_SIGNATURE_PATH`** | The same, as a platform path list (`:` on Unix, `;` on Windows), after any `--signature-path`. |
 
-A directory named through `--signature-path` or `FISSION_SIGNATURE_PATH` must exist and be a directory; otherwise the command fails (`input_not_found`, exit 3 under `--contract v1`) instead of quietly searching less. `fission_cli resources status` lists each one with the number of FID databases found in it. Only FID databases are read from these paths so far; FLIRT `.sig` files are not supported. `fission_cli fid build` makes such a directory from your own libraries (see [FID Build Command](#fid-build-command)).
+A directory named through `--signature-path` or `FISSION_SIGNATURE_PATH` must exist and be a directory; otherwise the command fails (`input_not_found`, exit 3 under `--contract v1`) instead of quietly searching less. `fission_cli resources status` lists each one with the number of FID databases and of IDA FLIRT `.sig` files found in it. `fission_cli fid build` makes such a directory from your own libraries (see [FID Build Command](#fid-build-command)).
+
+#### IDA FLIRT signatures
+
+A `*.sig` file (extension compared without case) in a `--signature-path` or `FISSION_SIGNATURE_PATH` directory is read as an IDA FLIRT signature file, versions 5 to 10, compressed or not. Fission ships none: they are yours or IDA's, and `fission-data` carries no FLIRT data ([ADR 0033](adr/0033-flirt-signatures-from-user-paths.md)).
+
+They name functions in whole-program runs (`decomp --all`, `inventory`), the same runs that apply FID, not in a single-function `decomp --addr`. What a `.sig` may and may not do:
+
+- **Only functions nothing has named.** A function with a symbol, an export or a PDB name keeps it, and so does one a FID match named; the loader's address-made `FUN_0x…` / `sub_…` name does not count as a name. The FLIRT name ranks below every symbol-backed source.
+- **x86 and x86-64 programs only.** A file for another processor is ignored.
+- **One answer or none.** A function is named when the modules that match its start agree on one name, the module fits in the function (its length is at most the function's extent) and the signature maker did not mark the name as an unresolved collision. Two modules that disagree, or the placeholder name `?`, give no name: a prefix and a short CRC leave room for look-alikes, and the shortest library stubs share their bytes with unrelated ones. A module that is told apart from its siblings only by a global variable it reads cannot be checked (no name is known for the variable), so it is never accepted -- but it still counts: if it would match the function under a different name than the confirmed modules give, the function stays unnamed.
+- **Referenced functions are confirmed, not assumed.** Some modules are told apart from their siblings only by what they call. Every reference is read from a decoded instruction (a byte pattern that merely looks like a `call`, such as the `E8` of `81 E8 imm32`, or a displacement followed by an immediate, is not one), so without a SLEIGH decoder for the program no reference is confirmed. Such a module matches when the `call rel32` / `jmp rel32` at each reference lands on a function that already carries exactly the name the module gives it (a demangled loader name counts as the decorated one), so naming runs in rounds (a callee named in one round confirms its callers in the next, at most eight rounds). A reference through an import slot (`call [mem]` / `jmp [mem]`, `FF 15` / `FF 25` with a 32-bit displacement) is confirmed against the loader's import table: the slot, read as an absolute address in 32-bit code and relative to the next instruction in 64-bit code, must be an import whose name is the one the module gives (`GetLastError`, or `__imp_GetLastError` as 64-bit signatures spell it). A reference to a global variable (`mov reg, [addr]`, `lea`, `push offset`) is confirmed only for the security cookie, whose address a PE declares in its load configuration: the module must say `___security_cookie` (32-bit signatures) or `__security_cookie` (64-bit ones) and the instruction must read that address, and a module that says the cookie while the instruction reads another variable, or says another variable while it reads the cookie, is rejected. A reference to any other variable, to a function nothing has named yet (it may be named in a later round), or to an import by ordinal is not confirmed, and that module does not match.
+- **Applied last, within limits.** FLIRT runs after symbols, PDB names, ELF `main` recovery and user renames. A module's other public names label other functions only where every matching module agrees, the name is not `?`, and it lies inside the module; two sources that disagree about one address leave it unnamed. A `.sig` larger than 256 MiB (or inflating past it) is refused.
+- **Names are as the file spells them**, decorated (`_strlen`, `?f@@YAXXZ`).
+- **A file that cannot be read is reported**, as a `warn` log line naming the file and the reason; it is not skipped silently.
+- **`identify` reports FLIRT in its own block.** With at least one readable `.sig` for the binary, `identify --json` adds `flirt: {signature_files, functions_matched, matches: [{address, fission_name, name, library, module_length, module_offset}]}` and `identify --function ADDR --json` adds `flirt: {matched, name, library, module_length, module_offset}` (`{matched: false}` when no `.sig` names it); the text output gains matching `flirt:` lines. It is what the `.sig` files name, independent of the FID answer, and only for functions nothing else has named, so the FID counters (`functions_matched`, `matched`) keep meaning FID. A `module_offset` other than 0 is a module's inner public name, at that many bytes from the function start. `fission_name` is the name Fission shows (`sub_<addr>` for an unnamed function). The FID `fid_no_databases` warning is unchanged by a `.sig`: FLIRT is a separate search, so with no FID database it is still given, and says the `.sig` files were searched separately. Without a readable `.sig` there is no `flirt` key and the output is unchanged.
 
 After those, detection considers executable-adjacent paths (`fission-data`, `share/fission`, common Unix prefixes), user data directories (`XDG_DATA_HOME`, platform data dirs), then existing workspace discovery (`FISSION_ROOT`, or a checkout found upward from the working directory), then legacy CWD-relative search paths. Missing optional corpora keep prior **degraded** behavior (optional `None` paths); pipelines must not fail closed solely because DiE or type corpora are absent.
 
@@ -884,7 +901,18 @@ fission_cli sandbox ./crackme.elf --stdin-mock X --sym-explore \
 Inputs are named `stdin_<address>` after the buffer byte they were read into,
 in read order; `inputs: null` means the solver found the path unsatisfiable or
 could not decide. `--sym-max-steps` bounds the rounds (default 64); at most 64
-states are listed, and the rest are counted in `omitted`.
+states are listed, and the rest are counted in `omitted`. The report also
+carries `reasons` (outcome/failure counters such as `solver_unknown` or
+`replay_fallback`) and `replay_successes` / `replay_fallbacks` when non-zero.
+Forks whose solver model could not be replayed are parked in the `unverified`
+stash and listed under `unverified` (when present); they are never reported
+as `found`. Run failures are parked in `errored`, not `deadended`.
+
+Additional symbolic inputs for `--sym-explore`:
+
+- `--sym-argv`: Linux ELF `argv[1..]` strings are symbolic.
+- `--sym-range ADDR:SIZE` (repeatable): mark a guest memory range symbolic,
+  for example a loaded file buffer at a known address.
 
 ### Time travel and snapshots
 
@@ -1307,7 +1335,7 @@ fission_cli fuzz --minidump crash.dmp --corpus seeds --out fuzz-out --json
   symbol table needs `--addr`, not `--name`.
 - `--snapshot FILE` (instead of a binary) fuzzes a **Windows process
   snapshot**: a 32-bit PE process captured just before a parser runs
-  (`tools/winsnap/snapimg.c` writes the `FSNP` v1 file; design and
+  (`crates/fission-fuzz/fixtures/src/snapimg.c` writes the `FSNP` v1 file; design and
   measurements in
   `docs/proposals/2026-12-04-snapshot-fuzzing-closed-source-windows.md`).
   Every execution restores the captured pages, binds the input to the file the
@@ -1453,23 +1481,33 @@ A binary that marks no section executable (a raw image or format without
 section permissions) is not checked, and an address in no section at all is
 still a failed row.
 
+JSON rows answer the address the caller requested. When a request resolves to
+a function whose entry address differs -- an ARM Thumb request carrying its
+low mode bit (`0x...1` for a function whose entry is `0x...0`), or an address
+inside a function instead of at its entry -- `address` is the requested
+address and `canonical_address` gives the function entry address. The
+`canonical_address` field is omitted when the two are equal, so exact entry
+requests and `--all` rows keep their existing shape.
+
 ### Main options
 
-#### `--lang <c|go|rust>`
+#### `--lang <c|go|rust|python>`
 
 Selects the language the code is printed in. The default is `c`, the scored
-output surface. `go` and `rust` print the **same** structured tree (ADR 0015):
+output surface. `go`, `rust` and `python` print the **same** structured tree (ADR 0015):
 the statements, calls, loads and stores and their order are those of the C
 output; only the syntax differs, and where a construct does not exist in the
 target language it is spelled out (Go: explicit conversions, `?:` as `if`,
 `for` loops, `fallthrough`; Rust: `wrapping_*` arithmetic, labeled blocks and
 loops for `goto`, or a `loop { match state { ... } }` state machine when the
-jumps do not nest).
+jumps do not nest; Python: see below).
 
-This is syntax only. It does not recover Go or Rust *source* from Go or Rust
-binaries (goroutines, generics, traits and so on are out of scope).
+This is syntax only. It does not recover Go, Rust or Python *source* from
+binaries written in them (goroutines, generics, traits and so on are out of
+scope).
 
-- JSON rows in another language carry `"code_language": "go"` or `"rust"`;
+- JSON rows in another language carry `"code_language": "go"`, `"rust"` or
+  `"python"`;
   rows printed in C carry no such field, so default output is unchanged.
 - `line_mappings` are produced for C only.
 - Go output names the symbols it uses but does not define in
@@ -1478,9 +1516,77 @@ binaries (goroutines, generics, traits and so on are out of scope).
 - `--project` assembles a C translation unit and is refused with another
   language.
 
+**Python** output is CPython 3.10+ code meant to be read and run. It starts
+with a header naming the runtime it needs, then `from fission_rt import *`:
+
+```python
+# Python rendering (fission). Requires fission_rt api 1: fission_cli runtime python --out .
+from fission_rt import *
+# target: ptr_bits=64 little-endian
+```
+
+`fission_cli runtime python --out <dir>` writes `fission_rt.py` (standard
+library only). What C does implicitly is spelled with its short helpers:
+
+- Integers are Python `int`s held in range for their C type. A chain of
+  `+ - * & | ^ <<` wraps once, where the value is stored, passed, returned or
+  compared (`x = s32((n + 1) * 3)`); `/ % >>` and comparisons wrap their
+  operands first. Signed division and remainder truncate (`sdiv`, `smod`);
+  shifts by a variable or past the width use `shl`/`shr`/`sar`, which follow
+  p-code (a count at or past the width gives 0, or the sign for `sar`).
+- `float` (f32) results round through `f32(...)` after every operation;
+  division by anything but a nonzero constant is `fdiv` (IEEE inf/NaN, never
+  `ZeroDivisionError`). Float-to-int conversion is `ftoi`: NaN gives 0, other
+  values saturate to the 64-bit range and keep the low bits (the emulator's
+  default rule; p-code leaves it undefined). x87 80-bit values are held as
+  `float` (f64) and annotated `# x87 80-bit held as f64`; their memory form
+  is the 10-byte x87 encoding.
+- Memory is the runtime's sparse byte memory `mem`: `mem.u32[p]`,
+  `mem.s16[p + 2] = v`, `mem.read(p, 24)`. A store whose address and value
+  both call or read memory binds the address first (`_a1 = …`), so the
+  order matches C. Locals whose address is taken, and aggregates accessed by
+  field, live in `frame.slot(size)`. Globals are `addr("name")`, defined by
+  the header's `define("name", 0x…)` lines when the loader knows the
+  address; string literals are `cstr(b"…")`; calls through a pointer are
+  `icall(p, …)`.
+- Loops are `while`; a `for`/`do` whose body continues keeps its update and
+  condition once behind a `_first<n>` flag; a switch is `match`. A function
+  with a `goto` (or exits Python's loops cannot spell) prints as a
+  `_state = 0` / `while True:` / `match _state:` state machine.
+- A function nested deeper than CPython accepts is retried as the state
+  machine and otherwise fails as a row with `python: … exceeds CPython's
+  limit`.
+
+To run a printed function, import it next to `fission_rt.py` and set the
+runtime up the way the header says before the first call:
+
+```python
+import fission_rt, f                      # f.py: the printed function
+fission_rt.mem.configure(ptr_bits=32, big_endian=False)  # the "# target:" line
+fission_rt.mem.map(0x8049000, image_bytes)  # memory the function reads
+f.strlen = lambda p: ...                  # each "# extern def" it calls
+fission_rt.register(0x8049100, handler)   # targets of icall(p, ...)
+print(f.f(3, 4))
+fission_rt.frame.reset()                  # release locals between calls
+```
+
+Without `configure`, pointers are 64-bit little-endian. An extern that is
+never bound raises `NameError` (C names that collide with a Python keyword,
+builtin or runtime name print with a trailing `_`, so a builtin is never
+called by mistake); a global without a `define` raises `KeyError`, and a
+read of memory nobody wrote raises `Unmapped`. `frame.slot` and `cstr`
+raise `MemoryError` rather than overwrite memory you mapped. In text mode
+everything in a row that is not the printed function (errors, assembly
+fallbacks, `--prehir`) is a `#` comment.
+
+Fission never runs the Python it prints: correctness evidence stays
+`fission_cli verify` (ADR 0021).
+
 ```bash
 fission_cli decomp app.exe --addr 0x140001000 --lang rust
 fission_cli decomp app.exe --all --lang go --json
+fission_cli decomp app.exe --addr 0x140001000 --lang python --no-header > f.py
+fission_cli runtime python --out .
 ```
 
 #### `--timeout-ms <MS>`
@@ -1607,6 +1713,9 @@ Besides `code`, each record has `variables` (recovered locals and parameters,
 with types), `line_mappings` (which instructions each output line came from),
 and, from the same render:
 
+- `return_type`: the function's return type, spelled as its printed signature
+  spells it, so a consumer does not parse it out of `code` (absent when the
+  record was rendered without its typed tree, as the out-of-process worker does);
 - `globals`: every global the code declares, with its C `type` and `address`
   (`null` when several symbols share the name);
 - `frame`: stack slots whose offset from the canonical frame address is proven
@@ -1650,11 +1759,40 @@ Requests a more Ghidra-compatible output mode.
 
 Use this when you want output closer to current benchmark and comparison surfaces.
 
+#### `--no-stats` (alias `--brief`)
+
+Omits the `preview_build_stats` and `preview_hint_stats` telemetry objects from
+JSON rows. Useful for scripts and agent calls that only need `code` and the
+recovered variables/mappings. Conflicts with `--benchmark`.
+
 #### `--benchmark`
 
 Adds timing metadata in JSON output.
 
 This is useful for benchmark/reporting workflows, but it does not turn `decomp` into the corpus benchmark runner.
+
+---
+
+## Runtime Command
+
+`fission_cli runtime python` prints the `fission_rt` module that code printed
+with `decomp --lang python` imports. The module is compiled into the binary,
+uses only the Python standard library (CPython 3.10+), and starts with the API
+number the printed header asks for (`# fission_rt api 1`).
+
+```bash
+fission_cli runtime python > fission_rt.py
+fission_cli runtime python --out .
+fission_cli runtime python --out lib/fission_rt.py --force
+fission_cli --contract v1 runtime python --out . --json
+```
+
+- `--out DIR` writes `DIR/fission_rt.py`; any other path is the file itself.
+- A file that differs from this build's module is left alone (non-zero exit)
+  unless `--force` is given; an identical one is not rewritten.
+- `--json` (with `--out`) reports `{language, api, path, written}`
+  (`docs/schemas/cli-runtime-data.v1.schema.json`).
+- Nothing is fetched and nothing is executed.
 
 ---
 
@@ -2361,7 +2499,7 @@ before 1.0.
 fission_cli skill
 ```
 
-Prints `skills/fission/SKILL.md`, compiled into the binary, so an agent reads the
+Prints `crates/fission-cli/SKILL.md`, compiled into the binary, so an agent reads the
 guide that matches the version it is about to drive. A unit test checks every
 `fission_cli ...` line in the guide against the real command tree (subcommands,
 nested subcommands, flags) and every error code it names against the registry,
@@ -2500,7 +2638,7 @@ On timeout the server kills the child and, on Unix, every process in its process
 
 The Claude Code plugin in `packaging/claude-plugin/` (listed by
 `.claude-plugin/marketplace.json`) starts this server and ships the `skill`
-guide as its `fission-cli` skill; after editing `skills/fission/SKILL.md`, run
+guide as its `fission-cli` skill; after editing `crates/fission-cli/SKILL.md`, run
 `scripts/release/sync_claude_plugin_skill.sh <fission_cli>` (a test fails until
 the copy matches). Design:
 [`proposals/2026-12-04-agent-plugin-and-mcp.md`](proposals/2026-12-04-agent-plugin-and-mcp.md).

@@ -57,6 +57,7 @@ const COVERED: &[&str] = &[
     "pcode-topology",
     "raw-pcode",
     "resources",
+    "runtime",
     "sandbox",
     "script",
     "search",
@@ -456,6 +457,51 @@ fn skill() {
     );
     assert_eq!(skipped["targets"][0]["status"], "skipped");
     assert_eq!(skipped["warnings"][0]["code"], "skill_differs");
+}
+
+#[test]
+fn runtime() {
+    let scratch = Scratch::new("runtime");
+    let dir = scratch.path("rt");
+    std::fs::create_dir_all(&dir).unwrap();
+    let written = check("runtime", &["runtime", "python", "--out", &dir, "--json"]);
+    assert_eq!(written["written"], true);
+    assert_eq!(written["api"], 1);
+    let same = check("runtime", &["runtime", "python", "--out", &dir, "--json"]);
+    assert_eq!(same["written"], false);
+    assert!(same["path"].as_str().unwrap().ends_with("fission_rt.py"));
+}
+
+/// A row printed in Python names its language with a value the schema
+/// allows. (`decomp` is not in `COVERED`: its rows carry keys the schema
+/// leaves undeclared, so only conformance is checked here.)
+#[test]
+fn decomp_in_python() {
+    let schema = committed_schema("decomp");
+    let output = cli(&[
+        "--contract",
+        "v1",
+        "decomp",
+        A64,
+        "--addr",
+        "0x103dc",
+        "--lang",
+        "python",
+        "--json",
+    ]);
+    let body = stdout_json(&output);
+    assert_eq!(output.status.code(), Some(0), "{body}");
+    let data = &body["data"];
+    assert_eq!(data[0]["code_language"], "python", "{data}");
+    let mut errors = Vec::new();
+    validate(&schema, data, "data", &mut errors);
+    assert!(errors.is_empty(), "{errors:?}");
+    let mut other = data.clone();
+    other[0]["code_language"] = Value::String("cobol".into());
+    assert!(
+        !is_valid(&schema, &other),
+        "an unknown language was accepted"
+    );
 }
 
 #[test]

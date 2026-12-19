@@ -211,6 +211,18 @@ pub fn recovered_variables(func: &HirFunction) -> Vec<RecoveredVariable> {
     recovered_variables_with_instruction_addresses(func, &HashMap::default(), &names)
 }
 
+/// The function's return type as its printed signature spells it, as data.
+///
+/// Read from the tree the code was printed from, never parsed back out of the
+/// C text. `_names` is the same proof as for the variables: an aggregate in
+/// the return type is spelled the way the code beside it spells it.
+pub(crate) fn recovered_return_type(
+    func: &HirFunction,
+    _names: &super::printer::AggregateVariantScope,
+) -> String {
+    super::printer::printed_return_type_name(func)
+}
+
 /// `_names` is the proof that the type names are spelled the way the code
 /// beside them spells them (see `layered::with_printed_aggregate_names`).
 pub(crate) fn recovered_variables_with_instruction_addresses(
@@ -245,6 +257,24 @@ pub(crate) fn recovered_variables_with_instruction_addresses(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn return_type_follows_the_printed_signature_spelling() {
+        let names = super::super::printer::AggregateVariantScope::enter(Default::default());
+        let mut function = HirFunction::default();
+        // A type nobody could determine prints as word width, never as
+        // `undefined`, which is not a C type.
+        function.return_type = NirType::Unknown;
+        assert_eq!(
+            recovered_return_type(&function, &names),
+            "unsigned long long"
+        );
+        function.return_type = NirType::Bool;
+        assert_eq!(recovered_return_type(&function, &names), "bool");
+        // A surface spelling the type hints chose wins, as it does in print.
+        function.surface_return_type_name = Some("size_t".to_string());
+        assert_eq!(recovered_return_type(&function, &names), "size_t");
+    }
 
     #[test]
     fn pointer_sizes_follow_function_target_for_arguments_and_locals() {

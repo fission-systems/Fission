@@ -15,7 +15,7 @@ SHARED = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}
 DECOMPILER = (
     "crates/fission-pcode", "crates/fission-midend-", "crates/fission-sleigh/",
     "crates/fission-decompiler/", "crates/fission-cspec/",
-    "scripts/quality/", "benchmark/config/",
+    "scripts/quality/",
 )
 DEBUGGER = (
     "crates/fission-dynamic/", "crates/fission-loader/src/loader/elf/",
@@ -190,7 +190,7 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
             security = True
         elif path.startswith((".github/workflows/", ".github/actions/", ".github/scripts/", ".github/actionlint.", "scripts/ci/")):
             workflows = True
-        elif path.startswith(("scripts/", "benchmark/config/")):
+        elif path.startswith("scripts/"):
             scripts = True
         elif path.startswith(("crates/", "utils/", ".cargo/")) or path in SHARED:
             rust = True

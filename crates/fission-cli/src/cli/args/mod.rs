@@ -97,6 +97,8 @@ pub enum ParsedInvocation {
     Schema(SchemaArgs),
     /// The agent usage guide for this CLI
     Skill(SkillArgs),
+    /// The runtime module that `decomp --lang python` output imports
+    Runtime(RuntimeArgs),
     /// A Model Context Protocol server on stdio
     Mcp,
     /// The SLEIGH language IDs this build can lift
@@ -535,6 +537,39 @@ pub struct SkillArgs {
     pub json: bool,
 }
 
+/// The languages `fission_cli runtime` has a runtime module for.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeLanguage {
+    /// `fission_rt.py`, imported by `decomp --lang python` output
+    Python,
+}
+
+impl RuntimeLanguage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Python => "python",
+        }
+    }
+}
+
+/// `fission_cli runtime`: print or write the runtime module printed code imports.
+#[derive(Args, Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeArgs {
+    /// The output language whose runtime module to print or write
+    // `language` is taken by the global `--language` (SLEIGH language ID).
+    #[arg(value_enum, id = "runtime_language", value_name = "LANGUAGE")]
+    pub language: RuntimeLanguage,
+    /// Write the module here instead of stdout: a directory gets fission_rt.py, any other path is the file itself
+    #[arg(long, value_name = "PATH")]
+    pub out: Option<PathBuf>,
+    /// Replace a file that differs from this build's module
+    #[arg(long, requires = "out")]
+    pub force: bool,
+    /// Output the write report in JSON format
+    #[arg(short, long, requires = "out")]
+    pub json: bool,
+}
+
 /// `fission_cli schema`: describe the `--contract v1` envelope and error codes.
 #[derive(Args, Clone, Debug, Default, PartialEq, Eq)]
 pub struct SchemaArgs {
@@ -614,8 +649,9 @@ struct CliArgs {
     #[arg(long = "resource-root", global = true, value_name = "DIR")]
     resource_root: Option<PathBuf>,
 
-    /// Add a directory of FID signature databases (`*.fn.fpk` packs or `*.fidbf`),
-    /// searched after the bundled ones. Repeatable. Also read from
+    /// Add a directory of FID signature databases (`*.fn.fpk` packs or `*.fidbf`)
+    /// and IDA FLIRT signature files (`*.sig`), searched after the bundled ones.
+    /// Repeatable. Also read from
     /// FISSION_SIGNATURE_PATH (a platform path list). A directory that does not
     /// exist is an error, not a silent no-op.
     #[arg(long = "signature-path", global = true, value_name = "DIR")]
@@ -818,6 +854,12 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
         after_help = "Examples:\n  fission_cli skill\n  fission_cli skill --install\n  fission_cli skill --install --dry-run\n  fission_cli skill --install --dir .claude/skills\n  fission_cli --contract v1 skill --install --json"
     )]
     Skill(SkillArgs),
+    /// Print or write the runtime module that `decomp --lang python` output imports
+    #[command(
+        long_about = "Print the runtime module that code printed with `decomp --lang python` imports (`from fission_rt import *`), or write it to a file.\n\nThe module is compiled into the binary and uses only the Python standard library (CPython 3.10+). Its first line names its API number (`# fission_rt api 1`), which is the number the printed header asks for. --out DIR writes DIR/fission_rt.py; --out FILE writes FILE. A file that differs from this build's module is left alone unless --force is given; an identical one is not rewritten. Nothing is fetched from the network and nothing is executed.",
+        after_help = "Examples:\n  fission_cli runtime python > fission_rt.py\n  fission_cli runtime python --out .\n  fission_cli runtime python --out lib/fission_rt.py --force\n  fission_cli --contract v1 runtime python --out . --json"
+    )]
+    Runtime(RuntimeArgs),
     /// Serve a few commands to AI agents as a Model Context Protocol server on stdio
     #[command(
         long_about = "Run a Model Context Protocol (MCP) server on stdin/stdout for AI agents (Claude Code, Codex, Cursor and other MCP clients).\n\nIt offers 27 tools: the read-only views (info, list_functions, decompile, xrefs, verify, disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query, evidence_explain), the emulated runs (call, sandbox, fuzz: guest code runs only inside Fission's emulator, under an instruction budget) and patch (writes a new file, never overwrites one). Each tool call runs `fission_cli --contract v1 <command> ... --json` as a child process and returns that envelope as the result, so a tool answers exactly what the command answers. The decompile result leaves out the per-item `preview_build_stats` and `preview_hint_stats` telemetry objects.\n\nGlobal flags given here (`--resource-root`, `--no-db`, `--db`, ...) are passed to every call. debug, script, quotient, schema, skill, fid build and the editing db and evidence commands are not tools and stay on the command line; `fission_cli skill` is the guide to all of them.",
@@ -1157,6 +1199,20 @@ pub struct SandboxArgs {
     /// Exploration bound: how many rounds of stepping every live path
     #[arg(long, value_name = "N", default_value_t = 64, requires = "sym_explore")]
     pub sym_max_steps: u64,
+
+    /// Treat Linux ELF argv[1..] strings as symbolic inputs for --sym-explore
+    #[arg(long, requires = "sym_explore")]
+    pub sym_argv: bool,
+
+    /// Mark a guest memory range ADDR:SIZE as symbolic input for --sym-explore
+    /// (repeatable; e.g. a loaded file buffer at a known address)
+    #[arg(
+        long = "sym-range",
+        value_name = "ADDR:SIZE",
+        value_parser = parse_memory_range,
+        requires = "sym_explore"
+    )]
+    pub sym_ranges: Vec<(u64, usize)>,
 
     /// Accepted and ignored: the emulator has only the p-code interpreter
     /// now, so there is no other engine to choose. Kept so existing command
@@ -1732,7 +1788,7 @@ struct LeadsArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Identify functions against Ghidra FID (Function ID) signature databases. Install the default packs with scripts/install-resources.sh or use --signature-path to add your own databases.\n\nHashes each function's decoded instructions the same way Ghidra's FID service does (see MessageDigestFidHasher) and looks the hash up. x86-64 only; the specific-hash bonus isn't supported yet, so short functions rarely clear the acceptance threshold on full hash alone -- that's a missed identification, not a wrong one.",
+    long_about = "Identify functions against Ghidra FID (Function ID) signature databases. The legacy packs are an optional install (scripts/install-resources.sh fid; release archives ship bin/fission-install-resources), or use --signature-path to add your own databases.\n\nHashes each function's decoded instructions the same way Ghidra's FID service does (see MessageDigestFidHasher) and looks the hash up. x86-64 only; the specific-hash bonus isn't supported yet, so short functions rarely clear the acceptance threshold on full hash alone -- that's a missed identification, not a wrong one.\n\nIDA FLIRT `.sig` files found in a `--signature-path` directory are read as well and reported in a separate `flirt` block (JSON) or `flirt:` lines (text): the name a `.sig` gives a function nothing else has named. The FID counts are unchanged; without a `.sig` there is no `flirt` output.",
     after_help = "Examples:\n  fission_cli identify app.exe\n  fission_cli identify app.exe --json\n  fission_cli identify app.exe --function 0x140001000"
 )]
 struct IdentifyArgs {
@@ -2001,6 +2057,7 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "db",
     "schema",
     "skill",
+    "runtime",
     "mcp",
     "languages",
     "call",
@@ -2168,6 +2225,7 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         }
         ParsedInvocation::Schema(_) => ("schema", "schema"),
         ParsedInvocation::Skill(_) => ("skill", "skill"),
+        ParsedInvocation::Runtime(_) => ("runtime", "runtime"),
         ParsedInvocation::Mcp => ("mcp", "mcp"),
         ParsedInvocation::Languages(_) => ("languages", "languages"),
         ParsedInvocation::Call(_) => ("call", "call"),
@@ -2223,6 +2281,7 @@ pub(crate) fn runtime_ignored_flags_for_test(
         &["build", "lib.a", "-o", "out"],
         &["strlen"],
         &["capabilities"],
+        &["python"],
     ];
     for tail in TAILS {
         let argv: Vec<&str> = ["fission_cli"]
@@ -2381,6 +2440,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                     args.no_header = decomp.no_header;
                     args.no_warnings = decomp.no_warnings;
                     args.ghidra_compat = decomp.ghidra_compat;
+                    args.no_stats = decomp.no_stats;
                     args.benchmark = decomp.benchmark;
                     args.debug_decomp = decomp.debug_decomp;
                     args.debug_decomp_bundle = decomp.debug_decomp_bundle;
@@ -2558,6 +2618,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::Verify(verify) => return ParsedInvocation::Verify(verify),
                 CliCommand::Schema(schema) => return ParsedInvocation::Schema(schema),
                 CliCommand::Skill(skill) => return ParsedInvocation::Skill(skill),
+                CliCommand::Runtime(runtime) => return ParsedInvocation::Runtime(runtime),
                 CliCommand::Mcp => return ParsedInvocation::Mcp,
                 CliCommand::Languages(languages) => {
                     return ParsedInvocation::Languages(languages);
@@ -2624,6 +2685,7 @@ mod tests {
             ParsedInvocation::Verify(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Schema(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Skill(_) => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Runtime(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Mcp => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Languages(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Call(_) => panic!("expected one-shot canonical parse"),
@@ -3243,6 +3305,48 @@ mod tests {
         assert!(parsed.ghidra_compat);
         assert!(parsed.benchmark);
         assert!(parsed.json);
+    }
+
+    #[test]
+    fn canonical_decomp_accepts_no_stats_and_brief_alias() {
+        let parsed = parse_canonical(&[
+            "fission_cli",
+            "decomp",
+            "bin.exe",
+            "--addr",
+            "0x1400",
+            "--no-stats",
+            "--json",
+        ]);
+        assert!(parsed.no_stats);
+        assert!(parsed.json);
+
+        let parsed = parse_canonical(&[
+            "fission_cli",
+            "decomp",
+            "bin.exe",
+            "--addr",
+            "0x1400",
+            "--brief",
+            "--json",
+        ]);
+        assert!(parsed.no_stats);
+        assert!(parsed.json);
+    }
+
+    #[test]
+    fn decomp_no_stats_conflicts_with_benchmark() {
+        let err = CliArgs::try_parse_from([
+            "fission_cli",
+            "decomp",
+            "bin.exe",
+            "--addr",
+            "0x1400",
+            "--no-stats",
+            "--benchmark",
+        ])
+        .expect_err("--no-stats and --benchmark are mutually exclusive");
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
     }
 
     #[test]

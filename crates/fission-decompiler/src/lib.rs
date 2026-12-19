@@ -28,21 +28,22 @@ pub use fission_pcode::{
     NirCallPointerPointee, NirCallPrototypeSummary, NirCalleeStackFrame, NirDecompileOutput,
     NirFunction, NirFunctionHints, NirFunctionType, NirHintStats, NirPointerTypeAlias,
     NirRenderOptions, NirStackOffsetBase, NirStructFieldHint, NirStructTypeHint, NirTerminator,
-    NirType, NirTypeContext, NirValueId, OperandDecl, OutputLanguage, PcodeBasicBlock,
-    PcodeFunction, PcodeInputContract, PcodeOp, PcodeOpCategory, PcodeOpcode, PcodeOptimizer,
-    PcodeOptimizerConfig, PcodeOutputContract, PcodeShapeContract, PcodeValidationError,
-    PreHirExpr, PreHirFunction, PreHirStmt, PreviewBuildStats, PreviewCallParamRule,
-    PreviewFunctionHints, PreviewHintStats, PreviewTypeContext, PrintProfile, PrintedGlobal,
-    ProcedureSummary, RecoveredLineMapping, RecoveredVariable, RecoveryMode, RegisterModel,
-    RegisterNamer, SemanticProvenance, StackSlotId, StructuringBudgetClass, StructuringEngineKind,
-    StructuringFailureKind, StructuringOutcome, StructuringReasonFamily, TargetProfile,
-    UnsupportedOutputLanguage, ValidatedPcodeFunction, Varnode, WrapperClass, aggregate_type_name,
-    arch, build_raw_hir, cfg, graph, infer_entry_register_param_arity,
-    infer_entry_register_param_use, intrinsic, ir, is_aggregate_type_name, language_family, midend,
-    nir_admission_facts_from_pcode, optimizer, output_language_available,
-    parse_call_target_address, pcode_has_indirect_control_flow, prelude, print_inferred_extern,
-    print_prehir_function, print_unknown_arity_extern, recovered_variables,
-    register_model_for_language, render_contracted_wrapper_summary, render_mlil_preview,
+    NirType, NirTypeContext, NirValueId, OperandDecl, OutputLanguage, PYTHON_RUNTIME_API,
+    PcodeBasicBlock, PcodeFunction, PcodeInputContract, PcodeOp, PcodeOpCategory, PcodeOpcode,
+    PcodeOptimizer, PcodeOptimizerConfig, PcodeOutputContract, PcodeShapeContract,
+    PcodeValidationError, PreHirExpr, PreHirFunction, PreHirStmt, PreviewBuildStats,
+    PreviewCallParamRule, PreviewFunctionHints, PreviewHintStats, PreviewTypeContext, PrintProfile,
+    PrintedGlobal, ProcedureSummary, RecoveredLineMapping, RecoveredVariable, RecoveryMode,
+    RegisterModel, RegisterNamer, RenderSurfaceError, SemanticProvenance, StackSlotId,
+    StructuringBudgetClass, StructuringEngineKind, StructuringFailureKind, StructuringOutcome,
+    StructuringReasonFamily, TargetProfile, UnsupportedOutputLanguage, ValidatedPcodeFunction,
+    Varnode, WrapperClass, aggregate_type_name, arch, build_raw_hir, cfg, graph,
+    infer_entry_register_param_arity, infer_entry_register_param_use, intrinsic, ir,
+    is_aggregate_type_name, language_family, midend, nir_admission_facts_from_pcode, optimizer,
+    output_language_available, parse_call_target_address, pcode_has_indirect_control_flow, prelude,
+    print_inferred_extern, print_prehir_function, print_unknown_arity_extern,
+    python_runtime_module, recovered_variables, register_model_for_language,
+    render_contracted_wrapper_summary, render_mlil_preview,
     render_mlil_preview_with_binary_and_context, render_mlil_preview_with_context, render_nir,
     render_nir_with_binary_and_context, render_nir_with_binary_and_context_output,
     render_nir_with_context, render_nir_with_context_output, seed_nir_render_options,
@@ -62,6 +63,7 @@ pub mod disasm;
 pub mod facts;
 pub mod fid;
 pub mod functiondb;
+pub mod knowledge;
 pub mod orchestration;
 pub mod pipeline;
 pub mod rendering;
@@ -94,6 +96,10 @@ pub use fission_static::utils;
 pub use pipeline::adapters::{NativeDecompilerBackend, NativeDecompilerSource};
 
 pub use context::DecompContext;
+pub use fission_knowledge::{
+    KnowledgeApplicationSite, KnowledgeClaimProvenance, KnowledgeKind, KnowledgeProvenance,
+    KnowledgeRecord, KnowledgeStatus,
+};
 pub use orchestration::engine::{
     NirEngineMode, NirRoutingDecision, NirRoutingResolver, NirSelection, NirSource, NirSurfaceKind,
     NirWorkerRequest, NirWorkerResponse, PreviewEngineMode, PreviewRoutingDecision,
