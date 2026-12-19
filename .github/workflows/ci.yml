@@ -85,6 +85,11 @@ jobs:
       - name: Documentation drift (crate map, ADR index, README editions)
         run: python3 scripts/check/doc_drift.py
 
+      # Also always on: a workflow without `concurrency`, or a manifest dependabot
+      # does not watch, is added by a change that touches neither the code nor the docs.
+      - name: CI hygiene (workflow concurrency, dependabot coverage)
+        run: python3 scripts/check/ci_hygiene.py
+
       - name: Classify changed paths
         id: filter
         shell: bash
