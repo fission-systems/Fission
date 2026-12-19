@@ -1,7 +1,7 @@
 use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
     formats::{
-        aout, avr, cgc, dex, dol, gb, gba, hex, java_class, mclf, mz_ne, nes, nro, nso, omf,
+        aout, avr, bios, cgc, dex, dol, gb, gba, hex, java_class, mclf, mz_ne, nes, nro, nso, omf,
         pebble, psxexe, te, uf2, wasm,
     },
     macho, pe,
@@ -41,6 +41,7 @@ pub enum DetectedFormat {
     Nes,
     Pebble,
     Avr,
+    Bios,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,6 +199,7 @@ impl LoaderPipeline {
             DetectedFormat::Nes => nes::NesLoader::parse(data, path),
             DetectedFormat::Pebble => pebble::PebbleLoader::parse(data, path),
             DetectedFormat::Avr => avr::AvrLoader::parse(data, path),
+            DetectedFormat::Bios => bios::BiosLoader::parse(data, path),
         }
     }
 
@@ -304,6 +306,9 @@ impl LoaderPipeline {
         }
         if avr::AvrLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Avr));
+        }
+        if bios::BiosLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Bios));
         }
         if let Some(loader_family) = known_unsupported_loader_family(bytes) {
             return Ok(LoaderRoute::KnownUnsupported(loader_family));

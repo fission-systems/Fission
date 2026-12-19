@@ -1,5 +1,6 @@
 pub mod aout;
 pub mod avr;
+pub mod bios;
 pub mod cgc;
 pub mod dex;
 pub mod dol;

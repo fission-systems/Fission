@@ -132,7 +132,7 @@ carries the definition of done at the end of this page.
 | radare2 plugin | Format | Fission status | Cost | SLEIGH arch (manifest processor) | First test plan / note |
 |---|---|---|---|---|---|
 | `avr` | Atmel AVR MCU firmware | **Loaded** (image at 0, reset-vector target entry; four RJMP/JMP vectors validated) | done | `Atmel` (`avr8:LE:16:default`) | Hand-built `fixtures/avr/hello.avr` with four RJMP vectors and `ldi r16, 42; ret`; vectors/code decode with `llvm-mc --disassemble --triple=avr -mcpu=atmega328p`; integration tests also cover 4-byte JMP vectors; boundary sweep covers vector/code words |
-| `bios` | Real-mode Intel BIOS image | **Unknown** | S | `x86` (16-bit real mode) | Synthetic 64 KiB BIOS mapped at 0xF0000 with reset vector at 0xFFFF0; explicit hint required, no raw fallback |
+| `bios` | Real-mode Intel BIOS image | **Loaded** (last 64 KiB at 0xF0000, preceding 64 KiB at 0xE0000 when present; reset-vector heuristic) | done | `x86` (`x86:LE:16:Real Mode`) | Hand-built `fixtures/bios/hello.bios` (64 KiB) with `EA 5B E0 00 F0` at offset 0xFFF0; reset bytes decode with `objdump -D -b binary -m i8086` to `ljmp $0xf000,$0xe05b`; integration tests cover far/near reset jumps, 128 KiB mapping and heuristic exclusions; boundary sweep covers the first bytes and reset-vector fields |
 | `zimg` | Compressed Linux kernel image | **Unknown** | M | per kernel arch (from the payload) | Fixture built by a kernel build or public bzImage; decompress according to its header method (reuse gzip/xz pieces; LZ4/zstd if needed); decompressed bytes equal `objcopy` output; likely container/extractor lane |
 | `nin3ds` | Nintendo 3DS firmware | **Unknown** | M | `ARM` | Synthetic CCI/NCCH or a public homebrew sample; partition offsets vs spec; mutation sweep |
 | `ninds` | Nintendo DS ROM | **Unknown** | M | `ARM` | `devkitARM` NDS sample; header, ARM9/ARM7 sections, overlay table vs spec |
@@ -194,14 +194,13 @@ Reviewed and deliberately outside the loader matrix:
 
 - **Loaded today** covers radare2's mainstream set: ELF, Mach-O/fat, PE/PE+,
   COFF, TE, OMF-86, MZ (DOS), PSX EXE, DOL, NRO, NSO, CGC, MCLF, GBA, Game
-  Boy, NES, Pebble app, AVR, DEX, Java class, WebAssembly and UF2, plus
+  Boy, NES, Pebble app, AVR, BIOS, DEX, Java class, WebAssembly and UF2, plus
   container formats beyond radare2's loader list (ZIP, gzip, XZ, 7z, CAB,
   CFB, ar, UPX).
 - **Cheapest parity wins** are formats whose ISA is already in the manifest
-  and whose layout is a header plus a handful of regions: `ftab`, `bios`, the
-  remaining console ROMs, and a load spec for the already-parsed `a.out`
-  header. Each is an `S` loader plus the shared fixture/oracle/mutation
-  harness.
+  and whose layout is a header plus a handful of regions: `ftab` and the
+  remaining console ROMs. Each is an `S` loader plus the shared
+  fixture/oracle/mutation harness.
 - **Medium work** is mostly symbols/relocations or a second image:
   `xcoff64`, `p9`, `qnx`, `hunk`, `rel`, `nds`/`3ds`, `bootimg`, `mdmp`,
   `dmp64`, `art`, `lua`, `pyc`, `mbn`/`mdt`. A few of these are better

@@ -17,6 +17,7 @@ mod android_packed_relocations;
 mod aout_loader;
 mod archive_members;
 mod avr_loader;
+mod bios_loader;
 mod cab_members;
 mod cfb_members;
 mod cgc_loader;
