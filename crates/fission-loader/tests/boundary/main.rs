@@ -15,5 +15,6 @@ mod macho_malformed_headers;
 mod mclf_malformed_headers;
 mod mz_malformed_headers;
 mod nro_malformed_headers;
+mod nso_malformed_headers;
 mod pe_te_malformed_headers;
 mod psxexe_malformed_headers;

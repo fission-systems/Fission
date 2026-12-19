@@ -140,7 +140,7 @@ carries the definition of done at the end of this page.
 | `ningba` | Game Boy Advance ROM | **Loaded** (whole ROM at 0x08000000, entry at image start) | done | `ARM` (`ARM:LE:32:v4t`) | Hand-built `fixtures/gba/hello.gba` from the GBA header layout (Nintendo logo + fixed 0x96 byte); branch/code bytes decode with `llvm-mc --disassemble --triple=armv4t-none-eabi` to `b #184; mov r0, #42; bx lr`; boundary sweep covers the full header and code words |
 | `z64` | Nintendo 64 ROM | **Unknown** | S | `MIPS` (also `N64RSP`) | `libdragon`/homebrew z64 or synthetic header; byte-order normalization, entry vectors vs spec; mutation sweep |
 | `nro` | Nintendo Switch NRO | **Loaded** (offset-0 ABI layout at flat base 0x08000000; text/rodata/data/BSS) | done | `AARCH64` (`AARCH64:LE:64:v8A`) | Hand-built `fixtures/nro/hello.nro` from the NRO0 layout; branch/code bytes decode with `llvm-mc --disassemble --triple=aarch64-unknown-none-elf` to `b #128; mov w0, #42; ret`; boundary sweep covers all header/segment/code words |
-| `nso` | Nintendo Switch NSO | **Unknown** | S | `AARCH64` | `devkitPro` sample or synthetic; segment table + MOD0; verify segment bounds and import table offsets |
+| `nso` | Nintendo Switch NSO | **Loaded** (offset-0 ABI layout at flat base 0x08000000; LZ4 segments + SHA-256 checks; zbic/zstd refused) | done | `AARCH64` (`AARCH64:LE:64:v8A`) | Hand-built `fixtures/nso/hello.nso` with LZ4 literal-only text and matching SHA-256 hashes; decompressed text decodes with `llvm-mc --disassemble --triple=aarch64-unknown-none-elf` to `mov w0, #42; ret`; boundary sweep covers all header/hash/payload words |
 | `nes` | NES iNES image | **Unknown** | S | `6502` | Homebrew iNES or synthetic; PRG/CHR bank mapping at 0x8000/0x0000, reset vector entry; mutation sweep |
 | `sfc` | Super NES / Super Famicom ROM | **Unknown** | S | `65816`, `SPC700` | Homebrew or synthetic fixture for LoROM/HiROM; header mapping mode + reset vector |
 | `smd` | Sega Genesis / Mega Drive ROM | **Unknown** | S | `68000`, `Z80` | Homebrew ROM or synthetic; header + 68k vector table entry; map Z80 region |
@@ -193,12 +193,12 @@ Reviewed and deliberately outside the loader matrix:
 ## Reading this matrix
 
 - **Loaded today** covers radare2's mainstream set: ELF, Mach-O/fat, PE/PE+,
-  COFF, TE, OMF-86, MZ (DOS), PSX EXE, DOL, NRO, CGC, MCLF, GBA, Game Boy,
-  DEX, Java class, WebAssembly and UF2, plus container formats beyond
+  COFF, TE, OMF-86, MZ (DOS), PSX EXE, DOL, NRO, NSO, CGC, MCLF, GBA, Game
+  Boy, DEX, Java class, WebAssembly and UF2, plus container formats beyond
   radare2's loader list (ZIP, gzip, XZ, 7z, CAB, CFB, ar, UPX).
 - **Cheapest parity wins** are formats whose ISA is already in the manifest
-  and whose layout is a header plus a handful of regions: `nso`, `pebble`,
-  `ftab`, `bios`, `avr`, the remaining console ROMs, and a load spec for the
+  and whose layout is a header plus a handful of regions: `pebble`, `ftab`,
+  `bios`, `avr`, the remaining console ROMs, and a load spec for the
   already-parsed `a.out` header. Each is an `S` loader plus the shared
   fixture/oracle/mutation harness.
 - **Medium work** is mostly symbols/relocations or a second image:

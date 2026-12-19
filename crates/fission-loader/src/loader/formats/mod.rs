@@ -9,6 +9,7 @@ pub mod java_class;
 pub mod mclf;
 pub mod mz_ne;
 pub mod nro;
+pub mod nso;
 pub mod omf;
 pub mod psxexe;
 pub mod raw;

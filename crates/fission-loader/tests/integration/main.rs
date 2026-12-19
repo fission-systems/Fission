@@ -36,6 +36,7 @@ mod macho_kext_filetype;
 mod mclf_loader;
 mod mz_loader;
 mod nro_loader;
+mod nso_loader;
 mod omf_object;
 mod pe_ordinal_imports;
 mod pe_ready_to_run_machine;
