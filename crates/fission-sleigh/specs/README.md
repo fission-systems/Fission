@@ -141,6 +141,7 @@ and logged here.
 | 2026-12-07 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Fused single-rounding `NEON_fpmuladd`/`NEON_fpmulsub` for scalar `FMADD`/`FMSUB`/`FNMADD`/`FNMSUB` and vector/by-element `FMLA`/`FMLS` (`AARCH64neon.sinc`, `AARCH64instructions.sinc`); control: unchanged source reproduced all 381 digests first | #1072 |
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 physical tag fields, logical ST rotation and TOP/status preservation; unchanged source reproduced both pinned streams before recompilation | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-arithmetic-control-context...feat/x87-physical-stack-state) |
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 checked simple pushes and register/extended stores, deferred pending-stack-fault checks; both previous streams reproduced before modification | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-physical-stack-state...feat/x87-stack-fault-delivery) |
+| 2026-12-10 | `x86/x86`, `x86/x86-64` | MMX physical alias entry and destination high words for moves and basic packed integer arithmetic, EMMS | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-fxsave-fxrstor...feat/x87-mmx-alias) |
 | 2026-12-16 | `x86/x86`, `x86/x86-64` | x87 tag of a stored value written as `zext(!valid) * (2 - zext(zero))` instead of `2 - 2*zext(valid) - zext(zero)`: equal for every value (valid and zero exclude each other), but visibly never 3 (empty) to the decompiler's non-relational analysis; both previous streams reproduced before modification | #2301 |
 | 2026-12-17 | `Sparc/SparcV9_32`, `Sparc/SparcV9_64` | `save` spills `l2` from `l3` and `restore` reloads `l7` from `l6`'s slot, corrupting callee-saved `%l2`/`%l7` across register-window rotation | CAQP |
 
@@ -346,6 +347,12 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   on waiting instructions (not FN forms). Re-apply with
   `scripts/sleigh/apply_x86_x87_stack_faults.py` after the stack-state script.
   Arithmetic empty operands, composite pushes and narrow stores are not yet covered.
+- `x86/ia.sinc` (both x86 entries): MMX physical alias entry for MOVD/MOVQ,
+  MOVNTQ, MOVQ2DQ/MOVDQ2Q and basic packed add/subtract/bitwise operations.
+  Entry rotates ST views to TOP=0, sets all physical tags valid, and writes
+  0xffff into the destination high word; EMMS rotates to TOP=0 and empties tags.
+  Re-apply using `scripts/sleigh/apply_x86_x87_mmx_alias.py` after stack faults.
+  Remaining MMX and 3DNow constructors and exact memory-fault ordering are not covered.
 - `x86/*.cspec` (all ten): two Fission additions read by `fission-cspec` for the decompiler;
   the lifted p-code and every digest are unchanged. A `<callotherfixup
   targetop="x87CheckPending">` with an empty body: Ghidra's contract, the decompiler sees
