@@ -9358,3 +9358,34 @@ fn powerpc64_be_fib_subregister_entry_param_bypass_preserves_loop_accumulator() 
         "loop-carried Fibonacci addition on BE subregister must survive at return join:\n{rendered}"
     );
 }
+
+#[test]
+fn big_endian_aarch64_wide_assignment_does_not_emit_parent_as_high_lane() {
+    use crate::midend::builder::materialize::test_support;
+
+    let x8 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x4040, 8);
+    let w8 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x4044, 4);
+    let pcode = pcode_function(vec![block(vec![
+        op(0, PcodeOpcode::Copy, Some(x8.clone()), vec![constant(7)]),
+        op(
+            1,
+            PcodeOpcode::Copy,
+            Some(test_support::varnode(0x100)),
+            vec![w8],
+        ),
+    ])]);
+    let mut options = test_support::test_options();
+    options.calling_convention = CallingConvention::AArch64;
+    options.format = "ELF64".to_string();
+    options.pe_x64_only = false;
+    options.is_64bit = true;
+    options.pointer_size = 8;
+    options.is_big_endian = true;
+    crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let lane_assigns = builder.wide_register_lane_assignments(&x8, "x8");
+    assert!(
+        lane_assigns.is_empty(),
+        "no exact high-half register exists, got {lane_assigns:?}"
+    );
+}

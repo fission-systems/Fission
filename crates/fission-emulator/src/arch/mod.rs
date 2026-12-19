@@ -471,6 +471,29 @@ impl ArchInfo {
         }
     }
 
+    // ── Hexagon ──────────────────────────────────────────────────────────────
+
+    /// Qualcomm Hexagon 32-bit little-endian (V69-class DSP6).
+    pub fn hexagon() -> Self {
+        Self {
+            name: "Hexagon:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12",
+                "R13", "R14", "R15", "R16", "R17", "R18", "R19", "R20", "R21", "R22", "R23", "R24",
+                "R25", "R26", "R27", "R28", "SP", "FP", "LR", "PC", "GP", "UGP",
+            ],
+            cc: Box::new(HexagonCc),
+        }
+    }
+
     // ── SPARC ────────────────────────────────────────────────────────────────
 
     /// SPARC 64-bit big-endian (V9)
@@ -3856,6 +3879,7 @@ impl ArchInfo {
             s if s.contains("PowerPC:LE:64") => ArchInfo::ppc64le(),
             s if s.contains("sparc:BE:64") => ArchInfo::sparc64(),
             s if s.contains("sparc:BE:32") => ArchInfo::sparc32(),
+            s if s.starts_with("Hexagon:LE:32") => ArchInfo::hexagon(),
             s if s.starts_with("s390x:BE:64") => ArchInfo::s390x(),
             s if (s.starts_with("21064:LE:64")
                 || s.starts_with("21164:LE:64")
@@ -4182,6 +4206,22 @@ mod tests {
     }
 
     #[test]
+    fn hexagon_abi_registers_follow_its_cspec() {
+        let arch = ArchInfo::from_language_id("Hexagon:LE:32:default", None).expect("Hexagon");
+        assert_eq!(arch.pointer_size, 4);
+        assert_eq!(arch.endian, Endianness::Little);
+        assert_eq!(arch.pc_reg, "PC");
+        assert_eq!(arch.sp_reg, "SP");
+        assert_eq!(arch.cc.arg_regs(), &["R0", "R1", "R2", "R3", "R4", "R5"]);
+        assert_eq!(arch.cc.return_reg(), "R0");
+        assert_eq!(arch.cc.return_addr_reg(), Some("LR"));
+        assert_eq!(
+            arch.cc.wide_return_regs(Endianness::Little),
+            Some(["R0", "R1"])
+        );
+    }
+
+    #[test]
     fn from_language_id_resolves_be_and_rare_architectures() {
         for (lang_id, expected_endian, expected_ptr) in [
             ("AARCH64:BE:64:v8A", Endianness::Big, 8),
@@ -4196,6 +4236,7 @@ mod tests {
             ("MIPS:LE:64:default", Endianness::Little, 8),
             ("sparc:BE:64:default", Endianness::Big, 8),
             ("sparc:BE:32:default", Endianness::Big, 4),
+            ("Hexagon:LE:32:default", Endianness::Little, 4),
         ] {
             let info = ArchInfo::from_language_id(lang_id, None)
                 .unwrap_or_else(|e| panic!("ArchInfo::from_language_id({lang_id}): {e}"));

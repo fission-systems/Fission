@@ -1,0 +1,213 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Fission xtask control-plane documents v1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/registry"
+    },
+    {
+      "$ref": "#/$defs/plan"
+    },
+    {
+      "$ref": "#/$defs/manifest"
+    },
+    {
+      "$ref": "#/$defs/result"
+    }
+  ],
+  "$defs": {
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "usage",
+        "effect"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "usage": {
+          "type": "string"
+        },
+        "effect": {
+          "enum": [
+            "read_only",
+            "local_checks",
+            "conditional",
+            "remote",
+            "local_record"
+          ]
+        }
+      }
+    },
+    "registry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "kind",
+        "commands"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "kind": {
+          "const": "command_registry"
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/spec"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "kind",
+        "command",
+        "argv",
+        "recordable",
+        "status",
+        "note"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "kind": {
+          "const": "execution_plan"
+        },
+        "command": {
+          "$ref": "#/$defs/spec"
+        },
+        "argv": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "recordable": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "plan_only"
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "kind",
+        "command",
+        "argv",
+        "commit",
+        "dirty_worktree",
+        "started_unix_ms",
+        "status"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "kind": {
+          "const": "run_manifest"
+        },
+        "command": {
+          "type": "string"
+        },
+        "argv": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dirty_worktree": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "started_unix_ms": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "status": {
+          "const": "started"
+        }
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "kind",
+        "status",
+        "exit_code",
+        "error",
+        "elapsed_seconds",
+        "stdout",
+        "stderr"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "kind": {
+          "const": "run_result"
+        },
+        "status": {
+          "enum": [
+            "exited_zero",
+            "exited_nonzero",
+            "terminated",
+            "spawn_failed"
+          ]
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "elapsed_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "stdout": {
+          "const": "stdout.log"
+        },
+        "stderr": {
+          "const": "stderr.log"
+        }
+      }
+    }
+  }
+}

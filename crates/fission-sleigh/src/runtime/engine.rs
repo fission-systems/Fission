@@ -112,13 +112,14 @@ pub(crate) fn decode_instruction_and_lift_tracked<'a>(
 pub(crate) fn decode_instruction_and_lift_in_window_tracked<'a>(
     entry: &EntrySpec,
     engine: Option<ExecutionEngineKey>,
-    compiled: &CompiledFrontend,
+    compiled: &'a CompiledFrontend,
     instruction_bytes: &'a [u8],
     address: u64,
     window_bytes: &'a [u8],
     window_base: u64,
     context_override: Option<PackedContextOverride>,
     reads: Option<&'a compiled_table::LiftReads>,
+    crossbuild_contexts: Option<&'a std::collections::BTreeMap<u64, PackedContextOverride>>,
 ) -> Result<(
     DecodedInstruction,
     Vec<PcodeOp>,
@@ -135,6 +136,7 @@ pub(crate) fn decode_instruction_and_lift_in_window_tracked<'a>(
                 window_base,
                 context_override,
                 reads,
+                crossbuild_contexts,
             )
         }
         _ => Err(RuntimeSleighError::UnsupportedPcodeTemplate {

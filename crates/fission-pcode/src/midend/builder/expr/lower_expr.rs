@@ -1545,11 +1545,13 @@ impl<'a> PreviewBuilder<'a> {
                     ));
                 }
             }
-            if !merged_read
-                && !self.register_alias_written_before_site(vn)
-                && let Some(param) = self.register_param(vn)
-            {
-                return Ok(PreHirExpr::Var(param));
+            if !merged_read && !self.register_alias_written_before_site(vn) {
+                if let Some(param) = self.register_param(vn) {
+                    return Ok(PreHirExpr::Var(param));
+                }
+                if let Some(lane) = self.partial_register_param_expr(vn) {
+                    return Ok(lane);
+                }
             }
             if is_register_space_id(vn.space_id)
                 && self.current_lowering_site.is_some_and(|site| {

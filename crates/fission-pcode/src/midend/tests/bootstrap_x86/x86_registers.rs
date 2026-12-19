@@ -29,7 +29,7 @@ fn preview_supports_pe_x86_single_block() {
 fn preview_supports_pe_x86_multiblock_direct_target_branch() {
     let cond = uniq(0x360, 1);
     let direct_target = Varnode {
-        space_id: 1,
+        space_id: 0,
         offset: 0x4020,
         size: 4,
         is_constant: false,

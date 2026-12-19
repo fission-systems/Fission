@@ -255,7 +255,9 @@ impl FissionMachine {
                         "left the instruction for {t:#x}"
                     )));
                 }
-                Ok(InterpExit::Halt) => return Err(FissionFail::Unmodeled("halt".into())),
+                Ok(InterpExit::Halt | InterpExit::PrefixCall(_)) => {
+                    return Err(FissionFail::Unmodeled("halt".into()));
+                }
                 Err(e) => {
                     let msg = format!("{e:#}");
                     let lower = msg.to_ascii_lowercase();

@@ -215,6 +215,12 @@ impl<'a> PreviewBuilder<'a> {
         {
             return None;
         }
+        // A wider seed definition whose other lane is independently accessed
+        // (for example a 64-bit pair `R17R16` while `R17` is also its own
+        // 32-bit register) is not this lane's binding.
+        if self.wider_output_has_independent_lane_access(definition_output, output) {
+            return None;
+        }
         let name = self.loop_phi_entry_binding_name(
             fission_midend_core::ir::SsaOpSite {
                 block: definition.block_idx as u32,

@@ -585,6 +585,73 @@ impl<'a> PreviewBuilder<'a> {
         fallback
     }
 
+    /// A read of a sub-register lane covered by an entry parameter's slot
+    /// (for example SPARC64 `%o0`'s low 32-bit half at offset +4 in a
+    /// big-endian 8-byte register). The lane keeps the parameter as its
+    /// source instead of becoming an uninitialized hardware-named local.
+    pub(in crate::midend::builder) fn partial_register_param_expr(
+        &mut self,
+        vn: &Varnode,
+    ) -> Option<PreHirExpr> {
+        if vn.is_constant || !is_register_space_id(vn.space_id) {
+            return None;
+        }
+        let slot_size = self.register_namer().param_slot_size().max(vn.size);
+        let entry_arity = self.named_entry_param_arity();
+        let vn_end = vn.offset.checked_add(u64::from(vn.size))?;
+        let slot_offset = self
+            .abi_state()
+            .effective_param_offsets()
+            .iter()
+            .take(entry_arity)
+            .copied()
+            .find(|&slot_off| {
+                slot_off
+                    .checked_add(u64::from(slot_size))
+                    .is_some_and(|slot_end| slot_off <= vn.offset && vn_end <= slot_end)
+            })?;
+        if vn.offset == slot_offset && vn.size == slot_size {
+            return None;
+        }
+        let full_vn = Varnode {
+            space_id: vn.space_id,
+            offset: slot_offset,
+            size: slot_size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let name = self.register_param(&full_vn)?;
+        let full = PreHirExpr::Var(name);
+        let offset_in_slot = vn.offset.checked_sub(slot_offset)?;
+        let shift_bytes = if self.options.is_big_endian {
+            u64::from(slot_size)
+                .checked_sub(offset_in_slot)?
+                .checked_sub(u64::from(vn.size))?
+        } else {
+            offset_in_slot
+        };
+        let lane = if shift_bytes == 0 {
+            full
+        } else {
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shr,
+                lhs: Box::new(full),
+                rhs: Box::new(PreHirExpr::Const(
+                    i64::try_from(shift_bytes.checked_mul(8)?).ok()?,
+                    NirType::Int {
+                        bits: slot_size.saturating_mul(8),
+                        signed: false,
+                    },
+                )),
+                ty: type_from_size(slot_size, false),
+            }
+        };
+        Some(PreHirExpr::Cast {
+            ty: type_from_size(vn.size, false),
+            expr: Box::new(lane),
+        })
+    }
+
     fn register_param_covering(&mut self, vn: &Varnode) -> Option<String> {
         if let Some(name) = self.register_param(vn) {
             return Some(name);

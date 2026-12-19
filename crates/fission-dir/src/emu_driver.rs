@@ -1899,6 +1899,13 @@ impl EmulatorHarness {
 
         let below_entry = frame_spec.private_below.clone();
         let instructions_arc = Arc::new(flow.instructions.clone());
+        let mut allowed_code_pcs = flow.instructions.clone();
+        for &(start, end) in flow.delay_slots.values() {
+            for addr in start..end {
+                allowed_code_pcs.insert(addr);
+            }
+        }
+        let allowed_code_pcs = Arc::new(allowed_code_pcs);
         {
             self.harness_observer().run = Some(ActiveRunObservers {
                 below_entry: below_entry.clone(),
@@ -1917,8 +1924,9 @@ impl EmulatorHarness {
             });
         }
         self.emu.set_allowed_code_pcs(
-            (!instructions_arc.is_empty()).then(|| Arc::clone(&instructions_arc)),
+            (!allowed_code_pcs.is_empty()).then(|| Arc::clone(&allowed_code_pcs)),
         );
+        self.emu.set_prefix_call_sites(flow.prefix_calls.clone());
 
         let desired_breakpoints: BTreeSet<u64> =
             flow.calls.keys().chain(&flow.tail_jumps).copied().collect();
@@ -1949,6 +1957,11 @@ impl EmulatorHarness {
             if is_call || flow.tail_jumps.contains(&pc) {
                 if calls.len() >= MAX_STUBBED_CALLS {
                     break StubbedEnd::Other(CallOutcome::HitBudget);
+                }
+                if let Some(&slot) = flow.delay_slots.get(&pc)
+                    && let Some(outcome) = self.execute_delay_slot(slot)?
+                {
+                    break StubbedEnd::Other(self.finish_outcome(outcome)?);
                 }
                 let args = arg_regs
                     .iter()
@@ -2231,6 +2244,43 @@ impl EmulatorHarness {
             .iter_mut()
             .find_map(|o| o.as_any_mut()?.downcast_mut::<HarnessObserver>())
             .expect("EmulatorHarness::build installs a HarnessObserver")
+    }
+
+    /// Execute the delay-slot instruction(s) of a stubbed call or tail jump
+    /// through the emulator's normal single-step path, so argument setup and
+    /// memory/register side effects in the slot happen before the stub reads
+    /// arguments. Returns the non-`Stepped` outcome if execution did not finish
+    /// the slot cleanly.
+    fn execute_delay_slot(&mut self, (start, end): (u64, u64)) -> Result<Option<RunOutcome>> {
+        if start >= end {
+            return Ok(None);
+        }
+        let mut pc = start;
+        let mut steps = 0u32;
+        while pc < end {
+            if steps >= 16 {
+                bail!(
+                    "delay slot at 0x{start:x}..0x{end:x} did not reach its end (stopped at 0x{pc:x})"
+                );
+            }
+            self.emu.pc = pc;
+            let outcome = self
+                .emu
+                .step_instruction()
+                .with_context(|| format!("delay-slot instruction at 0x{pc:x} failed"))?;
+            if !matches!(outcome, RunOutcome::Stepped) {
+                return Ok(Some(outcome));
+            }
+            let next = self.emu.pc;
+            if next <= pc || next > end {
+                bail!(
+                    "delay-slot instruction at 0x{pc:x} left its range 0x{start:x}..0x{end:x} (pc=0x{next:x})"
+                );
+            }
+            pc = next;
+            steps += 1;
+        }
+        Ok(None)
     }
 
     fn finish_outcome(&mut self, outcome: RunOutcome) -> Result<CallOutcome> {
