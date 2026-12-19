@@ -67,33 +67,46 @@ def child_keys(lines, depth=None):
     return keys
 
 
+def inline_triggers(inline):
+    """`on: push` or `on: [push, schedule]`."""
+    names = inline.strip("[]").split(",")
+    return {n.strip(" \"'") for n in names if n.strip()}
+
+
+def listed_triggers(body):
+    """`on:` followed by `- push` items."""
+    items = [l.lstrip()[2:] for l in body if l.lstrip().startswith("- ")]
+    return {i.split("#")[0].strip(" \"'") for i in items}
+
+
 def triggers(blocks):
     inline, lines = blocks.get("on", ("", []))
-    if inline.startswith("["):
-        return {t.strip(" \"'") for t in inline.strip("[]").split(",") if t.strip()}
-    if inline:
-        return {inline.strip("\"'")}
     body = meaningful(lines)
+    if inline:
+        return inline_triggers(inline)
     if body and body[0].lstrip().startswith("- "):
-        return {l.lstrip()[2:].split("#")[0].strip(" \"'") for l in body if l.lstrip().startswith("- ")}
+        return listed_triggers(body)
     return set(child_keys(lines))
+
+
+def job_blocks(lines):
+    """Map each job name to the lines under it."""
+    body = meaningful(lines)
+    depth = indent_of(body[0]) if body else 0
+    jobs, current = {}, None
+    for line in body:
+        if indent_of(line) == depth:
+            current = line.strip().split(":")[0].strip("\"'")
+            jobs[current] = []
+        else:
+            jobs[current].append(line)
+    return jobs
 
 
 def jobs_missing_concurrency(blocks):
     """Names of the jobs with no `concurrency:` of their own."""
-    body = meaningful(blocks.get("jobs", ("", []))[1])
-    names = child_keys(body)
-    missing = []
-    for name in names:
-        start = next(i for i, l in enumerate(body) if KEY.match(l.strip()) and l.strip().startswith(name + ":"))
-        chunk = []
-        for line in body[start + 1:]:
-            if indent_of(line) <= indent_of(body[start]):
-                break
-            chunk.append(line)
-        if "concurrency" not in child_keys(chunk):
-            missing.append(name)
-    return missing
+    jobs = job_blocks(blocks.get("jobs", ("", []))[1])
+    return [name for name, chunk in jobs.items() if "concurrency" not in child_keys(chunk)]
 
 
 def workflow_problem(text):
@@ -121,26 +134,23 @@ def check_workflow_concurrency(root, tracked):
 # --- dependabot -------------------------------------------------------------------------
 
 
+ENTRY_START = re.compile(r"^\s*- package-ecosystem:", re.M)
+ECOSYSTEM = re.compile(r"package-ecosystem:\s*[\"']?([\w-]+)")
+DIRECTORY = re.compile(r"^\s*directory:\s*[\"']?([^\"'\s#]+)", re.M)
+DIRECTORIES = re.compile(r"^\s*directories:\s*\n((?:\s*-\s*[^\n]*\n?)+)", re.M)
+LIST_ITEM = re.compile(r"^\s*-\s*[\"']?([^\"'\s#]+)", re.M)
+
+
+def entry_directories(chunk):
+    listed = DIRECTORIES.search(chunk)
+    return DIRECTORY.findall(chunk) + (LIST_ITEM.findall(listed.group(1)) if listed else [])
+
+
 def dependabot_entries(text):
     """[(ecosystem, [directory globs])] from the dependabot.yml `updates:` list."""
-    entries, current, listing = [], None, False
-    for line in text.split("\n"):
-        stripped = line.strip().split(" #")[0].strip()
-        m = re.match(r"- package-ecosystem:\s*[\"']?([\w-]+)", stripped)
-        if m:
-            current, listing = (m.group(1), []), False
-            entries.append(current)
-        elif current is None:
-            continue
-        elif stripped.startswith("directory:"):
-            current[1].append(stripped.split(":", 1)[1].strip(" \"'"))
-        elif stripped.startswith("directories:"):
-            listing = True
-        elif listing and stripped.startswith("- "):
-            current[1].append(stripped[2:].strip(" \"'"))
-        elif stripped:
-            listing = False
-    return entries
+    starts = [m.start() for m in ENTRY_START.finditer(text)]
+    chunks = [text[s:e] for s, e in zip(starts, starts[1:] + [len(text)])]
+    return [(ECOSYSTEM.search(c).group(1), entry_directories(c)) for c in chunks]
 
 
 def covered(entries, ecosystem, directory):
@@ -156,26 +166,29 @@ def as_directory(rel):
     return "/" if parent == "." else "/" + parent
 
 
+# (ecosystem, tracked path, and whether the directory is "/" or the file's own)
+MANIFESTS = (
+    ("github-actions", re.compile(r"\.github/workflows/[^/]+\.ya?ml"), "root"),
+    ("github-actions", re.compile(r"\.github/actions/[^/]+/action\.ya?ml"), "own"),
+    ("cargo", re.compile(r"(?:.*/)?Cargo\.lock"), "own"),
+    ("npm", re.compile(r"(?:.*/)?package\.json"), "own"),
+    ("docker", re.compile(r"(?:.*/)?Dockerfile[^/]*"), "own"),
+    ("pip", re.compile(r"(?:.*/)?(?:requirements[\w.-]*\.txt|pyproject\.toml)"), "own"),
+)
+
+
+def classify(rel):
+    """The (ecosystem, directory) dependabot must watch for one tracked path, or None."""
+    for ecosystem, pattern, where in MANIFESTS:
+        if pattern.fullmatch(rel):
+            return ecosystem, "/" if where == "root" else as_directory(rel)
+    return None
+
+
 def required_coverage(tracked):
     """The (ecosystem, directory) pairs the tracked manifests call for."""
-    need = {}
-    for rel in tracked:
-        name = Path(rel).name
-        if rel.startswith("vendor/"):
-            continue
-        if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", rel):
-            need[("github-actions", "/")] = rel
-        elif re.fullmatch(r"\.github/actions/[^/]+/action\.ya?ml", rel):
-            need[("github-actions", as_directory(rel))] = rel
-        elif name == "Cargo.lock":
-            need[("cargo", as_directory(rel))] = rel
-        elif name == "package.json":
-            need[("npm", as_directory(rel))] = rel
-        elif name.startswith("Dockerfile"):
-            need[("docker", as_directory(rel))] = rel
-        elif re.fullmatch(r"requirements[\w.-]*\.txt|pyproject\.toml", name):
-            need[("pip", as_directory(rel))] = rel
-    return need
+    wanted = {rel: classify(rel) for rel in tracked if not rel.startswith("vendor/")}
+    return {pair: rel for rel, pair in wanted.items() if pair}
 
 
 def check_dependabot(root, tracked):
