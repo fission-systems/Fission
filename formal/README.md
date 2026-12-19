@@ -67,6 +67,16 @@ Warnings, effects, Rust refinement and instruction lifting remain outside
 these theorems. `SMT` distinguishes signed remainder from signed modulus.
 The existing challenge import root and `Fission.PCode` stay unchanged.
 
+## FVI-03 — First solver matches
+
+See the [rule map](SOLVER_REWRITES.md) for stable IDs, Rust locations,
+guards, proof scope and remaining obligations. The default build checks
+[`localRewrite_sound`](FissionFormal/Solver/Rewrite.lean), audits
+`Fission.Solver` under the same axiom profile and runs the
+[matcher examples](Tests/Solver.lean). The theorem covers ten local
+add, subtract and XOR cases. Nested rules, abstract interpretation,
+DAG traversal and Rust conformance remain open.
+
 ## Rust integration tests
 
 The Lean-backed tests are `#[ignore]`d so that a machine without Lean is
