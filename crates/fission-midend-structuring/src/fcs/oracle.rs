@@ -11,45 +11,35 @@
 use std::cmp::Ordering;
 
 use super::cert::{Cost, pareto};
-use super::cfg::{Cfg, Decline, Term, bits};
+use super::cfg::{Cfg, Decline, Term, bits, proper_submasks, submasks};
 use super::rules::{ArmIn, Cand, Ctx, Scope, cond, cond_sets_ok, leaves, seq};
 
-/// Visit every candidate whose owned set is exactly `r`.
-pub fn walk(ctx: &Ctx, r: u64, f: &mut dyn FnMut(&Cand)) {
-    // COND: every test block, every ordered split of the rest into arms.
+/// COND: every test block, every ordered split of the rest into arms.
+fn walk_cond(ctx: &Ctx, r: u64, f: &mut dyn FnMut(&Cand)) {
     for b in bits(r) {
         let Term::Cond(st, sf) = ctx.cfg.term(b) else {
             continue;
         };
         let rest = r & !(1 << b);
-        let mut rt = rest;
-        loop {
+        for rt in submasks(rest) {
             let rf = rest ^ rt;
-            if cond_sets_ok(ctx, b, rt, rf) {
-                walk_arm(ctx, rt, st, &mut |at| {
-                    walk_arm(ctx, rf, sf, &mut |af| {
-                        if let Some(c) = cond(ctx, b, at, af) {
-                            f(&c);
-                        }
-                    })
-                });
+            if !cond_sets_ok(ctx, b, rt, rf) {
+                continue;
             }
-            if rt == 0 {
-                break;
-            }
-            rt = (rt - 1) & rest;
+            walk_arm(ctx, rt, st, &mut |at| {
+                walk_arm(ctx, rf, sf, &mut |af| {
+                    if let Some(c) = cond(ctx, b, at, af) {
+                        f(&c);
+                    }
+                })
+            });
         }
     }
-    if r.count_ones() == 1 {
-        let b = r.trailing_zeros() as usize;
-        for c in leaves(ctx, b) {
-            f(&c);
-        }
-        return;
-    }
-    // SEQ: every ordered split into two non-empty parts.
-    let mut r1 = (r - 1) & r;
-    while r1 != 0 {
+}
+
+/// SEQ: every ordered split into two non-empty parts.
+fn walk_seq(ctx: &Ctx, r: u64, f: &mut dyn FnMut(&Cand)) {
+    for r1 in proper_submasks(r) {
         let r2 = r ^ r1;
         walk(ctx, r1, &mut |c1| {
             walk(ctx, r2, &mut |c2| {
@@ -58,7 +48,18 @@ pub fn walk(ctx: &Ctx, r: u64, f: &mut dyn FnMut(&Cand)) {
                 }
             })
         });
-        r1 = (r1 - 1) & r;
+    }
+}
+
+/// Visit every candidate whose owned set is exactly `r`.
+pub fn walk(ctx: &Ctx, r: u64, f: &mut dyn FnMut(&Cand)) {
+    walk_cond(ctx, r, f);
+    if r.count_ones() == 1 {
+        for c in leaves(ctx, r.trailing_zeros() as usize) {
+            f(&c);
+        }
+    } else {
+        walk_seq(ctx, r, f);
     }
 }
 
@@ -89,6 +90,22 @@ pub struct OracleResult {
     pub frontier: Vec<Cost>,
 }
 
+fn cost_key(x: &Cost) -> (u32, u32, u32, u32) {
+    (x.g, x.d, x.a, x.h)
+}
+
+/// Whether `c` is better than the incumbent by cost, then canonical string.
+fn beats_best(c: &Cand, best: &Option<(Cost, String)>) -> bool {
+    let Some((bc, bs)) = best else {
+        return true;
+    };
+    match cost_key(&c.cost).cmp(&cost_key(bc)) {
+        Ordering::Less => true,
+        Ordering::Equal => c.expr.canon() < *bs,
+        Ordering::Greater => false,
+    }
+}
+
 /// Enumerate every closed derivation of `cfg` with height at most `h_max`.
 pub fn oracle(cfg: &Cfg, h_max: u32, scope: Scope) -> Result<OracleResult, Decline> {
     if h_max == 0 && (0..cfg.n()).any(|b| matches!(cfg.term(b), Term::Cond(..))) {
@@ -106,22 +123,11 @@ pub fn oracle(cfg: &Cfg, h_max: u32, scope: Scope) -> Result<OracleResult, Decli
         }
         closed += 1;
         costs.push(c.cost);
-        let better = match &best {
-            None => true,
-            Some((bc, bs)) => {
-                let key = |x: &Cost| (x.g, x.d, x.a, x.h);
-                match key(&c.cost).cmp(&key(bc)) {
-                    Ordering::Less => true,
-                    Ordering::Equal => c.expr.canon() < *bs,
-                    Ordering::Greater => false,
-                }
-            }
-        };
-        if better {
+        if beats_best(c, &best) {
             best = Some((c.cost, c.expr.canon()));
         }
     });
-    costs.sort_by_key(|c| (c.g, c.d, c.a, c.h));
+    costs.sort_by_key(cost_key);
     costs.dedup();
     Ok(OracleResult {
         closed,

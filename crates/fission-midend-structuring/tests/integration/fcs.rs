@@ -8,12 +8,14 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use fission_midend_structuring::fcs::cert::{Arm, Cost, Edge, Exit, Region, pareto};
-use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term};
+use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term, proper_submasks, submasks};
 use fission_midend_structuring::fcs::chart::{Config, Family, Label, Mode, Outcome, plan};
 use fission_midend_structuring::fcs::check::{Clause, check};
 use fission_midend_structuring::fcs::emit::{Stmt, Tables, materialize};
 use fission_midend_structuring::fcs::oracle::{oracle, walk};
-use fission_midend_structuring::fcs::rules::{ArmIn, Ctx, Scope, cond, cond_sets_ok, seed};
+use fission_midend_structuring::fcs::rules::{
+    ArmIn, Cand, Ctx, Scope, cond, cond_sets_ok, leaves, seed, seq,
+};
 use fission_midend_structuring::fcs::{Run, run};
 
 type St = Stmt<u32, u32>;
@@ -51,6 +53,15 @@ fn closed(o: Outcome) -> fission_midend_structuring::fcs::Plan {
     match o {
         Outcome::Closed(p) => p,
         other => panic!("expected a closed plan, got {other:?}"),
+    }
+}
+
+/// The E-scope rule context with the loosest height cap.
+fn ctx_of(cfg: &Cfg) -> Ctx<'_> {
+    Ctx {
+        cfg,
+        h_max: cfg.n() as u32,
+        scope: Scope::E,
     }
 }
 
@@ -179,34 +190,11 @@ fn interface_invariants_hold_for_every_candidate_of_every_owned_set() {
     for n in 3..=5 {
         for _ in 0..30 {
             let cfg = random_cfg(&mut rng, n);
-            let ctx = Ctx {
-                cfg: &cfg,
-                h_max: n as u32,
-                scope: Scope::E,
-            };
             for r in 1..=cfg.all() {
-                walk(&ctx, r, &mut |c| {
+                walk(&ctx_of(&cfg), r, &mut |c| {
                     seen += 1;
                     assert_eq!(c.own, r);
-                    assert!(c.top & !c.own == 0 && c.top & (1 << c.entry) != 0);
-                    if let Some(k) = c.cont {
-                        assert_eq!(c.own & (1 << k), 0, "I3");
-                    }
-                    for v in 0..n {
-                        if c.own & (1 << v) != 0 && c.top & (1 << v) == 0 {
-                            assert_eq!(cfg.pred(v) & !c.own, 0, "I2 for block {v}");
-                        }
-                    }
-                    for e in fission_midend_structuring::fcs::cfg::edges(c.ext) {
-                        let t = cfg.edge_target(e).unwrap();
-                        assert_eq!(
-                            c.own & (1 << t),
-                            0,
-                            "pending goto {e:?} lands inside own: {} on {cfg:?}",
-                            c.expr.canon()
-                        );
-                        assert_ne!(c.own & (1 << e.src), 0);
-                    }
+                    assert_candidate_invariants(&cfg, c);
                 });
             }
         }
@@ -214,19 +202,41 @@ fn interface_invariants_hold_for_every_candidate_of_every_owned_set() {
     assert!(seen > 0);
 }
 
+fn assert_candidate_invariants(cfg: &Cfg, c: &Cand) {
+    assert!(c.top & !c.own == 0 && c.top & (1 << c.entry) != 0);
+    if let Some(k) = c.cont {
+        assert_eq!(c.own & (1 << k), 0, "I3");
+    }
+    for v in fission_midend_structuring::fcs::cfg::bits(c.own & !c.top) {
+        assert_eq!(cfg.pred(v) & !c.own, 0, "I2 for block {v}");
+    }
+    for e in fission_midend_structuring::fcs::cfg::edges(c.ext) {
+        let t = cfg.edge_target(e).unwrap();
+        assert_eq!(
+            c.own & (1 << t),
+            0,
+            "pending goto {e:?} lands inside own: {} on {cfg:?}",
+            c.expr.canon()
+        );
+        assert_ne!(c.own & (1 << e.src), 0);
+    }
+}
+
 #[test]
 fn t05_owned_set_strictly_shrinks_along_every_rule() {
+    fn check_nested(block: usize, parent: &Region, a: &Arm) {
+        if let Arm::Nested(n) = a {
+            assert!(n.own().count_ones() < parent.own().count_ones());
+            assert_eq!(n.own() & (1 << block), 0);
+            check_region(n);
+        }
+    }
     fn check_region(r: &Region) {
         match r {
             Region::Basic { .. } | Region::Return(_) => assert_eq!(r.own().count_ones(), 1),
             Region::Conditional { block, t, f } => {
-                for a in [t, f] {
-                    if let Arm::Nested(n) = a {
-                        assert!(n.own().count_ones() < r.own().count_ones());
-                        assert_eq!(n.own() & (1 << block), 0);
-                        check_region(n);
-                    }
-                }
+                check_nested(*block, r, t);
+                check_nested(*block, r, f);
             }
             Region::Sequence(a, b) => {
                 assert!(a.own().count_ones() >= 1 && b.own().count_ones() >= 1);
@@ -237,12 +247,7 @@ fn t05_owned_set_strictly_shrinks_along_every_rule() {
         }
     }
     for cfg in [t01(), t02(), t03()] {
-        let ctx = Ctx {
-            cfg: &cfg,
-            h_max: cfg.n() as u32,
-            scope: Scope::E,
-        };
-        walk(&ctx, cfg.all(), &mut |c| {
+        walk(&ctx_of(&cfg), cfg.all(), &mut |c| {
             assert_eq!(c.expr.own(), c.own);
             check_region(&c.expr);
         });
@@ -258,67 +263,57 @@ fn t06_polarity_mutations_are_rejected() {
     check(&cfg, &t, &p.cert, &good).expect("the plan itself is accepted");
 
     // Mutation 1: swap the arms of every Conditional in the certificate.
-    fn swap_arms(r: &Region) -> Region {
-        match r {
-            Region::Conditional { block, t, f } => Region::Conditional {
-                block: *block,
-                t: swap_arm(f),
-                f: swap_arm(t),
-            },
-            Region::Sequence(a, b) => {
-                Region::Sequence(Rc::new(swap_arms(a)), Rc::new(swap_arms(b)))
-            }
-            other => other.clone(),
-        }
-    }
-    fn swap_arm(a: &Arm) -> Arm {
-        match a {
-            Arm::Nested(n) => Arm::Nested(Rc::new(swap_arms(n))),
-            other => other.clone(),
-        }
-    }
     let swapped = swap_arms(&p.cert);
     let e = check(&cfg, &t, &swapped, &good).expect_err("swapped arms");
     assert_eq!(e.clause, Clause::Pol, "{e:?}");
 
     // Mutation 2: flip the polarity flag of the emitted `if` only.
-    fn flip(stmts: &mut [St]) {
-        for s in stmts {
-            if let Stmt::If {
-                negated,
-                then_,
-                else_,
-                ..
-            } = s
-            {
-                *negated = !*negated;
-                flip(then_);
-                flip(else_);
-            }
-        }
-    }
     let mut flipped = good.clone();
-    flip(&mut flipped);
+    map_ifs(&mut flipped, &mut |negated, _| *negated = !*negated);
     let e = check(&cfg, &t, &p.cert, &flipped).expect_err("flipped polarity");
     assert_eq!(e.clause, Clause::Pol, "{e:?}");
 
     // Mutation 3: a re-lowered condition (a token the host never produced).
     let mut relowered = good.clone();
-    fn relower(stmts: &mut [St]) {
-        for s in stmts {
-            if let Stmt::If {
-                cond, then_, else_, ..
-            } = s
-            {
-                *cond = 9999;
-                relower(then_);
-                relower(else_);
-            }
-        }
-    }
-    relower(&mut relowered);
+    map_ifs(&mut relowered, &mut |_, cond| *cond = 9999);
     let e = check(&cfg, &t, &p.cert, &relowered).expect_err("re-lowered condition");
     assert_eq!(e.clause, Clause::Pol, "{e:?}");
+}
+
+fn swap_arms(r: &Region) -> Region {
+    match r {
+        Region::Conditional { block, t, f } => Region::Conditional {
+            block: *block,
+            t: swap_arm(f),
+            f: swap_arm(t),
+        },
+        Region::Sequence(a, b) => Region::Sequence(Rc::new(swap_arms(a)), Rc::new(swap_arms(b))),
+        other => other.clone(),
+    }
+}
+
+fn swap_arm(a: &Arm) -> Arm {
+    match a {
+        Arm::Nested(n) => Arm::Nested(Rc::new(swap_arms(n))),
+        other => other.clone(),
+    }
+}
+
+/// Apply `edit(negated, cond)` to every emitted `if`, nested ones included.
+fn map_ifs(stmts: &mut [St], edit: &mut dyn FnMut(&mut bool, &mut u32)) {
+    for s in stmts {
+        if let Stmt::If {
+            cond,
+            negated,
+            then_,
+            else_,
+        } = s
+        {
+            edit(negated, cond);
+            map_ifs(then_, edit);
+            map_ifs(else_, edit);
+        }
+    }
 }
 
 #[test]
@@ -470,42 +465,53 @@ impl Rng {
     }
 }
 
+/// Forward-only terminators on `n` blocks: block `i` targets blocks after it.
+fn random_forward_terms(rng: &mut Rng, n: usize) -> Vec<Term> {
+    (0..n)
+        .map(|i| {
+            let later = n - 1 - i;
+            let k = rng.below(100);
+            if later == 0 || k < 15 {
+                return Term::Ret;
+            }
+            if later == 1 || k < 50 {
+                return Term::Br(i + 1 + rng.below(later));
+            }
+            let a = i + 1 + rng.below(later);
+            let mut b = i + 1 + rng.below(later);
+            while b == a {
+                b = i + 1 + rng.below(later);
+            }
+            Term::Cond(a, b)
+        })
+        .collect()
+}
+
+/// Relabel blocks `1..n` by a random permutation (block 0 stays the entry).
+fn relabel(rng: &mut Rng, terms: &[Term]) -> Vec<Term> {
+    let n = terms.len();
+    let mut perm: Vec<usize> = (0..n).collect();
+    for i in (2..n).rev() {
+        let j = 1 + rng.below(i);
+        perm.swap(i, j);
+    }
+    let mut out = vec![Term::Ret; n];
+    for (i, t) in terms.iter().enumerate() {
+        out[perm[i]] = match *t {
+            Term::Br(x) => Term::Br(perm[x]),
+            Term::Cond(x, y) => Term::Cond(perm[x], perm[y]),
+            Term::Ret => Term::Ret,
+        };
+    }
+    out
+}
+
 /// A random admitted acyclic CFG with `n` blocks (rejection sampling on
 /// reachability), relabeled by a random permutation that keeps block 0.
 fn random_cfg(rng: &mut Rng, n: usize) -> Cfg {
     loop {
-        let mut terms = Vec::with_capacity(n);
-        for i in 0..n {
-            let later = n - 1 - i;
-            let k = rng.below(100);
-            terms.push(if later == 0 || k < 15 {
-                Term::Ret
-            } else if later == 1 || k < 50 {
-                Term::Br(i + 1 + rng.below(later))
-            } else {
-                let a = i + 1 + rng.below(later);
-                let mut b = i + 1 + rng.below(later);
-                while b == a {
-                    b = i + 1 + rng.below(later);
-                }
-                Term::Cond(a, b)
-            });
-        }
-        // Permute labels 1..n.
-        let mut perm: Vec<usize> = (0..n).collect();
-        for i in (2..n).rev() {
-            let j = 1 + rng.below(i);
-            perm.swap(i, j);
-        }
-        let mut out = vec![Term::Ret; n];
-        for (i, t) in terms.iter().enumerate() {
-            out[perm[i]] = match *t {
-                Term::Br(x) => Term::Br(perm[x]),
-                Term::Cond(x, y) => Term::Cond(perm[x], perm[y]),
-                Term::Ret => Term::Ret,
-            };
-        }
-        if let Ok(cfg) = Cfg::new(out) {
+        let terms = random_forward_terms(rng, n);
+        if let Ok(cfg) = Cfg::new(relabel(rng, &terms)) {
             return cfg;
         }
     }
@@ -519,35 +525,34 @@ fn campaign_exact_equals_oracle_and_every_derivation_passes_the_checker() {
     for n in 2..=5 {
         for _ in 0..40 {
             let cfg = random_cfg(&mut rng, n);
-            let t = tables(n);
             for h_max in [None, Some(1), Some(2)] {
-                if h_max == Some(0) {
-                    continue;
-                }
                 assert_exact_equals_oracle(&cfg, h_max);
             }
-            // Every closed derivation the rules allow is accepted by the checker.
-            let ctx = Ctx {
-                cfg: &cfg,
-                h_max: n as u32,
-                scope: Scope::E,
-            };
-            let mut bad = None;
-            walk(&ctx, cfg.all(), &mut |c| {
-                if !c.is_closed(&cfg) || bad.is_some() {
-                    return;
-                }
-                derivations += 1;
-                let stmts = materialize(&cfg, &c.expr, &t).expect("materialize");
-                if let Err(e) = check(&cfg, &t, &c.expr, &stmts) {
-                    bad = Some((c.expr.canon(), e));
-                }
-            });
-            assert!(bad.is_none(), "{cfg:?}: {bad:?}");
+            derivations += check_every_closed_derivation(&cfg);
             graphs += 1;
         }
     }
     eprintln!("campaign: {graphs} graphs, {derivations} closed derivations checked");
+}
+
+/// Every closed derivation the rules allow is accepted by the checker; the
+/// number checked.
+fn check_every_closed_derivation(cfg: &Cfg) -> u64 {
+    let t = tables(cfg.n());
+    let mut checked = 0;
+    let mut bad = None;
+    walk(&ctx_of(cfg), cfg.all(), &mut |c| {
+        if !c.is_closed(cfg) || bad.is_some() {
+            return;
+        }
+        checked += 1;
+        let stmts = materialize(cfg, &c.expr, &t).expect("materialize");
+        if let Err(e) = check(cfg, &t, &c.expr, &stmts) {
+            bad = Some((c.expr.canon(), e));
+        }
+    });
+    assert!(bad.is_none(), "{cfg:?}: {bad:?}");
+    checked
 }
 
 #[test]
@@ -556,109 +561,105 @@ fn campaign_checker_accepts_exactly_the_derivable_programs() {
     // the Oracle's closed set. A mismatch is either a rule that is stricter
     // than policy E or a checker hole; the first one is reported as a count.
     let mut rng = Rng(0xD1B5_4A32_D192_ED03);
-    let (mut accepted_underivable, mut rejected_derivable, mut tested) = (0, 0, 0);
+    let mut total = Verdicts::default();
     for n in 3..=5 {
         for _ in 0..25 {
             let cfg = random_cfg(&mut rng, n);
-            let t = tables(n);
-            let ctx = Ctx {
-                cfg: &cfg,
-                h_max: n as u32,
-                scope: Scope::E,
-            };
-            let mut set: HashSet<String> = HashSet::new();
-            let mut certs: Vec<Rc<Region>> = Vec::new();
-            walk(&ctx, cfg.all(), &mut |c| {
-                if c.is_closed(&cfg) {
-                    set.insert(c.expr.canon());
-                    if certs.len() < 12 {
-                        certs.push(Rc::clone(&c.expr));
-                    }
-                }
-            });
+            let (derivable, certs) = closed_derivations(&cfg);
             for cert in certs {
-                for _ in 0..6 {
-                    let mutant = mutate(&cert, &mut rng);
-                    let Ok(stmts) = materialize(&cfg, &mutant, &t) else {
-                        continue;
-                    };
-                    tested += 1;
-                    let ok = check(&cfg, &t, &mutant, &stmts).is_ok();
-                    let derivable = set.contains(&mutant.canon());
-                    if ok && !derivable {
-                        accepted_underivable += 1;
-                        eprintln!(
-                            "accepted but not derivable: {} on {:?}",
-                            mutant.canon(),
-                            cfg
-                        );
-                    }
-                    if !ok && derivable {
-                        rejected_derivable += 1;
-                        eprintln!("derivable but rejected: {}", mutant.canon());
-                    }
-                }
+                total.add(judge_mutants(&cfg, &derivable, &cert, &mut rng));
             }
         }
     }
     eprintln!(
-        "mutants: {tested}, accepted-underivable {accepted_underivable}, rejected-derivable {rejected_derivable}"
+        "mutants: {}, accepted-underivable {}, rejected-derivable {}",
+        total.tested, total.accepted_underivable, total.rejected_derivable
     );
     assert_eq!(
-        rejected_derivable, 0,
+        total.rejected_derivable, 0,
         "the checker must accept every derivation"
     );
+}
+
+#[derive(Default)]
+struct Verdicts {
+    tested: u32,
+    accepted_underivable: u32,
+    rejected_derivable: u32,
+}
+
+impl Verdicts {
+    fn add(&mut self, o: Verdicts) {
+        self.tested += o.tested;
+        self.accepted_underivable += o.accepted_underivable;
+        self.rejected_derivable += o.rejected_derivable;
+    }
+}
+
+/// The canonical strings of every closed derivation, and the first dozen of them.
+fn closed_derivations(cfg: &Cfg) -> (HashSet<String>, Vec<Rc<Region>>) {
+    let mut set = HashSet::new();
+    let mut certs = Vec::new();
+    walk(&ctx_of(cfg), cfg.all(), &mut |c| {
+        if !c.is_closed(cfg) {
+            return;
+        }
+        set.insert(c.expr.canon());
+        if certs.len() < 12 {
+            certs.push(Rc::clone(&c.expr));
+        }
+    });
+    (set, certs)
+}
+
+/// Six random mutants of `cert`, each judged by the checker against `derivable`.
+fn judge_mutants(cfg: &Cfg, derivable: &HashSet<String>, cert: &Region, rng: &mut Rng) -> Verdicts {
+    let t = tables(cfg.n());
+    let mut out = Verdicts::default();
+    for _ in 0..6 {
+        let mutant = mutate(cert, rng);
+        let Ok(stmts) = materialize(cfg, &mutant, &t) else {
+            continue;
+        };
+        out.tested += 1;
+        let ok = check(cfg, &t, &mutant, &stmts).is_ok();
+        let is_derivable = derivable.contains(&mutant.canon());
+        if ok && !is_derivable {
+            out.accepted_underivable += 1;
+            eprintln!(
+                "accepted but not derivable: {} on {:?}",
+                mutant.canon(),
+                cfg
+            );
+        }
+        if !ok && is_derivable {
+            out.rejected_derivable += 1;
+            eprintln!("derivable but rejected: {}", mutant.canon());
+        }
+    }
+    out
 }
 
 /// One random edit: toggle a fallthrough/goto exit, swap arms, or swap operands.
 fn mutate(r: &Region, rng: &mut Rng) -> Region {
     let pick = rng.below(8);
     match r {
-        Region::Basic { block, exit } => {
-            let e = Edge {
-                src: *block,
-                slot: 0,
-            };
-            Region::Basic {
-                block: *block,
-                exit: if pick < 3 {
-                    match exit {
-                        Exit::Fallthrough(_) => Exit::Goto(e),
-                        Exit::Goto(_) => Exit::Fallthrough(e),
-                    }
-                } else {
-                    *exit
-                },
-            }
-        }
+        Region::Basic { block, exit } => Region::Basic {
+            block: *block,
+            exit: if pick < 3 {
+                toggle_exit(exit, *block, 0)
+            } else {
+                *exit
+            },
+        },
         Region::Return(b) => Region::Return(*b),
         Region::Conditional { block, t, f } => {
-            let arm = |a: &Arm, rng: &mut Rng, slot: u8| -> Arm {
-                let e = Edge { src: *block, slot };
-                match a {
-                    Arm::Nested(n) => Arm::Nested(Rc::new(mutate(n, rng))),
-                    Arm::Transfer(Exit::Fallthrough(_)) if rng.below(8) < 2 => {
-                        Arm::Transfer(Exit::Goto(e))
-                    }
-                    Arm::Transfer(Exit::Goto(_)) if rng.below(8) < 2 => {
-                        Arm::Transfer(Exit::Fallthrough(e))
-                    }
-                    other => other.clone(),
-                }
-            };
-            let (t2, f2) = (arm(t, rng, 0), arm(f, rng, 1));
-            if pick < 1 {
-                Region::Conditional {
-                    block: *block,
-                    t: f2,
-                    f: t2,
-                }
-            } else {
-                Region::Conditional {
-                    block: *block,
-                    t: t2,
-                    f: f2,
-                }
+            let (t2, f2) = (mutate_arm(t, *block, 0, rng), mutate_arm(f, *block, 1, rng));
+            let (t3, f3) = if pick < 1 { (f2, t2) } else { (t2, f2) };
+            Region::Conditional {
+                block: *block,
+                t: t3,
+                f: f3,
             }
         }
         Region::Sequence(a, b) => {
@@ -672,6 +673,24 @@ fn mutate(r: &Region, rng: &mut Rng) -> Region {
     }
 }
 
+/// Fallthrough becomes goto and the other way round, on the same edge.
+fn toggle_exit(exit: &Exit, block: usize, slot: u8) -> Exit {
+    let e = Edge { src: block, slot };
+    match exit {
+        Exit::Fallthrough(_) => Exit::Goto(e),
+        Exit::Goto(_) => Exit::Fallthrough(e),
+    }
+}
+
+/// Mutate one arm: recurse into a nested one, or occasionally toggle a transfer.
+fn mutate_arm(a: &Arm, block: usize, slot: u8, rng: &mut Rng) -> Arm {
+    match a {
+        Arm::Nested(n) => Arm::Nested(Rc::new(mutate(n, rng))),
+        Arm::Transfer(exit) if rng.below(8) < 2 => Arm::Transfer(toggle_exit(exit, block, slot)),
+        other => other.clone(),
+    }
+}
+
 #[test]
 fn t09_nesting_preserves_the_depth_order_of_same_key_candidates() {
     let mut rng = Rng(0xA076_1D64_78BD_642F);
@@ -679,50 +698,53 @@ fn t09_nesting_preserves_the_depth_order_of_same_key_candidates() {
     for n in 3..=5 {
         for _ in 0..30 {
             let cfg = random_cfg(&mut rng, n);
-            let ctx = Ctx {
-                cfg: &cfg,
-                h_max: n as u32,
-                scope: Scope::E,
-            };
             for b in 0..n {
-                let Term::Cond(st, _) = cfg.term(b) else {
-                    continue;
-                };
-                let rest = cfg.all() & !(1 << b);
-                // Any owned set that could be the true arm.
-                let mut r = rest;
-                while r != 0 {
-                    if r & (1 << st) != 0 && cond_sets_ok(&ctx, b, r, 0) {
-                        let mut list = Vec::new();
-                        walk(&ctx, r, &mut |c| {
-                            if c.entry == st {
-                                list.push(c.clone());
-                            }
-                        });
-                        for x in &list {
-                            for y in &list {
-                                if x.key() != y.key() {
-                                    continue;
-                                }
-                                let (px, py) = (
-                                    cond(&ctx, b, ArmIn::Nested(x), ArmIn::Goto),
-                                    cond(&ctx, b, ArmIn::Nested(y), ArmIn::Goto),
-                                );
-                                if let (Some(px), Some(py)) = (px, py) {
-                                    pairs += 1;
-                                    assert_eq!(x.cost.d.cmp(&y.cost.d), px.cost.d.cmp(&py.cost.d));
-                                    assert_eq!(x.cost.g.cmp(&y.cost.g), px.cost.g.cmp(&py.cost.g));
-                                    assert_eq!(x.cost.a.cmp(&y.cost.a), px.cost.a.cmp(&py.cost.a));
-                                }
-                            }
-                        }
-                    }
-                    r = (r - 1) & rest;
-                }
+                pairs += same_key_pairs_keep_their_order(&cfg, b);
             }
         }
     }
     assert!(pairs > 0, "no same-key pair was compared");
+}
+
+/// Nest every same-key pair of true-arm candidates under `b`'s test and
+/// assert the depth, goto and size order is unchanged; the pairs compared.
+fn same_key_pairs_keep_their_order(cfg: &Cfg, b: usize) -> u32 {
+    let ctx = ctx_of(cfg);
+    let Term::Cond(st, _) = cfg.term(b) else {
+        return 0;
+    };
+    let rest = cfg.all() & !(1 << b);
+    let mut pairs = 0;
+    // Any owned set that could be the true arm.
+    for r in submasks(rest).filter(|&r| r != 0) {
+        if r & (1 << st) == 0 || !cond_sets_ok(&ctx, b, r, 0) {
+            continue;
+        }
+        let mut list = Vec::new();
+        walk(&ctx, r, &mut |c| {
+            if c.entry == st {
+                list.push(c.clone());
+            }
+        });
+        for x in &list {
+            for y in list.iter().filter(|y| y.key() == x.key()) {
+                pairs += u32::from(nesting_preserves_order(&ctx, b, x, y));
+            }
+        }
+    }
+    pairs
+}
+
+/// Asserts and returns whether the pair could be nested at all.
+fn nesting_preserves_order(ctx: &Ctx, b: usize, x: &Cand, y: &Cand) -> bool {
+    let nest = |c: &Cand| cond(ctx, b, ArmIn::Nested(c), ArmIn::Goto);
+    let (Some(px), Some(py)) = (nest(x), nest(y)) else {
+        return false;
+    };
+    assert_eq!(x.cost.d.cmp(&y.cost.d), px.cost.d.cmp(&py.cost.d));
+    assert_eq!(x.cost.g.cmp(&y.cost.g), px.cost.g.cmp(&py.cost.g));
+    assert_eq!(x.cost.a.cmp(&y.cost.a), px.cost.a.cmp(&py.cost.a));
+    true
 }
 
 #[test]
@@ -763,86 +785,69 @@ fn t04_a_memo_keyed_on_the_owned_set_alone_is_wrong() {
 
 /// The mutant: one candidate per owned set, the lexicographic minimum.
 fn keyless_best(cfg: &Cfg, ctx: &Ctx) -> Option<(u32, u32, u32)> {
-    use fission_midend_structuring::fcs::rules::{Cand, leaves, seq};
-    let n = cfg.n();
     let all = cfg.all();
-    let mut table: Vec<Option<Cand>> = vec![None; 1 << n];
-    let keep = |slot: &mut Option<Cand>, c: Cand| {
-        if slot.as_ref().map_or(true, |o| c.cost.lex() < o.cost.lex()) {
-            *slot = Some(c);
-        }
-    };
+    let mut table: Vec<Option<Cand>> = vec![None; 1 << cfg.n()];
     for r in 1..=all {
-        let mut slot: Option<Cand> = None;
-        if r.count_ones() == 1 {
-            for c in leaves(ctx, r.trailing_zeros() as usize) {
-                keep(&mut slot, c);
-            }
-        }
-        for b in 0..n {
-            if r & (1 << b) == 0 {
-                continue;
-            }
-            let Term::Cond(st, sf) = cfg.term(b) else {
-                continue;
-            };
-            let rest = r & !(1 << b);
-            let mut rt = rest;
-            loop {
-                let rf = rest ^ rt;
-                if cond_sets_ok(ctx, b, rt, rf) {
-                    let tc = if rt == 0 {
-                        None
-                    } else {
-                        table[rt as usize].clone()
-                    };
-                    let fc = if rf == 0 {
-                        None
-                    } else {
-                        table[rf as usize].clone()
-                    };
-                    let ta: Vec<ArmIn> = match (&tc, rt) {
-                        (_, 0) => vec![ArmIn::Fall, ArmIn::Goto],
-                        (Some(c), _) if c.entry == st => vec![ArmIn::Nested(c)],
-                        _ => vec![],
-                    };
-                    let fa: Vec<ArmIn> = match (&fc, rf) {
-                        (_, 0) => vec![ArmIn::Fall, ArmIn::Goto],
-                        (Some(c), _) if c.entry == sf => vec![ArmIn::Nested(c)],
-                        _ => vec![],
-                    };
-                    for a in &ta {
-                        for f in &fa {
-                            if let Some(c) = cond(ctx, b, *a, *f) {
-                                keep(&mut slot, c);
-                            }
-                        }
-                    }
-                }
-                if rt == 0 {
-                    break;
-                }
-                rt = (rt - 1) & rest;
-            }
-        }
-        if r.count_ones() >= 2 {
-            let mut r1 = (r - 1) & r;
-            while r1 != 0 {
-                let r2 = r ^ r1;
-                if let (Some(a), Some(b)) = (&table[r1 as usize], &table[r2 as usize]) {
-                    if let Some(c) = seq(ctx, a, b) {
-                        keep(&mut slot, c);
-                    }
-                }
-                r1 = (r1 - 1) & r;
-            }
-        }
-        table[r as usize] = slot;
+        table[r as usize] = keyless_cheapest(cfg, ctx, &table, r);
     }
     table[all as usize]
         .as_ref()
         .filter(|c| c.is_closed(cfg))
         .map(|c| c.cost.lex())
+}
+
+/// Keep `c` in `slot` if it is lexicographically cheaper than what is there.
+fn keep_cheaper(slot: &mut Option<Cand>, c: Cand) {
+    if slot.as_ref().is_none_or(|o| c.cost.lex() < o.cost.lex()) {
+        *slot = Some(c);
+    }
+}
+
+/// The arm options for owned set `rs`: a transfer for the empty set, the one
+/// kept candidate when it is entered at `entry`, nothing otherwise.
+fn keyless_arms(table: &[Option<Cand>], rs: u64, entry: usize) -> Vec<ArmIn<'_>> {
+    if rs == 0 {
+        return vec![ArmIn::Fall, ArmIn::Goto];
+    }
+    match &table[rs as usize] {
+        Some(c) if c.entry == entry => vec![ArmIn::Nested(c)],
+        _ => vec![],
+    }
+}
+
+/// The cheapest candidate for owned set `r` from the smaller sets' cheapest.
+fn keyless_cheapest(cfg: &Cfg, ctx: &Ctx, table: &[Option<Cand>], r: u64) -> Option<Cand> {
+    let mut slot: Option<Cand> = None;
+    if r.count_ones() == 1 {
+        for c in leaves(ctx, r.trailing_zeros() as usize) {
+            keep_cheaper(&mut slot, c);
+        }
+    }
+    for b in fission_midend_structuring::fcs::cfg::bits(r) {
+        let Term::Cond(st, sf) = cfg.term(b) else {
+            continue;
+        };
+        let rest = r & !(1 << b);
+        for rt in submasks(rest).filter(|&rt| cond_sets_ok(ctx, b, rt, rest ^ rt)) {
+            let (ta, fa) = (
+                keyless_arms(table, rt, st),
+                keyless_arms(table, rest ^ rt, sf),
+            );
+            for (a, f) in ta.iter().flat_map(|a| fa.iter().map(move |f| (a, f))) {
+                if let Some(c) = cond(ctx, b, *a, *f) {
+                    keep_cheaper(&mut slot, c);
+                }
+            }
+        }
+    }
+    for r1 in proper_submasks(r) {
+        if let (Some(a), Some(b)) = (&table[r1 as usize], &table[(r ^ r1) as usize]) {
+            if let Some(c) = seq(ctx, a, b) {
+                keep_cheaper(&mut slot, c);
+            }
+        }
+    }
+    slot
 }
 
 #[test]

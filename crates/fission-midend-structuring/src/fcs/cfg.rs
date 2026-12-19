@@ -18,6 +18,17 @@ pub enum Term {
     Ret,
 }
 
+impl Term {
+    /// The successor blocks, true edge first.
+    pub fn targets(&self) -> Vec<usize> {
+        match *self {
+            Term::Br(x) => vec![x],
+            Term::Cond(t, f) => vec![t, f],
+            Term::Ret => vec![],
+        }
+    }
+}
+
 /// Why FCS declines a function. The caller then runs the existing path
 /// unchanged (RFC §2: FCS never encodes unsupported control flow
 /// approximately).
@@ -51,6 +62,58 @@ pub struct Cfg {
     pred: Vec<u64>,
 }
 
+/// Successor and predecessor sets of `terms`, or why the targets are bad.
+fn adjacency(terms: &[Term]) -> Result<(Vec<u64>, Vec<u64>), Decline> {
+    let n = terms.len();
+    let mut succ = vec![0u64; n];
+    let mut pred = vec![0u64; n];
+    for (b, t) in terms.iter().enumerate() {
+        if matches!(*t, Term::Cond(x, y) if x == y) {
+            return Err(Decline::DegenerateCond);
+        }
+        for x in t.targets() {
+            if x >= n {
+                return Err(Decline::BadTarget);
+            }
+            if x == b {
+                return Err(Decline::Cyclic);
+            }
+            succ[b] |= 1 << x;
+            pred[x] |= 1 << b;
+        }
+    }
+    Ok((succ, pred))
+}
+
+/// Kahn's algorithm: acyclic iff every block is removed.
+fn is_acyclic(succ: &[u64], pred: &[u64]) -> bool {
+    let mut indeg: Vec<u32> = pred.iter().map(|p| p.count_ones()).collect();
+    let mut stack: Vec<usize> = (0..succ.len()).filter(|&b| indeg[b] == 0).collect();
+    let mut removed = 0;
+    while let Some(b) = stack.pop() {
+        removed += 1;
+        for x in bits(succ[b]) {
+            indeg[x] -= 1;
+            if indeg[x] == 0 {
+                stack.push(x);
+            }
+        }
+    }
+    removed == succ.len()
+}
+
+/// Blocks reachable from block 0.
+fn reachable_from_entry(succ: &[u64]) -> u64 {
+    let mut seen = 1u64;
+    let mut work = vec![0usize];
+    while let Some(b) = work.pop() {
+        let fresh = succ[b] & !seen;
+        seen |= fresh;
+        work.extend(bits(fresh));
+    }
+    seen
+}
+
 impl Cfg {
     /// Admit `terms` (block 0 is the entry) or say why not.
     pub fn new(terms: Vec<Term>) -> Result<Cfg, Decline> {
@@ -61,60 +124,14 @@ impl Cfg {
         if n > MAX_BLOCKS {
             return Err(Decline::TooManyBlocks);
         }
-        let mut succ = vec![0u64; n];
-        let mut pred = vec![0u64; n];
-        for (b, t) in terms.iter().enumerate() {
-            let targets: &[usize] = match t {
-                Term::Br(x) => &[*x],
-                Term::Cond(x, y) => {
-                    if x == y {
-                        return Err(Decline::DegenerateCond);
-                    }
-                    &[*x, *y]
-                }
-                Term::Ret => &[],
-            };
-            for &x in targets {
-                if x >= n {
-                    return Err(Decline::BadTarget);
-                }
-                if x == b {
-                    return Err(Decline::Cyclic);
-                }
-                succ[b] |= 1 << x;
-                pred[x] |= 1 << b;
-            }
-        }
-        // Kahn's algorithm: acyclic iff every block is removed.
-        let mut indeg: Vec<u32> = pred.iter().map(|p| p.count_ones()).collect();
-        let mut stack: Vec<usize> = (0..n).filter(|&b| indeg[b] == 0).collect();
-        let mut removed = 0;
-        while let Some(b) = stack.pop() {
-            removed += 1;
-            for x in bits(succ[b]) {
-                indeg[x] -= 1;
-                if indeg[x] == 0 {
-                    stack.push(x);
-                }
-            }
-        }
-        if removed != n {
+        let (succ, pred) = adjacency(&terms)?;
+        if !is_acyclic(&succ, &pred) {
             return Err(Decline::Cyclic);
         }
         if pred[0] != 0 {
             return Err(Decline::EntryHasPredecessor);
         }
-        let mut seen = 1u64;
-        let mut work = vec![0usize];
-        while let Some(b) = work.pop() {
-            for x in bits(succ[b]) {
-                if seen & (1 << x) == 0 {
-                    seen |= 1 << x;
-                    work.push(x);
-                }
-            }
-        }
-        if seen != Self::mask_of(n) {
+        if reachable_from_entry(&succ) != Self::mask_of(n) {
             return Err(Decline::Unreachable);
         }
         Ok(Cfg { terms, succ, pred })
@@ -182,12 +199,7 @@ impl Cfg {
     pub fn rpo(&self) -> Vec<usize> {
         fn dfs(cfg: &Cfg, b: usize, seen: &mut u64, post: &mut Vec<usize>) {
             *seen |= 1 << b;
-            let order: Vec<usize> = match cfg.terms[b] {
-                Term::Br(x) => vec![x],
-                Term::Cond(t, f) => vec![t, f],
-                Term::Ret => vec![],
-            };
-            for x in order {
+            for x in cfg.terms[b].targets() {
                 if *seen & (1 << x) == 0 {
                     dfs(cfg, x, seen, post);
                 }
@@ -202,28 +214,38 @@ impl Cfg {
     }
 }
 
-/// Set bits of a block set, ascending.
-pub fn bits(mut set: u64) -> impl Iterator<Item = usize> {
+/// Positions of the set bits, ascending.
+fn ones(mut set: u128) -> impl Iterator<Item = usize> {
     std::iter::from_fn(move || {
-        if set == 0 {
-            None
-        } else {
-            let b = set.trailing_zeros() as usize;
+        (set != 0).then(|| {
+            let i = set.trailing_zeros() as usize;
             set &= set - 1;
-            Some(b)
-        }
+            i
+        })
     })
 }
 
+/// Set bits of a block set, ascending.
+pub fn bits(set: u64) -> impl Iterator<Item = usize> {
+    ones(u128::from(set))
+}
+
 /// Edges of an edge set, ascending by bit.
-pub fn edges(mut set: u128) -> impl Iterator<Item = Edge> {
-    std::iter::from_fn(move || {
-        if set == 0 {
-            None
-        } else {
-            let i = set.trailing_zeros() as usize;
-            set &= set - 1;
-            Some(Edge::from_index(i))
-        }
+pub fn edges(set: u128) -> impl Iterator<Item = Edge> {
+    ones(set).map(Edge::from_index)
+}
+
+/// Every submask of `mask`, descending, `mask` and `0` included.
+pub fn submasks(mask: u64) -> impl Iterator<Item = u64> {
+    std::iter::successors(Some(mask), move |&s| {
+        (s != 0).then(|| s.wrapping_sub(1) & mask)
     })
+}
+
+/// The nonempty proper submasks of `mask`, descending.
+pub fn proper_submasks(mask: u64) -> impl Iterator<Item = u64> {
+    std::iter::successors(Some(mask.wrapping_sub(1) & mask), move |&s| {
+        Some(s.wrapping_sub(1) & mask)
+    })
+    .take_while(|&s| s != 0)
 }

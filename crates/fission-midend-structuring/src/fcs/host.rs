@@ -14,7 +14,9 @@
 use fission_midend_core::ir::{MlilPreviewError, StmtOrigin};
 use fission_midend_prehir::{PreHirExpr, PreHirStmt, negate_expr};
 
-use super::cfg::{Cfg, Decline, MAX_BLOCKS, Term};
+use std::collections::BTreeSet;
+
+use super::cfg::{Cfg, Decline, MAX_BLOCKS, Term, bits};
 use super::chart::{Config, Outcome, Plan, plan};
 use super::check::{CheckError, check};
 use super::emit::{Stmt, Tables, materialize};
@@ -83,22 +85,12 @@ fn capture_order(cfg: &Cfg, order: CaptureOrder) -> Vec<usize> {
     if order == CaptureOrder::AntiTopological {
         return (0..n).rev().collect();
     }
-    let mut indegree = vec![0usize; n];
-    for b in 0..n {
-        for s in super::cfg::bits(cfg.succ(b)) {
-            indegree[s] += 1;
-        }
-    }
-    let mut ready: std::collections::BTreeSet<usize> =
-        (0..n).filter(|&b| indegree[b] == 0).collect();
+    let mut indegree: Vec<usize> = (0..n).map(|b| bits(cfg.pred(b)).count()).collect();
+    let mut ready: BTreeSet<usize> = (0..n).filter(|&b| indegree[b] == 0).collect();
     let mut out = Vec::with_capacity(n);
-    while let Some(&b) = match order {
-        CaptureOrder::TopologicalLargestFirst => ready.iter().next_back(),
-        _ => ready.iter().next(),
-    } {
-        ready.remove(&b);
+    while let Some(b) = take_ready(&mut ready, order) {
         out.push(b);
-        for s in super::cfg::bits(cfg.succ(b)) {
+        for s in bits(cfg.succ(b)) {
             indegree[s] -= 1;
             if indegree[s] == 0 {
                 ready.insert(s);
@@ -106,6 +98,14 @@ fn capture_order(cfg: &Cfg, order: CaptureOrder) -> Vec<usize> {
         }
     }
     out
+}
+
+/// Remove the next ready block: smallest or largest index first.
+fn take_ready(ready: &mut BTreeSet<usize>, order: CaptureOrder) -> Option<usize> {
+    match order {
+        CaptureOrder::TopologicalLargestFirst => ready.pop_last(),
+        _ => ready.pop_first(),
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -145,26 +145,29 @@ pub fn structure_by_fcs(
     })
 }
 
-/// A2 and A6: state FCS cannot model. Read without lowering anything.
-fn static_admission(host: &impl StructuringHost) -> Result<(), HostDecline> {
+/// A2: virtual blocks, feedback-arc or irreducible edges.
+fn has_virtual_or_irreducible(host: &impl StructuringHost) -> bool {
     let n = host.block_count();
     let map = host.virtual_block_map();
     let identity =
         map.is_empty() || (map.len() == n && map.iter().enumerate().all(|(i, &v)| i == v));
-    if !identity || !host.fas_virtual_edges().is_empty() || !host.irreducible_edges().is_empty() {
-        return Err(HostDecline::VirtualOrIrreducible);
+    !identity || !host.fas_virtual_edges().is_empty() || !host.irreducible_edges().is_empty()
+}
+
+/// A6: entries into the function that FCS cannot see.
+fn has_out_of_band_entry(host: &impl StructuringHost) -> bool {
+    !host.lsda_landing_pad_labels().is_empty() || !host.active_switch_targets().is_empty()
+}
+
+/// A2 and A6: state FCS cannot model. Read without lowering anything.
+fn static_admission(host: &impl StructuringHost) -> Result<(), HostDecline> {
+    match host.block_count() {
+        0 => Err(HostDecline::Admission(Decline::Empty)),
+        n if n > MAX_BLOCKS => Err(HostDecline::Admission(Decline::TooManyBlocks)),
+        _ if has_virtual_or_irreducible(host) => Err(HostDecline::VirtualOrIrreducible),
+        _ if has_out_of_band_entry(host) => Err(HostDecline::OutOfBandEntry),
+        _ => Ok(()),
     }
-    if !host.lsda_landing_pad_labels().is_empty() || !host.active_switch_targets().is_empty() {
-        return Err(HostDecline::OutOfBandEntry);
-    }
-    if n == 0 || n > MAX_BLOCKS {
-        return Err(HostDecline::Admission(if n == 0 {
-            Decline::Empty
-        } else {
-            Decline::TooManyBlocks
-        }));
-    }
-    Ok(())
 }
 
 /// A4 and A5: one abstract terminator per block, or the reason there is none.
@@ -284,6 +287,53 @@ fn to_pre_hir(host: &impl StructuringHost, stmts: &[Stmt<HostBody, HostTerm>]) -
     out
 }
 
+/// Read every terminator once on a fork that is thrown away, and admit the
+/// abstract CFG they describe.
+fn read_cfg<H: StructuringHost>(host: &mut H) -> Result<Cfg, HostDecline> {
+    let n = host.block_count();
+    let observed = host
+        .lower_observed(|h| {
+            (0..n)
+                .map(|b| h.lower_block_terminator(b))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|_| HostDecline::LoweringFailed)?;
+    let cfg = Cfg::new(terms_of(host, &observed)?).map_err(HostDecline::Admission)?;
+    if successors_agree(host, &cfg) {
+        Ok(cfg)
+    } else {
+        Err(HostDecline::SuccessorMismatch)
+    }
+}
+
+/// What lowering, materializing and checking produced.
+enum Attempt {
+    Body(Vec<PreHirStmt>),
+    Rejected(CheckError),
+    Declined(HostDecline),
+}
+
+/// Capture the table, require it to agree with the plan, materialize and
+/// check. Pure with respect to the host's commit: the caller decides.
+fn attempt<H: StructuringHost>(host: &mut H, cfg: &Cfg, plan: &Plan, blocks: &[usize]) -> Attempt {
+    let n = cfg.n();
+    let Ok((tables, lowered)) = capture(host, n, blocks) else {
+        return Attempt::Declined(HostDecline::LoweringFailed);
+    };
+    // The committing lowering must agree with what was planned.
+    match terms_of(host, &lowered) {
+        Ok(t) if (0..n).all(|b| t[b] == cfg.term(b)) => {}
+        _ => return Attempt::Declined(HostDecline::TableDrift),
+    }
+    let Ok(stmts) = materialize(cfg, &plan.cert, &tables) else {
+        return Attempt::Declined(HostDecline::TableDrift);
+    };
+    match check(cfg, &tables, &plan.cert, &stmts) {
+        Ok(()) => Attempt::Body(to_pre_hir(host, &stmts)),
+        Err(e) => Attempt::Rejected(e),
+    }
+}
+
 /// Plan, lower, materialize, check and commit, or decline.
 pub fn structure_by_fcs_detailed<H: StructuringHost>(
     host: &mut H,
@@ -292,27 +342,10 @@ pub fn structure_by_fcs_detailed<H: StructuringHost>(
     if let Err(d) = static_admission(host) {
         return Ok(HostOutcome::Declined(d));
     }
-    let n = host.block_count();
-    // Planning reads each terminator once, on a fork that is thrown away.
-    let observed = host.lower_observed(|h| {
-        (0..n)
-            .map(|b| h.lower_block_terminator(b))
-            .collect::<Result<Vec<_>, _>>()
-    });
-    let Ok(observed) = observed else {
-        return Ok(HostOutcome::Declined(HostDecline::LoweringFailed));
-    };
-    let terms = match terms_of(host, &observed) {
-        Ok(t) => t,
+    let cfg = match read_cfg(host) {
+        Ok(cfg) => cfg,
         Err(d) => return Ok(HostOutcome::Declined(d)),
     };
-    let cfg = match Cfg::new(terms) {
-        Ok(c) => c,
-        Err(d) => return Ok(HostOutcome::Declined(HostDecline::Admission(d))),
-    };
-    if !successors_agree(host, &cfg) {
-        return Ok(HostOutcome::Declined(HostDecline::SuccessorMismatch));
-    }
     let plan = match plan(&cfg, &config.fcs) {
         Outcome::Declined(d) => return Ok(HostOutcome::Declined(HostDecline::Admission(d))),
         Outcome::Inconclusive { work } => return Ok(HostOutcome::Inconclusive { work }),
@@ -321,35 +354,18 @@ pub fn structure_by_fcs_detailed<H: StructuringHost>(
     // Lowering, materialization and the check happen on one fork that commits
     // only if the checker accepts.
     let blocks = capture_order(&cfg, config.order);
-    let mut verdict: Option<Result<(), HostDecline>> = None;
-    let mut rejected: Option<CheckError> = None;
-    let body = host.lower_isolated(|h| {
-        let Ok((tables, lowered)) = capture(h, n, &blocks) else {
-            verdict = Some(Err(HostDecline::LoweringFailed));
-            return Ok(None);
-        };
-        // The committing lowering must agree with what was planned.
-        match terms_of(h, &lowered) {
-            Ok(t) if (0..n).all(|b| t[b] == cfg.term(b)) => {}
-            _ => {
-                verdict = Some(Err(HostDecline::TableDrift));
-                return Ok(None);
-            }
+    let mut failed = None;
+    let body = host.lower_isolated(|h| match attempt(h, &cfg, &plan, &blocks) {
+        Attempt::Body(body) => Ok(Some(body)),
+        other => {
+            failed = Some(other);
+            Ok(None)
         }
-        let Ok(stmts) = materialize(&cfg, &plan.cert, &tables) else {
-            verdict = Some(Err(HostDecline::TableDrift));
-            return Ok(None);
-        };
-        if let Err(e) = check(&cfg, &tables, &plan.cert, &stmts) {
-            rejected = Some(e);
-            return Ok(None);
-        }
-        Ok(Some(to_pre_hir(h, &stmts)))
     })?;
-    Ok(match (body, rejected, verdict) {
-        (Some(body), _, _) => HostOutcome::Emitted { plan, body },
-        (None, Some(error), _) => HostOutcome::Rejected { plan, error },
-        (None, None, Some(Err(d))) => HostOutcome::Declined(d),
-        (None, None, _) => HostOutcome::Declined(HostDecline::LoweringFailed),
+    Ok(match (body, failed) {
+        (Some(body), _) => HostOutcome::Emitted { plan, body },
+        (None, Some(Attempt::Rejected(error))) => HostOutcome::Rejected { plan, error },
+        (None, Some(Attempt::Declined(d))) => HostOutcome::Declined(d),
+        (None, _) => HostOutcome::Declined(HostDecline::LoweringFailed),
     })
 }

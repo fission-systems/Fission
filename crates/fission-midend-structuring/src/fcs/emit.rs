@@ -44,33 +44,49 @@ pub enum EmitError {
     MissingTerm(usize),
 }
 
+fn goto_edge(a: &Arm) -> Option<Edge> {
+    match a {
+        Arm::Transfer(Exit::Goto(e)) => Some(*e),
+        _ => None,
+    }
+}
+
+fn nested_arm(a: &Arm) -> Option<&Region> {
+    match a {
+        Arm::Nested(r) => Some(r),
+        _ => None,
+    }
+}
+
+fn note_target(cfg: &Cfg, e: Edge, out: &mut BTreeSet<usize>) -> Result<(), EmitError> {
+    out.insert(cfg.edge_target(e).ok_or(EmitError::BadEdge(e))?);
+    Ok(())
+}
+
 fn goto_targets(cfg: &Cfg, r: &Region, out: &mut BTreeSet<usize>) -> Result<(), EmitError> {
-    let target = |e: Edge, out: &mut BTreeSet<usize>| -> Result<(), EmitError> {
-        out.insert(cfg.edge_target(e).ok_or(EmitError::BadEdge(e))?);
-        Ok(())
-    };
     match r {
-        Region::Basic { exit, .. } => {
-            if let Exit::Goto(e) = exit {
-                target(*e, out)?;
-            }
-        }
-        Region::Return(_) => {}
+        Region::Basic {
+            exit: Exit::Goto(e),
+            ..
+        } => note_target(cfg, *e, out),
+        Region::Basic { .. } | Region::Return(_) => Ok(()),
         Region::Conditional { t, f, .. } => {
+            // In arm order: a nested arm's own targets come before the next arm.
             for a in [t, f] {
-                match a {
-                    Arm::Nested(r) => goto_targets(cfg, r, out)?,
-                    Arm::Transfer(Exit::Goto(e)) => target(*e, out)?,
-                    Arm::Transfer(Exit::Fallthrough(_)) => {}
+                if let Some(e) = goto_edge(a) {
+                    note_target(cfg, e, out)?;
+                }
+                if let Some(n) = nested_arm(a) {
+                    goto_targets(cfg, n, out)?;
                 }
             }
+            Ok(())
         }
         Region::Sequence(a, b) => {
             goto_targets(cfg, a, out)?;
-            goto_targets(cfg, b, out)?;
+            goto_targets(cfg, b, out)
         }
     }
-    Ok(())
 }
 
 /// Turn a certificate into statements. Polarity is derived: a
@@ -84,7 +100,12 @@ pub fn materialize<B: Clone, T: Clone>(
     let mut labels = BTreeSet::new();
     goto_targets(cfg, cert, &mut labels)?;
     let mut out = Vec::new();
-    emit(cfg, cert, &labels, tables, &mut out)?;
+    let emitter = Emitter {
+        cfg,
+        labels: &labels,
+        tables,
+    };
+    emitter.region(cert, &mut out)?;
     Ok(out)
 }
 
@@ -100,84 +121,103 @@ fn head<B: Clone, T: Clone>(
     out.push(Stmt::Body(tables.bodies[b].clone()));
 }
 
-fn emit<B: Clone, T: Clone>(
-    cfg: &Cfg,
-    r: &Region,
-    labels: &BTreeSet<usize>,
-    tables: &Tables<B, T>,
-    out: &mut Vec<Stmt<B, T>>,
-) -> Result<(), EmitError> {
-    match r {
-        Region::Basic { block, exit } => {
-            if !matches!(cfg.term(*block), Term::Br(_)) {
-                return Err(EmitError::BadBlock(*block));
-            }
-            head(*block, labels, tables, out);
-            if let Exit::Goto(e) = exit {
-                out.push(Stmt::Goto(
-                    cfg.edge_target(*e).ok_or(EmitError::BadEdge(*e))?,
-                ));
-            }
+/// What materialization reads while it walks the certificate.
+struct Emitter<'a, B, T> {
+    cfg: &'a Cfg,
+    labels: &'a BTreeSet<usize>,
+    tables: &'a Tables<B, T>,
+}
+
+impl<B: Clone, T: Clone> Emitter<'_, B, T> {
+    /// The label (if some `goto` targets `b`) and the body of block `b`.
+    fn head(&self, b: usize, out: &mut Vec<Stmt<B, T>>) {
+        head(b, self.labels, self.tables, out);
+    }
+
+    fn term_of(&self, b: usize) -> Result<T, EmitError> {
+        self.tables.terms[b]
+            .clone()
+            .ok_or(EmitError::MissingTerm(b))
+    }
+
+    fn goto(&self, e: Edge) -> Result<Stmt<B, T>, EmitError> {
+        Ok(Stmt::Goto(
+            self.cfg.edge_target(e).ok_or(EmitError::BadEdge(e))?,
+        ))
+    }
+
+    fn basic(&self, block: usize, exit: &Exit, out: &mut Vec<Stmt<B, T>>) -> Result<(), EmitError> {
+        if !matches!(self.cfg.term(block), Term::Br(_)) {
+            return Err(EmitError::BadBlock(block));
         }
-        Region::Return(b) => {
-            if !matches!(cfg.term(*b), Term::Ret) {
-                return Err(EmitError::BadBlock(*b));
-            }
-            head(*b, labels, tables, out);
-            let t = tables.terms[*b].clone().ok_or(EmitError::MissingTerm(*b))?;
-            out.push(Stmt::Return(t));
+        self.head(block, out);
+        if let Exit::Goto(e) = exit {
+            out.push(self.goto(*e)?);
         }
-        Region::Conditional { block, t, f } => {
-            if !matches!(cfg.term(*block), Term::Cond(..)) {
-                return Err(EmitError::BadBlock(*block));
-            }
-            head(*block, labels, tables, out);
-            let cond = tables.terms[*block]
-                .clone()
-                .ok_or(EmitError::MissingTerm(*block))?;
-            let arm = |a: &Arm| -> Result<Vec<Stmt<B, T>>, EmitError> {
-                let mut v = Vec::new();
-                match a {
-                    Arm::Nested(r) => emit(cfg, r, labels, tables, &mut v)?,
-                    Arm::Transfer(Exit::Goto(e)) => v.push(Stmt::Goto(
-                        cfg.edge_target(*e).ok_or(EmitError::BadEdge(*e))?,
-                    )),
-                    Arm::Transfer(Exit::Fallthrough(_)) => {}
-                }
-                Ok(v)
-            };
-            let t_omitted = matches!(t, Arm::Transfer(Exit::Fallthrough(_)));
-            let f_omitted = matches!(f, Arm::Transfer(Exit::Fallthrough(_)));
-            let stmt = if t_omitted && !f_omitted {
-                Stmt::If {
-                    cond,
-                    negated: true,
-                    then_: arm(f)?,
-                    else_: Vec::new(),
-                }
-            } else if f_omitted && !t_omitted {
-                Stmt::If {
-                    cond,
-                    negated: false,
-                    then_: arm(t)?,
-                    else_: Vec::new(),
-                }
-            } else if !t_omitted && !f_omitted {
-                Stmt::If {
-                    cond,
-                    negated: false,
-                    then_: arm(t)?,
-                    else_: arm(f)?,
-                }
-            } else {
-                return Err(EmitError::BadBlock(*block));
-            };
-            out.push(stmt);
+        Ok(())
+    }
+
+    fn ret(&self, b: usize, out: &mut Vec<Stmt<B, T>>) -> Result<(), EmitError> {
+        if !matches!(self.cfg.term(b), Term::Ret) {
+            return Err(EmitError::BadBlock(b));
         }
-        Region::Sequence(a, b) => {
-            emit(cfg, a, labels, tables, out)?;
-            emit(cfg, b, labels, tables, out)?;
+        self.head(b, out);
+        out.push(Stmt::Return(self.term_of(b)?));
+        Ok(())
+    }
+
+    /// The statements of one non-omitted arm.
+    fn arm(&self, a: &Arm) -> Result<Vec<Stmt<B, T>>, EmitError> {
+        let mut v = Vec::new();
+        match a {
+            Arm::Nested(r) => self.region(r, &mut v)?,
+            Arm::Transfer(Exit::Goto(e)) => v.push(self.goto(*e)?),
+            Arm::Transfer(Exit::Fallthrough(_)) => {}
+        }
+        Ok(v)
+    }
+
+    fn conditional(
+        &self,
+        block: usize,
+        (t, f): (&Arm, &Arm),
+        out: &mut Vec<Stmt<B, T>>,
+    ) -> Result<(), EmitError> {
+        if !matches!(self.cfg.term(block), Term::Cond(..)) {
+            return Err(EmitError::BadBlock(block));
+        }
+        self.head(block, out);
+        let cond = self.term_of(block)?;
+        let omitted = |a: &Arm| matches!(a, Arm::Transfer(Exit::Fallthrough(_)));
+        // The omitted arm is the one the test falls past; the test is negated
+        // when that is the true arm.
+        let (negated, then_arm, else_arm) = match (omitted(t), omitted(f)) {
+            (true, false) => (true, f, None),
+            (false, true) => (false, t, None),
+            (false, false) => (false, t, Some(f)),
+            (true, true) => return Err(EmitError::BadBlock(block)),
+        };
+        out.push(Stmt::If {
+            cond,
+            negated,
+            then_: self.arm(then_arm)?,
+            else_: match else_arm {
+                Some(a) => self.arm(a)?,
+                None => Vec::new(),
+            },
+        });
+        Ok(())
+    }
+
+    fn region(&self, r: &Region, out: &mut Vec<Stmt<B, T>>) -> Result<(), EmitError> {
+        match r {
+            Region::Basic { block, exit } => self.basic(*block, exit, out),
+            Region::Return(b) => self.ret(*b, out),
+            Region::Conditional { block, t, f } => self.conditional(*block, (t, f), out),
+            Region::Sequence(a, b) => {
+                self.region(a, out)?;
+                self.region(b, out)
+            }
         }
     }
-    Ok(())
 }

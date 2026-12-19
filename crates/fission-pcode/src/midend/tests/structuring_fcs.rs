@@ -12,24 +12,22 @@ use fission_midend_structuring::fcs::host::{
     CaptureOrder, HostConfig, HostDecline, HostOutcome, structure_by_fcs_detailed,
 };
 
-fn op(
-    seq_num: u32,
-    opcode: PcodeOpcode,
-    address: u64,
-    output: Option<Varnode>,
-    inputs: Vec<Varnode>,
-) -> PcodeOp {
-    PcodeOp {
-        seq_num,
-        opcode,
-        address,
-        output,
-        inputs,
-        asm_mnemonic: None,
-    }
-}
+/// One p-code op as `(opcode, output, inputs)`; `block` numbers and places it.
+type OpSpec = (PcodeOpcode, Option<Varnode>, Vec<Varnode>);
 
-fn block(index: u32, start: u64, ops: Vec<PcodeOp>) -> PcodeBasicBlock {
+fn block(index: u32, start: u64, specs: Vec<OpSpec>) -> PcodeBasicBlock {
+    let ops = specs
+        .into_iter()
+        .zip(0u32..)
+        .map(|((opcode, output, inputs), seq_num)| PcodeOp {
+            seq_num,
+            opcode,
+            address: start + u64::from(seq_num),
+            output,
+            inputs,
+            asm_mnemonic: None,
+        })
+        .collect();
     PcodeBasicBlock {
         index,
         start_address: start,
@@ -48,51 +46,31 @@ fn diamond() -> PcodeFunction {
                 0,
                 0x8000,
                 vec![
-                    op(
-                        0,
+                    (
                         PcodeOpcode::IntEqual,
-                        0x8000,
                         Some(cond.clone()),
                         vec![reg(0x08, 8), cst(1, 8)],
                     ),
-                    op(
-                        1,
-                        PcodeOpcode::CBranch,
-                        0x8001,
-                        None,
-                        vec![cst(0x8020, 8), cond],
-                    ),
+                    (PcodeOpcode::CBranch, None, vec![cst(0x8020, 8), cond]),
                 ],
             ),
             block(
                 1,
                 0x8010,
                 vec![
-                    op(
-                        0,
-                        PcodeOpcode::Copy,
-                        0x8010,
-                        Some(reg(0x00, 8)),
-                        vec![cst(7, 8)],
-                    ),
-                    op(1, PcodeOpcode::Branch, 0x8011, None, vec![cst(0x8030, 8)]),
+                    (PcodeOpcode::Copy, Some(reg(0x00, 8)), vec![cst(7, 8)]),
+                    (PcodeOpcode::Branch, None, vec![cst(0x8030, 8)]),
                 ],
             ),
             block(
                 2,
                 0x8020,
-                vec![op(
-                    0,
-                    PcodeOpcode::Copy,
-                    0x8020,
-                    Some(reg(0x00, 8)),
-                    vec![cst(9, 8)],
-                )],
+                vec![(PcodeOpcode::Copy, Some(reg(0x00, 8)), vec![cst(9, 8)])],
             ),
             block(
                 3,
                 0x8030,
-                vec![op(0, PcodeOpcode::Return, 0x8030, None, vec![cst(0, 8)])],
+                vec![(PcodeOpcode::Return, None, vec![cst(0, 8)])],
             ),
         ],
     }
@@ -107,26 +85,18 @@ fn self_loop() -> PcodeFunction {
                 0,
                 0x8100,
                 vec![
-                    op(
-                        0,
+                    (
                         PcodeOpcode::IntEqual,
-                        0x8100,
                         Some(cond.clone()),
                         vec![reg(0x08, 8), cst(1, 8)],
                     ),
-                    op(
-                        1,
-                        PcodeOpcode::CBranch,
-                        0x8101,
-                        None,
-                        vec![cst(0x8100, 8), cond],
-                    ),
+                    (PcodeOpcode::CBranch, None, vec![cst(0x8100, 8), cond]),
                 ],
             ),
             block(
                 1,
                 0x8110,
-                vec![op(0, PcodeOpcode::Return, 0x8110, None, vec![cst(0, 8)])],
+                vec![(PcodeOpcode::Return, None, vec![cst(0, 8)])],
             ),
         ],
     }

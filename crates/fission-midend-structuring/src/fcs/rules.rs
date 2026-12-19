@@ -149,100 +149,73 @@ pub fn cond_sets_ok(ctx: &Ctx, b: usize, own_t: u64, own_f: u64) -> bool {
     if own_t & own_f != 0 || (own_t | own_f) & bit(b) != 0 {
         return false;
     }
-    if ctx.scope == Scope::E {
-        // C3: no edge between the arms; C3': b's other edge may not enter a
-        // sibling's nested list either (E forbids jumping into it).
-        if ctx.cfg.succ_of(own_t) & own_f != 0 || ctx.cfg.succ_of(own_f) & own_t != 0 {
-            return false;
-        }
-        if bit(st) & own_f != 0 || bit(sf) & own_t != 0 {
-            return false;
-        }
-    }
-    true
+    ctx.scope != Scope::E || e_scope_arms_ok(ctx, (st, sf), own_t, own_f)
 }
 
-/// COND (RFC §4.2).
-pub fn cond(ctx: &Ctx, b: usize, at: ArmIn, af: ArmIn) -> Option<Cand> {
-    let Term::Cond(st, sf) = ctx.cfg.term(b) else {
-        return None;
-    };
-    let et = Edge { src: b, slot: 0 };
-    let ef = Edge { src: b, slot: 1 };
-    // C5 (stated for the checker).
-    if matches!((at, af), (ArmIn::Fall, ArmIn::Fall)) {
-        return None;
-    }
-    let own_of = |a: &ArmIn| match a {
+/// C3: no edge between the arms; C3': `b`'s other edge may not enter a
+/// sibling's nested list either (E forbids jumping into it).
+fn e_scope_arms_ok(ctx: &Ctx, (st, sf): (usize, usize), own_t: u64, own_f: u64) -> bool {
+    ctx.cfg.succ_of(own_t) & own_f == 0
+        && ctx.cfg.succ_of(own_f) & own_t == 0
+        && bit(st) & own_f == 0
+        && bit(sf) & own_t == 0
+}
+
+fn nested_own(a: &ArmIn) -> u64 {
+    match a {
         ArmIn::Nested(h) => h.own,
         _ => 0,
+    }
+}
+
+/// C1: a nested arm is entered at the edge's target.
+fn arms_enter_at_targets(at: &ArmIn, af: &ArmIn, st: usize, sf: usize) -> bool {
+    let enters = |a: &ArmIn, target: usize| match a {
+        ArmIn::Nested(h) => h.entry == target,
+        _ => true,
     };
-    let (own_t, own_f) = (own_of(&at), own_of(&af));
-    // C1: a nested arm is entered at the edge's target.
-    if let ArmIn::Nested(h) = at {
-        if h.entry != st {
-            return None;
-        }
-    }
-    if let ArmIn::Nested(h) = af {
-        if h.entry != sf {
-            return None;
-        }
-    }
-    if !cond_sets_ok(ctx, b, own_t, own_f) {
-        return None;
-    }
-    // C4: every normal-flow edge leaving the result targets one block.
+    enters(at, st) && enters(af, sf)
+}
+
+/// C4: every normal-flow edge leaving the result targets one block. The outer
+/// `None` is a violation; the inner one is `⊥`.
+fn merged_cont(at: &ArmIn, af: &ArmIn, st: usize, sf: usize) -> Option<Option<usize>> {
     let mut cont: Option<usize> = None;
-    let add = |t: usize, cont: &mut Option<usize>| -> bool {
-        match *cont {
-            None => {
-                *cont = Some(t);
-                true
-            }
-            Some(x) => x == t,
-        }
-    };
-    for (arm, s) in [(&at, st), (&af, sf)] {
-        let ok = match arm {
-            ArmIn::Nested(h) => match h.cont {
-                Some(k) => add(k, &mut cont),
-                None => true,
-            },
-            ArmIn::Fall => add(s, &mut cont),
-            ArmIn::Goto => true,
+    for (arm, s) in [(at, st), (af, sf)] {
+        let offered = match arm {
+            ArmIn::Nested(h) => h.cont,
+            ArmIn::Fall => Some(s),
+            ArmIn::Goto => None,
         };
-        if !ok {
-            return None;
+        match (offered, cont) {
+            (Some(k), Some(x)) if k != x => return None,
+            (Some(k), None) => cont = Some(k),
+            _ => {}
         }
     }
-    let own = bit(b) | own_t | own_f;
-    // I3.
-    if let Some(k) = cont {
-        if own & bit(k) != 0 {
-            return None;
-        }
-    }
-    let top = match ctx.scope {
-        Scope::E => bit(b),
-        Scope::F => own,
-    };
-    // C6 / I2: every edge entering the result from outside targets an offered block.
-    for v in super::cfg::bits(own & !top) {
-        if ctx.cfg.pred(v) & !own != 0 {
-            return None;
-        }
-    }
+    Some(cont)
+}
+
+/// C6 / I2: every edge entering the result from outside targets an offered
+/// block.
+fn entering_edges_target_offered(ctx: &Ctx, own: u64, top: u64) -> bool {
+    super::cfg::bits(own & !top).all(|v| ctx.cfg.pred(v) & !own == 0)
+}
+
+/// The pending explicit gotos and the cost of a COND over these arms.
+fn cond_cost_and_ext(at: &ArmIn, af: &ArmIn, ef: [Edge; 2]) -> (Cost, u128) {
     let mut ext = 0u128;
     let mut goto_arms = 0u32;
-    let mut cost = Cost::default();
-    cost.a = 2;
-    for (arm, e, depth_own) in [(&at, et, own_t), (&af, ef, own_f)] {
+    let mut cost = Cost {
+        a: 2,
+        ..Cost::default()
+    };
+    for (arm, e) in [(at, ef[0]), (af, ef[1])] {
         match arm {
             ArmIn::Nested(h) => {
                 ext |= h.ext;
                 cost.g += h.cost.g;
-                cost.d += h.cost.d + depth_own.count_ones();
+                cost.d += h.cost.d + h.own.count_ones();
                 cost.a += h.cost.a;
                 cost.h = cost.h.max(1 + h.cost.h);
             }
@@ -256,38 +229,75 @@ pub fn cond(ctx: &Ctx, b: usize, at: ArmIn, af: ArmIn) -> Option<Cand> {
     cost.g += goto_arms;
     cost.a += goto_arms;
     cost.h = cost.h.max(1);
-    if cost.h > ctx.h_max {
-        return None;
+    (cost, ext)
+}
+
+/// The pending edges of `ext` whose target lies inside `own`.
+fn edges_landing_inside<'a>(
+    ctx: &'a Ctx<'_>,
+    ext: u128,
+    own: u64,
+) -> impl Iterator<Item = Edge> + 'a {
+    edges(ext).filter(move |&e| ctx.cfg.edge_target(e).is_some_and(|t| own & bit(t) != 0))
+}
+
+/// The scope-dependent treatment of pending gotos that land inside the
+/// result: `None` rejects the candidate, otherwise the remaining pending set.
+///
+/// C7 (found by the P0-B invariant test): under E a pending goto whose
+/// target lies inside the result can never be resolved, because SEQ only
+/// resolves edges across operands, so no closed derivation contains it.
+/// Rejecting it removes dead candidates and no closed derivation. Under F
+/// every label of the function is visible, so such an edge resolves here.
+fn settle_pending(ctx: &Ctx, own: u64, ext: u128) -> Option<u128> {
+    let mut inside = edges_landing_inside(ctx, ext, own).peekable();
+    match ctx.scope {
+        Scope::E if inside.peek().is_some() => None,
+        Scope::E => Some(ext),
+        Scope::F => Some(inside.fold(ext, |left, e| left & !e.bit())),
     }
-    // C7 (found by the P0-B invariant test): under E a pending goto whose
-    // target lies inside the result can never be resolved, because SEQ only
-    // resolves edges across operands, so no closed derivation contains it.
-    // Rejecting it removes dead candidates and no closed derivation.
-    if ctx.scope == Scope::E {
-        for e in edges(ext) {
-            if let Some(t) = ctx.cfg.edge_target(e) {
-                if own & bit(t) != 0 {
-                    return None;
-                }
-            }
-        }
-    }
-    // Under F every label of the function is visible, so a pending edge
-    // whose target lies inside the result resolves here.
-    if ctx.scope == Scope::F {
-        for e in edges(ext) {
-            if let Some(t) = ctx.cfg.edge_target(e) {
-                if own & bit(t) != 0 {
-                    ext &= !e.bit();
-                }
-            }
-        }
-    }
-    let arm_of = |a: &ArmIn, e: Edge| match a {
+}
+
+fn arm_region(a: &ArmIn, e: Edge) -> Arm {
+    match a {
         ArmIn::Nested(h) => Arm::Nested(Rc::clone(&h.expr)),
         ArmIn::Fall => Arm::Transfer(Exit::Fallthrough(e)),
         ArmIn::Goto => Arm::Transfer(Exit::Goto(e)),
+    }
+}
+
+/// COND (RFC §4.2).
+pub fn cond(ctx: &Ctx, b: usize, at: ArmIn, af: ArmIn) -> Option<Cand> {
+    let Term::Cond(st, sf) = ctx.cfg.term(b) else {
+        return None;
     };
+    let edges2 = [Edge { src: b, slot: 0 }, Edge { src: b, slot: 1 }];
+    // C5 (stated for the checker).
+    if matches!((at, af), (ArmIn::Fall, ArmIn::Fall)) {
+        return None;
+    }
+    let (own_t, own_f) = (nested_own(&at), nested_own(&af));
+    if !arms_enter_at_targets(&at, &af, st, sf) || !cond_sets_ok(ctx, b, own_t, own_f) {
+        return None;
+    }
+    let cont = merged_cont(&at, &af, st, sf)?;
+    let own = bit(b) | own_t | own_f;
+    // I3.
+    if cont.is_some_and(|k| own & bit(k) != 0) {
+        return None;
+    }
+    let top = match ctx.scope {
+        Scope::E => bit(b),
+        Scope::F => own,
+    };
+    if !entering_edges_target_offered(ctx, own, top) {
+        return None;
+    }
+    let (cost, ext) = cond_cost_and_ext(&at, &af, edges2);
+    if cost.h > ctx.h_max {
+        return None;
+    }
+    let ext = settle_pending(ctx, own, ext)?;
     Some(Cand {
         own,
         entry: b,
@@ -297,10 +307,26 @@ pub fn cond(ctx: &Ctx, b: usize, at: ArmIn, af: ArmIn) -> Option<Cand> {
         cost,
         expr: Rc::new(Region::Conditional {
             block: b,
-            t: arm_of(&at, et),
-            f: arm_of(&af, ef),
+            t: arm_region(&at, edges2[0]),
+            f: arm_region(&af, edges2[1]),
         }),
     })
+}
+
+/// Q2 for one operand: the edges of `from` that land in `into` must land on
+/// an offered label. `None` is a violation; otherwise the resolved edges.
+fn resolve_across(ctx: &Ctx, from: &Cand, into: &Cand) -> Option<u128> {
+    let mut resolved = 0u128;
+    for e in edges(from.ext) {
+        let t = ctx.cfg.edge_target(e)?;
+        if into.own & bit(t) != 0 {
+            if into.top & bit(t) == 0 {
+                return None;
+            }
+            resolved |= e.bit();
+        }
+    }
+    Some(resolved)
 }
 
 /// SEQ (RFC §4.2).
@@ -309,38 +335,16 @@ pub fn seq(ctx: &Ctx, h1: &Cand, h2: &Cand) -> Option<Cand> {
         return None;
     }
     // Q1: normal flow of H1 enters H2's first block.
-    if let Some(k) = h1.cont {
-        if k != h2.entry {
-            return None;
-        }
+    if h1.cont.is_some_and(|k| k != h2.entry) {
+        return None;
     }
     // Q3 (I3 for the result).
-    if let Some(k) = h2.cont {
-        if h1.own & bit(k) != 0 {
-            return None;
-        }
+    if h2.cont.is_some_and(|k| h1.own & bit(k) != 0) {
+        return None;
     }
     // Q2: gotos into the other operand must land on an offered label.
-    let mut res1 = 0u128;
-    for e in edges(h1.ext) {
-        let t = ctx.cfg.edge_target(e)?;
-        if h2.own & bit(t) != 0 {
-            if h2.top & bit(t) == 0 {
-                return None;
-            }
-            res1 |= e.bit();
-        }
-    }
-    let mut res2 = 0u128;
-    for e in edges(h2.ext) {
-        let t = ctx.cfg.edge_target(e)?;
-        if h1.own & bit(t) != 0 {
-            if h1.top & bit(t) == 0 {
-                return None;
-            }
-            res2 |= e.bit();
-        }
-    }
+    let res1 = resolve_across(ctx, h1, h2)?;
+    let res2 = resolve_across(ctx, h2, h1)?;
     Some(Cand {
         own: h1.own | h2.own,
         entry: h1.entry,

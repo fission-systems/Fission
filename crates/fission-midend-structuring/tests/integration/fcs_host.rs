@@ -95,6 +95,47 @@ fn eval(e: &PreHirExpr, vals: &HashMap<String, bool>) -> bool {
     }
 }
 
+/// Run one statement; a nested list is run to its own end first.
+fn step(
+    stmt: &PreHirStmt,
+    vals: &HashMap<String, bool>,
+    trace: &mut Vec<String>,
+    fuel: &mut u32,
+) -> Flow {
+    match stmt {
+        PreHirStmt::Label(_) => Flow::Done,
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name),
+            ..
+        } => {
+            trace.push(name.clone());
+            Flow::Done
+        }
+        PreHirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            let body = if eval(cond, vals) {
+                then_body
+            } else {
+                else_body
+            };
+            exec(body, vals, trace, fuel)
+        }
+        PreHirStmt::Goto(l) => Flow::Goto(l.clone()),
+        PreHirStmt::Return(..) => Flow::Ret,
+        other => panic!("unexpected statement {other:?}"),
+    }
+}
+
+/// Where a `goto l` lands in `list`: the label's position, if it is there.
+fn label_position(list: &[PreHirStmt], l: &str) -> Option<usize> {
+    list.iter()
+        .position(|s| matches!(s, PreHirStmt::Label(x) if x == l))
+}
+
 fn exec(
     list: &[PreHirStmt],
     vals: &HashMap<String, bool>,
@@ -106,38 +147,9 @@ fn exec(
         *fuel = fuel
             .checked_sub(1)
             .expect("emitted program does not terminate");
-        let flow = match &list[pc] {
-            PreHirStmt::Label(_) => Flow::Done,
-            PreHirStmt::Assign {
-                lhs: PreHirLValue::Var(name),
-                ..
-            } => {
-                trace.push(name.clone());
-                Flow::Done
-            }
-            PreHirStmt::If {
-                cond,
-                then_body,
-                else_body,
-                ..
-            } => {
-                let body = if eval(cond, vals) {
-                    then_body
-                } else {
-                    else_body
-                };
-                exec(body, vals, trace, fuel)
-            }
-            PreHirStmt::Goto(l) => Flow::Goto(l.clone()),
-            PreHirStmt::Return(..) => Flow::Ret,
-            other => panic!("unexpected statement {other:?}"),
-        };
-        match flow {
+        match step(&list[pc], vals, trace, fuel) {
             Flow::Done => pc += 1,
-            Flow::Goto(l) => match list
-                .iter()
-                .position(|s| matches!(s, PreHirStmt::Label(x) if *x == l))
-            {
+            Flow::Goto(l) => match label_position(list, &l) {
                 Some(at) => pc = at,
                 None => return Flow::Goto(l),
             },

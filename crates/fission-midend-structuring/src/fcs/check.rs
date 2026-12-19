@@ -60,141 +60,170 @@ enum Tail {
     },
 }
 
+/// The pseudo block index of a one-statement `goto` list.
+const GOTO_ITEM: usize = usize::MAX;
+
+fn note_target(cfg: &Cfg, e: Edge, set: &mut u64) -> Result<(), CheckError> {
+    match cfg.edge_target(e) {
+        Some(t) => {
+            *set |= 1 << t;
+            Ok(())
+        }
+        None => err(Clause::Malformed, format!("edge {e:?} is not in the CFG")),
+    }
+}
+
+fn goto_edge(a: &Arm) -> Option<Edge> {
+    match a {
+        Arm::Transfer(Exit::Goto(e)) => Some(*e),
+        _ => None,
+    }
+}
+
+fn nested_arm(a: &Arm) -> Option<&Region> {
+    match a {
+        Arm::Nested(n) => Some(n),
+        _ => None,
+    }
+}
+
+/// Every block that some `goto` targets, so those blocks get a label.
 fn scan_targets(cfg: &Cfg, r: &Region, set: &mut u64) -> Result<(), CheckError> {
-    let mut one = |e: Edge| -> Result<(), CheckError> {
-        match cfg.edge_target(e) {
-            Some(t) => {
-                *set |= 1 << t;
-                Ok(())
-            }
-            None => err(Clause::Malformed, format!("edge {e:?} is not in the CFG")),
-        }
-    };
     match r {
-        Region::Basic { exit, .. } => {
-            if let Exit::Goto(e) = exit {
-                one(*e)?;
-            }
-        }
-        Region::Return(_) => {}
+        Region::Basic {
+            exit: Exit::Goto(e),
+            ..
+        } => note_target(cfg, *e, set),
+        Region::Basic { .. } | Region::Return(_) => Ok(()),
         Region::Conditional { t, f, .. } => {
-            for a in [t, f] {
-                match a {
-                    Arm::Nested(_) | Arm::Transfer(Exit::Fallthrough(_)) => {}
-                    Arm::Transfer(Exit::Goto(e)) => one(*e)?,
-                }
+            for e in [t, f].into_iter().filter_map(goto_edge) {
+                note_target(cfg, e, set)?;
             }
-            for a in [t, f] {
-                if let Arm::Nested(n) = a {
-                    scan_targets(cfg, n, set)?;
-                }
+            for n in [t, f].into_iter().filter_map(nested_arm) {
+                scan_targets(cfg, n, set)?;
             }
+            Ok(())
         }
         Region::Sequence(a, b) => {
             scan_targets(cfg, a, set)?;
-            scan_targets(cfg, b, set)?;
+            scan_targets(cfg, b, set)
         }
     }
-    Ok(())
+}
+
+fn expand_basic(
+    cfg: &Cfg,
+    block: usize,
+    exit: &Exit,
+    label: bool,
+) -> Result<Vec<Item>, CheckError> {
+    let Term::Br(_) = cfg.term(block) else {
+        return err(Clause::Malformed, format!("block {block} is not a Br"));
+    };
+    let e0 = Edge {
+        src: block,
+        slot: 0,
+    };
+    let term = match exit {
+        Exit::Fallthrough(e) if *e == e0 => Tail::Fall,
+        Exit::Goto(e) if *e == e0 => Tail::Goto(cfg.edge_target(*e).unwrap()),
+        _ => {
+            return err(
+                Clause::Edge,
+                format!("exit of block {block} names {exit:?}"),
+            );
+        }
+    };
+    Ok(vec![Item {
+        b: block,
+        label,
+        term,
+    }])
+}
+
+fn expand_return(cfg: &Cfg, b: usize, label: bool) -> Result<Vec<Item>, CheckError> {
+    let Term::Ret = cfg.term(b) else {
+        return err(Clause::Malformed, format!("block {b} is not a Ret"));
+    };
+    Ok(vec![Item {
+        b,
+        label,
+        term: Tail::Ret,
+    }])
+}
+
+/// One arm of a `Conditional`: `None` is the omitted (fallthrough) arm.
+fn expand_arm(
+    cfg: &Cfg,
+    targeted: u64,
+    block: usize,
+    a: &Arm,
+    slot: u8,
+) -> Result<Option<Vec<Item>>, CheckError> {
+    let edge = Edge { src: block, slot };
+    let want = cfg.edge_target(edge).unwrap();
+    match a {
+        Arm::Nested(n) if n.entry() != want => err(
+            Clause::Pol,
+            format!(
+                "arm for slot {slot} of block {block} starts at {} not {want}",
+                n.entry()
+            ),
+        ),
+        Arm::Nested(n) => Ok(Some(expand(cfg, n, targeted)?)),
+        Arm::Transfer(Exit::Fallthrough(e)) if *e != edge => err(
+            Clause::Pol,
+            format!("fallthrough names {e:?}, arm is {edge:?}"),
+        ),
+        Arm::Transfer(Exit::Fallthrough(_)) => Ok(None),
+        Arm::Transfer(Exit::Goto(e)) if *e != edge => {
+            err(Clause::Pol, format!("goto names {e:?}, arm is {edge:?}"))
+        }
+        // The goto becomes a one-statement list: a pseudo item.
+        Arm::Transfer(Exit::Goto(_)) => Ok(Some(vec![Item {
+            b: GOTO_ITEM,
+            label: false,
+            term: Tail::Goto(want),
+        }])),
+    }
+}
+
+fn expand_cond(
+    cfg: &Cfg,
+    targeted: u64,
+    block: usize,
+    (t, f): (&Arm, &Arm),
+    label: bool,
+) -> Result<Vec<Item>, CheckError> {
+    let Term::Cond(..) = cfg.term(block) else {
+        return err(Clause::Malformed, format!("block {block} is not a Cond"));
+    };
+    let at = expand_arm(cfg, targeted, block, t, 0)?;
+    let af = expand_arm(cfg, targeted, block, f, 1)?;
+    let (negated, then_, else_) = match (at, af) {
+        (None, Some(x)) => (true, x, Vec::new()),
+        (Some(x), None) => (false, x, Vec::new()),
+        (Some(x), Some(y)) => (false, x, y),
+        (None, None) => return err(Clause::Malformed, "both arms omitted"),
+    };
+    Ok(vec![Item {
+        b: block,
+        label,
+        term: Tail::If {
+            negated,
+            then_,
+            else_,
+        },
+    }])
 }
 
 fn expand(cfg: &Cfg, r: &Region, targeted: u64) -> Result<Vec<Item>, CheckError> {
     let label = |b: usize| targeted & (1 << b) != 0;
     match r {
-        Region::Basic { block, exit } => {
-            let Term::Br(_) = cfg.term(*block) else {
-                return err(Clause::Malformed, format!("block {block} is not a Br"));
-            };
-            let e0 = Edge {
-                src: *block,
-                slot: 0,
-            };
-            let term = match exit {
-                Exit::Fallthrough(e) if *e == e0 => Tail::Fall,
-                Exit::Goto(e) if *e == e0 => Tail::Goto(cfg.edge_target(*e).unwrap()),
-                _ => {
-                    return err(
-                        Clause::Edge,
-                        format!("exit of block {block} names {exit:?}"),
-                    );
-                }
-            };
-            Ok(vec![Item {
-                b: *block,
-                label: label(*block),
-                term,
-            }])
-        }
-        Region::Return(b) => {
-            let Term::Ret = cfg.term(*b) else {
-                return err(Clause::Malformed, format!("block {b} is not a Ret"));
-            };
-            Ok(vec![Item {
-                b: *b,
-                label: label(*b),
-                term: Tail::Ret,
-            }])
-        }
+        Region::Basic { block, exit } => expand_basic(cfg, *block, exit, label(*block)),
+        Region::Return(b) => expand_return(cfg, *b, label(*b)),
         Region::Conditional { block, t, f } => {
-            let Term::Cond(..) = cfg.term(*block) else {
-                return err(Clause::Malformed, format!("block {block} is not a Cond"));
-            };
-            let mut arms: Vec<Option<Vec<Item>>> = Vec::new(); // None = omitted
-            for (a, slot) in [(t, 0u8), (f, 1u8)] {
-                let edge = Edge { src: *block, slot };
-                let want = cfg.edge_target(edge).unwrap();
-                match a {
-                    Arm::Nested(n) => {
-                        if n.entry() != want {
-                            return err(
-                                Clause::Pol,
-                                format!(
-                                    "arm for slot {slot} of block {block} starts at {} not {want}",
-                                    n.entry()
-                                ),
-                            );
-                        }
-                        arms.push(Some(expand(cfg, n, targeted)?));
-                    }
-                    Arm::Transfer(Exit::Fallthrough(e)) => {
-                        if *e != edge {
-                            return err(
-                                Clause::Pol,
-                                format!("fallthrough names {e:?}, arm is {edge:?}"),
-                            );
-                        }
-                        arms.push(None);
-                    }
-                    Arm::Transfer(Exit::Goto(e)) => {
-                        if *e != edge {
-                            return err(Clause::Pol, format!("goto names {e:?}, arm is {edge:?}"));
-                        }
-                        // The goto becomes a one-statement list: a pseudo item.
-                        arms.push(Some(vec![Item {
-                            b: usize::MAX,
-                            label: false,
-                            term: Tail::Goto(want),
-                        }]));
-                    }
-                }
-            }
-            let mut it = arms.into_iter();
-            let (at, af) = (it.next().unwrap(), it.next().unwrap());
-            let (negated, then_, else_) = match (at, af) {
-                (None, Some(x)) => (true, x, Vec::new()),
-                (Some(x), None) => (false, x, Vec::new()),
-                (Some(x), Some(y)) => (false, x, y),
-                (None, None) => return err(Clause::Malformed, "both arms omitted"),
-            };
-            Ok(vec![Item {
-                b: *block,
-                label: label(*block),
-                term: Tail::If {
-                    negated,
-                    then_,
-                    else_,
-                },
-            }])
+            expand_cond(cfg, targeted, *block, (t, f), label(*block))
         }
         Region::Sequence(a, b) => {
             let mut v = expand(cfg, a, targeted)?;
@@ -206,90 +235,109 @@ fn expand(cfg: &Cfg, r: &Region, targeted: u64) -> Result<Vec<Item>, CheckError>
 
 // ---- comparison with the emitted statements -----------------------------
 
+/// A position in the emitted statements.
+struct Cursor<'a, B, T> {
+    got: &'a [Stmt<B, T>],
+    pos: usize,
+}
+
+impl<'a, B, T> Cursor<'a, B, T> {
+    fn next(&mut self, want: &str) -> Result<&'a Stmt<B, T>, CheckError> {
+        let s = self.got.get(self.pos);
+        self.pos += 1;
+        match s {
+            Some(s) => Ok(s),
+            None => err(Clause::Own, format!("emitted statements end before {want}")),
+        }
+    }
+
+    fn expect_goto(&mut self, l: usize) -> Result<(), CheckError> {
+        match self.next("a goto")? {
+            Stmt::Goto(x) if *x == l => Ok(()),
+            _ => err(Clause::Edge, format!("expected goto {l}")),
+        }
+    }
+}
+
+fn compare_if<B: PartialEq, T: PartialEq>(
+    b: usize,
+    (negated, then_, else_): (bool, &[Item], &[Item]),
+    tables: &Tables<B, T>,
+    cur: &mut Cursor<B, T>,
+) -> Result<(), CheckError> {
+    let Stmt::If {
+        cond,
+        negated: n2,
+        then_: t2,
+        else_: e2,
+    } = cur.next("an if")?
+    else {
+        return err(
+            Clause::Eval,
+            format!("block {b} has no test after its body"),
+        );
+    };
+    if tables.terms[b].as_ref() != Some(cond) {
+        return err(
+            Clause::Pol,
+            format!("test of block {b} is not the host's condition"),
+        );
+    }
+    if *n2 != negated {
+        return err(Clause::Pol, format!("polarity of block {b}"));
+    }
+    compare(then_, tables, t2)?;
+    compare(else_, tables, e2)
+}
+
+fn compare_item<B: PartialEq, T: PartialEq>(
+    item: &Item,
+    tables: &Tables<B, T>,
+    cur: &mut Cursor<B, T>,
+) -> Result<(), CheckError> {
+    if let (GOTO_ITEM, Tail::Goto(l)) = (item.b, &item.term) {
+        return cur.expect_goto(*l);
+    }
+    if item.label {
+        match cur.next("a label")? {
+            Stmt::Label(x) if *x == item.b => {}
+            _ => return err(Clause::Scope, format!("expected label {}", item.b)),
+        }
+    }
+    match cur.next("a body")? {
+        Stmt::Body(x) if *x == tables.bodies[item.b] => {}
+        _ => {
+            return err(
+                Clause::Own,
+                format!("body of block {} differs or is misplaced", item.b),
+            );
+        }
+    }
+    match &item.term {
+        Tail::Fall => Ok(()),
+        Tail::Goto(l) => cur.expect_goto(*l),
+        Tail::Ret => match (cur.next("a return")?, &tables.terms[item.b]) {
+            (Stmt::Return(x), Some(w)) if x == w => Ok(()),
+            _ => err(Clause::Own, format!("return of block {} differs", item.b)),
+        },
+        Tail::If {
+            negated,
+            then_,
+            else_,
+        } => compare_if(item.b, (*negated, then_, else_), tables, cur),
+    }
+}
+
 fn compare<B: PartialEq, T: PartialEq>(
     items: &[Item],
     tables: &Tables<B, T>,
     got: &[Stmt<B, T>],
 ) -> Result<(), CheckError> {
-    let mut pos = 0;
-    let mut next = |want: &str| -> Result<&Stmt<B, T>, CheckError> {
-        let s = got.get(pos);
-        pos += 1;
-        match s {
-            Some(s) => Ok(s),
-            None => err(Clause::Own, format!("emitted statements end before {want}")),
-        }
-    };
+    let mut cur = Cursor { got, pos: 0 };
     for item in items {
-        if item.b == usize::MAX {
-            // A goto arm.
-            let Tail::Goto(l) = item.term else {
-                unreachable!()
-            };
-            match next("a goto")? {
-                Stmt::Goto(x) if *x == l => {}
-                _ => return err(Clause::Edge, format!("expected goto {l}")),
-            }
-            continue;
-        }
-        if item.label {
-            match next("a label")? {
-                Stmt::Label(x) if *x == item.b => {}
-                _ => return err(Clause::Scope, format!("expected label {}", item.b)),
-            }
-        }
-        match next("a body")? {
-            Stmt::Body(x) if *x == tables.bodies[item.b] => {}
-            _ => {
-                return err(
-                    Clause::Own,
-                    format!("body of block {} differs or is misplaced", item.b),
-                );
-            }
-        }
-        match &item.term {
-            Tail::Fall => {}
-            Tail::Goto(l) => match next("a goto")? {
-                Stmt::Goto(x) if x == l => {}
-                _ => return err(Clause::Edge, format!("expected goto {l}")),
-            },
-            Tail::Ret => match (next("a return")?, &tables.terms[item.b]) {
-                (Stmt::Return(x), Some(w)) if x == w => {}
-                _ => return err(Clause::Own, format!("return of block {} differs", item.b)),
-            },
-            Tail::If {
-                negated,
-                then_,
-                else_,
-            } => {
-                let s = next("an if")?;
-                let Stmt::If {
-                    cond,
-                    negated: n2,
-                    then_: t2,
-                    else_: e2,
-                } = s
-                else {
-                    return err(
-                        Clause::Eval,
-                        format!("block {} has no test after its body", item.b),
-                    );
-                };
-                if tables.terms[item.b].as_ref() != Some(cond) {
-                    return err(
-                        Clause::Pol,
-                        format!("test of block {} is not the host's condition", item.b),
-                    );
-                }
-                if n2 != negated {
-                    return err(Clause::Pol, format!("polarity of block {}", item.b));
-                }
-                compare(then_, tables, t2)?;
-                compare(else_, tables, e2)?;
-            }
-        }
+        compare_item(item, tables, &mut cur)?;
     }
-    if pos != got.len() {
+    if cur.pos != got.len() {
         return err(
             Clause::Own,
             "emitted statements continue past the certificate",
@@ -302,10 +350,12 @@ fn compare<B: PartialEq, T: PartialEq>(
 
 fn first(list: &[Item], after: Option<usize>) -> Option<usize> {
     match list.first() {
-        Some(i) if i.b == usize::MAX => match i.term {
-            Tail::Goto(l) => Some(l),
-            _ => None,
-        },
+        Some(Item {
+            b: GOTO_ITEM,
+            term: Tail::Goto(l),
+            ..
+        }) => Some(*l),
+        Some(Item { b: GOTO_ITEM, .. }) => None,
         Some(i) => Some(i.b),
         None => after,
     }
@@ -318,31 +368,32 @@ struct Realized {
     in_if: bool,
 }
 
-fn flow(list: &[Item], after: Option<usize>, out: &mut Vec<Realized>) {
-    for (i, item) in list.iter().enumerate() {
-        if item.b == usize::MAX {
-            continue;
+impl Realized {
+    fn plain(src: usize, to: Option<usize>, fall: bool) -> Realized {
+        Realized {
+            edge: Edge { src, slot: 0 },
+            to,
+            fall,
+            in_if: false,
         }
+    }
+
+    fn in_if(src: usize, slot: u8, to: Option<usize>) -> Realized {
+        Realized {
+            edge: Edge { src, slot },
+            to,
+            fall: false,
+            in_if: true,
+        }
+    }
+}
+
+fn flow(list: &[Item], after: Option<usize>, out: &mut Vec<Realized>) {
+    for (i, item) in list.iter().enumerate().filter(|(_, i)| i.b != GOTO_ITEM) {
         let rest = first(&list[i + 1..], after);
         match &item.term {
-            Tail::Fall => out.push(Realized {
-                edge: Edge {
-                    src: item.b,
-                    slot: 0,
-                },
-                to: rest,
-                fall: true,
-                in_if: false,
-            }),
-            Tail::Goto(l) => out.push(Realized {
-                edge: Edge {
-                    src: item.b,
-                    slot: 0,
-                },
-                to: Some(*l),
-                fall: false,
-                in_if: false,
-            }),
+            Tail::Fall => out.push(Realized::plain(item.b, rest, true)),
+            Tail::Goto(l) => out.push(Realized::plain(item.b, Some(*l), false)),
             Tail::Ret => {}
             Tail::If {
                 negated,
@@ -350,24 +401,8 @@ fn flow(list: &[Item], after: Option<usize>, out: &mut Vec<Realized>) {
                 else_,
             } => {
                 let (ts, es) = if *negated { (1, 0) } else { (0, 1) };
-                out.push(Realized {
-                    edge: Edge {
-                        src: item.b,
-                        slot: ts,
-                    },
-                    to: first(then_, rest),
-                    fall: false,
-                    in_if: true,
-                });
-                out.push(Realized {
-                    edge: Edge {
-                        src: item.b,
-                        slot: es,
-                    },
-                    to: first(else_, rest),
-                    fall: false,
-                    in_if: true,
-                });
+                out.push(Realized::in_if(item.b, ts, first(then_, rest)));
+                out.push(Realized::in_if(item.b, es, first(else_, rest)));
                 flow(then_, rest, out);
                 flow(else_, rest, out);
             }
@@ -378,10 +413,7 @@ fn flow(list: &[Item], after: Option<usize>, out: &mut Vec<Realized>) {
 // ---- C-own and C-scope ---------------------------------------------------
 
 fn count(list: &[Item], seen: &mut Vec<usize>) {
-    for item in list {
-        if item.b == usize::MAX {
-            continue;
-        }
+    for item in list.iter().filter(|i| i.b != GOTO_ITEM) {
         seen.push(item.b);
         if let Tail::If { then_, else_, .. } = &item.term {
             count(then_, seen);
@@ -393,18 +425,16 @@ fn count(list: &[Item], seen: &mut Vec<usize>) {
 fn scope(list: &[Item], visible: &mut Vec<u64>) -> Result<(), CheckError> {
     let here = list
         .iter()
-        .filter(|i| i.b != usize::MAX && i.label)
+        .filter(|i| i.b != GOTO_ITEM && i.label)
         .fold(0u64, |m, i| m | (1 << i.b));
     visible.push(here);
     for item in list {
         match &item.term {
-            Tail::Goto(l) => {
-                if !visible.iter().any(|m| m & (1 << l) != 0) {
-                    return err(
-                        Clause::Scope,
-                        format!("goto {l} has no label in an enclosing or equal list"),
-                    );
-                }
+            Tail::Goto(l) if !visible.iter().any(|m| m & (1 << l) != 0) => {
+                return err(
+                    Clause::Scope,
+                    format!("goto {l} has no label in an enclosing or equal list"),
+                );
             }
             Tail::If { then_, else_, .. } => {
                 scope(then_, visible)?;
@@ -414,6 +444,82 @@ fn scope(list: &[Item], visible: &mut Vec<u64>) -> Result<(), CheckError> {
         }
     }
     visible.pop();
+    Ok(())
+}
+
+/// Why a realized edge is not the CFG's edge.
+fn explain_mismatch(cfg: &Cfg, r: &Realized, want: Option<usize>) -> CheckError {
+    let src = r.edge.src;
+    let (clause, detail) = if r.fall && r.to.is_none() {
+        (Clause::Cont, format!("block {src} falls off the end"))
+    } else if r.fall {
+        (
+            Clause::Cont,
+            format!("block {src} falls into {:?}, wants {want:?}", r.to),
+        )
+    } else if r.in_if && cfg.edge_target(sibling(r.edge)) == r.to {
+        // Polarity: the sibling edge would have matched.
+        (
+            Clause::Pol,
+            format!("edge {:?} realized as its sibling", r.edge),
+        )
+    } else {
+        (
+            Clause::Edge,
+            format!("edge {:?} goes to {:?}, wants {want:?}", r.edge, r.to),
+        )
+    };
+    CheckError { clause, detail }
+}
+
+fn sibling(e: Edge) -> Edge {
+    Edge {
+        src: e.src,
+        slot: 1 - e.slot,
+    }
+}
+
+/// C-own: every block appears exactly once.
+fn check_each_block_once(cfg: &Cfg, items: &[Item]) -> Result<(), CheckError> {
+    let mut seen = Vec::new();
+    count(items, &mut seen);
+    seen.sort_unstable();
+    let want: Vec<usize> = (0..cfg.n()).collect();
+    if seen != want {
+        return err(Clause::Own, format!("blocks emitted: {seen:?}"));
+    }
+    Ok(())
+}
+
+/// The function is entered at its first statement; that must be block 0
+/// (CLOSE: entry(H) = v0). Found by the mutation campaign: without this the
+/// edge check alone accepts a program that starts in the wrong block.
+fn check_entry_block(items: &[Item]) -> Result<(), CheckError> {
+    match first(items, None) {
+        Some(0) => Ok(()),
+        other => err(
+            Clause::Edge,
+            format!("the program starts at block {other:?}, not the entry block 0"),
+        ),
+    }
+}
+
+/// C-edge / C-cont: the realized edges are the CFG's edges.
+fn check_realized_edges(cfg: &Cfg, items: &[Item]) -> Result<(), CheckError> {
+    let mut realized = Vec::new();
+    flow(items, None, &mut realized);
+    if realized.len() != cfg.all_edges().len() {
+        return err(
+            Clause::Edge,
+            "the number of realized edges differs from the CFG",
+        );
+    }
+    for r in &realized {
+        let want = cfg.edge_target(r.edge);
+        if want.is_none() || r.to != want {
+            return Err(explain_mismatch(cfg, r, want));
+        }
+    }
     Ok(())
 }
 
@@ -433,73 +539,9 @@ pub fn check<B: PartialEq, T: PartialEq>(
     let items = expand(cfg, cert, targeted)?;
     // C-own / C-prov / C-pol / C-eval: the text is the expansion.
     compare(&items, tables, emitted)?;
-    // C-own: every block exactly once.
-    let mut seen = Vec::new();
-    count(&items, &mut seen);
-    seen.sort_unstable();
-    let want: Vec<usize> = (0..cfg.n()).collect();
-    if seen != want {
-        return err(Clause::Own, format!("blocks emitted: {seen:?}"));
-    }
-    // The function is entered at its first statement; that must be block 0
-    // (CLOSE: entry(H) = v0). Found by the mutation campaign: without this the
-    // edge check alone accepts a program that starts in the wrong block.
-    if first(&items, None) != Some(0) {
-        return err(
-            Clause::Edge,
-            format!(
-                "the program starts at block {:?}, not the entry block 0",
-                first(&items, None)
-            ),
-        );
-    }
-    // C-edge / C-cont: the realized edges are the CFG's edges.
-    let mut realized = Vec::new();
-    flow(&items, None, &mut realized);
-    if realized.len() != cfg.all_edges().len() {
-        return err(
-            Clause::Edge,
-            "the number of realized edges differs from the CFG",
-        );
-    }
-    for r in &realized {
-        let want = cfg.edge_target(r.edge);
-        if want.is_none() || r.to != want {
-            if r.fall && r.to.is_none() {
-                return err(
-                    Clause::Cont,
-                    format!("block {} falls off the end", r.edge.src),
-                );
-            }
-            if r.fall {
-                return err(
-                    Clause::Cont,
-                    format!(
-                        "block {} falls into {:?}, wants {:?}",
-                        r.edge.src, r.to, want
-                    ),
-                );
-            }
-            // Polarity if the sibling edge would have matched.
-            if r.in_if {
-                let sib = Edge {
-                    src: r.edge.src,
-                    slot: 1 - r.edge.slot,
-                };
-                if cfg.edge_target(sib) == r.to {
-                    return err(
-                        Clause::Pol,
-                        format!("edge {:?} realized as its sibling", r.edge),
-                    );
-                }
-            }
-            return err(
-                Clause::Edge,
-                format!("edge {:?} goes to {:?}, wants {:?}", r.edge, r.to, want),
-            );
-        }
-    }
+    check_each_block_once(cfg, &items)?;
+    check_entry_block(&items)?;
+    check_realized_edges(cfg, &items)?;
     // C-scope.
-    scope(&items, &mut Vec::new())?;
-    Ok(())
+    scope(&items, &mut Vec::new())
 }
