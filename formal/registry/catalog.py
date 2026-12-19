@@ -72,7 +72,7 @@ def check_dispatch(ids, source):
         require(len(body) == 2 and stop in body[1], f"unrecognized dispatcher {symbol}")
         return {op.lower() for op in re.findall(r"DagOp::(\w+)", body[1].split(stop, 1)[0])}
 
-    positive = {k.split(".")[0] for k in ids} - {"known", "range", "dag", "pass", "structural"}
+    positive = {k.split(".")[0] for k in ids} - {"known", "range", "dag", "pass", "structural", "transfer"}
     require(positive == operations("rewrite_dag_op_existing", "DagOp::Const"),
             "structural dispatch drift")
     for group, symbol in (("known", "rewrite_with_known_bits"), ("range", "range_rewriteable")):
@@ -82,6 +82,14 @@ def check_dispatch(ids, source):
 
 def scope(key):
     family, op, *_ = key.split(".")
+    if family == "transfer":
+        scalar = op in ("bounds", "pass")
+        domain = {"sort": "pure bitvector", "min_width": 1, "max_width": 64 if scalar else 512}
+        return domain, [
+            "Typed operands and in-range results. Rust masks projected bit for bit",
+            "Child facts contain the operands. No range reduction or mutable cache",
+            "Mixed arithmetic and Ite arms zero-extend. Shift operands have equal width",
+        ]
     assumptions = ["Valid DAG metadata, stable IDs and faithful projection to typed values",
                    "Earlier guards missed, literals masked to width, arithmetic modulo 2^w"]
     if family in ("known", "range"):
@@ -112,7 +120,7 @@ def scope(key):
 
 def target(key, row):
     module, _, symbol = row["rust"].replace("{op}", key.split(".")[0]).rpartition(".")
-    require(module in ("", "aig", "expr_dag") and symbol.isidentifier(), f"bad source {key}")
+    require(module in ("", "aig", "expr_dag", "known_bits") and symbol.isidentifier(), f"bad source {key}")
     source = Path("crates/fission-solver/src") / ((module or "simplify") + ".rs")
     require(re.search(rf"\bfn {symbol}\b", (ROOT / source).read_text()), f"missing {symbol}")
     names = row["theorems"]
@@ -121,7 +129,8 @@ def target(key, row):
     domain, assumptions = scope(key)
     deps = row["dependencies"]
     return dict(id=PREFIX + key, component="fission-solver", owner="FVI",
-                kind="pass" if key.startswith("pass.") else
+                kind="analysis" if key.startswith("transfer.") else
+                     "pass" if key.startswith("pass.") else
                      "dag" if key.startswith("dag.") else "rewrite_rule",
                 rust_source=str(source), rust_symbol=symbol, scope=domain,
                 assumptions=assumptions, matcher=row["matcher"], before=row["before"],
@@ -156,7 +165,7 @@ def load(path=HERE / "rules.tsv"):
     expected = {PREFIX + key for key in ids}
     require(expected == targets.keys(), f"inventory drift {sorted(expected ^ targets.keys())}")
     structural = sorted(k for k in targets if not k.removeprefix(PREFIX).startswith(
-        ("known.", "range.", "dag.", "pass.")))
+        ("known.", "range.", "dag.", "pass.", "transfer.")))
     for t in targets.values():
         if t["dependencies"] == [PREFIX + "@structural"]:
             t["dependencies"] = structural

@@ -1053,4 +1053,71 @@ mod tests {
         assert!(extended.known_zero.bit(511));
         assert!(extended.known_one.bit(0));
     }
+
+    // Exercise the transfer functions directly, before simplification or range reduction.
+    #[test]
+    fn every_small_mask_pair_preserves_concrete_results_and_exact_intersections() {
+        fn contains(k: KnownBits, value: u64) -> bool {
+            value & k.known_zero().low_u64() == 0 && !value & k.known_one().low_u64() == 0
+        }
+
+        let mut states = Vec::new();
+        for width in 1..=4 {
+            for zero in 0..1u64 << width {
+                for one in 0..1u64 << width {
+                    let k = KnownBits::from_masks(
+                        width,
+                        BitMask::from_u64(zero),
+                        BitMask::from_u64(one),
+                    );
+                    assert_eq!(k.is_some(), zero & one == 0);
+                    if let Some(k) = k {
+                        let values: Vec<_> =
+                            (0..1u64 << width).filter(|&x| contains(k, x)).collect();
+                        assert!(!values.is_empty());
+                        states.push((k, values));
+                    }
+                }
+            }
+        }
+        assert_eq!(states.len(), 120);
+        let mut checked = 0;
+        for (a, xs) in &states {
+            for (b, ys) in &states {
+                let width = a.width().max(b.width());
+                let mask = (1u64 << width) - 1;
+                let intersection = a.refine_with(b);
+                if a.width() == b.width() {
+                    assert_eq!(intersection.is_some(), xs.iter().any(|x| ys.contains(x)));
+                    if let Some(k) = intersection {
+                        for x in 0..=mask {
+                            assert_eq!(contains(k, x), xs.contains(&x) && ys.contains(&x));
+                        }
+                    }
+                } else {
+                    assert!(intersection.is_none());
+                }
+                let transfers = [
+                    KnownBits::add(a, b),
+                    KnownBits::sub(a, b),
+                    KnownBits::mul(a, b),
+                    KnownBits::bitwise_and(a, b),
+                    KnownBits::bitwise_or(a, b),
+                    KnownBits::bitwise_xor(a, b),
+                ]
+                .map(Option::unwrap);
+                for &x in xs {
+                    for &y in ys {
+                        let results = [x + y, x.wrapping_sub(y), x * y, x & y, x | y, x ^ y];
+                        for (k, value) in transfers.iter().zip(results) {
+                            assert_eq!(k.width(), width);
+                            assert!(contains(*k, value & mask), "{a:?}, {b:?}, {x}, {y}, {k:?}");
+                        }
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 115_600);
+    }
 }
