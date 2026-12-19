@@ -1933,6 +1933,25 @@ impl EmulatorHarness {
             }
             let is_call = flow.calls.contains_key(&pc);
             if is_call || flow.tail_jumps.contains(&pc) {
+                // A conditional jump out of the function is a tail call only
+                // on the runs where it is taken. Execute it and see where it
+                // went: untaken, execution goes on in this function.
+                if let Some(&target) = flow.conditional_exits.get(&pc) {
+                    let outcome = match self.emu.step_instruction() {
+                        Ok(outcome) => outcome,
+                        Err(err) => {
+                            self.release_run();
+                            return Err(err);
+                        }
+                    };
+                    if self.emu.pc != target {
+                        match outcome {
+                            RunOutcome::Stepped => {}
+                            other => break StubbedEnd::Other(self.finish_outcome(other)?),
+                        }
+                        continue;
+                    }
+                }
                 if calls.len() >= MAX_STUBBED_CALLS {
                     break StubbedEnd::Other(CallOutcome::HitBudget);
                 }

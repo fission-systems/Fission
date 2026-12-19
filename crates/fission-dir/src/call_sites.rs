@@ -32,6 +32,10 @@ pub struct MachineFlow {
     /// Direct jumps to an address outside the function: tail calls. The
     /// callee's return is this function's return.
     pub tail_jumps: BTreeSet<u64>,
+    /// The subset of [`Self::tail_jumps`] that is a *conditional* jump, with the
+    /// address it jumps to. Such a site is a tail call only on the runs where
+    /// the jump is taken; on the others execution goes on in this function.
+    pub conditional_exits: BTreeMap<u64, u64>,
     /// The start of every instruction the decode reached. Execution anywhere
     /// else -- a switch case the single decode did not resolve, an indirect
     /// tail jump -- is code the stubs know nothing about.
@@ -115,6 +119,7 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
         .collect();
     let mut calls = BTreeMap::new();
     let mut tail_jumps = BTreeSet::new();
+    let mut conditional_exits = BTreeMap::new();
     for insn in &decoded.instructions {
         match insn.flow_kind {
             DecodedFlowKind::Call => {
@@ -144,6 +149,15 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
                     tail_jumps.insert(insn.address);
                 }
             }
+            DecodedFlowKind::ConditionalJump => {
+                if let Some(target) = insn
+                    .direct_target
+                    .filter(|target| !instructions.contains(target))
+                {
+                    tail_jumps.insert(insn.address);
+                    conditional_exits.insert(insn.address, target);
+                }
+            }
             _ => {}
         }
     }
@@ -152,6 +166,7 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
     Ok(MachineFlow {
         calls,
         tail_jumps,
+        conditional_exits,
         instructions,
         fp_boundary_site,
     })

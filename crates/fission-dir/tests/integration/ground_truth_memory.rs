@@ -305,6 +305,14 @@ fn a_conditional_jump_to_a_plt_stub_keeps_its_condition() {
         "pick: {:?}",
         report.outcome
     );
+    // The jump is a tail call only where it is taken: the machine run stubs
+    // it there and carries on where it is not. Unstubbed, the taken runs left
+    // the decoded function and ended as emulator errors.
+    assert_eq!(
+        report.denominators.skipped_emulator_errors, 0,
+        "{:?}",
+        report.denominators
+    );
     assert!(
         report.denominators.checked_runs > 0,
         "{:?}",

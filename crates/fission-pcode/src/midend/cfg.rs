@@ -805,8 +805,7 @@ pub(super) fn split_external_conditional_branches(
     let leaves_the_function = |address: u64| {
         address < span_start
             || address > span_end
-            || super::builder::dynamic_guards::resolve_call_target_address(address, type_context)
-                .is_some()
+            || super::support::resolve_call_target_address(address, type_context).is_some()
             || (!type_context.is_some_and(|ctx| ctx.ambiguous_call_targets.contains(&address))
                 && binary.is_some_and(|binary| binary.function_at_exact(address).is_some()))
     };
@@ -1019,6 +1018,28 @@ mod external_conditional_branch_tests {
         assert!(split_external_conditional_branches(&pcode, None, None).is_none());
         let context = context_knowing_callee();
         assert!(split_external_conditional_branches(&pcode, None, Some(&context)).is_none());
+    }
+
+    /// A target between the function's own addresses, starting no block, is
+    /// still another function when a table names it: the span test alone
+    /// would leave it as an inside jump.
+    #[test]
+    fn a_known_entry_inside_the_address_span_that_starts_no_block_is_split() {
+        let mut pcode = guarded_exit();
+        pcode.blocks[0].ops[0].inputs[0] = ram(0x1003);
+        assert!(
+            split_external_conditional_branches(&pcode, None, None).is_none(),
+            "precondition: unnamed, the same target is an inside jump"
+        );
+
+        let mut context = PreviewTypeContext::default();
+        context
+            .call_targets
+            .insert(0x1003, "inner_entry".to_string());
+        let split = split_external_conditional_branches(&pcode, None, Some(&context))
+            .expect("a named entry inside the span is another function");
+        assert_eq!(split.blocks.len(), 3);
+        assert_eq!(split.blocks[2].ops[0].inputs, vec![ram(0x1003)]);
     }
 
     #[test]

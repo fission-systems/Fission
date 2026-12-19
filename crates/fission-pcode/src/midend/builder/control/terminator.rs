@@ -436,7 +436,7 @@ impl<'a> PreviewBuilder<'a> {
         // The same lookup an ordinary `call` uses: an ELF PLT stub is named by
         // `call_targets` / `iat_target_refs`, not always by `call_target_refs`, so
         // asking only the latter left `jmp puts@plt` as an opaque indirect branch.
-        let resolved_target = match super::super::dynamic_guards::resolve_call_target_address(
+        let resolved_target = match crate::midend::support::resolve_call_target_address(
             target_addr,
             self.type_context,
         ) {
