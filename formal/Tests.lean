@@ -4,6 +4,7 @@ import Tests.Solver
 import Tests.Structural
 import Tests.KnownBits
 import Tests.Range
+import Tests.Equations
 
 run_cmd auditNamespace `Fission.Foundation
 run_cmd auditNamespace `Fission.Solver
