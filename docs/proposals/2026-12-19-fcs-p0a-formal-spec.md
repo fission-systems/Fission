@@ -22,7 +22,7 @@ FCS = Frontier-Constrained Structuring: structure an acyclic CFG by composing pa
 | 5 | Layout-independent region chart: modes, states, safe vs unsafe pruning |
 | 6 | Cost vector and resource contract |
 | 7 | Verification contract and local checker |
-| 8 | The thirteen required counterexamples |
+| 8 | The thirteen required counterexamples, plus return-join test T-14 |
 | 9 | Experiment need, artifacts for the 11/910 rows, rejection criteria |
 | 10 | Open decisions for the owner |
 | 11 | Evidence ledger; 12 corrections to the v0.4 draft; Anchors |
@@ -90,7 +90,20 @@ P0 accepts only functions whose CFG `G = (V, E, v0, τ)` satisfies all of:
 
 Rejection means FCS declines and the existing path runs unchanged. FCS never encodes an unsupported control flow "approximately" (see counterexample 7).
 
-**Prohibitions in P0.** No block duplication, no condition synthesis, no effect motion. Consequence, stated up front because it affects comparisons: the existing host *emits a `return` where a jump reaches a return block* (doc comment of `block_terminator_origin`; not traced further). That is a clone of a return-only block. Under exclusive ownership FCS must express such a transfer as a `Goto`, so it can count **more** jumps than the baseline on return-join patterns. Whether to allow a non-owning `ReturnTail` transfer is open decision Q1.
+**Prohibitions in P0.** No block duplication, no condition synthesis, no effect motion, and **no non-owning return transfer** (decision Q1, 2026-12-19: exclusive ownership is kept). A return-only block is owned exactly once; every other in-edge to it is a `Fallthrough` or a `Goto`.
+
+**How the existing host treats shared returns** (read from source at the base commit; two separate mechanisms):
+
+1. *Inside the drivers*, a jump to a shared return block is rewritten to `return <expr>` when `lower_return_join_expr_for_predecessor(pred, join)` answers `Some` (`sese_driver.rs`, `linear_multiblock.rs`, `orphan_repair.rs`, `loops/`). The expression is specific to the predecessor, and the function answers `None` unless the return block is a pure join (no store, no call barrier, no mapped-global write). This is a per-edge `return`, not a copy of the block body.
+2. *After structuring*, `cleanup::duplicate_terminal_tails` (`cleanup/tail_dup.rs`) clones a straight-line return-only tail into goto sites, bounded by `MAX_TAIL_STMTS = 6`, `MAX_TAIL_REFS = 8` and a function-wide `MAX_DUPLICATED_STMTS = 160`, and only for regions with no label, goto, break or continue.
+
+Consequences for FCS, stated before they can be mistaken for results:
+
+- Under exclusive ownership an FCS output counts a goto where the baseline already wrote a `return`, so FCS can show **more** jumps than the baseline on shared-return patterns. That is expected from the rule above and is **not measured**.
+- The search objective may spend structure to avoid a goto that a later cleanup would have removed. FCS's own `G` is therefore not comparable with the baseline's `gotos` unless both are taken after the same cleanup (comparison protocol, §9.4).
+- The host's own comment (`loops/while_loop.rs`) warns that a shared return block's value can be edge-sensitive ("the loop edge carries the updated accumulator while a bypass edge may carry the entry seed") and should not be left to "dominance". That comment is about loop exits and P0 has no cycles, so it is not known to apply; but the return value of an acyclic join still depends on PHI transport (contract T), whose fallback paths were not traced. T-14 (§8) turns this into a test instead of an assumption.
+
+A non-owning per-edge `return` (the baseline's mechanism 1) is deferred to a possible P1 extension and is not part of P0.
 
 ---
 
@@ -356,6 +369,9 @@ Two distinct forms. (a) A truncated candidate list memoized as `Exact` and later
 **13. Illegal lexical-scope entry.**
 `if (s) { a; L: x; } else { b; goto L; }` jumps into a sibling's nested list. The existing validator accepts any function-wide label, so it would pass. This RFC rejects it as policy (§4.3): C3 in COND forbids edges between arms, I2 forbids external edges into non-offered blocks, and C-scope checks the emitted text. (Whether C itself permits it is not claimed here; the rule is a structuring policy, not a language rule.) **T-13:** the certificate above is not derivable; a hand-written materialization of it is rejected by C-scope while the existing structural validator still accepts it, which is recorded as the reason the local checker exists.
 
+**14. Return-join value under a declined SSA plan (added by decision Q1; not in the original thirteen).**
+A diamond whose join is a return block, `s: Cond→(a, b)`, `a: Br→j`, `b: Br→j`, `j: Ret`, where `a` and `b` define the return register differently, is reached under exclusive ownership by `Fallthrough` or `Goto` edges only, never by a per-edge `return`. If `prepare_ssa_emission` declines the plan, the join value is carried by the explicit merge bindings or the join web instead of `append_ssa_edge_copies`, and none of those fallback paths was traced (§1.1). The hazard: a structure the baseline would never produce (for example `b` placed so that `j` is entered by `Goto`) returns the wrong value because the value was resolved at a different site. **T-14:** build the same CFG twice, once where the SSA plan is accepted and once where it is declined; materialize at least two different certificates (fallthrough into `j`, and goto to `j`); the local checker accepts both and `fission_cli verify` finds the function Equivalent on both, with the checked-run count reported. If any variant diverges, P0-B stops (§9.3).
+
 ---
 
 ## 9. Experiment need and rejection criteria
@@ -372,18 +388,29 @@ Two distinct forms. (a) A truncated candidate list memoized as `Exact` and later
 
 1. **CFG census** on the FreshBench sample set (go/stop evidence only, never a tuning target): per function, acyclic or not, terminator mix, `n`, SP vs Non-SP (series-parallel reduction), and the share declined by A1–A6. Result: how many functions are in scope at all.
 2. **Difficulty distribution**: of the in-scope functions, how many have no goto-free derivation in the P0 grammar (Oracle on small `n`). This is the only upper bound on what FCS could change.
-3. Apply the repository's shape rule: act only on shapes repeating in ≥ 3 functions across 2 programs and mixed optimization levels (root `AGENTS.md`). Any quality claim later uses the whole M1 corpus and `sweep diff`, off the shared Mac, and `verify` decides correctness.
+3. **Return-join census** (added by decision Q1): per function, the in-degree of every return-only block, how many of those in-edges the baseline rewrites to a per-edge `return` (mechanism 1 of §2) and how many `tail_dup` clones, and `G_ret` (below). This decides whether the deferred per-edge `return` extension is worth a P1.
+4. Apply the repository's shape rule: act only on shapes repeating in ≥ 3 functions across 2 programs and mixed optimization levels (root `AGENTS.md`). Any quality claim later uses the whole M1 corpus and `sweep diff`, off the shared Mac, and `verify` decides correctness.
 
 ### 9.3 Conditions that block P0-B (any one)
 
-- Exact Region Chart and the Exhaustive Oracle disagree on the optimal cost vector (S3 enabled), or, with S3 disabled, on the root's set of non-dominated cost vectors over `[U,G,D,A,h]`, for any test CFG (T-01..T-13 and a generated set up to the `n` of Q5).
+- Exact Region Chart and the Exhaustive Oracle disagree on the optimal cost vector (S3 enabled), or, with S3 disabled, on the root's set of non-dominated cost vectors over `[U,G,D,A,h]`, for any test CFG (T-01..T-14 and a generated set up to the `n` of Q5).
 - A semantic counterexample: the local checker accepts an output that `fission_cli verify` finds Diverged where the baseline is Equivalent, with the checked-run count reported.
 - T-11b fails (lowering is order-dependent in a way FCS cannot isolate).
 - T-12 fails (an FCS attempt changes baseline output).
+- T-14 fails (a return-join value differs under the declined-SSA-plan variant).
 - The census finds no repeating shape in scope (the ≥ 3 functions / 2 programs rule).
 - P0-A review does not pass. No structuring engine is implemented before it does.
 
 No target improvement on the corpus is set or implied by this RFC.
+
+### 9.4 Comparison protocol with the existing pipeline (decision Q1)
+
+Exclusive ownership means FCS and the baseline write shared returns differently (§2), so a raw count of jumps is not comparable. Any FCS-versus-baseline statement about jumps must follow all of these:
+
+1. Both sides are measured after the **same** `finalize_structured_body` and `cleanup` (including `duplicate_terminal_tails`), the way `structuring_quality.rs` already prescribes ("measure through the cleanup that runs after structuring").
+2. `G_ret` is reported next to every jump count: the number of `Goto` and `Fallthrough` exits whose target is a return-only block that the baseline would have turned into a per-edge `return` or cloned. It is a **reported** number, never an objective component and never subtracted from `G`.
+3. The comparison states the baseline's own return rewrites and clones as separate counts, so a difference in jumps can be attributed to that mechanism and not to structure.
+4. Jump counts are not correctness evidence. `fission_cli verify` decides, with checked-run counts, on the same functions, and a goto increase is not called a regression unless `verify` moves (ADR 0021).
 
 ---
 
@@ -391,7 +418,7 @@ No target improvement on the corpus is set or implied by this RFC.
 
 | # | Question | Default if not decided |
 |---|---|---|
-| Q1 | Allow a non-owning `ReturnTail` transfer (clone of a return-only block), as the host does today? | No: exclusive ownership; FCS may count more jumps than the baseline on return joins |
+| Q1 | Allow a non-owning transfer to a return-only block (the host's per-edge `return` or its post-pass clone)? | **Decided 2026-12-19: no.** Exclusive ownership stays; §9.4 comparison protocol and T-14 added; the per-edge `return` is a possible P1 extension decided on the return-join census |
 | Q2 | Label scope: top-level-of-enclosing-list only (§4.3), or any enclosing statement list? | Strict, as written |
 | Q3 | Keep `Residual` in the grammar at all? It is never optimal when `h_max ≥ 1` (§4.4). If kept: canonical order with restarts as in §4.4 | Keep as a non-optimal pricing reference; revisit when P0-B starts |
 | Q4 | Body-to-block provenance for the checker (`StmtOrigin`? a side table?) | Side table returned with the materialized statements |
@@ -411,10 +438,11 @@ No target improvement on the corpus is set or implied by this RFC.
 | `combine_sequential` takes the max of `nesting_depth`; `dominates` includes `nesting_depth`; module doc says nested regions are not modelled | **Read from source** |
 | ADR 0021's 910 rows / 11 changed / 0.3% | **Read from source**; per-row data **not found** |
 | The existing label validator is function-wide, not scope-aware | **Read from source** (`validation.rs`: `defined_labels` collected over all nested lists) |
-| `block_terminator_origin` doc: a `return` is emitted where a jump reaches a return block | **Read from a doc comment**, not traced |
+| The host rewrites a jump to a pure shared return block into a per-edge `return` inside the drivers, and `tail_dup` clones straight-line return tails after structuring (limits 6 / 8 / 160) | **Read from source**; how often each fires on real functions is **unknown** |
+| The loop-exit edge-sensitivity comment in `while_loop.rs` | **Read from a comment**; about loops, so not known to apply to P0's acyclic domain; the declined-SSA-plan path is **not traced** (T-14) |
 | `replay_terminator_web_reads` doc: placement depends on the lowering site | **Read from a doc comment**, hazard only |
 | Lemma T (termination), Lemma R (totality), Lemma M (monotone composition), S0–S4 soundness, counting `3^n` | **Derived by hand**, not machine-checked, not tested |
-| Counterexample structures and their goto counts (1–3, 10) | **Derived by hand**; the Oracle must confirm (T-01..T-13) |
+| Counterexample structures and their goto counts (1–3, 10) | **Derived by hand**; the Oracle must confirm (T-01..T-14) |
 | Costs 9 and 10 numbers | **Illustrative**, not measured |
 | Anything about FCS output quality, speed, or novelty | **Unknown**; no claim made. Related work was not surveyed, so no novelty statement is made |
 
@@ -430,7 +458,7 @@ Changes made while turning the draft into rules, so a reviewer can see what was 
 6. **Residual gets a canonical layout and no fallthrough credit** (§4.4), so its cost is a deterministic upper bound; the draft left its layout implicit.
 7. **S3 incumbent** must be an FCS-grammar derivation, not the baseline.
 8. **The draft's selection example** ends with "cumulative block depth 7" without defining the candidates; it is replaced by counterexample 10, whose numbers are explicitly illustrative.
-9. **Return joins** (§2): exclusive ownership may cost jumps the baseline does not pay; flagged as Q1 rather than hidden.
+9. **Return joins** (§2, §9.4, T-14): exclusive ownership may cost jumps the baseline does not pay. After tracing the host, two separate mechanisms exist (a per-edge `return` in the drivers, a `tail_dup` post-pass); Q1 was decided to keep exclusive ownership, with a comparison protocol and a declined-SSA-plan test instead of hiding the asymmetry.
 10. **Fixed after automated review of this PR** (three P2 findings, each checked against the text): S3 preserves only the optimum, not the frontier (§5.4, §9.3); the Residual order now restarts at unvisited blocks (§4.4); Residual is never optimal because the all-goto derivation has `U = 0`, so Lemma R, counterexample 8 and T-08 were restated, and A8 (`h_max ≥ 1`) was added.
 
 ---
