@@ -25,8 +25,9 @@ query preprocessing, equation solving and gate rewrites have separate contracts.
 - **F2** below means a general Lean model theorem with kernel and axiom
   checks. The [FVI-04 evidence map](#fvi-04-evidence-by-rule-family)
   qualifies each claim by model, precondition and outstanding dependency.
-  All IDs lack maintained Rust–Lean conformance. No claim extends to
-  compiled Rust or the production pass with its default analyses.
+  The [FVI-05 runner](conformance/README.md) checks 16 scalar binary and
+  comparison folds and the seven initial identities. Other rule families
+  lack paired tests. No implementation refinement is claimed.
 
 ## First ten matches (F2)
 
@@ -240,8 +241,9 @@ Iterate width, left operand, right operand, then operation. Encode each
 row as five space-separated decimal integers `w x y resultWidth result`
 with LF. All three streams had SHA-256
 `0302da901c57876d515019207533b7d6dc9ef515556c32530dad4d78cb722a55`.
-This one-off comparison has no rule-hit trace or maintained runner.
-No ID is promoted to F3. FVI-05 and the required CI rollout remain open.
+FVI-05 retains this population as a regression prefix and adds a
+maintained comparison of structural recipes. Promotion requires
+revision-bound evidence for the stated scope. Required CI remains open.
 
 
 ## Reproduction
