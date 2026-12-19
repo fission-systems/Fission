@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 
+use crate::json::Json;
 use crate::workflow;
 
 pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
@@ -53,7 +54,7 @@ pub const FEATURE_SUITES: [(&str, &str, &str); 4] = [
 /// CI jobs `change_plan.py` can select that preflight does not reproduce,
 /// with the reason. Listed after the table so a green preflight is not read
 /// as a green CI.
-const NOT_LOCAL: [(&str, &str); 15] = [
+const NOT_LOCAL: [(&str, &str); 21] = [
     ("run_doc_checks", "Documentation examples and schemas"),
     ("run_replay_checks", "Native fixture replay and Python port"),
     ("run_security", "Security Check (cargo deny / audit)"),
@@ -72,6 +73,24 @@ const NOT_LOCAL: [(&str, &str); 15] = [
     ("run_package_check", "Package candidate rehearsal"),
     ("run_sweep_smoke", "FreshBench sweep smoke"),
     ("run_sccache_fallback", "sccache outage fallback"),
+    (
+        "run_verify_gate",
+        "Verify gate (scripts/ci/verify_gate.py; needs a release CLI)",
+    ),
+    ("run_advisories", "Advisory scans (non-blocking)"),
+    ("run_native_diff", "Native differential (pre-merge lane)"),
+    ("run_decode_diff", "Decode differential (pre-merge lane)"),
+    ("run_single_binary", "Single-binary gate"),
+    ("run_release_cli", "Release CLI build (Linux, shared)"),
+];
+
+/// `change_plan.py` flags that [`plan`] turns into checks.
+#[cfg(test)]
+pub const PLANNED_FLAGS: [&str; 4] = [
+    "run_lint",
+    "run_pass_gate",
+    "run_script_checks",
+    "run_tests",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +114,16 @@ pub struct Options {
     pub full: bool,
     pub profile: Profile,
     pub base: String,
+    /// Print the plan and exit without running anything.
+    pub list: bool,
+    /// Machine-readable report on stdout; progress goes to stderr.
+    pub json: bool,
+    /// Capture each check's output and show the tail of a failing one only.
+    pub quiet: bool,
+    /// Run only these checks (names from `--list`).
+    pub only: Vec<String>,
+    /// Leave these checks out.
+    pub skip: Vec<String>,
 }
 
 impl Options {
@@ -104,6 +133,11 @@ impl Options {
             full: false,
             profile: Profile::Debug,
             base: "origin/main".to_string(),
+            list: false,
+            json: false,
+            quiet: false,
+            only: Vec::new(),
+            skip: Vec::new(),
         };
         let mut profile_set = None;
         let mut iter = args.iter();
@@ -111,6 +145,26 @@ impl Options {
             match arg.as_str() {
                 "--fast" => options.fast = true,
                 "--full" => options.full = true,
+                "--list" => options.list = true,
+                "--json" => options.json = true,
+                "--quiet" => options.quiet = true,
+                "--only" | "--skip" => {
+                    let names = iter
+                        .next()
+                        .ok_or_else(|| format!("{arg} needs check names"))?;
+                    let target = if arg == "--only" {
+                        &mut options.only
+                    } else {
+                        &mut options.skip
+                    };
+                    target.extend(
+                        names
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|n| !n.is_empty())
+                            .map(str::to_string),
+                    );
+                }
                 "--debug" | "--release" => {
                     let profile = if arg == "--debug" {
                         Profile::Debug
@@ -128,6 +182,9 @@ impl Options {
                 }
                 other => return Err(format!("unknown argument `{other}`")),
             }
+        }
+        if let Some(both) = options.only.iter().find(|n| options.skip.contains(n)) {
+            return Err(format!("`{both}` is in both --only and --skip"));
         }
         Ok(options)
     }
@@ -349,6 +406,26 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
     let mut checks = Vec::new();
     let crates = selection.crates.join(",");
 
+    // CI runs the layout guard (ADR 0032) on every change, before it
+    // classifies the paths: no job flag selects it.
+    const LAYOUT_STEP: &str = "Repository layout (ADR 0032)";
+    for (name, args, other) in [
+        (
+            "repo-layout-self-test",
+            &["scripts/check/repo_layout.py", "--self-test"][..],
+            "python3 scripts/check/repo_layout.py",
+        ),
+        (
+            "repo-layout",
+            &["scripts/check/repo_layout.py"][..],
+            "python3 scripts/check/repo_layout.py --self-test",
+        ),
+    ] {
+        let mut check = Check::new(name, "python3", args).in_ci(CI_WORKFLOW, LAYOUT_STEP);
+        check.ci[0].setup = vec![other];
+        checks.push(check);
+    }
+
     if selection.job("run_lint") {
         checks.push(
             Check::new("fmt", "cargo", &["fmt", "--all", "--check"])
@@ -499,6 +576,27 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
             )
             .in_ci(CI_WORKFLOW, "CI classifier and tooling tests"),
         );
+        for (name, dir, step) in [
+            (
+                "release-script-tests",
+                "scripts/release",
+                "Release tooling tests",
+            ),
+            (
+                "oracle-script-tests",
+                "scripts/test",
+                "Verification oracle calibration tests",
+            ),
+        ] {
+            checks.push(
+                Check::new(
+                    name,
+                    "python3",
+                    &["-m", "unittest", "discover", "-s", dir, "-p", "test_*.py"],
+                )
+                .in_ci(CI_WORKFLOW, step),
+            );
+        }
     }
 
     if selection.job("run_tests") && !options.fast && !selection.crates.is_empty() {
@@ -726,18 +824,46 @@ fn tool_available(tool: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-fn spawn(check: &Check, args: &[String], extra_env: &[(String, String)]) -> Result<bool, String> {
-    let status = Command::new(&check.program)
-        .args(args)
+/// How many trailing lines of a failing check's output a report keeps.
+const TAIL_LINES: usize = 60;
+
+/// What one check printed, in order, when its output was captured.
+fn tail(output: &str) -> String {
+    let lines: Vec<&str> = output.lines().collect();
+    let from = lines.len().saturating_sub(TAIL_LINES);
+    lines[from..].join("\n")
+}
+
+/// Run `cmd`. With `capture`, stdout and stderr are returned (stdout first,
+/// then stderr) instead of streaming to the terminal.
+fn run_cmd(cmd: &mut Command, capture: bool, who: &str) -> Result<(bool, String), String> {
+    if capture {
+        let out = cmd.output().map_err(|e| format!("{who}: {e}"))?;
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        Ok((out.status.success(), text))
+    } else {
+        let status = cmd.status().map_err(|e| format!("{who}: {e}"))?;
+        Ok((status.success(), String::new()))
+    }
+}
+
+fn spawn(
+    check: &Check,
+    args: &[String],
+    extra_env: &[(String, String)],
+    capture: bool,
+) -> Result<(bool, String), String> {
+    let mut cmd = Command::new(&check.program);
+    cmd.args(args)
         .envs(check.env.iter().cloned())
-        .envs(extra_env.iter().cloned())
-        .status()
-        .map_err(|e| format!("{}: {e}", check.program))?;
-    Ok(status.success())
+        .envs(extra_env.iter().cloned());
+    run_cmd(&mut cmd, capture, &check.program)
 }
 
 /// Run one check. `Err` carries a reason that is not the command's own output.
-fn execute(check: &Check) -> Result<bool, String> {
+/// The string is the captured output (empty unless `capture`).
+fn execute(check: &Check, capture: bool) -> Result<(bool, String), String> {
     if let Some(tool) = check.requires {
         if !tool_available(tool) {
             return Err(format!(
@@ -746,15 +872,22 @@ fn execute(check: &Check) -> Result<bool, String> {
         }
     }
     match check.kind {
-        Kind::Plain => spawn(check, &check.args, &[]),
+        Kind::Plain => spawn(check, &check.args, &[], capture),
         Kind::TargetedTests => {
-            let out = Command::new(&check.program)
-                .args(&check.args)
-                .stderr(Stdio::inherit())
+            let mut collect = Command::new(&check.program);
+            collect.args(&check.args);
+            if !capture {
+                collect.stderr(Stdio::inherit());
+            }
+            let out = collect
                 .output()
                 .map_err(|e| format!("{}: {e}", check.program))?;
+            let mut text = String::new();
+            if capture {
+                text.push_str(&String::from_utf8_lossy(&out.stderr));
+            }
             if !out.status.success() {
-                return Ok(false);
+                return Ok((false, text));
             }
             let outputs = parse_outputs(&String::from_utf8_lossy(&out.stdout));
             let env: Vec<(String, String)> = [
@@ -769,16 +902,31 @@ fn execute(check: &Check) -> Result<bool, String> {
                 )
             })
             .collect();
-            println!("+ bash scripts/ci/targeted_test_gate.sh enforce");
-            spawn(
+            progress("+ bash scripts/ci/targeted_test_gate.sh enforce");
+            let (passed, more) = spawn(
                 check,
                 &[
                     "scripts/ci/targeted_test_gate.sh".to_string(),
                     "enforce".to_string(),
                 ],
                 &env,
-            )
+                capture,
+            )?;
+            text.push_str(&more);
+            Ok((passed, text))
         }
+    }
+}
+
+/// Progress lines: stdout normally, stderr when stdout is reserved for JSON.
+static PROGRESS_TO_STDERR: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn progress(line: &str) {
+    if PROGRESS_TO_STDERR.load(std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("{line}");
+    } else {
+        println!("{line}");
     }
 }
 
@@ -787,6 +935,8 @@ struct Outcome {
     passed: bool,
     seconds: f64,
     note: String,
+    /// Tail of the captured output of a failing check (`--quiet`/`--json`).
+    output: String,
 }
 
 fn repo_root() -> Result<PathBuf, String> {
@@ -830,18 +980,32 @@ fn run_inner(options: &Options) -> Result<bool, String> {
         let (merge_base, paths) = changed_paths(&root, &options.base)?;
         (merge_base, paths, "pull_request")
     };
+    let json = options.json;
+    PROGRESS_TO_STDERR.store(json, std::sync::atomic::Ordering::Relaxed);
+    let capture = options.quiet || json;
     if paths.is_empty() {
-        println!(
+        let note = format!(
             "preflight: no commits on HEAD since {} ({}); nothing to check. \
              Commit first, or pass --full.",
             options.base,
             &merge_base[..merge_base.len().min(12)]
         );
+        progress(&note);
+        if json {
+            print!(
+                "{}",
+                Json::object()
+                    .field("ok", true)
+                    .field("note", note)
+                    .field("checks", Json::Array(Vec::new()))
+                    .render()
+            );
+        }
         return Ok(true);
     }
     let dirty = git(&root, &["status", "--porcelain", "--untracked-files=no"])?;
     let selection = select(&root, &paths, event)?;
-    let checks = plan(options, &ci, &selection, &merge_base);
+    let mut checks = plan(options, &ci, &selection, &merge_base);
     let files: BTreeMap<&str, String> = [CI_WORKFLOW, LINT_WORKFLOW, TEST_WORKFLOW]
         .into_iter()
         .map(|f| std::fs::read_to_string(root.join(f)).map(|text| (f, text)))
@@ -854,8 +1018,14 @@ fn run_inner(options: &Options) -> Result<bool, String> {
             problems.join("\n")
         ));
     }
+    filter_checks(&mut checks, options)?;
 
-    println!(
+    let not_local: Vec<(&str, &str)> = NOT_LOCAL
+        .iter()
+        .filter(|(flag, _)| selection.job(flag))
+        .copied()
+        .collect();
+    let header = format!(
         "preflight: base {} (merge-base {}), {} changed path(s), event {}, lane {}",
         options.base,
         &merge_base[..merge_base.len().min(12)],
@@ -863,62 +1033,177 @@ fn run_inner(options: &Options) -> Result<bool, String> {
         event,
         selection.lane
     );
+
+    if options.list {
+        if json {
+            print!(
+                "{}",
+                report(&header, &selection, &checks, None, &not_local, true).render()
+            );
+        } else {
+            println!("{header}");
+            for check in &checks {
+                println!("{:<26} {}", check.name, check.display());
+            }
+            for (flag, job) in &not_local {
+                println!("not local: {flag}: {job}");
+            }
+        }
+        return Ok(true);
+    }
+
+    progress(&header);
     if !selection.crates.is_empty() {
-        println!(
+        progress(&format!(
             "preflight: affected packages (with reverse dependents, as CI selects them): {}",
             selection.crates.join(", ")
-        );
+        ));
     }
     if !dirty.trim().is_empty() {
-        println!(
+        progress(
             "preflight: note: uncommitted changes are checked here, but CI's change \
-             selection sees only commits"
+             selection sees only commits",
         );
     }
 
     let mut outcomes = Vec::new();
     for (i, check) in checks.iter().enumerate() {
-        println!(
+        progress(&format!(
             "\n==> [{}/{}] {}: {}",
             i + 1,
             checks.len(),
             check.name,
             check.display()
-        );
+        ));
         let start = Instant::now();
-        let result = execute(check);
+        let result = execute(check, capture);
         let seconds = start.elapsed().as_secs_f64();
-        let (passed, note) = match result {
-            Ok(passed) => (passed, String::new()),
+        let (passed, note, output) = match result {
+            Ok((passed, text)) => (passed, String::new(), text),
             Err(reason) => {
-                println!("preflight: {}: {reason}", check.name);
-                (false, reason)
+                progress(&format!("preflight: {}: {reason}", check.name));
+                (false, reason, String::new())
             }
         };
+        if capture && !passed && !check.advisory && !json {
+            // The failing check's own words, which --quiet kept back.
+            println!("{}", tail(&output));
+        }
         outcomes.push(Outcome {
             name: check.name,
             passed,
             seconds,
             note,
+            output: if passed { String::new() } else { tail(&output) },
         });
     }
 
-    print!("{}", summary(&checks, &outcomes));
-    let skipped: Vec<&str> = NOT_LOCAL
-        .iter()
-        .filter(|(flag, _)| selection.job(flag))
-        .map(|(_, job)| *job)
-        .collect();
-    if !skipped.is_empty() {
-        println!(
-            "\nCI also selects (not run by preflight): {}",
-            skipped.join("; ")
+    let ok = all_passed(&checks, &outcomes);
+    if json {
+        print!(
+            "{}",
+            report(
+                &header,
+                &selection,
+                &checks,
+                Some(&outcomes),
+                &not_local,
+                ok
+            )
+            .render()
         );
+        eprint!("{}", summary(&checks, &outcomes));
+    } else {
+        print!("{}", summary(&checks, &outcomes));
+        if !not_local.is_empty() {
+            let jobs: Vec<&str> = not_local.iter().map(|(_, job)| *job).collect();
+            println!(
+                "\nCI also selects (not run by preflight): {}",
+                jobs.join("; ")
+            );
+        }
+        if options.fast && selection.job("run_tests") {
+            println!("--fast: nextest, doctests and feature suites skipped.");
+        }
     }
-    if options.fast && selection.job("run_tests") {
-        println!("--fast: nextest, doctests and feature suites skipped.");
+    Ok(ok)
+}
+
+/// Apply `--only` / `--skip`. A name the plan does not contain is an error
+/// that lists what it does contain: a typo must not turn into a green run.
+fn filter_checks(checks: &mut Vec<Check>, options: &Options) -> Result<(), String> {
+    for name in options.only.iter().chain(&options.skip) {
+        if !checks.iter().any(|c| c.name == name) {
+            let planned: Vec<&str> = checks.iter().map(|c| c.name).collect();
+            return Err(format!(
+                "no check named `{name}` in this plan; planned: {}",
+                planned.join(", ")
+            ));
+        }
     }
-    Ok(all_passed(&checks, &outcomes))
+    checks.retain(|c| {
+        (options.only.is_empty() || options.only.iter().any(|n| n == c.name))
+            && !options.skip.iter().any(|n| n == c.name)
+    });
+    Ok(())
+}
+
+/// The `--json` report. `outcomes` is `None` for `--list`.
+fn report(
+    header: &str,
+    selection: &Selection,
+    checks: &[Check],
+    outcomes: Option<&[Outcome]>,
+    not_local: &[(&str, &str)],
+    ok: bool,
+) -> Json {
+    let rows = checks
+        .iter()
+        .enumerate()
+        .map(|(i, check)| {
+            let mut row = Json::object()
+                .field("name", check.name)
+                .field("command", check.display())
+                .field("ci_step", check.ci.first().map_or("local only", |r| r.step))
+                .field("advisory", check.advisory);
+            if let Some(outcome) = outcomes.and_then(|o| o.get(i)) {
+                row = row
+                    .field("result", if outcome.passed { "pass" } else { "fail" })
+                    .field("seconds", outcome.seconds);
+                if !outcome.note.is_empty() {
+                    row = row.field("note", outcome.note.clone());
+                }
+                if !outcome.passed && !outcome.output.is_empty() {
+                    row = row.field("output_tail", outcome.output.clone());
+                }
+            }
+            row
+        })
+        .collect();
+    Json::object()
+        .field("ok", ok)
+        .field("summary", header)
+        .field("lane", selection.lane.clone())
+        .field(
+            "packages",
+            Json::Array(
+                selection
+                    .crates
+                    .iter()
+                    .map(|c| Json::from(c.as_str()))
+                    .collect(),
+            ),
+        )
+        .field("checks", Json::Array(rows))
+        .field(
+            "not_run_locally",
+            Json::Array(
+                not_local
+                    .iter()
+                    .map(|(flag, job)| Json::object().field("flag", *flag).field("job", *job))
+                    .collect(),
+            ),
+        )
 }
 
 /// The exit status: every check that CI also runs passed.
@@ -1089,6 +1374,8 @@ mod tests {
         assert_eq!(
             names(&checks),
             vec![
+                "repo-layout-self-test",
+                "repo-layout",
                 "fmt",
                 "benchmark-fixture-refs",
                 "clippy",
@@ -1105,7 +1392,7 @@ mod tests {
                 "cli_alt",
             ]
         );
-        let clippy = &checks[2];
+        let clippy = checks.iter().find(|c| c.name == "clippy").unwrap();
         assert_eq!(
             clippy.display(),
             "CRATES=fission-cli,fission-pcode EXCLUDE_CRATES=fission-signatures bash scripts/ci/clippy.sh"
@@ -1159,8 +1446,16 @@ mod tests {
 
     #[test]
     fn docs_lane_runs_nothing_and_scripts_lane_runs_script_checks() {
-        // Negative: no job selected, no check.
-        assert!(plan(&options(), &ci_config(), &selection(&[], &[], &[]), "x").is_empty());
+        // Negative: no job selected, only the checks CI runs on every change.
+        assert_eq!(
+            names(&plan(
+                &options(),
+                &ci_config(),
+                &selection(&[], &[], &[]),
+                "x"
+            )),
+            vec!["repo-layout-self-test", "repo-layout"]
+        );
         // Positive control: the same call with the scripts flags set.
         let checks = plan(
             &options(),
@@ -1170,6 +1465,7 @@ mod tests {
         );
         let n = names(&checks);
         assert!(n.contains(&"script-syntax-py") && n.contains(&"ci-script-tests"));
+        assert!(n.contains(&"release-script-tests") && n.contains(&"oracle-script-tests"));
         assert!(
             !n.contains(&"targeted-tests"),
             "CI enforces it only when tests run"
@@ -1186,6 +1482,7 @@ mod tests {
             passed,
             seconds: 0.0,
             note: String::new(),
+            output: String::new(),
         };
         // No planned check is advisory today; mark one to exercise the path.
         let literal = |c: &Check| c.name == "resource-path-literals";
@@ -1205,6 +1502,147 @@ mod tests {
             .collect();
         assert!(!all_passed(&checks, &ci_fails));
         assert!(summary(&checks, &ci_fails).contains("| owner-boundaries | FAIL"));
+    }
+
+    // --- every CI job is run or reported ------------------------------------
+
+    /// A job `change_plan.py` can select must be either turned into checks
+    /// or named in the "CI also selects" report. A new flag that is neither
+    /// would let a green preflight hide a red CI job.
+    #[test]
+    fn every_change_plan_flag_is_run_or_reported() {
+        let sel = select(
+            &root(),
+            &["crates/fission-pcode-ir/src/lib.rs".into()],
+            "pull_request",
+        )
+        .expect("python3 and cargo are required to run the classifiers");
+        let reported: Vec<&str> = NOT_LOCAL.iter().map(|(flag, _)| *flag).collect();
+        for flag in sel.jobs.keys() {
+            let planned = PLANNED_FLAGS.contains(&flag.as_str());
+            let listed = reported.contains(&flag.as_str());
+            assert!(
+                planned ^ listed,
+                "{flag}: planned={planned}, reported={listed}; it must be exactly one"
+            );
+        }
+        for flag in PLANNED_FLAGS.iter().chain(&reported) {
+            assert!(
+                sel.jobs.contains_key(*flag),
+                "{flag} is no longer a change_plan.py flag; drop it here"
+            );
+        }
+    }
+
+    // --- agent options ------------------------------------------------------
+
+    #[test]
+    fn agent_options_parse_and_conflicts_are_rejected() {
+        let o = Options::parse(&[
+            "--list".into(),
+            "--json".into(),
+            "--quiet".into(),
+            "--only".into(),
+            "fmt, clippy".into(),
+            "--skip".into(),
+            "nextest".into(),
+        ])
+        .unwrap();
+        assert!(o.list && o.json && o.quiet);
+        assert_eq!(o.only, vec!["fmt", "clippy"]);
+        assert_eq!(o.skip, vec!["nextest"]);
+        assert!(Options::parse(&["--only".into()]).is_err());
+        assert!(
+            Options::parse(&["--only".into(), "fmt".into(), "--skip".into(), "fmt".into()])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn only_and_skip_filter_and_a_typo_is_an_error() {
+        let sel = selection(&["run_lint", "run_pass_gate"], &["a"], &[]);
+        let all = plan(&options(), &ci_config(), &sel, "x");
+        let with = |only: &[&str], skip: &[&str]| {
+            let mut o = options();
+            o.only = only.iter().map(|n| n.to_string()).collect();
+            o.skip = skip.iter().map(|n| n.to_string()).collect();
+            let mut checks = all.clone();
+            filter_checks(&mut checks, &o).map(|_| names(&checks))
+        };
+        assert_eq!(
+            with(&["fmt", "clippy"], &[]).unwrap(),
+            vec!["fmt", "clippy"]
+        );
+        let skipped = with(&[], &["fmt"]).unwrap();
+        assert!(!skipped.contains(&"fmt") && skipped.contains(&"clippy"));
+        let error = with(&["fmtt"], &[]).unwrap_err();
+        assert!(
+            error.contains("`fmtt`") && error.contains("fmt,"),
+            "{error}"
+        );
+        // A check this plan does not contain (no tests selected) is also a typo.
+        assert!(with(&["nextest"], &[]).is_err());
+    }
+
+    #[test]
+    fn json_report_carries_the_failing_checks_output() {
+        let sel = selection(&["run_pass_gate"], &[], &[]);
+        let checks = plan(&options(), &ci_config(), &sel, "x");
+        let outcomes: Vec<Outcome> = checks
+            .iter()
+            .map(|c| Outcome {
+                name: c.name,
+                passed: c.name != "owner-boundaries",
+                seconds: 1.5,
+                note: String::new(),
+                output: if c.name == "owner-boundaries" {
+                    "violation at a.rs:1".into()
+                } else {
+                    String::new()
+                },
+            })
+            .collect();
+        let ok = all_passed(&checks, &outcomes);
+        assert!(!ok);
+        let text = report(
+            "h",
+            &sel,
+            &checks,
+            Some(&outcomes),
+            &[("run_x", "X job")],
+            ok,
+        )
+        .render();
+        let parsed = crate::json::parse(&text).unwrap();
+        assert_eq!(parsed.get("ok"), Some(&Json::Bool(false)));
+        let rows = parsed.get("checks").and_then(Json::as_array).unwrap();
+        let failing: Vec<_> = rows
+            .iter()
+            .filter(|r| r.get("result").and_then(Json::as_str) == Some("fail"))
+            .collect();
+        assert_eq!(failing.len(), 1);
+        assert_eq!(
+            failing[0].get("output_tail").and_then(Json::as_str),
+            Some("violation at a.rs:1")
+        );
+        assert!(
+            rows.iter()
+                .filter(|r| r.get("result").and_then(Json::as_str) == Some("pass"))
+                .all(|r| r.get("output_tail").is_none()),
+            "a passing check carries no output"
+        );
+        assert!(text.contains("run_x"), "not-run jobs are listed");
+        // --list: no results at all.
+        let listed = report("h", &sel, &checks, None, &[], true).render();
+        assert!(!listed.contains("\"result\""));
+    }
+
+    #[test]
+    fn tail_keeps_the_last_lines_only() {
+        let text: String = (0..200).map(|i| format!("line {i}\n")).collect();
+        let kept = tail(&text);
+        assert_eq!(kept.lines().count(), TAIL_LINES);
+        assert!(kept.ends_with("line 199") && !kept.contains("line 0\n"));
     }
 
     // --- drift: preflight against the workflow files ------------------------
@@ -1240,7 +1678,7 @@ mod tests {
     fn every_check_runs_what_its_ci_step_runs() {
         let files = workflow_files();
         let checks = every_check();
-        assert_eq!(checks.len(), 20, "{:?}", names(&checks));
+        assert_eq!(checks.len(), 24, "{:?}", names(&checks));
         let problems: Vec<String> = checks.iter().flat_map(|c| drift(c, &files)).collect();
         assert!(
             problems.is_empty(),

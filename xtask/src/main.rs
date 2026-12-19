@@ -32,6 +32,7 @@ use xtask::workflow;
 
 const USAGE: &str = "\
 usage: cargo xtask preflight [--fast] [--full] [--debug | --release] [--base REF]
+                              [--list] [--json] [--quiet] [--only NAMES] [--skip NAMES]
        cargo xtask cleanup [--apply] [--include-main-target] [--min-age-hours N]
                            [--base REF] [--no-gh] [--hints DIR | --no-hints]
        cargo xtask remote [--os linux|macos|windows] [--artifact PATH]... [--keep]
@@ -58,6 +59,19 @@ commands (scripts/ci/*.sh, scripts/check/*.sh and the workflow files).
   --debug      test in the debug profile, where overflow checks fire (default)
   --release    test in the release profile
   --base REF   compare against REF instead of origin/main (no fetch is done)
+
+For agents and scripts:
+  --list       print the planned checks (and the CI jobs preflight does not
+               run) without running anything
+  --quiet      capture each check's output; print only a failing check's last
+               60 lines
+  --json       one JSON report on stdout (checks, results, output_tail of each
+               failure, not_run_locally); progress goes to stderr. Implies
+               --quiet. Combine with --list for a machine-readable plan
+  --only A,B   run only these checks (names from --list); --skip A,B leaves
+               them out. A name not in the plan is an error, not a no-op
+
+Exit status: 0 all checks passed, 1 a check failed, 2 usage or CI drift error.
 
 Exit status is non-zero when any check fails; every selected check runs.
 
