@@ -68,10 +68,13 @@ struct RustSleighRender {
     fallback_reason: Option<String>,
     build_stats: Option<fission_decompiler::NirBuildStats>,
     hint_stats: Option<fission_decompiler::NirHintStats>,
+    knowledge_provenance: Vec<fission_decompiler::KnowledgeRecord>,
     evidence: fission_decompiler::RustSleighPipelineEvidence,
     /// The variables this decompilation recovered, for a consumer that wants
     /// them as data rather than as printed declarations.
     variables: Vec<fission_decompiler::RecoveredVariable>,
+    /// The return type as the printed signature spells it.
+    return_type: Option<String>,
     line_mappings: Vec<fission_decompiler::RecoveredLineMapping>,
     globals: Vec<record::DecompiledGlobal>,
     frame: Vec<record::FrameSlot>,
@@ -123,6 +126,11 @@ fn render_with_rust_sleigh(
         .and_then(|output| output.recovered_variables.clone())
         .unwrap_or_default();
 
+    let return_type = result
+        .render_output
+        .as_ref()
+        .and_then(|output| output.recovered_return_type.clone());
+
     let line_mappings = result
         .render_output
         .as_ref()
@@ -143,8 +151,10 @@ fn render_with_rust_sleigh(
         fallback_reason: result.fallback_reason,
         build_stats: result.build_stats,
         hint_stats: result.hint_stats,
+        knowledge_provenance: result.knowledge_provenance,
         evidence: result.evidence,
         variables,
+        return_type,
         line_mappings,
     })
 }
@@ -539,8 +549,10 @@ pub(crate) fn render_one_function_inner(
                     fallback_reason: rendered.fallback_reason,
                     build_stats: rendered.build_stats.clone(),
                     hint_stats: rendered.hint_stats.clone(),
+                    knowledge_provenance: rendered.knowledge_provenance,
                     decomp_sec,
                     variables: rendered.variables,
+                    return_type: rendered.return_type,
                     line_mappings,
                     globals: rendered.globals,
                     frame: rendered.frame,

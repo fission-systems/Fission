@@ -18,11 +18,9 @@ use fission_emulator::os::linux::task::GuestProcessLifecycle;
 use fission_emulator::os::vfs::SimVFS;
 use fission_emulator::os::{LinuxEnv, OsEnvironment};
 use fission_emulator::pcode::page_map::{AccessKind, prot};
-use fission_emulator::sym::{
-    CONCOLIC_PATH_STATE_VERSION, ConcolicPathState, SimState, SimulationManager,
-};
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
+use fission_sym::{CONCOLIC_PATH_STATE_VERSION, ConcolicPathState, SimState, SimulationManager};
 
 fn build_x64_linux_emu_with_env(
     fixture: &str,
@@ -30,7 +28,7 @@ fn build_x64_linux_emu_with_env(
     concolic_stop: bool,
 ) -> (Emulator, Arc<LinuxEnv>) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures")
+        .join("../fission-emulator/fixtures")
         .join(fixture);
     assert!(path.is_file(), "missing test fixture {}", path.display());
     let binary = LoadedBinary::from_file(&path).expect("load ELF fixture");
