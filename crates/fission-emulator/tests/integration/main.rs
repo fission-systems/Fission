@@ -84,6 +84,7 @@ mod taint_through_memory;
 mod threaded_runs;
 mod throughput_bench;
 mod translation_coverage;
+mod ttd_host_files;
 mod ttd_launch_manifest;
 mod ttd_stdin_replay;
 mod ttd_sym_unit;
