@@ -220,7 +220,15 @@ CLOSE        H : own(H)=V, entry(H)=v0, cont(H)=⊥, ext(H)=∅
 ### 4.3 What is deliberately not in the interface
 
 - Labels are not charged in `A` (§6). A resolved label is derived data and the existing cleanup removes unreferenced ones (`cleanup_redundant_labels`). Charging them compositionally would need interface-visible state ("which labels are already counted").
-- The label-scope policy is strict: a `Goto` may target only a label offered at the outermost statement list of an *enclosing-or-same* list. `top(H)` is exactly that set, so no extra scope state is carried. This is **stricter** than the existing validator, which only requires that the label exist somewhere in the function (`defined_labels` is collected function-wide in `fission-midend-prehir/src/ir/validation.rs`). The local checker therefore adds a rule, not a duplicate (§7).
+- **Label scope: policy E, fixed for P0 (decision Q2, 2026-12-19).** A `Goto` may target only a label that sits in a statement list *enclosing the goto or equal to its own list*. `top(H)` is exactly the set of labels H offers, so no extra scope state is carried. The three possible policies and what each changes:
+
+  | Policy | Rule | Effect on this spec |
+  |---|---|---|
+  | **S** (strict root) | labels only in the function's outermost list | rejected: an arm could not close its own join (`if (c) { if (x) goto L; y; L: z; }`), which shrinks the derivation space for no safety gain |
+  | **E** (chosen) | the label's list encloses the goto or is its own list; a jump into another arm's nested list is forbidden | `top(H)` = outermost list of H; I2, C3, S4 and C-scope as written |
+  | **F** (function-wide) | any label in the function, including jumping into a nested list | would make `top(H) = own(H)`, drop C3 and S4, enlarge the derivation space, and make counterexample 13 legal |
+
+  E is chosen as **policy and for interface simplicity, not because F was shown unsafe**. What was read: the existing validator already accepts F (`defined_labels` is collected function-wide in `fission-midend-prehir/src/ir/validation.rs`); the baseline already produces E-shaped jumps (a goto from a nested list to a join label in an enclosing list, the shape described in commit `37424fd8`); `PreHirStmt` has no declaration statement and `declared_bindings` is one function-level set passed unchanged into nested lists, so the C hazard of jumping over an initializer is not visible in this IR (the final C printer was not read); presentation's `goto_recovery.rs` treats a label inside a nested block as possibly targeted from outside, defensively, which is not evidence that every presentation pass is safe on jump-in shapes. What was **not** established: how often the baseline emits F-shaped jumps, and whether the ADR 0011 firewall holds on them. Because the local checker enforces E and the validator does not, the checker adds a rule rather than duplicating one (§7).
 
 ### 4.4 Residual is a priced reference, not a search choice
 
@@ -389,7 +397,8 @@ A diamond whose join is a return block, `s: Cond→(a, b)`, `a: Br→j`, `b: Br�
 1. **CFG census** on the FreshBench sample set (go/stop evidence only, never a tuning target): per function, acyclic or not, terminator mix, `n`, SP vs Non-SP (series-parallel reduction), and the share declined by A1–A6. Result: how many functions are in scope at all.
 2. **Difficulty distribution**: of the in-scope functions, how many have no goto-free derivation in the P0 grammar (Oracle on small `n`). This is the only upper bound on what FCS could change.
 3. **Return-join census** (added by decision Q1): per function, the in-degree of every return-only block, how many of those in-edges the baseline rewrites to a per-edge `return` (mechanism 1 of §2) and how many `tail_dup` clones, and `G_ret` (below). This decides whether the deferred per-edge `return` extension is worth a P1.
-4. Apply the repository's shape rule: act only on shapes repeating in ≥ 3 functions across 2 programs and mixed optimization levels (root `AGENTS.md`). Any quality claim later uses the whole M1 corpus and `sweep diff`, off the shared Mac, and `verify` decides correctness.
+4. **Scope-policy measurement in the Oracle** (added by decision Q2): the Exhaustive Oracle takes a parameter `scope ∈ {E, F}`; F exists only there and is **not** implemented in the Exact chart. On generated acyclic CFGs (generator, seed, and `n ≤ 8` reported), it reports the fraction where F's optimal cost vector is strictly better than E's, and the distribution of the difference in `G`. These graphs are synthetic: the result informs the design only and supports no claim about real functions. Decision rule, fixed now: if F rarely or never improves the optimum, E is final; if it improves materially, F is raised as its own proposal that must add a C-scope clause for F and evidence that the presentation passes keep the output equivalent on jump-in shapes (`verify`, checked-run counts reported). No numeric threshold is set here; the owner decides from the reported distribution.
+5. Apply the repository's shape rule: act only on shapes repeating in ≥ 3 functions across 2 programs and mixed optimization levels (root `AGENTS.md`). Any quality claim later uses the whole M1 corpus and `sweep diff`, off the shared Mac, and `verify` decides correctness.
 
 ### 9.3 Conditions that block P0-B (any one)
 
@@ -419,7 +428,7 @@ Exclusive ownership means FCS and the baseline write shared returns differently 
 | # | Question | Default if not decided |
 |---|---|---|
 | Q1 | Allow a non-owning transfer to a return-only block (the host's per-edge `return` or its post-pass clone)? | **Decided 2026-12-19: no.** Exclusive ownership stays; §9.4 comparison protocol and T-14 added; the per-edge `return` is a possible P1 extension decided on the return-join census |
-| Q2 | Label scope: top-level-of-enclosing-list only (§4.3), or any enclosing statement list? | Strict, as written |
+| Q2 | Label scope policy (S, E, F of §4.3) | **Decided 2026-12-19: E.** F is measured only in the Oracle (§9.2 item 4) and becomes a separate proposal only if that measurement shows a material gain |
 | Q3 | Keep `Residual` in the grammar at all? It is never optimal when `h_max ≥ 1` (§4.4). If kept: canonical order with restarts as in §4.4 | Keep as a non-optimal pricing reference; revisit when P0-B starts |
 | Q4 | Body-to-block provenance for the checker (`StmtOrigin`? a side table?) | Side table returned with the materialized statements |
 | Q5 | Maximum `n` for Oracle-vs-Exact tests (derivation count is super-exponential; Exact is `~3^n`) | Oracle `n ≤ 8`, Exact `n ≤ 12` in tests, to be revised after the census |
@@ -438,6 +447,9 @@ Exclusive ownership means FCS and the baseline write shared returns differently 
 | `combine_sequential` takes the max of `nesting_depth`; `dominates` includes `nesting_depth`; module doc says nested regions are not modelled | **Read from source** |
 | ADR 0021's 910 rows / 11 changed / 0.3% | **Read from source**; per-row data **not found** |
 | The existing label validator is function-wide, not scope-aware | **Read from source** (`validation.rs`: `defined_labels` collected over all nested lists) |
+| `PreHirStmt` has no declaration statement; `declared_bindings` is one function-level set | **Read from source** (variant list, `validation.rs`); the final C printer was not read |
+| The baseline emits E-shaped jumps (nested list to an enclosing-list join) | **Read from a commit message** (`37424fd8`); how often F-shaped jumps occur is **unknown** |
+| Whether F ever improves the optimum over E | **Unknown**; measured only by the Oracle variant in §9.2 item 4, on synthetic graphs |
 | The host rewrites a jump to a pure shared return block into a per-edge `return` inside the drivers, and `tail_dup` clones straight-line return tails after structuring (limits 6 / 8 / 160) | **Read from source**; how often each fires on real functions is **unknown** |
 | The loop-exit edge-sensitivity comment in `while_loop.rs` | **Read from a comment**; about loops, so not known to apply to P0's acyclic domain; the declined-SSA-plan path is **not traced** (T-14) |
 | `replay_terminator_web_reads` doc: placement depends on the lowering site | **Read from a doc comment**, hazard only |
@@ -460,6 +472,7 @@ Changes made while turning the draft into rules, so a reviewer can see what was 
 8. **The draft's selection example** ends with "cumulative block depth 7" without defining the candidates; it is replaced by counterexample 10, whose numbers are explicitly illustrative.
 9. **Return joins** (§2, §9.4, T-14): exclusive ownership may cost jumps the baseline does not pay. After tracing the host, two separate mechanisms exist (a per-edge `return` in the drivers, a `tail_dup` post-pass); Q1 was decided to keep exclusive ownership, with a comparison protocol and a declined-SSA-plan test instead of hiding the asymmetry.
 10. **Fixed after automated review of this PR** (three P2 findings, each checked against the text): S3 preserves only the optimum, not the frontier (§5.4, §9.3); the Residual order now restarts at unvisited blocks (§4.4); Residual is never optimal because the all-goto derivation has `U = 0`, so Lemma R, counterexample 8 and T-08 were restated, and A8 (`h_max ≥ 1`) was added.
+11. **Label scope fixed to E** (§4.3, §9.2 item 4): Q2 decided; S rejected, F measured only in the Oracle, with the decision rule recorded before the measurement.
 
 ---
 
