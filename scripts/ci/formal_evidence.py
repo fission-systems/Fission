@@ -35,7 +35,7 @@ def rows(log, kind, pattern):
             yield match.groups()
 
 
-def validate(controls, corpus, replay):
+def validate_controls(controls):
     require(list(rows(controls, "inventory", f"({HEX})")) == [(INVENTORY,)],
             "control population changed")
     for name in ("the_checker_accepts_proofs_and_refuses_everything_else",
@@ -44,6 +44,19 @@ def validate(controls, corpus, replay):
                  "lean_semantics_agree_with_the_emulator",
                  "wrong_rewrites_are_refused_and_their_counterexamples_reproduced"):
         require(f"::{name} ..." in controls, f"missing control {name}")
+
+
+def check_outcome(i, outcome, witness):
+    require((witness == "true") == (i in REFUTED), f"changed witness at {i}")
+    if i in REFUTED:
+        require(outcome == "Neither", f"accepted or misclassified refutation at {i}")
+    elif i in OPEN:
+        require(outcome == "NativeRefused", f"unexpected axiom outcome at {i}")
+    else:
+        require(outcome in ("Kernel", "NativeClean"), f"lost strict proof at {i}")
+
+
+def validate_cases(corpus):
     cases = {}
     counts = Counter()
     for index, digest, outcome, witness in rows(
@@ -51,18 +64,16 @@ def validate(controls, corpus, replay):
         i = int(index)
         require(i < COUNT and i not in cases, f"duplicate or invalid case {i}")
         cases[i] = digest
-        require((witness == "true") == (i in REFUTED), f"changed witness at {i}")
-        if i in REFUTED:
-            require(outcome == "Neither", f"accepted or misclassified refutation at {i}")
-        elif i in OPEN:
-            require(outcome == "NativeRefused", f"unexpected axiom outcome at {i}")
-        else:
-            require(outcome in ("Kernel", "NativeClean"), f"lost strict proof at {i}")
+        check_outcome(i, outcome, witness)
         counts[outcome] += 1
     require(len(cases) == COUNT, f"checked {len(cases)} of {COUNT}")
     ordered = [cases[i] for i in range(COUNT)]
     require(hashlib.sha256("\n".join(ordered).encode()).hexdigest() == INVENTORY,
             "optimizer statements changed")
+    return ordered, counts
+
+
+def validate_totals(corpus, counts):
     totals = re.findall(
         r"total: (\d+) rewrites checked of (\d+) stated; kernel (\d+), bv_decide clean (\d+), "
         r"bv_decide refused (\d+), neither (\d+), refuted (\d+); skipped (.*)", corpus)
@@ -72,6 +83,9 @@ def validate(controls, corpus, replay):
     require(list(map(int, totals[0][:-1])) == expected and json.loads(totals[0][-1]) == SKIPPED,
             "corpus totals or skipped population changed")
 
+
+
+def validate_replay(replay, ordered):
     kernels = list(rows(replay, "kernel", rf"(\w+) ({HEX})"))
     require(len(kernels) == len(KERNELS) and dict(kernels).keys() == KERNELS,
             "incomplete kernel identities")
@@ -80,9 +94,17 @@ def validate(controls, corpus, replay):
     expected_replays = [(profile, digest, "Established") for digest in sample for profile in PROFILES]
     actual = list(rows(replay, "replay", rf"(\w+) ({HEX}) (.+)"))
     require(actual == expected_replays, "incomplete, changed or unestablished replay sample")
+    return dict(kernels), sample
+
+
+def validate(controls, corpus, replay):
+    validate_controls(controls)
+    ordered, counts = validate_cases(corpus)
+    validate_totals(corpus, counts)
+    kernels, sample = validate_replay(replay, ordered)
     return dict(schema_version=1, inventory_sha256=INVENTORY, checked=COUNT, outcomes=dict(counts),
                 refuted=sorted(REFUTED), unproved_axiom=sorted(OPEN), skipped=SKIPPED,
-                kernel_identities=dict(kernels), sample=sample, profiles=PROFILES)
+                kernel_identities=kernels, sample=sample, profiles=PROFILES)
 
 
 if __name__ == "__main__":

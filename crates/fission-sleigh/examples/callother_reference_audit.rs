@@ -9,7 +9,7 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use fission_core::architecture::BinaryLoadSpec;
-use fission_pcode_ir::BackendIntrinsicCapabilities;
+use fission_pcode_ir::{BackendIntrinsicCapabilities, SemanticBackend};
 use fission_sleigh::compiler::sla::load_construct_templates_from_sla_bytes;
 use fission_sleigh::compiler::{
     discover_all_entry_specs, packaged_sla_image_for_entry_spec, CompiledConstTpl, CompiledOpTpl,
@@ -453,8 +453,12 @@ fn main() -> Result<()> {
             );
             let spec_version = fission_sleigh::runtime::sla_spec_version_for_load_spec(&load_spec)
                 .with_context(|| format!("resolve spec version for {language_id}"))?;
-            let registry = intrinsic_registry_for_language(&language_id, &capabilities)
-                .with_context(|| format!("build intrinsic registry for {language_id}"))?;
+            let registry = intrinsic_registry_for_language(
+                &language_id,
+                SemanticBackend::Concrete,
+                &capabilities,
+            )
+            .with_context(|| format!("build intrinsic registry for {language_id}"))?;
             let table_ids: BTreeSet<u32> = library.userops.keys().copied().collect();
             let referenced_ids: BTreeSet<u32> = references.keys().copied().collect();
             let union_ids: BTreeSet<u32> = table_ids.union(&referenced_ids).copied().collect();

@@ -100,7 +100,8 @@ def replay(path, report, targets):
         require(set(stats["hits"]) == tested | {PREFIX + "pass.intern_failure"}, "unknown hits")
 
 
-def conformance(path, targets, meta, lean, timeout):
+def conformance(args, targets, meta, lean):
+    path = args.evidence
     if path is None:
         return dict(status="not_run", reason="no scalar evidence supplied", stale=False)
     report = read(path / "report.json")
@@ -113,15 +114,19 @@ def conformance(path, targets, meta, lean, timeout):
         return attempt
     require(report["stage"] == "complete" and type(report["schema_version"]) is int
             and report["schema_version"] == 1, "incomplete or incompatible report")
-    tools = dict(lean=lean, python=platform.python_version(),
-                 rustc=capture(["rustc", "--version"], timeout),
-                 cargo=capture(["cargo", "--version"], timeout))
-    expected = dict(tools=tools, **{k: meta[k] for k in
-                                   ("source_revision", "source_sha256", "semantics_version")})
-    changes = [k for k, v in expected.items() if scalar.canonical(report[k]) != scalar.canonical(v)]
+    changes = changed_inputs(report, meta, lean, args.timeout)
     if changes:
         attempt.update(stale=True, reason="changed " + ", ".join(changes))
     else:
         replay(path, report, targets)
         attempt["reason"] = f"{report['mismatches']} mismatches in {report['count']} observations"
     return attempt
+
+
+def changed_inputs(report, meta, lean, timeout):
+    tools = dict(lean=lean, python=platform.python_version(),
+                 rustc=capture(["rustc", "--version"], timeout),
+                 cargo=capture(["cargo", "--version"], timeout))
+    expected = dict(tools=tools, **{k: meta[k] for k in
+                                   ("source_revision", "source_sha256", "semantics_version")})
+    return [k for k, v in expected.items() if scalar.canonical(report[k]) != scalar.canonical(v)]

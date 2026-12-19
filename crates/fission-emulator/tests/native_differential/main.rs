@@ -75,6 +75,7 @@ mod model;
 mod rng;
 mod target_aarch64;
 mod target_x86_64;
+mod userop_evidence;
 
 mod native;
 
@@ -165,6 +166,8 @@ struct Stats {
     divergences: BTreeMap<String, Vec<Divergence>>,
     /// SLEIGH constructors the cases selected.
     coverage: coverage::Coverage,
+    /// Which userops the CPU has checked (`userop_evidence.rs`).
+    userops: userop_evidence::Ledger,
     /// Constructor-directed cases run.
     directed_cases: u64,
     /// The verify-gate source (`gate.rs`), when it ran.
@@ -220,6 +223,20 @@ impl<'a> Harness<'a> {
             native.code_addr,
             native::REGION_LEN,
         );
+        if target.isa.name == "x86_64" {
+            // The concrete capability list is filed under this exact language id; evidence from
+            // another language would be evidence for nothing it claims.
+            let language = fission
+                .emu
+                .binary
+                .load_spec()
+                .map(|spec| spec.pair.language_id.as_str().to_string());
+            assert_eq!(
+                language.as_deref(),
+                Some(fission_emulator::concrete_capabilities::ORACLE_X86_64_LANGUAGE_ID),
+                "the x86-64 oracle run must lift under the language the capability list names"
+            );
+        }
         let tracer =
             fission_sleigh::runtime::ConstructorTracer::new(&fission.emu.sleigh).expect("tracer");
         Self {
@@ -373,6 +390,17 @@ impl<'a> Harness<'a> {
                         }
                     }
                 }
+                if mutate.is_none() {
+                    self.record_userop_evidence(
+                        stats,
+                        &lifted,
+                        &page,
+                        input,
+                        &n,
+                        (mask, lane),
+                        diffs.is_empty(),
+                    );
+                }
                 if !diffs.is_empty() {
                     diverge(stats, diffs);
                 }
@@ -408,12 +436,75 @@ impl<'a> Harness<'a> {
                 }],
             ),
             (Err(FissionFail::Unmodeled(msg)), _) => {
+                for name in userop_evidence::unanswered_names(&msg) {
+                    stats.userops.entry(&name).unanswered += 1;
+                }
                 note(stats, &format!("Fission could not execute: {msg}"));
                 let e = stats
                     .unmodeled
                     .entry(mn.clone())
                     .or_insert((0, format!("{case_id}: {msg}")));
                 e.0 += 1;
+            }
+        }
+    }
+
+    /// Record, for each userop the lift calls, whether this compared case is
+    /// evidence for it (`userop_evidence.rs`): the baseline agreed with the
+    /// CPU and the same run with that userop answered by zero does not.
+    #[allow(clippy::too_many_arguments)]
+    fn record_userop_evidence(
+        &mut self,
+        stats: &mut Stats,
+        lifted: &Lifted,
+        page: &[u8],
+        input: &CpuState,
+        native: &CpuState,
+        (mask, lane): (Mask, Option<u32>),
+        agreed: bool,
+    ) {
+        let table = self.fission.emu.userop_map.clone();
+        let name_of = |op: &PcodeOp| {
+            let id = op
+                .inputs
+                .first()
+                .map(|v| v.constant_val as u32)
+                .unwrap_or(0);
+            table
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| format!("userop_{id}"))
+        };
+        for name in userop_evidence::userops_in(&lifted.ops, name_of) {
+            stats.userops.entry(&name).compared += 1;
+            if !userop_evidence::has_output(&lifted.ops, &name, name_of) {
+                stats.userops.entry(&name).no_output += 1;
+                continue;
+            }
+            if !agreed {
+                continue;
+            }
+            stats.userops.entry(&name).agreed += 1;
+            let variant = Lifted {
+                mnemonic: lifted.mnemonic.clone(),
+                text: lifted.text.clone(),
+                len: lifted.len,
+                ops: userop_evidence::answer_with_zero(&lifted.ops, &name, name_of),
+            };
+            let ran = self
+                .fission
+                .run(&variant, self.insn_pc, page, input, &self.extra);
+            let e = stats.userops.entry(&name);
+            match ran {
+                Ok(f) => {
+                    let diffs = model::compare(self.target.isa, mask, lane, input, native, &f);
+                    if diffs.is_empty() {
+                        e.not_discriminating += 1;
+                    } else {
+                        e.witnessed += 1;
+                    }
+                }
+                Err(_) => e.variant_failed += 1,
             }
         }
     }
@@ -642,6 +733,44 @@ fn staleness_checked(e: &BaselineEntry, run: RunSize) -> bool {
 
 /// The host CPU model, so a host-dependent result can be traced to the
 /// machine that produced it (CI runners differ in vendor and generation).
+/// Every userop `fission_emulator::concrete_capabilities` calls `Verified` must still meet the
+/// admission rule against this run: all compared cases agreed, none unanswered, and the zero
+/// answer was told apart in at least one. A name this host never reached (a feature it lacks) is
+/// skipped, not passed; a name that was reached and no longer qualifies fails the run.
+fn check_concrete_capability_list(ledger: &userop_evidence::Ledger) {
+    let mut failures = Vec::new();
+    let mut checked = 0usize;
+    let mut skipped = Vec::new();
+    for name in fission_emulator::concrete_capabilities::CONCRETE_VERIFIED_X86_64_USEROPS {
+        // Reached means the harness tried it, compared or not: a listed name that is now only
+        // ever unanswered has compared == 0 and must fail below, not be mistaken for unreached.
+        let Some(e) = ledger
+            .userops
+            .get(*name)
+            .filter(|e| e.compared > 0 || e.unanswered > 0)
+        else {
+            skipped.push(*name);
+            continue;
+        };
+        checked += 1;
+        if e.compared == 0 || e.compared != e.agreed || e.unanswered > 0 || e.witnessed == 0 {
+            failures.push(format!(
+                "{name}: compared {} agreed {} witnessed {} unanswered {}",
+                e.compared, e.agreed, e.witnessed, e.unanswered
+            ));
+        }
+    }
+    println!(
+        "   concrete capability list: {checked} entries re-checked, {} not reached on this host",
+        skipped.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "entries of the Concrete capability list no longer meet the oracle rule (fix the emulator or drop the entry):\n{}",
+        failures.join("\n")
+    );
+}
+
 fn host_cpu() -> String {
     #[cfg(target_os = "linux")]
     if let Ok(info) = std::fs::read_to_string("/proc/cpuinfo") {
@@ -1049,6 +1178,27 @@ fn native_differential() {
     );
     if let Some(gate) = &stats.gate {
         gate.print();
+    }
+    stats.userops.print_summary();
+    stats.userops.assert_accounted();
+    if isa == "x86_64" && only.is_none() && exact.is_none() {
+        // The sensitivity control must not die quietly: AES-NI is on every
+        // x86-64 CI host, so when `aesdec` compared at all the zero-answer
+        // variant has to have told it apart from the real answer.
+        if let Some(e) = stats.userops.userops.get("aesdec").filter(|e| e.agreed > 0) {
+            assert!(
+                e.witnessed > 0,
+                "aesdec agreed with the CPU in {} cases but no zero-answer variant diverged: the userop witness is broken",
+                e.agreed
+            );
+        }
+    }
+    if isa == "x86_64" && only.is_none() && exact.is_none() {
+        check_concrete_capability_list(&stats.userops);
+    }
+    if let Some(path) = std::env::var_os("FISSION_NATIVE_DIFF_USEROP_LEDGER") {
+        std::fs::write(&path, stats.userops.markdown(isa, &host_cpu(), seed))
+            .unwrap_or_else(|e| panic!("write the userop ledger to {path:?}: {e}"));
     }
     println!(
         "   cases {} | compared {} | both faulted {} | Fission faulted outside the buffer (CPU not run) {} | undecodable {} | skipped {}",

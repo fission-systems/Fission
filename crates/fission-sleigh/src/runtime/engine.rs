@@ -106,6 +106,50 @@ pub(crate) fn decode_instruction_and_lift_tracked<'a>(
     }
 }
 
+/// [`decode_instruction_and_lift_tracked`], with a wider memory window than
+/// the instruction slice itself (for crossbuild targets earlier in a packet).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_instruction_and_lift_in_window_tracked<'a>(
+    entry: &EntrySpec,
+    engine: Option<ExecutionEngineKey>,
+    compiled: &'a CompiledFrontend,
+    instruction_bytes: &'a [u8],
+    address: u64,
+    window_bytes: &'a [u8],
+    window_base: u64,
+    context_override: Option<PackedContextOverride>,
+    reads: Option<&'a compiled_table::LiftReads>,
+    crossbuild_contexts: Option<&'a std::collections::BTreeMap<u64, PackedContextOverride>>,
+) -> Result<(
+    DecodedInstruction,
+    Vec<PcodeOp>,
+    u64,
+    RuntimeExecutionDetails,
+)> {
+    match engine {
+        Some(ExecutionEngineKey::CompiledTable) => {
+            compiled_table::decode_instruction_and_lift_in_window_tracked(
+                compiled,
+                instruction_bytes,
+                address,
+                window_bytes,
+                window_base,
+                context_override,
+                reads,
+                crossbuild_contexts,
+            )
+        }
+        _ => Err(RuntimeSleighError::UnsupportedPcodeTemplate {
+            language: entry.entry_id.clone(),
+            reason: format!(
+                "{} runtime status is executable, but no shared execution engine is registered",
+                entry.entry_id
+            ),
+        }
+        .into()),
+    }
+}
+
 pub(crate) fn decode_instruction(
     entry: &EntrySpec,
     engine: Option<ExecutionEngineKey>,

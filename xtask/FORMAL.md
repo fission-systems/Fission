@@ -1,6 +1,10 @@
 # Formal verification commands
 
-Run `cargo xtask formal --help` in the checkout. The std-only Rust route
+Use `cargo xtask formal --help` for a routing summary without Python or Lean.
+Run `cargo xtask formal check --help` for adapter options.
+`cargo xtask plan -- formal check` previews the route. The recorder stays
+disabled because verification can build code and write evidence.
+ The std-only Rust route
 calls a Python 3.10+ adapter for the existing [solver registry](../formal/registry/README.md)
 and [scalar runner](../formal/conformance/README.md). Git is required.
 Verification needs the pinned Lean toolchain. Set `FISSION_LAKE` to choose
