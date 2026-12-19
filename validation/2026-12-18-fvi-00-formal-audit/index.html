@@ -1,0 +1,2331 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/validation/2026-12-18-fvi-00-formal-audit/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>FVI-00 — What Fission's Lean checks establish - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#fvi-00-what-fissions-lean-checks-establish" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              FVI-00 — What Fission's Lean checks establish
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Semantic fuzzing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v1.2.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_MICRO/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microbenchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Semantic fuzzing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE_DOWNSTREAM/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release downstream (한국어)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#evidence-by-kind" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Evidence by kind
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#source-and-claim-boundary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Source and claim boundary
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#checking-and-replay" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Checking and replay
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#how-to-interpret-a-test-run" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How to interpret a test run
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reproduction-on-the-pinned-revision" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reproduction on the pinned revision
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Reproduction on the pinned revision">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#two-distinct-failures-after-mount-repair" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Two distinct failures after mount repair
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#optimizer-population-and-outcomes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Optimizer population and outcomes
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#ci-and-next-steps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        CI and next steps
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="fvi-00-what-fissions-lean-checks-establish">FVI-00 — What Fission's Lean checks establish<a class="headerlink" href="#fvi-00-what-fissions-lean-checks-establish" title="Permanent link">&para;</a></h1>
+<p>Baseline <a href="https://github.com/fission-systems/Fission/commit/b6843e90fdad26cab3f60ecd0ba6fb2601fbe9b2"><code>b6843e90fdad26cab3f60ecd0ba6fb2601fbe9b2</code></a>,
+<code>main</code> at audit start on 2026-12-18. See the <a href="../2026-12-18-fvi-00-solver-rewrites/">word simplifier inventory</a>
+for the first algorithm target.</p>
+<p><strong>Finding.</strong> Fission can check individual equalities in a pure P-code
+expression language. It has no checked general preservation theorem for
+a Fission algorithm and no proof connecting the Rust simplifier to Lean.
+The pinned suite also has a reproducible failure classifying an invalid
+proof. No checker, rule or test was changed for this audit.</p>
+<h2 id="evidence-by-kind">Evidence by kind<a class="headerlink" href="#evidence-by-kind" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Question</th>
+<th>Evidence at the baseline</th>
+<th>Limit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>General theorems</td>
+<td>No Fission theorem or lemma declarations in the two tracked Lean files</td>
+<td>Library definitions and imported Lean facts supply semantics, without a pass proof</td>
+</tr>
+<tr>
+<td>Concrete transformations</td>
+<td>Rust exports an equality for a fixed expression pair. A checked proof covers every assignment to its declared arguments, or a closed equality for constants</td>
+<td>Fixed syntax, width and observation. No quantification over all matches of a Rust rule</td>
+</tr>
+<tr>
+<td>Differential testing</td>
+<td>The Rust harness compares generated Lean terms against the P-code interpreter and seeds wrong answers. Separate Rust solver tests compare original and simplified expressions</td>
+<td>Finite evaluations. No Lean model of the solver at this revision</td>
+</tr>
+<tr>
+<td>Unproved assumptions</td>
+<td>Input correspondence, legal domains, lift accuracy, operation semantics and observation adequacy</td>
+<td>The equality has no general precondition language or proof of domain validity</td>
+</tr>
+<tr>
+<td>Implementation behavior</td>
+<td>Width and shape checks, stale manifest rejection, comparator result handling and required-kernel policy are implemented and tested</td>
+<td>These are program checks. There is no Rust refinement theorem or end-to-end binary correctness result</td>
+</tr>
+<tr>
+<td>Trust</td>
+<td>Both the checker and replay depend on the same statement and semantic definitions</td>
+<td>See the TCB below</td>
+</tr>
+<tr>
+<td>Automation</td>
+<td>Rust-only tests are eligible for ordinary test selection. Seven tool-dependent tests require explicit selection</td>
+<td>No formal CI gate or release attestation</td>
+</tr>
+</tbody>
+</table>
+<h2 id="source-and-claim-boundary">Source and claim boundary<a class="headerlink" href="#source-and-claim-boundary" title="Permanent link">&para;</a></h2>
+<p>The tracked Lake project contains <code>lean-toolchain</code> (Lean 4.36.0),
+<code>lakefile.toml</code> (default library <code>FissionFormal</code>), <code>lake-manifest.json</code>
+(no packages), <code>.gitignore</code>, <code>README.md</code> and the two files below.</p>
+<ul>
+<li><code>formal/FissionFormal.lean</code> imports only <code>FissionFormal.PCode</code>.
+  <code>formal/FissionFormal/PCode.lean</code> defines 19 functions in <code>Fission.PCode</code>.
+  They cover boolean encoding, modular add/subtract/multiply, bitwise
+  AND/OR/XOR, six comparisons, shift range testing and logical shifts,
+  zero/sign extension and subpiece. Twelve <code>#guard</code> examples cover boundary
+  values. There are no project axiom declarations.</li>
+<li><code>crates/fission-dir/src/formal/expr.rs</code> defines <code>BitExpr</code>, input locations
+  and <code>lift</code>. It follows definitions in order, shares input locations read
+  before assignment, rejects partial overlaps and requires a written output.
+  The caller chooses value spaces. Values are 1–8 bytes. The 27 admitted
+  opcodes include copy, integer and Boolean operations, comparisons, logical
+  shifts, conversions, unary negation/complement and carry/borrow forms.
+  Some expand to several primitives. Boolean inputs use nonzero truth.
+  Shifts keep the count's width and yield zero at or beyond the data width.
+  Subpiece uses a checked constant byte offset converted to bits.
+  Memory, branches, FP, arithmetic right shift and division are outside
+  this lift. No ISA decode, fault or whole-state relation is modeled.</li>
+<li><code>crates/fission-dir/src/formal.rs</code> checks 1–64 <strong>bit</strong> expression widths,
+  input references, operation-specific constraints and equal result widths.
+  Lean's width parameter is a natural number. The exporter and byte lift
+  therefore have different domains. Comparisons encode zero/one at the
+  requested result width. <code>export_challenge</code> defines <code>lhs</code> and <code>rhs</code> and
+  freezes <code>Fission.Obligation.obligation</code>. It binds artifact metadata,
+  <code>fission-pcode-semantics/0</code> and <code>leanprover/lean4:v4.36.0</code> in the
+  challenge text. The statement digest is SHA-256 of that source.</li>
+<li>In <code>formal/tests.rs</code>, <code>rewrite_obligation</code> requires the same output
+  location, maps the rewritten expression's inputs back to the original
+  locations, and hashes the Rust debug rendering of the pair. This is a
+  harness identity, with no independent source revision or stable IR wire
+  format. The corpus drives <code>OptimizationRules::try_optimize</code> in
+  <code>crates/fission-pcode-ir/src/pcode/optimizer/rules/mod.rs</code>. The production
+  driver also uses <code>try_optimize_with_tracker_at</code> with additional contextual
+  rules. Neither path is the solver's <code>simplify_expr</code>.</li>
+</ul>
+<h2 id="checking-and-replay">Checking and replay<a class="headerlink" href="#checking-and-replay" title="Permanent link">&para;</a></h2>
+<p><a href="https://github.com/fission-systems/Fission/issues/1348">Issue 1348</a> owns
+the obligation and <a href="https://github.com/fission-systems/Fission/issues/1349">issue 1349</a>
+owns independent checking. Both remain research work. The
+<a href="../../proposals/2026-12-02-lean-proof-obligations-m0/">M0 report</a> and
+<a href="../../proposals/2026-12-03-lean-independent-replay/">replay report</a>
+record prior runs. <a href="../../adr/0021-dir-is-a-verification-tool/">ADR 0021</a>
+keeps DIR internal. <a href="../../adr/0023-independent-proof-replay-shares-its-statement/">ADR 0023</a>
+defines the shared trust boundary.</p>
+<ol>
+<li><code>LeanChecker::run_comparator</code> re-exports the challenge and checks the
+   manifest's statement, artifact, semantics and toolchain before invoking
+   comparator. The trusted challenge uses a generated <code>sorry</code> placeholder.
+   It is never a completed proof. <code>Prover::Kernel</code> and
+   <code>Prover::NativeBitBlast</code> supply untrusted replacements.</li>
+<li>The checker creates a temporary project, copies the semantics, writes a
+   dedicated manifest and targets, invokes <code>lake comparator</code> with GNU
+   timeout and compares project digests before and after, excluding
+   <code>.lake</code>. Bubblewrap isolates solution builds. Comparator checks the
+   theorem and referenced definitions, axiom closure and kernel acceptance.
+   Strict permits only <code>propext</code>, <code>Quot.sound</code> and <code>Classical.choice</code>.
+   A tactic that closes during preprocessing can pass. A proof requiring
+   a native evaluation axiom cannot. <code>Verdict</code> distinguishes rejection,
+   unsupported export, stale input, missing tool, checker error and timeout.</li>
+<li><code>formal/replay.rs</code> builds a profile from a closed kernel set, records
+   binary hashes, supports caller pins and can use a private copy of a
+   supplied export. <code>lean</code> requires Lean default. <code>independent</code> adds nanoda.
+   <code>paranoid</code> requires those two plus Lean paranoid, lean4lean, con-leche
+   and con-ron. Six binaries represent four designs. <code>decide</code> requires a
+   proved comparator verdict, every required kernel accepted and no reported
+   non-acceptance. A crash, missing outcome or timeout leaves assurance
+   unestablished. The tests' default policy records identities with an empty
+   pin set. <code>Kernel::files</code> includes Linux's <code>libleanshared.so</code>.</li>
+<li><code>ReplayKey</code> binds the statement, artifact, proof source or export digest,
+   semantics and toolchain strings, axiom list, profile and required
+   kernel hashes. <code>ReplayCache</code> stores established records, verifies the
+   requested key and relies on a trusted directory. Replay itself ignores
+   the cache. The key has no separate digest for the imported semantics
+   tree, comparator implementation or Rust sources. An unchanged version
+   string alone cannot establish freshness after such edits.</li>
+</ol>
+<p><strong>Residual TCB.</strong> Trust the choice and authenticity of the artifact, the
+Rust lifter, input mapping, exporter, semantic definitions and their
+agreement with the interpreter. Trust Lean elaboration/export, comparator
+statement and axiom checking, required kernels, binary resolution, the
+Rust exit/output classifier and replay parser, sandbox, host and evidence
+storage. Independent kernels reduce reliance on one type checker. They
+share the same upstream claim. Neither a rendered program nor the original
+machine instruction is checked here.</p>
+<h2 id="how-to-interpret-a-test-run">How to interpret a test run<a class="headerlink" href="#how-to-interpret-a-test-run" title="Permanent link">&para;</a></h2>
+<ul>
+<li><code>formal/tests.rs</code> has ten default tests for deterministic export, masking,
+  closed terms, comment handling, invalid claims, stale evidence, strict
+  config, verdicts, corpus stability and lift behavior. The corpus test
+  requires more than 100 rows and repeatable statement digests. It prints
+  evaluator refutations without asserting there are none.</li>
+<li>Four opt-in tests cover Lean/interpreter correspondence, checker
+  acceptance and rejection, optimizer proof attempts, and reproduced
+  counterexamples. Correspondence uses seed <code>0x5eed_1348</code>, 4,000 programs
+  of one to five operations at 1, 2, 4 or 8 bytes, all 27 opcodes and 40
+  deliberately flipped expectations. It checks the exact error set.
+  Adversarial fixtures include changed definitions, a weaker theorem, a
+  forbidden axiom, native evaluation and a nonterminating build.</li>
+<li><code>formal/replay/tests.rs</code> has seven default tests for hashing, binary
+  identity, parsing, profile composition, required outcomes, configuration
+  and cache integrity. Three opt-in tests cover three real rewrites across
+  the three profiles, malicious/stale inputs and sampled cost. They exercise
+  corrupt exports, transitive axioms, pin mismatch, unsuccessful kernels,
+  timeout and sandbox write attempts. The cost test filters out evaluator
+  counterexamples and seeks an accepted solution for each sampled claim.
+  Its default 24 obligations are a sample.</li>
+<li><code>optimizer_rewrites</code> selects 20 P-code opcodes, fixed shapes and sampled
+  constant pairs. Boolean operands use byte width and constants 0 and 1.
+  Failed lifts are recorded separately. The interpreter searches exhaustively
+  up to 16 total input bits, otherwise it tries 20,000 generated assignments.
+  Absence of a witness does not establish the claim.</li>
+<li><code>optimizer_rewrites_through_the_checker</code> first tries kernel tactics and
+  then <code>bv_decide</code> under the same strict policy. It asserts absence of a
+  refuted row classified other than <code>Neither</code>. That condition also catches
+  <code>NativeRefused</code> with a witness, even though refusal is not acceptance.
+  It does <strong>not</strong> require every row to be proved, a fixed population or a
+  zero failure count. <code>Neither</code> can include operational failures. Inspect
+  the detailed output and classification counts. <code>FISSION_FORMAL_LIMIT</code>
+  uses a stride and can exceed the requested count in this test.
+  <code>FISSION_FORMAL_ONLY</code> filters only the optimizer proof run.</li>
+</ul>
+<h2 id="reproduction-on-the-pinned-revision">Reproduction on the pinned revision<a class="headerlink" href="#reproduction-on-the-pinned-revision" title="Permanent link">&para;</a></h2>
+<p>Linux x86-64 cloud worktree, two CPUs, 8 GiB memory limit, Rust 1.100.1,
+Lean 4.36.0 (Lake 5.0.0-src+611c117), bubblewrap 0.12.0 and GNU timeout
+9.7. Cold Rust build, reused artifacts for subsequent test filters. Set
+<code>FISSION_LAKE</code> to the absolute Lake binary from the pinned distribution.
+Commands from the repository root split the 24 formal tests into 22 plus
+two long runs. The first Rust-only command overlaps the 22.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">CARGO_BUILD_JOBS</span><span class="o">=</span><span class="m">2</span><span class="w"> </span><span class="nv">CARGO_PROFILE_TEST_DEBUG</span><span class="o">=</span><span class="m">0</span><span class="w"> </span><span class="nv">CARGO_INCREMENTAL</span><span class="o">=</span><span class="m">0</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="o">(</span><span class="nb">cd</span><span class="w"> </span>formal<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>lake<span class="w"> </span>build<span class="o">)</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>--locked<span class="w"> </span>-p<span class="w"> </span>fission-dir<span class="w"> </span>--lib<span class="w"> </span>formal::
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>--locked<span class="w"> </span>-p<span class="w"> </span>fission-solver<span class="w"> </span>--test<span class="w"> </span>integration<span class="w"> </span>word_simplify::<span class="w"> </span>--<span class="w"> </span>--test-threads<span class="o">=</span><span class="m">1</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="nb">export</span><span class="w"> </span><span class="nv">LEAN_NUM_THREADS</span><span class="o">=</span><span class="m">1</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="nb">unset</span><span class="w"> </span>FISSION_FORMAL_ONLY<span class="w"> </span>FISSION_FORMAL_LIMIT
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>--locked<span class="w"> </span>-p<span class="w"> </span>fission-dir<span class="w"> </span>--lib<span class="w"> </span>formal::<span class="w"> </span>--<span class="w"> </span>--include-ignored<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">  </span>--skip<span class="w"> </span>optimizer_rewrites_through_the_checker<span class="w"> </span>--skip<span class="w"> </span>replay_costs_on_the_optimizer_corpus<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="w">  </span>--nocapture<span class="w"> </span>--test-threads<span class="o">=</span><span class="m">1</span>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>--locked<span class="w"> </span>-p<span class="w"> </span>fission-dir<span class="w"> </span>--lib<span class="w"> </span>formal::replay::tests::replay_costs_on_the_optimizer_corpus<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="w">  </span>--<span class="w"> </span>--ignored<span class="w"> </span>--exact<span class="w"> </span>--nocapture<span class="w"> </span>--test-threads<span class="o">=</span><span class="m">1</span>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>--locked<span class="w"> </span>-p<span class="w"> </span>fission-dir<span class="w"> </span>--lib<span class="w"> </span>formal::tests::optimizer_rewrites_through_the_checker<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="w">  </span>--<span class="w"> </span>--ignored<span class="w"> </span>--exact<span class="w"> </span>--nocapture<span class="w"> </span>--test-threads<span class="o">=</span><span class="m">1</span>
+</span></code></pre></div>
+<p><strong>Environment failure and recovery.</strong> The first 22-test attempt exited
+101 with 19 passes and three failures (checker acceptance, malicious/stale
+replay, real rewrites). The host lacked <code>/run/user</code>. A minimal comparator
+probe reported that bubblewrap could not create that mount on its read-only
+root. Rust reported <code>KernelRejected("Child")</code> for the child exit. A test
+expecting any rejection can even pass for this reason. Discard that attempt
+as positive comparator evidence. A private outer mount namespace provided
+the empty mount point for the rerun. The inner comparator sandbox, source,
+toolchain, policy and assertions stayed unchanged. On a host with the same
+layout, run the Lean-backed commands inside the following shell, with
+<code>TMPDIR</code> set to a writable workspace directory.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>bwrap<span class="w"> </span>--bind<span class="w"> </span>/<span class="w"> </span>/<span class="w"> </span>--tmpfs<span class="w"> </span>/run<span class="w"> </span>--dir<span class="w"> </span>/run/user<span class="w"> </span>--dev-bind<span class="w"> </span>/dev<span class="w"> </span>/dev<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span>--proc<span class="w"> </span>/proc<span class="w"> </span>--unshare-pid<span class="w"> </span>--die-with-parent<span class="w"> </span>--<span class="w"> </span>bash
+</span></code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Check</th>
+<th>Observed result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Lake build</td>
+<td>Exit 0, six jobs on Linux and on Apple silicon macOS</td>
+</tr>
+<tr>
+<td>Rust formal baseline</td>
+<td>Exit 0, 17 passed, seven ignored, 3.64 s after a 13m34s build</td>
+</tr>
+<tr>
+<td>Solver word simplifier</td>
+<td>Exit 0, 17 passed, 0.07 s of test time, Rust only</td>
+</tr>
+<tr>
+<td>22 tests after mount repair</td>
+<td>Exit 101, 20 passed, two failed in 312.05 s. See the two individual reruns below</td>
+</tr>
+<tr>
+<td>Interpreter correspondence within that run</td>
+<td>Passed in 39.6 s. Exactly 40 seeded errors and no others across 4,000 cases</td>
+</tr>
+<tr>
+<td>Wrong rewrites within that run</td>
+<td>Four rejected pairs with kernel-reproduced counterexamples, including an out-of-domain Boolean</td>
+</tr>
+<tr>
+<td>Real rewrites within that run</td>
+<td>IntMult (4 bytes), IntSLess (8), IntLeft (2) established under all three profiles</td>
+</tr>
+<tr>
+<td>Malicious/stale replay on corrected host setup</td>
+<td>Exit 0, one passed in 104.11 s</td>
+</tr>
+<tr>
+<td>Invalid tactic classification on corrected host setup</td>
+<td>Exit 101, one failed in 37.13 s. Expected BuildFailed, got KernelRejected("Child")</td>
+</tr>
+<tr>
+<td>Replay cost test</td>
+<td>Exit 0, one passed in 973.88 s. All 24 sampled proofs established per profile. Median 4.08 s lean, 3.79 s independent, 21.38 s paranoid. 72 exact cache hits among 144 probes</td>
+</tr>
+<tr>
+<td>Optimizer proof attempts</td>
+<td>Interrupted unfiltered run and separate opcode/width results below</td>
+</tr>
+</tbody>
+</table>
+<h3 id="two-distinct-failures-after-mount-repair">Two distinct failures after mount repair<a class="headerlink" href="#two-distinct-failures-after-mount-repair" title="Permanent link">&para;</a></h3>
+<p>The crash control in <code>formal/replay/tests.rs:581</code> initially observed exit 1
+instead of 139. Bubblewrap refused the symlink destination <code>/usr/bin/sh</code>.
+A regular-file copy of the same system shell, verified byte-identical,
+first on PATH restored the intended crash status in a comparator probe.
+The exact replay test then passed, including kernel disagreement, crash,
+timeout and sandbox write controls. No checker or fixture was substituted.</p>
+<p>The invalid tactic test still failed at <code>formal/tests.rs:1174</code>. To reproduce
+the two focused runs on this host, use the private namespace above and a
+fresh workspace directory for the shell copy.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>mkdir<span class="w"> </span>-p<span class="w"> </span><span class="s2">"</span><span class="nv">$TMPDIR</span><span class="s2">/posix"</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>cp<span class="w"> </span>-L<span class="w"> </span>/usr/bin/sh<span class="w"> </span><span class="s2">"</span><span class="nv">$TMPDIR</span><span class="s2">/posix/sh"</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>cmp<span class="w"> </span>/usr/bin/sh<span class="w"> </span><span class="s2">"</span><span class="nv">$TMPDIR</span><span class="s2">/posix/sh"</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="nb">export</span><span class="w"> </span><span class="nv">PATH</span><span class="o">=</span><span class="s2">"</span><span class="nv">$TMPDIR</span><span class="s2">/posix:</span><span class="nv">$PATH</span><span class="s2">"</span>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="nb">ulimit</span><span class="w"> </span>-c<span class="w"> </span><span class="m">0</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>--locked<span class="w"> </span>-p<span class="w"> </span>fission-dir<span class="w"> </span>--lib<span class="w"> </span>formal::replay::tests::malicious_or_stale_inputs_never_establish_assurance<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="w">  </span>--<span class="w"> </span>--ignored<span class="w"> </span>--exact<span class="w"> </span>--nocapture<span class="w"> </span>--test-threads<span class="o">=</span><span class="m">1</span>
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>--locked<span class="w"> </span>-p<span class="w"> </span>fission-dir<span class="w"> </span>--lib<span class="w"> </span>formal::tests::the_checker_accepts_proofs_and_refuses_everything_else<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="w">  </span>--<span class="w"> </span>--ignored<span class="w"> </span>--exact<span class="w"> </span>--nocapture<span class="w"> </span>--test-threads<span class="o">=</span><span class="m">1</span>
+</span></code></pre></div>
+<p>A minimal malformed solution with the same Lake version returned exit 1
+and emitted both <code>error: build failed</code> and <code>error: Child exited with 1</code>.
+<code>formal.rs:486–503</code> matches the generic exit line as a kernel label
+before checking for build diagnostics. The default
+<code>classify_keeps_the_outcomes_apart</code> build fixture omits the trailing
+child exit line. The submission was rejected. The reason is wrong, with
+no evidence of a kernel rejection. The rest of that test after the failing
+assertion did not execute. A separate fix should test the combined log,
+distinguish child/tool failures from actual kernel labels, preserve nanoda
+rejection and timeout behavior, and rerun the full adversarial test without
+weakening its assertions.</p>
+<h3 id="optimizer-population-and-outcomes">Optimizer population and outcomes<a class="headerlink" href="#optimizer-population-and-outcomes" title="Permanent link">&para;</a></h3>
+<p>The generator stated 1,649 obligations. A further 312 rewrites were
+skipped by the lift (100 IntDiv, 100 IntRem, 112 IntSRight). The README
+quotes 1,642 cases and about 30 minutes for the optimizer, and about 15
+minutes for replay. The M0 proposal records 1,649 stated cases and 1,637
+acceptances. These are historical observations. The README count is not
+the population at this SHA.</p>
+<p>The evaluator found eight witnesses with byte value 2. In the unrestricted
+byte model <code>BoolAnd(2,2)</code> gives 1, while copying 2 gives 2. The other cases
+are <code>BoolOr(x,x)</code> and both orientations of <code>BoolAnd(x,1)</code>, <code>BoolOr(x,0)</code>
+and <code>BoolXor(x,0)</code>. Each needs a justified Boolean domain or a different
+transformation. This does not show that a noncanonical Boolean is reachable
+in a particular binary. Prove the input invariant at the producer or retain
+the outstanding obligation.</p>
+<p>The unfiltered run stopped during an environment interruption after 1,223
+per-case log entries, before the final assertion. Retain 1,208 entries
+through <code>IntLess&lt;1&gt;</code> and discard the partial 15 entries for <code>IntLess&lt;2&gt;</code>.
+The harness assigns each index once using an atomic counter and logs a
+result after each check. The generator orders groups by opcode and operand
+size. To recover the remaining groups, the same test ran with
+<code>FISSION_FORMAL_ONLY</code> and no limit. The filters use byte widths.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="k">for</span><span class="w"> </span>group<span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="s1">'BoolAnd&lt;1&gt;'</span><span class="w"> </span><span class="s1">'BoolOr&lt;1&gt;'</span><span class="w"> </span><span class="s1">'BoolXor&lt;1&gt;'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">    </span>IntLess<span class="se">\&lt;</span><span class="o">{</span><span class="m">2</span>,4,8<span class="o">}</span><span class="se">\&gt;</span><span class="w"> </span><span class="o">{</span>IntSLess,IntLessEqual,IntSLessEqual<span class="o">}</span><span class="se">\&lt;</span><span class="o">{</span><span class="m">1</span>,2,4,8<span class="o">}</span><span class="se">\&gt;</span>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="k">do</span>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">  </span><span class="nv">FISSION_FORMAL_ONLY</span><span class="o">=</span><span class="s2">"</span><span class="nv">$group</span><span class="s2">"</span><span class="w"> </span>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>--locked<span class="w"> </span>-p<span class="w"> </span>fission-dir<span class="w"> </span>--lib<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">    </span>formal::tests::optimizer_rewrites_through_the_checker<span class="w"> </span>--<span class="w"> </span>--ignored<span class="w"> </span>--exact<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="w">    </span>--nocapture<span class="w"> </span>--test-threads<span class="o">=</span><span class="m">1</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">exit</span><span class="w"> </span><span class="m">1</span>
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="k">done</span>
+</span></code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Evidence</th>
+<th style="text-align: right;">Rows</th>
+<th style="text-align: right;">Kernel</th>
+<th style="text-align: right;">Clean fallback</th>
+<th style="text-align: right;">Forbidden axiom</th>
+<th style="text-align: right;">Neither</th>
+<th style="text-align: right;">Refuted subset</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Retained log through IntLess (1 byte)</td>
+<td style="text-align: right;">1,208</td>
+<td style="text-align: right;">1,191</td>
+<td style="text-align: right;">17</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>18 completed filtered runs</td>
+<td style="text-align: right;">441</td>
+<td style="text-align: right;">414</td>
+<td style="text-align: right;">15</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">8</td>
+</tr>
+<tr>
+<td>Combined</td>
+<td style="text-align: right;">1,649</td>
+<td style="text-align: right;">1,605</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">8</td>
+</tr>
+</tbody>
+</table>
+<p><strong>1,637 strict acceptances.</strong> The four axiom refusals were BoolOr and
+BoolXor with true, both orders. These remain unproved under this policy.
+All eight rows in Neither had evaluator witnesses. There was no accepted
+row with a witness. These are optimizer corpus results only.</p>
+<p>The 18 filtered runs exited 0 in about 18½ minutes combined on two
+workers. Their 15 comparison groups had 28 rows each and their three
+Boolean groups had seven each. The audit reconciled all 59 distinct opcode/size
+groups against the generator total and checked the contradiction condition
+on the combined per-case log. The harness does not log a statement digest
+on every line, so this is a count reconciliation. Per-digest attestation
+remains open. The interrupted run has no final exit status. There is no
+single green full-suite run or uninterrupted timing to report.</p>
+<h2 id="ci-and-next-steps">CI and next steps<a class="headerlink" href="#ci-and-next-steps" title="Permanent link">&para;</a></h2>
+<p>At this revision <code>.github/workflows/ci.yml</code> handles <code>pull_request</code> and
+<code>merge_group</code>. Running <code>scripts.ci.change_plan.plan</code> on just
+<code>formal/FissionFormal/PCode.lean</code> for both selected the Rust lane
+(security, lint, pass gate, tests and WASM). Changing the Rust checker
+can also select the native fixture replay and Verify gate. Neither runs the
+Lean replay protocol. The workflow and xtask sources have no Lean install,
+Lake build, explicit ignored formal suite, scoped proof registry or formal
+release gate. The module is exported by <code>fission-dir/src/lib.rs</code> with no
+product call site found. Ordinary Rust builds remain Lean-free.</p>
+<p>The open-PR review at audit start included symbolic and abstract capability
+work (#2650), emulator changes (#2663, #2568) and evolving xtask commands
+(#2653, #2655, #2656, #2659, #2660). No competing formal initiative or
+word simplifier PR was identified in the search. Refresh source mappings
+before implementing the next changes.</p>
+<p>The first algorithm milestone needs a typed solver model, per-rule guards
+and proofs, correspondence with actual Rust matches and a composed pass
+theorem. Include Known Bits and Range before claiming preservation of the
+default pass. Treat the existing artifact checker as a separate evidence
+source. See <a href="https://github.com/fission-systems/Fission/pull/2664">the design proposal</a>.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
