@@ -4,7 +4,7 @@
 **Date:** 2026-12-19. **Base:** `c6ebdab12b528f61eb64d745845fda7d57d62f7a`.
 **Proposed owner:** `fission-midend-structuring` (free functions over `StructuringHost`; no edge to `fission-pcode`). **Integration:** none. FCS stays a standalone experiment; it is not registered as an alternative driver (owner decision, 2026-12-19).
 
-This is neither an ADR nor a [Decompiler Change Proposal](../templates/DECOMPILER_CHANGE_PROPOSAL.md)
+This is neither an ADR nor a Decompiler Change Proposal (`docs/templates/DECOMPILER_CHANGE_PROPOSAL.md`)
 ([ADR 0006](../adr/0006-decompiler-quality-change-gate.md)). It makes **no quality claim**, no novelty claim and no performance claim. No production code, test or driver is added by this document. Nothing here was executed: every statement is labeled in the [evidence ledger](#11-evidence-ledger) as *read from source*, *derived by hand* or *unknown*.
 
 FCS = Frontier-Constrained Structuring: structure an acyclic CFG by composing partial programs that each own an exact set of original blocks, and whose obligations toward the rest of the function (where control continues, which labels they need, which they offer) are part of their type.
@@ -369,7 +369,7 @@ Two distinct forms. (a) A truncated candidate list memoized as `Exact` and later
 
 1. **CFG census** on the FreshBench sample set (go/stop evidence only, never a tuning target): per function, acyclic or not, terminator mix, `n`, SP vs Non-SP (series-parallel reduction), and the share declined by A1–A6. Result: how many functions are in scope at all.
 2. **Difficulty distribution**: of the in-scope functions, how many have no goto-free derivation in the P0 grammar (Oracle on small `n`). This is the only upper bound on what FCS could change.
-3. Apply the repository's shape rule: act only on shapes repeating in ≥ 3 functions across 2 programs and mixed optimization levels ([AGENTS.md](../../AGENTS.md)). Any quality claim later uses the whole M1 corpus and `sweep diff`, off the shared Mac, and `verify` decides correctness.
+3. Apply the repository's shape rule: act only on shapes repeating in ≥ 3 functions across 2 programs and mixed optimization levels (root `AGENTS.md`). Any quality claim later uses the whole M1 corpus and `sweep diff`, off the shared Mac, and `verify` decides correctness.
 
 ### 9.3 Conditions that block P0-B (any one)
 
