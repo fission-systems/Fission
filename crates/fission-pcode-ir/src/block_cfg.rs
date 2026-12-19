@@ -393,8 +393,18 @@ pub fn signed_const_displacement(vn: &Varnode) -> Option<i64> {
     })
 }
 
-/// Return the code address targeted by branch varnode `vn`, if it can be determined.
-pub fn branch_target_address(vn: &Varnode) -> Option<u64> {
+/// Return the code address targeted by branch varnode `vn`, if it can be
+/// determined under the function's explicit [`PcodeSpaceNumbering`].
+///
+/// A direct branch target is a non-constant varnode in an address space whose
+/// offset is the destination address, including address 0. Registers and
+/// temporaries are computed values, not static addresses. The space-numbering
+/// parameter resolves the space-3 collision between legacy temporaries and
+/// Rust-Sleigh RAM instead of guessing from the numeric id.
+pub fn branch_target_address(
+    vn: &Varnode,
+    numbering: crate::space::PcodeSpaceNumbering,
+) -> Option<u64> {
     if vn.is_constant {
         if vn.offset != 0 {
             Some(vn.offset)
@@ -403,7 +413,7 @@ pub fn branch_target_address(vn: &Varnode) -> Option<u64> {
         } else {
             None
         }
-    } else if vn.offset != 0 {
+    } else if numbering.is_address_space(vn.space_id) {
         Some(vn.offset)
     } else {
         None
@@ -419,7 +429,8 @@ pub fn resolve_branch_target_index(
     vn: &Varnode,
 ) -> Option<usize> {
     resolve_instruction_local_branch_target_index(pcode, op, vn).or_else(|| {
-        let target = branch_target_address(vn)?;
+        let numbering = crate::space::PcodeSpaceNumbering::detect(pcode);
+        let target = branch_target_address(vn, numbering)?;
         canonical_block_index_for_address(pcode, address_to_index, target)
     })
 }
@@ -480,7 +491,10 @@ pub fn same_block_forward_branch_target_op_idx(
         }
     }
 
-    let target_addr = branch_target_address(target_vn)?;
+    let target_addr = branch_target_address(
+        target_vn,
+        crate::space::PcodeSpaceNumbering::detect_block(block),
+    )?;
     let from_addr = op.address;
     // Only treat absolute targets as same-block skips when they land strictly
     // after the current instruction address (cmov fall-through to the next
@@ -545,6 +559,33 @@ fn resolve_instruction_local_branch_target_index(
                 .enumerate()
                 .find(|(_, block)| {
                     block.start_address == op.address
+                        && block
+                            .ops
+                            .iter()
+                            .any(|candidate| candidate.seq_num == target_seq)
+                })
+                .map(|(idx, _)| idx)
+        })
+        .or_else(|| {
+            // CROSSBUILD lifts earlier instruction phases into the packet's
+            // final word. A relative branch emitted with the tail's address
+            // can target an op in a later block; sequence numbers are global,
+            // so resolve the owning block by the target op's sequence.
+            pcode
+                .blocks
+                .iter()
+                .enumerate()
+                .find(|(_, block)| {
+                    // A block whose start address is shared with another
+                    // block (a synthetic duplicate-start join) is not a
+                    // distinct branch destination; only a unique block can
+                    // be the target of a lifted relative branch.
+                    pcode
+                        .blocks
+                        .iter()
+                        .filter(|other| other.start_address == block.start_address)
+                        .count()
+                        == 1
                         && block
                             .ops
                             .iter()
@@ -1318,5 +1359,120 @@ mod signed_const_displacement_tests {
             constant_val: 0,
         };
         assert_eq!(signed_const_displacement(&register), None);
+    }
+}
+
+#[cfg(test)]
+mod branch_target_address_tests {
+    use super::*;
+    use crate::space::PcodeSpaceNumbering;
+
+    fn nonconstant(space_id: u64, offset: u64) -> Varnode {
+        Varnode {
+            space_id,
+            offset,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    #[test]
+    fn address_zero_follows_the_function_space_numbering() {
+        let runtime = PcodeSpaceNumbering::RustSleigh;
+        assert_eq!(branch_target_address(&nonconstant(3, 0), runtime), Some(0));
+        assert_eq!(
+            branch_target_address(&nonconstant(3, 0x24), runtime),
+            Some(0x24)
+        );
+        assert_eq!(branch_target_address(&nonconstant(4, 0), runtime), None);
+        assert_eq!(branch_target_address(&nonconstant(5, 0), runtime), None);
+        assert_eq!(branch_target_address(&nonconstant(2, 0), runtime), None);
+
+        let legacy = PcodeSpaceNumbering::Legacy;
+        assert_eq!(
+            branch_target_address(&nonconstant(3, 0), legacy),
+            None,
+            "space 3 is a legacy temporary, not RAM address 0"
+        );
+        assert_eq!(branch_target_address(&nonconstant(3, 0x24), legacy), None);
+        assert_eq!(branch_target_address(&nonconstant(0, 0), legacy), Some(0));
+        assert_eq!(branch_target_address(&nonconstant(1, 0), legacy), None);
+
+        let unknown = PcodeSpaceNumbering::Unknown;
+        assert_eq!(branch_target_address(&nonconstant(3, 0), unknown), None);
+        assert_eq!(branch_target_address(&nonconstant(0, 0), unknown), Some(0));
+        assert_eq!(branch_target_address(&nonconstant(4, 0), unknown), None);
+    }
+
+    #[test]
+    fn detection_distinguishes_runtime_ram_from_legacy_unique_space_three() {
+        let runtime_target = Varnode {
+            space_id: 3,
+            offset: 0,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let runtime_reg = Varnode {
+            space_id: 4,
+            offset: 0,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let runtime = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0,
+                successors: vec![],
+                ops: vec![PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Branch,
+                    address: 0,
+                    output: None,
+                    inputs: vec![runtime_target, runtime_reg],
+                    asm_mnemonic: None,
+                }],
+            }],
+        };
+        assert_eq!(
+            PcodeSpaceNumbering::detect(&runtime),
+            PcodeSpaceNumbering::RustSleigh
+        );
+
+        let legacy_temp = Varnode {
+            space_id: 3,
+            offset: 0,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let legacy_reg = Varnode {
+            space_id: 1,
+            offset: 0,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let legacy = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0,
+                successors: vec![],
+                ops: vec![PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::BranchInd,
+                    address: 0,
+                    output: None,
+                    inputs: vec![legacy_temp, legacy_reg],
+                    asm_mnemonic: None,
+                }],
+            }],
+        };
+        assert_eq!(
+            PcodeSpaceNumbering::detect(&legacy),
+            PcodeSpaceNumbering::Legacy
+        );
     }
 }

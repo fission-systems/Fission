@@ -17,6 +17,7 @@ fn cli_with_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
         .env_remove("FISSION_SIGNATURE_PATH")
         .env_remove("FISSION_FKB_GENERATION")
         .env_remove("FISSION_KNOWLEDGE_PROVENANCE")
+        .env_remove("FISSION_KNOWLEDGE_PROVENANCE_LEGACY")
         .envs(envs.iter().copied())
         .output()
         .expect("run fission_cli")
@@ -217,6 +218,56 @@ fn decomp_uses_typedb_prototypes_and_struct_field_hints() {
         body[0].get("knowledge_provenance").is_none(),
         "legacy-only run must keep the existing JSON shape"
     );
+
+    // FreshBench's legacy/FKB ablation opts in to legacy provenance records
+    // without changing the decompiled code or the default JSON shape.
+    let opt_in = cli_with_env(
+        &[
+            "--resource-root",
+            &root_arg,
+            "--no-db",
+            "decomp",
+            &fixture_arg,
+            "--addr",
+            "0x2014b0",
+            "--json",
+        ],
+        &[("FISSION_KNOWLEDGE_PROVENANCE_LEGACY", "1")],
+    );
+    assert_eq!(opt_in.status.code(), Some(0), "{opt_in:?}");
+    let opt_in_body = json(&opt_in);
+    assert_eq!(opt_in_body[0]["code"], body[0]["code"]);
+    let records = opt_in_body[0]["knowledge_provenance"]
+        .as_array()
+        .expect("legacy provenance opt-in emits knowledge_provenance");
+    let find = |kind: &str, status: &str, name: &str, source: &str| {
+        records
+            .iter()
+            .find(|record| {
+                record["kind"] == kind
+                    && record["status"] == status
+                    && record["name"] == name
+                    && record["source"] == source
+            })
+            .unwrap_or_else(|| panic!("missing {kind}/{status}/{name}/{source}: {records:?}"))
+    };
+    let name = find("function_name", "applied", "list_len", "legacy_functiondb");
+    assert_eq!(name["location"], "function_name");
+    let prototype = find("prototype", "applied", "list_len", "legacy_typedb");
+    assert!(
+        prototype["applications"]
+            .as_array()
+            .is_some_and(|sites| !sites.is_empty()),
+        "legacy prototype application sites missing: {prototype}"
+    );
+    let fields = find("struct_fields", "applied", "node", "legacy_typedb");
+    assert!(
+        fields["applications"]
+            .as_array()
+            .is_some_and(|sites| !sites.is_empty()),
+        "legacy struct application sites missing: {fields}"
+    );
+    assert!(prototype.get("provenance").is_none());
 }
 
 /// Same `list_len` fixture and expected reconstruction as the legacy TypeDB

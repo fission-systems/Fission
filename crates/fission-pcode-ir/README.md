@@ -12,9 +12,10 @@ lower-layer crate does not rebuild it
   `PcodeOpcode`, `Varnode`, `PcodeBasicBlock`, `PcodeFunction`,
   `ValidatedPcodeFunction` and the shape contracts that validate an op; the
   intrinsic (CALLOTHER) contract, `IntrinsicRegistry`, `IntrinsicDeclaration`,
-  `BackendIntrinsicCapabilities` and `CheckedIntrinsicOutcome`, which record
-  which backend verified a user-defined op and whether a call is eligible as
-  proof.
+  `SemanticBackend`, `BackendIntrinsicCapabilities` and
+  `CheckedIntrinsicOutcome`, which record which backend (concrete, symbolic,
+  abstract, DIR, ...) verified a user-defined op, independently per backend, and
+  whether a call is eligible as proof.
 - `pcode::optimizer`: `PcodeOptimizer` and `PcodeOptimizerConfig` (both also
   at the root) and the passes (`CopyPropagator`, `DeadCodeEliminator`,
   `CommonSubexpressionEliminator`, `DefUseTracker`,
