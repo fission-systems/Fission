@@ -943,10 +943,18 @@ fn elided_edge_leaves_arm_into_later_node(
     if target_idx.is_some_and(|target| members.contains(&target)) {
         return false;
     }
-    (idx + 1..exit).any(|later| {
+    let later = (idx + 1..exit).find(|&later| {
         members.contains(&later)
             && (active_child_map.contains_key(&later) || !structured_ownership.contains(later))
-    })
+    });
+    if structuring_diag_enabled() {
+        if let Some(later) = later {
+            eprintln!(
+                "[DIAG] arm refused: block {idx} falls off its node toward {target_idx:?}, outside the arm, and block {later} of the arm follows it"
+            );
+        }
+    }
+    later.is_some()
 }
 
 fn reconstruct_sese_final_body_impl(
