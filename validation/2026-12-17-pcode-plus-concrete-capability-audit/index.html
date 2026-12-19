@@ -1,0 +1,2327 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/validation/2026-12-17-pcode-plus-concrete-capability-audit/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>P-code+ P0-1C: Concrete backend capability audit - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#p-code-p0-1c-concrete-backend-capability-audit" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              P-code+ P0-1C: Concrete backend capability audit
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Semantic fuzzing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v1.2.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_MICRO/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microbenchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Semantic fuzzing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE_DOWNSTREAM/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release downstream (한국어)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#input-validation-and-recorded-fields" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Input validation and recorded fields
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#run" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#all-language-baseline-audit-revision-233e494b5" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        All-language baseline (audit revision 233e494b5)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="All-language baseline (audit revision 233e494b5)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#initial-observations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Initial observations
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#limitations-and-next-stages" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Limitations and next stages
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#validation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Validation
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="p-code-p0-1c-concrete-backend-capability-audit">P-code+ P0-1C: Concrete backend capability audit<a class="headerlink" href="#p-code-p0-1c-concrete-backend-capability-audit" title="Permanent link">&para;</a></h1>
+<p>P-code+ P0-1C maps the statically referenced UserOp rows from P0-1B to the
+existing concrete backend dispatch paths in <code>fission-emulator</code> and
+<code>fission-sleigh</code>. It is an audit tool only: it adds no IR, registry, crate,
+runtime behavior, or semantic promotion. No backend code in <code>fission-emulator</code>
+was changed.</p>
+<p>The input is a P0-1B CALLOTHER reference report (schema version 1, produced by
+<code>callother_reference_audit</code> at P0-1B revision
+<code>eb52eb4ad0127567d0b488244639f889ca2d0604</code>). Every statically referenced row --
+<code>(language_id, processor, entry, spec_version, userop_id)</code> -- is classified
+against the current interpreter, vector, processor, OS, and default fallback
+code. Unmatched names are left as explicit <code>zero_fallback</code> rows; a table name,
+static reference, handler presence, and supported domain are never conflated.</p>
+<h2 id="input-validation-and-recorded-fields">Input validation and recorded fields<a class="headerlink" href="#input-validation-and-recorded-fields" title="Permanent link">&para;</a></h2>
+<p>Before classification, the tool verifies the input report against the embedded
+manifest and the packaged <code>.sla</code> images in the current checkout:</p>
+<ul>
+<li>schema version, nonempty revision, and scope (<code>all_canonical_languages</code> or
+  <code>selected_languages</code>);</li>
+<li>manifest summary equality (<code>177</code> processors, <code>394</code> entries, <code>449</code> canonical
+  Language IDs, <code>381</code> pinned compiled entries) and exact Language
+  ID/processor/entry/runtime-status mapping for every input language;</li>
+<li><code>no_pinned_digest</code> vs pinned extraction status, and exact current
+  <code>sla_spec_version_for_load_spec</code> fingerprint equality for every extracted
+  language (436 extracted, 13 <code>no_pinned_digest</code>, 0 mismatches);</li>
+<li>current SLA table content via <code>try_userop_map_for_load_spec</code>: every table
+  <code>userop_id</code> has an input row (no missing rows), each row's
+  <code>table_userop_name</code> and <code>table_registered</code> match the current table exactly,
+  and <code>referenced_only</code> rows are absent from the table with a name of <code>none</code>;</li>
+<li>current intrinsic registry via <code>intrinsic_registry_for_language</code>: every row's
+  <code>typed_declaration</code> matches <code>registry.declaration(userop_id).is_some()</code>;</li>
+<li>input summary counts, zero table errors, zero unresolved <code>CALLOTHER</code>
+  operands, row key language/entry/spec-version equality, duplicate UserOp key
+  rejection, and <code>static_reference</code> internal consistency
+  (<code>referenced == false</code> requires zero site/constructor counts; <code>referenced ==
+  true</code> requires positive counts with <code>constructor_count &lt;= site_count</code>);</li>
+<li>summary totals for referenced/both/table-only/referenced-only rows, total
+  site count, and languages with CALLOTHER references.</li>
+</ul>
+<p>The report records the input revision, scope, SHA-256 digest of the input
+report bytes, embedded specs id, and these validation counts in
+<code>input_integrity</code>. Static construct-template site membership and counts are
+not re-extracted by P0-1C; they are inherited from the P0-1B artifact
+identified by <code>input_revision</code> and <code>input_report_digest</code>, and the report records
+that trust boundary explicitly in <code>static_reference_integrity</code>.</p>
+<p>Each output row keeps the P0-1B identity and static reference counts, then adds:</p>
+<ul>
+<li><code>implementation_status</code>: per-row source mapping combined across the three
+  built-in environments (<code>full</code>, <code>partial</code>, <code>zero_fallback</code>, <code>unsupported</code>,
+  <code>architectural_trap</code>, <code>unknown</code>).</li>
+<li><code>verification_status</code>: always <code>unverified</code> in this audit. This is separate
+  from implementation capability and is recorded both at row level and in each
+  environment record (so future rows can differ by environment); there is no
+  runtime or independent oracle verification yet (<code>runtime_observed</code> is null,
+  <code>oracle_verified_rows</code> is 0).</li>
+<li><code>handler_present</code>: a concrete handler path is selected for this name and row
+  metadata in at least one environment. A guarded arm that rejects the row's
+  processor/language is not present. This is independent of
+  <code>implementation_status</code>: an unsupported name-based handler can still be
+  present.</li>
+<li><code>fallback_reachability</code>: an evidence level, not a boolean:
+  <code>observed</code>, <code>proven</code>, <code>potential</code>, <code>excluded</code>, or <code>unknown</code>.</li>
+<li><code>runtime_observed</code>: always <code>null</code>. This audit executes no guest code; <code>null</code>
+  means unmeasured, not observed-false.</li>
+<li><code>supported_domain</code>: row-specific constraints (processor/ISA, language
+  variant, endianness/width, selected syscall ABI, vector writeback contract,
+  guarded operands, and whether the row matches). It is not a name-only claim.</li>
+<li><code>environments</code>: independent <code>linux</code>, <code>windows</code>, and <code>bare_metal</code> records,
+  each with its own <code>implementation_status</code>, <code>verification_status</code>,
+  <code>handler_present</code>, <code>fallback_reachability</code>, <code>dispatch_paths</code>, <code>conditions</code>,
+  <code>limitations</code>, and source/test <code>evidence</code>.</li>
+<li><code>dispatch_paths</code>, <code>handler_conditions</code>, <code>evidence</code>, <code>limitations</code>, and
+  <code>dir_effect</code>: row-level unions plus the expected effect on <code>fission-dir</code>'s
+  unanswered-count guard.</li>
+</ul>
+<p>Status and evidence meanings are recorded in the report's <code>field_semantics</code>:</p>
+<ul>
+<li><code>implementation_status</code>:</li>
+<li><code>full</code>: concrete handler implements the userop's exact modeled semantics
+    within the emulator execution model over the row's declared supported
+    domain with no known partial component. This is not ISA-wide completeness
+    and not verification.</li>
+<li><code>partial</code>: concrete handler applies in-domain, but known model limits,
+    abstractions (for example timing-free no-ops or synthetic counters),
+    guarded operands, or unproven operand/width admission remain.</li>
+<li><code>zero_fallback</code>: no applicable concrete handler; execution reaches the
+    default zero/unhandled/HLE-miss path and increments an unanswered counter.</li>
+<li><code>unsupported</code>: a concrete handler exists by name, but the row's
+    processor/language/ABI/width/endian domain is outside its supported
+    semantics. Handler presence does not imply support.</li>
+<li><code>architectural_trap</code>: the interpreter raises an explicit architectural trap
+    before semantic dispatch (<code>GuestTrap::InvalidInstruction</code>); distinct from
+    unsupported handler semantics and from zero fallback.</li>
+<li><code>unknown</code>: no capability claim is made (for example an index with no table
+    name).</li>
+<li><code>verification_status</code>: <code>unverified</code> for all rows; <code>runtime_observed</code> and
+  <code>oracle_verified</code> are reserved values and unused here.</li>
+<li><code>fallback_reachability</code>:</li>
+<li><code>observed</code>: fallback was observed in runtime execution (none here).</li>
+<li><code>proven</code>: source guarantees fallback for every dispatch of this row in this
+    environment given row metadata. This is conditional on the UserOp being
+    dispatched and does not prove constructor selection, operand shape, or
+    runtime reachability.</li>
+<li><code>potential</code>: source can reach fallback for some runtime operand,
+    configuration, shape, or unknown syscall number, but the static row does
+    not establish that condition.</li>
+<li><code>excluded</code>: the source dispatch path for this row's environment/domain
+    cannot reach an unanswered/zero fallback (handler answers or traps/errors
+    before fallback).</li>
+<li><code>unknown</code>: fallback reachability cannot be determined from static evidence.</li>
+</ul>
+<p>The catalog records the actual precedence in <code>Emulator::call_other</code> and
+<code>StepResult::CallOther</code>: vector dispatch first, then interpreter special cases
+(<code>invalidInstructionException</code>, <code>x87CheckPending</code>), the supervisor-call router,
+OS <code>dispatch_userop</code> (Linux/Windows segment and <code>swi</code> arms, processor dispatch,
+unhandled fallback), or the default <code>OsEnvironment::dispatch_userop</code>.</p>
+<h2 id="run">Run<a class="headerlink" href="#run" title="Permanent link">&para;</a></h2>
+<p>From a clean tracked checkout, after generating a P0-1B report:</p>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>cargo<span class="w"> </span>run<span class="w"> </span>--locked<span class="w"> </span>-p<span class="w"> </span>fission-emulator<span class="w"> </span>--example<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span>userop_concrete_capability_audit<span class="w"> </span>--<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span>--references<span class="w"> </span>/path/to/callother_refs.json<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">  </span>--output<span class="w"> </span>/path/to/concrete_capabilities.json
+</span></code></pre></div>
+<p>Without <code>--output</code>, the JSON report is written to stdout. <code>--language</code> takes an
+exact canonical Language ID and may be repeated; the report records the
+selected scope. Resource-root overrides (<code>FISSION_SLEIGH_SPEC_DIR</code>,
+<code>FISSION_RESOURCE_ROOT</code>) are refused for a canonical audit.</p>
+<p>Bounded smoke run:</p>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>cargo<span class="w"> </span>run<span class="w"> </span>--locked<span class="w"> </span>-p<span class="w"> </span>fission-emulator<span class="w"> </span>--example<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span>userop_concrete_capability_audit<span class="w"> </span>--<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">  </span>--references<span class="w"> </span>/path/to/callother_refs.json<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">  </span>--language<span class="w"> </span>x86:LE:64:default<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">  </span>--output<span class="w"> </span>/tmp/concrete_x86_64.json
+</span></code></pre></div>
+<p>The tool refuses a dirty tracked tree and records its own HEAD revision as
+<code>audit_revision</code>. Input validation loads the packaged <code>.sla</code> fingerprints and
+UserOp tables plus the intrinsic registry for all extracted languages; the
+full baseline run takes about 70-90 seconds locally.</p>
+<h2 id="all-language-baseline-audit-revision-233e494b5">All-language baseline (audit revision <code>233e494b5</code>)<a class="headerlink" href="#all-language-baseline-audit-revision-233e494b5" title="Permanent link">&para;</a></h2>
+<p>Input: P0-1B report at <code>eb52eb4ad</code>, SHA-256
+<code>91d0070fde505fe96b3fcebd2d34137075839704f92e4534a2665bd1cd1069ae</code>,
+scope <code>all_canonical_languages</code>, 52,752 union rows across 449 canonical
+language IDs. Validation passed: manifest exact, 449 language mappings exact,
+436 extracted SLA fingerprints matched, 13 <code>no_pinned_digest</code>, 52,752 table
+IDs and 52,752 rows verified against current SLA tables with 0 missing rows,
+0 name/registration mismatches, 50 typed-declaration rows verified against the
+current registry with 0 mismatches, 0 duplicate keys, 0 table errors, 0
+unresolved <code>CALLOTHER</code> operands, and all static-reference summary totals
+consistent (static template sites themselves are inherited from P0-1B under the
+recorded digest trust boundary). The full output is about 222 MB (49,115 rows
+with per-environment evidence) and is intentionally not checked in; regenerate
+it with the command above.</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th style="text-align: right;">Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Input rows</td>
+<td style="text-align: right;">52,752</td>
+</tr>
+<tr>
+<td>Table-only rows skipped (no static reference)</td>
+<td style="text-align: right;">3,637</td>
+</tr>
+<tr>
+<td>Statically referenced rows classified</td>
+<td style="text-align: right;">49,115</td>
+</tr>
+<tr>
+<td><code>implementation_status = full</code></td>
+<td style="text-align: right;">54 (0.11%)</td>
+</tr>
+<tr>
+<td><code>implementation_status = partial</code></td>
+<td style="text-align: right;">3,207 (6.53%)</td>
+</tr>
+<tr>
+<td><code>implementation_status = unsupported</code></td>
+<td style="text-align: right;">387 (0.79%)</td>
+</tr>
+<tr>
+<td><code>implementation_status = architectural_trap</code></td>
+<td style="text-align: right;">6 (0.01%)</td>
+</tr>
+<tr>
+<td><code>implementation_status = zero_fallback</code></td>
+<td style="text-align: right;">45,461 (92.56%)</td>
+</tr>
+<tr>
+<td><code>verification_status = unverified</code></td>
+<td style="text-align: right;">49,115 (100%)</td>
+</tr>
+<tr>
+<td><code>handler_present</code> rows</td>
+<td style="text-align: right;">3,654 (7.44%)</td>
+</tr>
+<tr>
+<td><code>fallback_reachability = proven</code></td>
+<td style="text-align: right;">45,719 (93.09%)</td>
+</tr>
+<tr>
+<td><code>fallback_reachability = potential</code></td>
+<td style="text-align: right;">2,885 (5.87%)</td>
+</tr>
+<tr>
+<td><code>fallback_reachability = excluded</code></td>
+<td style="text-align: right;">511 (1.04%)</td>
+</tr>
+<tr>
+<td><code>fallback_reachability = observed</code> / <code>unknown</code></td>
+<td style="text-align: right;">0 / 0</td>
+</tr>
+<tr>
+<td>Runtime-observed / oracle-verified rows</td>
+<td style="text-align: right;">0 / 0</td>
+</tr>
+</tbody>
+</table>
+<p>Per-environment status and fallback-level counts show why row status is not
+the Linux status:</p>
+<table>
+<thead>
+<tr>
+<th>Environment</th>
+<th style="text-align: right;">full</th>
+<th style="text-align: right;">partial</th>
+<th style="text-align: right;">unsupported</th>
+<th style="text-align: right;">architectural_trap</th>
+<th style="text-align: right;">zero_fallback</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Linux</td>
+<td style="text-align: right;">54</td>
+<td style="text-align: right;">3,207</td>
+<td style="text-align: right;">387</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">45,461</td>
+</tr>
+<tr>
+<td>Windows</td>
+<td style="text-align: right;">54</td>
+<td style="text-align: right;">3,174</td>
+<td style="text-align: right;">256</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">45,625</td>
+</tr>
+<tr>
+<td>Bare metal</td>
+<td style="text-align: right;">54</td>
+<td style="text-align: right;">3,168</td>
+<td style="text-align: right;">246</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">45,641</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>Environment</th>
+<th style="text-align: right;">excluded</th>
+<th style="text-align: right;">potential</th>
+<th style="text-align: right;">proven</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Linux</td>
+<td style="text-align: right;">527</td>
+<td style="text-align: right;">3,049</td>
+<td style="text-align: right;">45,539</td>
+</tr>
+<tr>
+<td>Windows</td>
+<td style="text-align: right;">527</td>
+<td style="text-align: right;">3,047</td>
+<td style="text-align: right;">45,541</td>
+</tr>
+<tr>
+<td>Bare metal</td>
+<td style="text-align: right;">511</td>
+<td style="text-align: right;">2,885</td>
+<td style="text-align: right;">45,719</td>
+</tr>
+</tbody>
+</table>
+<p>Bare-metal has no OS segment/swi overrides, and Windows has no syscall HLE;
+rows handled by those OS paths lose Linux-only support in the other
+environments and combine to <code>partial</code> or <code>unsupported</code> at row level.</p>
+<h3 id="initial-observations">Initial observations<a class="headerlink" href="#initial-observations" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>The concrete handler surface is small and mostly partial.</strong>
+  3,654 of 49,115 referenced rows (7.44%) select any concrete handler path;
+  45,461 (92.56%) are unmatched names reaching the default zero/unhandled
+  fallback. Of handler-present rows, 3,207 are <code>partial</code>, 387 are
+  <code>unsupported</code> for the row's domain, 54 are source-mapped <code>full</code>, and 6 are
+  explicit <code>architectural_trap</code> rows. All 49,115 rows remain
+  <code>verification_status = unverified</code>.</li>
+<li><strong><code>full</code> is restricted to 54 pure Cortex-M state operations.</strong> The earlier
+  214 <code>full</code> rows included modeled abstractions: single-processor exclusive
+  monitor no-ops (38 rows), timing-free hint no-ops (72 rows), shared
+  ARM/MIPS <code>setISAMode</code> (44 rows; no MIPS runtime witness), and the synthetic
+  instruction-count <code>rdtsc</code> counter (6 rows). Those 160 rows are now <code>partial</code>
+  with their limitations explicit. The remaining 54 <code>full</code> rows are
+  Cortex-M <code>Cortex</code>/<code>v8-m</code> stack-pointer, priority, and mode state operations
+  within the emulator's state model; <code>verification_status</code> is still
+  <code>unverified</code>.</li>
+<li><strong>Syscall name routing is not architecture support.</strong> 162 rows across seven
+  names (<code>syscall</code>, <code>software_interrupt</code>, <code>syscallVectored</code>, <code>sysenter</code>,
+  <code>syscall_error</code>, <code>CallSupervisor</code>, <code>fsyscall</code>) match the shared
+  supervisor-call router. Only 31 rows have Linux in-domain ABI selection and
+  are <code>partial</code> (Linux-only; Windows and bare-metal remain <code>zero_fallback</code>):
+  <code>syscall</code> 5 (LoongArch 4 and x86-64 default 1 of 93 rows), <code>sysenter</code> 3 of 6
+  (two 16-bit variants fail <code>ArchInfo</code> resolution and <code>compat32</code> is unverified),
+  <code>CallSupervisor</code> 3 of 5 (the two AArch64 ILP32 rows are 32-bit languages that
+  <code>ArchInfo</code> resolves to 64-bit pointer size), and <code>software_interrupt</code> 20 of
+  43 (arm32 variants). The other 131 rows are <code>unsupported</code>: <code>SyscallAbi::for_arch</code>
+  falls back to an x86 ABI for processors without an architecture-specific ABI,
+  the language width mismatches <code>ArchInfo</code>, or <code>ArchInfo::from_language_id</code>
+  fails. The audit marks those rows unsupported even though the interpreter
+  would route and answer them by name.</li>
+<li><strong>Vector handlers cover 2,861 rows but domain/width admission is narrow.</strong>
+  2,775 are in-domain <code>partial</code> (x86 2,658; little-endian AArch64 117) and 86
+  are <code>unsupported</code>: 78 big-endian AArch64 vector rows (the handler returns
+  <code>Ok(false)</code> on non-little-endian state; fallback <code>proven</code>) and 8 non-x86 rows
+  whose names collide with x86 vector handlers (<code>crc32</code> on tricore/xCORE,
+  <code>aesimc</code> on Rabbit; fallback <code>potential</code>). <code>describe_vector_op</code> exposes a
+  writeback contract for 2,439 rows; 422 handler-matched rows have no contract
+  entry and are recorded as handler-only rather than treated as absent. Static
+  P0-1B rows do not carry per-site operand/output widths, so all 2,775
+  in-domain vector rows have <code>fallback_reachability = potential</code> and
+  <code>static_width_admission = "unproven"</code>.</li>
+<li><strong>Processor domains expose name-only interception hazards.</strong> 601 rows match
+  <code>classify_processor_userop</code>: 54 <code>full</code>, 387 <code>partial</code>, 160 <code>unsupported</code>.
+  Cortex-M-restricted names account for 242 rows: 54 <code>full</code>, 28 <code>partial</code>, and
+  160 <code>unsupported</code> for non-<code>Cortex</code>/<code>v8-m</code> ARM variants even though the
+  runtime classifier is name-based. All 160 unsupported processor rows have
+  <code>fallback_reachability = excluded</code>: the handler intercepts by name without
+  an unanswered-counter path, so <code>fission-dir</code>'s unanswered guard cannot reject
+  that answer. The 6 <code>invalidInstructionException</code> rows are now
+  <code>architectural_trap</code> with fallback <code>excluded</code> and are not counted in this
+  160-row silent-answer risk set.</li>
+<li><strong>Generic <code>segment</code> and guarded <code>swi</code> are not promoted across processors.</strong>
+  <code>segment</code> has 16 referenced rows: 6 x86 rows are <code>partial</code> (the Linux/Windows
+  handlers apply an FS/GS base heuristic without a descriptor-table model; bare
+  metal is <code>proven</code> zero fallback), while 10 rows for HCS12, RL78,
+  WonderSwan, XA, and Sparc are <code>unsupported</code> because the OS handlers match the
+  name and would apply the x86 heuristic anyway. <code>swi</code> has 11 rows: only 2
+  x86:LE:32 rows (<code>default</code>, SMM) have the guarded Linux handler and stay
+  <code>partial</code> with Linux fallback <code>potential</code> because the <code>inputs[0] == 0x80</code>
+  guard is unproven; 9 rows (x86:LE:16/64 and 5 non-x86 processors) are
+  explicit <code>zero_fallback</code> with fallback <code>proven</code>.</li>
+<li><strong>Interpreter special cases stay separate from zero fallback and traps.</strong>
+  <code>invalidInstructionException</code> is <code>architectural_trap</code> (6 x86 rows; explicit
+  <code>GuestTrap::InvalidInstruction</code>, fallback <code>excluded</code>). <code>x87CheckPending</code> is
+  <code>partial</code> with fallback <code>excluded</code> (6 x86 rows; only the pending-bit 0x80
+  check and invalid-shape error are modeled). <code>rdtsc</code> is 6 <code>partial</code> rows with
+  the synthetic instruction-count counter documented; <code>cpuid*</code> leaves are 102
+  <code>partial</code> rows with <code>fallback_reachability = potential</code> from the scratch
+  failure path; <code>DC_ZVA</code> is 5 <code>partial</code> AArch64 rows with fallback <code>excluded</code>
+  because write faults go through <code>record_memory_fault</code> rather than a handler
+  error.</li>
+<li><strong>Verification propagation is only reliable where a counter fires.</strong>
+  <code>fission-dir::emu_driver::unanswered_counts</code> merges <code>unhandled_userops</code>,
+  <code>hle_misses</code>, and <code>unknown_syscalls</code>, and <code>ground_truth</code> turns a run that
+  reached an unanswered operation into a non-verdict. That covers the 45,461
+  zero-fallback rows and 2,885 <code>potential</code> rows, plus the 39 supported-handler
+  rows whose fallback is proven/possible; the 511 <code>excluded</code> rows include 160
+  unsupported processor handlers and 6 explicit traps where the unanswered
+  guard does not fire, and the per-row <code>dir_effect</code> records this distinction.</li>
+</ul>
+<h2 id="limitations-and-next-stages">Limitations and next stages<a class="headerlink" href="#limitations-and-next-stages" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Static P0-1B references are template presence, not decision-tree reachability
+  or execution; this audit adds source dispatch mapping only. P0-1C validates
+  static-reference row/summary consistency but does not re-extract construct
+  templates; those counts remain within the P0-1B artifact trust boundary
+  identified by input digest and revision. <code>proven</code> fallback reachability is
+  conditional on the UserOp being dispatched and does not prove runtime
+  reachability.</li>
+<li>No runtime observation or independent oracle evidence is produced here; all
+  rows remain <code>unverified</code>. P0-1D must map symbolic/abstract consumers without
+  inheriting concrete status, and P0-1E must add independent evidence before
+  claiming semantic correctness.</li>
+<li>Classification covers the built-in Linux, Windows, and BareMetal environments.
+  A third-party <code>OsEnvironment</code> can replace <code>dispatch_userop</code>/<code>dispatch_hle</code>.</li>
+<li>Apart from syscall ABI selection through <code>ArchInfo</code>, this audit does not
+  assess loader/format support for every language; rows are classified at the
+  concrete handler source level.</li>
+<li><code>zero_fallback</code> documents current behavior, not a semantic implementation.
+  P0-2 must remove default zero fallback and close the name-based unsupported
+  paths rather than counting them as support.</li>
+</ul>
+<h2 id="validation">Validation<a class="headerlink" href="#validation" title="Permanent link">&para;</a></h2>
+<p>Run on audit revision <code>233e494b5</code>:</p>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>cargo<span class="w"> </span>fmt<span class="w"> </span>--all<span class="w"> </span>--check
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>--locked<span class="w"> </span>-p<span class="w"> </span>fission-emulator<span class="w"> </span>--example<span class="w"> </span>userop_concrete_capability_audit
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>cargo<span class="w"> </span>clippy<span class="w"> </span>--locked<span class="w"> </span>-p<span class="w"> </span>fission-emulator<span class="w"> </span>--example<span class="w"> </span>userop_concrete_capability_audit<span class="w"> </span>--<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">  </span>-D<span class="w"> </span>warnings<span class="w"> </span>-A<span class="w"> </span>clippy::style<span class="w"> </span>-A<span class="w"> </span>clippy::complexity
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>cargo<span class="w"> </span>run<span class="w"> </span>--locked<span class="w"> </span>-p<span class="w"> </span>fission-emulator<span class="w"> </span>--example<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="w">  </span>userop_concrete_capability_audit<span class="w"> </span>--<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="w">  </span>--references<span class="w"> </span>/tmp/callother_refs.json<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="w">  </span>--output<span class="w"> </span>/tmp/callother_concrete.json
+</span></code></pre></div>
+<p>Results: formatting check passed; 11 example unit tests passed; clippy passed
+with warnings denied; the full audit completed at revision <code>233e494b5</code> against
+the P0-1B report at <code>eb52eb4ad</code> (49,115 referenced rows, 222 MB output).
+Input integrity validation verified all 449 language mappings, 436 extracted
+SLA fingerprints, 52,752 table IDs/rows and 50 typed-declaration rows against
+current SLA tables and intrinsic registries, with 0 missing rows, 0
+name/registration mismatches, 0 typed-declaration mismatches, and 0 duplicate
+keys. The bounded <code>--language x86:LE:64:default</code> smoke run classified 1,694
+referenced rows from 1,715 input rows (<code>architectural_trap</code> 1, <code>partial</code> 469,
+<code>zero_fallback</code> 1,224; fallback <code>excluded</code> 7, <code>potential</code> 460, <code>proven</code> 1,227;
+<code>unverified</code> 1,694; input validation verified the full 52,752-row source report).
+Full-workspace nextest/doctest and FreshBench sweeps were not run for this
+audit-only change.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

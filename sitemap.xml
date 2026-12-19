@@ -829,6 +829,14 @@
          <lastmod>2026-12-19</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/validation/2026-12-17-pcode-plus-concrete-capability-audit/</loc>
+         <lastmod>2026-12-19</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/validation/2026-12-17-pcode-plus-symbolic-abstract-capability-audit/</loc>
+         <lastmod>2026-12-19</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/validation/2026-12-17-pcode-plus-userop-audit/</loc>
          <lastmod>2026-12-19</lastmod>
     </url>
