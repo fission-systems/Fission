@@ -64,15 +64,28 @@ def decode(line, index, case):
         raise ValueError(f"missing, reordered or malformed row {index}: {line[:100]!r}")
     _, rule, shape, width, raw = fields
     width, raw = int(width), int(raw)
+    return result(rule, shape, width, resolve_payload(index, case, shape, raw))
+
+
+def resolve_payload(index, case, shape, raw):
     if shape == "original":
-        if case.op != "budget_add" or raw != 0:
+        if (case.op, raw) != ("budget_add", 0):
             raise ValueError(f"unexpected fallback in row {index}")
-        raw = case.binding
-    if shape in ("x", "y"):
-        if shape not in (case.a, case.b) or raw != 0:
-            raise ValueError(f"invalid alias in row {index}")
-        raw = case.binding
-    return result(rule, shape, width, raw)
+        return case.binding
+    if shape not in ("x", "y"):
+        return raw
+    if shape not in (case.a, case.b) or raw != 0:
+        raise ValueError(f"invalid alias in row {index}")
+    return case.binding
+
+
+def check_pair(row, case, originals, swapped):
+    pair = row["rust"], row["lean"]
+    if row["case_id"] in swapped:
+        originals[row["case_id"]] = pair
+    if case.swap_of is not None and originals[case.swap_of] != pair:
+        return False
+    return row["rust"] == row["expected"] == row["lean"]
 
 
 def compare(cases, output, metadata):
@@ -90,12 +103,7 @@ def compare(cases, output, metadata):
             row = {**metadata, **case.vector(i)}
             row["rust"] = decode(rust.readline(), i, case)
             row["lean"] = decode(lean.readline(), i, case)
-            ok = row["rust"] == row["expected"] == row["lean"]
-            pair = (row["rust"], row["lean"])
-            if i in swapped:
-                originals[i] = pair
-            if case.swap_of is not None:
-                ok = ok and originals[case.swap_of] == pair
+            ok = check_pair(row, case, originals, swapped)
             row["status"] = "pass" if ok else "fail"
             counts[case.family] += 1
             if ok:
@@ -108,6 +116,23 @@ def compare(cases, output, metadata):
             raise ValueError("unexpected trailing observations")
     return {"count": len(cases), "families": dict(counts), "hits": dict(hits),
             "near_misses": dict(misses), "mismatches": failures}
+
+
+def write_vectors(output, cases, meta, report):
+    with (output / "input.txt").open("x") as wire, (output / "vectors.jsonl").open("x") as vectors:
+        for i, case in enumerate(cases):
+            wire.write(case.wire(i))
+            vectors.write(canonical({**meta, **case.vector(i)}))
+    report["vectors_sha256"] = digest(output / "vectors.jsonl")
+    report["wire_sha256"] = digest(output / "input.txt")
+
+
+def require_population(cases, report):
+    expected = {PREFIX + c.rule for c in cases if c.family != "budget"}
+    if len(expected) != 23 or expected != set(report["near_misses"]):
+        raise ValueError("incomplete v1 rule population")
+    if not expected <= report["hits"].keys():
+        raise ValueError("incomplete v1 rule population")
 
 
 def run(output, seed, timeout, report):
@@ -128,12 +153,7 @@ def run(output, seed, timeout, report):
             "semantics_version": VERSION, "schema_version": 1}
     report.update(meta)
     cases = generate(seed)
-    with (output / "input.txt").open("x") as wire, (output / "vectors.jsonl").open("x") as vectors:
-        for i, case in enumerate(cases):
-            wire.write(case.wire(i))
-            vectors.write(canonical({**meta, **case.vector(i)}))
-    report["vectors_sha256"] = digest(output / "vectors.jsonl")
-    report["wire_sha256"] = digest(output / "input.txt")
+    write_vectors(output, cases, meta, report)
     report["stage"] = "lake_build"
     with (output / "build.log").open("x") as log:
         command([lake, "build"], FORMAL, timeout, stdout=log, stderr=subprocess.STDOUT)
@@ -154,9 +174,7 @@ def run(output, seed, timeout, report):
     report.update(compare(cases, output, meta))
     report["results_sha256"] = digest(output / "results.jsonl")
     if not report["mismatches"]:
-        expected = {PREFIX + c.rule for c in cases if c.family != "budget"}
-        if len(expected) != 23 or expected != set(report["near_misses"]) or not expected <= report["hits"].keys():
-            raise ValueError("incomplete v1 rule population")
+        require_population(cases, report)
     report["stage"] = "complete"
     report["status"] = "fail" if report["mismatches"] else "pass"
     return int(bool(report["mismatches"]))
