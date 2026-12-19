@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Audit the solver registry and emit a fresh, revision-bound coverage report."""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+from catalog import HERE, PREFIX, fingerprint, load, ordered, read, require, scalar
+from evidence import conformance, inputs, inspect, review
+
+LOCK = HERE / "review.json"
+CRITERIA = ("registered", "specified", "proven", "conformance_tested",
+            "refined", "implementation_verified")
+
+
+def classify(targets, expected, current, attempt):
+    """Levels are outputs only. Consumers inherit stale evidence in dependency order."""
+    require(expected.keys() == current.keys(), "unknown review fields")
+    require(expected["targets"].keys() == targets.keys(), "missing or extra reviewed IDs")
+    names = current["theorems"]
+    require(expected["theorems"].keys() == names.keys(), "unreviewed theorem binding")
+    shared = [k for k in current if k not in ("targets", "theorems")
+              and scalar.canonical(expected[k]) != scalar.canonical(current[k])]
+    results = {}
+    for key in ordered(targets):
+        t = targets[key]
+        reasons = shared.copy()
+        if expected["targets"][key] != current["targets"][key]:
+            reasons.append("target definition")
+        reasons.extend(n for n in t["theorems"] if names[n] != expected["theorems"][n])
+        reasons.extend(d for d in t["dependencies"] if results[d]["stale"])
+        supported = key != PREFIX + "dag.opaque"
+        proof = "passed" if t["theorems"] else ("not_run" if supported else "unsupported")
+        status = attempt["status"] if t["test_ids"] else "not_run"
+        tested = bool(t["test_ids"]) and status == "passed" and not attempt["stale"]
+        level = 0 if reasons or proof != "passed" else (3 if tested else 2)
+        results[key] = dict(**t, verification_level=f"F{level}", proof_status=proof,
+                            conformance_status=status,
+                            conformance_stale=bool(t["test_ids"]) and attempt["stale"],
+                            implementation_link="tested" if level == 3 else "none",
+                            stale=bool(reasons), stale_inputs=reasons)
+    return dict(sorted(results.items()))
+
+
+def coverage(results):
+    levels = {k: int(t["verification_level"][1:]) for k, t in results.items()}
+    metrics = {name: sum(n >= threshold for n in levels.values())
+               for threshold, name in enumerate(CRITERIA)}
+    missing = {name: [k for k, n in levels.items() if n < i]
+               for i, name in enumerate(CRITERIA) if i}
+    metrics["stale_proofs"] = sum(t["stale"] and bool(t["theorems"]) for t in results.values())
+    metrics["conditional_fact_consumers"] = sum(
+        levels[k] >= 2 and k.startswith((PREFIX + "known.", PREFIX + "range.")) for k in results)
+    metrics["unsupported"] = sum(t["proof_status"] == "unsupported" for t in results.values())
+    metrics["remaining_proof_obligations"] = len(missing["proven"])
+    return metrics, missing
+
+
+def compare_base(base, results, attempt):
+    """Never import success from another run. Keep earlier failures for audit."""
+    history = {}
+    delta = None
+    if base is not None:
+        require(base["schema_version"] == 1 and base["report_sha256"] == fingerprint(
+            {k: v for k, v in base.items() if k != "report_sha256"}), "changed base report")
+        old = base["targets"]
+        require(old.keys() <= results.keys(), "removed targets require a retirement migration")
+        history = base["failures"].copy()
+        require(all(k == fingerprint(v) for k, v in history.items()), "modified failure")
+        previous = base["conformance"]
+        if previous["status"] not in ("passed", "not_run"):
+            require(history.get(fingerprint(previous)) == previous, "deleted failure")
+            require(attempt["status"] != "not_run", "missing rerun after failure")
+        delta = dict(original_denominator=len(old), added=sorted(results.keys() - old.keys()),
+                     removed=[], changed_levels={k: [old[k]["verification_level"],
+                                                    results[k]["verification_level"]]
+                        for k in sorted(old)
+                        if old[k]["verification_level"] != results[k]["verification_level"]})
+    if attempt["status"] not in ("passed", "not_run"):
+        history[fingerprint(attempt)] = attempt
+    return delta, history
+
+
+def check(args):
+    meta = inputs(args.timeout)
+    targets = load()
+    lean, proofs = inspect(targets, args.timeout)
+    current = review(targets, meta, proofs)
+    if args.candidate:
+        require(args.candidate.resolve() != LOCK, "write candidates outside the review lock")
+        require(meta == inputs(args.timeout), "inputs changed during inspection")
+        with args.candidate.open("x") as out:
+            json.dump(current, out, indent=2, sort_keys=True)
+            out.write("\n")
+        return {"status": "candidate", "reason": "requires independent review"}, 1
+    expected = read(LOCK)
+    attempt = conformance(args.evidence, targets, meta, lean, args.timeout)
+    results = classify(targets, expected, current, attempt)
+    metrics, missing = coverage(results)
+    delta, history = compare_base(read(args.base) if args.base else None, results, attempt)
+    require(meta == inputs(args.timeout) and expected == read(LOCK), "inputs changed during audit")
+    status = attempt["status"] if args.evidence else "passed"
+    if status == "passed" and (attempt["stale"] or any(t["stale"] for t in results.values())):
+        status = "stale"
+    if status == "passed" and delta and any(
+            old > new for old, new in delta["changed_levels"].values()):
+        status = "regression"
+    report = dict(schema_version=1, status=status, **meta, lean=lean,
+                  profile=current["profile"], review_sha256=fingerprint(expected),
+                  theorems=proofs, targets=results, metrics=metrics, missing=missing,
+                  conformance=attempt, failures=history, delta=delta)
+    report["report_sha256"] = fingerprint(report)
+    return report, {"passed": 0, "timeout": 3, "tool_error": 2}.get(status, 1)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="emit the full report")
+    parser.add_argument("--timeout", type=int, default=300, help="seconds per subprocess")
+    parser.add_argument("--evidence", type=Path, help="FVI-05 output directory")
+    parser.add_argument("--base", type=Path, help="prior full registry report")
+    parser.add_argument("--candidate", type=Path, help="write review proposal only (exit 1)")
+    args = parser.parse_args()
+    if args.timeout <= 0 or args.candidate and (args.evidence or args.base):
+        parser.error("use a positive timeout and generate review candidates separately")
+    try:
+        report, code = check(args)
+    except subprocess.TimeoutExpired as error:
+        report, code = dict(status="timeout", reason=str(error)), 3
+    except subprocess.CalledProcessError as error:
+        report, code = dict(status="tool_error", reason=f"{error} {error.output or ''}"), 2
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        report, code = dict(status="invalid", reason=str(error)), 2
+    if args.json:
+        print(scalar.canonical(report), end="")
+    else:
+        print("Registry", report["status"])
+        if "reason" in report:
+            print(report["reason"])
+        if "metrics" in report:
+            print(report["source_revision"], report["lean"])
+            print("Scalar", report["conformance"]["status"], report["conformance"]["reason"])
+            for name, count in report["metrics"].items():
+                print(name, count)
+            for key in report["missing"]["proven"]:
+                print(key, results_reason(report["targets"][key]))
+    return code
+
+
+def results_reason(target):
+    return ", ".join(target["stale_inputs"]) or target["proof_status"]
+
+
+if __name__ == "__main__":
+    sys.exit(main())
