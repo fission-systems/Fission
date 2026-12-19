@@ -43,6 +43,22 @@ range.{add,sub,mul,udiv,urem,sdiv,srem,smod,and,or,xor,shl,lshr,ashr,eq,neq,ult,
 structural.decline	rewrite_dag_op_existing	no match on typed input	typed operation	preserved candidate for analysis	Word.dispatch_eval Word.structural_sound	-
 known.decline	rewrite_with_known_bits	missing or inconclusive fact	candidate	candidate for range	Word.analyze_eval	-
 range.decline	rewrite_with_ranges	missing or inconclusive fact	candidate	candidate	Word.analyze_eval	-
+transfer.masks	known_bits.from_masks	validated disjoint masks	width and bit masks	inhabited exactly when consistent	Word.Bits.consistent_iff Word.Bits.exact_sound Word.Bits.top_sound	-
+transfer.refine	known_bits.refine_with	matching widths	two masks	intersection or conflict	Word.Bits.refine_none Word.Bits.refine_some Word.Bits.meet_iff Word.Bits.logic_mono	transfer.masks
+transfer.bounds	known_bits.signed_bounds_i128	scalar known masks	zero and one masks	unsigned and signed intervals	Word.Bits.unsigned_sound Word.Bits.signed_split Word.Bits.bounds_sound	transfer.masks
+transfer.extend	known_bits.zero_extend	target width at least source	operand	known zero high bits	Word.Bits.extend_sound Word.Bits.extend_mono	transfer.masks
+transfer.extract	known_bits.extract	nonempty in-bounds slice	operand and offset	sliced masks	Word.Bits.slice_sound Word.Bits.slice_mono	transfer.masks
+transfer.concat	known_bits.concat	checked width sum	high and low operands	appended masks	Word.Bits.append_sound Word.Bits.append_mono	transfer.masks
+transfer.and	known_bits.bitwise_and	widen pair	two operands	bitwise AND masks	Word.Bits.logic_sound Word.Bits.logic_mono	transfer.extend
+transfer.or	known_bits.bitwise_or	widen pair	two operands	bitwise OR masks	Word.Bits.logic_sound Word.Bits.logic_mono	transfer.extend
+transfer.xor	known_bits.bitwise_xor	widen pair	two operands	bitwise XOR masks	Word.Bits.logic_sound Word.Bits.logic_mono	transfer.extend
+transfer.add	known_bits.add	widen pair	two operands	possible sums and carries	Word.Bits.addSub_sound Word.Bits.ripple_sound Word.Bits.incoming_mem Word.Bits.addSub_mono	transfer.extend
+transfer.sub	known_bits.sub	widen pair	two operands	possible differences and borrows	Word.Bits.addSub_sound Word.Bits.ripple_sound Word.Bits.arith_bit Word.Bits.addSub_mono	transfer.extend
+transfer.mul	known_bits.mul	widen pair	two operands	exact scalar or low zeros	Word.Bits.mul_sound Word.Bits.product_sound Word.Bits.trailing_dvd Word.Bits.mul_mono	transfer.extend
+transfer.shift	known_bits.shift_constant	matching widths	value and amount	constant or symbolic shift	Word.Bits.shifts_sound Word.Bits.shift_distance Word.Bits.shift_mono	transfer.masks
+transfer.ite	known_bits.analyze_op	one-bit condition	condition and widened arms	selection or join	Word.Bits.join_least Word.Bits.join_sound Word.Bits.choose_sound Word.Bits.choose_mono	transfer.extend
+transfer.tree	known_bits.analyze_op	typed tree with supported widths	expression	context-independent masks	Word.Bits.binary_sound Word.Bits.mixed_sound Word.Bits.infer_sound Word.Bits.infer_consistent	transfer.extract transfer.concat transfer.and transfer.or transfer.xor transfer.add transfer.sub transfer.mul transfer.shift transfer.ite
+transfer.pass	known_bits.analyze_op	Known Bits alone on scalar trees	expression	equivalent expression	Word.Bits.analysis_sound Word.Bits.pass_known_sound	transfer.tree transfer.bounds
 dag.opaque	rewrite_dag_op_existing	wide, FP, array or opaque parent	original node	preserve unsupported behavior	-	-
 dag.ite_{true,false}	aig.intern_expr_iterative_mode	literal condition, dead width <= live width, scan bounded by 4096	Ite(c,t,f)	visit live arm	Word.early_sound Word.visitMux_eval	ite.live_true ite.live_false
 dag.lookup	expr_dag.lookup_with_alias	sound prior abstract root cache	lookup(root)	equivalent root on hit	Word.Cache.insert_sound Word.intern_sound	-

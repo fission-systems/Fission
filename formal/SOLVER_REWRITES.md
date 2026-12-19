@@ -162,6 +162,37 @@ uses the known result or a full range. On positive widths those outputs
 cannot establish a constant or singleton directly. Keep these cases
 pending until the caller and reachability invariants are proved.
 
+## FVI-09 Known Bits producers
+
+These F2 entries model [known_bits.rs](../crates/fission-solver/src/known_bits.rs)
+on the FVI-08 base `e32c301c4`. Each transfer must include every concrete
+result for operands satisfying its input masks. The width index excludes
+out-of-range bits. Project Rust limbs in increasing significance, assume
+valid widths 1…512, in-bounds slices and checked sums. Only widths 1…64
+publish comparison bounds. Mixed arithmetic and Ite arms zero-extend to
+the maximum width. Shifts require equal operand widths.
+
+| Suffix | Lean module | Operation and obligation |
+| --- | --- | --- |
+| `transfer.masks` | Masks | Unknown and exact inputs, disjointness iff inhabited |
+| `transfer.refine` | Masks | Union of constraints is exact intersection. Reject conflicting masks |
+| `transfer.bounds` | Masks | Known ones and complemented known zeros bound unsigned values. Subtract the sign weight for possible negative values |
+| `transfer.{extend,extract,concat}` | Masks | High zero padding, projection and concatenation preserve membership |
+| `transfer.{and,or,xor}` | Masks | Propagate both masks after widening |
+| `transfer.{add,sub}` | Ripple, KnownBits | Enumerate possible incoming carries or borrows. Include unknown shortcuts and exact scalar paths |
+| `transfer.mul` | Ripple, KnownBits | Add the two trailing-zero counts and truncate at the output width, or multiply exact scalars |
+| `transfer.shift` | KnownBits | Logical and arithmetic shifts, including overshifts, wide sentinel 512 and symbolic amounts |
+| `transfer.ite` | KnownBits | Select a known branch or intersect the two sets of guaranteed bits |
+| `transfer.tree` | KnownBits | Every expression evaluation satisfies the inferred masks. Division, remainder and comparison outputs use unknown masks |
+| `transfer.pass` | KnownBits | Instantiate the structural pass with these masks and bounds, Range disabled |
+
+[Precision](FissionFormal/Solver/Precision.lean) proves preservation of
+mask refinement across the transfer branches. The more precise inputs
+must be inhabited. Conflicts have empty concretization, distinct from
+unsupported operations. The [tests](Tests/KnownBits.lean) exercise the
+dispatch and overshift cases. Rust tests independently enumerate small
+abstract states. Neither test suite grants paired F3 credit.
+
 ## Fallthrough and pass obligations
 
 | Suffix | Source | Required behavior |
@@ -216,10 +247,11 @@ grammar are separate obligations.
 `pass_sound` quantifies over **any** `Analysis` satisfying `Analysis.Sound`.
 Every supplied mask, unsigned and signed bound, and range must contain
 the evaluation in every environment. Missing facts are allowed, including
-when either analysis is disabled. Only `structuralOnly` discharges that
-contract here. The actual Known Bits and Range transfers, reductions,
-cached facts and configuration changes remain **F0** under `dag.facts`
-until their dependencies in FVI-09/10 are proved.
+when either analysis is disabled. Both `structuralOnly` and
+[`Bits.analysis`](FissionFormal/Solver/KnownBits.lean) discharge that
+contract. `Bits.pass_known_sound` enables Known Bits alone. The default
+combination with Range, reduced-product refinement, cached production
+facts and configuration changes remains **F0** under `dag.facts`.
 
 The concrete DAG allocator, alias identity, failure diagnostics, traversal
 frames, materializer and clone implementation also remain open. The abstract
