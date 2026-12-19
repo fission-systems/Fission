@@ -4107,6 +4107,13 @@ in the envelope's <code>warnings</code>. The JSON rows and the exit code are unc
 A binary that marks no section executable (a raw image or format without
 section permissions) is not checked, and an address in no section at all is
 still a failed row.</p>
+<p>JSON rows answer the address the caller requested. When a request resolves to
+a function whose entry address differs -- an ARM Thumb request carrying its
+low mode bit (<code>0x...1</code> for a function whose entry is <code>0x...0</code>), or an address
+inside a function instead of at its entry -- <code>address</code> is the requested
+address and <code>canonical_address</code> gives the function entry address. The
+<code>canonical_address</code> field is omitted when the two are equal, so exact entry
+requests and <code>--all</code> rows keep their existing shape.</p>
 <h3 id="main-options">Main options<a class="headerlink" href="#main-options" title="Permanent link">&para;</a></h3>
 <h4 id="-lang-cgorustpython"><code>--lang &lt;c|go|rust|python&gt;</code><a class="headerlink" href="#-lang-cgorustpython" title="Permanent link">&para;</a></h4>
 <p>Selects the language the code is printed in. The default is <code>c</code>, the scored
