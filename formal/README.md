@@ -177,8 +177,8 @@ The [transfer map](SOLVER_REWRITES.md#fvi-09-known-bits-producers)
 records the F2 scope. Rust represents 1–512 bits in eight limbs and
 publishes scalar bounds through 64 bits. The proofs use mathematical
 bitvectors. They assume faithful projection of limbs and typed operands.
-They do not verify the Rust code, mutable DAG cache, Range or combined
-reduction. `dag.facts` and `dag.opaque` stay open.
+This Known Bits theorem excludes the Rust code, mutable DAG cache,
+Range and combined reduction. `dag.facts` and `dag.opaque` stay open.
 
 Run `cargo xtask formal prove --replay` and
 `cargo test --locked -p fission-solver --lib known_bits` from the repository
@@ -187,6 +187,35 @@ root. The Rust test enumerates all 120 legal masks of widths 1–4 and
 binary operations against integer results, rejects conflicting masks and
 checks same-width intersections exactly. These are separate implementation
 tests. The existing paired scalar suite still covers 23 rewrite IDs.
+
+## FVI-10 — Range analysis soundness
+
+[`Product.infer_sound`](FissionFormal/Solver/RangeAnalysis.lean) proves
+that the range and masks inferred for a typed word tree contain its value
+in every environment. `Product.pass_range_sound` gives
+
+```lean
+(pass (Product.analysis combined) e).eval ρ = e.eval ρ
+```
+
+Use `false` for Range alone and `true` for one round of combined
+refinement per node. [`Product.reduce_exact`](FissionFormal/Solver/Reduction.lean)
+proves that joint membership is unchanged, including when a disconnected
+intersection forces a fallback. Each component can only narrow.
+
+The [scope and transfer map](SOLVER_REWRITES.md#fvi-10-range-producers)
+cover scalar 1–64 bit trees. The model uses unbounded integer endpoints,
+a gap scan and a division test for constant bit blocks. It recomputes
+facts on typed trees. Equivalence to Rust's fixed buffers, host arithmetic,
+period search, optional facts, timing of folding versus refinement, and
+mutable DAG cache remains open. The new entries are F2.
+
+Run `cargo xtask formal prove --replay` and
+`cargo test --locked -p fission-solver --lib range`. The Rust reduction
+test checks every disjoint mask pair against empty and every ordered
+endpoint pair at widths 1–4. It checks both projections for widening and
+compares membership in their intersection before and after refinement.
+This separate test supplies no paired F3 evidence.
 
 ## Rust integration tests
 
