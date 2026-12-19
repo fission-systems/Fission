@@ -733,6 +733,7 @@ mod tests {
                 globals: Vec::new(),
                 frame: Vec::new(),
                 declared_callees: Vec::new(),
+                return_type: None,
                 code_language: fission_decompiler::OutputLanguage::C,
             },
         };
