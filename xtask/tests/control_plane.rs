@@ -119,7 +119,8 @@ registry, plan = map(json.loads, sys.argv[1:])
 names = [spec['name'] for spec in registry['commands']]
 assert names == sorted(set(names))
 assert set(['bench', 'preflight', 'doctor', 'deps', 'docs', 'setup', 'record', 'impact', 'regress', 'contract', 'ci', 'arch', 'workspace', 'cache', 'corpus', 'qualify', 'dashboard', 'repro']) <= set(names)
-assert len(names) == 33
+assert len(names) == 34
+assert 'formal' in names
 assert plan['status'] == 'plan_only'
 assert plan['argv'] == ['deps', '-p', 'fission-solver']
 assert plan['recordable'] is True
@@ -134,6 +135,16 @@ assert plan['recordable'] is True
         run(&["plan", "--", "missing-command"]).status.code(),
         Some(2)
     );
+}
+
+#[test]
+fn formal_dispatch_preserves_structured_argument_errors() {
+    // Invalid options exercise the real adapter without invoking Lean or Cargo.
+    let result = run(&["formal", "check", "--timeout", "0", "--json"]);
+    assert_eq!(result.status.code(), Some(2));
+    let message = String::from_utf8(result.stdout).unwrap();
+    assert!(message.contains("timeout"), "{message}");
+    assert!(message.contains("invalid"), "{message}");
 }
 
 #[test]

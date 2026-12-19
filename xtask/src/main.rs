@@ -23,6 +23,7 @@ mod bench;
 mod cleanup;
 mod delivery;
 mod developer;
+mod formal;
 mod json;
 mod lifecycle;
 mod preflight;
