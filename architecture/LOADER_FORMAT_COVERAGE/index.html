@@ -1842,7 +1842,11 @@ which new formats are worth adding. The route table is
 row below links the depth to the loader that owns it. Depth is read from the
 code; "verified" means a test or a real file exercises it. The measured
 support matrix (10,630 real files, before and after) is
-<a href="../../validation/loader-support-matrix-2026-12-02/"><code>docs/validation/loader-support-matrix-2026-12-02.md</code></a>.</p>
+<a href="../../validation/loader-support-matrix-2026-12-02/"><code>docs/validation/loader-support-matrix-2026-12-02.md</code></a>.
+The radare2 plugin parity matrix (status, cost, SLEIGH processor and test
+plan per radare2 <code>bin</code> plugin) is
+<a href="../RADARE2_FORMAT_PARITY/"><code>RADARE2_FORMAT_PARITY.md</code></a>; it feeds the proposed
+order below and does not replace it.</p>
 <h2 id="inventory">Inventory<a class="headerlink" href="#inventory" title="Permanent link">&para;</a></h2>
 <p>Baseline taken 2026-11-26; rows changed since say so.</p>
 <p>Depth columns: <strong>Sec</strong> sections/segments mapped, <strong>Sym</strong> symbols, <strong>Rel</strong>
@@ -1975,14 +1979,206 @@ relocations into <code>RelocationsDb</code>, <strong>Imp</strong> imports/export
 <tr>
 <td>MZ (DOS) (<code>formats/mz_ne.rs</code>)</td>
 <td><code>MZ</code> without a PE/NE header</td>
-<td><strong>no</strong>: header parsed, then <code>LoadSpecNotFound</code></td>
+<td>yes</td>
+<td>one <code>dos_image</code> section</td>
+<td>entry function only</td>
+<td><code>e_crlc</code>/<code>e_lfarlc</code> words get the load segment added and are recorded (one kind, size 2)</td>
+<td></td>
+<td>yes (<code>e_ip</code>, <code>e_cs</code> = 0)</td>
+<td></td>
+<td>Loads as <code>x86:LE:16:Real Mode</code> at load segment 0x1000 (linear image base 0x10000): entry = base + IP, nonzero <code>e_cs</code> is refused (the flat model derives CS from the linear address and cannot represent it); the DOS header is recorded as an <code>IMAGE_DOS_HEADER</code> inferred type (<code>mz_header</code>); declared file size (<code>e_cp</code>/<code>e_cblp</code>) bounds the image and must not exceed the file. <code>e_minalloc</code>/<code>e_maxalloc</code> are not mapped (DOS allocation hints, not file bytes). Added after the baseline; fixture <code>fixtures/mz/hello_mz.exe</code> (hand-built from the DOS EXE layout), post-patch bytes match <code>objdump -D -b binary -m i8086</code></td>
+</tr>
+<tr>
+<td>PSX EXE (Sony PlayStation 1) (<code>formats/psxexe.rs</code>)</td>
+<td><code>PS-X EXE</code> magic, 0x800-byte header</td>
+<td>yes</td>
+<td>one <code>.text</code> section at <code>T_ADDR</code></td>
+<td>entry function only</td>
+<td></td>
+<td></td>
+<td>yes (<code>PC0</code>)</td>
+<td></td>
+<td>Loads as <code>MIPS:LE:32:default</code>: <code>T_SIZE</code> must fit after the 0x800-byte header and <code>PC0</code> must lie inside <code>T_ADDR..T_ADDR+T_SIZE</code> (no 32-bit wrap). The other header fields are BIOS register/stack state and name no file-backed image. Added after the baseline; fixture <code>fixtures/psxexe/hello.psx</code> (hand-built), text bytes decode with <code>objdump -D -b binary -m mips:isa32 -EL</code> to <code>li v0,42; jr ra; nop</code></td>
+</tr>
+<tr>
+<td>DOL (GameCube / Wii) (<code>formats/dol.rs</code>)</td>
+<td>header shape: a non-empty text section plus non-zero entry</td>
+<td>yes</td>
+<td><code>text_0..6</code>, <code>data_0..10</code>, optional <code>.bss</code></td>
+<td>entry function only</td>
+<td></td>
+<td></td>
+<td>yes (header entry point)</td>
+<td></td>
+<td>Big-endian header with no magic: active sections map from their file offsets/load addresses/sizes (text RX, data RW, BSS unbacked RW); the entry must lie in a text section and every range stays inside the file and the 32-bit address space. Loads as <code>PowerPC:BE:32:default</code>. Added after the baseline; fixture <code>fixtures/dol/hello.dol</code> (hand-built), text bytes decode with <code>objdump -D -b binary -m powerpc:common --endian=big</code> to <code>li r3,42; blr</code></td>
+</tr>
+<tr>
+<td>NRO (Nintendo Switch homebrew) (<code>formats/nro.rs</code>)</td>
+<td><code>NRO0</code> at offset 0x10, 0x80-byte header</td>
+<td>yes</td>
+<td><code>.text</code>, <code>.rodata</code>, <code>.data</code>, optional <code>.bss</code></td>
+<td>entry function only</td>
+<td></td>
+<td></td>
+<td>yes (ABI entry at image base + 0)</td>
+<td></td>
+<td>Maps the offset-0 ABI layout at flat base 0x08000000 as <code>AARCH64:LE:64:v8A</code>: <code>.text</code> covers the header and code (RX), <code>.rodata</code> (R), <code>.data</code> (RW), BSS after data (RW); segments must be disjoint and inside the declared image size. Version &gt; 1 and non-zero text offsets are refused; trailing assets past the image size are ignored. Added after the baseline; fixture <code>fixtures/nro/hello.nro</code> (hand-built), branch/code bytes decode with <code>llvm-mc --disassemble --triple=aarch64-unknown-none-elf</code> to <code>b #128; mov w0, #42; ret</code></td>
+</tr>
+<tr>
+<td>NSO (Nintendo Switch executable) (<code>formats/nso.rs</code>)</td>
+<td><code>NSO0</code> magic, 0x100-byte header</td>
+<td>yes</td>
+<td><code>.text</code>, <code>.rodata</code>, <code>.data</code>, optional <code>.bss</code></td>
+<td>entry function only</td>
+<td></td>
+<td></td>
+<td>yes (ABI entry at image base + 0)</td>
+<td></td>
+<td>Maps the offset-0 ABI layout at flat base 0x08000000 as <code>AARCH64:LE:64:v8A</code>; LZ4 block segments are decompressed into the loaded image and SHA-256 flags are verified against the header hashes. Requires non-zero compressed sizes, disjoint file/memory ranges, and refuses zbic/zstd (flag bit 7) or non-zero text memory offsets. Added after the baseline; fixture <code>fixtures/nso/hello.nso</code> (hand-built), decompressed text decodes with <code>llvm-mc --disassemble --triple=aarch64-unknown-none-elf</code> to <code>mov w0, #42; ret</code></td>
+</tr>
+<tr>
+<td>CGC (DARPA Cyber Grand Challenge) (<code>formats/cgc.rs</code>)</td>
+<td><code>\x7fCGC</code> ELF32 little-endian header</td>
+<td>yes</td>
+<td>one section per <code>PT_LOAD</code> (<code>.text</code>/<code>.data</code>/<code>.rodata</code>)</td>
+<td>entry function only</td>
+<td></td>
+<td></td>
+<td>yes (<code>e_entry</code>)</td>
+<td></td>
+<td>Validates ELF class/data, <code>ET_EXEC</code>, <code>EM_386</code>, program header table bounds, <code>p_filesz &lt;= p_memsz</code>, file/32-bit memory bounds, and that <code>e_entry</code> lies in an executable <code>PT_LOAD</code>. Loads as <code>x86:LE:32:default</code>. Added after the baseline; fixture <code>fixtures/cgc/hello.cgc</code> (hand-built), text bytes decode with <code>objdump -D -b binary -m i386</code> to <code>mov $0x2a,%eax; ret</code></td>
+</tr>
+<tr>
+<td>MCLF (MobiCore trustlet/driver) (<code>formats/mclf.rs</code>)</td>
+<td><code>MCLF</code>/<code>FLCM</code> magic, 0x48-byte header</td>
+<td>yes</td>
+<td><code>.text</code> (file offset 0 incl. header), <code>.data</code>, optional <code>.bss</code></td>
+<td>entry function only</td>
+<td></td>
+<td></td>
+<td>yes (<code>entry</code>, Thumb bit masked)</td>
+<td></td>
+<td>Little-endian <code>MCLF</code> / big-endian <code>FLCM</code> header: version &gt;= 0x20001, text/data file span within the file, 32-bit range checks, and entry inside <code>.text</code>; a set bit 0 marks the entry low-bit/Thumb mode. Loads as <code>ARM:LE:32:v7</code> / <code>ARM:BE:32:v7</code>. Added after the baseline; fixture <code>fixtures/mclf/hello.mclf</code> (hand-built), Thumb bytes decode with <code>llvm-mc --disassemble --triple=thumbv7-none-eabi</code> to <code>movs r0, #42; bx lr</code></td>
+</tr>
+<tr>
+<td>GBA ROM (Game Boy Advance) (<code>formats/gba.rs</code>)</td>
+<td>156-byte Nintendo logo at 0x04, 0xC0-byte header</td>
+<td>yes</td>
+<td>one <code>.text</code> section covering the ROM at 0x08000000</td>
+<td>entry function only</td>
+<td></td>
+<td></td>
+<td>yes (image start 0x08000000)</td>
+<td></td>
+<td>Requires the Nintendo logo and the fixed 0x96 byte at 0xB2, and at least one byte beyond the header; maps the whole ROM as RX. Loads as <code>ARM:LE:32:v4t</code>. Added after the baseline; fixture <code>fixtures/gba/hello.gba</code> (hand-built), entry branch and code decode with <code>llvm-mc --disassemble --triple=armv4t-none-eabi</code> to <code>b #184; mov r0, #42; bx lr</code></td>
+</tr>
+<tr>
+<td>GB ROM (Nintendo Game Boy) (<code>formats/gb.rs</code>)</td>
+<td>48-byte Nintendo logo at 0x104, 0x150-byte header area</td>
+<td>yes</td>
+<td>one <code>.text</code> section covering the ROM at address 0</td>
+<td>entry function only</td>
+<td></td>
+<td></td>
+<td>yes (fixed entry 0x100)</td>
+<td></td>
+<td>Requires the Nintendo logo and at least 0x150 bytes; maps the whole cartridge as RX and loads as <code>SM83:LE:16:default</code>. Added after the baseline; fixture <code>fixtures/gb/hello.gb</code> (hand-built), entry bytes decode with <code>objdump -D -b binary -m z80</code> to <code>ld a,0x2a; ret</code> (<code>3e 2a c9</code>, shared SM83 encodings)</td>
+</tr>
+<tr>
+<td>NES ROM (iNES / NROM) (<code>formats/nes.rs</code>)</td>
+<td><code>NES\x1a</code> magic, 16-byte iNES header</td>
+<td>yes</td>
+<td><code>.prg0</code>/<code>.prg1</code> or <code>.prg</code>, optional <code>.chr</code>, optional <code>.trainer</code></td>
+<td>entry function only</td>
+<td></td>
+<td></td>
+<td>yes (reset vector)</td>
+<td></td>
+<td>Mapper 0 (NROM) only: 1 or 2 PRG banks, 0 or 1 CHR banks; 16 KiB PRG maps at 0x8000 and mirrors at 0xC000, 32 KiB maps at 0x8000, CHR at 0x0000, trainer at 0x7000; the reset vector at the end of PRG must be 0x8000..0xFFFF. Other mappers are refused by number (<code>UnsupportedFormat</code>). Loads as <code>6502:LE:16:default</code>. Added after the baseline; fixture <code>fixtures/nes/hello.nes</code> (hand-built) with <code>lda #$2a; rts</code> at PRG offset 0 and reset vector 0x8000 (6502 opcode table)</td>
+</tr>
+<tr>
+<td>Pebble app (<code>formats/pebble.rs</code>)</td>
+<td><code>PBLAPP\0\0</code> magic, 0x80-byte process-info header prefix</td>
+<td>yes</td>
+<td>one <code>.text</code> section covering <code>app_size</code> bytes at address 0</td>
+<td>entry function only</td>
+<td></td>
+<td></td>
+<td>yes (<code>offset</code> at 0x10, Thumb-marked)</td>
+<td></td>
+<td>Requires <code>app_size</code> 0x80..=file length and the entry offset after the header inside the image; trailing relocation bytes past <code>app_size</code> are ignored. Loads as <code>ARM:LE:32:v7</code> with the entry marked low-bit/Thumb mode. Resource packs are not detected. Added after the baseline; fixture <code>fixtures/pebble/hello.pbapp</code> (hand-built), Thumb bytes decode with <code>llvm-mc --disassemble --triple=thumbv7-none-eabi</code> to <code>movs r0, #42; bx lr</code></td>
+</tr>
+<tr>
+<td>AVR ROM (<code>formats/avr.rs</code>)</td>
+<td>four leading <code>RJMP</code>/<code>JMP</code> interrupt vectors with in-image targets, at least 32 bytes</td>
+<td>yes</td>
+<td>one <code>.text</code> section covering the image at address 0</td>
+<td>entry function only</td>
+<td></td>
+<td></td>
+<td>yes (reset vector target)</td>
+<td></td>
+<td>Detection requires the first four vectors to decode as RJMP (2-byte) or JMP (4-byte) jumps with even, in-image targets; the first vector's byte target is the entry. Maps the whole image at 0 as RX and loads as <code>avr8:LE:16:default</code> (gcc compiler spec). Added after the baseline; fixture <code>fixtures/avr/hello.avr</code> (hand-built), vectors/code decode with <code>llvm-mc --disassemble --triple=avr -mcpu=atmega328p</code> to <code>rjmp</code> targets and <code>ldi r16, 42; ret</code></td>
+</tr>
+<tr>
+<td>BIOS (real-mode Intel) (<code>formats/bios.rs</code>)</td>
+<td>reset-vector heuristic: &gt;64 KiB image, first byte not <code>0xcf</code>/<code>0x7f</code>/<code>MZ</code>/<code>dex</code>, offset 0xFFF0 in the last 64 KiB is <code>EA</code> with an <code>F000</code> segment or <code>E9</code></td>
+<td>yes</td>
+<td><code>.text</code> (last 64 KiB at 0xF0000), optional <code>.bios_e000</code> (preceding 64 KiB at 0xE0000)</td>
+<td>entry function only</td>
+<td></td>
+<td></td>
+<td>yes (linear reset vector 0xFFFF0)</td>
+<td></td>
+<td>Maps the final 64 KiB at 0xF0000 and, for images &gt;= 128 KiB, the preceding 64 KiB at 0xE0000; earlier bytes are ignored. Loads as <code>x86:LE:16:Real Mode</code>. Added after the baseline; fixture <code>fixtures/bios/hello.bios</code> (hand-built, 64 KiB), reset bytes decode with <code>objdump -D -b binary -m i8086</code> to <code>ljmp $0xf000,$0xe05b</code></td>
+</tr>
+<tr>
+<td>GNS1 (<code>formats/ftab.rs</code>)</td>
+<td>leading 12-byte segment table: first entry is text in a known baseband region, offset &gt;= 0x64, terminated/zero-padded table</td>
+<td>with an explicit language; without one, <code>LoadSpecNotFound</code></td>
+<td>one section per segment (<code>region_a_text_N</code>, <code>region_b_data_N</code>, ...)</td>
+<td>entry function only</td>
+<td></td>
+<td></td>
+<td>yes (lowest region-A text segment, else region B)</td>
+<td></td>
+<td>Segments map at <code>translate_vaddr(paddr)</code> (region A: <code>0x10000000 + paddr &amp; 0xffffff</code>; region B: <code>paddr</code>), text RX and data RW, with file offsets from <code>base + offset</code>; table entries and bounds are validated. Fixture <code>fixtures/gns1/hello.gns1</code> (hand-built) with a region-A text at 0x10000000 and region-B data at 0x15000100</td>
+</tr>
+<tr>
+<td>FTAB (<code>formats/ftab.rs</code>)</td>
+<td><code>rkosftab</code> at 0x20, entry count at 0x28, 16-byte entries at 0x30</td>
+<td>with an explicit language; without one, <code>LoadSpecNotFound</code></td>
+<td><code>.ftab_header</code>, <code>.ftab_entries</code>, <code>.ftab_&lt;tag&gt;_N</code> entry chunks, embedded GNS1 segment sections, optional <code>.bss</code>-less</td>
+<td>entry function when a GNS1 entry exists</td>
+<td></td>
+<td></td>
+<td>yes (embedded GNS1 lowest region text)</td>
+<td></td>
+<td>Validates entry count 1..4096, reserved zero words, printable tags, entry file ranges; maps each entry chunk at its file offset (known code tags <code>illb</code>/<code>rkos</code>/<code>rkol</code>/<code>l1cs</code>/<code>cdpd</code>/<code>cdpu</code>/<code>sbd1</code>/<code>cdph</code>/<code>pmfw</code>/<code>apmu</code> RX), and when a <code>GNS1</code> entry is present parses its segment table and maps those segments at translated VAs. Fixture <code>fixtures/ftab/hello.ftab</code> (hand-built) with <code>rkos</code> and embedded GNS1</td>
+</tr>
+<tr>
+<td>MBN (<code>formats/mbn.rs</code>)</td>
+<td>40-byte legacy v3 header: <code>image_id</code> 1..=0x40, version 3, load address &gt;= 0x100, <code>image_size</code> = code + signature + certificate, signature/certificate pointers derived from load + code, payload inside the file and 32-bit address space</td>
+<td>with an explicit language; without one, <code>LoadSpecNotFound</code></td>
+<td><code>.text</code> (RX), optional <code>.signature</code> (R), optional <code>.cert</code> (R)</td>
+<td>entry function only</td>
+<td></td>
+<td></td>
+<td>yes (load address)</td>
+<td></td>
+<td>Maps the code at <code>image_dest</code>, then the signature and certificate chain; only legacy version 3 is claimed (versions 5/6 and ELF hash-segment MBNs are not read). Added after the baseline; fixture <code>fixtures/mbn/hello.mbn</code> (hand-built, 52 bytes), code bytes decode with <code>llvm-mc --disassemble --triple=thumbv7-none-eabi</code> to <code>movs r0, #42; bx lr</code></td>
+</tr>
+<tr>
+<td>MDT (<code>formats/mdt.rs</code>)</td>
+<td>ELF32 layout descriptor: first program header has Qualcomm layout type (7 &lt;&lt; 24) in <code>p_flags</code>, valid 32-byte program-header table, <code>p_filesz &lt;= p_memsz</code>, 32-bit virtual bounds</td>
+<td>yes; architecture from the ELF opinion for <code>e_machine</code>/<code>e_flags</code></td>
+<td>one section per program header part named <code>&lt;base&gt;.bNN</code> at <code>p_vaddr</code>; file bytes from an embedded segment or sibling <code>&lt;base&gt;.bNN</code>, virtual tail from <code>p_memsz - p_filesz</code></td>
 <td></td>
 <td></td>
 <td></td>
+<td>yes (ELF <code>e_entry</code> translated from <code>p_paddr</code> to <code>p_vaddr</code> through the matching <code>PT_LOAD</code>)</td>
 <td></td>
-<td></td>
-<td></td>
-<td></td>
+<td>Non-split descriptors embed parts at <code>p_offset</code>; split descriptors read <code>&lt;base&gt;.bNN</code> next to the loader path (missing/unreadable/wrong-size parts fail closed with <code>MissingCompanionFile</code>/<code>MalformedHeader</code>). Permissions come from the low <code>p_flags</code> bits. Added after the baseline; split fixture <code>fixtures/mdt/hello.mdt</code> + <code>hello.b00</code>/<code>hello.b01</code> (hand-built), <code>hello.b00</code> ARM bytes decode with <code>llvm-mc --disassemble --triple=armv7-none-eabi</code> to <code>mov r0, #42; bx lr</code></td>
 </tr>
 <tr>
 <td>NE (Win16/OS2)</td>
@@ -1998,15 +2194,15 @@ relocations into <code>RelocationsDb</code>, <strong>Imp</strong> imports/export
 </tr>
 <tr>
 <td>Unix a.out (<code>formats/aout.rs</code>)</td>
-<td>OMAGIC/NMAGIC/ZMAGIC, LE or BE</td>
-<td><strong>no</strong>: header parsed, then <code>LoadSpecNotFound</code></td>
+<td><code>a_info</code> low 16 bits OMAGIC/NMAGIC/ZMAGIC, Linux machine id <code>M_386</code>/<code>M_68010</code>/<code>M_68020</code>/<code>M_SPARC</code></td>
+<td>yes</td>
+<td><code>.text</code>, <code>.data</code>, <code>.bss</code></td>
 <td></td>
 <td></td>
 <td></td>
+<td>yes (<code>a_entry</code>, must lie in text)</td>
 <td></td>
-<td></td>
-<td></td>
-<td></td>
+<td>32-bit Linux layout: text file offset 32 (ZMAGIC 1024); <code>.data</code> follows text in the file and is aligned to the segment size for NMAGIC/ZMAGIC (1024 for x86/68000, 4096 for SPARC); <code>.bss</code> after data. Machine IDs map to <code>x86:LE:32:default</code>, <code>68000:BE:32:default</code>, <code>sparc:BE:32:default</code> with matching byte order; unknown machine IDs are <code>LoadSpecNotFound</code>. OMAGIC text is writable. Added after the baseline; fixture <code>fixtures/aout/hello.out</code> (hand-built i386 OMAGIC), text bytes decode with <code>objdump -D -b binary -m i386</code> to <code>mov $0x2a,%eax; ret</code></td>
 </tr>
 <tr>
 <td>ELF core dump</td>
@@ -2168,7 +2364,13 @@ first within a rank.</p>
 <li><strong>MZ (16-bit real mode x86) and a.out.</strong> Parsed already; need a load spec
    per header (<code>x86:LE:16:Real Mode</code>; a.out machine id to x86/68k/SPARC) and a
    check that 16-bit segmented lifting produces usable output before it is
-   offered.</li>
+   offered. <strong>MZ done</strong>: loads at load segment 0x1000 as
+   <code>x86:LE:16:Real Mode</code>, entry from <code>e_ip</code> (<code>e_cs</code> must be 0), relocation-table words get
+   the load segment added and recorded; <code>e_minalloc</code>/<code>e_maxalloc</code> remain
+   unmapped. <strong>a.out done</strong>: 32-bit Linux machine IDs map <code>M_386</code> /
+   <code>M_68010</code> / <code>M_68020</code> / <code>M_SPARC</code> to x86 / 68000 / SPARC, with OMAGIC/
+   NMAGIC/ZMAGIC file offsets and data alignment; unknown machine IDs stay
+   <code>LoadSpecNotFound</code>.</li>
 <li><strong>Identify-only, typed refusal.</strong> WebAssembly (no SLEIGH spec, so no lifting
    path), JVM <code>.class</code> and Android DEX (JVM and Dalvik specs ship, but their
    constant-pool operations need a loader-provided pool the SLEIGH runtime does
@@ -2177,6 +2379,64 @@ first within a rank.</p>
    the file is instead of "unknown binary format". Lifting is a separate
    project for each and is not implied. <strong>Done</strong> for WebAssembly, JVM and
    DEX (#1575); .NET IL-only assemblies still load as their x86 stub.</li>
+<li><strong>PSX EXE.</strong> A <code>PS-X EXE</code> magic and a 0x800-byte header are enough to map
+   one <code>.text</code> at <code>T_ADDR</code> as <code>MIPS:LE:32:default</code> and seed the <code>PC0</code> entry;
+   the header's register fields are BIOS state, not image bytes. <strong>Done</strong>
+   (<code>fixtures/psxexe/hello.psx</code>).</li>
+<li><strong>DOL.</strong> The 0x100-byte big-endian header has no magic, but a shaped
+   non-empty text section, a non-zero entry inside text, and in-file/32-bit
+   section bounds are enough to map <code>text_0..6</code>/<code>data_0..10</code>/optional <code>.bss</code>
+   and load <code>PowerPC:BE:32:default</code>. <strong>Done</strong> (<code>fixtures/dol/hello.dol</code>).</li>
+<li><strong>NRO.</strong> The <code>NRO0</code> magic at 0x10 and the 0x80-byte header describe text,
+    rodata, data and BSS offsets; the ABI entry at image base + 0 is the branch
+    at offset 0 in the libnx/switch-tools text-offset-0 layout. <strong>Done</strong> as
+    <code>AARCH64:LE:64:v8A</code> at flat base 0x08000000 (<code>fixtures/nro/hello.nro</code>).</li>
+<li><strong>CGC.</strong> The magic is ELF's with <code>\x7fCGC</code>; the 32-bit little-endian ELF
+    header and <code>PT_LOAD</code> program headers map as <code>x86:LE:32:default</code> with the
+    entry in an executable segment. <strong>Done</strong> (<code>fixtures/cgc/hello.cgc</code>).</li>
+<li><strong>MCLF.</strong> The <code>MCLF</code>/<code>FLCM</code> header maps text from file offset 0 (header
+    included) at <code>text_va</code>, data after it at <code>data_va</code>, and unbacked BSS after
+    data; the entry (bit 0 = Thumb) must lie in text. <strong>Done</strong> as ARM v7 LE/BE
+    (<code>fixtures/mclf/hello.mclf</code>).</li>
+<li><strong>GBA ROM.</strong> The 156-byte Nintendo logo at 0x04 and 0xC0-byte header map
+    the whole cartridge at 0x08000000 as one RX section, with entry at the
+    image start and <code>ARM:LE:32:v4t</code>. <strong>Done</strong> (<code>fixtures/gba/hello.gba</code>).</li>
+<li><strong>Game Boy ROM.</strong> The 48-byte Nintendo logo at 0x104 and 0x150-byte header
+    area map the whole cartridge at address 0 as one RX section with entry
+    0x100 and <code>SM83:LE:16:default</code>. <strong>Done</strong> (<code>fixtures/gb/hello.gb</code>).</li>
+<li><strong>NSO.</strong> The <code>NSO0</code> header describes text/rodata/data file and memory
+    offsets with optional LZ4 compression and SHA-256 hashes; the offset-0 ABI
+    layout maps at flat base 0x08000000 as <code>AARCH64:LE:64:v8A</code>, refusing
+    zbic/zstd. <strong>Done</strong> (<code>fixtures/nso/hello.nso</code>).</li>
+<li><strong>NES ROM (NROM).</strong> The <code>NES\x1a</code> header maps 1–2 PRG banks at
+    0x8000/0xC000, CHR at 0x0000 and an optional trainer at 0x7000; the reset
+    vector is the entry and loads as <code>6502:LE:16:default</code>. Mapper 0 only;
+    other mappers fail closed by number. <strong>Done</strong> (<code>fixtures/nes/hello.nes</code>).</li>
+<li><strong>Pebble app.</strong> The <code>PBLAPP\0\0</code> process header's <code>app_size</code> and entry
+    offset map the image at address 0; the entry is marked low-bit/Thumb on
+    <code>ARM:LE:32:v7</code>. Resource packs are not detected. <strong>Done</strong>
+    (<code>fixtures/pebble/hello.pbapp</code>).</li>
+<li><strong>AVR ROM.</strong> The first four RJMP/JMP interrupt vectors must have in-image
+    targets; the reset target is the entry, the image maps at address 0 and
+    loads as <code>avr8:LE:16:default</code>. <strong>Done</strong> (<code>fixtures/avr/hello.avr</code>).</li>
+<li><strong>BIOS.</strong> A reset vector at offset 0xFFF0 of the last 64 KiB (<code>EA</code> to an
+    <code>F000</code> segment or <code>E9</code>) identifies a real-mode BIOS image; the final
+    64 KiB maps at 0xF0000 (with 0xE0000 for a preceding chunk) and loads as
+    <code>x86:LE:16:Real Mode</code>. <strong>Done</strong> (<code>fixtures/bios/hello.bios</code>).</li>
+<li><strong>GNS1 and FTAB.</strong> A GNS1 segment table maps text/data segments at
+    translated region A/B addresses; an FTAB container maps its entries and
+    the embedded GNS1 image. Both require an explicit <code>--language</code>. <strong>Done</strong>
+    (<code>fixtures/gns1/hello.gns1</code>, <code>fixtures/ftab/hello.ftab</code>).</li>
+<li><strong>MBN.</strong> A legacy version 3 Qualcomm MBN header (40 bytes) maps <code>.text</code>
+    at the load address, then the signature and certificate chain, with the
+    pointers and sizes cross-checked. It requires an explicit <code>--language</code>.
+    <strong>Done</strong> (<code>fixtures/mbn/hello.mbn</code>).</li>
+<li><strong>MDT.</strong> An ELF32 Qualcomm layout descriptor maps each program header's
+    part at <code>p_vaddr</code>; parts are embedded at <code>p_offset</code> for a non-split image
+    or read from sibling <code>&lt;base&gt;.bNN</code> files (<code>MissingCompanionFile</code> when
+    absent) for a split image, and the ELF entry is translated from <code>p_paddr</code>
+    to <code>p_vaddr</code>. <strong>Done</strong> (<code>fixtures/mdt/hello.mdt</code>, <code>hello.b00</code>,
+    <code>hello.b01</code>).</li>
 </ol>
 <p>Measured on real files (2026-12-02, see the support matrix), the inputs still
 not read, most frequent first: dyld shared caches; PLT stubs on non-x86 ELF
