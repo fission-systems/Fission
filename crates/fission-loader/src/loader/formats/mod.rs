@@ -1,4 +1,5 @@
 pub mod aout;
+pub mod avr;
 pub mod cgc;
 pub mod dex;
 pub mod dol;
