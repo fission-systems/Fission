@@ -1448,6 +1448,119 @@ fn arm32_pair_return_fixture(r0_value: i64, r1_value: i64) -> PcodeFunction {
     }
 }
 
+#[test]
+fn arm32_mixed_return_widths_does_not_compose_a_64bit_pair() {
+    let r0 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x20,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let r1 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x24,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let lr = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x58,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let cond = Varnode {
+        space_id: UNIQUE_SPACE_ID,
+        offset: 0x100,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x2000,
+                successors: vec![1, 2],
+                ops: vec![
+                    PcodeOp {
+                        seq_num: 0,
+                        opcode: PcodeOpcode::IntSLess,
+                        address: 0x2000,
+                        output: Some(cond.clone()),
+                        inputs: vec![r0.clone(), Varnode::constant(0, 4)],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        seq_num: 1,
+                        opcode: PcodeOpcode::CBranch,
+                        address: 0x2000,
+                        output: None,
+                        inputs: vec![Varnode::constant(0x2020, 4), cond],
+                        asm_mnemonic: None,
+                    },
+                ],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x2010,
+                successors: Vec::new(),
+                ops: vec![PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x2010,
+                    output: None,
+                    inputs: vec![lr.clone()],
+                    asm_mnemonic: None,
+                }],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: 0x2020,
+                successors: Vec::new(),
+                ops: vec![
+                    PcodeOp {
+                        seq_num: 3,
+                        opcode: PcodeOpcode::Copy,
+                        address: 0x2020,
+                        output: Some(r1.clone()),
+                        inputs: vec![Varnode::constant(3, 4)],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        seq_num: 4,
+                        opcode: PcodeOpcode::IntAdd,
+                        address: 0x2024,
+                        output: Some(r0.clone()),
+                        inputs: vec![r0, r1],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        seq_num: 5,
+                        opcode: PcodeOpcode::Return,
+                        address: 0x2028,
+                        output: None,
+                        inputs: vec![lr],
+                        asm_mnemonic: None,
+                    },
+                ],
+            },
+        ],
+    };
+    for is_big_endian in [false, true] {
+        let options = arm32_pair_return_options(is_big_endian);
+        let code =
+            render_mlil_preview(&pcode, "mixed_width", 0x2000, &options).expect("preview render");
+        assert!(
+            !code.contains("<< 32"),
+            "a function with a 32-bit return path must not compose a 64-bit pair: {code}"
+        );
+        assert!(code.contains("return param_1 + 3;"), "{code}");
+    }
+}
+
 fn arm32_pair_return_options(is_big_endian: bool) -> MlilPreviewOptions {
     preview_options_with_cspec(MlilPreviewOptions {
         pe_x64_only: false,

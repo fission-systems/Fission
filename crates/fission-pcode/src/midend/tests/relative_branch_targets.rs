@@ -392,14 +392,16 @@ fn preview_dual_absolute_cmov_clamp_chain_keeps_hi_bound() {
     let src_le = uniq(0x7b600, 4);
     let src_ge = uniq(0x7b601, 4);
     let abs_after_cmovle = Varnode {
-        space_id: 3,
+        // Legacy numbering: space 0 is an address, not temporary space 3.
+        space_id: 0,
         offset: 0x4010,
         size: 8,
         is_constant: false,
         constant_val: 0,
     };
     let abs_after_cmovge = Varnode {
-        space_id: 3,
+        // Legacy numbering: space 0 is an address, not temporary space 3.
+        space_id: 0,
         offset: 0x4020,
         size: 8,
         is_constant: false,

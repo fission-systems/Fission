@@ -807,7 +807,7 @@ impl OsEnvironment for LinuxEnv {
                     userop_name,
                     inputs
                 );
-                emu.metrics.note_unhandled_userop(userop_name);
+                emu.note_unanswered_userop(userop_name);
             }
         }
         Ok(HleResult::Continue)

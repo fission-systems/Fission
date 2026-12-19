@@ -248,6 +248,7 @@ mod tests {
             direct_target: Some(0x1185),
             references: vec![sleigh_ref(0x1185)],
             pending_context_commits: Vec::new(),
+            deferred_call_prefix: false,
         }
     }
 

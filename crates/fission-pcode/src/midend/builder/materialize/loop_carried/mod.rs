@@ -363,6 +363,11 @@ impl<'a> PreviewBuilder<'a> {
                 if bidx == site.block_idx && op_idx == site.op_idx {
                     continue;
                 }
+                if self.pcode.blocks.get(bidx).is_some_and(|block| {
+                    self.op_is_inside_same_block_forward_cmov_body(block, op_idx)
+                }) {
+                    continue;
+                }
                 let (out_key, has_out) = {
                     let block = match self.pcode.blocks.get(bidx) {
                         Some(b) => b,

@@ -18,6 +18,10 @@ pub use provenance::{
     KnowledgeProvenance, KnowledgeRecord, KnowledgeStatus, LEGACY_FUNCTIONDB_SOURCE,
     LEGACY_TYPEDB_SOURCE,
 };
+pub use provenance::{
+    KNOWLEDGE_PROVENANCE_ENV, LEGACY_KNOWLEDGE_PROVENANCE_ENV, knowledge_provenance_enabled,
+    legacy_knowledge_provenance_enabled,
+};
 
 /// Environment variable selecting the installed/workspace FKB generation.
 pub const FKB_GENERATION_ENV: &str = "FISSION_FKB_GENERATION";
