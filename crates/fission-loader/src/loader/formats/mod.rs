@@ -9,6 +9,7 @@ pub mod gb;
 pub mod gba;
 pub mod hex;
 pub mod java_class;
+pub mod mbn;
 pub mod mclf;
 pub mod mz_ne;
 pub mod nes;

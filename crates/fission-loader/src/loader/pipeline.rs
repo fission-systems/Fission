@@ -1,8 +1,8 @@
 use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
     formats::{
-        aout, avr, bios, cgc, dex, dol, ftab, gb, gba, hex, java_class, mclf, mz_ne, nes, nro, nso,
-        omf, pebble, psxexe, te, uf2, wasm,
+        aout, avr, bios, cgc, dex, dol, ftab, gb, gba, hex, java_class, mbn, mclf, mz_ne, nes, nro,
+        nso, omf, pebble, psxexe, te, uf2, wasm,
     },
     macho, pe,
 };
@@ -44,6 +44,7 @@ pub enum DetectedFormat {
     Bios,
     Ftab,
     Gns1,
+    Mbn,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +205,7 @@ impl LoaderPipeline {
             DetectedFormat::Bios => bios::BiosLoader::parse(data, path),
             DetectedFormat::Ftab => ftab::FtabLoader::parse_with_language(data, path, language),
             DetectedFormat::Gns1 => ftab::Gns1Loader::parse_with_language(data, path, language),
+            DetectedFormat::Mbn => mbn::MbnLoader::parse_with_language(data, path, language),
         }
     }
 
@@ -307,6 +309,11 @@ impl LoaderPipeline {
         }
         if ftab::Gns1Loader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Gns1));
+        }
+        // MBN has no magic; its version-3 header shape is strict enough to run
+        // after the container magics and before the headerless DOL check.
+        if mbn::MbnLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Mbn));
         }
         // DOL has no magic; its shape check runs after the container magics
         // so an archive that happens to fill the header fields is not taken
