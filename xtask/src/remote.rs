@@ -895,7 +895,7 @@ mod tests {
 
     #[test]
     fn secret_file_names_are_recognized_and_templates_are_not() {
-        for secret in [
+        for name in [
             ".env",
             "crates/x/.env",
             ".env.local",
@@ -910,7 +910,7 @@ mod tests {
             "home/.netrc",
             "credentials.json",
         ] {
-            assert!(secret_file_name(secret).is_some(), "{secret}");
+            assert!(secret_file_name(name).is_some(), "{name}");
         }
         for fine in [
             ".env.example",
