@@ -444,6 +444,7 @@ fn try_alternative_structurings(
         DreamHierarchicalVirtualGotos,
         RegionIdentifier,
         Sailr,
+        Fcs,
     }
 
     let mut best_quality = baseline_quality;
@@ -734,6 +735,34 @@ fn try_alternative_structurings(
         );
     }
 
+    // FCS is a research candidate behind `FISSION_FCS=1` (off by default). It
+    // runs last, so under `FISSION_EXPERIMENTAL_STRUCTURING_FORCE=FCS` (with
+    // the oracle on) its body is the one taken whenever it emits; otherwise it
+    // must strictly win on quality like any other driver, with the post-layout
+    // check SAILR uses.
+    if fission_midend_structuring::fcs::host::fcs_driver_enabled() {
+        let c = fission_midend_structuring::fcs::host::preview_by_fcs(
+            ir.builder,
+            &fission_midend_structuring::fcs::host::HostConfig::default(),
+        )
+        .map(|candidate| {
+            candidate.map(|body| OfferedCandidate {
+                body,
+                hierarchical: false,
+            })
+        });
+        consider(
+            AlternativeDriver::Fcs,
+            "FCS",
+            c,
+            &mut best_quality,
+            &mut best_normalized,
+            &mut best_body,
+            true,
+            &mut winner,
+        );
+    }
+
     let (name, committed) = match winner {
         Some(AlternativeDriver::MatchFold) => (
             "match-fold",
@@ -777,6 +806,13 @@ fn try_alternative_structurings(
         Some(AlternativeDriver::Sailr) => (
             "SAILR",
             fission_midend_structuring::sailr_driver::structure_by_sailr(ir.builder),
+        ),
+        Some(AlternativeDriver::Fcs) => (
+            "FCS",
+            fission_midend_structuring::fcs::host::structure_by_fcs(
+                ir.builder,
+                &fission_midend_structuring::fcs::host::HostConfig::default(),
+            ),
         ),
         None => return baseline,
     };

@@ -38,6 +38,7 @@ pub mod collapse_shapes;
 pub mod collapse_structure;
 pub mod conditionals;
 pub mod driver_pure;
+pub mod fcs;
 pub mod graph;
 pub mod guarded_tail;
 pub mod guarded_tail_pure;

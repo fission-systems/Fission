@@ -37,7 +37,7 @@ type FxHashMap<K, V> = StdHashMap<K, V, rustc_hash::FxBuildHasher>;
 type FxHashSet<K> = StdHashSet<K, rustc_hash::FxBuildHasher>;
 
 #[derive(Clone)]
-struct MockVirtualGotoHost {
+pub(crate) struct MockVirtualGotoHost {
     options: MlilPreviewOptions,
     work_counter: std::rc::Rc<std::cell::Cell<u64>>,
     resource_usage: std::rc::Rc<ResourceUsage>,
@@ -61,7 +61,11 @@ struct MockVirtualGotoHost {
 }
 
 impl MockVirtualGotoHost {
-    fn new(
+    pub(crate) fn replace_terminator(&mut self, block: usize, terminator: LoweredTerminator) {
+        self.terminators[block] = terminator;
+    }
+
+    pub(crate) fn new(
         successors: Vec<Vec<usize>>,
         block_addrs: Vec<u64>,
         stmts: Vec<Vec<PreHirStmt>>,
@@ -587,7 +591,7 @@ impl StructuringHost for MockVirtualGotoHost {
     }
 }
 
-fn assign_const(var: &str, value: i64) -> PreHirStmt {
+pub(crate) fn assign_const(var: &str, value: i64) -> PreHirStmt {
     PreHirStmt::Assign {
         origin: Default::default(),
         lhs: PreHirLValue::Var(var.to_string()),
