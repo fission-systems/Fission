@@ -47,6 +47,49 @@ impl Default for SymbolicAddressPolicy {
     }
 }
 
+/// What a run does when it reaches a userop (`CALLOTHER`) that no environment
+/// answers.
+///
+/// An unanswered userop has no modeled meaning here, so any value it "returns"
+/// is invented. [`Self::Fail`], the default, is the only policy that never lets
+/// such a value reach guest state; [`Self::ContinueAsZero`] is the historical
+/// behaviour and is kept only for a caller that reads
+/// `metrics.unhandled_userops` itself and must run past the first miss (the
+/// DIR harness, which attributes every later effect to it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnansweredUseropPolicy {
+    /// Count the userop in `metrics.unhandled_userops`, run it as a no-op and
+    /// write `0` to its output. The run goes on with a value nothing answered.
+    ContinueAsZero,
+    /// Stop the instruction with [`UnansweredUserop`] before any value is
+    /// written. The error is not a [`GuestTrap`]: a trap is something the
+    /// guest did, this is something the emulator cannot say.
+    #[default]
+    Fail,
+}
+
+/// Why a userop counted as unanswered.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum UnansweredUseropCause {
+    /// No environment (processor, OS or vector layer) has a handler for it.
+    #[error("no handler")]
+    NoHandler,
+    /// A handler exists and failed, so its answer is not known.
+    #[error("handler failed: {0}")]
+    HandlerFailed(String),
+}
+
+/// A userop the emulator could not answer, reported instead of a made-up
+/// value. Distinct from [`GuestTrap`]: consumers must classify this as
+/// unsupported semantics, never as evidence of guest behaviour.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unanswered userop `{name}` at {pc:#x}: {cause}")]
+pub struct UnansweredUserop {
+    pub pc: u64,
+    pub name: String,
+    pub cause: UnansweredUseropCause,
+}
+
 /// Aggregate cap on bytes marked as taint sources across an emulator run.
 pub const MAX_TAINT_MARKED_BYTES: u64 = 4 << 20;
 
@@ -267,6 +310,12 @@ pub struct Emulator {
 
     /// Policy for LOAD/STORE whose address varnode is symbolic.
     pub(crate) symbolic_address_policy: SymbolicAddressPolicy,
+
+    /// What to do when a userop is reached that nothing answers.
+    pub(crate) unanswered_userop_policy: UnansweredUseropPolicy,
+    /// The userop the dispatch in progress could not answer, set by
+    /// [`Self::note_unanswered_userop`] and consumed by the dispatcher.
+    pub(crate) pending_unanswered_userop: Option<(String, UnansweredUseropCause)>,
 
     /// Model values installed for a concolic replay, keyed by the guest
     /// destination address of a symbolic input byte. Applied when an OS read
@@ -539,6 +588,13 @@ pub(crate) struct TaintOpSnapshot {
     loaded_bytes: Vec<Option<u32>>,
 }
 
+impl TaintOpSnapshot {
+    /// Whether any input past the first (for `CALLOTHER`, the userop id) carried taint.
+    pub(crate) fn any_argument_tainted(&self) -> bool {
+        self.inputs.iter().skip(1).any(|bytes| !bytes.is_empty())
+    }
+}
+
 impl Emulator {
     /// Construct an emulator for the given binary.
     ///
@@ -738,6 +794,8 @@ impl Emulator {
             vfs: crate::os::vfs::SimVFS::new(),
             solver: fission_solver::Solver::new(),
             symbolic_address_policy: SymbolicAddressPolicy::default(),
+            unanswered_userop_policy: UnansweredUseropPolicy::default(),
+            pending_unanswered_userop: None,
             symbolic_input_overrides: BTreeMap::new(),
             block_cache: crate::block_cache::BlockCache::new(),
             single_step: false,
@@ -1296,6 +1354,54 @@ impl Emulator {
 
     pub fn symbolic_address_policy(&self) -> SymbolicAddressPolicy {
         self.symbolic_address_policy
+    }
+
+    /// Set what happens when a userop is reached that no environment
+    /// answers. See [`UnansweredUseropPolicy`].
+    pub fn set_unanswered_userop_policy(&mut self, policy: UnansweredUseropPolicy) {
+        self.unanswered_userop_policy = policy;
+    }
+
+    pub fn unanswered_userop_policy(&self) -> UnansweredUseropPolicy {
+        self.unanswered_userop_policy
+    }
+
+    /// Record that `name` has no answer. Every site that used to count a
+    /// userop in `metrics.unhandled_userops` goes through here, so the metric
+    /// and the policy decision cannot drift apart.
+    pub fn note_unanswered_userop(&mut self, name: &str) {
+        self.note_unanswered_userop_cause(name, UnansweredUseropCause::NoHandler);
+    }
+
+    pub(crate) fn note_unanswered_userop_cause(
+        &mut self,
+        name: &str,
+        cause: UnansweredUseropCause,
+    ) {
+        let counted = match &cause {
+            UnansweredUseropCause::NoHandler => name.to_string(),
+            UnansweredUseropCause::HandlerFailed(_) => format!("{name} (dispatch error)"),
+        };
+        self.metrics.note_unhandled_userop(&counted);
+        self.pending_unanswered_userop = Some((name.to_string(), cause));
+    }
+
+    /// Consume the pending unanswered userop. Under
+    /// [`UnansweredUseropPolicy::Fail`] it is an error, raised before the
+    /// caller writes any output; otherwise it only clears the flag.
+    pub(crate) fn settle_unanswered_userop(&mut self) -> anyhow::Result<()> {
+        let Some((name, cause)) = self.pending_unanswered_userop.take() else {
+            return Ok(());
+        };
+        if self.unanswered_userop_policy == UnansweredUseropPolicy::Fail {
+            return Err(UnansweredUserop {
+                pc: self.current_instruction_pc(),
+                name,
+                cause,
+            }
+            .into());
+        }
+        Ok(())
     }
 
     pub(crate) fn symbolic_address_limit(&self) -> Option<usize> {

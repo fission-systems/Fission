@@ -1,5 +1,7 @@
 //! Sequential workspace microbenchmark runner. No additional dependencies.
 
+mod compare;
+
 use crate::json::{self, Json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -11,6 +13,11 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub const USAGE: &str = "\
 cargo xtask bench [--list] [-p PACKAGE]... [--profile PROFILE]
                  [--repeat N] [--jobs N] [--out DIR]
+cargo xtask bench validate DIR
+cargo xtask bench diff BASE HEAD [--threshold PERCENT]
+cargo xtask bench gate BASE HEAD [--threshold PERCENT]
+cargo xtask bench history DIR...
+cargo xtask bench report DIR
 
 Default: all workspace bench targets, quick-release profile, one repetition,
 two Cargo build jobs. Targets run sequentially. --list only discovers targets.
@@ -769,5 +776,27 @@ smoke: ok";
         assert!(csv.contains("\"a,\"\"b\"\"\""));
         assert!(csv.contains("median_ns,2"));
         assert!(!csv.contains("p95_ns"));
+    }
+}
+
+pub fn dispatch(args: &[String]) -> ExitCode {
+    if matches!(
+        args.first().map(String::as_str),
+        Some("validate" | "diff" | "gate" | "history" | "report")
+    ) {
+        return match compare::command(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("benchmark report: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    match Options::parse(args) {
+        Ok(options) => run(&options),
+        Err(message) => {
+            eprintln!("error: {message}\n\n{USAGE}");
+            ExitCode::from(2)
+        }
     }
 }

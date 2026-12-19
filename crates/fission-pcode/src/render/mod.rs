@@ -80,11 +80,11 @@ pub(crate) use printer::{
     print_expr, print_hir_function, print_hir_function_with_global_names,
     print_hir_function_with_profile, print_stmt, print_type, type_byte_size,
 };
-pub(crate) use variables::recovered_variables_with_instruction_addresses;
 pub use variables::{
     RecoveredTypeEvidence, RecoveredTypeField, RecoveredTypeShape, RecoveredVariable,
     recovered_variables,
 };
+pub(crate) use variables::{recovered_return_type, recovered_variables_with_instruction_addresses};
 
 pub(crate) use lang::for_each_expr_in_function;
 pub use layered::PrintedGlobal;

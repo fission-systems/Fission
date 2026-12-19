@@ -1,4 +1,4 @@
-# ADR 0033 — Verify core algorithms against versioned Lean specifications
+# ADR 0034 — Verify core algorithms against versioned Lean specifications
 
 **Status** Proposed (FVI-01, design only)
 

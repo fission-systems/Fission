@@ -681,6 +681,7 @@ version = "1.2.0"
 dependencies = [
  "anyhow",
  "fission-core",
+ "fission-cspec",
  "fission-decompiler",
  "fission-emulator",
  "fission-loader",
@@ -688,10 +689,12 @@ dependencies = [
  "fission-midend-prehir",
  "fission-pcode-ir",
  "fission-sleigh",
+ "fission-sleigh-specs",
  "fission-solver",
  "fission-static",
  "fission-util",
  "rustc-hash",
+ "serde",
  "serde_json",
  "thiserror",
  "tracing",
@@ -724,6 +727,7 @@ version = "1.2.0"
 dependencies = [
  "anyhow",
  "bincode",
+ "fission-core",
  "fission-cspec",
  "fission-loader",
  "fission-pcode-ir",
@@ -731,6 +735,7 @@ dependencies = [
  "fission-sleigh-specs",
  "fission-solver",
  "fission-ttd",
+ "fission-util",
  "libc",
  "serde",
  "serde_json",
@@ -808,6 +813,7 @@ dependencies = [
  "anyhow",
  "libc",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

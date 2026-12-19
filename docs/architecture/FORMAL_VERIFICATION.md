@@ -1,6 +1,6 @@
 # Fission Formal verification policy and delivery plan
 
-Proposed by [ADR 0033](../adr/0033-formal-verification-of-core-algorithms.md).
+Proposed by [ADR 0034](../adr/0034-formal-verification-of-core-algorithms.md).
 FVI-01 defines review requirements. The modules, commands, registry and
 gates below are future work. To reproduce the existing experiments, use
 `formal/README.md` and the [M0](../proposals/2026-12-02-lean-proof-obligations-m0.md)
