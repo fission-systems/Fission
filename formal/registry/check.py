@@ -15,28 +15,42 @@ CRITERIA = ("registered", "specified", "proven", "conformance_tested",
             "refined", "implementation_verified")
 
 
+def proof_status(t):
+    if t["theorems"]:
+        return "passed"
+    return "unsupported" if t["id"] == PREFIX + "dag.opaque" else "not_run"
+
+
+def maturity(proof, reasons, tested):
+    if reasons or proof != "passed":
+        return 0
+    return 3 if tested else 2
+
+
 def target_status(t, reasons, attempt):
-    key = t["id"]
-    supported = key != PREFIX + "dag.opaque"
-    proof = "passed" if t["theorems"] else ("not_run" if supported else "unsupported")
+    proof = proof_status(t)
     status = attempt["status"] if t["test_ids"] else "not_run"
-    tested = bool(t["test_ids"]) and status == "passed" and not attempt["stale"]
-    level = 0 if reasons or proof != "passed" else (3 if tested else 2)
+    stale = bool(t["test_ids"]) and attempt["stale"]
+    level = maturity(proof, reasons, status == "passed" and not stale)
     return dict(**t, verification_level=f"F{level}", proof_status=proof,
-                        conformance_status=status,
-                        conformance_stale=bool(t["test_ids"]) and attempt["stale"],
-                        implementation_link="tested" if level == 3 else "none",
-                        stale=bool(reasons), stale_inputs=reasons)
+                conformance_status=status, conformance_stale=stale,
+                implementation_link="tested" if level == 3 else "none",
+                stale=bool(reasons), stale_inputs=reasons)
 
 
-def classify(targets, expected, current, attempt):
-    """Levels are outputs only. Consumers inherit stale evidence in dependency order."""
+def shared_changes(expected, current, targets):
     require(expected.keys() == current.keys(), "unknown review fields")
     require(expected["targets"].keys() == targets.keys(), "missing or extra reviewed IDs")
     names = current["theorems"]
     require(expected["theorems"].keys() == names.keys(), "unreviewed theorem binding")
-    shared = [k for k in current if k not in ("targets", "theorems")
-              and scalar.canonical(expected[k]) != scalar.canonical(current[k])]
+    return [k for k in current if k not in ("targets", "theorems")
+            and scalar.canonical(expected[k]) != scalar.canonical(current[k])]
+
+
+def classify(targets, expected, current, attempt):
+    """Consumers inherit stale evidence in dependency order."""
+    shared = shared_changes(expected, current, targets)
+    names = current["theorems"]
     results = {}
     for key in ordered(targets):
         t = targets[key]
@@ -60,26 +74,40 @@ def coverage(results):
     return metrics, missing
 
 
+def validate_base(base):
+    digest = fingerprint({k: v for k, v in base.items() if k != "report_sha256"})
+    require(base["schema_version"] == 1 and base["report_sha256"] == digest, "changed base report")
+    history = base["failures"].copy()
+    require(all(k == fingerprint(v) for k, v in history.items()), "modified failure")
+    return history
+
+
+def level_changes(old, results):
+    require(old.keys() <= results.keys(), "removed targets require a retirement migration")
+    changed = {}
+    for key in sorted(old):
+        before = old[key]["verification_level"]
+        after = results[key]["verification_level"]
+        if before != after:
+            changed[key] = [before, after]
+    return dict(original_denominator=len(old), added=sorted(results.keys() - old.keys()),
+                removed=[], changed_levels=changed)
+
+
+def check_rerun(previous, history, attempt):
+    if previous["status"] not in ("passed", "not_run"):
+        require(history.get(fingerprint(previous)) == previous, "deleted failure")
+        require(attempt["status"] != "not_run", "missing rerun after failure")
+
+
 def compare_base(base, results, attempt):
     """Never import success from another run. Keep earlier failures for audit."""
     history = {}
     delta = None
     if base is not None:
-        require(base["schema_version"] == 1 and base["report_sha256"] == fingerprint(
-            {k: v for k, v in base.items() if k != "report_sha256"}), "changed base report")
-        old = base["targets"]
-        require(old.keys() <= results.keys(), "removed targets require a retirement migration")
-        history = base["failures"].copy()
-        require(all(k == fingerprint(v) for k, v in history.items()), "modified failure")
-        previous = base["conformance"]
-        if previous["status"] not in ("passed", "not_run"):
-            require(history.get(fingerprint(previous)) == previous, "deleted failure")
-            require(attempt["status"] != "not_run", "missing rerun after failure")
-        delta = dict(original_denominator=len(old), added=sorted(results.keys() - old.keys()),
-                     removed=[], changed_levels={k: [old[k]["verification_level"],
-                                                    results[k]["verification_level"]]
-                        for k in sorted(old)
-                        if old[k]["verification_level"] != results[k]["verification_level"]})
+        history = validate_base(base)
+        delta = level_changes(base["targets"], results)
+        check_rerun(base["conformance"], history, attempt)
     if attempt["status"] not in ("passed", "not_run"):
         history[fingerprint(attempt)] = attempt
     return delta, history
@@ -95,18 +123,22 @@ def audit_status(attempt, results, delta):
     return "passed"
 
 
+def write_candidate(args, meta, current):
+    require(args.candidate.resolve() != LOCK, "write candidates outside the review lock")
+    require(meta == inputs(args.timeout), "inputs changed during inspection")
+    with args.candidate.open("x") as out:
+        json.dump(current, out, indent=2, sort_keys=True)
+        out.write("\n")
+    return {"status": "candidate", "reason": "requires independent review"}, 1
+
+
 def check(args):
     meta = inputs(args.timeout)
     targets = load()
     lean, proofs = inspect(targets, args.timeout)
     current = review(targets, meta, proofs)
     if args.candidate:
-        require(args.candidate.resolve() != LOCK, "write candidates outside the review lock")
-        require(meta == inputs(args.timeout), "inputs changed during inspection")
-        with args.candidate.open("x") as out:
-            json.dump(current, out, indent=2, sort_keys=True)
-            out.write("\n")
-        return {"status": "candidate", "reason": "requires independent review"}, 1
+        return write_candidate(args, meta, current)
     expected = read(LOCK)
     attempt = conformance(args, targets, meta, lean)
     results = classify(targets, expected, current, attempt)
@@ -159,12 +191,16 @@ def print_summary(report):
     if "reason" in report:
         print(report["reason"])
     if "metrics" in report:
-        print(report["source_revision"], report["lean"])
-        print("Scalar", report["conformance"]["status"], report["conformance"]["reason"])
-        for name, count in report["metrics"].items():
-            print(name, count)
-        for key in report["missing"]["proven"]:
-            print(key, results_reason(report["targets"][key]))
+        print_metrics(report)
+
+
+def print_metrics(report):
+    print(report["source_revision"], report["lean"])
+    print("Scalar", report["conformance"]["status"], report["conformance"]["reason"])
+    for name, count in report["metrics"].items():
+        print(name, count)
+    for key in report["missing"]["proven"]:
+        print(key, results_reason(report["targets"][key]))
 
 
 def results_reason(target):
@@ -172,10 +208,12 @@ def results_reason(target):
 
 
 def thresholds(levels):
-    metrics = {name: sum(n >= threshold for n in levels.values())
-               for threshold, name in enumerate(CRITERIA)}
-    missing = {name: [k for k, n in levels.items() if n < i]
-               for i, name in enumerate(CRITERIA) if i}
+    metrics, missing = {}, {}
+    for threshold, name in enumerate(CRITERIA):
+        below = [key for key, n in levels.items() if n < threshold]
+        metrics[name] = len(levels) - len(below)
+        if threshold:
+            missing[name] = below
     return metrics, missing
 
 

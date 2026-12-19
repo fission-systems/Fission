@@ -82,18 +82,29 @@ fn check_budget_fallback(raw: &SymExpr) {
     assert_eq!(clone_sym_expr_iterative(raw), *raw);
 }
 
+type Leaf = (DagNodeId, SymExpr);
+
+fn operands(
+    dag: &mut ExprDag,
+    (left, wa): (&str, &str),
+    (right, wb): (&str, &str),
+) -> (Leaf, Leaf) {
+    let lhs = leaf(dag, left, wa.parse().expect("left width"));
+    let rhs = if left == right && wa == wb {
+        lhs.clone()
+    } else {
+        leaf(dag, right, wb.parse().expect("right width"))
+    };
+    (lhs, rhs)
+}
+
 fn observe(line: &str) -> String {
     let fields: Vec<_> = line.split_ascii_whitespace().collect();
     let [id, op, wa, wb, left, right] = fields.as_slice() else {
         panic!("malformed conformance vector");
     };
     let mut dag = ExprDag::new();
-    let lhs = leaf(&mut dag, left, wa.parse().expect("left width"));
-    let rhs = if left == right && wa == wb {
-        lhs.clone()
-    } else {
-        leaf(&mut dag, right, wb.parse().expect("right width"))
-    };
+    let (lhs, rhs) = operands(&mut dag, (left, wa), (right, wb));
     let (node, raw) = operation(op, &lhs, &rhs);
     if *op == "budget_add" {
         check_budget_fallback(&raw);

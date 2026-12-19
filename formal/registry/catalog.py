@@ -97,6 +97,14 @@ def common_assumptions(family, op):
     return assumptions
 
 
+def uses_max_width(family, op):
+    return family == "range" and op in "add sub mul udiv urem and or xor eq neq ult ule".split()
+
+
+def needs_equal_width(family, op):
+    return family not in ("dag", "pass", "structural") and op != "decline"
+
+
 def width_assumptions(key, family, op):
     assumptions = []
     if op == "extract":
@@ -105,9 +113,9 @@ def width_assumptions(key, family, op):
         assumptions.append("Checked sum of widths at most 64")
     elif op == "ite" or key.startswith("dag.ite_"):
         assumptions.append("One-bit condition, maximum arm width result")
-    elif family == "range" and op in "add sub mul udiv urem and or xor eq neq ult ule".split():
+    elif uses_max_width(family, op):
         assumptions.append("Zero extension to maximum operand width")
-    elif family not in ("dag", "pass", "structural") and op != "decline":
+    elif needs_equal_width(family, op):
         assumptions.append("Equal operand widths including inspected nested operands")
     return assumptions
 
