@@ -1,6 +1,6 @@
 use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
-    formats::{aout, dex, hex, java_class, mz_ne, omf, psxexe, te, uf2, wasm},
+    formats::{aout, dex, dol, hex, java_class, mz_ne, omf, psxexe, te, uf2, wasm},
     macho, pe,
 };
 use crate::prelude::*;
@@ -28,6 +28,7 @@ pub enum DetectedFormat {
     Dex,
     Omf,
     PsxExe,
+    Dol,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +176,7 @@ impl LoaderPipeline {
             DetectedFormat::Dex => dex::DexLoader::parse(data, path),
             DetectedFormat::Omf => omf::OmfLoader::parse(data, path),
             DetectedFormat::PsxExe => psxexe::PsxExeLoader::parse(data, path),
+            DetectedFormat::Dol => dol::DolLoader::parse(data, path),
         }
     }
 
@@ -248,6 +250,12 @@ impl LoaderPipeline {
         }
         if let Some(container) = containers::detect_container(bytes)? {
             return Ok(LoaderRoute::Container(container));
+        }
+        // DOL has no magic; its shape check runs after the container magics
+        // so an archive that happens to fill the header fields is not taken
+        // for a headerless DOL.
+        if dol::DolLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Dol));
         }
         if let Some(loader_family) = known_unsupported_loader_family(bytes) {
             return Ok(LoaderRoute::KnownUnsupported(loader_family));
