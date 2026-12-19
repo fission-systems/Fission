@@ -31,6 +31,7 @@ mod java_class;
 mod macho_indirect_symbols;
 mod macho_kext_filetype;
 mod mz_loader;
+mod nro_loader;
 mod omf_object;
 mod pe_ordinal_imports;
 mod pe_ready_to_run_machine;

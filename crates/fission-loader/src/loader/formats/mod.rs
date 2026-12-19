@@ -4,6 +4,7 @@ pub mod dol;
 pub mod hex;
 pub mod java_class;
 pub mod mz_ne;
+pub mod nro;
 pub mod omf;
 pub mod psxexe;
 pub mod raw;

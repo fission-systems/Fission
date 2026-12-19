@@ -139,7 +139,7 @@ carries the definition of done at the end of this page.
 | `ningb` | Game Boy ROM | **Unknown** | S | `SM83` | Homebrew `.gb` or synthetic fixture; entry 0x100, ROM bank mapping; check checksum handling is not guessed |
 | `ningba` | Game Boy Advance ROM | **Unknown** | S | `ARM` | `devkitARM` GBA sample or synthetic; header + entry 0x08000000 + ROM map |
 | `z64` | Nintendo 64 ROM | **Unknown** | S | `MIPS` (also `N64RSP`) | `libdragon`/homebrew z64 or synthetic header; byte-order normalization, entry vectors vs spec; mutation sweep |
-| `nro` | Nintendo Switch NRO | **Unknown** | S | `AARCH64` | `libnx` hello or synthetic NRO; header + MOD0 + segment bounds + entry vs `libnx` tool output |
+| `nro` | Nintendo Switch NRO | **Loaded** (offset-0 ABI layout at flat base 0x08000000; text/rodata/data/BSS) | done | `AARCH64` (`AARCH64:LE:64:v8A`) | Hand-built `fixtures/nro/hello.nro` from the NRO0 layout; branch/code bytes decode with `llvm-mc --disassemble --triple=aarch64-unknown-none-elf` to `b #128; mov w0, #42; ret`; boundary sweep covers all header/segment/code words |
 | `nso` | Nintendo Switch NSO | **Unknown** | S | `AARCH64` | `devkitPro` sample or synthetic; segment table + MOD0; verify segment bounds and import table offsets |
 | `nes` | NES iNES image | **Unknown** | S | `6502` | Homebrew iNES or synthetic; PRG/CHR bank mapping at 0x8000/0x0000, reset vector entry; mutation sweep |
 | `sfc` | Super NES / Super Famicom ROM | **Unknown** | S | `65816`, `SPC700` | Homebrew or synthetic fixture for LoROM/HiROM; header mapping mode + reset vector |
@@ -193,11 +193,11 @@ Reviewed and deliberately outside the loader matrix:
 ## Reading this matrix
 
 - **Loaded today** covers radare2's mainstream set: ELF, Mach-O/fat, PE/PE+,
-  COFF, TE, OMF-86, MZ (DOS), PSX EXE, DOL, DEX, Java class, WebAssembly and
-  UF2, plus container formats beyond radare2's loader list (ZIP, gzip, XZ, 7z,
-  CAB, CFB, ar, UPX).
+  COFF, TE, OMF-86, MZ (DOS), PSX EXE, DOL, NRO, DEX, Java class, WebAssembly
+  and UF2, plus container formats beyond radare2's loader list (ZIP, gzip, XZ,
+  7z, CAB, CFB, ar, UPX).
 - **Cheapest parity wins** are formats whose ISA is already in the manifest
-  and whose layout is a header plus a handful of regions: `cgc`, `nro`/`nso`,
+  and whose layout is a header plus a handful of regions: `cgc`, `nso`,
   `pebble`, `mclf`, `ftab`, `bios`, `avr`, the 8/16-bit console ROMs, and a
   load spec for the already-parsed `a.out` header. Each is an `S` loader plus
   the shared fixture/oracle/mutation harness.
