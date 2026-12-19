@@ -89,14 +89,18 @@ def result(rule, shape, width, value):
         if (rule, width, value) != ("-", 0, 0):
             raise ValueError("malformed miss")
         return {"rule_id": None, "shape": "miss", "output": None}
+    validate_payload(shape, width, value)
+    return {"rule_id": PREFIX + rule, "shape": shape,
+            "output": {"sort": "bv", "width": width, "value": fixed(value, width)}}
+
+
+def validate_payload(shape, width, value):
     if shape not in ("const", "x", "y", "original"):
         raise ValueError("invalid result shape, width or payload")
     if not 1 <= width <= 64:
         raise ValueError("invalid result shape, width or payload")
     if not 0 <= value < 1 << width:
         raise ValueError("invalid result shape, width or payload")
-    return {"rule_id": PREFIX + rule, "shape": shape,
-            "output": {"sort": "bv", "width": width, "value": fixed(value, width)}}
 
 
 def folds(w, x, y, family):

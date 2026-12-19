@@ -88,13 +88,22 @@ def check_pair(row, case, originals, swapped):
     return row["rust"] == row["expected"] == row["lean"]
 
 
+def swap_sources(cases):
+    return {c.swap_of for c in cases if c.swap_of is not None}
+
+
+def check_end(rust, lean):
+    if rust.read(1) or lean.read(1):
+        raise ValueError("unexpected trailing observations")
+
+
 def compare(cases, output, metadata):
     """Require a 1:1 join including misses, shape, width, value and rule."""
     if not cases:
         raise ValueError("empty corpus")
     counts, hits, misses = Counter(), Counter(), Counter()
     failures = 0
-    swapped = {c.swap_of for c in cases if c.swap_of is not None}
+    swapped = swap_sources(cases)
     originals = {}
     with (output / "rust.txt").open() as rust, (output / "lean.txt").open() as lean, \
             (output / "results.jsonl").open("x") as results, \
@@ -112,8 +121,7 @@ def compare(cases, output, metadata):
                 failures += 1
                 errors.write(canonical(row))
             results.write(canonical(row))
-        if rust.read(1) or lean.read(1):
-            raise ValueError("unexpected trailing observations")
+        check_end(rust, lean)
     return {"count": len(cases), "families": dict(counts), "hits": dict(hits),
             "near_misses": dict(misses), "mismatches": failures}
 
