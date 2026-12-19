@@ -324,6 +324,91 @@ fn integer_param_byte_mask(namer: &RegisterNamer, vn: &Varnode) -> Option<(usize
     Some((param_index, width_mask << (byte_offset * 8)))
 }
 
+/// Parameter-slot byte span covered by one varnode: the slot mask used for
+/// liveness, plus where that slot's bytes sit inside the varnode's storage
+/// (for spilling a wider register pair to the stack).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ParamByteSpan {
+    param_index: usize,
+    mask: u64,
+    varnode_byte_offset: u64,
+    size: u32,
+}
+
+/// Parameter-slot byte spans covered by a register varnode. A normal slot
+/// view resolves to one span via [`integer_param_byte_mask`]; a wider register
+/// alias (for example a 64-bit pair register `R3R2` covering two 32-bit
+/// parameter slots) covers every parameter slot its offset range overlaps.
+fn integer_param_byte_spans(namer: &RegisterNamer, vn: &Varnode) -> Vec<ParamByteSpan> {
+    if let Some((param_index, mask)) = integer_param_byte_mask(namer, vn) {
+        return vec![ParamByteSpan {
+            param_index,
+            mask,
+            varnode_byte_offset: 0,
+            size: vn.size,
+        }];
+    }
+    if !is_register_space_id(vn.space_id) || vn.size <= namer.param_slot_size() {
+        return Vec::new();
+    }
+    let Some(vn_name) = namer.hw_name_cow(vn) else {
+        return Vec::new();
+    };
+    let Some(model) = namer.model.as_ref() else {
+        return Vec::new();
+    };
+    let slot_size_bytes = namer.param_slot_size();
+    let slot_size = u64::from(slot_size_bytes);
+    let access_start = vn.offset;
+    let Some(access_end) = access_start.checked_add(u64::from(vn.size)) else {
+        return Vec::new();
+    };
+    let vn_name_lower = vn_name.to_ascii_lowercase();
+    let mut out = Vec::new();
+    for (param_index, &slot_start) in namer.int_param_offsets.iter().enumerate() {
+        let Some(slot_end) = slot_start.checked_add(slot_size) else {
+            continue;
+        };
+        // Only a register that covers whole parameter slots and names those
+        // slots (a pair register `R3R2` over `R2` and `R3`) is an alias of
+        // them. A vector/float register that merely shares the same offset
+        // range (`Q0` over `X0`/`X1`) is a different register file.
+        if access_start > slot_start || access_end < slot_end {
+            continue;
+        }
+        let Some(slot_name) = model.name_for(slot_start, slot_size_bytes) else {
+            continue;
+        };
+        if !vn_name_lower.contains(&slot_name.to_ascii_lowercase()) {
+            continue;
+        }
+        let width_bits = slot_size * 8;
+        let mask = if width_bits >= u64::from(u64::BITS) {
+            u64::MAX
+        } else {
+            (1_u64 << width_bits) - 1
+        };
+        out.push(ParamByteSpan {
+            param_index,
+            mask,
+            // Register storage offsets follow the target's endian layout, so
+            // subtracting the varnode's base gives the same relative byte
+            // offset a Store writes in memory on either endianness.
+            varnode_byte_offset: slot_start - access_start,
+            size: slot_size_bytes,
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+fn integer_param_byte_masks(namer: &RegisterNamer, vn: &Varnode) -> Vec<(usize, u64)> {
+    integer_param_byte_spans(namer, vn)
+        .into_iter()
+        .map(|span| (span.param_index, span.mask))
+        .collect()
+}
+
 fn full_param_byte_mask(namer: &RegisterNamer) -> u64 {
     let width_bits = namer.param_slot_size() * 8;
     if width_bits == u64::BITS {
@@ -681,40 +766,52 @@ pub fn infer_entry_register_param_use(
                 if input.is_constant || input_is_overwritten_without_read(op, input) {
                     continue;
                 }
-                let Some((param_index, read_mask)) = integer_param_byte_mask(namer, input) else {
-                    continue;
-                };
-                if current_bytes
-                    .get(&param_index)
-                    .is_none_or(|live_bytes| live_bytes & read_mask == 0)
-                {
+                let read_spans = integer_param_byte_spans(namer, input);
+                if read_spans.is_empty() {
                     continue;
                 }
-                if store_value_idx == Some(i) {
-                    let store_addr = op.inputs.get(1).map_or(StackVal::NonStack, |ptr| {
-                        eval_varnode(&env, ptr, &sp_keys, &fp_keys)
-                    });
-                    match store_addr {
-                        StackVal::Exact(origin, offset) => {
-                            stack_spills.push(StackSpill::Exact {
-                                origin,
-                                offset,
-                                size: input.size,
-                                param_index,
-                            });
-                        }
-                        StackVal::Dynamic(origin) => {
-                            stack_spills.push(StackSpill::Dynamic {
-                                origin,
-                                param_index,
-                            });
-                        }
-                        StackVal::NonStack | StackVal::Const(_) => {
-                            confirmed_params.insert(param_index);
-                        }
+                for span in read_spans {
+                    let param_index = span.param_index;
+                    if current_bytes
+                        .get(&param_index)
+                        .is_none_or(|live_bytes| live_bytes & span.mask == 0)
+                    {
+                        continue;
                     }
-                } else {
-                    confirmed_params.insert(param_index);
+                    if store_value_idx == Some(i) {
+                        let store_addr = op.inputs.get(1).map_or(StackVal::NonStack, |ptr| {
+                            eval_varnode(&env, ptr, &sp_keys, &fp_keys)
+                        });
+                        match store_addr {
+                            StackVal::Exact(origin, offset) => {
+                                match i64::try_from(span.varnode_byte_offset)
+                                    .ok()
+                                    .and_then(|relative| offset.checked_add(relative))
+                                {
+                                    Some(spill_offset) => stack_spills.push(StackSpill::Exact {
+                                        origin,
+                                        offset: spill_offset,
+                                        size: span.size,
+                                        param_index,
+                                    }),
+                                    None => {
+                                        confirmed_params.insert(param_index);
+                                    }
+                                }
+                            }
+                            StackVal::Dynamic(origin) => {
+                                stack_spills.push(StackSpill::Dynamic {
+                                    origin,
+                                    param_index,
+                                });
+                            }
+                            StackVal::NonStack | StackVal::Const(_) => {
+                                confirmed_params.insert(param_index);
+                            }
+                        }
+                    } else {
+                        confirmed_params.insert(param_index);
+                    }
                 }
             }
 
@@ -760,12 +857,14 @@ pub fn infer_entry_register_param_use(
 
             if let Some(output) = &op.output
                 && !output.is_constant
-                && let Some((param_index, written_mask)) = integer_param_byte_mask(namer, output)
-                && let Some(live_bytes) = current_bytes.get_mut(&param_index)
             {
-                *live_bytes &= !written_mask;
-                if *live_bytes == 0 {
-                    current_bytes.remove(&param_index);
+                for span in integer_param_byte_spans(namer, output) {
+                    if let Some(live_bytes) = current_bytes.get_mut(&span.param_index) {
+                        *live_bytes &= !span.mask;
+                        if *live_bytes == 0 {
+                            current_bytes.remove(&span.param_index);
+                        }
+                    }
                 }
             }
 
@@ -1674,5 +1773,121 @@ mod tests {
             }],
         };
         assert_eq!(infer_entry_register_param_arity(&func, &namer), Some(2));
+    }
+
+    #[test]
+    fn hexagon_pair_write_clears_both_covered_parameter_slots() {
+        use crate::apply::ensure_cspec;
+        use fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID;
+
+        let mut options = NirRenderOptions {
+            calling_convention: CallingConvention::Generic,
+            language_id: Some("Hexagon:LE:32:default".to_string()),
+            compiler_spec_id: Some("default".to_string()),
+            format: "ELF".to_string(),
+            is_64bit: false,
+            is_big_endian: false,
+            pointer_size: 4,
+            ..Default::default()
+        };
+        ensure_cspec(&mut options, &Default::default());
+        let namer = RegisterNamer::from_options(&options);
+        let pair = |offset, size| Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let r3r2 = pair(0x08, 8);
+        let r2 = pair(0x08, 4);
+        assert_eq!(integer_param_byte_mask(&namer, &r2), Some((2, 0xffff_ffff)));
+        assert_eq!(
+            integer_param_byte_masks(&namer, &r3r2),
+            vec![(2, 0xffff_ffff), (3, 0xffff_ffff)]
+        );
+
+        // `R3R2 = 0; return R2;` reads R2 after the pair write; it must not
+        // confirm R2 as an untouched entry parameter just because the write
+        // was wider than one slot.
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    op(0, PcodeOpcode::Copy, Some(r3r2), vec![cst(0, 8)]),
+                    op(1, PcodeOpcode::Return, None, vec![r2]),
+                ],
+            }],
+        };
+        assert_eq!(infer_entry_register_param_arity(&func, &namer), None);
+    }
+
+    #[test]
+    fn hexagon_pair_store_then_lower_lane_load_confirms_only_that_slot() {
+        use crate::apply::ensure_cspec;
+        use fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID;
+
+        let mut options = NirRenderOptions {
+            calling_convention: CallingConvention::Generic,
+            language_id: Some("Hexagon:LE:32:default".to_string()),
+            compiler_spec_id: Some("default".to_string()),
+            format: "ELF".to_string(),
+            is_64bit: false,
+            is_big_endian: false,
+            pointer_size: 4,
+            ..Default::default()
+        };
+        ensure_cspec(&mut options, &Default::default());
+        let namer = RegisterNamer::from_options(&options);
+        let sp_offset = namer.stack_pointer_offset.expect("Hexagon SP");
+        let sp = Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: sp_offset,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let pair = Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x08,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let load_addr = uniq(0x900, 4);
+        let loaded = uniq(0x910, 4);
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    // Spill R3R2 (params 2 and 3) to [SP], then reload only the
+                    // low 32-bit lane at [SP]; only param index 2 is confirmed.
+                    op(
+                        0,
+                        PcodeOpcode::Store,
+                        None,
+                        vec![cst(3, 4), sp.clone(), pair],
+                    ),
+                    op(
+                        1,
+                        PcodeOpcode::IntAdd,
+                        Some(load_addr.clone()),
+                        vec![sp, cst(0, 4)],
+                    ),
+                    op(
+                        2,
+                        PcodeOpcode::Load,
+                        Some(loaded),
+                        vec![cst(3, 4), load_addr],
+                    ),
+                    op(3, PcodeOpcode::Return, None, vec![cst(0, 4)]),
+                ],
+            }],
+        };
+        assert_eq!(infer_entry_register_param_arity(&func, &namer), Some(3));
     }
 }

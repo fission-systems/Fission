@@ -94,6 +94,7 @@ mod tests {
                     operand_index: usize::MAX,
                 }],
                 pending_context_commits: vec![(address, 1, u32::MAX, 0x8000_0000)],
+                deferred_call_prefix: false,
             }],
             decoded_instructions: 1,
             stop_reason,
