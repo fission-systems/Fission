@@ -1230,6 +1230,45 @@ fn report_tier(
 /// each one costs a solver query, and the counts per stash cover the rest.
 const SYMBOLIC_REPORT_STATE_CAP: usize = 64;
 
+/// Mark Linux ELF `argv[1..]` strings symbolic on the initial guest stack.
+fn symbolize_argv(emu: &mut fission_emulator::core::Emulator) -> Result<()> {
+    let info = emu
+        .image_info
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("--sym-argv currently requires a Linux ELF guest"))?;
+    let ptr_size = usize::from(emu.arch.pointer_size);
+    let big_endian = emu.state.spaces_layout.big_endian;
+    let ram = emu.state.ram_space();
+    for index in 1..info.argc {
+        let entry = info.argv.wrapping_add(index.wrapping_mul(ptr_size as u64));
+        let bytes = emu.state.read_space_readonly(ram, entry, ptr_size)?;
+        let string_addr = if big_endian {
+            let mut raw = [0u8; 8];
+            raw[8 - ptr_size..].copy_from_slice(&bytes);
+            u64::from_be_bytes(raw)
+        } else {
+            let mut raw = [0u8; 8];
+            raw[..ptr_size].copy_from_slice(&bytes);
+            u64::from_le_bytes(raw)
+        };
+        let mut len = 0usize;
+        while len < 4096 {
+            match emu
+                .state
+                .read_space_readonly(ram, string_addr.wrapping_add(len as u64), 1)
+            {
+                Ok(byte) if byte[0] == 0 => break,
+                Ok(_) => len += 1,
+                Err(_) => break,
+            }
+        }
+        if len > 0 {
+            emu.symbolize_range(string_addr, len, &format!("argv{index}"));
+        }
+    }
+    Ok(())
+}
+
 fn windows_command_line(path: &str, args: &[String]) -> String {
     let quote = |arg: &str| {
         if arg.is_empty() || arg.contains([' ', '\t', '"']) {
@@ -1442,6 +1481,16 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     }
     if let Some(info) = pe_image {
         emu.apply_windows_image(info)?;
+    }
+
+    if args.sym_explore {
+        if args.sym_argv {
+            symbolize_argv(&mut emu)?;
+        }
+        for &(addr, size) in &args.sym_ranges {
+            let marked = emu.symbolize_range(addr, size, "sym");
+            tracing::info!("Marked {marked} bytes symbolic at 0x{addr:x}");
+        }
     }
 
     // Setup Ctrl+C handler

@@ -8,6 +8,9 @@
 //! FISSION_Z3=/opt/homebrew/bin/z3 FISSION_DIFF_CASES=2000 FISSION_DIFF_SEED=7 ...
 //! ```
 //!
+//! `FISSION_DIFF_ADAPTIVE=0` runs the same differential with adaptive lowering
+//! disabled (the default is on).
+//!
 //! Every formula is random, small (4 to 8 bits) and built only from the
 //! operations this solver claims to encode, so a disagreement is a bug in one
 //! of the two. The solver's own `Unknown` is reported separately: for these
@@ -297,6 +300,9 @@ fn conflict_budget() -> Option<u64> {
 /// `FISSION_DIFF_RESTARTS=0` to turn restarts off.
 fn configure(solver: &mut Solver) {
     solver.set_conflict_budget(conflict_budget());
+    if env_u64("FISSION_DIFF_ADAPTIVE", 1) == 0 {
+        solver.set_adaptive_lowering_enabled(false);
+    }
     if env_u64("FISSION_DIFF_RESTARTS", 1) == 0 {
         solver.set_restart_unit(None);
     }

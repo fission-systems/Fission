@@ -12,6 +12,12 @@ use fission_kb::error::Error as KbError;
 use fission_kb::resolver::{FunctionFingerprint, FunctionMatch, KnowledgeResolver};
 pub use fission_kb::resolver::{ResolvedLayout, TypeResolution};
 pub use fission_kb::target::{ConsumerContext, TargetContext};
+pub mod provenance;
+pub use provenance::{
+    FKB_SOURCE, KnowledgeApplicationSite, KnowledgeClaimProvenance, KnowledgeKind,
+    KnowledgeProvenance, KnowledgeRecord, KnowledgeStatus, LEGACY_FUNCTIONDB_SOURCE,
+    LEGACY_TYPEDB_SOURCE,
+};
 
 /// Environment variable selecting the installed/workspace FKB generation.
 pub const FKB_GENERATION_ENV: &str = "FISSION_FKB_GENERATION";
@@ -65,6 +71,19 @@ impl FissionKnowledge {
         &self.resolver
     }
 
+    /// Function matches split into analysis-usable and rejected groups.
+    pub fn identify_function_bytes_detailed(
+        &self,
+        bytes: &[u8],
+        context: &ConsumerContext,
+    ) -> Result<(Vec<FunctionMatch>, Vec<FunctionMatch>), KbError> {
+        let matches = self.resolver.identify_function_bytes(bytes, context)?;
+        let (eligible, rejected) = matches
+            .into_iter()
+            .partition(FunctionMatch::is_analysis_usable);
+        Ok((eligible, rejected))
+    }
+
     /// Identify function implementation candidates from raw function bytes.
     ///
     /// The resolver checks the raw code hash first and, for linked bytes whose
@@ -76,9 +95,7 @@ impl FissionKnowledge {
         bytes: &[u8],
         context: &ConsumerContext,
     ) -> Result<Vec<FunctionMatch>, KbError> {
-        let mut matches = self.resolver.identify_function_bytes(bytes, context)?;
-        matches.retain(FunctionMatch::is_analysis_usable);
-        Ok(matches)
+        Ok(self.identify_function_bytes_detailed(bytes, context)?.0)
     }
 
     /// Identify analysis-usable candidates from a consumer fingerprint.
@@ -92,13 +109,22 @@ impl FissionKnowledge {
         Ok(matches)
     }
 
+    /// Resolve a named type without trust/policy filtering.
+    pub fn resolve_type_unfiltered(
+        &self,
+        name: &str,
+        context: &ConsumerContext,
+    ) -> Result<Option<TypeResolution>, KbError> {
+        self.resolver.resolve_type(name, context)
+    }
+
     /// Resolve an analysis-usable type layout for a named type.
     pub fn resolve_type(
         &self,
         name: &str,
         context: &ConsumerContext,
     ) -> Result<Option<TypeResolution>, KbError> {
-        let mut resolution = self.resolver.resolve_type(name, context)?;
+        let mut resolution = self.resolve_type_unfiltered(name, context)?;
         if let Some(value) = resolution.as_mut() {
             value.layouts.retain(ResolvedLayout::is_analysis_usable);
             if value.layouts.is_empty() {
@@ -106,6 +132,15 @@ impl FissionKnowledge {
             }
         }
         Ok(resolution)
+    }
+
+    /// Resolve a prototype without trust/policy filtering.
+    pub fn resolve_prototype_unfiltered(
+        &self,
+        symbol: &str,
+        context: &ConsumerContext,
+    ) -> Result<Option<TypeResolution>, KbError> {
+        self.resolver.resolve_prototype(symbol, context)
     }
 
     pub fn resolve_prototype(
@@ -113,7 +148,7 @@ impl FissionKnowledge {
         symbol: &str,
         context: &ConsumerContext,
     ) -> Result<Option<TypeResolution>, KbError> {
-        let mut resolution = self.resolver.resolve_prototype(symbol, context)?;
+        let mut resolution = self.resolve_prototype_unfiltered(symbol, context)?;
         if let Some(value) = resolution.as_mut() {
             value.layouts.retain(ResolvedLayout::is_analysis_usable);
             if value.layouts.is_empty() {
@@ -123,12 +158,20 @@ impl FissionKnowledge {
         Ok(resolution)
     }
 
+    /// Resolve all struct/union aggregates without trust/policy filtering.
+    pub fn resolve_aggregates_unfiltered(
+        &self,
+        context: &ConsumerContext,
+    ) -> Result<Vec<TypeResolution>, KbError> {
+        self.resolver.resolve_aggregates(context)
+    }
+
     /// Resolve all analysis-usable struct/union aggregates for the target.
     pub fn resolve_aggregates(
         &self,
         context: &ConsumerContext,
     ) -> Result<Vec<TypeResolution>, KbError> {
-        let mut resolutions = self.resolver.resolve_aggregates(context)?;
+        let mut resolutions = self.resolve_aggregates_unfiltered(context)?;
         resolutions.retain_mut(|value| {
             value.layouts.retain(ResolvedLayout::is_analysis_usable);
             !value.layouts.is_empty()

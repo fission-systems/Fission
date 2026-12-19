@@ -766,7 +766,7 @@ dependencies = [
 [[package]]
 name = "fission-kb"
 version = "0.1.0"
-source = "git+https://github.com/fission-systems/fission-data?rev=3c341c5e7c5e3a2672a2bef887092b7586ffb9dc#3c341c5e7c5e3a2672a2bef887092b7586ffb9dc"
+source = "git+https://github.com/fission-systems/fission-data?rev=a86605fb466ce9f97860b24c03264e5c59e3fff1#a86605fb466ce9f97860b24c03264e5c59e3fff1"
 dependencies = [
  "flate2",
  "serde",
@@ -779,6 +779,7 @@ name = "fission-knowledge"
 version = "1.2.0"
 dependencies = [
  "fission-kb",
+ "serde",
 ]
 
 [[package]]
@@ -810,6 +811,7 @@ dependencies = [
  "anyhow",
  "libc",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

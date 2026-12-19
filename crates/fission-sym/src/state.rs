@@ -25,6 +25,10 @@ pub struct SimState {
     pub stdin_buffer: Option<Vec<u8>>,
     /// Full versioned guest/OS path-state snapshot when captured from an `Emulator`.
     pub path_state: Option<ConcolicPathState>,
+    /// Whether this state was produced by a verified replay (or is the
+    /// initial concrete baseline). A forced-PC fallback after failed replay
+    /// sets this to `false` and is parked in the `unverified` stash.
+    pub replay_verified: bool,
 }
 
 impl std::fmt::Debug for SimState {
@@ -34,14 +38,30 @@ impl std::fmt::Debug for SimState {
             .field("pc", &self.pc)
             .field("history", &self.history)
             .field("has_path_state", &self.path_state.is_some())
+            .field("replay_verified", &self.replay_verified)
             .finish()
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SimStateHistory {
     /// The list of branch constraints that were taken to reach this state.
     pub constraints: Vec<SymExpr>,
+    /// Branch PCs visited on this path, in order, for loop-detection techniques.
+    pub branch_pcs: Vec<u64>,
+    /// False once histories from different paths have been merged; the
+    /// per-path branch sequence is no longer a single path's visit order.
+    pub branch_history_valid: bool,
+}
+
+impl Default for SimStateHistory {
+    fn default() -> Self {
+        Self {
+            constraints: Vec::new(),
+            branch_pcs: Vec::new(),
+            branch_history_valid: true,
+        }
+    }
 }
 
 impl SimState {
@@ -54,6 +74,7 @@ impl SimState {
             vfs: None,
             stdin_buffer: None,
             path_state: None,
+            replay_verified: true,
         }
     }
 
@@ -69,6 +90,7 @@ impl SimState {
             vfs: Some(path_state.vfs.clone()),
             stdin_buffer: path_state.stdin_buffer.clone(),
             path_state: Some(path_state),
+            replay_verified: true,
         })
     }
 
@@ -126,6 +148,79 @@ impl SimState {
             vfs: Some(path_state.vfs.clone()),
             stdin_buffer: path_state.stdin_buffer.clone(),
             path_state: Some(path_state),
+            replay_verified: self.replay_verified,
+        })
+    }
+
+    /// Merge two states that reconverged with the same complete guest state.
+    ///
+    /// The concrete checkpoint is kept from `self`; path constraints become
+    /// the disjunction of both paths. Returns `None` unless both states are
+    /// replay-verified and `ConcolicPathState::exact_eq` proves equality of
+    /// every machine address-space page/shadow/register/unique byte, runtime
+    /// field, VFS content, and a semantically equal OS snapshot (shared Arc or
+    /// an explicit `OsEnvironment::concolic_states_equal` contract; opaque
+    /// OS snapshots are excluded fail-closed). Merged states invalidate the
+    /// linear branch-PC history because it no longer describes one path.
+    pub fn merge_identical(&self, other: &SimState, emu: &Emulator) -> Option<SimState> {
+        if self.pc != other.pc || self.step_index != other.step_index {
+            return None;
+        }
+        let (Some(a), Some(b)) = (&self.path_state, &other.path_state) else {
+            return None;
+        };
+        if !a.exact_eq(b, emu) {
+            return None;
+        }
+        if !self.replay_verified || !other.replay_verified {
+            return None;
+        }
+        let path_expr = |history: &SimStateHistory| -> SymExpr {
+            let mut iter = history.constraints.iter().cloned();
+            let Some(first) = iter.next() else {
+                return SymExpr::new_const(1, 1);
+            };
+            iter.fold(first, |acc, constraint| {
+                SymExpr::And(Box::new(acc), Box::new(constraint))
+            })
+        };
+        let merged_constraint = SymExpr::Or(
+            Box::new(path_expr(&self.history)),
+            Box::new(path_expr(&other.history)),
+        );
+        let mut merged = self.clone();
+        merged.history.constraints = vec![merged_constraint];
+        // The merged state represents a disjunction of paths, so a single
+        // linear branch-PC sequence cannot describe it accurately.
+        merged.history.branch_pcs.clear();
+        merged.history.branch_history_valid = false;
+        Some(merged)
+    }
+
+    /// Fork from this state's already captured checkpoint instead of the
+    /// emulator's current state. The checkpoint is cloned and its PC changed
+    /// to `target_pc`; halt/exit metadata is cleared on the fork.
+    pub fn fork_from_checkpoint(&self, constraint: SymExpr, target_pc: u64) -> Result<Self> {
+        let Some(mut path_state) = self.path_state.clone() else {
+            anyhow::bail!("cannot fork a SimState without a captured ConcolicPathState");
+        };
+        path_state.pc = target_pc;
+        path_state.halt_requested = false;
+        path_state.exit_code = None;
+        path_state.exit_signal = None;
+
+        let mut history = self.history.clone();
+        history.constraints.push(constraint);
+
+        Ok(Self {
+            step_index: path_state.step_index,
+            pc: target_pc,
+            history,
+            machine_state: path_state.machine_state.clone(),
+            vfs: Some(path_state.vfs.clone()),
+            stdin_buffer: path_state.stdin_buffer.clone(),
+            path_state: Some(path_state),
+            replay_verified: self.replay_verified,
         })
     }
 

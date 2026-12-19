@@ -38,8 +38,10 @@ impl Serialize for StreamingRecordJson<'_> {
                 fallback_reason,
                 build_stats,
                 hint_stats,
+                knowledge_provenance,
                 decomp_sec,
                 variables,
+                return_type,
                 line_mappings,
                 globals,
                 frame,
@@ -71,6 +73,9 @@ impl Serialize for StreamingRecordJson<'_> {
                 map.serialize_entry("line_mapping_source", "fission_statement_origin")?;
                 map.serialize_entry("line_mappings", line_mappings)?;
                 map.serialize_entry("name", &entry.func.name)?;
+                if !knowledge_provenance.is_empty() {
+                    map.serialize_entry("knowledge_provenance", knowledge_provenance)?;
+                }
                 if self.benchmark {
                     map.serialize_entry("postprocess_sec", &0.0f64)?;
                 }
@@ -81,6 +86,9 @@ impl Serialize for StreamingRecordJson<'_> {
                     if let Some(stats) = hint_stats {
                         map.serialize_entry("preview_hint_stats", stats)?;
                     }
+                }
+                if let Some(return_type) = return_type {
+                    map.serialize_entry("return_type", return_type)?;
                 }
                 map.serialize_entry("size", &entry.func.size)?;
                 map.serialize_entry("variables", variables)?;
@@ -222,8 +230,10 @@ pub(crate) fn record_to_json(
             fallback_reason,
             build_stats,
             hint_stats,
+            knowledge_provenance,
             decomp_sec,
             variables,
+            return_type,
             line_mappings,
             globals,
             frame,
@@ -248,6 +258,12 @@ pub(crate) fn record_to_json(
             });
             // Absent for C, so a default run's JSON is unchanged; present
             // whenever `code` is in another language.
+            if let Some(return_type) = return_type {
+                obj["return_type"] = serde_json::json!(return_type);
+            }
+            if !knowledge_provenance.is_empty() {
+                obj["knowledge_provenance"] = serde_json::json!(knowledge_provenance);
+            }
             if *code_language != fission_decompiler::OutputLanguage::C {
                 obj["code_language"] = serde_json::json!(code_language.as_str());
             }
@@ -543,8 +559,10 @@ mod tests {
             fallback_reason: None,
             build_stats: None,
             hint_stats: None,
+            knowledge_provenance: Vec::new(),
             decomp_sec: 0.0,
             variables: Vec::new(),
+            return_type: None,
             line_mappings: Vec::new(),
             globals: Vec::new(),
             frame: Vec::new(),
@@ -570,8 +588,10 @@ mod tests {
                     fallback_reason: None,
                     build_stats: Some(Default::default()),
                     hint_stats: Some(Default::default()),
+                    knowledge_provenance: Vec::new(),
                     decomp_sec: 0.1234567,
                     variables: Vec::new(),
+                    return_type: Some("int".to_string()),
                     line_mappings: Vec::new(),
                     globals: Vec::new(),
                     frame: Vec::new(),

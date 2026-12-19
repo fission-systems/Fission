@@ -649,8 +649,9 @@ struct CliArgs {
     #[arg(long = "resource-root", global = true, value_name = "DIR")]
     resource_root: Option<PathBuf>,
 
-    /// Add a directory of FID signature databases (`*.fn.fpk` packs or `*.fidbf`),
-    /// searched after the bundled ones. Repeatable. Also read from
+    /// Add a directory of FID signature databases (`*.fn.fpk` packs or `*.fidbf`)
+    /// and IDA FLIRT signature files (`*.sig`), searched after the bundled ones.
+    /// Repeatable. Also read from
     /// FISSION_SIGNATURE_PATH (a platform path list). A directory that does not
     /// exist is an error, not a silent no-op.
     #[arg(long = "signature-path", global = true, value_name = "DIR")]
@@ -1198,6 +1199,20 @@ pub struct SandboxArgs {
     /// Exploration bound: how many rounds of stepping every live path
     #[arg(long, value_name = "N", default_value_t = 64, requires = "sym_explore")]
     pub sym_max_steps: u64,
+
+    /// Treat Linux ELF argv[1..] strings as symbolic inputs for --sym-explore
+    #[arg(long, requires = "sym_explore")]
+    pub sym_argv: bool,
+
+    /// Mark a guest memory range ADDR:SIZE as symbolic input for --sym-explore
+    /// (repeatable; e.g. a loaded file buffer at a known address)
+    #[arg(
+        long = "sym-range",
+        value_name = "ADDR:SIZE",
+        value_parser = parse_memory_range,
+        requires = "sym_explore"
+    )]
+    pub sym_ranges: Vec<(u64, usize)>,
 
     /// Accepted and ignored: the emulator has only the p-code interpreter
     /// now, so there is no other engine to choose. Kept so existing command
@@ -1773,7 +1788,7 @@ struct LeadsArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Identify functions against Ghidra FID (Function ID) signature databases. The legacy packs are an optional install (scripts/install-resources.sh fid; release archives ship bin/fission-install-resources), or use --signature-path to add your own databases.\n\nHashes each function's decoded instructions the same way Ghidra's FID service does (see MessageDigestFidHasher) and looks the hash up. x86-64 only; the specific-hash bonus isn't supported yet, so short functions rarely clear the acceptance threshold on full hash alone -- that's a missed identification, not a wrong one.",
+    long_about = "Identify functions against Ghidra FID (Function ID) signature databases. The legacy packs are an optional install (scripts/install-resources.sh fid; release archives ship bin/fission-install-resources), or use --signature-path to add your own databases.\n\nHashes each function's decoded instructions the same way Ghidra's FID service does (see MessageDigestFidHasher) and looks the hash up. x86-64 only; the specific-hash bonus isn't supported yet, so short functions rarely clear the acceptance threshold on full hash alone -- that's a missed identification, not a wrong one.\n\nIDA FLIRT `.sig` files found in a `--signature-path` directory are read as well and reported in a separate `flirt` block (JSON) or `flirt:` lines (text): the name a `.sig` gives a function nothing else has named. The FID counts are unchanged; without a `.sig` there is no `flirt` output.",
     after_help = "Examples:\n  fission_cli identify app.exe\n  fission_cli identify app.exe --json\n  fission_cli identify app.exe --function 0x140001000"
 )]
 struct IdentifyArgs {

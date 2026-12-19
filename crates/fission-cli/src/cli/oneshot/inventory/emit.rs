@@ -86,7 +86,7 @@ fn preview_goto_count(code: &str) -> usize {
     code.matches("goto ").count()
 }
 
-fn explicit_hint_surface_count(stats: Option<NirHintStats>) -> usize {
+fn explicit_hint_surface_count(stats: Option<&NirHintStats>) -> usize {
     stats.map_or(0, |stats| {
         stats.explicit_param_name_hits
             + stats.explicit_local_name_hits
@@ -649,7 +649,7 @@ fn build_inventory_candidate_entry_rust(
                             .unwrap_or(0);
                         recovery_hint_surface_before = Some(baseline_hints);
                         recovery_hint_surface_after =
-                            Some(explicit_hint_surface_count(preview_hint_stats));
+                            Some(explicit_hint_surface_count(preview_hint_stats.as_ref()));
                     }
                 }
                 Err(err) => {
