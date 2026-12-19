@@ -80,6 +80,20 @@ fn code_after_a_repeat_prefix_loop_survives() {
     );
 }
 
+/// Lines that step a variable by 8 and are followed at once by a store: the
+/// shape a `rep stosq` iteration takes once the direction flag is folded.
+/// Variable names carry a numbering that moves with unrelated changes, so the
+/// step is found by its shape and not by its name.
+fn count_step_then_store(code: &str) -> usize {
+    let lines: Vec<&str> = code.lines().map(str::trim).collect();
+    lines
+        .windows(2)
+        .filter(|pair| {
+            pair[0].starts_with("xVar") && pair[0].ends_with(" += 8;") && pair[1].starts_with('*')
+        })
+        .count()
+}
+
 #[test]
 fn a_repeat_prefix_loop_advances_its_pointers() {
     let functions = decompile_all("x64_dyn_split_debug_test.elf");
@@ -88,7 +102,7 @@ fn a_repeat_prefix_loop_advances_its_pointers() {
     // rdi and steps it by 8. The step must be in the loop, or every iteration
     // stores to one slot.
     let init = &functions["__init_libc"];
-    assert_eq!(count(init, "xVar82 += 8;"), 1, "{init}");
+    assert_eq!(count_step_then_store(init), 1, "{init}");
     // `rep movsq` steps both rsi and rdi.
     let memcpy = &functions["memcpy"];
     assert_eq!(count(memcpy, " + 8"), 2, "{memcpy}");
