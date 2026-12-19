@@ -216,6 +216,51 @@ class RunnerTests(unittest.TestCase):
         self.assertNotIn("Package rehearsal", self.r["duplicate_min_by_job"])
 
 
+class GateLatencyTests(unittest.TestCase):
+    def test_gate_latency_measures_summary_not_workflow_tail(self):
+        raw = load()
+        run = next(r for r in raw["runs"] if r["id"] == 100)
+        run["jobs"].append({"name": "Advisory", "conclusion": "success",
+                            "created_at": "2026-11-24T10:20:00Z",
+                            "started_at": "2026-11-24T10:20:00Z",
+                            "completed_at": "2026-11-24T10:45:00Z"})
+        m = dev_metrics.analyze(raw)
+        pr = m["gate_latency"]["pull_request"]
+        self.assertEqual(pr["n"], 1)
+        self.assertEqual(pr["elapsed_min"]["p50"], 30)
+        self.assertEqual(pr["initial_wait_min"]["p50"], 2)
+        self.assertEqual(pr["pre_summary_gap_min"]["p50"], 4)
+        self.assertEqual(pr["last_observed_jobs"], {"Lint": 1})
+        self.assertEqual(pr["excluded"], {"non_success": 1})
+        group = m["gate_latency"]["merge_group"]
+        self.assertEqual(group["elapsed_min"]["p50"], 39)
+        self.assertEqual(group["initial_wait_min"]["p50"], 20)
+        self.assertEqual(group["last_observed_jobs"], {"Lint": 1})
+        self.assertIn("Fast Gate decision latency", dev_metrics.render(m, "example/repo", {"flow"}))
+
+    def test_replay_excludes_retry_incomplete_and_non_fast_gate(self):
+        raw = load()
+        run = next(r for r in raw["runs"] if r["id"] == 100)
+        run["run_attempt"] = 2
+        group = next(r for r in raw["runs"] if r["id"] == 101)
+        group["jobs"][-1]["completed_at"] = "2026-11-24T12:30:00Z"
+        raw["runs"].append(dict(run, id=900, run_attempt=1, path=".github/workflows/other.yml"))
+        m = dev_metrics.analyze(raw)["gate_latency"]
+        self.assertEqual(m["pull_request"]["n"], 0)
+        self.assertIsNone(m["pull_request"]["elapsed_min"]["p50"])
+        self.assertEqual(m["pull_request"]["excluded"], {"non_success": 1, "rerun": 1})
+        self.assertEqual(m["merge_group"]["n"], 0)
+        self.assertEqual(m["merge_group"]["excluded"], {"non_success": 1, "missing_or_invalid_timing": 1})
+
+    def test_last_job_ties_and_no_runner_metrics(self):
+        raw = load()
+        raw["runner_metrics"] = False
+        run = next(r for r in raw["runs"] if r["id"] == 100)
+        run["jobs"].append(dict(run["jobs"][1], name="Another check"))
+        pr = dev_metrics.analyze(raw)["gate_latency"]["pull_request"]
+        self.assertEqual(pr["last_observed_jobs"], {"Another check": 1, "Lint": 1})
+        self.assertEqual(pr["jobs"]["Lint"]["duration_min"]["p95"], 10)
+
 class WindowTests(unittest.TestCase):
     def test_an_explicit_window_bounds_every_run_metric(self):
         raw = load()
