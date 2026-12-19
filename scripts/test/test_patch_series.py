@@ -88,6 +88,17 @@ class CheckedInRegistryTests(unittest.TestCase):
         self.assertTrue(series["base_rev"] and series["base_path"])
 
 
+class FindSleighTests(unittest.TestCase):
+    def test_explicit_beats_environment_beats_build_output(self):
+        with mock.patch.dict(ps.os.environ, {"SLEIGH": "from-env"}, clear=True):
+            self.assertEqual(ps.find_sleigh("explicit"), "explicit")
+            self.assertEqual(ps.find_sleigh(None), "from-env")
+        with mock.patch.dict(ps.os.environ, {}, clear=True), mock.patch.object(ps, "built_slacomp", return_value="built"):
+            self.assertEqual(ps.find_sleigh(None), "built")
+            with mock.patch.object(ps, "built_slacomp", return_value=None):
+                self.assertEqual(ps.find_sleigh(None), "fission_slacomp")
+
+
 class TreeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

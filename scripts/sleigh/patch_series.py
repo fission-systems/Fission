@@ -35,6 +35,7 @@ ROOT = HERE.parent.parent
 REGISTRY = HERE / "patches.toml"
 LANGUAGES = ROOT / "crates/fission-sleigh/specs/languages"
 FORMS = ("in-out", "in-place")
+BUILD_PROFILES = ("quick-release", "release", "debug")
 
 
 @dataclass(frozen=True)
@@ -94,17 +95,15 @@ def unregistered_scripts(patches):
     return sorted(f.name for f in HERE.glob("apply_*.py") if f.name not in listed)
 
 
+def built_slacomp():
+    """The first fission_slacomp a cargo build left under target/, if any."""
+    candidates = (ROOT / "target" / profile / "fission_slacomp" for profile in BUILD_PROFILES)
+    return next((str(c) for c in candidates if c.exists()), None)
+
+
 def find_sleigh(explicit):
-    if explicit:
-        return explicit
-    for key in ("SLEIGH", "FISSION_SLACOMP"):
-        if os.environ.get(key):
-            return os.environ[key]
-    for profile in ("quick-release", "release", "debug"):
-        candidate = ROOT / "target" / profile / "fission_slacomp"
-        if candidate.exists():
-            return str(candidate)
-    return "fission_slacomp"
+    from_env = [os.environ[k] for k in ("SLEIGH", "FISSION_SLACOMP") if os.environ.get(k)]
+    return explicit or next(iter(from_env), None) or built_slacomp() or "fission_slacomp"
 
 
 def run_patch(patch, languages, sleigh):
@@ -152,16 +151,20 @@ def tree_files(top):
     return sorted(str(f.relative_to(top)) for f in top.rglob("*") if f.is_file())
 
 
+def same_file(a, b):
+    return a.exists() and b.exists() and filecmp.cmp(a, b, shallow=False)
+
+
+def diff_dir(left, right, name):
+    """Relative paths under one directory that differ between two language trees."""
+    a, b = Path(left) / name, Path(right) / name
+    rels = sorted(set(tree_files(a)) | set(tree_files(b)))
+    return [f"{name}/{rel}" for rel in rels if not same_file(a / rel, b / rel)]
+
+
 def diff_trees(left, right, dirs):
     """Relative paths under `dirs` that differ between two language trees."""
-    changed = []
-    for d in dirs:
-        a, b = Path(left) / d, Path(right) / d
-        for rel in sorted(set(tree_files(a)) | set(tree_files(b))):
-            fa, fb = a / rel, b / rel
-            if not (fa.exists() and fb.exists() and filecmp.cmp(fa, fb, shallow=False)):
-                changed.append(f"{d}/{rel}")
-    return changed
+    return [rel for name in dirs for rel in diff_dir(left, right, name)]
 
 
 def copy_dirs(src, dst, dirs):
