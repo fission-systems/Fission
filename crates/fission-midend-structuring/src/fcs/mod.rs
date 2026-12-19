@@ -12,17 +12,16 @@
 //! - [`oracle`]: exhaustive enumeration, independent of the chart (§5.2);
 //! - [`chart`]: Exact, Restricted and Bounded region charts (§5);
 //! - [`emit`]: certificate to statements over opaque host-lowered pieces (§7);
-//! - [`check`]: the independent local checker (§7).
-//!
-//! Not implemented in this draft: the adapter that reads a real
-//! `StructuringHost` and emits `PreHirStmt` (needs the host's lowered bodies;
-//! see the PR description), and so T-11b, T-12 and T-14 of the RFC.
+//! - [`check`]: the independent local checker (§7);
+//! - [`host`]: the standalone adapter over a real `StructuringHost`, emitting
+//!   `PreHirStmt` (admission A2/A4-A6, one observed read, one isolated commit).
 
 pub mod cert;
 pub mod cfg;
 pub mod chart;
 pub mod check;
 pub mod emit;
+pub mod host;
 pub mod oracle;
 pub mod rules;
 
