@@ -28,6 +28,7 @@ Standard library only, like the rest of xtask. Nothing here touches the network.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime
 import os
 import re
@@ -114,26 +115,35 @@ def next_adr_number(root: Path) -> int:
     return max(numbers, default=0) + 1
 
 
-def render_adr(template: str, number: int, title: str, status: str, date: str) -> str:
-    text = template.replace("# ADR template", f"# ADR {number:04d}: {title}", 1)
-    text = re.sub(r"(?m)^\*\*Status:\*\*.*$", f"**Status:** {status}, {date}  ", text, count=1)
-    text = re.sub(r"(?m)^\*\*Last verified:\*\*.*$", f"**Last verified:** {date}", text, count=1)
+@dataclasses.dataclass(frozen=True)
+class Meta:
+    """What a dated document (ADR, proposal) is written with: title, date, status."""
+
+    title: str | None
+    date: str
+    status: str = "Proposed"
+
+
+def render_adr(template: str, number: int, meta: Meta) -> str:
+    text = template.replace("# ADR template", f"# ADR {number:04d}: {meta.title}", 1)
+    text = re.sub(r"(?m)^\*\*Status:\*\*.*$", f"**Status:** {meta.status}, {meta.date}  ", text, count=1)
+    text = re.sub(r"(?m)^\*\*Last verified:\*\*.*$", f"**Last verified:** {meta.date}", text, count=1)
     # The template's "## Title" stanza only explains what the title line is.
     return re.sub(r"(?s)## Title\n\n.*?\n\n", "", text, count=1)
 
 
-def new_adr(root: Path, slug: str, title: str | None, status: str, date: str) -> list[Path]:
+def new_adr(root: Path, slug: str, meta: Meta) -> list[Path]:
     check_slug(slug, "ADR")
-    check_date(date)
+    check_date(meta.date)
+    meta = dataclasses.replace(meta, title=meta.title or title_from(slug))
     template = (root / ADR_TEMPLATE).read_text(encoding="utf-8")
     number = next_adr_number(root)
-    title = title or title_from(slug)
     name = f"{number:04d}-{slug}.md"
     index_path = root / ADR_INDEX
     lines = index_path.read_text(encoding="utf-8").split("\n")
-    row = f"| [{number:04d}]({name}) | {title} ({status}, {date}) |"
+    row = f"| [{number:04d}]({name}) | {meta.title} ({meta.status}, {meta.date}) |"
     updated = insert_after_last(lines, 0, "| [", row)
-    write_new(root / ADR_DIR / name, render_adr(template, number, title, status, date))
+    write_new(root / ADR_DIR / name, render_adr(template, number, meta))
     index_path.write_text("\n".join(updated), encoding="utf-8")
     return [root / ADR_DIR / name, index_path]
 
@@ -161,18 +171,16 @@ would show the proposal wrong.
 """
 
 
-def new_proposal(
-    root: Path, slug: str, title: str | None, decompiler: bool, date: str
-) -> list[Path]:
+def new_proposal(root: Path, slug: str, meta: Meta, decompiler: bool) -> list[Path]:
     check_slug(slug, "proposal")
-    check_date(date)
-    title = title or title_from(slug)
-    path = root / PROPOSALS / f"{date}-{slug}.md"
+    check_date(meta.date)
+    title = meta.title or title_from(slug)
+    path = root / PROPOSALS / f"{meta.date}-{slug}.md"
     if decompiler:
         text = (root / PROPOSAL_TEMPLATE).read_text(encoding="utf-8")
         text = text.replace("# Decompiler Change Proposal", f"# Decompiler Change Proposal: {title}", 1)
     else:
-        text = PROPOSAL_SKELETON.format(title=title, date=date)
+        text = PROPOSAL_SKELETON.format(title=title, date=meta.date)
     write_new(path, text)
     return [path]
 
@@ -441,26 +449,36 @@ def refresh_catalog(root: Path) -> Path:
     return root / CATALOG
 
 
-def new_crate(root: Path, name: str, description: str, catalog: bool) -> list[Path]:
+def one_line_text(text: str) -> bool:
+    return bool(text) and not set(text) & set('"\n')
+
+
+def check_crate_request(root: Path, name: str, description: str) -> str:
+    """Refuse a bad request before anything is written; return the cleaned description."""
     if not CRATE_NAME.match(name):
         raise ScaffoldError(f"crate name {name!r} must be 'fission-' and lowercase words joined by '-'")
     description = description.strip()
-    if not description or '"' in description or "\n" in description:
+    if not one_line_text(description):
         raise ScaffoldError("--description must be one line of text without double quotes")
-    crate = root / "crates" / name
-    if crate.exists():
-        raise ScaffoldError(f"{crate} already exists; nothing was overwritten")
-    version = workspace_version(root)
-    written = []
-    for rel, text in crate_files(name, description, version).items():
-        write_new(crate / rel, text)
-        written.append(crate / rel)
-    written.append(register_member(root, name))
-    written.append(register_in_project_map(root, name, description))
+    if (root / "crates" / name).exists():
+        raise ScaffoldError(f"crates/{name} already exists; nothing was overwritten")
+    return description
+
+
+def register_crate(root: Path, name: str, description: str, catalog: bool) -> list[Path]:
+    written = [register_member(root, name), register_in_project_map(root, name, description)]
     if catalog:
-        written.append(refresh_lockfile(root))
-        written.append(refresh_catalog(root))
+        written += [refresh_lockfile(root), refresh_catalog(root)]
     return written
+
+
+def new_crate(root: Path, name: str, description: str, catalog: bool) -> list[Path]:
+    description = check_crate_request(root, name, description)
+    files = crate_files(name, description, workspace_version(root))
+    for rel, text in files.items():
+        write_new(root / "crates" / name / rel, text)
+    created = [root / "crates" / name / rel for rel in files]
+    return created + register_crate(root, name, description, catalog)
 
 
 def verify_crate(root: Path, name: str) -> list[str]:
@@ -512,22 +530,33 @@ def hooks_dir(root: Path) -> Path:
     return (root / result.stdout.strip()).resolve()
 
 
-def install_hook(root: Path, force: bool, uninstall: bool) -> str:
-    hook = hooks_dir(root) / "pre-push"
-    ours = hook.is_file() and HOOK_MARKER in hook.read_text(encoding="utf-8", errors="replace")
-    if uninstall:
-        if not hook.exists():
-            return f"no pre-push hook at {hook}"
-        if not ours:
-            raise ScaffoldError(f"{hook} was not written by xtask; remove it by hand")
-        hook.unlink()
-        return f"removed {hook}"
-    if hook.exists() and not ours and not force:
+def is_ours(hook: Path) -> bool:
+    return hook.is_file() and HOOK_MARKER in hook.read_text(encoding="utf-8", errors="replace")
+
+
+def remove_hook(hook: Path, ours: bool) -> str:
+    if not hook.exists():
+        return f"no pre-push hook at {hook}"
+    if not ours:
+        raise ScaffoldError(f"{hook} was not written by xtask; remove it by hand")
+    hook.unlink()
+    return f"removed {hook}"
+
+
+def write_hook(hook: Path, ours: bool, force: bool) -> str:
+    replaceable = ours or force
+    if hook.exists() and not replaceable:
         raise ScaffoldError(f"{hook} exists and is not xtask's; pass --force to replace it")
     hook.parent.mkdir(parents=True, exist_ok=True)
     hook.write_text(HOOK, encoding="utf-8")
     hook.chmod(hook.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return f"installed {hook}"
+
+
+def install_hook(root: Path, force: bool, uninstall: bool) -> str:
+    hook = hooks_dir(root) / "pre-push"
+    ours = is_ours(hook)
+    return remove_hook(hook, ours) if uninstall else write_hook(hook, ours, force)
 
 
 # --- command line ------------------------------------------------------------
@@ -569,25 +598,36 @@ def show(root: Path, written: list[Path]) -> None:
         print(f"wrote {path.relative_to(root)}")
 
 
-def run_command(args: argparse.Namespace) -> int:
-    root: Path = args.root
-    if args.command == "install-hooks":
-        print(install_hook(root, args.force, args.uninstall))
-        return 0
-    if args.kind == "adr":
-        written = new_adr(root, args.slug, args.title, args.status, args.date or today())
-        show(root, written)
-        print("Fill in Context, Decision and Consequences; the index row is already there.")
-    elif args.kind == "proposal":
-        show(root, new_proposal(root, args.slug, args.title, args.decompiler, args.date or today()))
-    else:
-        show(root, new_crate(root, args.name, args.description, not args.no_catalog))
-        findings = verify_crate(root, args.name)
-        for finding in findings:
-            print(finding, file=sys.stderr)
-        print("Next: replace `name()` with the crate's first real item, fill in README.md.")
-        return 1 if findings else 0
+def run_adr(root: Path, args: argparse.Namespace) -> int:
+    meta = Meta(args.title, args.date or today(), args.status)
+    show(root, new_adr(root, args.slug, meta))
+    print("Fill in Context, Decision and Consequences; the index row is already there.")
     return 0
+
+
+def run_proposal(root: Path, args: argparse.Namespace) -> int:
+    meta = Meta(args.title, args.date or today())
+    show(root, new_proposal(root, args.slug, meta, args.decompiler))
+    return 0
+
+
+def run_crate(root: Path, args: argparse.Namespace) -> int:
+    show(root, new_crate(root, args.name, args.description, not args.no_catalog))
+    findings = verify_crate(root, args.name)
+    for finding in findings:
+        print(finding, file=sys.stderr)
+    print("Next: replace `name()` with the crate's first real item, fill in README.md.")
+    return 1 if findings else 0
+
+
+RUNNERS = {"adr": run_adr, "proposal": run_proposal, "crate": run_crate}
+
+
+def run_command(args: argparse.Namespace) -> int:
+    if args.command == "install-hooks":
+        print(install_hook(args.root, args.force, args.uninstall))
+        return 0
+    return RUNNERS[args.kind](args.root, args)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -645,7 +685,7 @@ class Tests(unittest.TestCase):
 
     # adr
     def test_adr_takes_the_next_number_and_indexes_it(self) -> None:
-        new_adr(self.root, "use-widgets", "Use widgets", "Proposed", "2026-12-19")
+        new_adr(self.root, "use-widgets", Meta("Use widgets", "2026-12-19"))
         body = self.read("docs/adr/0003-use-widgets.md")
         self.assertTrue(body.startswith("# ADR 0003: Use widgets\n"))
         self.assertIn("**Status:** Proposed, 2026-12-19", body)
@@ -659,25 +699,25 @@ class Tests(unittest.TestCase):
         self.assertIn("New decisions: copy the template.", index)
 
     def test_adr_title_defaults_from_the_slug(self) -> None:
-        new_adr(self.root, "pin-the-toolchain", None, "Proposed", "2026-12-19")
+        new_adr(self.root, "pin-the-toolchain", Meta(None, "2026-12-19"))
         self.assertIn("# ADR 0003: Pin the toolchain", self.read("docs/adr/0003-pin-the-toolchain.md"))
 
     def test_adr_rejects_a_bad_slug_and_a_bad_date_without_writing(self) -> None:
         for slug, date in (("Bad Slug", "2026-12-19"), ("ok-slug", "19-12-2026")):
             with self.assertRaises(ScaffoldError):
-                new_adr(self.root, slug, None, "Proposed", date)
+                new_adr(self.root, slug, Meta(None, date))
         self.assertFalse((self.root / "docs/adr/0003-ok-slug.md").exists())
 
     # proposal
     def test_proposal_is_dated_and_never_overwrites(self) -> None:
-        (path,) = new_proposal(self.root, "cheaper-heritage", None, False, "2026-12-19")
+        (path,) = new_proposal(self.root, "cheaper-heritage", Meta(None, "2026-12-19"), False)
         self.assertEqual(path.name, "2026-12-19-cheaper-heritage.md")
         self.assertIn("# Cheaper heritage", path.read_text(encoding="utf-8"))
         with self.assertRaises(ScaffoldError):
-            new_proposal(self.root, "cheaper-heritage", None, False, "2026-12-19")
+            new_proposal(self.root, "cheaper-heritage", Meta(None, "2026-12-19"), False)
 
     def test_decompiler_proposal_copies_the_adr_0006_template(self) -> None:
-        (path,) = new_proposal(self.root, "fold-x", "Fold x", True, "2026-12-19")
+        (path,) = new_proposal(self.root, "fold-x", Meta("Fold x", "2026-12-19"), True)
         text = path.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("# Decompiler Change Proposal: Fold x\n"))
         self.assertIn("## 1. Baseline", text)
