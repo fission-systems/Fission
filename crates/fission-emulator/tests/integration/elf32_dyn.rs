@@ -1,6 +1,6 @@
 //! Dynamic ELF32 (x86-32 PIE/non-PIE and ARM32/Thumb) on the HLE GOT path.
 //!
-//! The fixtures in `testdata/src/elf32_dyn.c` import `puts` through the PLT;
+//! The fixtures in `fixtures/src/elf32_dyn.c` import `puts` through the PLT;
 //! loading must apply their 32-bit REL relocations and route the HLE import
 //! through the 32-bit magic trampoline range.
 
@@ -20,7 +20,7 @@ const STEP_BUDGET: u64 = 100_000;
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(name)
 }
 

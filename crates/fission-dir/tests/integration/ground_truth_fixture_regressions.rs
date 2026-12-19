@@ -341,7 +341,7 @@ fn shared_scan_exit_returns_the_pointer_it_found() {
 /// exercise the 32-bit HLE trampoline range and 32-bit REL relocations.
 #[test]
 fn elf32_dynamic_fixtures_reach_call_and_ground_truth() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fission-emulator/testdata");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fission-emulator/fixtures");
     for name in [
         "x86_32_dyn_pie.elf",
         "x86_32_dyn_nopie.elf",
