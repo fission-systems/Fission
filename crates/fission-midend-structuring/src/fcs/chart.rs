@@ -154,6 +154,11 @@ fn family_masks(f: &Family) -> Option<HashSet<u64>> {
     }
 }
 
+/// Every pair of one element of `xs` and one of `ys`, `xs` outermost.
+fn product<'a, X, Y>(xs: &'a [X], ys: &'a [Y]) -> impl Iterator<Item = (&'a X, &'a Y)> {
+    xs.iter().flat_map(move |x| ys.iter().map(move |y| (x, y)))
+}
+
 /// The work budget ran out.
 struct Exhausted;
 
@@ -214,15 +219,13 @@ impl Chart<'_> {
             return Ok(());
         }
         let (ats, afs) = (self.arm_choices(rt, st), self.arm_choices(rf, sf));
-        for at in &ats {
-            for af in &afs {
-                if !self.work.tick() {
-                    return Err(Exhausted);
-                }
-                let a = at.resolve(&self.table[rt as usize]);
-                let f = af.resolve(&self.table[rf as usize]);
-                formed.extend(cond(&self.ctx, b, a, f));
+        for (at, af) in product(&ats, &afs) {
+            if !self.work.tick() {
+                return Err(Exhausted);
             }
+            let a = at.resolve(&self.table[rt as usize]);
+            let f = af.resolve(&self.table[rf as usize]);
+            formed.extend(cond(&self.ctx, b, a, f));
         }
         Ok(())
     }
@@ -241,18 +244,16 @@ impl Chart<'_> {
     }
 
     fn seq_candidates(&mut self, r: u64, formed: &mut Vec<Cand>) -> Result<(), Exhausted> {
-        for r1 in proper_submasks(r) {
-            let r2 = r ^ r1;
-            if !(self.in_family(r1) && self.in_family(r2)) {
-                continue;
-            }
-            for c1 in &self.table[r1 as usize] {
-                for c2 in &self.table[r2 as usize] {
-                    if !self.work.tick() {
-                        return Err(Exhausted);
-                    }
-                    formed.extend(seq(&self.ctx, c1, c2));
+        let splits: Vec<u64> = proper_submasks(r)
+            .filter(|&r1| self.in_family(r1) && self.in_family(r ^ r1))
+            .collect();
+        for r1 in splits {
+            let (left, right) = (&self.table[r1 as usize], &self.table[(r ^ r1) as usize]);
+            for (c1, c2) in product(left, right) {
+                if !self.work.tick() {
+                    return Err(Exhausted);
                 }
+                formed.extend(seq(&self.ctx, c1, c2));
             }
         }
         Ok(())

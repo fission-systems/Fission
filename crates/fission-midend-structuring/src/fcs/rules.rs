@@ -266,33 +266,42 @@ fn arm_region(a: &ArmIn, e: Edge) -> Arm {
     }
 }
 
+/// C5, C1, C2, C3 (stated for the checker): the arm choice is admissible
+/// before any interface is computed.
+fn arms_admissible(
+    ctx: &Ctx,
+    b: usize,
+    (at, af): (&ArmIn, &ArmIn),
+    (st, sf): (usize, usize),
+) -> bool {
+    !matches!((at, af), (ArmIn::Fall, ArmIn::Fall))
+        && arms_enter_at_targets(at, af, st, sf)
+        && cond_sets_ok(ctx, b, nested_own(at), nested_own(af))
+}
+
+/// I3 and C6 / I2 for the result `own` offering `top`, leaving by `cont`.
+fn result_interface_ok(ctx: &Ctx, own: u64, top: u64, cont: Option<usize>) -> bool {
+    !cont.is_some_and(|k| own & bit(k) != 0) && entering_edges_target_offered(ctx, own, top)
+}
+
 /// COND (RFC §4.2).
 pub fn cond(ctx: &Ctx, b: usize, at: ArmIn, af: ArmIn) -> Option<Cand> {
     let Term::Cond(st, sf) = ctx.cfg.term(b) else {
         return None;
     };
-    let edges2 = [Edge { src: b, slot: 0 }, Edge { src: b, slot: 1 }];
-    // C5 (stated for the checker).
-    if matches!((at, af), (ArmIn::Fall, ArmIn::Fall)) {
-        return None;
-    }
-    let (own_t, own_f) = (nested_own(&at), nested_own(&af));
-    if !arms_enter_at_targets(&at, &af, st, sf) || !cond_sets_ok(ctx, b, own_t, own_f) {
+    if !arms_admissible(ctx, b, (&at, &af), (st, sf)) {
         return None;
     }
     let cont = merged_cont(&at, &af, st, sf)?;
-    let own = bit(b) | own_t | own_f;
-    // I3.
-    if cont.is_some_and(|k| own & bit(k) != 0) {
-        return None;
-    }
+    let own = bit(b) | nested_own(&at) | nested_own(&af);
     let top = match ctx.scope {
         Scope::E => bit(b),
         Scope::F => own,
     };
-    if !entering_edges_target_offered(ctx, own, top) {
+    if !result_interface_ok(ctx, own, top, cont) {
         return None;
     }
+    let edges2 = [Edge { src: b, slot: 0 }, Edge { src: b, slot: 1 }];
     let (cost, ext) = cond_cost_and_ext(&at, &af, edges2);
     if cost.h > ctx.h_max {
         return None;

@@ -290,6 +290,38 @@ fn compare_if<B: PartialEq, T: PartialEq>(
     compare(else_, tables, e2)
 }
 
+/// The optional label and the body of one block.
+fn compare_head<B: PartialEq, T: PartialEq>(
+    item: &Item,
+    tables: &Tables<B, T>,
+    cur: &mut Cursor<B, T>,
+) -> Result<(), CheckError> {
+    if item.label {
+        match cur.next("a label")? {
+            Stmt::Label(x) if *x == item.b => {}
+            _ => return err(Clause::Scope, format!("expected label {}", item.b)),
+        }
+    }
+    match cur.next("a body")? {
+        Stmt::Body(x) if *x == tables.bodies[item.b] => Ok(()),
+        _ => err(
+            Clause::Own,
+            format!("body of block {} differs or is misplaced", item.b),
+        ),
+    }
+}
+
+fn compare_return<B, T: PartialEq>(
+    b: usize,
+    tables: &Tables<B, T>,
+    cur: &mut Cursor<B, T>,
+) -> Result<(), CheckError> {
+    match (cur.next("a return")?, &tables.terms[b]) {
+        (Stmt::Return(x), Some(w)) if x == w => Ok(()),
+        _ => err(Clause::Own, format!("return of block {b} differs")),
+    }
+}
+
 fn compare_item<B: PartialEq, T: PartialEq>(
     item: &Item,
     tables: &Tables<B, T>,
@@ -298,28 +330,11 @@ fn compare_item<B: PartialEq, T: PartialEq>(
     if let (GOTO_ITEM, Tail::Goto(l)) = (item.b, &item.term) {
         return cur.expect_goto(*l);
     }
-    if item.label {
-        match cur.next("a label")? {
-            Stmt::Label(x) if *x == item.b => {}
-            _ => return err(Clause::Scope, format!("expected label {}", item.b)),
-        }
-    }
-    match cur.next("a body")? {
-        Stmt::Body(x) if *x == tables.bodies[item.b] => {}
-        _ => {
-            return err(
-                Clause::Own,
-                format!("body of block {} differs or is misplaced", item.b),
-            );
-        }
-    }
+    compare_head(item, tables, cur)?;
     match &item.term {
         Tail::Fall => Ok(()),
         Tail::Goto(l) => cur.expect_goto(*l),
-        Tail::Ret => match (cur.next("a return")?, &tables.terms[item.b]) {
-            (Stmt::Return(x), Some(w)) if x == w => Ok(()),
-            _ => err(Clause::Own, format!("return of block {} differs", item.b)),
-        },
+        Tail::Ret => compare_return(item.b, tables, cur),
         Tail::If {
             negated,
             then_,

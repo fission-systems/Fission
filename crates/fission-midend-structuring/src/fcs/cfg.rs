@@ -62,25 +62,39 @@ pub struct Cfg {
     pred: Vec<u64>,
 }
 
+/// Why block `b`'s terminator (one of `n` blocks) is not admissible.
+fn terminator_defect(n: usize, b: usize, t: &Term) -> Option<Decline> {
+    if matches!(*t, Term::Cond(x, y) if x == y) {
+        return Some(Decline::DegenerateCond);
+    }
+    t.targets().into_iter().find_map(|x| {
+        if x >= n {
+            Some(Decline::BadTarget)
+        } else if x == b {
+            Some(Decline::Cyclic)
+        } else {
+            None
+        }
+    })
+}
+
 /// Successor and predecessor sets of `terms`, or why the targets are bad.
 fn adjacency(terms: &[Term]) -> Result<(Vec<u64>, Vec<u64>), Decline> {
     let n = terms.len();
+    for (b, t) in terms.iter().enumerate() {
+        if let Some(d) = terminator_defect(n, b, t) {
+            return Err(d);
+        }
+    }
     let mut succ = vec![0u64; n];
     let mut pred = vec![0u64; n];
-    for (b, t) in terms.iter().enumerate() {
-        if matches!(*t, Term::Cond(x, y) if x == y) {
-            return Err(Decline::DegenerateCond);
-        }
-        for x in t.targets() {
-            if x >= n {
-                return Err(Decline::BadTarget);
-            }
-            if x == b {
-                return Err(Decline::Cyclic);
-            }
-            succ[b] |= 1 << x;
-            pred[x] |= 1 << b;
-        }
+    let edges = terms
+        .iter()
+        .enumerate()
+        .flat_map(|(b, t)| t.targets().into_iter().map(move |x| (b, x)));
+    for (b, x) in edges {
+        succ[b] |= 1 << x;
+        pred[x] |= 1 << b;
     }
     Ok((succ, pred))
 }

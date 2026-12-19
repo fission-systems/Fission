@@ -815,6 +815,32 @@ fn keyless_arms(table: &[Option<Cand>], rs: u64, entry: usize) -> Vec<ArmIn<'_>>
     }
 }
 
+/// The cheapest COND candidate with test block `b` for owned set `r`.
+fn keyless_cond(
+    cfg: &Cfg,
+    ctx: &Ctx,
+    table: &[Option<Cand>],
+    r: u64,
+    b: usize,
+    slot: &mut Option<Cand>,
+) {
+    let Term::Cond(st, sf) = cfg.term(b) else {
+        return;
+    };
+    let rest = r & !(1 << b);
+    for rt in submasks(rest).filter(|&rt| cond_sets_ok(ctx, b, rt, rest ^ rt)) {
+        let (ta, fa) = (
+            keyless_arms(table, rt, st),
+            keyless_arms(table, rest ^ rt, sf),
+        );
+        for (a, f) in ta.iter().flat_map(|a| fa.iter().map(move |f| (a, f))) {
+            if let Some(c) = cond(ctx, b, *a, *f) {
+                keep_cheaper(slot, c);
+            }
+        }
+    }
+}
+
 /// The cheapest candidate for owned set `r` from the smaller sets' cheapest.
 fn keyless_cheapest(cfg: &Cfg, ctx: &Ctx, table: &[Option<Cand>], r: u64) -> Option<Cand> {
     let mut slot: Option<Cand> = None;
@@ -824,21 +850,7 @@ fn keyless_cheapest(cfg: &Cfg, ctx: &Ctx, table: &[Option<Cand>], r: u64) -> Opt
         }
     }
     for b in fission_midend_structuring::fcs::cfg::bits(r) {
-        let Term::Cond(st, sf) = cfg.term(b) else {
-            continue;
-        };
-        let rest = r & !(1 << b);
-        for rt in submasks(rest).filter(|&rt| cond_sets_ok(ctx, b, rt, rest ^ rt)) {
-            let (ta, fa) = (
-                keyless_arms(table, rt, st),
-                keyless_arms(table, rest ^ rt, sf),
-            );
-            for (a, f) in ta.iter().flat_map(|a| fa.iter().map(move |f| (a, f))) {
-                if let Some(c) = cond(ctx, b, *a, *f) {
-                    keep_cheaper(&mut slot, c);
-                }
-            }
-        }
+        keyless_cond(cfg, ctx, table, r, b, &mut slot);
     }
     for r1 in proper_submasks(r) {
         if let (Some(a), Some(b)) = (&table[r1 as usize], &table[(r ^ r1) as usize]) {
