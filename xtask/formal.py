@@ -62,9 +62,10 @@ def validate_options(args, parser):
 
 
 def validate_base(args, parser):
-    if args.base is not None and (not args.base or args.command not in ("check", "impact")):
+    accepts_base = args.command in ("check", "impact")
+    if args.base is not None and not all((args.base, accepts_base)):
         parser.error("--base requires check or impact and a nonempty ref")
-    if args.command == "impact" and (args.evidence or args.base_report):
+    if args.command == "impact" and any((args.evidence, args.base_report)):
         parser.error("impact takes a Git base only")
 
 
@@ -318,9 +319,9 @@ def print_targets(record):
     if record["command"] == "coverage":
         for key, target in record["targets"].items():
             print(target["verification_level"], key)
-    else:
-        for key in record["missing"]["proven"]:
-            print(key, check.results_reason(record["targets"][key]))
+        return
+    for key in record["missing"]["proven"]:
+        print(key, check.results_reason(record["targets"][key]))
 
 
 def failure(error):
