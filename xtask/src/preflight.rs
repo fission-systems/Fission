@@ -157,6 +157,7 @@ impl Options {
                     } else {
                         &mut options.skip
                     };
+                    let before = target.len();
                     target.extend(
                         names
                             .split(',')
@@ -164,6 +165,11 @@ impl Options {
                             .filter(|n| !n.is_empty())
                             .map(str::to_string),
                     );
+                    // An empty variable must not turn into "no filter", which
+                    // would run the whole plan.
+                    if target.len() == before {
+                        return Err(format!("{arg} needs at least one check name"));
+                    }
                 }
                 "--debug" | "--release" => {
                     let profile = if arg == "--debug" {
@@ -861,15 +867,24 @@ fn tail(output: &str) -> String {
 /// Run `cmd`. With `capture`, stdout and stderr are returned (stdout first,
 /// then stderr) instead of streaming to the terminal.
 fn run_cmd(cmd: &mut Command, capture: bool, who: &str) -> Result<(bool, String), String> {
-    if capture {
-        let out = cmd.output().map_err(|e| format!("{who}: {e}"))?;
-        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-        text.push_str(&String::from_utf8_lossy(&out.stderr));
-        Ok((out.status.success(), text))
-    } else {
-        let status = cmd.status().map_err(|e| format!("{who}: {e}"))?;
-        Ok((status.success(), String::new()))
+    let fail = |e: std::io::Error| format!("{who}: {e}");
+    if !capture {
+        let status = cmd.status().map_err(fail)?;
+        return Ok((status.success(), String::new()));
     }
+    // One pipe for both streams, so the text is in the order the check wrote it.
+    let (mut reader, writer) = std::io::pipe().map_err(fail)?;
+    cmd.stdout(writer.try_clone().map_err(fail)?).stderr(writer);
+    let mut child = cmd.spawn().map_err(fail)?;
+    // `cmd` still holds the write ends; release them so the read ends.
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut reader, &mut bytes).map_err(fail)?;
+    let status = child.wait().map_err(fail)?;
+    Ok((
+        status.success(),
+        String::from_utf8_lossy(&bytes).into_owned(),
+    ))
 }
 
 fn spawn(
@@ -1008,7 +1023,7 @@ fn run_inner(options: &Options) -> Result<bool, String> {
     PROGRESS_TO_STDERR.store(json, std::sync::atomic::Ordering::Relaxed);
     let capture = options.quiet || json;
     if paths.is_empty() {
-        return Ok(nothing_to_check(options, &merge_base));
+        return nothing_to_check(options, &merge_base);
     }
     let dirty = git(&root, &["status", "--porcelain", "--untracked-files=no"])?;
     let selection = select(&root, &paths, event)?;
@@ -1025,7 +1040,10 @@ fn run_inner(options: &Options) -> Result<bool, String> {
             problems.join("\n")
         ));
     }
-    filter_checks(&mut checks, options)?;
+    let mut omitted = filter_checks(&mut checks, options)?;
+    if options.fast && selection.job("run_tests") {
+        omitted.push(("nextest, doctests, feature suites".to_string(), "--fast"));
+    }
 
     let not_local: Vec<(&str, &str)> = NOT_LOCAL
         .iter()
@@ -1040,9 +1058,15 @@ fn run_inner(options: &Options) -> Result<bool, String> {
         event,
         selection.lane
     );
+    let scope = Scope {
+        header: &header,
+        selection: &selection,
+        not_local: &not_local,
+        omitted: &omitted,
+    };
 
     if options.list {
-        print_plan(json, &header, &selection, &checks, &not_local);
+        print_plan(json, &scope, &checks);
         return Ok(true);
     }
 
@@ -1062,43 +1086,38 @@ fn run_inner(options: &Options) -> Result<bool, String> {
 
     let outcomes = run_checks(&checks, capture, json);
     let ok = all_passed(&checks, &outcomes);
-    print_result(
-        options,
-        &header,
-        &selection,
-        (&checks, &outcomes),
-        &not_local,
-        ok,
-    );
+    print_result(options, &scope, &checks, &outcomes, ok);
     Ok(ok)
 }
 
 /// `--list`: the plan, without running it.
-fn print_plan(
-    json: bool,
-    header: &str,
-    selection: &Selection,
-    checks: &[Check],
-    not_local: &[(&str, &str)],
-) {
+fn print_plan(json: bool, scope: &Scope, checks: &[Check]) {
     if json {
-        print!(
-            "{}",
-            report(header, selection, checks, None, not_local, true).render()
-        );
+        print!("{}", report(scope, checks, None, true).render());
         return;
     }
-    println!("{header}");
+    println!("{}", scope.header);
     for check in checks {
         println!("{:<26} {}", check.name, check.display());
     }
-    for (flag, job) in not_local {
+    for (name, reason) in scope.omitted {
+        println!("omitted by {reason}: {name}");
+    }
+    for (flag, job) in scope.not_local {
         println!("not local: {flag}: {job}");
     }
 }
 
-/// No commits on HEAD since the base: say so, and succeed.
-fn nothing_to_check(options: &Options, merge_base: &str) -> bool {
+/// No commits on HEAD since the base: say so, and succeed. A `--only` or
+/// `--skip` name has nothing to match then, so it is the usual error.
+fn nothing_to_check(options: &Options, merge_base: &str) -> Result<bool, String> {
+    if let Some(name) = options.only.iter().chain(&options.skip).next() {
+        return Err(format!(
+            "no check named `{name}`: nothing is planned, there are no commits on HEAD \
+             since {}",
+            options.base
+        ));
+    }
     let note = format!(
         "preflight: no commits on HEAD since {} ({}); nothing to check. \
          Commit first, or pass --full.",
@@ -1109,11 +1128,12 @@ fn nothing_to_check(options: &Options, merge_base: &str) -> bool {
     if options.json {
         let empty = Json::object()
             .field("ok", true)
+            .field("complete", true)
             .field("note", note)
             .field("checks", Json::Array(Vec::new()));
         print!("{}", empty.render());
     }
-    true
+    Ok(true)
 }
 
 /// Run every check in order; each one runs even if an earlier one failed.
@@ -1155,34 +1175,40 @@ fn run_checks(checks: &[Check], capture: bool, json: bool) -> Vec<Outcome> {
 /// The closing report: JSON on stdout with the table on stderr, or the table.
 fn print_result(
     options: &Options,
-    header: &str,
-    selection: &Selection,
-    (checks, outcomes): (&[Check], &[Outcome]),
-    not_local: &[(&str, &str)],
+    scope: &Scope,
+    checks: &[Check],
+    outcomes: &[Outcome],
     ok: bool,
 ) {
     if options.json {
-        let json = report(header, selection, checks, Some(outcomes), not_local, ok);
-        print!("{}", json.render());
+        print!("{}", report(scope, checks, Some(outcomes), ok).render());
         eprint!("{}", summary(checks, outcomes));
         return;
     }
     print!("{}", summary(checks, outcomes));
-    if !not_local.is_empty() {
-        let jobs: Vec<&str> = not_local.iter().map(|(_, job)| *job).collect();
+    if !scope.not_local.is_empty() {
+        let jobs: Vec<&str> = scope.not_local.iter().map(|(_, job)| *job).collect();
         println!(
             "\nCI also selects (not run by preflight): {}",
             jobs.join("; ")
         );
     }
-    if options.fast && selection.job("run_tests") {
-        println!("--fast: nextest, doctests and feature suites skipped.");
+    if !scope.omitted.is_empty() {
+        let names: Vec<&str> = scope.omitted.iter().map(|(n, _)| n.as_str()).collect();
+        println!(
+            "Omitted by --only/--skip/--fast, so this is a partial run: {}",
+            names.join(", ")
+        );
     }
 }
 
+/// A check preflight left out of this run, and why.
+type Omitted = (String, &'static str);
+
 /// Apply `--only` / `--skip`. A name the plan does not contain is an error
 /// that lists what it does contain: a typo must not turn into a green run.
-fn filter_checks(checks: &mut Vec<Check>, options: &Options) -> Result<(), String> {
+/// Returns what the filters removed.
+fn filter_checks(checks: &mut Vec<Check>, options: &Options) -> Result<Vec<Omitted>, String> {
     for name in options.only.iter().chain(&options.skip) {
         if !checks.iter().any(|c| c.name == name) {
             let planned: Vec<&str> = checks.iter().map(|c| c.name).collect();
@@ -1192,22 +1218,39 @@ fn filter_checks(checks: &mut Vec<Check>, options: &Options) -> Result<(), Strin
             ));
         }
     }
+    let mut omitted = Vec::new();
     checks.retain(|c| {
-        (options.only.is_empty() || options.only.iter().any(|n| n == c.name))
-            && !options.skip.iter().any(|n| n == c.name)
+        let reason = if !options.only.is_empty() && !options.only.iter().any(|n| n == c.name) {
+            "--only"
+        } else if options.skip.iter().any(|n| n == c.name) {
+            "--skip"
+        } else {
+            return true;
+        };
+        omitted.push((c.name.to_string(), reason));
+        false
     });
-    Ok(())
+    Ok(omitted)
+}
+
+/// What a report says about the run besides the checks themselves.
+struct Scope<'a> {
+    header: &'a str,
+    selection: &'a Selection,
+    /// CI jobs preflight does not run at all.
+    not_local: &'a [(&'a str, &'a str)],
+    /// Planned checks this run left out (`--only`, `--skip`, `--fast`).
+    omitted: &'a [Omitted],
 }
 
 /// The `--json` report. `outcomes` is `None` for `--list`.
-fn report(
-    header: &str,
-    selection: &Selection,
-    checks: &[Check],
-    outcomes: Option<&[Outcome]>,
-    not_local: &[(&str, &str)],
-    ok: bool,
-) -> Json {
+fn report(scope: &Scope, checks: &[Check], outcomes: Option<&[Outcome]>, ok: bool) -> Json {
+    let Scope {
+        header,
+        selection,
+        not_local,
+        omitted,
+    } = scope;
     let rows = checks
         .iter()
         .enumerate()
@@ -1231,9 +1274,20 @@ fn report(
             row
         })
         .collect();
+    let omitted_rows = omitted
+        .iter()
+        .map(|(name, reason)| {
+            Json::object()
+                .field("name", name.as_str())
+                .field("reason", *reason)
+        })
+        .collect();
     Json::object()
         .field("ok", ok)
-        .field("summary", header)
+        // Not every planned check ran (--only, --skip, --fast): `ok` then
+        // speaks for the checks that did.
+        .field("complete", omitted.is_empty())
+        .field("summary", *header)
         .field("lane", selection.lane.clone())
         .field(
             "packages",
@@ -1246,6 +1300,7 @@ fn report(
             ),
         )
         .field("checks", Json::Array(rows))
+        .field("omitted", Json::Array(omitted_rows))
         .field(
             "not_run_locally",
             Json::Array(
@@ -1655,15 +1710,15 @@ mod tests {
             .collect();
         let ok = all_passed(&checks, &outcomes);
         assert!(!ok);
-        let text = report(
-            "h",
-            &sel,
-            &checks,
-            Some(&outcomes),
-            &[("run_x", "X job")],
-            ok,
-        )
-        .render();
+        let not_local = [("run_x", "X job")];
+        let omitted = [("nextest".to_string(), "--skip")];
+        let scope = Scope {
+            header: "h",
+            selection: &sel,
+            not_local: &not_local,
+            omitted: &omitted,
+        };
+        let text = report(&scope, &checks, Some(&outcomes), ok).render();
         let parsed = crate::json::parse(&text).unwrap();
         assert_eq!(parsed.get("ok"), Some(&Json::Bool(false)));
         let rows = parsed.get("checks").and_then(Json::as_array).unwrap();
@@ -1683,9 +1738,84 @@ mod tests {
             "a passing check carries no output"
         );
         assert!(text.contains("run_x"), "not-run jobs are listed");
-        // --list: no results at all.
-        let listed = report("h", &sel, &checks, None, &[], true).render();
+        assert_eq!(parsed.get("complete"), Some(&Json::Bool(false)));
+        let left_out = parsed.get("omitted").and_then(Json::as_array).unwrap();
+        assert_eq!(
+            left_out[0].get("name").and_then(Json::as_str),
+            Some("nextest")
+        );
+        assert_eq!(
+            left_out[0].get("reason").and_then(Json::as_str),
+            Some("--skip")
+        );
+        // --list: no results at all, and a full plan says it is complete.
+        let whole = Scope {
+            omitted: &[],
+            ..scope
+        };
+        let listed = report(&whole, &checks, None, true).render();
         assert!(!listed.contains("\"result\""));
+        assert!(listed.contains("\"complete\": true"));
+    }
+
+    /// An empty `--only` must not read as "no filter": that runs the plan.
+    #[test]
+    fn an_empty_filter_is_rejected() {
+        for args in [["--only", ""], ["--only", " , "], ["--skip", ","]] {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            let error = Options::parse(&args).unwrap_err();
+            assert!(error.contains("at least one check name"), "{error}");
+        }
+        // Positive control: a named check parses.
+        assert!(Options::parse(&["--only".into(), "fmt".into()]).is_ok());
+    }
+
+    /// With no commits there is no plan, so a name cannot match: still exit 2.
+    #[test]
+    fn a_check_name_with_nothing_planned_is_an_error() {
+        let mut o = options();
+        assert_eq!(nothing_to_check(&o, "0123456789abcdef"), Ok(true));
+        o.only = vec!["nope".into()];
+        let error = nothing_to_check(&o, "0123456789abcdef").unwrap_err();
+        assert!(error.contains("`nope`"), "{error}");
+        o.only.clear();
+        o.skip = vec!["nope".into()];
+        assert!(nothing_to_check(&o, "0123456789abcdef").is_err());
+    }
+
+    #[test]
+    fn filters_report_what_they_left_out() {
+        let sel = selection(&["run_lint", "run_pass_gate"], &["a"], &[]);
+        let mut checks = plan(&options(), &ci_config(), &sel, "x");
+        let total = checks.len();
+        let mut o = options();
+        o.only = vec!["fmt".into(), "clippy".into()];
+        let omitted = filter_checks(&mut checks, &o).unwrap();
+        assert_eq!(checks.len(), 2);
+        assert_eq!(omitted.len(), total - 2);
+        assert!(omitted.iter().all(|(_, reason)| *reason == "--only"));
+        assert!(omitted.iter().any(|(name, _)| name == "owner-boundaries"));
+        // Nothing filtered, nothing omitted.
+        let mut all = plan(&options(), &ci_config(), &sel, "x");
+        assert!(filter_checks(&mut all, &options()).unwrap().is_empty());
+    }
+
+    /// The captured text keeps the order the check wrote it in, stdout and
+    /// stderr interleaved, so the last lines are the check's last words.
+    #[cfg(unix)]
+    #[test]
+    fn captured_output_keeps_stream_order() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo out1; echo err1 >&2; echo out2; exit 3"]);
+        let (passed, text) = run_cmd(&mut cmd, true, "sh").unwrap();
+        assert!(!passed);
+        assert_eq!(text, "out1\nerr1\nout2\n");
+        let mut ok = Command::new("sh");
+        ok.args(["-c", "echo fine"]);
+        assert_eq!(
+            run_cmd(&mut ok, true, "sh").unwrap(),
+            (true, "fine\n".to_string())
+        );
     }
 
     #[test]
