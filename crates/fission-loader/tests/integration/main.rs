@@ -6,23 +6,38 @@
 //! now `<file>::<test>` in the binary `integration`; nextest still runs each
 //! test in a process of its own.
 //!
-//! Kept as binaries of their own: the `*_malformed_headers` sweeps, which
-//! install a counting global allocator and a panic hook (`support/mutation.rs`).
+//! Kept in a binary of their own, `tests/boundary/`: the `*_malformed_headers`
+//! sweeps, which install a counting global allocator and a panic hook
+//! (`boundary/mutation.rs`).
 //!
 //! A new file here must be declared below; `every_file_is_a_module` fails
 //! when one is not, so a test cannot be silently left out.
 
+mod android_packed_relocations;
 mod archive_members;
+mod cab_members;
+mod cfb_members;
 mod coff_malformed_headers;
+mod coff_relocations;
+mod container_members;
+mod cpool;
 mod detector_gcc_version;
 mod detector_wrapper_evidence;
+mod dex_loader;
+mod elf_plt_stubs;
 mod identity_coverage_and_truncation;
+mod java_class;
 mod macho_indirect_symbols;
+mod macho_kext_filetype;
+mod omf_object;
 mod pe_ordinal_imports;
 mod pe_ready_to_run_machine;
 mod relocation_symbol_address;
+mod sevenz_members;
 mod truncate_after_load;
 mod upx_unpack;
+mod wasm_component;
+mod xz_members;
 
 #[test]
 fn every_file_is_a_module() {

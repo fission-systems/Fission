@@ -22,20 +22,21 @@ use serde_json::{Map, Value};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-const A64: &str = "crates/fission-sleigh/testdata/a64_csel_select.so";
-const GROUND_TRUTH: &str = "crates/fission-dir/testdata/ground_truth_fixture.elf";
-const CONCOLIC: &str = "crates/fission-emulator/testdata/x64_concolic_branch_sys.elf";
-const WIN_EXE: &str = "crates/fission-emulator/testdata/win_x64_write.exe";
-const PDB_EXE: &str = "crates/fission-loader/testdata/x64_pdb_struct_test.exe";
-const SEH_EXE: &str = "crates/fission-loader/testdata/x64_seh_guarded_test.exe";
-const DYN_ELF: &str = "crates/fission-loader/testdata/x64_dyn_puts.elf";
-const HLE_MISS: &str = "crates/fission-fuzz/testdata/hle_miss_x64.elf";
-const SEGV_GRANT: &str = "crates/fission-causal/testdata/x64_segv_grant.elf";
-const FID_DIR: &str = "crates/fission-decompiler/testdata";
+const A64: &str = "crates/fission-sleigh/fixtures/a64_csel_select.so";
+const GROUND_TRUTH: &str = "crates/fission-dir/fixtures/ground_truth_fixture.elf";
+const CONCOLIC: &str = "crates/fission-emulator/fixtures/x64_concolic_branch_sys.elf";
+const WIN_EXE: &str = "crates/fission-emulator/fixtures/win_x64_write.exe";
+const PDB_EXE: &str = "crates/fission-loader/fixtures/x64_pdb_struct_test.exe";
+const SEH_EXE: &str = "crates/fission-loader/fixtures/x64_seh_guarded_test.exe";
+const DYN_ELF: &str = "crates/fission-loader/fixtures/x64_dyn_puts.elf";
+const HLE_MISS: &str = "crates/fission-fuzz/fixtures/hle_miss_x64.elf";
+const SEGV_GRANT: &str = "crates/fission-causal/fixtures/x64_segv_grant.elf";
+const FID_DIR: &str = "crates/fission-decompiler/fixtures";
+const FID_STRIPPED: &str = "crates/fission-decompiler/fixtures/fid_program_stripped.elf";
 const LIST_IMPORTS: &str = "crates/fission-script/examples/list_imports.rhai";
-const DWARF5: &str = "crates/fission-loader/testdata/x64_dwarf5_strx.elf";
-const INDIRECT: &str = "crates/fission-emulator/testdata/indirect_dispatch_x64.elf";
-const SWITCH: &str = "crates/fission-sleigh/testdata/x64_pie_relative_switch.elf";
+const DWARF5: &str = "crates/fission-loader/fixtures/x64_dwarf5_strx.elf";
+const INDIRECT: &str = "crates/fission-emulator/fixtures/indirect_dispatch_x64.elf";
+const SWITCH: &str = "crates/fission-sleigh/fixtures/x64_pie_relative_switch.elf";
 
 /// The commands this file covers: every contract command whose schema has
 /// no check of its own elsewhere.
@@ -49,12 +50,14 @@ const COVERED: &[&str] = &[
     "inventory",
     "languages",
     "leads",
+    "list",
     "nir-stats",
     "patch",
     "pcode-stages",
     "pcode-topology",
     "raw-pcode",
     "resources",
+    "runtime",
     "sandbox",
     "script",
     "search",
@@ -417,6 +420,29 @@ fn every_contract_command_has_a_typed_payload() {
 }
 
 #[test]
+fn list_discovered_functions_allow_unknown_metadata() {
+    let listed = check(
+        "list",
+        &[
+            "list",
+            FID_STRIPPED,
+            "--include-nonuser-functions",
+            "--json",
+        ],
+    );
+    let rows = listed.as_array().expect("list data is an array");
+    assert!(
+        !rows.is_empty(),
+        "stripped fixture should have discovered functions"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row["origin"].is_null() && row["kind"].is_null()),
+        "fixture should cover discovered rows with unknown metadata: {rows:?}"
+    );
+}
+
+#[test]
 fn skill() {
     let scratch = Scratch::new("skill");
     let dir = scratch.path("skills");
@@ -431,6 +457,51 @@ fn skill() {
     );
     assert_eq!(skipped["targets"][0]["status"], "skipped");
     assert_eq!(skipped["warnings"][0]["code"], "skill_differs");
+}
+
+#[test]
+fn runtime() {
+    let scratch = Scratch::new("runtime");
+    let dir = scratch.path("rt");
+    std::fs::create_dir_all(&dir).unwrap();
+    let written = check("runtime", &["runtime", "python", "--out", &dir, "--json"]);
+    assert_eq!(written["written"], true);
+    assert_eq!(written["api"], 1);
+    let same = check("runtime", &["runtime", "python", "--out", &dir, "--json"]);
+    assert_eq!(same["written"], false);
+    assert!(same["path"].as_str().unwrap().ends_with("fission_rt.py"));
+}
+
+/// A row printed in Python names its language with a value the schema
+/// allows. (`decomp` is not in `COVERED`: its rows carry keys the schema
+/// leaves undeclared, so only conformance is checked here.)
+#[test]
+fn decomp_in_python() {
+    let schema = committed_schema("decomp");
+    let output = cli(&[
+        "--contract",
+        "v1",
+        "decomp",
+        A64,
+        "--addr",
+        "0x103dc",
+        "--lang",
+        "python",
+        "--json",
+    ]);
+    let body = stdout_json(&output);
+    assert_eq!(output.status.code(), Some(0), "{body}");
+    let data = &body["data"];
+    assert_eq!(data[0]["code_language"], "python", "{data}");
+    let mut errors = Vec::new();
+    validate(&schema, data, "data", &mut errors);
+    assert!(errors.is_empty(), "{errors:?}");
+    let mut other = data.clone();
+    other[0]["code_language"] = Value::String("cobol".into());
+    assert!(
+        !is_valid(&schema, &other),
+        "an unknown language was accepted"
+    );
 }
 
 #[test]
@@ -1032,7 +1103,7 @@ fn fuzz_without_the_feature_has_no_data() {
 #[cfg(feature = "fuzz")]
 #[test]
 fn fuzz() {
-    const PLANTED: &str = "crates/fission-fuzz/testdata/planted_x64.elf";
+    const PLANTED: &str = "crates/fission-fuzz/fixtures/planted_x64.elf";
     let crashed = check(
         "fuzz",
         &[

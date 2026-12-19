@@ -583,10 +583,6 @@ impl<'a> PreviewBuilder<'a> {
         if is_compiler_runtime_param_suppressed_name(name) || is_cspec_alloca_probe_target {
             return true;
         }
-        let lower = name.to_ascii_lowercase();
-        if lower == "main" || lower == "wmain" || lower == "winmain" || lower == "wwinmain" {
-            return true;
-        }
         self.binary
             .is_some_and(|binary| binary.entry_point != 0 && binary.entry_point == address)
     }
@@ -597,7 +593,7 @@ impl<'a> PreviewBuilder<'a> {
     /// Push operand-side metatype evidence onto the builder's own slots.
     fn apply_operand_metatypes_to_slots(&mut self, body: &mut [PreHirStmt]) {
         if self.operand_metatypes.is_empty() {
-            fission_midend_normalize::set_operand_metatype_names(HashSet::default());
+            fission_midend_core::operand_metatypes::set_operand_metatype_names(HashSet::default());
             return;
         }
         let evidence = std::mem::take(&mut self.operand_metatypes);
@@ -670,7 +666,7 @@ impl<'a> PreviewBuilder<'a> {
         // Always set, never conditionally: an empty set has to overwrite the
         // previous function's names, or a function with no evidence of its own
         // inherits them.
-        fission_midend_normalize::set_operand_metatype_names(refined_names);
+        fission_midend_core::operand_metatypes::set_operand_metatype_names(refined_names);
         if diag {
             eprintln!(
                 "[METATYPE] evidence={} matched={} refined={} r_param={} r_local={} r_temp={}",
@@ -967,6 +963,7 @@ impl<'a> PreviewBuilder<'a> {
         if self.join_web.seed.is_none() && !self.join_web.repair_disabled {
             self.detect_join_webs(address);
         }
+        self.drop_return_values(&mut body);
 
         let (has_bare_return, has_value_return) = Self::return_surface_shape(&body);
         let return_type = body
@@ -985,18 +982,8 @@ impl<'a> PreviewBuilder<'a> {
             // Entry FP evidence is not yet a source-level prototype. Report
             // the carrier/lane facts without manufacturing scalar/vector types
             // or a source order for independent register-bank ABIs.
-            if !self.suppress_entry_register_params {
-                let evidence = crate::midend::cspec::infer_entry_fp_reads(
-                    self.pcode,
-                    self.register_namer(),
-                    self.options.is_big_endian,
-                );
-                if !evidence.reads.is_empty() {
-                    eprintln!(
-                        "[DIAG] entry_fp_reads fn={name} addr=0x{address:x} positional_slots={} reads={:?}",
-                        evidence.positional_slots, evidence.reads
-                    );
-                }
+            if let Some(line) = self.entry_fp_reads_diag(name, address) {
+                eprintln!("{line}");
             }
             let violations = self.scan_cover_violations();
             if !violations.is_empty() {
@@ -1468,8 +1455,10 @@ impl<'a> PreviewBuilder<'a> {
             .filter(|_| op.output.as_ref().is_some_and(|out| out == output))
             .unwrap_or_else(|| pcode_output_type_from_size(op.opcode, output.size));
 
-        let mut name = None;
-        if is_register_space_id(output.space_id) {
+        // A merged read lowered first already printed this definition's
+        // name (`merged_read_name_claim`).
+        let mut name = self.merged_read_name_claims.get(&key).cloned();
+        if name.is_none() && is_register_space_id(output.space_id) {
             let namer = self.register_namer();
             let is_param_reg = namer
                 .register_name_with_param_owned(output.offset, output.size)
@@ -1675,19 +1664,54 @@ impl<'a> PreviewBuilder<'a> {
         binding
     }
 
+    /// The register-named local a read of `size` bytes goes through.
+    ///
+    /// The name may already be declared by a narrower definition of the same
+    /// register: a 32-bit write (`xor ebx, ebx`) is named after the whole
+    /// register, and which of the two is lowered first depends on block order.
+    /// The declaration has to hold the value the read takes, so a narrower
+    /// integer declaration is widened to the read (unsigned, register-sized,
+    /// as `bind_materialized_output_to_existing_name` does for definitions).
+    /// Kept narrow, the evaluator would truncate the wider value to the
+    /// declared width. A scalar-SSA plan binding is left alone: it holds
+    /// exactly one storage piece (`sil` named `rsi`), and a wider legacy read
+    /// of the register does not make the piece wider.
     pub(super) fn ensure_live_register_binding(&mut self, name: &str, size: u32) -> String {
         if self.used_param_local_names.contains(name) {
             return name.to_string();
         }
-        self.temps
-            .entry(name.to_string())
-            .or_insert_with(|| PreHirBinding {
-                name: name.to_string(),
-                ty: type_from_size(size, false),
-                surface_type_name: None,
-                origin: Some(NirBindingOrigin::TempPreserved),
-                initializer: None,
-            });
+        let read_bits = size.saturating_mul(8);
+        let narrower = match self.temps.get(name).map(|binding| &binding.ty) {
+            None => {
+                self.temps.insert(
+                    name.to_string(),
+                    PreHirBinding {
+                        name: name.to_string(),
+                        ty: type_from_size(size, false),
+                        surface_type_name: None,
+                        origin: Some(NirBindingOrigin::TempPreserved),
+                        initializer: None,
+                    },
+                );
+                false
+            }
+            Some(NirType::Int { bits, .. }) => *bits < read_bits,
+            Some(_) => false,
+        };
+        if narrower
+            && !self
+                .ssa_emission
+                .bindings
+                .values()
+                .any(|bound| bound == name)
+            && !self.ssa_emission.lane_webs.iter().any(|web| web == name)
+            && let Some(binding) = self.temps.get_mut(name)
+        {
+            binding.ty = NirType::Int {
+                bits: read_bits,
+                signed: false,
+            };
+        }
         name.to_string()
     }
 
@@ -1710,6 +1734,25 @@ impl<'a> PreviewBuilder<'a> {
             .unwrap_or_else(|| "reg".to_string())
     }
 
+    /// The `[DIAG] entry_fp_reads` line: entry FP-lane read evidence, or
+    /// `None` when there is none or entry register params are suppressed.
+    fn entry_fp_reads_diag(&self, name: &str, address: u64) -> Option<String> {
+        if self.suppress_entry_register_params {
+            return None;
+        }
+        let evidence = crate::midend::cspec::infer_entry_fp_reads(
+            self.pcode,
+            self.register_namer(),
+            self.options.is_big_endian,
+        );
+        (!evidence.reads.is_empty()).then(|| {
+            format!(
+                "[DIAG] entry_fp_reads fn={name} addr=0x{address:x} positional_slots={} reads={:?}",
+                evidence.positional_slots, evidence.reads
+            )
+        })
+    }
+
     #[inline]
     pub(crate) fn register_namer(&self) -> &crate::midend::cspec::RegisterNamer {
         self.register_namer_cache
@@ -1720,10 +1763,6 @@ impl<'a> PreviewBuilder<'a> {
 fn is_compiler_runtime_param_suppressed_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("crtstartup") || lower.contains("__dyn_tls_")
-}
-
-pub(super) fn test_refine_partitions(accesses: &[(i64, u32)]) -> Vec<(i64, u32)> {
-    self::materialize::test_refine_partitions(accesses)
 }
 
 #[cfg(test)]
@@ -1756,6 +1795,75 @@ mod entry_param_suppression_tests {
         let builder = PreviewBuilder::new(&pcode, &options, None);
 
         assert!(builder.should_suppress_entry_register_params("chkstk_ms", 0x1000));
+    }
+}
+
+#[cfg(test)]
+mod entry_fp_diag_tests {
+    use super::PreviewBuilder;
+    use crate::midend::MlilPreviewOptions;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+    use fission_pcode_ir::space::REGISTER_SPACE_ID;
+
+    fn reg(offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id: REGISTER_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn negate_from(input: Varnode, output: Varnode) -> PcodeFunction {
+        PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![PcodeOp {
+                    seq_num: 0,
+                    address: 0x1000,
+                    opcode: PcodeOpcode::FloatNeg,
+                    output: Some(output),
+                    inputs: vec![input],
+                    asm_mnemonic: None,
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn entry_fp_read_is_reported_unless_entry_params_are_suppressed() {
+        let mut options = MlilPreviewOptions {
+            calling_convention: crate::midend::CallingConvention::SystemVAmd64,
+            is_64bit: true,
+            pointer_size: 8,
+            format: "ELF64".into(),
+            ..Default::default()
+        };
+        crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+        let empty = PcodeFunction { blocks: Vec::new() };
+        let probe = PreviewBuilder::new(&empty, &options, None);
+        let xmm0 = probe.register_namer().float_param_offsets[0];
+        let scratch = xmm0 + 0x10000;
+
+        let pcode = negate_from(reg(xmm0, 8), reg(scratch, 8));
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        let line = builder.entry_fp_reads_diag("f", 0x1000).unwrap();
+        assert!(
+            line.starts_with("[DIAG] entry_fp_reads fn=f addr=0x1000"),
+            "{line}"
+        );
+        assert!(line.contains("bank_index: 0"), "{line}");
+
+        builder.suppress_entry_register_params = true;
+        assert!(builder.entry_fp_reads_diag("f", 0x1000).is_none());
+
+        // A value written before it is read is not entry evidence.
+        let written = negate_from(reg(scratch, 8), reg(scratch + 8, 8));
+        let builder = PreviewBuilder::new(&written, &options, None);
+        assert!(builder.entry_fp_reads_diag("f", 0x1000).is_none());
     }
 }
 

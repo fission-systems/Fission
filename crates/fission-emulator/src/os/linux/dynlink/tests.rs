@@ -2,7 +2,7 @@
 
 use super::closure::{install_lazy_got, load_shared_libraries_with_paths};
 use super::elf_read::{collect_global_symbols, parse_dt_needed};
-use super::elf_tables::{aarch64_dynamic_tables, apply_rela_aarch64};
+use super::elf_tables::{aarch64_dynamic_tables, apply_rela_aarch64, elf64_dynamic_tables};
 use super::mapping::map_interpreter;
 use super::options::{
     DEFAULT_INTERP_BASE, DynlinkMode, EM_AARCH64, EM_X86_64, PLT_RESOLVER_STUB,
@@ -47,9 +47,9 @@ fn option_lib_paths_are_searched_first() {
     }
 }
 
-/// Committed under `testdata/`; a missing copy is a broken checkout.
+/// Committed under `fixtures/`; a missing copy is a broken checkout.
 fn dyn_puts_fixture() -> PathBuf {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dyn_puts.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dyn_puts.elf");
     assert!(
         path.is_file(),
         "committed fixture missing: {}",
@@ -60,7 +60,7 @@ fn dyn_puts_fixture() -> PathBuf {
 
 fn testdata(name: &str) -> Vec<u8> {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(name);
     std::fs::read(path).expect("read fixture")
 }
@@ -74,7 +74,7 @@ fn an_executables_symbols_are_not_biased_by_its_own_base() {
     let data = testdata("x64_needs_prelinked.elf");
     let entry = u64::from_le_bytes(data[24..32].try_into().unwrap());
     let binary = LoadedBinary::from_bytes(data, "fixture".into()).unwrap();
-    let testdata_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let testdata_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     let mut state = MachineState::new();
     let shared = load_shared_libraries_with_paths(&mut state, &binary, &[testdata_dir]).unwrap();
     assert_eq!(shared.globals.get("_start").copied(), Some(entry));
@@ -149,6 +149,22 @@ fn corrupt_dynamic_headers_and_tables_are_read_without_panicking() {
     }
 }
 
+/// A file cut short anywhere inside its ELF header is an error, not a
+/// panic: the table reader indexed the header fields directly before #2375.
+#[test]
+fn a_truncated_elf_header_is_an_error_not_a_panic() {
+    let full = std::fs::read(dyn_puts_fixture()).expect("fixture");
+    assert!(
+        elf64_dynamic_tables(&full).is_ok(),
+        "positive control: the whole file parses"
+    );
+    for len in 0..64.min(full.len()) {
+        let cut = &full[..len];
+        let outcome = std::panic::catch_unwind(|| elf64_dynamic_tables(cut).is_err());
+        assert_eq!(outcome.ok(), Some(true), "{len}-byte prefix");
+    }
+}
+
 #[test]
 fn parse_interp_from_dyn_puts_fixture() {
     let path = dyn_puts_fixture();
@@ -164,6 +180,11 @@ fn parse_interp_from_dyn_puts_fixture() {
 fn prepare_dynlink_defaults_to_hle_without_env() {
     let path = dyn_puts_fixture();
     // Ensure env is off for this unit test (Rust 2024: env mut is unsafe).
+    // SAFETY: `remove_var` is unsafe in edition 2024 because the process environment is not thread-
+    // safe. This is sound only if no other thread reads or writes the environment meanwhile. That
+    // holds under nextest, which runs each test in its own process (the project's default runner);
+    // plain `cargo test` runs tests as threads of one process and could race with other tests
+    // reading `FISSION_*` variables.
     unsafe {
         std::env::remove_var("FISSION_ENABLE_DYNLINK");
     }
@@ -235,7 +256,7 @@ fn plt_lazy_bind_writes_got() {
     let got = 0x1000u64;
     state.page_map.map_region(got, 0x1000, prot::RW, true);
     state
-        .write_space(state.ram_space(), got, &make_lazy_mark(0).to_le_bytes())
+        .write_ram_unwatched(got, &make_lazy_mark(0).to_le_bytes())
         .unwrap();
     let mut table = PltLazyTable::default();
     table.entries.push((got, "puts".into()));
@@ -256,14 +277,10 @@ fn plt_lazy_bind_writes_got_32_does_not_corrupt_adjacent_slot() {
     state.page_map.map_region(got, 0x1000, prot::RW, true);
     // Write sentinel value into adjacent slot (got + 4)
     state
-        .write_space(state.ram_space(), got + 4, &[0xAA, 0xBB, 0xCC, 0xDD])
+        .write_ram_unwatched(got + 4, &[0xAA, 0xBB, 0xCC, 0xDD])
         .unwrap();
     state
-        .write_space(
-            state.ram_space(),
-            got,
-            &(make_lazy_mark_32(0) as u32).to_le_bytes(),
-        )
+        .write_ram_unwatched(got, &(make_lazy_mark_32(0) as u32).to_le_bytes())
         .unwrap();
     let mut table = PltLazyTable {
         entries: vec![(got, "puts".into())],
@@ -359,7 +376,7 @@ fn load_elf_then_rela_jump_slot_persists() {
 }
 
 fn aarch64_dyn_fixture() -> (PathBuf, Vec<u8>) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/aarch64_dyn_import.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/aarch64_dyn_import.elf");
     let bytes = std::fs::read(&path).expect("read checked-in AArch64 dynamic fixture");
     (path, bytes)
 }
@@ -470,14 +487,10 @@ fn unsupported_aarch64_relocation_leaves_prior_slots_unchanged() {
     let before_relative = 0x1111_2222_3333_4444u64;
     let before_jump = 0x5555_6666_7777_8888u64;
     state
-        .write_space(
-            state.ram_space(),
-            relative_slot,
-            &before_relative.to_le_bytes(),
-        )
+        .write_ram_unwatched(relative_slot, &before_relative.to_le_bytes())
         .unwrap();
     state
-        .write_space(state.ram_space(), jump_slot, &before_jump.to_le_bytes())
+        .write_ram_unwatched(jump_slot, &before_jump.to_le_bytes())
         .unwrap();
 
     let error = apply_rela_aarch64(&mut state, &data, 0, |_| None)

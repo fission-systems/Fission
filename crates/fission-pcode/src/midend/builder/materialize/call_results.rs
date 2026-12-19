@@ -48,6 +48,8 @@ impl<'a> PreviewBuilder<'a> {
                     | CallingConvention::PowerPc32
                     | CallingConvention::LoongArch32
                     | CallingConvention::Mips32
+                    | CallingConvention::RiscV32
+                    | CallingConvention::Generic
             )
         {
             return Vec::new();
@@ -117,6 +119,21 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 
+    fn op_unconditionally_kills_any_return_reg(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        op: &PcodeOp,
+        ret_regs: &[Varnode],
+    ) -> bool {
+        op.output.as_ref().is_some_and(|output| {
+            ret_regs
+                .iter()
+                .any(|ret_reg| self.varnode_aliases_value(ret_reg, output))
+                && !self.op_is_inside_same_block_forward_cmov_body(block, op_idx)
+        })
+    }
+
     pub(super) fn call_result_is_observed(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -127,7 +144,7 @@ impl<'a> PreviewBuilder<'a> {
             return false;
         }
         let mut redefined = false;
-        for candidate in block.ops.iter().skip(op_idx + 1) {
+        for (candidate_idx, candidate) in block.ops.iter().enumerate().skip(op_idx + 1) {
             if candidate.inputs.iter().any(|input| {
                 ret_regs
                     .iter()
@@ -135,11 +152,12 @@ impl<'a> PreviewBuilder<'a> {
             }) {
                 return true;
             }
-            if let Some(output) = candidate.output.as_ref()
-                && ret_regs
-                    .iter()
-                    .any(|ret_reg| self.varnode_aliases_value(ret_reg, output))
-            {
+            if self.op_unconditionally_kills_any_return_reg(
+                block,
+                candidate_idx,
+                candidate,
+                &ret_regs,
+            ) {
                 redefined = true;
                 break;
             }
@@ -229,7 +247,7 @@ impl<'a> PreviewBuilder<'a> {
         let Some(block) = self.pcode.blocks.get(block_idx) else {
             return false;
         };
-        for candidate in &block.ops {
+        for (candidate_idx, candidate) in block.ops.iter().enumerate() {
             if candidate.inputs.iter().any(|input| {
                 ret_regs
                     .iter()
@@ -237,11 +255,12 @@ impl<'a> PreviewBuilder<'a> {
             }) {
                 return true;
             }
-            if let Some(output) = candidate.output.as_ref()
-                && ret_regs
-                    .iter()
-                    .any(|ret_reg| self.varnode_aliases_value(ret_reg, output))
-            {
+            if self.op_unconditionally_kills_any_return_reg(
+                block,
+                candidate_idx,
+                candidate,
+                ret_regs,
+            ) {
                 return false;
             }
             if candidate.opcode == PcodeOpcode::Return {
@@ -261,7 +280,7 @@ impl<'a> PreviewBuilder<'a> {
         let Some(succ) = self.pcode.blocks.get(block_idx) else {
             return false;
         };
-        for candidate in &succ.ops {
+        for (candidate_idx, candidate) in succ.ops.iter().enumerate() {
             if candidate.inputs.iter().any(|input| {
                 ret_regs
                     .iter()
@@ -269,11 +288,12 @@ impl<'a> PreviewBuilder<'a> {
             }) {
                 return true;
             }
-            if let Some(output) = candidate.output.as_ref()
-                && ret_regs
-                    .iter()
-                    .any(|ret_reg| self.varnode_aliases_value(ret_reg, output))
-            {
+            if self.op_unconditionally_kills_any_return_reg(
+                succ,
+                candidate_idx,
+                candidate,
+                ret_regs,
+            ) {
                 return false;
             }
         }
@@ -345,15 +365,16 @@ impl<'a> PreviewBuilder<'a> {
         op_idx: usize,
         ret_regs: &[Varnode],
     ) -> Option<Varnode> {
-        for candidate in block.ops.iter().skip(op_idx + 1) {
+        for (candidate_idx, candidate) in block.ops.iter().enumerate().skip(op_idx + 1) {
             if let Some(ret_reg) = self.call_result_register_used_by_op(candidate, ret_regs) {
                 return Some(ret_reg);
             }
-            if candidate.output.as_ref().is_some_and(|output| {
-                ret_regs
-                    .iter()
-                    .any(|ret_reg| self.varnode_aliases_value(ret_reg, output))
-            }) {
+            if self.op_unconditionally_kills_any_return_reg(
+                block,
+                candidate_idx,
+                candidate,
+                ret_regs,
+            ) {
                 break;
             }
         }
@@ -361,15 +382,16 @@ impl<'a> PreviewBuilder<'a> {
             let Some(successor) = self.pcode.blocks.get(succ_idx as usize) else {
                 continue;
             };
-            for candidate in &successor.ops {
+            for (candidate_idx, candidate) in successor.ops.iter().enumerate() {
                 if let Some(ret_reg) = self.call_result_register_used_by_op(candidate, ret_regs) {
                     return Some(ret_reg);
                 }
-                if candidate.output.as_ref().is_some_and(|output| {
-                    ret_regs
-                        .iter()
-                        .any(|ret_reg| self.varnode_aliases_value(ret_reg, output))
-                }) {
+                if self.op_unconditionally_kills_any_return_reg(
+                    successor,
+                    candidate_idx,
+                    candidate,
+                    ret_regs,
+                ) {
                     break;
                 }
             }
@@ -475,6 +497,7 @@ impl<'a> PreviewBuilder<'a> {
                 }
                 if let Some(output) = &op.output
                     && self.varnode_aliases_value(carrier, output)
+                    && !self.op_is_inside_same_block_forward_cmov_body(block, op_idx)
                 {
                     // A partial write can preserve upper bytes from the call.
                     // Do not rely on ISA-specific zero-extension conventions.
@@ -540,22 +563,51 @@ impl<'a> PreviewBuilder<'a> {
         // Hardware names intentionally unify subregister views. A proven
         // narrow call value is a separate value, not that entire carrier;
         // keep its type independent of a later pointer carried by the register.
+        let surface_name = self.sla_hw_name(ret_reg.offset, ret_reg.size);
+        let surface_used = surface_name
+            .as_ref()
+            .is_some_and(|name| self.call_result_bindings.values().any(|used| used == name));
+        let hardware_name = surface_name.clone().filter(|_| !surface_used);
+        let reused_hardware_surface = surface_used;
         if observed_size == carrier_size
-            && let Some(name) = self.sla_hw_name(ret_reg.offset, ret_reg.size)
+            && let Some(name) = hardware_name
         {
             self.ensure_live_register_binding(&name, ret_reg.size);
             self.set_call_result_binding_type(&name, &result_ty);
             self.call_result_bindings.insert(site, name.clone());
             return name;
         }
-        let name = self.next_unused_temp_binding_name(&result_ty);
+        // A repeated call through the same ABI return register cannot reuse
+        // the first call's variable name: it is a distinct value. Give it a
+        // distinct hardware-derived binding so later passes keep each call
+        // result materialized instead of folding it into a consumer argument.
+        let name = if reused_hardware_surface {
+            let base = surface_name.unwrap_or_else(|| "call_result".to_string());
+            (1u32..)
+                .map(|suffix| format!("{base}_{suffix}"))
+                .find(|candidate| {
+                    !self.binding_name_exists(candidate)
+                        && !self
+                            .call_result_bindings
+                            .values()
+                            .any(|used| used == candidate)
+                })
+                .expect("unbounded suffix search finds a free binding name")
+        } else {
+            self.next_unused_temp_binding_name(&result_ty)
+        };
+        let origin = if reused_hardware_surface {
+            NirBindingOrigin::TempPreserved
+        } else {
+            NirBindingOrigin::Temp
+        };
         self.temps.insert(
             name.clone(),
             PreHirBinding {
                 name: name.clone(),
                 ty: result_ty,
                 surface_type_name: None,
-                origin: Some(NirBindingOrigin::Temp),
+                origin: Some(origin),
                 initializer: None,
             },
         );

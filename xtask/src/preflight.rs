@@ -91,6 +91,7 @@ impl Profile {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
+    pub plan_only: bool,
     pub fast: bool,
     pub full: bool,
     pub profile: Profile,
@@ -100,6 +101,7 @@ pub struct Options {
 impl Options {
     pub fn parse(args: &[String]) -> Result<Options, String> {
         let mut options = Options {
+            plan_only: false,
             fast: false,
             full: false,
             profile: Profile::Debug,
@@ -109,6 +111,7 @@ impl Options {
         let mut iter = args.iter();
         while let Some(arg) = iter.next() {
             match arg.as_str() {
+                "--plan" => options.plan_only = true,
                 "--fast" => options.fast = true,
                 "--full" => options.full = true,
                 "--debug" | "--release" => {
@@ -378,6 +381,10 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
             Check::new("unrun-tests", "scripts/audit/unrun_tests_scan.py", &[])
                 .in_ci(LINT_WORKFLOW, "Tests nothing runs"),
         );
+        let mut machete = Check::new("unused-deps", "cargo", &["machete"])
+            .in_ci(LINT_WORKFLOW, "Unused dependencies");
+        machete.requires = Some("cargo-machete");
+        checks.push(machete);
     }
 
     if selection.job("run_pass_gate") {
@@ -419,6 +426,17 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
         .in_ci(CI_WORKFLOW, "Resource path literal guard (ADR 0022)");
         literals.requires = Some("rg");
         checks.push(literals);
+        checks.push(
+            Check::new(
+                "phase-spec-anchors",
+                "python3",
+                &["scripts/check/phase_spec_anchors.py"],
+            )
+            .in_ci(
+                CI_WORKFLOW,
+                "Phase spec anchors (docs/architecture/PHASES.md)",
+            ),
+        );
     }
 
     // CI enforces this on pull requests whenever tests run.
@@ -774,7 +792,7 @@ struct Outcome {
     note: String,
 }
 
-fn repo_root() -> Result<PathBuf, String> {
+pub(crate) fn repo_root() -> Result<PathBuf, String> {
     let top = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .output()
@@ -816,6 +834,9 @@ fn run_inner(options: &Options) -> Result<bool, String> {
         (merge_base, paths, "pull_request")
     };
     if paths.is_empty() {
+        if options.plan_only {
+            println!("PLAN ONLY: no checks executed; this is not validation.");
+        }
         println!(
             "preflight: no commits on HEAD since {} ({}); nothing to check. \
              Commit first, or pass --full.",
@@ -861,6 +882,21 @@ fn run_inner(options: &Options) -> Result<bool, String> {
         );
     }
 
+    if options.plan_only {
+        println!("PLAN ONLY: no checks executed; this is not validation.");
+        for (i, check) in checks.iter().enumerate() {
+            println!(
+                "[{}/{}] {}: {}",
+                i + 1,
+                checks.len(),
+                check.name,
+                check.display()
+            );
+        }
+        report_skipped(options, &selection);
+        return Ok(true);
+    }
+
     let mut outcomes = Vec::new();
     for (i, check) in checks.iter().enumerate() {
         println!(
@@ -889,6 +925,11 @@ fn run_inner(options: &Options) -> Result<bool, String> {
     }
 
     print!("{}", summary(&checks, &outcomes));
+    report_skipped(options, &selection);
+    Ok(all_passed(&checks, &outcomes))
+}
+
+fn report_skipped(options: &Options, selection: &Selection) {
     let skipped: Vec<&str> = NOT_LOCAL
         .iter()
         .filter(|(flag, _)| selection.job(flag))
@@ -903,7 +944,6 @@ fn run_inner(options: &Options) -> Result<bool, String> {
     if options.fast && selection.job("run_tests") {
         println!("--fast: nextest, doctests and feature suites skipped.");
     }
-    Ok(all_passed(&checks, &outcomes))
 }
 
 /// The exit status: every check that CI also runs passed.
@@ -994,7 +1034,8 @@ mod tests {
         let o = options();
         assert_eq!(o.profile, Profile::Debug);
         assert_eq!(o.base, "origin/main");
-        assert!(!o.fast && !o.full);
+        assert!(!o.fast && !o.full && !o.plan_only);
+        assert!(Options::parse(&["--plan".into()]).unwrap().plan_only);
         let o = Options::parse(&["--release".into(), "--base".into(), "HEAD~1".into()]).unwrap();
         assert_eq!(o.profile, Profile::Release);
         assert_eq!(o.base, "HEAD~1");
@@ -1078,10 +1119,12 @@ mod tests {
                 "benchmark-fixture-refs",
                 "clippy",
                 "unrun-tests",
+                "unused-deps",
                 "pass-gate-patterns",
                 "max-structuring-passes",
                 "owner-boundaries",
                 "resource-path-literals",
+                "phase-spec-anchors",
                 "targeted-tests",
                 "nextest",
                 "doctests",
@@ -1223,7 +1266,7 @@ mod tests {
     fn every_check_runs_what_its_ci_step_runs() {
         let files = workflow_files();
         let checks = every_check();
-        assert_eq!(checks.len(), 18, "{:?}", names(&checks));
+        assert_eq!(checks.len(), 20, "{:?}", names(&checks));
         let problems: Vec<String> = checks.iter().flat_map(|c| drift(c, &files)).collect();
         assert!(
             problems.is_empty(),

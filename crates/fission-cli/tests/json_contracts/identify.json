@@ -1,7 +1,7 @@
 {
   "command": [
     "identify",
-    "crates/fission-sleigh/testdata/a64_csel_select.so",
+    "crates/fission-sleigh/fixtures/a64_csel_select.so",
     "--json",
     "--no-db"
   ],

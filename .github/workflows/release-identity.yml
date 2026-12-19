@@ -1,0 +1,148 @@
+name: Release identity
+
+# The release check every downstream target shares (docs/RELEASE_DOWNSTREAM.md).
+# A target workflow calls this first and acts only on what it returns:
+#
+#   jobs:
+#     release:
+#       uses: fission-systems/Fission/.github/workflows/release-identity.yml@main
+#       with:
+#         tag: ${{ inputs.tag }}          # empty: the latest release
+#         sha: ${{ inputs.sha }}          # checked when set
+#         follow_latest: true             # false for targets that only verify
+#     work:
+#       needs: release
+#       if: needs.release.outputs.proceed == 'true'
+#
+# It resolves the tag (empty means the latest release), then requires: the
+# release is published (not a draft); release.json is attached and names the
+# tag; the tag points at the commit release.json names; that commit equals
+# `sha` when one is given. For a target that follows the latest release
+# (`follow_latest`), the release must also be final, and a tag that is no
+# longer the latest returns proceed=false (a notice, not a failure) unless
+# `allow_rollback`, so a late or old run cannot move the target backwards.
+#
+# A mismatch fails the job; nothing downstream of it runs.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Fission release tag (empty for the latest release)
+        type: string
+        default: ""
+      sha:
+        description: The commit the caller expects release.json to name (checked when set)
+        type: string
+        default: ""
+      follow_latest:
+        description: The caller follows the latest final release (skip superseded tags, refuse prereleases)
+        type: boolean
+        default: true
+      allow_rollback:
+        description: With follow_latest, accept a tag that is not the latest (a deliberate rollback)
+        type: boolean
+        default: false
+    outputs:
+      proceed:
+        description: "'true' when the caller should act on this release"
+        value: ${{ jobs.identity.outputs.proceed }}
+      tag:
+        description: The release tag
+        value: ${{ jobs.identity.outputs.tag }}
+      sha:
+        description: The commit the release was built from (release.json, equal to the tag's commit)
+        value: ${{ jobs.identity.outputs.sha }}
+      date:
+        description: The release's publication date, YYYY-MM-DD (UTC)
+        value: ${{ jobs.identity.outputs.date }}
+      latest:
+        description: The latest final release's tag at the time of the check
+        value: ${{ jobs.identity.outputs.latest }}
+      prerelease:
+        description: "'true' for a prerelease"
+        value: ${{ jobs.identity.outputs.prerelease }}
+
+permissions:
+  contents: read
+
+jobs:
+  identity:
+    name: Check the release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      proceed: ${{ steps.check.outputs.proceed }}
+      tag: ${{ steps.check.outputs.tag }}
+      sha: ${{ steps.check.outputs.sha }}
+      date: ${{ steps.check.outputs.date }}
+      latest: ${{ steps.check.outputs.latest }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          WANT_SHA: ${{ inputs.sha }}
+          FOLLOW_LATEST: ${{ inputs.follow_latest && 'true' || 'false' }}
+          ALLOW_ROLLBACK: ${{ inputs.allow_rollback && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          repo=fission-systems/Fission
+          work="$(mktemp -d)"
+          latest="$(gh release view --repo "$repo" --json tagName --jq .tagName)"
+          tag="${TAG:-$latest}"
+          if ! [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error title=Release identity::${tag} is not a SemVer release tag"
+            exit 1
+          fi
+          {
+            echo "tag=${tag}"
+            echo "latest=${latest}"
+          } >> "$GITHUB_OUTPUT"
+
+          if [[ "$FOLLOW_LATEST" == true && "$tag" != "$latest" && "$ALLOW_ROLLBACK" != true ]]; then
+            echo "::notice title=Superseded::${tag} is not the latest release (${latest}); nothing to do. Set allow_rollback to act on it anyway."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease,publishedAt > "$work/release.view.json" \
+            || { echo "::error title=Release identity::${tag} is not a release"; exit 1; }
+          jq -e '.isDraft == false' "$work/release.view.json" >/dev/null \
+            || { echo "::error title=Release identity::${tag} is still a draft"; exit 1; }
+          prerelease="$(jq -r .isPrerelease "$work/release.view.json")"
+          if [[ "$prerelease" != "$([[ "$tag" == *-* ]] && echo true || echo false)" ]]; then
+            echo "::error title=Release identity::${tag}: the prerelease flag does not match the tag"
+            exit 1
+          fi
+          if [[ "$FOLLOW_LATEST" == true && "$prerelease" == true ]]; then
+            echo "::notice title=Prerelease::${tag} is a prerelease; this target follows final releases only."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          gh release download "$tag" --repo "$repo" --pattern release.json --dir "$work" \
+            || { echo "::error title=Release identity::${tag} has no release.json"; exit 1; }
+          jq -e --arg t "$tag" '.tag == $t' "$work/release.json" >/dev/null \
+            || { echo "::error title=Release identity::release.json does not name ${tag}"; exit 1; }
+          sha="$(jq -r .sha "$work/release.json")"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "::error title=Release identity::release.json has no full commit SHA"; exit 1; }
+          if [[ -n "$WANT_SHA" && "$WANT_SHA" != "$sha" ]]; then
+            echo "::error title=Release identity::${tag}'s release.json names ${sha}, not ${WANT_SHA}"
+            exit 1
+          fi
+          commit="$(gh api "repos/${repo}/commits/${tag}" --jq .sha)"
+          if [[ "$commit" != "$sha" ]]; then
+            echo "::error title=Release identity::tag ${tag} points at ${commit}, release.json says ${sha}"
+            exit 1
+          fi
+
+          {
+            echo "sha=${sha}"
+            echo "date=$(jq -r '.publishedAt[:10]' "$work/release.view.json")"
+            echo "prerelease=${prerelease}"
+            echo "proceed=true"
+          } >> "$GITHUB_OUTPUT"
+          echo "Release ${tag} at ${sha} (latest: ${latest})" >> "$GITHUB_STEP_SUMMARY"

@@ -9,7 +9,7 @@ from it. None of them rebuilds `fission_cli`.
 ([ADR 0022](adr/0022-one-binary-embedded-resources.md)), so every channel
 installs the binary and its licence files, nothing else. There is no
 `share/fission` and no separate resource bundle; FID databases stay an
-optional per-user install (`fission-install-resources`, `resources.lock`).
+optional per-user install (`fission-install-resources fid`, `resources.lock`).
 Each channel has an install smoke that runs from an unrelated directory with
 no `FISSION_*` environment (`scripts/release/smoke_installed.sh`):
 `--version`, `resources status` reporting the embedded resources, and
@@ -51,7 +51,7 @@ change, and only `release-tag.yml` attaches the results to a release.
 | Scoop (Windows) | `fission-cli.scoop.json` | `cd.yml` windows-manifests: `scoop install` from a local server | `fission-systems/scoop-bucket` (not created yet) | bucket pulls from the latest release |
 | winget (Windows) | `FissionSystems.FissionCli*.yaml` | `cd.yml` windows-manifests: `winget validate` + portable layout | `microsoft/winget-pkgs` (0.8.0 submitted as microsoft/winget-pkgs#499421) | maintainer opens a PR |
 | Container | none (image) | `cd.yml` container: built and run per architecture | `ghcr.io/fission-systems/fission` | `release-tag.yml` container-image, when `FISSION_PUBLISH_GHCR` is `true` |
-| MCP bundle | `fission-mcp.mcpb` | `cd.yml` mcp-bundle: `mcpb validate`, then the bundled server lists its tools | Releases page (Claude Desktop and other MCPB clients); the official MCP Registry | `release-tag.yml`; mcp-registry, when `FISSION_PUBLISH_MCP_REGISTRY` is `true` |
+| MCP bundle | `fission-mcp.mcpb` | `cd.yml` mcp-bundle: `mcpb validate`, then the bundled server lists its tools | Releases page (Claude Desktop and other MCPB clients); the official MCP Registry | [fission-mcp-registry](https://github.com/fission-systems/fission-mcp-registry) `publish.yml`, which pulls the latest release |
 
 ### cargo binstall
 
@@ -74,9 +74,9 @@ says so instead of failing.
 
 ### Nix
 
-`flake.nix` builds `nix/package.nix` from source with
+`flake.nix` builds `packaging/nix/package.nix` from source with
 `rustPlatform.buildRustPackage` (dependencies from `Cargo.lock`) and installs
-the binary with its licence files, so there is no hash to bump per release. `nix/package.nix` is nixpkgs-style
+the binary with its licence files, so there is no hash to bump per release. `packaging/nix/package.nix` is nixpkgs-style
 (`callPackage`); upstreaming it to nixpkgs would need its source pinned to a
 release tag with `fetchFromGitHub`. `distribution-smoke.yml` runs
 `nix flake check --no-build`, `nix build` and the install smoke on
@@ -177,12 +177,32 @@ bundled server returns from `tools/list`, so the two cannot drift.
 
 The [official MCP Registry](https://registry.modelcontextprotocol.io) lists
 the server as `io.github.fission-systems/fission`, pointing at that release
-asset with its SHA-256. `release-tag.yml` mcp-registry publishes the entry
-with `mcp-publisher` (pinned, its Sigstore bundle verified) and the
-workflow's own OIDC token, which proves the `io.github.fission-systems`
-namespace; no credential is stored. It runs for final releases only, does
-nothing until the repository variable `FISSION_PUBLISH_MCP_REGISTRY` is
-`true`, and never gates the release.
+asset with its SHA-256. The entry is published from its own repository,
+[fission-systems/fission-mcp-registry](https://github.com/fission-systems/fission-mcp-registry),
+whose `publish.yml` pulls the latest release like the Homebrew tap does:
+when the registry does not list that version yet, it checks the bundle
+against `SHA256SUMS`, renders the entry and publishes it with `mcp-publisher`
+(pinned, its Sigstore bundle verified) and its own OIDC token, which the
+registry grants the whole `io.github.fission-systems` namespace. No
+credential is stored, and pre-releases are never listed. Glama reads
+`glama.json` and the Claude Code plugin marketplace reads
+`.claude-plugin/marketplace.json`, so both stay in this repository.
+
+## Releases before v0.8.0
+
+Before v0.8.0 the binary looked for its resources in `share/fission/` next to
+itself instead of carrying them. An install on Android cannot discover that
+prefix, so pass `--resource-root <prefix>/share/fission`. A `cargo install`
+from a tag before v0.8.0 also needs that release's `fission-resources.tar.gz`
+unpacked under `~/.cargo/share/fission`:
+
+```bash
+mkdir -p ~/.cargo/share/fission
+curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
+  | tar -xz -C ~/.cargo/share/fission
+```
+
+`cargo binstall` from a pre-v0.8.0 release needs the same resources step.
 
 ## Not built
 

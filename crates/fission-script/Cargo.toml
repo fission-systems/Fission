@@ -1,6 +1,6 @@
 [package]
 name = "fission-script"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Rust-native embedded scripting (Rhai) for read-only binary automation"
@@ -29,3 +29,10 @@ rhai = { version = "1.24", features = ["sync"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
+
+[[bench]]
+name = "throughput"
+harness = false
+
+[lints]
+workspace = true

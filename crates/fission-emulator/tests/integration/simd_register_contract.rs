@@ -24,7 +24,9 @@ fn x64_machine(code: &[u8], count: u64) -> Emulator {
 }
 
 fn x86_machine(fixture: &str, code: &[u8], count: u64) -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata").join(fixture);
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join(fixture);
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
@@ -54,7 +56,7 @@ fn x86_machine(fixture: &str, code: &[u8], count: u64) -> Emulator {
 }
 
 fn aarch64_machine(code: &[u8], count: u64) -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/aarch64_control_flow.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/aarch64_control_flow.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
@@ -226,6 +228,9 @@ fn aarch64_native_host_matches_full_128bit_neon_views() {
         0xBE,
     ];
     let mut native_ext_out = [0u8; 16];
+    // SAFETY: the asm reads 16 bytes from `in_ext` and writes 16 bytes to `native_ext_out`, both
+    // live 16-byte locals; `v0` is declared clobbered, the stack is untouched (`nostack`), and the
+    // NEON instructions need no privilege.
     unsafe {
         core::arch::asm!(
             "ldr q0, [{inp}]",
@@ -261,6 +266,9 @@ fn aarch64_native_host_matches_full_128bit_neon_views() {
         in_v2[i * 4..(i + 1) * 4].copy_from_slice(&v.to_le_bytes());
     }
     let mut native_xtn_out = [0u8; 16];
+    // SAFETY: the asm reads 16 bytes from each of `in_v0`, `in_v1` and `in_v2` and writes 16 bytes
+    // to `native_xtn_out`, all live 16-byte locals; `v0`-`v2` are declared clobbered, and the
+    // saturating narrows may set FPSR.QC, which the default asm options allow.
     unsafe {
         core::arch::asm!(
             "ldr q0, [{v0}]",
@@ -849,7 +857,10 @@ fn sysv_x87_extended_argument_and_return_preserve_ten_payload_bytes() {
     emu.set_typed_byte_call_frame(std::slice::from_ref(&input), 0)
         .unwrap();
     assert_eq!(emu.state.read_space(ram, sp + 18, 6).unwrap(), [0xa5; 6]);
-    assert_eq!(emu.read_typed_byte_args(&[ty]).unwrap(), [input.clone()]);
+    assert_eq!(
+        emu.read_typed_byte_args(&[ty]).unwrap(),
+        std::slice::from_ref(&input)
+    );
     assert!(emu.read_typed_return(ty).is_err());
     assert!(matches!(
         emu.run_until_pc(0).unwrap(),
@@ -879,6 +890,102 @@ fn live_mxcsr_controls_addsd_rounding_and_inexact_status() {
         emu.read_register_u64("MXCSR").unwrap(),
         0x1f80 | (2 << 13) | 0x21
     );
+}
+
+#[test]
+fn mxcsr_daz_reads_a_denormal_source_as_zero_and_raises_no_denormal_flag() {
+    // mulsd xmm0,xmm1 with xmm0 = the smallest denormal, xmm1 = 2.0.
+    let code = [0xf2, 0x0f, 0x59, 0xc1];
+    let run = |mxcsr: u64| {
+        let mut emu = x64_machine(&code, 1);
+        emu.write_register_u64("MXCSR", mxcsr).unwrap();
+        write_reg(&mut emu, "xmm0", &1u64.to_le_bytes());
+        write_reg(&mut emu, "xmm1", &0x4000000000000000u64.to_le_bytes());
+        emu.run().unwrap();
+        (
+            read_reg(&mut emu, "xmm0", 8),
+            emu.read_register_u64("MXCSR").unwrap(),
+        )
+    };
+    // Without DAZ the denormal is a real operand: 2 * 2^-1074, DE raised.
+    assert_eq!(run(0x1f80), (2u64.to_le_bytes().to_vec(), 0x1f80 | 0x2));
+    // With DAZ it is a zero: the product is 0 and nothing is flagged.
+    assert_eq!(
+        run(0x1f80 | (1 << 6)),
+        (0u64.to_le_bytes().to_vec(), 0x1f80 | (1 << 6))
+    );
+}
+
+#[test]
+fn mxcsr_ftz_flushes_a_tiny_result_to_zero_and_sets_underflow_and_inexact() {
+    // mulsd xmm0,xmm1: 2^-1022 (smallest normal) * 0.5 = 2^-1023, a denormal.
+    let code = [0xf2, 0x0f, 0x59, 0xc1];
+    let run = |mxcsr: u64| {
+        let mut emu = x64_machine(&code, 1);
+        emu.write_register_u64("MXCSR", mxcsr).unwrap();
+        write_reg(&mut emu, "xmm0", &0x0010000000000000u64.to_le_bytes());
+        write_reg(&mut emu, "xmm1", &0x3fe0000000000000u64.to_le_bytes());
+        emu.run().unwrap();
+        (
+            read_reg(&mut emu, "xmm0", 8),
+            emu.read_register_u64("MXCSR").unwrap(),
+        )
+    };
+    assert_eq!(
+        run(0x1f80),
+        (0x0008000000000000u64.to_le_bytes().to_vec(), 0x1f80)
+    );
+    assert_eq!(
+        run(0x1f80 | (1 << 15)),
+        (
+            0u64.to_le_bytes().to_vec(),
+            0x1f80 | (1 << 15) | 0x10 | 0x20
+        )
+    );
+}
+
+/// DAZ is modelled only for the arithmetic that runs in the FP environment.
+/// The other ops that read an FP source (compares, roundings, the host-math
+/// userops) stop on a denormal source under DAZ instead of answering for
+/// the unflushed value; without DAZ, or with no denormal, they run.
+#[test]
+fn mxcsr_daz_stops_unmodelled_fp_ops_on_a_denormal_source() {
+    let qwords = |v: &[u64]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+    let run = |code: &[u8], mxcsr: u64, xmm0: &[u64], xmm1: &[u64]| {
+        let mut emu = x64_machine(code, 1);
+        emu.write_register_u64("MXCSR", mxcsr).unwrap();
+        write_reg(&mut emu, "xmm0", &qwords(xmm0));
+        write_reg(&mut emu, "xmm1", &qwords(xmm1));
+        emu.run().is_ok()
+    };
+    const DAZ: u64 = 1 << 6;
+    let one = 0x3ff0000000000000u64;
+    // ucomisd xmm0,xmm1: p-code compares.
+    let ucomisd = [0x66, 0x0f, 0x2e, 0xc1];
+    assert!(run(&ucomisd, 0x1f80, &[1, 0], &[0, 0]));
+    assert!(!run(&ucomisd, 0x1f80 | DAZ, &[1, 0], &[0, 0]));
+    assert!(run(&ucomisd, 0x1f80 | DAZ, &[one, 0], &[0, 0]));
+    // minpd xmm0,xmm1: a host-math userop; the denormal is in the upper lane.
+    let minpd = [0x66, 0x0f, 0x5d, 0xc1];
+    assert!(run(&minpd, 0x1f80, &[one, 1], &[one, one]));
+    assert!(!run(&minpd, 0x1f80 | DAZ, &[one, 1], &[one, one]));
+    assert!(run(&minpd, 0x1f80 | DAZ, &[one, one], &[one, one]));
+}
+
+/// FTZ is refused on host-math userops whose result can be tiny.
+#[test]
+fn mxcsr_ftz_stops_a_host_math_divide() {
+    let qwords = |v: &[u64]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+    // divpd xmm0,xmm1
+    let run = |mxcsr: u64| {
+        let mut emu = x64_machine(&[0x66, 0x0f, 0x5e, 0xc1], 1);
+        emu.write_register_u64("MXCSR", mxcsr).unwrap();
+        write_reg(&mut emu, "xmm0", &qwords(&[0x3ff0000000000000; 2]));
+        write_reg(&mut emu, "xmm1", &qwords(&[0x4000000000000000; 2]));
+        emu.run().is_ok()
+    };
+    assert!(run(0x1f80));
+    assert!(!run(0x1f80 | (1 << 15)));
 }
 
 #[test]
@@ -1037,7 +1144,11 @@ fn avx_variable_shifts_saturate_per_lane_and_preserve_evex_mask() {
     // vpsravq zmm0{k1}{z},zmm1,zmm2
     let mut emu = x64_machine(&[0x62, 0xf2, 0xf5, 0xc9, 0x46, 0xc2], 1);
     write_reg(&mut emu, "zmm0", &[0x5a; 64]);
-    write_reg(&mut emu, "zmm1", &qwords(&[1 << 63, 1, u64::MAX, 0, 16, 8, 1 << 63, 4]));
+    write_reg(
+        &mut emu,
+        "zmm1",
+        &qwords(&[1 << 63, 1, u64::MAX, 0, 16, 8, 1 << 63, 4]),
+    );
     write_reg(&mut emu, "zmm2", &qwords(&[64, 0, u64::MAX, 0, 2, 1, 1, 1]));
     emu.write_register_u64("K1", 0x55).unwrap();
     emu.run().unwrap();
@@ -1046,7 +1157,6 @@ fn avx_variable_shifts_saturate_per_lane_and_preserve_evex_mask() {
         qwords(&[u64::MAX, 0, u64::MAX, 0, 4, 0, 0xc000000000000000, 0])
     );
 }
-
 
 #[test]
 fn vex_packed_fp_uses_guest_rounding_and_combines_lane_flags() {
@@ -1099,7 +1209,6 @@ fn vex_packed_fp_refuses_unmodeled_trap_without_register_write() {
     assert_eq!(read_reg(&mut emu, "zmm0", 64), vec![0x5a; 64]);
     assert_eq!(emu.read_register_u64("MXCSR").unwrap(), 0x1d80);
 }
-
 
 #[test]
 fn avx512_rotate_and_ternary_logic_follow_lane_counts_and_masks() {
@@ -1202,7 +1311,6 @@ fn x87_narrowing_store_refuses_unmasked_precision_exception() {
     assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), 0);
 }
 
-
 #[test]
 fn x87_arithmetic_uses_fcw_precision_and_rounding_without_narrowing_exponent() {
     // FADD ST0, ST1. A halfway increment at each selected precision,
@@ -1258,9 +1366,8 @@ fn x87_arithmetic_refuses_unmasked_precision_and_reserved_pc() {
 #[test]
 fn x87_other_arithmetic_obeys_single_precision_with_extended_exponents() {
     // Native x86 oracle: register forms of FDIV, FSQRT, FMUL and FSUB.
-    let ext = |exponent: u16, significand: u64| {
-        (u128::from(exponent) << 64) | u128::from(significand)
-    };
+    let ext =
+        |exponent: u16, significand: u64| (u128::from(exponent) << 64) | u128::from(significand);
     let bit = 1u64 << 63;
     for (code, a, b, expected, flags) in [
         (
@@ -1475,9 +1582,16 @@ fn x87_empty_register_load_and_extended_store_follow_exception_mask() {
         let ram = emu.state.ram_space();
         emu.state.write_space(ram, DATA, &[0x5a; 10]).unwrap();
         emu.run().unwrap();
-        assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), store_status);
+        assert_eq!(
+            emu.read_register_u64("FPUStatusWord").unwrap(),
+            store_status
+        );
         assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0xffff);
-        let expected = if control & 1 == 1 { indefinite[..10].to_vec() } else { vec![0x5a; 10] };
+        let expected = if control & 1 == 1 {
+            indefinite[..10].to_vec()
+        } else {
+            vec![0x5a; 10]
+        };
         assert_eq!(emu.state.read_space(ram, DATA, 10).unwrap(), expected);
     }
 }

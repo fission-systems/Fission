@@ -1,6 +1,6 @@
 [package]
 name = "fission-analysis-protocol"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "JSON result shapes shared by the Fission CLI"
@@ -12,3 +12,10 @@ serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 serde_json = "1"
+
+[[bench]]
+name = "throughput"
+harness = false
+
+[lints]
+workspace = true

@@ -74,6 +74,19 @@ pub struct Evaluator<'a> {
     /// there, a taint set id was read as a solver node: a store through a
     /// tainted pointer panicked looking it up.
     pub track_shadow: bool,
+    /// The program's constant pool, which `CPOOLREF` is answered from
+    /// (ADR 0030). `None` for a caller with no program: every `CPOOLREF` is
+    /// then unresolved.
+    pub cpool: Option<CpoolContext<'a>>,
+}
+
+/// What `CPOOLREF` needs of the loaded program: the SLEIGH language (whose
+/// tag numbers the op uses) and the loader's pool records.
+#[derive(Debug, Clone, Copy)]
+pub struct CpoolContext<'a> {
+    pub language_id: &'a str,
+    /// In `LoadedBinary::pool_records` order (sorted by `(space, token)`).
+    pub records: &'a [fission_loader::loader::PoolRecord],
 }
 
 impl<'a> Evaluator<'a> {
@@ -89,6 +102,7 @@ impl<'a> Evaluator<'a> {
             trunc_overflow: crate::arch::TruncOverflow::default(),
             float_arithmetic: crate::arch::FloatArithmetic::default(),
             track_shadow: true,
+            cpool: None,
         }
     }
 
@@ -118,6 +132,11 @@ impl<'a> Evaluator<'a> {
 
     pub fn with_float_arithmetic(mut self, arithmetic: crate::arch::FloatArithmetic) -> Self {
         self.float_arithmetic = arithmetic;
+        self
+    }
+
+    pub fn with_cpool(mut self, cpool: Option<CpoolContext<'a>>) -> Self {
+        self.cpool = cpool;
         self
     }
 
@@ -908,6 +927,18 @@ impl<'a> Evaluator<'a> {
 
             PcodeOpcode::Load => {
                 let space_id = op.inputs[0].constant_val as u64;
+                if space_id == self.state.spaces_layout.const_space {
+                    // SLEIGH's dynamic `*[const]:N ptr` (Alpha `lda`, PPC
+                    // `rldic`/`rldimi`, ...) is the pointer value itself. The
+                    // lifter owns that rule and lowers it to a COPY / ZEXT /
+                    // SUBPIECE, so every consumer reads the same p-code. A LOAD
+                    // from the const space reaching here broke that contract,
+                    // and the constant space has no storage to read.
+                    anyhow::bail!(
+                        "LOAD from the const space at 0x{:x}: the lifter lowers `*[const]` dereferences",
+                        op.address
+                    );
+                }
                 let addr_node = self.read_varnode_shadow(&op.inputs[1]);
                 let out = op.output.as_ref().expect("LOAD must have output");
 
@@ -915,47 +946,38 @@ impl<'a> Evaluator<'a> {
                 // is concolic execution, and a symbolic pointer still has a
                 // concrete value. It used to load zero instead.
                 let addr = self.read_varnode_u64(&op.inputs[1])?;
-                if space_id == self.state.spaces_layout.const_space {
-                    // SLEIGH dynamic `*[const]:N ptr` (Alpha `lda`, PPC `rldic`/`rldimi`, ...)
-                    // materializes the pointer integer directly into `out`.
-                    self.write_varnode_u64(out, addr)?;
-                    if let Some(id) = addr_node {
-                        self.write_varnode_shadow(out, id);
-                    }
+                // Eight bytes or less into a stack buffer: `read_space`
+                // allocates, and this is every guest load.
+                let mut small = [0u8; 8];
+                let wide;
+                let raw: &[u8] = if out.size as usize <= small.len() {
+                    let raw = &mut small[..out.size as usize];
+                    self.state.read_into(space_id, addr, raw)?;
+                    raw
                 } else {
-                    // Eight bytes or less into a stack buffer: `read_space`
-                    // allocates, and this is every guest load.
-                    let mut small = [0u8; 8];
-                    let wide;
-                    let raw: &[u8] = if out.size as usize <= small.len() {
-                        let raw = &mut small[..out.size as usize];
-                        self.state.read_into(space_id, addr, raw)?;
-                        raw
-                    } else {
-                        wide = self.state.read_space(space_id, addr, out.size as usize)?;
-                        &wide
-                    };
-                    let node = if !self.track_shadow {
-                        None
-                    } else if let Some(ptr_node) = addr_node {
-                        // Symbolic pointer: the angr-style mixin.
-                        Some(
-                            crate::pcode::memory_mixin::MemoryMixin::handle_symbolic_read(
-                                self.state,
-                                self.solver,
-                                space_id,
-                                ptr_node,
-                                out.size,
-                            )?,
-                        )
-                    } else {
-                        self.state.get_shadow_memory(space_id, addr)
-                    };
-                    self.state.write_space(out.space_id, out.offset, raw)?;
-                    // After the concrete bytes, which clear the shadow they cover.
-                    if let Some(id) = node {
-                        self.write_varnode_shadow(out, id);
-                    }
+                    wide = self.state.read_space(space_id, addr, out.size as usize)?;
+                    &wide
+                };
+                let node = if !self.track_shadow {
+                    None
+                } else if let Some(ptr_node) = addr_node {
+                    // Symbolic pointer: the angr-style mixin.
+                    Some(
+                        crate::pcode::memory_mixin::MemoryMixin::handle_symbolic_read(
+                            self.state,
+                            self.solver,
+                            space_id,
+                            ptr_node,
+                            out.size,
+                        )?,
+                    )
+                } else {
+                    self.state.get_shadow_memory(space_id, addr)
+                };
+                self.state.write_space(out.space_id, out.offset, raw)?;
+                // After the concrete bytes, which clear the shadow they cover.
+                if let Some(id) = node {
+                    self.write_varnode_shadow(out, id);
                 }
             }
 
@@ -1270,14 +1292,23 @@ impl<'a> Evaluator<'a> {
                 }
             }
             PcodeOpcode::CPoolRef => {
-                // Constant pool reference — return 0 (stub; real JVM analysis
-                // unsupported). A stub is not semantics: count it, so a run
-                // that went through one says so.
-                tracing::warn!("CPOOLREF not supported; returning 0");
-                self.unimplemented = Some(op.opcode);
-                if let Some(out) = &op.output {
-                    let out = out.clone();
-                    self.write_varnode_u64(&out, 0)?;
+                // `out = cpool(ref, token, TAG)` (ADR 0030). With a constant
+                // `ref` the answer is the declared pool entry, returned as its
+                // opaque nonzero handle (never an address, never a fabricated
+                // `0`). With a runtime `ref` the value depends on the run, and
+                // an entry the pool does not hold has no value; both are left
+                // unwritten and counted, so a run that went through one says
+                // so rather than carrying a made-up number.
+                let handle = self.cpool_handle(op)?;
+                match (handle, op.output.as_ref()) {
+                    (Some(handle), Some(out)) if handle <= size_mask_u64(out.size) => {
+                        let out = out.clone();
+                        self.write_varnode_u64(&out, handle)?;
+                    }
+                    _ => {
+                        tracing::debug!("CPOOLREF left unresolved");
+                        self.unimplemented = Some(op.opcode);
+                    }
                 }
             }
             PcodeOpcode::New => {
@@ -1322,6 +1353,29 @@ impl<'a> Evaluator<'a> {
         Ok(StepResult::Next)
     }
 
+    /// The handle `op` (a `CPOOLREF`) resolves to, or `None` when the pool
+    /// does not answer it.
+    fn cpool_handle(&mut self, op: &PcodeOp) -> Result<Option<u64>> {
+        use fission_loader::loader::cpool::{CpoolOutcome, resolve_cpool};
+        let Some(ctx) = self.cpool else {
+            return Ok(None);
+        };
+        let [reference, token, tag] = op.inputs.as_slice() else {
+            return Ok(None);
+        };
+        let (reference, token, tag) = (
+            self.read_varnode_u64(reference)?,
+            self.read_varnode_u64(token)?,
+            self.read_varnode_u64(tag)?,
+        );
+        Ok(
+            match resolve_cpool(ctx.language_id, ctx.records, reference, token, tag) {
+                CpoolOutcome::Entry { handle, .. } => Some(handle),
+                CpoolOutcome::RuntimeDependent { .. } | CpoolOutcome::Unresolved(_) => None,
+            },
+        )
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     /// Read two binary inputs + output varnode reference.
@@ -1352,13 +1406,18 @@ impl<'a> Evaluator<'a> {
         let result = if let Some(env) = self.fp_environment {
             let fmt = Format::from_size(out.size).expect("validated FP format");
             let mut ctx = env.context();
+            let (a_in, b_in) = (a, b);
+            let (a, b) = (
+                env.flush_input(op.inputs[0].size, a),
+                env.flush_input(op.inputs[1].size, b),
+            );
             if env.registers == FpRegisters::X87Arithmetic {
                 anyhow::ensure!(
                     is_x87_normal_or_zero(a) && is_x87_normal_or_zero(b),
                     "x87 arithmetic of a non-normal operand not implemented"
                 );
             }
-            let bits = softfloat::binop_with_context(
+            let mut bits = softfloat::binop_with_context(
                 fop,
                 fmt,
                 self.nan_policy,
@@ -1371,9 +1430,13 @@ impl<'a> Evaluator<'a> {
                 let result = bits.ok_or_else(|| anyhow::anyhow!("unsupported x87 arithmetic"))?;
                 self.fp_status = Some(x87_arithmetic_status(env, &ctx, result)?);
             } else {
+                if let Some(res) = bits {
+                    bits = Some(env.flush_result(out.size, res, &mut ctx.flags)?);
+                }
                 self.fp_status = Some(env.finish(
                     ctx.flags,
-                    is_subnormal(out.size, a) || is_subnormal(out.size, b),
+                    env.raises_denormal_operand(out.size, a_in)
+                        || env.raises_denormal_operand(out.size, b_in),
                 )?);
             }
             bits
@@ -1430,6 +1493,13 @@ impl<'a> Evaluator<'a> {
             let fmt = Format::from_size(out.size).expect("validated FP format");
             let mut ctx = env.context();
             let in_size = op.inputs[0].size;
+            let a_in = a;
+            // Integer sources are not FP encodings and are never flushed.
+            let a = if fop == FloatUnOp::Int2Float {
+                a
+            } else {
+                env.flush_input(in_size, a)
+            };
             if env.registers == FpRegisters::X87Arithmetic {
                 anyhow::ensure!(
                     is_x87_normal_or_zero(a),
@@ -1458,20 +1528,16 @@ impl<'a> Evaluator<'a> {
                 );
                 let result = bits.ok_or_else(|| anyhow::anyhow!("unsupported ext80 encoding"))?;
                 anyhow::ensure!(
-                    !ctx.flags.overflow
-                        && !ctx.flags.underflow
-                        && !is_subnormal(out.size, result),
+                    !ctx.flags.overflow && !ctx.flags.underflow && !is_subnormal(out.size, result),
                     "x87 narrowing store overflow/underflow not implemented"
                 );
                 // x87 C1 denotes rounding up in magnitude, not toward +inf.
                 // Widening a finite normal/zero result is exact.
                 let widened = softfloat::convert(fmt, Format::X87, result);
                 let magnitude_mask = (1u128 << 79) - 1;
-                let rounded_up = ctx.flags.inexact
-                    && (widened & magnitude_mask) > (a & magnitude_mask);
-                self.fp_status = Some(
-                    env.finish(ctx.flags, false)? | (u64::from(rounded_up) << 9),
-                );
+                let rounded_up =
+                    ctx.flags.inexact && (widened & magnitude_mask) > (a & magnitude_mask);
+                self.fp_status = Some(env.finish(ctx.flags, false)? | (u64::from(rounded_up) << 9));
                 Some(result)
             } else if env.registers == FpRegisters::X87Arithmetic {
                 let result = bits.ok_or_else(|| anyhow::anyhow!("unsupported x87 arithmetic"))?;
@@ -1479,9 +1545,15 @@ impl<'a> Evaluator<'a> {
                 Some(result)
             } else {
                 // A signed integer bit pattern is not a floating-point denormal.
+                let bits = match bits {
+                    Some(res) if fop != FloatUnOp::Int2Float => {
+                        Some(env.flush_result(out.size, res, &mut ctx.flags)?)
+                    }
+                    other => other,
+                };
                 self.fp_status = Some(env.finish(
                     ctx.flags,
-                    fop != FloatUnOp::Int2Float && is_subnormal(in_size, a),
+                    fop != FloatUnOp::Int2Float && env.raises_denormal_operand(in_size, a_in),
                 )?);
                 bits
             }
@@ -1872,4 +1944,47 @@ fn x87_arithmetic_status(
         "x87 exceptional arithmetic result not implemented"
     );
     Ok(env.finish(ctx.flags, false)? | (u64::from(ctx.rounded_up) << 9))
+}
+
+#[cfg(test)]
+mod endian_tests {
+    use super::*;
+
+    /// A big-endian guest keeps a register's most significant byte at its
+    /// lowest offset: the 4-byte varnode at the register's offset is the high
+    /// half, the one at offset + 4 the low half.
+    #[test]
+    fn big_endian_subregister_reads_and_writes_align_on_msb() {
+        let mut state = MachineState::new();
+        state.spaces_layout.big_endian = true;
+        let reg_space = state.spaces_layout.register;
+        let mut solver = fission_solver::Solver::new();
+        let mut eval = Evaluator::new(&mut state, &mut solver);
+
+        let reg = |offset: u64, size: u32| Varnode {
+            space_id: reg_space,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let full = reg(0x00, 8);
+        let high = reg(0x00, 4);
+        let low = reg(0x04, 4);
+
+        eval.write_varnode_u64(&full, 0x0102_0304_0506_0708)
+            .expect("write full 64-bit reg");
+        assert_eq!(
+            eval.read_varnode_u64(&high).expect("read high"),
+            0x0102_0304
+        );
+        assert_eq!(eval.read_varnode_u64(&low).expect("read low"), 0x0506_0708);
+
+        eval.write_varnode_u64(&low, 0xaabb_ccdd)
+            .expect("write low 32-bit subreg");
+        assert_eq!(
+            eval.read_varnode_u64(&full).expect("read updated full"),
+            0x0102_0304_aabb_ccdd
+        );
+    }
 }

@@ -35,7 +35,7 @@ const CODE: u64 = 0x40_0096;
 
 fn build(code: &[u8]) -> Emulator {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_concolic_branch_sys.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_concolic_branch_sys.elf");
     let mut bytes = std::fs::read(&path).expect("read fixture");
     bytes.splice(0x96..0x96, code.iter().copied());
     for field in [0x60, 0x68] {
@@ -225,4 +225,68 @@ fn an_ignored_sigsegv_still_kills_on_a_fault() {
     });
     assert_eq!(end.exit_signal, Some(sig::SIGSEGV));
     assert_eq!(end.pc, CODE + 2);
+}
+
+/// `movabs rax, 0x4141414141414141; jmp rax` with no handler: the fetch at
+/// the target faults, as a return through an overwritten return address
+/// does. The jump retired; nothing at the target did.
+#[test]
+fn fetch_from_unmapped_address_delivers_sigsegv() {
+    let target = 0x4141_4141_4141_4141;
+    let code = [
+        0x48, 0xB8, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, // movabs rax, target
+        0xFF, 0xE0, // jmp rax
+    ];
+    let end = run_program(&code, |_| {});
+    assert_eq!(end.outcome, "ProcessExited");
+    assert_eq!(end.exit_signal, Some(sig::SIGSEGV));
+    assert_eq!(end.exit_code, None, "killed by a signal, not exited");
+    assert_eq!(end.pc, target, "stopped at the address it could not fetch");
+    assert_eq!(
+        end.fault,
+        Some(GuestFault {
+            pc: target,
+            addr: target,
+            access: AccessKind::Execute,
+            mapped: false,
+        })
+    );
+    assert_eq!(end.fault.unwrap().si_code(), 1, "SEGV_MAPERR");
+}
+
+/// `mov rax, rsp; jmp rax`: the stack is mapped but not executable, so the
+/// fetch is a protection fault (`SEGV_ACCERR`).
+#[test]
+fn fetch_from_a_non_executable_page_delivers_sigsegv() {
+    let code = [
+        0x48, 0x89, 0xE0, // mov rax, rsp
+        0xFF, 0xE0, // jmp rax
+    ];
+    let end = run_program(&code, |_| {});
+    assert_eq!(end.exit_signal, Some(sig::SIGSEGV));
+    assert_eq!(end.pc, end.rax, "stopped at the stack address it jumped to");
+    let fault = end.fault.expect("fault");
+    assert_eq!((fault.pc, fault.addr), (end.rax, end.rax));
+    assert_eq!(fault.access, AccessKind::Execute);
+    assert_eq!(fault.si_code(), 2, "SEGV_ACCERR");
+}
+
+/// A handler installed for `SIGSEGV` runs on a fetch fault as on any other.
+#[test]
+fn a_handler_runs_on_a_fetch_fault() {
+    let code = [
+        0x48, 0xB8, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, // movabs rax, target
+        0xFF, 0xE0, // jmp rax
+        // handler:
+        0xBF, 0x2A, 0x00, 0x00, 0x00, // mov edi, 42
+        0xB8, 0x3C, 0x00, 0x00, 0x00, // mov eax, 60
+        0x0F, 0x05, // syscall
+    ];
+    let handler = CODE + 12;
+    let end = run_program(&code, |emu| {
+        emu.signals
+            .set_action(sig::SIGSEGV, SigAction::Handler(handler), 0);
+    });
+    assert_eq!(end.exit_signal, None);
+    assert_eq!(end.exit_code, Some(42), "the handler ran");
 }

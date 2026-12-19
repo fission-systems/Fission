@@ -139,6 +139,19 @@ pub fn prepare_dynlink_with_search_paths(
     binary: &LoadedBinary,
     search_paths: &[PathBuf],
 ) -> Result<DynlinkInfo> {
+    let mut info = prepare_dynlink_inner(state, binary, search_paths)?;
+    // The options as they stood while this launch decided, not as they are
+    // when somebody asks later: the environment can change under a process.
+    info.host_interpreter_requested = dynlink_enabled();
+    info.lazy_bind = super::options::lazy_bind_enabled();
+    Ok(info)
+}
+
+fn prepare_dynlink_inner(
+    state: &mut MachineState,
+    binary: &LoadedBinary,
+    search_paths: &[PathBuf],
+) -> Result<DynlinkInfo> {
     let data = binary.inner().data.as_slice();
     let main_entry = binary.inner().entry_point;
     let interp = parse_pt_interp(data);
@@ -187,6 +200,7 @@ fn prepare_dynlink_x86_64(
                             mode: DynlinkMode::Interpreter,
                             interp_path: guest_interp,
                             host_interp_path: Some(host.display().to_string()),
+                            host_interp_blake3: Some(mapped.blake3),
                             interp_base: mapped.base,
                             interp_entry: mapped.entry,
                             main_entry,
@@ -261,6 +275,7 @@ fn prepare_dynlink_x86_64(
                 bind_now: shared.bind_now_applied && !lazy_bind_enabled(),
                 global_symbols: shared.globals,
                 closure_error: None,
+                ..Default::default()
             });
         }
     }
@@ -280,6 +295,7 @@ fn prepare_dynlink_x86_64(
         bind_now: false,
         global_symbols: shared.globals,
         closure_error,
+        ..Default::default()
     })
 }
 
@@ -338,10 +354,11 @@ pub(super) fn elf64_has_pt_dynamic(data: &[u8]) -> Result<bool> {
         // ELF32 and non-ELF images have separate/no current dynamic-link path.
         return Ok(false);
     }
-    let phoff = usize::try_from(u64::from_le_bytes(data[32..40].try_into().unwrap()))
+    let phoff = super::elf_read::le_u64(data, 32)
+        .and_then(|v| usize::try_from(v).ok())
         .context("program-header offset too large")?;
-    let phentsize = usize::from(u16::from_le_bytes(data[54..56].try_into().unwrap()));
-    let phnum = usize::from(u16::from_le_bytes(data[56..58].try_into().unwrap()));
+    let phentsize = usize::from(super::elf_read::le_u16(data, 54).context("truncated ELF header")?);
+    let phnum = usize::from(super::elf_read::le_u16(data, 56).context("truncated ELF header")?);
     if phnum == 0 {
         return Ok(false);
     }
@@ -355,13 +372,8 @@ pub(super) fn elf64_has_pt_dynamic(data: &[u8]) -> Result<bool> {
                     .context("program-header offset overflow")?,
             )
             .context("program-header offset overflow")?;
-        let header_end = off
-            .checked_add(4)
-            .context("program-header bounds overflow")?;
-        let header = data
-            .get(off..header_end)
-            .context("truncated ELF program header")?;
-        if u32::from_le_bytes(header.try_into().unwrap()) == PT_DYNAMIC {
+        if super::elf_read::le_u32(data, off).context("truncated ELF program header")? == PT_DYNAMIC
+        {
             return Ok(true);
         }
     }

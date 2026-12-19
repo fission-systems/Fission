@@ -6,13 +6,13 @@ use std::process::{Command, Output};
 
 const GROUND_TRUTH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-dir/testdata/ground_truth_fixture.elf"
+    "/../fission-dir/fixtures/ground_truth_fixture.elf"
 );
 // The session tests drive `debug`, which only a `debugger` build has.
 #[cfg(feature = "debugger")]
 const CONCOLIC: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-emulator/testdata/x64_concolic_branch_sys.elf"
+    "/../fission-emulator/fixtures/x64_concolic_branch_sys.elf"
 );
 
 fn run(args: &[&str]) -> Output {
@@ -46,6 +46,56 @@ fn call_returns_what_the_function_computes_from_its_arguments() {
     assert_eq!(call("widen", &["-2"])["return_value"], "0xfffffffa");
     assert_eq!(call("pick", &["1", "7"])["return_value"], "0x7");
     assert_eq!(call("pick", &["0", "7"])["return_value"], "0xfffffff9");
+}
+
+#[test]
+fn call_can_pass_string_and_binary_buffers_in_argument_order() {
+    let text = json(&[
+        "call",
+        GROUND_TRUTH,
+        "--name",
+        "sum_bytes",
+        "--arg-str",
+        "A",
+        "--arg",
+        "1",
+        "--json",
+    ]);
+    assert_eq!(text["outcome"], "returned", "{text}");
+    assert_eq!(text["return_value"], "0x41", "{text}");
+
+    let binary = json(&[
+        "call",
+        GROUND_TRUTH,
+        "--name",
+        "sum_bytes",
+        "--arg-bytes",
+        "410042",
+        "--arg",
+        "3",
+        "--json",
+    ]);
+    assert_eq!(binary["outcome"], "returned", "{binary}");
+    assert_eq!(binary["return_value"], "0x83", "{binary}");
+
+    // The string is NUL-terminated: buffers are laid out back to back in
+    // argument order, so summing two bytes of "A" reads its terminator, not
+    // the 0x05 of the next buffer (the third argument `sum_bytes` ignores).
+    let terminated = json(&[
+        "call",
+        GROUND_TRUTH,
+        "--name",
+        "sum_bytes",
+        "--arg-str",
+        "A",
+        "--arg",
+        "2",
+        "--arg-bytes",
+        "05",
+        "--json",
+    ]);
+    assert_eq!(terminated["outcome"], "returned", "{terminated}");
+    assert_eq!(terminated["return_value"], "0x41", "{terminated}");
 }
 
 /// `reload_after_call` passes `g_value` (5) to `note` and returns
@@ -240,7 +290,7 @@ fn a_session_restores_from_the_database_db_names() {
 fn call_json_stdout_is_one_document_when_the_guest_prints() {
     let hello = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/linux_x64_hello_sys.elf"
+        "/../fission-emulator/fixtures/linux_x64_hello_sys.elf"
     );
     let out = run(&["call", hello, "--addr", "0x400078", "--json"]);
     let text = String::from_utf8_lossy(&out.stdout);

@@ -3,6 +3,7 @@
 //! This module provides debugging capabilities on Linux using the ptrace system call.
 
 use crate::debug::capabilities::DebugOperation;
+use crate::debug::isa;
 use crate::debug::platform::linux_host::{check_native_control, linux_ptrace_capabilities};
 use crate::debug::platform::proc_identity::{
     LifetimeEvidence, lifetime_evidence, read_proc_start_time,
@@ -73,9 +74,12 @@ pub struct LinuxDebugger {
     pending_signal: Option<nix::sys::signal::Signal>,
 }
 
-/// How far past an `INT3` the instruction pointer is when the trap is
-/// reported.
-const PC_ADVANCE_AFTER_BREAKPOINT: u64 = 1;
+/// The one instruction set this backend controls (`linux_host`). Its
+/// breakpoint is one byte, which the word-sized `PTRACE_POKEDATA` patches
+/// below rely on.
+const ISA: &isa::DebugIsa = &isa::X86_64;
+const BREAKPOINT_BYTE: u8 = ISA.breakpoint[0];
+const _: () = assert!(ISA.breakpoint.len() == 1);
 
 impl LinuxDebugger {
     /// Create a new Linux debugger instance
@@ -185,7 +189,7 @@ impl LinuxDebugger {
         // Put the breakpoint back whether or not the step worked, unless the
         // process is gone and there is no memory left to write.
         if matches!(stepped, Ok(nix::sys::wait::WaitStatus::Stopped(..))) || stepped.is_err() {
-            let _ = Self::poke_byte(pid, pc, 0xCC);
+            let _ = Self::poke_byte(pid, pc, BREAKPOINT_BYTE);
         }
         stepped.map(Some)
     }
@@ -649,6 +653,10 @@ impl ExecutionBackend for LinuxDebugger {
         // PTRACE_TRACEME makes the child stop with SIGTRAP after exec, before
         // it can execute its first user-space instruction. Keep the child-side
         // pre-exec hook limited to the ptrace syscall and error conversion.
+        // SAFETY: `pre_exec` runs the closure in the forked child before `exec`, where only async-
+        // signal-safe calls are allowed. The closure makes one `ptrace(PTRACE_TRACEME)` system
+        // call, takes no locks and does not allocate: `io::Error::from_raw_os_error` stores the
+        // errno and nothing else. It captures nothing from the parent.
         unsafe {
             command.pre_exec(|| {
                 ptrace::traceme().map_err(|error| std::io::Error::from_raw_os_error(error as i32))
@@ -980,12 +988,10 @@ impl ExecutionBackend for LinuxDebugger {
                     let mut registers = self.fetch_registers(pid)?;
 
                     if signal == Signal::SIGTRAP {
-                        let cause = classify_trap(
-                            registers.pc,
-                            PC_ADVANCE_AFTER_BREAKPOINT,
-                            stepped,
-                            |address| self.state.breakpoints.contains_key(&address),
-                        );
+                        let cause =
+                            classify_trap(registers.pc, ISA.pc_advance, stepped, |address| {
+                                self.state.breakpoints.contains_key(&address)
+                            });
                         if let TrapCause::Breakpoint { address } = cause {
                             if let Some(breakpoint) = self.state.breakpoints.get_mut(&address) {
                                 breakpoint.hits = breakpoint.hits.saturating_add(1);
@@ -1046,14 +1052,19 @@ impl ExecutionBackend for LinuxDebugger {
                 "A breakpoint already exists at 0x{address:x}"
             )));
         }
-        if original_byte == 0xCC {
+        if original_byte == BREAKPOINT_BYTE {
             return Err(FissionError::debug(format!(
                 "0x{address:x} already holds a breakpoint instruction"
             )));
         }
 
         // Write INT3 (0xCC) using ptrace POKEDATA
-        let new_word = (original_word & !0xFF) | 0xCC;
+        let new_word = (original_word & !0xFF) | i64::from(BREAKPOINT_BYTE);
+        // SAFETY: `ptrace::write` is `unsafe` because its data argument is a pointer-typed word.
+        // Here `new_word` is the integer word to poke (`PTRACE_POKEDATA`), cast to a pointer and
+        // never dereferenced, and `address` is an address in the tracee, which the kernel checks.
+        // `pid` is `target_pid`, the process this debugger is attached to; if it is gone or not
+        // stopped the call returns an error, not undefined behaviour.
         unsafe {
             ptrace::write(
                 Pid::from_raw(pid as i32),
@@ -1105,6 +1116,10 @@ impl ExecutionBackend for LinuxDebugger {
 
         // Restore original byte
         let new_word = (current_word & !0xFF) | (bp.original_byte as i64);
+        // SAFETY: As in `set_sw_breakpoint`: `new_word` is the integer word to poke, cast to a
+        // pointer and never dereferenced; `address` is an address in the tracee, checked by the
+        // kernel; `pid` is `target_pid`. A tracee that is gone or running makes the call return an
+        // error.
         unsafe {
             ptrace::write(
                 Pid::from_raw(pid as i32),

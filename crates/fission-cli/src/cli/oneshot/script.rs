@@ -15,6 +15,7 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
                 script.display()
             );
             let source = fs::read_to_string(&script)
+                .map_err(crate::cli::contract::mark_input_read_error)
                 .with_context(|| format!("failed to read script `{}`", script.display()))?;
             fission_script::check_script(&source).map_err(|e| anyhow::anyhow!(e.to_string()))?;
             if invocation.verbose {
@@ -30,7 +31,11 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
             script,
             json,
             emulator,
+            record_interval,
             timeout_ms,
+            max_ops,
+            max_output_bytes,
+            max_findings,
         } => {
             anyhow::ensure!(
                 binary.exists(),
@@ -52,6 +57,7 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
             }
 
             let binary_data = fs::read(&binary)
+                .map_err(crate::cli::contract::mark_input_read_error)
                 .with_context(|| format!("failed to read binary `{}`", binary.display()))?;
 
             let (binary_data, unpacked_from) =
@@ -65,17 +71,28 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
             let loaded = fission_script::prepare_binary_for_script(loaded_raw);
 
             let source = fs::read_to_string(&script)
+                .map_err(crate::cli::contract::mark_input_read_error)
                 .with_context(|| format!("failed to read script `{}`", script.display()))?;
 
             // A script that drives a machine runs the program, which takes
             // much longer than reading its inventory -- the default budget is
             // half a second and an emulated run blows through it.
             let mut limits = ScriptLimits::default();
-            if let Some(ms) = timeout_ms {
-                limits.max_runtime_ms = ms;
-            } else if emulator {
+            if emulator {
                 limits.max_runtime_ms = 30_000;
                 limits.max_operations = 100_000_000;
+            }
+            if let Some(ms) = timeout_ms {
+                limits.max_runtime_ms = ms;
+            }
+            if let Some(ops) = max_ops {
+                limits.max_operations = ops;
+            }
+            if let Some(bytes) = max_output_bytes {
+                limits.max_output_bytes = bytes;
+            }
+            if let Some(findings) = max_findings {
+                limits.max_findings = findings;
             }
 
             let result = fission_script::run_script_with(
@@ -83,7 +100,10 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
                 &source,
                 &script.display().to_string(),
                 limits,
-                fission_script::ScriptOptions { machine: emulator },
+                fission_script::ScriptOptions {
+                    machine: emulator,
+                    record_interval,
+                },
             );
 
             if json {

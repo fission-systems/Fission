@@ -4,6 +4,7 @@ use crate::os::windows::crt_data::CrtGlobals;
 use crate::os::windows::files;
 use crate::os::windows::heap::DummyHeap;
 use crate::os::windows::imports::{ImportTable, SharedImportTable};
+use crate::os::windows::legacy_api::{self, LegacyState};
 use crate::os::windows::threads::{StartConvention, WindowsThreads};
 use crate::pcode::state::MachineState;
 use anyhow::Result;
@@ -86,7 +87,38 @@ pub struct WindowsEnv {
     crt_globals: Mutex<Option<CrtGlobals>>,
     /// Guest threads, events and TLS. See `os::windows::threads`.
     threads: Mutex<WindowsThreads>,
+    /// `Local*`/`Global*` lock counts. See `os::windows::legacy_api`.
+    pub(super) legacy: Mutex<LegacyState>,
 }
+
+/// A 32-bit guest called an import the emulator has no handler for, and the
+/// stack-cleanup table does not say how many argument bytes that API's
+/// callee pops. Returning to the guest would be a guess: pop too few and every
+/// later `ESP`-relative access is off by the difference, pop too many and it
+/// is off the other way, and the run looks fine until it reads a wrong local.
+/// The run stops here instead; add the API, and its entry in
+/// `win32_stdcall_pop_known`, to continue.
+///
+/// Downcast the error `Emulator::run` returns to find it:
+/// `error.downcast_ref::<UnmodelledStdcall>()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmodelledStdcall {
+    /// The API's name as the guest imported it, without the DLL.
+    pub api: String,
+}
+
+impl std::fmt::Display for UnmodelledStdcall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "unmodelled Win32 API `{}`: no handler, and its callee-cleaned argument size is \
+             unknown, so the guest's stack cannot be returned to",
+            self.api
+        )
+    }
+}
+
+impl std::error::Error for UnmodelledStdcall {}
 
 impl WindowsEnv {
     pub fn new() -> Self {
@@ -96,6 +128,7 @@ impl WindowsEnv {
             initterm: Mutex::new(Vec::new()),
             crt_globals: Mutex::new(None),
             threads: Mutex::new(WindowsThreads::default()),
+            legacy: Mutex::new(LegacyState::default()),
         }
     }
 }
@@ -107,6 +140,22 @@ const CREATE_EVENT_MANUAL_RESET: u64 = 0x1;
 const CREATE_EVENT_INITIAL_SET: u64 = 0x2;
 
 impl WindowsEnv {
+    /// The trampoline address for the API `name`, allocated on first use.
+    ///
+    /// For an embedder that restores a process image whose import slots hold
+    /// real system-DLL addresses and patches them itself (`fission-fuzz`'s
+    /// Windows snapshot harness): the slot gets this address, and a call
+    /// through it reaches [`OsEnvironment::dispatch_hle`] under `name`. Only
+    /// meaningful after [`OsEnvironment::patch_imports`] has run, because that
+    /// is where the environment learns the process is 32 bits wide and picks
+    /// its trampoline region.
+    pub fn import_stub(&self, name: &str) -> u64 {
+        self.imports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stub_for(name)
+    }
+
     fn sync_heap_base(&self, emu: &Emulator) -> u64 {
         let mut heap = self.heap.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(info) = emu.pe_image_info.as_ref() {
@@ -123,6 +172,19 @@ impl WindowsEnv {
             }
         }
         heap.base_addr
+    }
+
+    /// Whether returning from `func_name` would be a guess about the stack:
+    /// the convention's callee pops bytes the table does not know, and the
+    /// import came from a DLL that is not a C runtime (a C runtime's exports
+    /// are `cdecl`, so for those popping nothing is the right answer).
+    fn stack_cleanup_unknown(&self, emu: &Emulator, func_name: &str) -> bool {
+        !emu.arch.cc.callee_pop_known(func_name)
+            && self
+                .imports
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_win32_import(func_name)
     }
 
     fn lock_threads(&self) -> std::sync::MutexGuard<'_, WindowsThreads> {
@@ -178,7 +240,8 @@ impl Default for WindowsEnv {
 
 /// Everything [`WindowsEnv`] holds that a run changes: the heap, the import
 /// table (`GetProcAddress` adds trampolines), `_initterm` re-entry cursors,
-/// the CRT data page's addresses and the cooperative threads. A TTD seek
+/// the CRT data page's addresses, the cooperative threads and the legacy
+/// calls' lock counts. A TTD seek
 /// puts all of it back, so a replayed `HeapAlloc` returns the pointer the
 /// straight run got and a replayed thread switch picks the same thread.
 #[derive(Debug)]
@@ -188,6 +251,7 @@ struct WindowsEnvSnapshot {
     initterm: Vec<InitTermCall>,
     crt_globals: Option<CrtGlobals>,
     threads: WindowsThreads,
+    legacy: LegacyState,
 }
 
 impl OsEnvironment for WindowsEnv {
@@ -212,6 +276,11 @@ impl OsEnvironment for WindowsEnv {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
+            legacy: self
+                .legacy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
         })))
     }
 
@@ -224,6 +293,7 @@ impl OsEnvironment for WindowsEnv {
                     + saved.imports.approx_bytes()
                     + saved.initterm.len() * std::mem::size_of::<InitTermCall>()
                     + saved.threads.approx_bytes()
+                    + saved.legacy.locks.len() * 48
             })
     }
 
@@ -249,6 +319,7 @@ impl OsEnvironment for WindowsEnv {
         *self.initterm.lock().unwrap_or_else(|e| e.into_inner()) = saved.initterm.clone();
         *self.crt_globals.lock().unwrap_or_else(|e| e.into_inner()) = saved.crt_globals;
         *self.threads.lock().unwrap_or_else(|e| e.into_inner()) = saved.threads.clone();
+        *self.legacy.lock().unwrap_or_else(|e| e.into_inner()) = saved.legacy.clone();
         Ok(())
     }
 
@@ -257,10 +328,33 @@ impl OsEnvironment for WindowsEnv {
         // of those slots point into it.
         let globals = CrtGlobals::build(state, binary.inner().is_64bit)?;
         *self.crt_globals.lock().unwrap_or_else(|e| e.into_inner()) = Some(globals);
-        self.imports
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .patch_iat(state, binary, &globals)
+        let mut imports = self.imports.lock().unwrap_or_else(|e| e.into_inner());
+        imports.patch_iat(state, binary, &globals)?;
+        if binary.format != "PE" {
+            return Ok(());
+        }
+        // Programs without an import table find their APIs through
+        // `PEB.Ldr`; the module list's stubs follow the IAT's trampolines.
+        let inner = binary.inner();
+        let image_size = inner
+            .sections
+            .iter()
+            .map(|s| s.virtual_address.saturating_add(s.virtual_size))
+            .max()
+            .map_or(0, |end| end.saturating_sub(inner.image_base));
+        let exe_name = std::path::Path::new(&inner.path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("image.exe");
+        crate::os::windows::ldr::install(
+            state,
+            inner.is_64bit,
+            inner.image_base,
+            image_size,
+            inner.entry_point,
+            exe_name,
+            &mut imports,
+        )
     }
 
     fn resolve_stub(&self, _binary: &LoadedBinary, magic_addr: u64) -> Option<String> {
@@ -429,9 +523,7 @@ impl OsEnvironment for WindowsEnv {
                 )?;
                 if let Some((handle, tid)) = handle {
                     if id_out != 0 {
-                        let space = emu.state.ram_space();
-                        emu.state
-                            .write_space(space, id_out, &(tid as u32).to_le_bytes())?;
+                        emu.hle_write(id_out, &(tid as u32).to_le_bytes())?;
                     }
                     emu.write_return_val(handle)?;
                 } else {
@@ -482,9 +574,7 @@ impl OsEnvironment for WindowsEnv {
                 match self.lock_threads().exit_code(handle) {
                     Some(code) => {
                         if out != 0 {
-                            let space = emu.state.ram_space();
-                            emu.state
-                                .write_space(space, out, &(code as u32).to_le_bytes())?;
+                            emu.hle_write(out, &(code as u32).to_le_bytes())?;
                         }
                         emu.write_return_val(1)?;
                     }
@@ -548,10 +638,7 @@ impl OsEnvironment for WindowsEnv {
                     // Pointer-sized: 8 bytes here was 4 too many on a
                     // 32-bit guest.
                     let width = usize::from(emu.arch.pointer_size).min(8);
-                    let space = emu.state.ram_space();
-                    let _ = emu
-                        .state
-                        .write_space(space, pointer, &0u64.to_le_bytes()[..width]);
+                    let _ = emu.hle_write(pointer, &0u64.to_le_bytes()[..width]);
                 }
                 emu.write_return_val(0)?;
             }
@@ -584,12 +671,7 @@ impl OsEnvironment for WindowsEnv {
                 };
                 let pointer = emu.read_arg(0).unwrap_or(0);
                 if pointer != 0 {
-                    let space = emu.state.ram_space();
-                    let _ = emu.state.write_space(
-                        space,
-                        pointer,
-                        &FIXED_EPOCH_SECONDS.to_le_bytes()[..width],
-                    );
+                    let _ = emu.hle_write(pointer, &FIXED_EPOCH_SECONDS.to_le_bytes()[..width]);
                 }
                 emu.write_return_val(FIXED_EPOCH_SECONDS)?;
             }
@@ -631,8 +713,37 @@ impl OsEnvironment for WindowsEnv {
                 let current_thread = self.lock_threads().current_handle(emu);
                 handle_duplicate_handle(emu, current_thread)?
             }
+            "NtGetContextThread" | "GetThreadContext" => {
+                let handle = emu.read_arg(0)?;
+                let context = emu.read_arg(1)?;
+                let current = self.lock_threads().current_handle(emu);
+                let pseudo = crate::os::windows::thread_context::is_current_thread_pseudo_handle(
+                    handle,
+                    emu.arch.pointer_size,
+                );
+                let status = if pseudo || handle == current {
+                    crate::os::windows::thread_context::get_context(emu, context)?
+                } else {
+                    // Another thread's registers are not kept in a form this
+                    // can answer from.
+                    emu.metrics.note_hle_miss(func_name);
+                    crate::os::windows::thread_context::STATUS_NOT_IMPLEMENTED
+                };
+                if func_name == "NtGetContextThread" {
+                    emu.write_return_val(u64::from(status))?;
+                } else {
+                    if status != 0 {
+                        emu.win_last_error =
+                            crate::os::windows::thread_context::last_error_for(status);
+                    }
+                    emu.write_return_val(u64::from(status == 0))?;
+                }
+            }
             "GetCurrentProcessId" => {
                 emu.write_return_val(1000)?;
+            }
+            "NtQueryInformationProcess" => {
+                crate::os::windows::nt_info::handle_query_information_process(emu, 1000)?
             }
             "GetCurrentThread" => {
                 // The pseudo-handle is -2; -1 is the process's.
@@ -716,7 +827,7 @@ impl OsEnvironment for WindowsEnv {
             "CheckRemoteDebuggerPresent" => {
                 let p = emu.read_arg(1).unwrap_or(0);
                 if p != 0 {
-                    let _ = emu.state.write_space(emu.state.ram_space(), p, &[0u8; 4]);
+                    let _ = emu.hle_write(p, &[0u8; 4]);
                 }
                 emu.write_return_val(1)?;
             }
@@ -847,7 +958,10 @@ impl OsEnvironment for WindowsEnv {
             "free" => {
                 let addr = emu.read_arg(0)?;
                 if addr != 0 {
-                    self.heap.lock().unwrap().free(addr);
+                    self.heap
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .free(addr);
                 }
                 emu.write_return_val(0)?;
             }
@@ -857,7 +971,13 @@ impl OsEnvironment for WindowsEnv {
                 // The old block's size, which the heap records. This copied
                 // the *new* size out of the old block, so a grown block came
                 // back holding whatever had been allocated after the old one.
-                let old_size = self.heap.lock().unwrap().allocations.get(&old).copied();
+                let old_size = self
+                    .heap
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .allocations
+                    .get(&old)
+                    .copied();
                 let addr = heap_alloc_mapped(emu, self, bytes);
                 if old != 0 && addr != 0 && bytes > 0 {
                     // A pointer this heap did not hand out has no recorded
@@ -869,9 +989,12 @@ impl OsEnvironment for WindowsEnv {
                     let ram = emu.state.ram_space();
                     if keep > 0 {
                         let prev = emu.state.read_space(ram, old, keep)?;
-                        emu.state.write_space(ram, addr, &prev)?;
+                        emu.hle_write(addr, &prev)?;
                     }
-                    self.heap.lock().unwrap().free(old);
+                    self.heap
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .free(old);
                 }
                 emu.write_return_val(addr)?;
             }
@@ -993,9 +1116,7 @@ impl OsEnvironment for WindowsEnv {
                 let fake_time = file_time_base.wrapping_add(emu.tick_count.wrapping_mul(10_000));
                 let ptr = emu.read_arg(0).unwrap_or(0);
                 if ptr != 0 {
-                    let _ =
-                        emu.state
-                            .write_space(emu.state.ram_space(), ptr, &fake_time.to_le_bytes());
+                    let _ = emu.hle_write(ptr, &fake_time.to_le_bytes());
                 }
                 advance_clock(emu, 1);
                 // void return
@@ -1005,9 +1126,7 @@ impl OsEnvironment for WindowsEnv {
                 let ptr = emu.read_arg(0).unwrap_or(0);
                 if ptr != 0 {
                     let counter = uptime_ms(emu).wrapping_mul(10_000);
-                    let _ =
-                        emu.state
-                            .write_space(emu.state.ram_space(), ptr, &counter.to_le_bytes());
+                    let _ = emu.hle_write(ptr, &counter.to_le_bytes());
                 }
                 advance_clock(emu, 1);
                 emu.write_return_val(1)?; // TRUE = success
@@ -1017,9 +1136,7 @@ impl OsEnvironment for WindowsEnv {
                 if ptr != 0 {
                     // Return 10,000,000 Hz (100-ns resolution, matches FILETIME)
                     let freq: u64 = 10_000_000;
-                    let _ = emu
-                        .state
-                        .write_space(emu.state.ram_space(), ptr, &freq.to_le_bytes());
+                    let _ = emu.hle_write(ptr, &freq.to_le_bytes());
                 }
                 emu.write_return_val(1)?;
             }
@@ -1030,16 +1147,26 @@ impl OsEnvironment for WindowsEnv {
                 // The C runtime's own surface, which needs the process data
                 // page the loader built -- `__acrt_iob_func` hands out
                 // addresses inside it.
-                let handled = crate::os::windows::crt_math::dispatch(emu, other)?
+                let handled = legacy_api::dispatch(emu, self, other)?
+                    || crate::os::windows::crt_math::dispatch(emu, other)?
                     || match globals.as_ref() {
                         Some(globals) => {
                             crate::os::windows::crt_stdio::dispatch(emu, globals, other)?
                         }
                         None => false,
                     };
+                if !handled && emu.strict_hle() {
+                    return Ok(HleResult::Unimplemented(func_name.to_string()));
+                }
                 if !handled {
-                    tracing::warn!("Unimplemented Win32 API: {}. Returning 0.", func_name);
                     emu.metrics.note_hle_miss(func_name);
+                    if self.stack_cleanup_unknown(emu, func_name) {
+                        return Err(UnmodelledStdcall {
+                            api: func_name.to_string(),
+                        }
+                        .into());
+                    }
+                    tracing::warn!("Unimplemented Win32 API: {}. Returning 0.", func_name);
                     emu.win_last_error = 127; // ERROR_PROC_NOT_FOUND-ish
                     emu.write_return_val(0)?;
                 }
@@ -1079,7 +1206,7 @@ impl OsEnvironment for WindowsEnv {
                     userop_name,
                     inputs
                 );
-                emu.metrics.note_unhandled_userop(userop_name);
+                emu.note_unanswered_userop(userop_name);
             }
         }
         Ok(HleResult::Continue)
@@ -1088,7 +1215,7 @@ impl OsEnvironment for WindowsEnv {
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
-fn read_string(emu: &mut Emulator, addr: u64) -> Result<String> {
+pub(super) fn read_string(emu: &mut Emulator, addr: u64) -> Result<String> {
     let mut bytes = Vec::new();
     let mut cur = addr;
     loop {
@@ -1105,7 +1232,7 @@ fn read_string(emu: &mut Emulator, addr: u64) -> Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn read_wide_string(emu: &mut Emulator, addr: u64) -> Result<String> {
+pub(super) fn read_wide_string(emu: &mut Emulator, addr: u64) -> Result<String> {
     let mut chars = Vec::new();
     let mut cur = addr;
     loop {
@@ -1197,9 +1324,7 @@ fn handle_get_console_mode(emu: &mut Emulator) -> Result<()> {
     if mode_ptr != 0 {
         // ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT
         let mode: u32 = 0x3;
-        let _ = emu
-            .state
-            .write_space(emu.state.ram_space(), mode_ptr, &mode.to_le_bytes());
+        let _ = emu.hle_write(mode_ptr, &mode.to_le_bytes());
     }
     emu.write_return_val(1)?;
     Ok(())
@@ -1217,7 +1342,7 @@ fn write_startup_info(emu: &mut Emulator) -> Result<()> {
         let size: u32 = if emu.arch.pointer_size == 4 { 68 } else { 104 };
         let mut buf = vec![0u8; size as usize];
         buf[0..4].copy_from_slice(&size.to_le_bytes());
-        let _ = emu.state.write_space(emu.state.ram_space(), ptr, &buf);
+        let _ = emu.hle_write(ptr, &buf);
     }
     Ok(())
 }
@@ -1272,11 +1397,7 @@ fn handle_write_file(emu: &mut Emulator) -> Result<()> {
     emu.guest_stdout(&raw);
 
     if p_written != 0 {
-        emu.state.write_space(
-            emu.state.ram_space(),
-            p_written,
-            &(raw.len() as u32).to_le_bytes(),
-        )?;
+        emu.hle_write(p_written, &(raw.len() as u32).to_le_bytes())?;
     }
     emu.win_last_error = 0;
     emu.write_return_val(1)?;
@@ -1353,9 +1474,7 @@ fn handle_virtual_protect(emu: &mut Emulator) -> Result<()> {
     let new_prot = emu.read_arg(2)? as u8;
     let old_ptr = emu.read_arg(3)?;
     if old_ptr != 0 {
-        let _ = emu
-            .state
-            .write_space(emu.state.ram_space(), old_ptr, &4u32.to_le_bytes());
+        let _ = emu.hle_write(old_ptr, &4u32.to_le_bytes());
     }
     let mut p = prot::VALID | prot::READ;
     if new_prot & 0x04 != 0 || new_prot & 0x40 != 0 {
@@ -1446,9 +1565,7 @@ fn handle_virtual_query(emu: &mut Emulator) -> Result<()> {
     };
 
     let write_len = (len as usize).min(mbi.len());
-    let _ = emu
-        .state
-        .write_space(emu.state.ram_space(), buf, &mbi[..write_len]);
+    let _ = emu.hle_write(buf, &mbi[..write_len]);
     emu.write_return_val(write_len as u64)?;
     Ok(())
 }
@@ -1482,8 +1599,7 @@ fn handle_rtl_zero_memory(emu: &mut Emulator) -> Result<()> {
     let mut done = 0u64;
     while done < len {
         let n = (len - done).min(zeros.len() as u64) as usize;
-        emu.state
-            .write_space(emu.state.ram_space(), dst.wrapping_add(done), &zeros[..n])?;
+        emu.hle_write(dst.wrapping_add(done), &zeros[..n])?;
         done += n as u64;
     }
     emu.write_return_val(0)?;
@@ -1560,7 +1676,7 @@ fn conversion_output(
         emu.win_last_error = 122; // ERROR_INSUFFICIENT_BUFFER
         return emu.write_return_val(0);
     }
-    emu.state.write_space(emu.state.ram_space(), dst, out)?;
+    emu.hle_write(dst, out)?;
     emu.write_return_val(units as u64)
 }
 
@@ -1618,7 +1734,7 @@ fn handle_get_module_file_name_w(emu: &mut Emulator) -> Result<()> {
         bytes.extend_from_slice(&c.to_le_bytes());
     }
     if buf != 0 {
-        emu.state.write_space(emu.state.ram_space(), buf, &bytes)?;
+        emu.hle_write(buf, &bytes)?;
     }
     emu.write_return_val((n.saturating_sub(1)) as u64)?;
     Ok(())
@@ -1651,7 +1767,7 @@ fn guest_block(emu: &mut Emulator, env: &WindowsEnv, bytes: &[u8]) -> Result<u64
     if addr == 0 {
         anyhow::bail!("guest heap exhausted");
     }
-    emu.state.write_space(emu.state.ram_space(), addr, bytes)?;
+    emu.hle_write(addr, bytes)?;
     Ok(addr)
 }
 
@@ -1662,10 +1778,14 @@ fn guest_block(emu: &mut Emulator, env: &WindowsEnv, bytes: &[u8]) -> Result<u64
 /// guest -- `HeapAlloc` writes only when asked to zero -- and surfaced the
 /// moment something built a structure there: "page not mapped at 0x20000000".
 /// A pointer the guest cannot write to is not an allocation.
-fn heap_alloc_mapped(emu: &mut Emulator, env: &WindowsEnv, bytes: usize) -> u64 {
+pub(super) fn heap_alloc_mapped(emu: &mut Emulator, env: &WindowsEnv, bytes: usize) -> u64 {
     use crate::pcode::page_map::prot;
     let _ = env.sync_heap_base(emu);
-    let addr = env.heap.lock().unwrap().alloc(bytes);
+    let addr = env
+        .heap
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .alloc(bytes);
     if addr == 0 {
         return 0;
     }
@@ -1700,9 +1820,8 @@ fn handle_getmainargs(emu: &mut Emulator, env: &WindowsEnv, wide: bool) -> Resul
     let envp_out = emu.read_arg(2)?;
     let g = crt_globals(emu, env)?;
 
-    let ram = emu.state.ram_space();
     if argc_out != 0 {
-        emu.state.write_space(ram, argc_out, &1u32.to_le_bytes())?;
+        emu.hle_write(argc_out, &1u32.to_le_bytes())?;
     }
     let (argv, envp) = if wide {
         (g.wargv_vector, g.wenviron_vector)
@@ -1746,7 +1865,7 @@ fn handle_initterm(emu: &mut Emulator, env: &WindowsEnv, func_name: &str) -> Res
     let sp = emu.read_register_u64(sp_reg)?;
     let stub = emu.pc;
 
-    let mut stack = env.initterm.lock().unwrap();
+    let mut stack = env.initterm.lock().unwrap_or_else(|e| e.into_inner());
 
     // A re-entry leaves SP one slot above where this call started, because the
     // constructor popped the address we planted. Anything else is a new call --
@@ -1830,9 +1949,8 @@ fn read_ptr(emu: &mut Emulator, addr: u64, ptr: u64) -> Result<u64> {
 }
 
 fn write_ptr(emu: &mut Emulator, addr: u64, value: u64, ptr: u64) -> Result<()> {
-    let ram = emu.state.ram_space();
     let bytes = value.to_le_bytes();
-    emu.state.write_space(ram, addr, &bytes[..ptr as usize])?;
+    emu.hle_write(addr, &bytes[..ptr as usize])?;
     Ok(())
 }
 
@@ -1856,7 +1974,11 @@ fn handle_heap_free(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
     let _h_heap = emu.read_arg(0)?;
     let _flags = emu.read_arg(1)?;
     let addr = emu.read_arg(2)?;
-    let success = env.heap.lock().unwrap().free(addr);
+    let success = env
+        .heap
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .free(addr);
     tracing::info!("HeapFree(0x{:X}) -> {}", addr, success);
     emu.write_return_val(if success { 1 } else { 0 })?;
     Ok(())
@@ -1868,7 +1990,13 @@ fn handle_heap_realloc(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
     let addr = emu.read_arg(2)?;
     let bytes = emu.read_arg(3)? as usize;
     // An address the heap never handed out is an invalid pointer: NULL.
-    let old_size = env.heap.lock().unwrap().allocations.get(&addr).copied();
+    let old_size = env
+        .heap
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .allocations
+        .get(&addr)
+        .copied();
     let Some(old_size) = old_size else {
         emu.write_return_val(0)?;
         return Ok(());
@@ -1885,14 +2013,17 @@ fn handle_heap_realloc(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
     if keep > 0 {
         let ram = emu.state.ram_space();
         let data = emu.state.read_space(ram, addr, keep)?;
-        emu.state.write_space(ram, new_addr, &data)?;
+        emu.hle_write(new_addr, &data)?;
     }
     if (flags & 8) != 0 && bytes > keep {
         // HEAP_ZERO_MEMORY: the part past the old contents.
         emu.state
             .zero_range(new_addr + keep as u64, (bytes - keep) as u64);
     }
-    env.heap.lock().unwrap().free(addr);
+    env.heap
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .free(addr);
     tracing::info!("HeapReAlloc(0x{:X}, {}) -> 0x{:X}", addr, bytes, new_addr);
     emu.write_return_val(new_addr)?;
     Ok(())
@@ -1928,11 +2059,7 @@ fn handle_write_console_a(emu: &mut Emulator) -> Result<()> {
     emu.guest_stdout(&raw);
 
     if p_written != 0 {
-        emu.state.write_space(
-            emu.state.ram_space(),
-            p_written,
-            &(n_chars as u32).to_le_bytes(),
-        )?;
+        emu.hle_write(p_written, &(n_chars as u32).to_le_bytes())?;
     }
     emu.write_return_val(1)?;
     Ok(())
@@ -1955,11 +2082,7 @@ fn handle_write_console_w(emu: &mut Emulator) -> Result<()> {
     emu.guest_stdout(String::from_utf16_lossy(&chars).as_bytes());
 
     if p_written != 0 {
-        emu.state.write_space(
-            emu.state.ram_space(),
-            p_written,
-            &(n_chars as u32).to_le_bytes(),
-        )?;
+        emu.hle_write(p_written, &(n_chars as u32).to_le_bytes())?;
     }
     emu.write_return_val(1)?;
     Ok(())
@@ -2004,7 +2127,7 @@ fn handle_lstrcpy_a(emu: &mut Emulator) -> Result<()> {
     let s = read_string(emu, src)?;
     let mut bytes = s.into_bytes();
     bytes.push(0);
-    emu.state.write_space(emu.state.ram_space(), dst, &bytes)?;
+    emu.hle_write(dst, &bytes)?;
     emu.write_return_val(dst)?;
     Ok(())
 }
@@ -2016,7 +2139,7 @@ fn handle_lstrcat_a(emu: &mut Emulator) -> Result<()> {
     let s = read_string(emu, src)?;
     let mut bytes = format!("{}{}", d, s).into_bytes();
     bytes.push(0);
-    emu.state.write_space(emu.state.ram_space(), dst, &bytes)?;
+    emu.hle_write(dst, &bytes)?;
     emu.write_return_val(dst)?;
     Ok(())
 }
@@ -2024,7 +2147,8 @@ fn handle_lstrcat_a(emu: &mut Emulator) -> Result<()> {
 fn handle_lstrlen_a(emu: &mut Emulator) -> Result<()> {
     let src = emu.read_arg(0)?;
     let s = read_string(emu, src)?;
-    emu.write_return_val(s.len() as u64)?;
+    let symbolic = crate::os::linux::libc::symbolic_strlen(emu, src);
+    crate::os::linux::libc::write_symbolic_or_concrete_return(emu, s.len() as u64, symbolic)?;
     Ok(())
 }
 
@@ -2033,7 +2157,7 @@ fn handle_rtl_move_memory(emu: &mut Emulator) -> Result<()> {
     let src = emu.read_arg(1)?;
     let len = emu.read_arg(2)? as usize;
     let data = emu.state.read_space(emu.state.ram_space(), src, len)?;
-    emu.state.write_space(emu.state.ram_space(), dst, &data)?;
+    emu.hle_write(dst, &data)?;
     emu.write_return_val(0)?; // void
     Ok(())
 }
@@ -2045,7 +2169,7 @@ fn handle_get_module_file_name_a(emu: &mut Emulator) -> Result<()> {
 
     let (bytes, ret) = module_file_name_reply("C:\\sandbox\\test.exe", size);
     if !bytes.is_empty() {
-        emu.state.write_space(emu.state.ram_space(), buf, &bytes)?;
+        emu.hle_write(buf, &bytes)?;
     }
     emu.write_return_val(ret)?;
     Ok(())
@@ -2094,7 +2218,7 @@ fn handle_directory_a(emu: &mut Emulator, path: &str) -> Result<()> {
     let size = emu.read_arg(1)? as u32 as usize;
     let (bytes, ret) = directory_reply(path.as_bytes(), size);
     if buf != 0 && !bytes.is_empty() {
-        emu.state.write_space(emu.state.ram_space(), buf, &bytes)?;
+        emu.hle_write(buf, &bytes)?;
     }
     emu.write_return_val(ret)?;
     Ok(())
@@ -2107,7 +2231,7 @@ fn handle_directory_w(emu: &mut Emulator, path: &str) -> Result<()> {
     let (units, ret) = directory_reply(&wide, size);
     if buf != 0 && !units.is_empty() {
         let bytes: Vec<u8> = units.iter().flat_map(|c| c.to_le_bytes()).collect();
-        emu.state.write_space(emu.state.ram_space(), buf, &bytes)?;
+        emu.hle_write(buf, &bytes)?;
     }
     emu.write_return_val(ret)?;
     Ok(())
@@ -2124,8 +2248,7 @@ fn handle_read_console_a(emu: &mut Emulator) -> Result<()> {
     let bytes_read = data.len();
 
     if bytes_read > 0 {
-        emu.state
-            .write_space(emu.state.ram_space(), buf, &data[..bytes_read])?;
+        emu.hle_write(buf, &data[..bytes_read])?;
         // Taint stdin bytes for symbolic execution
         for i in 0..bytes_read {
             let node = emu.solver.register_var(
@@ -2137,11 +2260,7 @@ fn handle_read_console_a(emu: &mut Emulator) -> Result<()> {
         }
     }
     if p_chars_read != 0 {
-        emu.state.write_space(
-            emu.state.ram_space(),
-            p_chars_read,
-            &(bytes_read as u32).to_le_bytes(),
-        )?;
+        emu.hle_write(p_chars_read, &(bytes_read as u32).to_le_bytes())?;
     }
 
     emu.write_return_val(1)?; // non-zero on success
@@ -2167,14 +2286,10 @@ fn handle_read_console_w(emu: &mut Emulator) -> Result<()> {
             wdata.push(b);
             wdata.push(0);
         }
-        emu.state.write_space(emu.state.ram_space(), buf, &wdata)?;
+        emu.hle_write(buf, &wdata)?;
     }
     if p_chars_read != 0 {
-        emu.state.write_space(
-            emu.state.ram_space(),
-            p_chars_read,
-            &(chars_read as u32).to_le_bytes(),
-        )?;
+        emu.hle_write(p_chars_read, &(chars_read as u32).to_le_bytes())?;
     }
 
     emu.write_return_val(1)?;
@@ -2213,7 +2328,9 @@ fn handle_strcmp(emu: &mut Emulator, limit: Option<u64>) -> Result<()> {
             break;
         }
     }
-    emu.write_return_val(result as u64)
+    let limit = (limit != u64::MAX).then_some(limit);
+    let symbolic = crate::os::linux::libc::symbolic_compare(emu, a, b, limit, true);
+    crate::os::linux::libc::write_symbolic_or_concrete_return(emu, result as u64, symbolic)
 }
 
 /// `strrchr(s, c)` -- the *last* occurrence, which is what a path split uses.
@@ -2273,8 +2390,7 @@ fn handle_get_system_info(emu: &mut Emulator) -> Result<()> {
         info[40..44].copy_from_slice(&0x1_0000u32.to_le_bytes()); // dwAllocationGranularity
         info
     };
-    let space = emu.state.ram_space();
-    emu.state.write_space(space, pointer, &info)?;
+    emu.hle_write(pointer, &info)?;
     emu.write_return_val(0)
 }
 
@@ -2339,7 +2455,7 @@ fn handle_strncpy(emu: &mut Emulator) -> Result<()> {
         bytes.push(byte);
     }
     if !bytes.is_empty() && dst != 0 {
-        emu.state.write_space(space, dst, &bytes)?;
+        emu.hle_write(dst, &bytes)?;
     }
     emu.write_return_val(dst)
 }
@@ -2358,7 +2474,8 @@ fn handle_memcmp(emu: &mut Emulator) -> Result<()> {
         .zip(right.iter())
         .find_map(|(l, r)| (l != r).then(|| *l as i64 - *r as i64))
         .unwrap_or(0);
-    emu.write_return_val(result as u64)
+    let symbolic = crate::os::linux::libc::symbolic_compare(emu, a, b, Some(n as u64), false);
+    crate::os::linux::libc::write_symbolic_or_concrete_return(emu, result as u64, symbolic)
 }
 
 /// `GetConsoleScreenBufferInfo(handle, &info)` -- an eighty-column console,
@@ -2377,8 +2494,7 @@ fn handle_console_screen_buffer_info(emu: &mut Emulator) -> Result<()> {
     info[16..18].copy_from_slice(&24u16.to_le_bytes()); // srWindow.Bottom
     info[18..20].copy_from_slice(&80u16.to_le_bytes()); // dwMaximumWindowSize.X
     info[20..22].copy_from_slice(&25u16.to_le_bytes());
-    let space = emu.state.ram_space();
-    emu.state.write_space(space, pointer, &info)?;
+    emu.hle_write(pointer, &info)?;
     emu.write_return_val(1)
 }
 
@@ -2460,7 +2576,7 @@ fn handle_memset(emu: &mut Emulator) -> Result<()> {
     let len = emu.read_arg(2)? as usize;
     if len > 0 && dst != 0 {
         let bytes = vec![fill; len.min(0x100_0000)];
-        emu.state.write_space(emu.state.ram_space(), dst, &bytes)?;
+        emu.hle_write(dst, &bytes)?;
     }
     emu.write_return_val(dst)?;
     Ok(())
@@ -2496,8 +2612,7 @@ fn handle_system_time_to_file_time(emu: &mut Emulator) -> Result<()> {
     let days = days_from_civil(year, month, day) + (FILETIME_UNIX_OFFSET_SECONDS / 86_400) as i64;
     let seconds = days * 86_400 + hour * 3600 + minute * 60 + second;
     let file_time = (seconds as u64) * 10_000_000 + (milli as u64) * 10_000;
-    emu.state
-        .write_space(emu.state.ram_space(), file_at, &file_time.to_le_bytes())?;
+    emu.hle_write(file_at, &file_time.to_le_bytes())?;
     emu.write_return_val(1)
 }
 
@@ -2567,7 +2682,7 @@ fn handle_setjmp(emu: &mut Emulator) -> Result<()> {
         bytes[at..at + 8].copy_from_slice(&low.to_le_bytes());
         bytes[at + 8..at + 16].copy_from_slice(&high.to_le_bytes());
     }
-    emu.state.write_space(space, buf, &bytes)?;
+    emu.hle_write(buf, &bytes)?;
     emu.write_return_val(0)
 }
 
@@ -2583,24 +2698,30 @@ fn handle_longjmp(emu: &mut Emulator) -> Result<HleResult> {
     }
     let space = emu.state.ram_space();
     let bytes = emu.state.read_space(space, buf, 256)?;
-    let get = |at: u64| u64::from_le_bytes(bytes[at as usize..at as usize + 8].try_into().unwrap());
+    let get = |at: u64| -> Result<u64> {
+        let off = at as usize;
+        let slice = bytes
+            .get(off..off + 8)
+            .ok_or_else(|| anyhow::anyhow!("longjmp buffer truncated"))?;
+        Ok(u64::from_le_bytes(slice.try_into()?))
+    };
 
     for (at, register) in JMP_GP_SLOTS {
-        emu.write_register_u64(register, get(at))?;
+        emu.write_register_u64(register, get(at)?)?;
     }
-    emu.write_register_u64("RSP", get(JMP_RSP))?;
+    emu.write_register_u64("RSP", get(JMP_RSP)?)?;
     let mxcsr = u32::from_le_bytes(bytes[88..92].try_into()?) as u64;
     let _ = emu.write_register_u64("MXCSR", mxcsr);
     for n in 0..10u64 {
         let at = JMP_XMM_BASE + n * 16;
-        emu.write_register_u64(&format!("XMM{}_Qa", n + 6), get(at))?;
-        emu.write_register_u64(&format!("XMM{}_Qb", n + 6), get(at + 8))?;
+        emu.write_register_u64(&format!("XMM{}_Qa", n + 6), get(at)?)?;
+        emu.write_register_u64(&format!("XMM{}_Qb", n + 6), get(at + 8)?)?;
     }
     emu.write_return_val(if value == 0 { 1 } else { value as u64 })?;
     // No `simulate_return`: the stack pointer was just restored to the one
     // `setjmp`'s caller had, and control goes straight to where `setjmp`
     // returned the first time.
-    Ok(HleResult::JumpTo(get(JMP_RIP)))
+    Ok(HleResult::JumpTo(get(JMP_RIP)?))
 }
 
 fn read_c_bytes(emu: &mut Emulator, at: u64) -> Vec<u8> {
@@ -2732,7 +2853,7 @@ mod heap_realloc_tests {
     /// through its calling convention: rdi, rsi, rdx, rcx).
     pub(super) fn emulator() -> Emulator {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_static_printf_malloc.elf");
+            .join("fixtures/x64_static_printf_malloc.elf");
         let binary = fission_loader::loader::LoadedBinary::from_file(&path).expect("load ELF");
         let mut state = MachineState::new();
         crate::os::linux::loader::load_elf(&mut state, &binary).expect("load_elf");
@@ -2769,7 +2890,7 @@ mod heap_realloc_tests {
         let old = heap_alloc_mapped(&mut emu, &env, 16);
         let ram = emu.state.ram_space();
         let payload: Vec<u8> = (1..=16).collect();
-        emu.state.write_space(ram, old, &payload).unwrap();
+        emu.state.write_ram_unwatched(old, &payload).unwrap();
 
         let new = call_realloc(&mut emu, &env, 0, old, 4096);
         assert_ne!(new, 0);
@@ -2787,7 +2908,7 @@ mod heap_realloc_tests {
         let old = heap_alloc_mapped(&mut emu, &env, 32);
         let ram = emu.state.ram_space();
         let payload: Vec<u8> = (0..32).collect();
-        emu.state.write_space(ram, old, &payload).unwrap();
+        emu.state.write_ram_unwatched(old, &payload).unwrap();
 
         let new = call_realloc(&mut emu, &env, 0, old, 8);
         assert_eq!(emu.state.read_space(ram, new, 8).unwrap(), payload[..8]);
@@ -2854,8 +2975,8 @@ mod guest_size_tests {
         assert_ne!(base, 0);
         let ram = emu.state.ram_space();
         let far = base + 0x28_0000;
-        emu.state.write_space(ram, base, b"near").unwrap();
-        emu.state.write_space(ram, far, b"far!").unwrap();
+        emu.state.write_ram_unwatched(base, b"near").unwrap();
+        emu.state.write_ram_unwatched(far, b"far!").unwrap();
 
         // Committing what is committed changes nothing.
         assert_eq!(virtual_alloc(&mut emu, base, LEN), base);
@@ -2878,7 +2999,7 @@ mod guest_size_tests {
         let text = heap_alloc_mapped(&mut emu, &env, 16);
         let written = heap_alloc_mapped(&mut emu, &env, 8);
         let ram = emu.state.ram_space();
-        emu.state.write_space(ram, text, b"h\0i\0").unwrap();
+        emu.state.write_ram_unwatched(text, b"h\0i\0").unwrap();
 
         for count in [u64::MAX, 0x8000_0000, 0x7FFF_FFFF] {
             set_args(&mut emu, [0, text, count, written]);
@@ -2940,14 +3061,12 @@ mod win32_abi_tests {
     fn scratch(emu: &mut Emulator, at: u64) -> u64 {
         use crate::pcode::page_map::prot;
         emu.state.page_map.map_region(at, 0x1000, prot::RW, true);
-        let ram = emu.state.ram_space();
-        emu.state.write_space(ram, at, &[0xEE; 0x1000]).unwrap();
+        emu.state.write_ram_unwatched(at, &[0xEE; 0x1000]).unwrap();
         at
     }
 
     fn put(emu: &mut Emulator, at: u64, bytes: &[u8]) {
-        let ram = emu.state.ram_space();
-        emu.state.write_space(ram, at, bytes).unwrap();
+        emu.state.write_ram_unwatched(at, bytes).unwrap();
     }
 
     fn get(emu: &mut Emulator, at: u64, len: usize) -> Vec<u8> {
@@ -3250,5 +3369,224 @@ mod concolic_state_tests {
         let foreign: std::sync::Arc<dyn std::any::Any + Send + Sync> = std::sync::Arc::new(0u32);
         assert!(env.restore_concolic_state(Some(&*foreign)).is_err());
         assert!(env.restore_concolic_state(None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod get_context_tests {
+    use super::heap_realloc_tests::emulator;
+    use super::*;
+
+    const BUF: u64 = 0x2000_0000;
+
+    fn call(emu: &mut Emulator, env: &WindowsEnv, name: &str, handle: u64, ctx: u64) -> u64 {
+        emu.write_register_u64("rdi", handle).unwrap();
+        emu.write_register_u64("rsi", ctx).unwrap();
+        env.dispatch_hle(emu, name).expect(name);
+        emu.read_register_u64("rax").unwrap()
+    }
+
+    fn context_with_flags(emu: &mut Emulator, flags: u32) {
+        emu.state.page_map.map_region(
+            BUF,
+            0x1000,
+            crate::pcode::page_map::prot::RW | crate::pcode::page_map::prot::ANON,
+            true,
+        );
+        let ram = emu.state.ram_space();
+        emu.state.write_space(ram, BUF, &[0xAA; 0x100]).unwrap();
+        emu.state
+            .write_space(ram, BUF + 0x30, &flags.to_le_bytes())
+            .unwrap();
+    }
+
+    #[test]
+    fn debug_registers_are_zero_and_the_rest_is_untouched() {
+        let mut emu = emulator();
+        let env = WindowsEnv::new();
+        context_with_flags(&mut emu, 0x0010_0010);
+        assert_eq!(call(&mut emu, &env, "NtGetContextThread", !1u64, BUF), 0);
+        let ram = emu.state.ram_space();
+        assert_eq!(
+            emu.state.read_space(ram, BUF + 0x48, 48).unwrap(),
+            vec![0u8; 48]
+        );
+        assert_eq!(
+            emu.state.read_space(ram, BUF + 0x40, 8).unwrap(),
+            vec![0xAA; 8]
+        );
+        assert_eq!(
+            emu.state.read_space(ram, BUF + 0x78, 8).unwrap(),
+            vec![0xAA; 8]
+        );
+    }
+
+    #[test]
+    fn get_thread_context_returns_a_bool() {
+        let mut emu = emulator();
+        let env = WindowsEnv::new();
+        context_with_flags(&mut emu, 0x0010_0010);
+        assert_eq!(call(&mut emu, &env, "GetThreadContext", !1u64, BUF), 1);
+    }
+
+    #[test]
+    fn other_parts_and_other_threads_are_counted_misses() {
+        let mut emu = emulator();
+        let env = WindowsEnv::new();
+        context_with_flags(&mut emu, 0x0010_001F);
+        let before = emu.metrics.hle_miss_total();
+        assert_eq!(
+            call(&mut emu, &env, "NtGetContextThread", !1u64, BUF),
+            0xC000_0002
+        );
+        assert_eq!(call(&mut emu, &env, "GetThreadContext", !1u64, BUF), 0);
+        context_with_flags(&mut emu, 0x0010_0010);
+        assert_eq!(
+            call(&mut emu, &env, "NtGetContextThread", 0x7777, BUF),
+            0xC000_0002
+        );
+        assert_eq!(emu.metrics.hle_miss_total(), before + 3);
+    }
+
+    /// A `CONTEXT` pointer at the top of the address space is a fault: the
+    /// offset added to it does not panic or wrap into low memory.
+    #[test]
+    fn a_context_at_the_top_of_the_address_space_is_an_access_violation() {
+        let mut emu = emulator();
+        let env = WindowsEnv::new();
+        for ctx in [u64::MAX, u64::MAX - 0x30, u64::MAX - 0x50] {
+            assert_eq!(
+                call(&mut emu, &env, "NtGetContextThread", !1u64, ctx),
+                0xC000_0005,
+                "{ctx:#x}"
+            );
+        }
+    }
+
+    /// `GetThreadContext` on a `CONTEXT` it cannot read leaves
+    /// `ERROR_NOACCESS`; a request it does not answer leaves
+    /// `ERROR_CALL_NOT_IMPLEMENTED`.
+    #[test]
+    fn get_thread_context_sets_the_last_error_for_its_failure() {
+        let mut emu = emulator();
+        let env = WindowsEnv::new();
+        assert_eq!(
+            call(&mut emu, &env, "GetThreadContext", !1u64, 0x7000_0000),
+            0
+        );
+        assert_eq!(emu.win_last_error, 998);
+        assert_eq!(call(&mut emu, &env, "GetThreadContext", !1u64, u64::MAX), 0);
+        assert_eq!(emu.win_last_error, 998);
+        context_with_flags(&mut emu, 0x0010_001F);
+        assert_eq!(call(&mut emu, &env, "GetThreadContext", !1u64, BUF), 0);
+        assert_eq!(emu.win_last_error, 120);
+    }
+
+    #[test]
+    fn a_32_bit_guests_pseudo_handle_is_the_current_thread() {
+        let mut emu = emulator();
+        let env = WindowsEnv::new();
+        // A 32-bit guest: CONTEXT_i386 | CONTEXT_DEBUG_REGISTERS at offset 0,
+        // and GetCurrentThread() is 0xFFFF_FFFE, not !1u64.
+        emu.arch.pointer_size = 4;
+        context_with_flags(&mut emu, 0);
+        let ram = emu.state.ram_space();
+        emu.state
+            .write_space(ram, BUF, &0x0001_0010u32.to_le_bytes())
+            .unwrap();
+        assert_eq!(
+            call(&mut emu, &env, "NtGetContextThread", 0xFFFF_FFFE, BUF),
+            0
+        );
+        assert_eq!(
+            emu.state.read_space(ram, BUF + 4, 24).unwrap(),
+            vec![0u8; 24]
+        );
+        assert_eq!(
+            emu.state.read_space(ram, BUF + 28, 4).unwrap(),
+            vec![0xAA; 4]
+        );
+    }
+}
+
+/// The guest-facing half of `NtQueryInformationProcess`: argument handling,
+/// the length check and the `ReturnLength` write.
+#[cfg(test)]
+mod nt_query_tests {
+    use super::heap_realloc_tests::emulator;
+    use super::*;
+    use crate::pcode::page_map::prot;
+
+    const BUFFER: u64 = 0x5000_0000;
+    const RETURN_LENGTH: u64 = 0x5000_0100;
+
+    fn call(emu: &mut Emulator, class: u64, buffer: u64, length: u64, return_length: u64) -> u32 {
+        for (reg, value) in ["rdi", "rsi", "rdx", "rcx", "r8"].into_iter().zip([
+            !0u64,
+            class,
+            buffer,
+            length,
+            return_length,
+        ]) {
+            emu.write_register_u64(reg, value).unwrap();
+        }
+        crate::os::windows::nt_info::handle_query_information_process(emu, 1000).unwrap();
+        emu.read_register_u64("rax").unwrap() as u32
+    }
+
+    fn mapped() -> Emulator {
+        let mut emu = emulator();
+        emu.state
+            .page_map
+            .map_region(BUFFER, 0x1000, prot::RW | prot::ANON, true);
+        emu
+    }
+
+    #[test]
+    fn debug_flags_are_written_with_the_length() {
+        let mut emu = mapped();
+        let ram = emu.state.ram_space();
+        let status = call(&mut emu, 31, BUFFER, 4, RETURN_LENGTH);
+        assert_eq!(status, 0);
+        assert_eq!(emu.state.read_space(ram, BUFFER, 4).unwrap(), [1, 0, 0, 0]);
+        assert_eq!(
+            emu.state.read_space(ram, RETURN_LENGTH, 4).unwrap(),
+            [4, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn a_short_buffer_gets_the_length_mismatch_and_is_left_alone() {
+        let mut emu = mapped();
+        let ram = emu.state.ram_space();
+        emu.state.write_ram_unwatched(BUFFER, &[0xAA; 8]).unwrap();
+        let status = call(&mut emu, 7, BUFFER, 4, RETURN_LENGTH);
+        assert_eq!(status, 0xC000_0004);
+        assert_eq!(emu.state.read_space(ram, BUFFER, 8).unwrap(), [0xAA; 8]);
+        // The needed size: a pointer.
+        assert_eq!(
+            emu.state.read_space(ram, RETURN_LENGTH, 4).unwrap(),
+            [8, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn a_missing_debug_object_is_reported_and_its_handle_is_zero() {
+        let mut emu = mapped();
+        let ram = emu.state.ram_space();
+        emu.state.write_ram_unwatched(BUFFER, &[0xAA; 8]).unwrap();
+        assert_eq!(call(&mut emu, 30, BUFFER, 8, 0), 0xC000_0353);
+        assert_eq!(emu.state.read_space(ram, BUFFER, 8).unwrap(), [0; 8]);
+    }
+
+    #[test]
+    fn an_unmodelled_class_is_a_counted_miss_not_an_invented_answer() {
+        let mut emu = mapped();
+        let before = emu.metrics.hle_miss_count("NtQueryInformationProcess");
+        assert_eq!(call(&mut emu, 27, BUFFER, 64, 0), 0xC000_0002);
+        assert_eq!(
+            emu.metrics.hle_miss_count("NtQueryInformationProcess"),
+            before + 1
+        );
     }
 }

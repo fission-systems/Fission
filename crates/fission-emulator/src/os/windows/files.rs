@@ -56,7 +56,35 @@ const FILE_CURRENT: u32 = 1;
 const FILE_END: u32 = 2;
 
 /// Largest single `ReadFile`/`WriteFile` transfer copied at once.
-const MAX_TRANSFER: usize = 0x10_0000;
+pub(super) const MAX_TRANSFER: usize = 0x10_0000;
+
+/// The VFS name a Win32 path refers to, or `None` if it names no file.
+///
+/// The path as written comes first. Failing that, Windows compares names
+/// without regard to case and a program may spell a directory the embedder
+/// never saw, so a seeded or aliased file is also found by its last path
+/// component. The smallest matching key wins, so the answer does not depend on
+/// the map's order.
+#[must_use]
+pub fn guest_file_name(emu: &Emulator, path: &str) -> Option<String> {
+    if emu.vfs.path_known(path) {
+        return Some(path.to_string());
+    }
+    let last = |name: &str| {
+        name.rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(name)
+            .to_ascii_lowercase()
+    };
+    let wanted = last(path);
+    emu.vfs
+        .path_seeds
+        .keys()
+        .chain(emu.vfs.host_aliases.keys())
+        .filter(|key| last(key) == wanted)
+        .min()
+        .cloned()
+}
 
 /// The handle that names VFS descriptor `fd`.
 #[must_use]
@@ -99,8 +127,7 @@ fn fail(emu: &mut Emulator, error: u32, value: u64) -> Result<()> {
 }
 
 fn write_u32(emu: &mut Emulator, at: u64, value: u32) -> Result<()> {
-    let space = emu.state.ram_space();
-    emu.state.write_space(space, at, &value.to_le_bytes())
+    emu.hle_write(at, &value.to_le_bytes())
 }
 
 /// `CreateFileA/W(name, access, share, security, disposition, flags,
@@ -123,7 +150,15 @@ pub fn create_file(
         return emu.write_return_val(console_output);
     }
 
-    let exists = emu.vfs.path_known(name);
+    // Only a request to open may match loosely (`guest_file_name`): a file
+    // about to be created is the one at the path as written.
+    let known = if matches!(disposition, CREATE_NEW | CREATE_ALWAYS) {
+        emu.vfs.path_known(name).then(|| name.to_string())
+    } else {
+        guest_file_name(emu, name)
+    };
+    let exists = known.is_some();
+    let name = known.as_deref().unwrap_or(name);
     let (truncate, last_error) = match disposition {
         CREATE_NEW if exists => return fail(emu, ERROR_FILE_EXISTS, INVALID_HANDLE_VALUE),
         CREATE_NEW => (true, 0),
@@ -167,8 +202,7 @@ pub fn read_file(emu: &mut Emulator, fd: u64) -> Result<()> {
         .read(fd, count.min(MAX_TRANSFER))
         .unwrap_or_default();
     if !bytes.is_empty() {
-        let space = emu.state.ram_space();
-        emu.state.write_space(space, buffer, &bytes)?;
+        emu.hle_write(buffer, &bytes)?;
         // A file's bytes come from outside the program, as `read(2)`'s do
         // on Linux; marked only when taint tracking is already on, since
         // marking turns it on.
@@ -239,16 +273,19 @@ pub fn get_file_size_ex(emu: &mut Emulator, fd: u64) -> Result<()> {
     if size_out == 0 {
         return fail(emu, ERROR_INVALID_PARAMETER, 0);
     }
-    let space = emu.state.ram_space();
-    emu.state
-        .write_space(space, size_out, &size.to_le_bytes())?;
+    emu.hle_write(size_out, &size.to_le_bytes())?;
     emu.win_last_error = 0;
     emu.write_return_val(1)
 }
 
 /// Move `fd`'s cursor `distance` bytes from `method`'s origin. `Err` holds
 /// the Win32 error.
-fn move_pointer(emu: &mut Emulator, fd: u64, distance: i64, method: u32) -> Result<u64, u32> {
+pub(super) fn move_pointer(
+    emu: &mut Emulator,
+    fd: u64,
+    distance: i64,
+    method: u32,
+) -> Result<u64, u32> {
     let file = emu.vfs.files.get(&fd).ok_or(ERROR_INVALID_HANDLE)?;
     let origin = match method {
         FILE_BEGIN => 0,
@@ -315,9 +352,7 @@ pub fn set_file_pointer_ex(emu: &mut Emulator, fd: u64) -> Result<()> {
     match move_pointer(emu, fd, distance, method) {
         Ok(position) => {
             if new_out != 0 {
-                let space = emu.state.ram_space();
-                emu.state
-                    .write_space(space, new_out, &position.to_le_bytes())?;
+                emu.hle_write(new_out, &position.to_le_bytes())?;
             }
             emu.win_last_error = 0;
             emu.write_return_val(1)

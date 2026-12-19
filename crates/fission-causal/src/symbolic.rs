@@ -366,6 +366,29 @@ impl Renamer {
             E::FLt(x, y) => E::FLt(b(self, x), b(self, y)),
             E::FLe(x, y) => E::FLe(b(self, x), b(self, y)),
             E::FIsNan(x) => E::FIsNan(b(self, x)),
+            E::FpEval {
+                op,
+                mode,
+                a,
+                b: rhs,
+                c: third,
+                flags,
+            } => E::FpEval {
+                op: *op,
+                mode: b(self, mode),
+                a: b(self, a),
+                b: rhs.as_ref().map(|x| b(self, x)),
+                c: third.as_ref().map(|x| b(self, x)),
+                flags: *flags,
+            },
+            E::FpBitcast { expr, to_float } => E::FpBitcast {
+                expr: b(self, expr),
+                to_float: *to_float,
+            },
+            E::FConvert { expr, conversion } => E::FConvert {
+                expr: b(self, expr),
+                conversion: *conversion,
+            },
             E::Ite { cond, t, f } => E::Ite {
                 cond: b(self, cond),
                 t: b(self, t),
@@ -519,5 +542,48 @@ pub fn solve(
         }),
         Ok(Err(e)) => QueryResult::Unknown(format!("solver error: {e}")),
         Err(_) => QueryResult::Unknown("solver panicked".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fused multiply-add has three value operands; renaming must carry
+    /// all of them, or the rebuilt term is a different (ill-formed) one.
+    #[test]
+    fn renaming_keeps_the_third_operand_of_a_fused_multiply_add() {
+        let (x, y, z) = (
+            SymExpr::new_float_var("x", 32),
+            SymExpr::new_float_var("y", 32),
+            SymExpr::new_float_var("z", 32),
+        );
+        let expr = SymExpr::new_fp_fma(SymExpr::new_const(0, 3), x, y, z, false);
+        let mut renamer = Renamer {
+            inputs: BTreeMap::new(),
+            others: BTreeMap::new(),
+        };
+        let renamed = renamer.rename(&expr);
+        let SymExpr::FpEval {
+            op,
+            a,
+            b: Some(b),
+            c: Some(c),
+            ..
+        } = &renamed
+        else {
+            panic!("operands lost: {renamed:?}");
+        };
+        assert_eq!(*op, fission_solver::FpOperation::Fma);
+        let ids: Vec<_> = [a, b, c]
+            .iter()
+            .map(|e| match e.as_ref() {
+                SymExpr::Var { id, .. } => *id,
+                other => panic!("not a variable: {other:?}"),
+            })
+            .collect();
+        assert_eq!(ids.len(), 3);
+        assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
+        assert_eq!(renamed.get_sort(), expr.get_sort());
     }
 }

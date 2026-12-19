@@ -1,11 +1,12 @@
 //! Memory on both sides of a ground-truth check, on the fixture checked into
-//! this crate (`testdata/ground_truth_fixture.c`).
+//! this crate (`fixtures/ground_truth_fixture.c`).
 //!
 //! A local whose address the body takes lives in the frame, at the slot the
 //! machine uses: the decompiler places each stack slot relative to the
 //! canonical frame address. A string literal is the bytes the decompiler
 //! read it from.
 
+use fission_dir::product::UnresolvedEffectKind;
 use fission_dir::report::VerifyOutcome;
 use fission_dir::{
     EmulatorHarness, GroundTruthReport, Grounding, RunPlan, check_ground_truth_report,
@@ -23,7 +24,7 @@ fn check(name: &str) -> VerifyOutcome {
 
 fn check_in(fixture: &str, name: &str) -> GroundTruthReport {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     check_at(&path, name)
 }
@@ -139,7 +140,7 @@ fn a_pointer_into_the_frame_reads_what_the_neighbouring_locals_hold() {
 #[test]
 fn a_local_at_the_entry_stack_pointer_is_the_callers_word() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-emulator/testdata/indirect_dispatch_x64.elf");
+        .join("../fission-emulator/fixtures/indirect_dispatch_x64.elf");
     match check_at(&path, "_start").outcome {
         VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS),
         other => panic!("_start: expected agreement, got {other:?}"),
@@ -154,7 +155,7 @@ fn a_local_at_the_entry_stack_pointer_is_the_callers_word() {
 #[test]
 fn a_function_declared_void_has_no_return_value_to_compare() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-sleigh/testdata/x64_dense_switch_300.so");
+        .join("../fission-sleigh/fixtures/x64_dense_switch_300.so");
     let report = check_at(&path, "dispatch");
     assert!(
         !matches!(report.outcome, VerifyOutcome::Diverged(_)),
@@ -203,23 +204,28 @@ fn a_function_declared_void_has_no_return_value_to_compare() {
 }
 
 /// A `void` the binary does not declare is the decompiler's own claim.
-/// `dispatch` is `void` in the fixture's DWARF and the machine leaves a value
-/// in `rax` on `op > 299`; the same printed code with that provenance taken
-/// away (as for a `void` the decompiler inferred from bare returns, or took
-/// from a runtime signature) is a function that drops a return value, and the
-/// register is compared again. The control: with the provenance it is not.
+/// `dispatch_value` (`fixtures/void_tail_call_fixture.c`) is `void` in the
+/// fixture's DWARF, and every exit of it is a tail jump to an `int` function,
+/// so the machine leaves that callee's result in `rax`. The same printed code
+/// with that provenance taken away (as for a `void` the decompiler inferred
+/// from bare returns, or took from a runtime signature) is a function that
+/// drops a return value, and the register is compared again. The control:
+/// with the provenance it is not.
 #[test]
 fn a_void_without_debug_info_does_not_turn_the_return_comparison_off() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-sleigh/testdata/x64_dense_switch_300.so");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/void_tail_call_fixture.so");
     let binary = LoadedBinary::from_file(&path).expect("load fixture");
     let facts = FactStore::from_binary(&binary);
     let address = {
         let inner = binary.inner();
-        inner.functions[*inner.function_name_index.get("dispatch").expect("dispatch")].address
+        inner.functions[*inner
+            .function_name_index
+            .get("dispatch_value")
+            .expect("dispatch_value")]
+        .address
     };
     let func = FunctionInfo {
-        name: "dispatch".to_string(),
+        name: "dispatch_value".to_string(),
         address,
         ..Default::default()
     };
@@ -263,7 +269,28 @@ fn a_void_without_debug_info_does_not_turn_the_return_comparison_off() {
     );
 }
 
-/// An `-O0` frame (`testdata/ground_truth_fixture_o0.c`): the buffer passed
+/// `histadd` (`fixtures/guarded_exit_fixture.c`) returns early when
+/// `line_equal` finds the line already there. Its early exits share one
+/// epilogue and the code after the test is reached from two places, and the
+/// printed code once called `line_equal` without testing its result: the
+/// jump to the epilogue inside the guard was dropped, so `dup_line` ran for
+/// a line that was already there. The machine calls it once.
+#[test]
+fn an_early_exit_on_a_call_result_still_tests_the_result() {
+    let report = check_in("guarded_exit_fixture.so", "histadd");
+    assert!(
+        !matches!(report.outcome, VerifyOutcome::Diverged(_)),
+        "histadd: {:?}",
+        report.outcome
+    );
+    assert!(
+        report.denominators.checked_runs > 0,
+        "{:?}",
+        report.denominators
+    );
+}
+
+/// An `-O0` frame (`fixtures/ground_truth_fixture_o0.c`): the buffer passed
 /// to a call lives in the whole-frame backing, counted from the steady-state
 /// stack pointer, while the frame pointer is the base the scalar slots are
 /// named from. Placing every slot with one relation for the whole function
@@ -273,7 +300,7 @@ fn a_void_without_debug_info_does_not_turn_the_return_comparison_off() {
 /// observable. The decompiler's object for it is the whole 104-byte frame
 /// backing, which also covers the saved `rbp` and the spilled parameter --
 /// bytes only the machine stores. Those cannot be told apart from a dropped
-/// store, so such runs are not agreement (they are unknown); what this test
+/// store, so such runs remain unknown memory, not agreement; what this test
 /// pins is that no run diverges, i.e. the call argument is the machine's.
 #[test]
 fn a_frame_with_two_bases_places_each_slot_by_its_own() {
@@ -283,14 +310,28 @@ fn a_frame_with_two_bases_places_each_slot_by_its_own() {
 fn assert_frame_agreement(report: GroundTruthReport) {
     let counts = report.denominators;
     assert_eq!(counts.planned_runs, RUNS, "{counts:?}");
-    assert_eq!(
-        counts.unknown_runs, counts.unjustified_frame_runs,
+    assert!(
+        counts.unjustified_frame_runs <= counts.unknown_runs,
         "{counts:?}"
     );
     assert_eq!(counts.agreed_runs + counts.unknown_runs, RUNS, "{counts:?}");
     match report.outcome {
-        VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS),
-        VerifyOutcome::Inconclusive { .. } => assert!(counts.unjustified_frame_runs > 0),
+        VerifyOutcome::Equivalent { checked } => {
+            assert_eq!(checked, RUNS);
+            assert_eq!(counts.unknown_runs, 0, "{counts:?}");
+        }
+        VerifyOutcome::Inconclusive { .. } => {
+            assert!(counts.unknown_runs > 0, "{counts:?}");
+            assert!(report.unresolved_effects.iter().any(|effect| {
+                effect.kind == UnresolvedEffectKind::MemoryAlias
+                    && (effect
+                        .description
+                        .contains("escaped-frame memory is unknown")
+                        || effect
+                            .description
+                            .contains("unjustified private-frame exclusion"))
+            }));
+        }
         other => panic!("expected sampled frame agreement, got {other:?}"),
     }
 }

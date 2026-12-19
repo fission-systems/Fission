@@ -38,6 +38,8 @@ pub const IMAGE_FILE_MACHINE_I386: u16 = 0x014C;
 pub const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
 /// ARM
 pub const IMAGE_FILE_MACHINE_ARM: u16 = 0x01C0;
+/// ARM Thumb-2 ("ARMNT"): Windows on ARM 32-bit; all code is Thumb-2.
+pub const IMAGE_FILE_MACHINE_ARMNT: u16 = 0x01C4;
 /// ARM64
 pub const IMAGE_FILE_MACHINE_ARM64: u16 = 0xAA64;
 
@@ -106,14 +108,23 @@ pub const DOTNET_METADATA_SIGNATURE: u32 = 0x424A5342;
 pub const CLI_HEADER_SIZE: usize = 72;
 
 // .NET metadata table IDs
+/// .NET Module metadata table ID.
 pub const TABLE_MODULE: u8 = 0x00;
+/// .NET TypeRef metadata table ID.
 pub const TABLE_TYPEREF: u8 = 0x01;
+/// .NET TypeDef metadata table ID.
 pub const TABLE_TYPEDEF: u8 = 0x02;
+/// .NET Field metadata table ID.
 pub const TABLE_FIELD: u8 = 0x04;
+/// .NET MethodDef metadata table ID.
 pub const TABLE_METHODDEF: u8 = 0x06;
+/// .NET Param metadata table ID.
 pub const TABLE_PARAM: u8 = 0x08;
+/// .NET MemberRef metadata table ID.
 pub const TABLE_MEMBERREF: u8 = 0x0A;
+/// .NET Assembly metadata table ID.
 pub const TABLE_ASSEMBLY: u8 = 0x20;
+/// .NET AssemblyRef metadata table ID.
 pub const TABLE_ASSEMBLYREF: u8 = 0x23;
 
 /// Total number of possible .NET metadata tables

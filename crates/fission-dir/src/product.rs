@@ -1,9 +1,8 @@
-//! Public contracts for the P-code-rooted DIR product.
+//! Shared assurance and observation contracts for P-code-rooted verification.
 //!
-//! DIR is a sibling reconstruction path to HIR.  A [`DirArtifact`] therefore
-//! names the immutable P-code foundation it was checked against and carries
-//! explicit evidence about what was observed.  PreHIR or HIR may seed a
-//! candidate, but neither is the semantic oracle.
+//! [`PcodeFoundation`] identifies the validated P-code function checked by
+//! verification backends, and [`AssuranceReport`] records the resulting
+//! [`ValidationVerdict`] and evidence strength.
 
 use std::hash::{Hash, Hasher};
 
@@ -59,177 +58,6 @@ impl PcodeFoundation {
     }
 }
 
-/// How a readable reconstruction candidate was produced.
-///
-/// Only `PcodeNative` is the intended steady-state DIR route.  The two seeded
-/// variants make transitional reuse auditable rather than silently turning HIR
-/// or PreHIR into the oracle.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CandidateSource {
-    PcodeNative,
-    PreHirSeeded,
-    HirSeeded,
-    External { producer: String },
-}
-
-/// Executable meaning carried by a reconstruction candidate.
-///
-/// Text alone is deliberately insufficient for validation: a verifier must
-/// consume the same typed candidate semantics that produced the pseudocode.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CandidateSemantics {
-    PcodeNativeRegion(PcodeNativeRegion),
-    /// Transitional candidates may still be displayed, but cannot be admitted
-    /// by the P-code-native verifier.
-    Unmodeled,
-}
-
-/// A contiguous operation slice in one validated P-code basic block.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PcodeRegionSelection {
-    pub block_index: u32,
-    pub first_op: usize,
-    pub op_count: usize,
-    pub output: ObservedLocation,
-}
-
-/// One live-in value consumed by a P-code-native region.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PcodeNativeInput {
-    pub name: String,
-    /// Where the value comes from. A register or unique read has a static
-    /// location; a load does not -- its address is computed, so the region
-    /// carries the address *expression* and resolves it per sample.
-    pub origin: PcodeNativeInputOrigin,
-}
-
-impl PcodeNativeInput {
-    /// Width of the value this input supplies, in bytes.
-    #[must_use]
-    pub fn size(&self) -> u32 {
-        match &self.origin {
-            PcodeNativeInputOrigin::Location(location) => location.size,
-            PcodeNativeInputOrigin::Memory { size, .. } => *size,
-        }
-    }
-
-    /// The static location, when there is one.
-    #[must_use]
-    pub fn location(&self) -> Option<ObservedLocation> {
-        match &self.origin {
-            PcodeNativeInputOrigin::Location(location) => Some(*location),
-            PcodeNativeInputOrigin::Memory { .. } => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PcodeNativeInputOrigin {
-    Location(ObservedLocation),
-    /// A load. The value is whatever memory holds at `address` when the region
-    /// runs. Sound to treat as a free input because the region contains no
-    /// store -- stores are rejected, not modelled -- so nothing it does can
-    /// change that memory while it executes.
-    ///
-    /// Two loads share an input exactly when their address expressions are
-    /// structurally equal. Distinct expressions are *assumed* not to alias,
-    /// and that assumption is reported rather than hidden.
-    Memory {
-        space_id: u64,
-        address: Box<PcodeNativeExpr>,
-        size: u32,
-    },
-}
-
-/// Pure expression reconstructed from a supported P-code region.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PcodeNativeExpr {
-    Input {
-        index: usize,
-        bits: u32,
-    },
-    Constant {
-        value: u64,
-        bits: u32,
-    },
-    Binary {
-        op: PcodeNativeBinaryOp,
-        left: Box<PcodeNativeExpr>,
-        right: Box<PcodeNativeExpr>,
-        bits: u32,
-    },
-    /// A width change. Unlike the binary operations this cannot be composed
-    /// from them: the operand and the result have different widths, which the
-    /// solver tracks as different sorts.
-    Convert {
-        op: PcodeNativeConvertOp,
-        value: Box<PcodeNativeExpr>,
-        bits: u32,
-    },
-    Unary {
-        op: PcodeNativeUnaryOp,
-        value: Box<PcodeNativeExpr>,
-        bits: u32,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PcodeNativeUnaryOp {
-    /// Number of set bits in the operand. x86 lowers its parity flag this
-    /// way -- `PopCount(x & 0xff) & 1` -- so supporting it unlocks every
-    /// parity-carrying comparison chain.
-    PopCount,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PcodeNativeConvertOp {
-    ZeroExtend,
-    SignExtend,
-    /// Keep `bits` starting at `lsb_bits` from the bottom -- p-code `SUBPIECE`,
-    /// whose byte offset this records in bits.
-    Truncate {
-        lsb_bits: u32,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PcodeNativeBinaryOp {
-    Add,
-    Subtract,
-    BitAnd,
-    BitOr,
-    BitXor,
-    Equal,
-    NotEqual,
-    UnsignedLess,
-    UnsignedLessEqual,
-    SignedLess,
-    SignedLessEqual,
-    Multiply,
-    ShiftLeft,
-    ShiftRightLogical,
-}
-
-/// Executable candidate for one side-effect-free P-code region.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PcodeNativeRegion {
-    pub selection: PcodeRegionSelection,
-    /// Address spaces asserted by the caller to be register/unique-style
-    /// value spaces rather than memory.
-    pub value_space_ids: Vec<u64>,
-    pub inputs: Vec<PcodeNativeInput>,
-    pub expression: PcodeNativeExpr,
-}
-
-/// A readable reconstruction proposed for verification.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DirCandidate {
-    pub candidate_id: String,
-    pub source: CandidateSource,
-    pub pseudocode: String,
-    pub semantics: CandidateSemantics,
-}
-
 /// A typed register, temporary, or other non-memory location visible at exit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ObservedLocation {
@@ -254,26 +82,72 @@ pub enum CallObservation {
     TypedEffects,
 }
 
+/// How external memory effects are compared in concrete ground-truth checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryComparisonKind {
+    /// Final written byte states agree across all addresses outside the audited
+    /// private stack frame exclusion, plus the full extent of every frame
+    /// object whose address escaped (returned, stored, passed to a callee, or
+    /// received as an input) and whose bounds are known. A frame address with
+    /// no known bounding object makes the run inconclusive instead of being
+    /// compared over a guessed window. Intermediate write order is not
+    /// enforced.
+    FinalStateOutsideExcludedFrame,
+}
+
+impl MemoryComparisonKind {
+    /// Whether this comparison observes every intermediate store in order.
+    /// Final-state comparison does not: two runs that end with identical bytes
+    /// can still differ in write order.
+    #[must_use]
+    pub const fn observes_intermediate_store_order(self) -> bool {
+        false
+    }
+}
+
+/// How stubbed callee invocations are compared in concrete ground-truth checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallComparisonKind {
+    /// Ordered call sequence, instruction sites, and argument widths/values agree.
+    OrderedTrace,
+}
+
 /// Explicit boundary of what equivalence means for one DIR artifact.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservationScope {
     pub return_value: bool,
+    /// Width of the compared return value, when the verifier knows it.
+    pub return_bits: Option<u32>,
     pub exit_kind: bool,
+    /// Whether callee-saved registers are required to be preserved across the
+    /// return.
+    pub callee_saved: bool,
     pub live_out_locations: Vec<ObservedLocation>,
     pub memory_ranges: Vec<ObservedMemoryRange>,
     pub calls: CallObservation,
+    /// Concrete memory comparison policy, when memory is compared.
+    pub memory_comparison: Option<MemoryComparisonKind>,
+    /// Concrete call comparison policy, when calls are compared.
+    pub call_comparison: Option<CallComparisonKind>,
     pub traps: bool,
+    /// Effects known to lie outside this observation scope.
+    pub unsupported_effects: Vec<String>,
 }
 
 impl Default for ObservationScope {
     fn default() -> Self {
         Self {
             return_value: true,
+            return_bits: None,
             exit_kind: true,
+            callee_saved: false,
             live_out_locations: Vec::new(),
             memory_ranges: Vec::new(),
             calls: CallObservation::TypedEffects,
+            memory_comparison: None,
+            call_comparison: None,
             traps: true,
+            unsupported_effects: Vec::new(),
         }
     }
 }
@@ -285,11 +159,16 @@ impl ObservationScope {
     pub fn location_only(location: ObservedLocation) -> Self {
         Self {
             return_value: false,
+            return_bits: None,
             exit_kind: false,
+            callee_saved: false,
             live_out_locations: vec![location],
             memory_ranges: Vec::new(),
             calls: CallObservation::Ignored,
+            memory_comparison: None,
+            call_comparison: None,
             traps: false,
+            unsupported_effects: Vec::new(),
         }
     }
 }
@@ -722,121 +601,6 @@ impl AssuranceReport {
     }
 }
 
-/// The output unit of the independent DIR product path.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DirArtifact {
-    pub candidate: DirCandidate,
-    pub assurance: AssuranceReport,
-}
-
-impl DirArtifact {
-    /// Admit a candidate before any equivalence backend has run.
-    ///
-    /// This deliberately returns `Unverified`; candidate generation and
-    /// validation are separate operations.
-    #[must_use]
-    pub fn unverified(
-        foundation: &PcodeFoundation,
-        candidate: DirCandidate,
-        scope: ObservationScope,
-    ) -> Self {
-        Self {
-            candidate,
-            assurance: AssuranceReport {
-                foundation: foundation.identity(),
-                scope,
-                verdict: ValidationVerdict::Inconclusive,
-                evidence: ValidationEvidence::none("no DIR validation backend has run"),
-            },
-        }
-    }
-}
-
-/// Candidate-generation half of the independent DIR path.
-///
-/// Implementations receive only the semantic foundation.  Supplying an HIR or
-/// PreHIR seed is an explicit implementation choice reflected in each
-/// candidate's [`CandidateSource`], not an implicit pipeline dependency.
-pub trait DirReconstructor {
-    type Error;
-
-    fn reconstruct(&self, foundation: &PcodeFoundation) -> Result<Vec<DirCandidate>, Self::Error>;
-}
-
-/// Concrete/symbolic equivalence half of the independent DIR path.
-pub trait DirVerifier {
-    fn verify(
-        &self,
-        foundation: &PcodeFoundation,
-        candidate: &DirCandidate,
-        scope: &ObservationScope,
-        budget: ValidationBudget,
-    ) -> (ValidationVerdict, ValidationEvidence);
-}
-
-/// Orchestrates reconstruction and validation without routing through HIR.
-pub struct DirPipeline<R, V> {
-    reconstructor: R,
-    verifier: V,
-}
-
-impl<R, V> DirPipeline<R, V> {
-    #[must_use]
-    pub fn new(reconstructor: R, verifier: V) -> Self {
-        Self {
-            reconstructor,
-            verifier,
-        }
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum DirPipelineError<E> {
-    Reconstruction(E),
-    InvalidEvidence {
-        candidate_id: String,
-        error: AssuranceContractError,
-    },
-}
-
-impl<R, V> DirPipeline<R, V>
-where
-    R: DirReconstructor,
-    V: DirVerifier,
-{
-    /// Reconstruct and validate every proposed candidate against the same
-    /// immutable foundation. Candidate ordering is preserved so selection can
-    /// be deterministic in a later policy layer.
-    pub fn run(
-        &self,
-        foundation: &PcodeFoundation,
-        scope: &ObservationScope,
-        budget: ValidationBudget,
-    ) -> Result<Vec<DirArtifact>, DirPipelineError<R::Error>> {
-        let candidates = self
-            .reconstructor
-            .reconstruct(foundation)
-            .map_err(DirPipelineError::Reconstruction)?;
-        let mut artifacts = Vec::with_capacity(candidates.len());
-
-        for candidate in candidates {
-            let (verdict, evidence) = self.verifier.verify(foundation, &candidate, scope, budget);
-            let assurance =
-                AssuranceReport::new(foundation.identity(), scope.clone(), verdict, evidence)
-                    .map_err(|error| DirPipelineError::InvalidEvidence {
-                        candidate_id: candidate.candidate_id.clone(),
-                        error,
-                    })?;
-            artifacts.push(DirArtifact {
-                candidate,
-                assurance,
-            });
-        }
-
-        Ok(artifacts)
-    }
-}
-
 fn foundation_identity(function_address: u64, pcode: &PcodeFunction) -> FoundationIdentity {
     let mut hasher = Fnv1a64::default();
     FOUNDATION_IDENTITY_VERSION.hash(&mut hasher);
@@ -958,23 +722,6 @@ mod tests {
     }
 
     #[test]
-    fn assurance_band_never_promotes_an_unverified_candidate() {
-        let foundation = PcodeFoundation::new(0x1000, valid_function(1)).unwrap();
-        let artifact = DirArtifact::unverified(
-            &foundation,
-            DirCandidate {
-                candidate_id: "candidate-0".to_string(),
-                source: CandidateSource::PcodeNative,
-                pseudocode: "return 1;".to_string(),
-                semantics: CandidateSemantics::Unmodeled,
-            },
-            ObservationScope::default(),
-        );
-
-        assert_eq!(artifact.assurance.band(), AssuranceBand::Unverified);
-    }
-
-    #[test]
     fn assurance_bands_preserve_evidence_strength() {
         let foundation = PcodeFoundation::new(0x1000, valid_function(1)).unwrap();
         let evidence =
@@ -1052,65 +799,6 @@ mod tests {
             result,
             Err(AssuranceContractError::PositiveEvidenceWithoutEquivalence)
         );
-    }
-
-    #[test]
-    fn pipeline_validates_candidates_against_the_pcode_foundation() {
-        struct Reconstructor;
-        impl DirReconstructor for Reconstructor {
-            type Error = ();
-
-            fn reconstruct(
-                &self,
-                _foundation: &PcodeFoundation,
-            ) -> Result<Vec<DirCandidate>, Self::Error> {
-                Ok(vec![DirCandidate {
-                    candidate_id: "native-0".to_string(),
-                    source: CandidateSource::PcodeNative,
-                    pseudocode: "return 1;".to_string(),
-                    semantics: CandidateSemantics::Unmodeled,
-                }])
-            }
-        }
-
-        struct Verifier;
-        impl DirVerifier for Verifier {
-            fn verify(
-                &self,
-                foundation: &PcodeFoundation,
-                _candidate: &DirCandidate,
-                _scope: &ObservationScope,
-                _budget: ValidationBudget,
-            ) -> (ValidationVerdict, ValidationEvidence) {
-                assert_eq!(foundation.identity().function_address, 0x1000);
-                (
-                    ValidationVerdict::Equivalent,
-                    ValidationEvidence {
-                        strength: EvidenceStrength::Traces,
-                        budget: ValidationBudget::default(),
-                        explored_paths: 0,
-                        executed_traces: 4,
-                        assumptions: Vec::new(),
-                        unresolved_effects: Vec::new(),
-                        counterexample: None,
-                        detail: "four concrete traces agreed".to_string(),
-                    },
-                )
-            }
-        }
-
-        let foundation = PcodeFoundation::new(0x1000, valid_function(1)).unwrap();
-        let artifacts = DirPipeline::new(Reconstructor, Verifier)
-            .run(
-                &foundation,
-                &ObservationScope::default(),
-                ValidationBudget::default(),
-            )
-            .unwrap();
-
-        assert_eq!(artifacts.len(), 1);
-        assert_eq!(artifacts[0].assurance.foundation(), foundation.identity());
-        assert_eq!(artifacts[0].assurance.band(), AssuranceBand::TraceValidated);
     }
 
     #[test]

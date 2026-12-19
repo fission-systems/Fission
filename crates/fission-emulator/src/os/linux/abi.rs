@@ -53,6 +53,8 @@ pub(super) enum LibcStatCall {
     Stat { glibc: bool },
     Xstat { version: u64 },
     Xstat64,
+    Fstat { glibc: bool },
+    Fstat64,
 }
 
 impl StatLayout {
@@ -63,7 +65,7 @@ impl StatLayout {
     pub fn for_syscall(arch: &crate::arch::ArchInfo, raw_number: u64) -> Self {
         // stat / lstat / fstat, which share numbers on i386 and ARM.
         let original = matches!(raw_number, 106..=108);
-        if arch.name.starts_with("AARCH64") {
+        if arch.name.starts_with("AARCH64") || arch.name.starts_with("RISCV:LE:64") {
             Self::Generic64
         } else if arch.name.starts_with("ARM") {
             if original {
@@ -90,11 +92,11 @@ impl StatLayout {
             return None;
         }
         match call {
-            LibcStatCall::Stat { glibc: true } | LibcStatCall::Xstat { version: 3 } => {
-                Some(Self::Glibc32)
-            }
+            LibcStatCall::Stat { glibc: true }
+            | LibcStatCall::Xstat { version: 3 }
+            | LibcStatCall::Fstat { glibc: true } => Some(Self::Glibc32),
             LibcStatCall::Xstat { version: 1 } => Some(Self::Old32),
-            LibcStatCall::Xstat64 => Some(Self::for_syscall(arch, 0)),
+            LibcStatCall::Xstat64 | LibcStatCall::Fstat64 => Some(Self::for_syscall(arch, 0)),
             // Bare stat can use a different libc or time_t ABI.
             _ => None,
         }

@@ -19,7 +19,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(name)
 }
 

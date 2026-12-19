@@ -1,0 +1,7 @@
+(set-logic QF_BV)
+(set-info :status sat)
+(set-info :source "Fission synthetic compatibility regression")
+(declare-const |x y| (_ BitVec 8))
+(declare-const p Bool)
+(assert (let ((t (bvneg |x y|))) (and p (= t #x01) (bvuge |x y| #xff) (distinct t #x00 #x02))))
+(check-sat)

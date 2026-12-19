@@ -1,7 +1,9 @@
 # SLEIGH Specs Snapshot
 
 This directory is the canonical checked-in SLEIGH spec source for Fission
-([ADR 0022](../../../docs/adr/0022-one-binary-embedded-resources.md)). It is also the
+([ADR 0022](../../../docs/adr/0022-one-binary-embedded-resources.md)). See
+[`docs/SLEIGH_SPECS.md`](../../../docs/SLEIGH_SPECS.md) for the workflow guide on
+writing, adapting, verifying, and changing SLEIGH processor modules. It is also the
 `fission-sleigh-specs` crate (`Cargo.toml`, `build.rs`, `src/`), which compiles the
 source into `fission_cli`.
 
@@ -37,22 +39,24 @@ Two policy files decide it, and manifest generation writes `runtime_status` from
 - `compile-only-processors.txt`: imported processors none of whose entries has an oracle.
 - `executable-imported-entries.txt`: the entries, as `<processor>/<entry_id>`, that an oracle in
   `crates/fission-emulator/tests/integration/imported_elf_oracles.rs` runs, each with its test.
-  Promotion is per entry: the other entries of a listed processor stay compile-only. Twenty-two
-  entries are listed (s390x, Alpha 21264 Unix, MicroBlaze BE32, Nios II LE, SH-3 LE, RXv3,
-  Allegrex, R5900, Lanai, VAX, Wasm, sBPF v2, xCORE XS3, EBC 64, AMDGPU GFX10, CSKY v2 LE,
-  CSKY v1 BE, Blackfin, RL78, PRU v4, M32R, Cell SPU); `ghidra_language_manifest.json` has
-  172 `executable_candidate` and 222 `registered_compile_only` entries.
+  Promotion is per entry: the other entries of a listed processor stay compile-only. 244 entries
+  across 138 processors are listed (see the file for the exact rows); the manifest has 394
+  `executable_candidate` and 0 `registered_compile_only` entries. Some promoted entries have no
+  loader opinion path and are reached only by naming the language explicitly (for example Alpha
+  NT/VMS siblings, AMDGPU wave64 variants, PRU revisions V0-V3, xCORE XS1/XS2, and several raw
+  bytecode/firmware targets).
 - xCORE variants: `xCORE/xcore.opinion` keys on `e_machine` alone (203, or the pre-registration
-  0xB49E) and selects XS3 for every xCORE ELF. XS1 and XS2 stay compile-only, so XS1 or XS2
-  firmware is decoded and run as XS3. XS3 extends the XS2 ISA (`xcore.ldefs`); an instruction an
-  older core encodes differently is not detected.
+  0xB49E) and selects XS3 for every xCORE ELF. XS1 and XS2 are executable entries now, but are
+  selected only when the language is named explicitly; auto-selected XS1 or XS2 firmware is
+  decoded and run as XS3. XS3 extends the XS2 ISA (`xcore.ldefs`); an instruction an older core
+  encodes differently is not detected.
 - AMDGPU variants: `AMDGPU/amdgpu.opinion` maps each listed `EF_AMDGPU_MACH` (low byte of
   `e_flags`) to its family and has no fallback, so MACH 0 or an unlisted value selects nothing.
-  Only GFX10 runs; GFX9, GFX90A, GFX942, GFX11 and GFX12 ELFs select their own compile-only
-  entries and are refused (the GFX12 entry also takes gfx1250/gfx1251, MACH 0x49/0x5a). A GFX10
-  ELF always selects `GFX10` (wave32), never `GFX10-W64`: `e_flags` does not record the wave
-  size (LLVM's `ELF.h` defines no wave-size bit in it), so a wave64 kernel is decoded and run as
-  wave32.
+  GFX9, GFX90A, GFX942, GFX10, GFX11 and GFX12 are executable entries (the GFX12 entry also takes
+  gfx1250/gfx1251, MACH 0x49/0x5a). A GFX10 ELF always selects `GFX10` (wave32), never
+  `GFX10-W64`: `e_flags` does not record the wave size (LLVM's `ELF.h` defines no wave-size bit
+  in it), so a wave64 kernel is decoded and run as wave32 unless the W64 language is named
+  explicitly.
 - Local ELF opinions: `AMDGPU`, `ARC`, `Blackfin`, `CSKY` and `M32R` have no opinion in the
   Unlace snapshot; Fission wrote them. `e_machine` values come from binutils
   `include/elf/common.h`, `EF_AMDGPU_MACH` values from LLVM
@@ -64,11 +68,11 @@ Two policy files decide it, and manifest generation writes `runtime_status` from
   (AVR8, HC12/HCS12, HC05/HCS08, MSP430/MSP430X, M8C, CR16C) stay unselected: their opinions
   pick a default variant without reading the `e_flags` that tell variants apart.
 - CSKY variants: `CSKY/csky.opinion` reads the ABI nibble (bits 31..28) and the CPU bits. ABIv1
-  (`0x1`) selects v1, which runs only big-endian; ck860 and ck810v are compile-only and refused.
-  Any other `e_flags`, including an ABI nibble of 0, falls back to v2, so such an ELF runs as
-  ABIv2 (little-endian only).
+  (`0x1`) selects v1; ck860 and ck810v select their own entries; any other `e_flags`, including an
+  ABI nibble of 0, falls back to v2, so such an ELF runs as ABIv2 (little-endian only).
 - PRU variants: TI and GNU PRU ELFs carry no core revision, so `PRU/pru.opinion` selects v4 for
-  every PRU ELF; V3 firmware runs as v4 (V3 plus the two TSEN words, reserved on V3).
+  every PRU ELF; V0-V3 firmware is decoded as v4 unless its language is named explicitly (V4 is
+  V3 plus the two TSEN words, reserved on V3).
 
 To promote an entry, commit an oracle that runs its language, list the entry, regenerate the
 manifest, and give the emulator an `ArchInfo` for it (a test checks every listed entry has both).
@@ -131,11 +135,15 @@ and logged here.
 | 2026-12-04 | none | The `.sla` files left the repository; the digests are unchanged | ADR 0022 step 2 |
 | 2026-12-05 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Dedicated `MSR NZCV, Xt` and `MRS Xt, NZCV` constructors reading/writing `NG`/`ZR`/`CY`/`OV` (#1794) | #1872 |
 | 2026-12-06 | `x86/x86`, `x86/x86-64` | MXCSR rounding and integer indefinite for VEX `VCVT*` (`avx.sinc`) and MMX `CVT*PI` (`ia.sinc`) (#1396); control: unchanged source reproduced both pinned digests first | #1631 |
+| 2026-12-06 | `Loongarch/loongarch{32,64}_f{32,64}`, `PowerPC/ppc_64_{le,be}` | Fix LoongArch rotate/64-bit imm shift/`bstrins`; add Power ISA `isel` to `ppc_64_{le,be}` | #1921 |
 | 2026-12-07 | `ARM/ARM6_{le,be}`, `ARM/ARM7_{le,be}`, `ARM/ARM8_{le,be}`, `ARM/ARM8m_{le,be}` | ARM32 `VCVT` float-to-integer constructors select the architectural saturating result instead of a raw `FLOAT_TRUNC` (F6.1.61) | #1996 |
 | 2026-12-07 | `PowerPC/ppc_32_*` (10), `PowerPC/ppc_64_*` (8) | PowerPC `fctid[z]`/`fctiw[z]` select the saturating result and a NaN's most negative value instead of a raw `FLOAT_TRUNC` | #1996 |
+| 2026-12-07 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Fused single-rounding `NEON_fpmuladd`/`NEON_fpmulsub` for scalar `FMADD`/`FMSUB`/`FNMADD`/`FNMSUB` and vector/by-element `FMLA`/`FMLS` (`AARCH64neon.sinc`, `AARCH64instructions.sinc`); control: unchanged source reproduced all 381 digests first | #1072 |
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 physical tag fields, logical ST rotation and TOP/status preservation; unchanged source reproduced both pinned streams before recompilation | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-arithmetic-control-context...feat/x87-physical-stack-state) |
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 checked simple pushes and register/extended stores, deferred pending-stack-fault checks; both previous streams reproduced before modification | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-physical-stack-state...feat/x87-stack-fault-delivery) |
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | MMX physical alias entry and destination high words for moves and basic packed integer arithmetic, EMMS | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-fxsave-fxrstor...feat/x87-mmx-alias) |
+| 2026-12-16 | `x86/x86`, `x86/x86-64` | x87 tag of a stored value written as `zext(!valid) * (2 - zext(zero))` instead of `2 - 2*zext(valid) - zext(zero)`: equal for every value (valid and zero exclude each other), but visibly never 3 (empty) to the decompiler's non-relational analysis; both previous streams reproduced before modification | #2301 |
+| 2026-12-17 | `Sparc/SparcV9_32`, `Sparc/SparcV9_64` | `save` spills `l2` from `l3` and `restore` reloads `l7` from `l6`'s slot, corrupting callee-saved `%l2`/`%l7` across register-window rotation | CAQP |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -256,6 +264,17 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   bit `0x0200` before widening) and are quieted; a quiet `addend` combined with an `inf * 0`
   product returns the default NaN (`#1397`, Apple M4 native differential).
   Re-apply with `scripts/sleigh/apply_aarch64_fpmuladd_nans3.py`.
+- `AARCH64/AARCH64neon.sinc` and `AARCH64/AARCH64instructions.sinc` (and the three `AARCH64*`
+  digests in `compiled.sha256`): scalar `FMADD`/`FMSUB`/`FNMADD`/`FNMSUB` (H, S, D; 12
+  constructors) and vector/by-element `FMLA`/`FMLS` (scalar H/S/D and `.4H`/`.8H`/`.2S`/`.4S`/
+  `.2D`; 26 constructors) evaluate fused single-rounding `NEON_fpmuladd` / `NEON_fpmulsub`
+  userops instead of two-rounding `f*` + `f+`/`f-` (#1072; evidence: Apple M4 Pro native
+  differential). Scalar `FMA` preserves its `FPNeg` and `FPProcessNaNs3` wrappers;
+  `NEON_fpmuladd`/`NEON_fpmulsub` apply `FPNeg` (when negating `op1`), `FPProcessNaNs3`, and
+  single-rounding IEEE-754 `mul_add` per lane. The vector rewrite also replaces upstream's
+  wrong 32-bit lane widths on `.4H`/`.8H` `FMLA`/`FMLS` with `2:1` half-precision lanes and
+  fixes vector `.2D` `FMLS` reading `Rd` instead of `Rm` as the second factor. Re-apply with
+  `scripts/sleigh/apply_aarch64_fpmuladd_fused.py`.
 - `AARCH64/AARCH64neon.sinc` (and the three compiled `AARCH64*.sla`): the scalar
   `FMAX`/`FMIN`/`FMAXNM`/`FMINNM` (H, S, D) follow FPMax/FPMin/FPMaxNum/FPMinNum. Upstream
   copied Rn into Rd before comparing, so with Rd = Rm (`fmax d0, d1, d0`) the result was
@@ -334,6 +353,14 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   0xffff into the destination high word; EMMS rotates to TOP=0 and empties tags.
   Re-apply using `scripts/sleigh/apply_x86_x87_mmx_alias.py` after stack faults.
   Remaining MMX and 3DNow constructors and exact memory-fault ordering are not covered.
+- `x86/*.cspec` (all ten): two Fission additions read by `fission-cspec` for the decompiler;
+  the lifted p-code and every digest are unchanged. A `<callotherfixup
+  targetop="x87CheckPending">` with an empty body: Ghidra's contract, the decompiler sees
+  nothing in place of the op (the emulator still executes it). A `<fission_register_state>`
+  element (Fission's own, not a Ghidra element) with the x87 state the calling convention
+  fixes: an empty stack with TOP 0 on entry, and after a call an empty stack or one or two
+  return values (ST0, or ST0 and ST1). The decompiler proves the stack-fault checks above
+  from it (`KnownBitsAnalysis` in `fission-pcode-ir`).
 - `x86/ia.sinc` (and the compiled `x86.sla`, `x86-64.sla`): `0x90` is a NOP, and `F3 90`
   PAUSE, only when REX.B is 0; with REX.B it is `xchg r8d, eax` (`90+rd`), and REX.W/R/X
   alone no longer turn it into a 32-bit `xchg eax, eax` that clears RAX[63:32] (#1059). A
@@ -445,6 +472,26 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   `crates/fission-sleigh/tests/integration/x86_kuna_parity.rs` (each test fails on the
   released `.sla`); 2,000,000 random strings per mode (x86-64 and x86-32) lifted with
   both specs differ only in the instructions above. Re-apply with `scripts/sleigh/apply_x86_kuna_parity.py`.
+- `Loongarch/{loongarch32_instructions,loongarch64_instructions}.sinc` (and the four
+  compiled `Loongarch/*.sla`): (1) `rotr.w`, `rotri.w`, `rotr.d` and `rotri.d` now use
+  logical right shift (`>>`) and bitwise OR (`|`) instead of arithmetic right shift (`s>>`)
+  and `+`, which corrupted MSB=1 operands. (2) `slli.d`, `srai.d` and `srli.d` mask the
+  6-bit shift immediate with `& 0x3f` instead of `& 0x1f`, fixing 32..63-bit immediate shifts.
+  (3) `bstrins.w` and `bstrins.d` insert `(RJ & mask) << lsb` into `RD[msb:lsb]` instead of
+  upstream's `bstrpick` copy-paste that read `[msb:lsb]` into `RD[len-1:0]`. Evidence: the
+  LoongArch Reference Manual Vol. 1 v1.10, 2.2.2.1-2.2.2.4 (`ROTR`/`ROTRI` rotate the 32- or
+  64-bit value; the `.D` immediate shifts take a 6-bit `ui6`) and 2.2.3.8 (`BSTRINS.{W/D}`
+  replace `rd[msb:lsb]` with the low bits of `rj`), and Fission's emulator on raw blobs
+  (`fission_cli call`): `rotri.w` of `0x80000001` by 1 gives `0xffffffffc0000000` (upstream:
+  `0x40000000`), `srli.d` of `1<<63` by 37 gives `0x4000000` (upstream shifted by 5),
+  `bstrins.d a0, a1, 15, 8` with `a1 = 0xab` gives `0x111111111111ab11` (upstream cleared
+  `a0[7:0]` instead). Re-apply with `scripts/sleigh/apply_loongarch_rotate_shift_bitfield_fixes.py`.
+- `PowerPC/ppc_64_{le,be}.slaspec` (and compiled `PowerPC/ppc_64_{le,be}.sla`): include the
+  Power ISA `isel` constructor (identical to `quicciii.sinc`, which upstream includes only in
+  `ppc_64_isa_*`) so default 64-bit PowerPC ELF selection decodes `clang -O2` `iselgt`
+  instructions instead of failing with `DecodeNoMatch`. Evidence: Fission's emulator on a raw
+  `cmpd r4, r5; iselgt r3, r4, r5; blr` blob returns the larger of `r4` and `r5` (7 for 7/3,
+  9 for 2/9). Re-apply with `scripts/sleigh/apply_ppc64_isel.py`.
 - `ARM/ARMv8.sinc` and `ARM/ARMneon.sinc` (and the eight `ARM6`/`ARM7`/`ARM8`/`ARM8m` digests in
   `compiled.sha256`; `ARM4`/`ARM5` have no VFP): the `vcvt.{u32,s32}.{f32,f64}` constructors
   (`ARMv8.sinc`) and `vcvt<r>.s32.{f16,f32}` (`ARMneon.sinc`) select the result of Arm ARM F6.1.61
@@ -477,6 +524,12 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   the `z` forms only. Not changed: `fctidu[z]`/`fctiwu[z]` (`FPRC.sinc`), whose out-of-range arithmetic is
   wrong (fission-systems/Fission#2009). Evidence: `float_varnodes::ppc_fcti_*` (emulator; the
   first fails with the upstream spec). Re-apply with `scripts/sleigh/apply_ppc_fcti_guards.py`.
+- `Sparc/SparcV9.sinc` (and the compiled `Sparc/SparcV9_{32,64}`): the `save` macro spills
+  local slot `+2` from `%l3` instead of `%l2`, and `restore` reloads `%l7` from `%l6`'s local
+  slot (`+6`) instead of its own (`+7`). A plain SPARC leaf using `save`/`ret`/`restore` therefore
+  returns with `%l2`/`%l7` changed (callee-saved ABI violation; see the emulator test
+  `sparc_window_semantics::save_and_restore_preserve_callee_saved_locals`). Re-apply with
+  `scripts/sleigh/apply_sparcv9_window_local_registers.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

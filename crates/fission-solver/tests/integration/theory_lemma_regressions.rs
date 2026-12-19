@@ -61,6 +61,54 @@ fn empty_theory_clause_is_a_permanent_conflict() {
     assert!(!sat.solve());
 }
 
+/// A theory with the one implication `var 1 -> var 2`, returned as the
+/// reason clause while variable 1 is assigned true.
+struct ImpliesTwo;
+impl Theory for ImpliesTwo {
+    fn check(&mut self, _: &[Lit]) -> TheoryStatus {
+        TheoryStatus::Satisfied
+    }
+    fn propagate(&mut self, assignments: &[Lit]) -> Vec<Vec<Lit>> {
+        if assignments.contains(&lit(1, false)) {
+            // lit(1, true) is the negation of the assigned lit(1, false).
+            vec![vec![lit(2, false), lit(1, true)]]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+#[test]
+fn theory_propagation_enqueues_the_implied_literal() {
+    let mut sat = SatSolver::new();
+    sat.add_clause(vec![lit(1, false)]);
+    assert!(sat.solve_with_theory(Some(&mut ImpliesTwo)));
+    assert_eq!(sat.get_var_value(1), LBool::True);
+    assert_eq!(sat.get_var_value(2), LBool::True);
+    assert_eq!(sat.total_conflicts(), 0);
+}
+
+#[test]
+fn theory_propagation_conflicts_with_a_forced_opposite() {
+    let mut sat = SatSolver::new();
+    sat.add_clause(vec![lit(1, false)]);
+    sat.add_clause(vec![lit(2, true)]);
+    assert!(!sat.solve_with_theory(Some(&mut ImpliesTwo)));
+    assert!(!sat.solve());
+}
+
+#[test]
+fn theory_propagation_leaves_a_sound_model_with_another_choice() {
+    let mut sat = SatSolver::new();
+    sat.add_clause(vec![lit(1, false), lit(3, false)]);
+    sat.add_clause(vec![lit(2, true)]);
+    assert!(sat.solve_with_theory(Some(&mut ImpliesTwo)));
+    // The rule forbids var 1 here; the clause then forces var 3.
+    assert_eq!(sat.get_var_value(1), LBool::False);
+    assert_eq!(sat.get_var_value(2), LBool::False);
+    assert_eq!(sat.get_var_value(3), LBool::True);
+}
+
 #[test]
 fn delayed_theory_lemmas_match_brute_force_with_assumptions() {
     struct Delayed(Once);

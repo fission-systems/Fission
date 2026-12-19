@@ -28,6 +28,14 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         let block_idx = block_idx?;
+        // A guarded update carries the name of the value it replaces, which
+        // is the loop's own variable when that value is the loop seed
+        // (`guarded_write_carried_name`). Every rule below picks a name for
+        // a value instead, and the hardware name some of them fall back to
+        // is not assigned before the loop.
+        if let Ok((name, None)) = self.guarded_write_carried_name(block_idx, op_idx) {
+            return Some(name);
+        }
         // ABI slot membership alone is not formal-parameter evidence.  When
         // entry-use inference proved that this slot is not an input, let the
         // scalar-SSA phi/latch proof claim the shared loop binding before the
@@ -355,6 +363,11 @@ impl<'a> PreviewBuilder<'a> {
                 if bidx == site.block_idx && op_idx == site.op_idx {
                     continue;
                 }
+                if self.pcode.blocks.get(bidx).is_some_and(|block| {
+                    self.op_is_inside_same_block_forward_cmov_body(block, op_idx)
+                }) {
+                    continue;
+                }
                 let (out_key, has_out) = {
                     let block = match self.pcode.blocks.get(bidx) {
                         Some(b) => b,
@@ -669,7 +682,21 @@ impl<'a> PreviewBuilder<'a> {
         Some(name)
     }
 
-    pub(super) fn bind_materialized_output_to_existing_name(
+    /// Whether `op` is `output = zext(lane)` where `lane` is the low part of
+    /// the same register storage and fits in `bits`.
+    fn zero_extends_own_lane_within(op: &PcodeOp, output: &Varnode, bits: u32) -> bool {
+        op.opcode == PcodeOpcode::IntZExt
+            && op.inputs.first().is_some_and(|lane| {
+                !lane.is_constant
+                    && lane.space_id == output.space_id
+                    && is_register_space_id(lane.space_id)
+                    && lane.offset == output.offset
+                    && lane.size < output.size
+                    && lane.size.saturating_mul(8) <= bits
+            })
+    }
+
+    pub(in crate::midend::builder) fn bind_materialized_output_to_existing_name(
         &mut self,
         op: &PcodeOp,
         output: &Varnode,
@@ -679,6 +706,27 @@ impl<'a> PreviewBuilder<'a> {
         self.materialized_vns
             .insert(MaterializedVarnodeKey::new(output, op), name.to_string());
         self.invalidate_materialization_dependent_caches();
+        // The declaration holds every definition that binds the name: the
+        // evaluator truncates an assignment to the declared type, so a wider
+        // definition of a shared name needs a wider declaration. Unsigned,
+        // like a register-sized carrier (`ssa_piece_type`). A zero extension
+        // of the register's own narrower lane (`rcx = zext(ecx)`, which x86
+        // writes after every 32-bit definition) adds no bits the declaration
+        // does not already hold: the value is the lane, read back
+        // zero-extended. Widening on it would make the name look like a
+        // computed wider value to a guarded write that follows
+        // (`xor ecx, ecx; cmovb ecx, edi`), which then refuses to share the
+        // name with its default and drops the default.
+        if let Some(binding) = self.temps.get_mut(name)
+            && let NirType::Int { bits, .. } = &binding.ty
+            && *bits < output.size.saturating_mul(8)
+            && !Self::zero_extends_own_lane_within(op, output, *bits)
+        {
+            binding.ty = NirType::Int {
+                bits: output.size.saturating_mul(8),
+                signed: false,
+            };
+        }
         if preserve_materialization
             && let Some(binding) = self.temps.get_mut(name)
             && !binding.preserves_materialization()

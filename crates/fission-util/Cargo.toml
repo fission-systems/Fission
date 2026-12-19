@@ -1,12 +1,12 @@
 [package]
 name = "fission-util"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "In-house replacements for small external crates (SHA-256, BLAKE3, LRU cache, platform directories)"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["fission", "util"]
 categories = ["development-tools"]
 
@@ -15,3 +15,10 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+
+[[bench]]
+name = "throughput"
+harness = false
+
+[lints]
+workspace = true

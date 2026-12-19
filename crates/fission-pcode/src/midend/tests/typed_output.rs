@@ -55,3 +55,41 @@ fn typed_render_output_owns_all_pipeline_observations() {
     assert!(output.recovered_variables.is_some());
     assert!(output.build_stats.is_some());
 }
+
+/// The structured return type is the one the signature line prints, so a
+/// consumer never has to parse it out of the code.
+#[test]
+fn typed_render_output_return_type_is_the_printed_signature_type() {
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x2000,
+            successors: vec![],
+            ops: vec![PcodeOp {
+                seq_num: 0,
+                opcode: PcodeOpcode::Return,
+                address: 0x2000,
+                output: None,
+                inputs: vec![cst(0, 8), cst(7, 4)],
+                asm_mnemonic: None,
+            }],
+        }],
+    };
+    let options = preview_options();
+    let output = render_nir_with_context_output(&func, "ret_fn", 0x2000, &options, None, None)
+        .expect("typed preview render");
+    let return_type = output
+        .recovered_return_type
+        .as_deref()
+        .expect("the in-process render reports its return type");
+    assert!(!return_type.is_empty());
+    let signature = output
+        .code
+        .lines()
+        .find(|line| line.contains("ret_fn("))
+        .expect("the code prints the function's signature");
+    assert!(
+        signature.starts_with(&format!("{return_type} ret_fn(")),
+        "signature `{signature}` does not start with the reported type `{return_type}`"
+    );
+}
