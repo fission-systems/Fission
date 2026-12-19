@@ -55,6 +55,17 @@ class Case:
         a, b = (self.binding if isinstance(x, str) else x for x in (self.a, self.b))
         return self.rule, self.shape, w, reference(self.op.removeprefix("budget_"), self.wa, a, b)
 
+    def theorem(self):
+        if self.family == "budget":
+            return WORD + "checked_sound"
+        if self.family not in ("guard", "identity"):
+            return WORD + ("hostCompare_sound" if self.op in COMPARE else "hostFold_sound")
+        if self.op not in ("add", "sub", "xor"):
+            return WORD + ("compare_eval" if self.op in COMPARE else "binary_eval")
+        if self.wa != self.wb or not 1 <= self.wa <= 64:
+            return "Fission.Solver.reject_widths"
+        return "Fission.Solver.localRewrite_sound"
+
     def vector(self, i):
         def leaf(x, width):
             node = {"sort": "bv", "width": width}
@@ -64,19 +75,9 @@ class Case:
                 node["raw_u64"] = fixed(x, 64)
             return node
 
-        if self.family == "budget":
-            theorem = WORD + "checked_sound"
-        elif self.rule.endswith(".fold") and self.op not in ("add", "sub", "xor") and self.shape == "miss":
-            theorem = WORD + ("compare_eval" if self.op in COMPARE else "binary_eval")
-        elif self.family in ("guard", "identity"):
-            theorem = "Fission.Solver.localRewrite_sound"
-            if self.shape == "miss" and (self.wa != self.wb or not 1 <= self.wa <= 64):
-                theorem = "Fission.Solver.reject_widths"
-        else:
-            theorem = WORD + ("hostCompare_sound" if self.op in COMPARE else "hostFold_sound")
         return {
             "case_id": i, "family": self.family, "operation_id": "bv." + self.op.removeprefix("budget_"),
-            "rule_id": PREFIX + self.rule, "theorem": theorem, "swap_of": self.swap_of,
+            "rule_id": PREFIX + self.rule, "theorem": self.theorem(), "swap_of": self.swap_of,
             "inputs": [leaf(self.a, self.wa), leaf(self.b, self.wb)],
             "bindings": {x: fixed(self.binding, 64) for x in (self.a, self.b) if isinstance(x, str)},
             "expected": result(*self.expected()),
@@ -88,7 +89,11 @@ def result(rule, shape, width, value):
         if (rule, width, value) != ("-", 0, 0):
             raise ValueError("malformed miss")
         return {"rule_id": None, "shape": "miss", "output": None}
-    if shape not in ("const", "x", "y", "original") or not 1 <= width <= 64 or not 0 <= value < 1 << width:
+    if shape not in ("const", "x", "y", "original"):
+        raise ValueError("invalid result shape, width or payload")
+    if not 1 <= width <= 64:
+        raise ValueError("invalid result shape, width or payload")
+    if not 0 <= value < 1 << width:
         raise ValueError("invalid result shape, width or payload")
     return {"rule_id": PREFIX + rule, "shape": shape,
             "output": {"sort": "bv", "width": width, "value": fixed(value, width)}}
@@ -99,41 +104,61 @@ def folds(w, x, y, family):
         yield Case(family, op, w, w, x, y, op + ".fold", "const")
 
 
+def fixed_pairs(w):
+    if w <= 4:
+        return range(1 << w), "exhaustive"
+    sign, last = 1 << (w - 1), (1 << w) - 1
+    return [0, 1, 2, sign - 1, sign, sign + 1, last - 1, last, w - 1, w, w + 1], "boundary"
+
+
+def fixed_cases(w):
+    data, family = fixed_pairs(w)
+    for x, y in product(data, repeat=2):
+        yield from folds(w, x, y, family)
+
+
+def seeded_cases(w, rng, start):
+    index = start
+    for case in folds(w, rng.getrandbits(w), rng.getrandbits(w), "seeded"):
+        yield case
+        if case.op in COMMUTATIVE:
+            yield Case("swap", case.op, w, w, case.b, case.a, case.rule, "const", swap_of=index)
+            index += 1
+        index += 1
+
+
+def identity_cases(w, op, binding):
+    zero = 1 << w if w < 64 else 0
+    for side in (["right"] if op == "sub" else ["right", "left"]):
+        target = f"{op}.zero_{side}"
+        for literal, shape in ((zero, "x"), (zero + 1, "miss")):
+            a, b = ("x", literal) if side == "right" else (literal, "x")
+            yield Case("guard" if shape == "miss" else "identity",
+                       op, w, w, a, b, target, shape, binding)
+    if op != "add":
+        yield Case("identity", op, w, w, "x", "x", op + ".self", "const", binding)
+        yield Case("guard", op, w, w, "x", "y", op + ".self", "miss", binding)
+
+
+def controls():
+    for op in OPS:
+        yield Case("guard", op, 8, 8, "x", "y", op + ".fold", "miss")
+    for op, (a, b) in product(("add", "sub", "xor"), ((0, 0), (65, 65), (8, 16))):
+        yield Case("guard", op, a, b, "x", 0, op + ".zero_right", "miss")
+    for w in (1, 8, 32, 64):
+        yield Case("budget", "budget_add", w, w, "x", 0, "pass.intern_failure",
+                   "original", (1 << w) - 1)
+
+
 def generate(seed):
     # Preserve FVI-04's original iteration order and population as the prefix.
     cases = []
     for w in (1, 2, 3, 4, 8, 16, 32, 64):
-        s, m = 1 << (w - 1), (1 << w) - 1
-        data = range(1 << w) if w <= 4 else [0, 1, 2, s - 1, s, s + 1, m - 1, m, w - 1, w, w + 1]
-        for x, y in product(data, repeat=2):
-            cases.extend(folds(w, x, y, "exhaustive" if w <= 4 else "boundary"))
-
+        cases.extend(fixed_cases(w))
     rng = random.Random(seed)
     for w in range(1, 65):
-        for case in folds(w, rng.getrandbits(w), rng.getrandbits(w), "seeded"):
-            cases.append(case)
-            if case.op in COMMUTATIVE:
-                cases.append(Case("swap", case.op, w, w, case.b, case.a, case.rule,
-                                  "const", swap_of=len(cases) - 1))
+        cases.extend(seeded_cases(w, rng, len(cases)))
         for op in ("add", "sub", "xor"):
-            zero = 1 << w if w < 64 else 0
-            binding = rng.getrandbits(w)
-            for side in (["right"] if op == "sub" else ["right", "left"]):
-                target = f"{op}.zero_{side}"
-                for literal, shape in ((zero, "x"), (zero + 1, "miss")):
-                    a, b = ("x", literal) if side == "right" else (literal, "x")
-                    cases.append(Case("guard" if shape == "miss" else "identity",
-                                      op, w, w, a, b, target, shape, binding))
-            if op != "add":
-                cases.append(Case("identity", op, w, w, "x", "x", op + ".self", "const", binding))
-                cases.append(Case("guard", op, w, w, "x", "y", op + ".self", "miss", binding))
-
-    for op in OPS:
-        cases.append(Case("guard", op, 8, 8, "x", "y", op + ".fold", "miss"))
-    for op in ("add", "sub", "xor"):
-        for a, b in ((0, 0), (65, 65), (8, 16)):
-            cases.append(Case("guard", op, a, b, "x", 0, op + ".zero_right", "miss"))
-    for w in (1, 8, 32, 64):
-        cases.append(Case("budget", "budget_add", w, w, "x", 0, "pass.intern_failure",
-                          "original", (1 << w) - 1))
+            cases.extend(identity_cases(w, op, rng.getrandbits(w)))
+    cases.extend(controls())
     return cases

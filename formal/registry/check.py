@@ -15,6 +15,20 @@ CRITERIA = ("registered", "specified", "proven", "conformance_tested",
             "refined", "implementation_verified")
 
 
+def target_status(t, reasons, attempt):
+    key = t["id"]
+    supported = key != PREFIX + "dag.opaque"
+    proof = "passed" if t["theorems"] else ("not_run" if supported else "unsupported")
+    status = attempt["status"] if t["test_ids"] else "not_run"
+    tested = bool(t["test_ids"]) and status == "passed" and not attempt["stale"]
+    level = 0 if reasons or proof != "passed" else (3 if tested else 2)
+    return dict(**t, verification_level=f"F{level}", proof_status=proof,
+                        conformance_status=status,
+                        conformance_stale=bool(t["test_ids"]) and attempt["stale"],
+                        implementation_link="tested" if level == 3 else "none",
+                        stale=bool(reasons), stale_inputs=reasons)
+
+
 def classify(targets, expected, current, attempt):
     """Levels are outputs only. Consumers inherit stale evidence in dependency order."""
     require(expected.keys() == current.keys(), "unknown review fields")
@@ -31,25 +45,13 @@ def classify(targets, expected, current, attempt):
             reasons.append("target definition")
         reasons.extend(n for n in t["theorems"] if names[n] != expected["theorems"][n])
         reasons.extend(d for d in t["dependencies"] if results[d]["stale"])
-        supported = key != PREFIX + "dag.opaque"
-        proof = "passed" if t["theorems"] else ("not_run" if supported else "unsupported")
-        status = attempt["status"] if t["test_ids"] else "not_run"
-        tested = bool(t["test_ids"]) and status == "passed" and not attempt["stale"]
-        level = 0 if reasons or proof != "passed" else (3 if tested else 2)
-        results[key] = dict(**t, verification_level=f"F{level}", proof_status=proof,
-                            conformance_status=status,
-                            conformance_stale=bool(t["test_ids"]) and attempt["stale"],
-                            implementation_link="tested" if level == 3 else "none",
-                            stale=bool(reasons), stale_inputs=reasons)
+        results[key] = target_status(t, reasons, attempt)
     return dict(sorted(results.items()))
 
 
 def coverage(results):
     levels = {k: int(t["verification_level"][1:]) for k, t in results.items()}
-    metrics = {name: sum(n >= threshold for n in levels.values())
-               for threshold, name in enumerate(CRITERIA)}
-    missing = {name: [k for k, n in levels.items() if n < i]
-               for i, name in enumerate(CRITERIA) if i}
+    metrics, missing = thresholds(levels)
     metrics["stale_proofs"] = sum(t["stale"] and bool(t["theorems"]) for t in results.values())
     metrics["conditional_fact_consumers"] = sum(
         levels[k] >= 2 and k.startswith((PREFIX + "known.", PREFIX + "range.")) for k in results)
@@ -83,6 +85,16 @@ def compare_base(base, results, attempt):
     return delta, history
 
 
+def audit_status(attempt, results, delta):
+    if attempt["status"] not in ("passed", "not_run"):
+        return attempt["status"]
+    if attempt["stale"] or any(t["stale"] for t in results.values()):
+        return "stale"
+    if delta and any(old > new for old, new in delta["changed_levels"].values()):
+        return "regression"
+    return "passed"
+
+
 def check(args):
     meta = inputs(args.timeout)
     targets = load()
@@ -96,17 +108,12 @@ def check(args):
             out.write("\n")
         return {"status": "candidate", "reason": "requires independent review"}, 1
     expected = read(LOCK)
-    attempt = conformance(args.evidence, targets, meta, lean, args.timeout)
+    attempt = conformance(args, targets, meta, lean)
     results = classify(targets, expected, current, attempt)
     metrics, missing = coverage(results)
     delta, history = compare_base(read(args.base) if args.base else None, results, attempt)
     require(meta == inputs(args.timeout) and expected == read(LOCK), "inputs changed during audit")
-    status = attempt["status"] if args.evidence else "passed"
-    if status == "passed" and (attempt["stale"] or any(t["stale"] for t in results.values())):
-        status = "stale"
-    if status == "passed" and delta and any(
-            old > new for old, new in delta["changed_levels"].values()):
-        status = "regression"
+    status = audit_status(attempt, results, delta)
     report = dict(schema_version=1, status=status, **meta, lean=lean,
                   profile=current["profile"], review_sha256=fingerprint(expected),
                   theorems=proofs, targets=results, metrics=metrics, missing=missing,
@@ -115,7 +122,7 @@ def check(args):
     return report, {"passed": 0, "timeout": 3, "tool_error": 2}.get(status, 1)
 
 
-def main():
+def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="emit the full report")
     parser.add_argument("--timeout", type=int, default=300, help="seconds per subprocess")
@@ -123,8 +130,15 @@ def main():
     parser.add_argument("--base", type=Path, help="prior full registry report")
     parser.add_argument("--candidate", type=Path, help="write review proposal only (exit 1)")
     args = parser.parse_args()
-    if args.timeout <= 0 or args.candidate and (args.evidence or args.base):
+    if args.timeout <= 0:
+        parser.error("use a positive timeout")
+    if args.candidate and any((args.evidence, args.base)):
         parser.error("use a positive timeout and generate review candidates separately")
+    return args
+
+
+def main():
+    args = parse_args()
     try:
         report, code = check(args)
     except subprocess.TimeoutExpired as error:
@@ -136,21 +150,33 @@ def main():
     if args.json:
         print(scalar.canonical(report), end="")
     else:
-        print("Registry", report["status"])
-        if "reason" in report:
-            print(report["reason"])
-        if "metrics" in report:
-            print(report["source_revision"], report["lean"])
-            print("Scalar", report["conformance"]["status"], report["conformance"]["reason"])
-            for name, count in report["metrics"].items():
-                print(name, count)
-            for key in report["missing"]["proven"]:
-                print(key, results_reason(report["targets"][key]))
+        print_summary(report)
     return code
+
+
+def print_summary(report):
+    print("Registry", report["status"])
+    if "reason" in report:
+        print(report["reason"])
+    if "metrics" in report:
+        print(report["source_revision"], report["lean"])
+        print("Scalar", report["conformance"]["status"], report["conformance"]["reason"])
+        for name, count in report["metrics"].items():
+            print(name, count)
+        for key in report["missing"]["proven"]:
+            print(key, results_reason(report["targets"][key]))
 
 
 def results_reason(target):
     return ", ".join(target["stale_inputs"]) or target["proof_status"]
+
+
+def thresholds(levels):
+    metrics = {name: sum(n >= threshold for n in levels.values())
+               for threshold, name in enumerate(CRITERIA)}
+    missing = {name: [k for k, n in levels.items() if n < i]
+               for i, name in enumerate(CRITERIA) if i}
+    return metrics, missing
 
 
 if __name__ == "__main__":
