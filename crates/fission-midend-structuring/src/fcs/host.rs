@@ -114,10 +114,31 @@ fn take_ready(ready: &mut BTreeSet<usize>, order: CaptureOrder) -> Option<usize>
     }
 }
 
-#[derive(Clone, Debug, Default)]
+/// Rule applications Exact mode may spend on one function in a host run.
+///
+/// Measured (quick-release, one 12-block, 8-conditional function from a real
+/// binary): about 370 thousand applications per second, 100,000 in 0.18 s,
+/// 10,000,000 in 27 s, and no end in sight (12 minutes, 4 GB) with no budget.
+/// The planner's own `max_n = 12` admits such a function, so a host run bounds
+/// the work; exhausting it is `Inconclusive` and FCS emits nothing (RFC §5.3).
+pub const HOST_EXACT_BUDGET: u64 = 200_000;
+
+#[derive(Clone, Debug)]
 pub struct HostConfig {
     pub fcs: Config,
     pub order: CaptureOrder,
+}
+
+impl Default for HostConfig {
+    fn default() -> Self {
+        HostConfig {
+            fcs: Config {
+                exact_budget: Some(HOST_EXACT_BUDGET),
+                ..Config::default()
+            },
+            order: CaptureOrder::default(),
+        }
+    }
 }
 
 /// What an attempt produced.

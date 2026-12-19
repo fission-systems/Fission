@@ -962,3 +962,33 @@ fn q5_measure_oracle_and_exact_limits() {
         );
     }
 }
+
+/// A 12-block function with eight conditionals (the shape of one real
+/// function from a sample binary on which an unbudgeted Exact plan ran for
+/// twelve minutes and 4 GB): the host's default config must give up, not run.
+#[test]
+fn a_host_run_bounds_exact_mode_on_a_twelve_block_function() {
+    use fission_midend_structuring::fcs::host::{HOST_EXACT_BUDGET, HostConfig};
+    use fission_midend_structuring::fcs::{Cfg, Outcome, Term, plan};
+    let terms = vec![
+        Term::Cond(1, 11),
+        Term::Cond(2, 11),
+        Term::Cond(3, 11),
+        Term::Cond(4, 5),
+        Term::Br(10),
+        Term::Cond(4, 6),
+        Term::Cond(4, 7),
+        Term::Cond(4, 8),
+        Term::Cond(4, 9),
+        Term::Br(10),
+        Term::Ret,
+        Term::Ret,
+    ];
+    let cfg = Cfg::new(terms).unwrap();
+    let config = HostConfig::default();
+    assert_eq!(config.fcs.exact_budget, Some(HOST_EXACT_BUDGET));
+    match plan(&cfg, &config.fcs) {
+        Outcome::Inconclusive { work } => assert_eq!(work, HOST_EXACT_BUDGET + 1),
+        other => panic!("expected the budget to run out, got {other:?}"),
+    }
+}
