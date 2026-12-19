@@ -226,6 +226,48 @@ bits, joining 0 and 8 gives [8,15] ∪ {0} by tie breaking. Enlarging {0} to
 An unrepresentable intersection can return `none`. Reduction then keeps
 the old range. The [regressions](Tests/Range.lean) include this case.
 
+## FVI-11 Modular equations
+
+The `equation.*` IDs describe a separate preprocessing step in
+[equations.rs](../crates/fission-solver/src/equations.rs) at `030a96ccd`.
+They share the registry prefix and the typed word evaluator. An assertion
+is satisfied when its one-bit value is 1. The scope is pure same-width
+equalities of 1–64 bit words, stable variable IDs, and ordered lists of
+such assertions. See [the tests](Tests/Equations.lean) and
+[the registry](registry/rules.tsv) for guards and theorem bindings.
+
+| Suffix | Solver module | Model claim (F2) |
+| --- | --- | --- |
+| `equation.inverse` | EquationWord | Six Newton rounds square the residual each time, yielding an inverse for every odd word |
+| `equation.collect` | EquationForm | Combining equal terms, dropping zeros and accumulating scaled forms preserve their value |
+| `equation.normalize` | EquationForm | The affine difference vanishes exactly when the two sides agree. Nonlinear atoms retain their original evaluation |
+| `equation.factor` | EquationDivide | The largest common power-of-two exponent is below the width if a nonzero term remains |
+| `equation.divide` | EquationDivide | A solution requires divisibility of the constant. When divisible, the low-width equality is equivalent |
+| `equation.classes` | EquationWord | A single variable with an even nonzero coefficient has exactly the specified low bits when the constant is divisible. Every high-bit completion works |
+| `equation.pivot` | EquationDivide, Equations | Maximal division leaves an odd candidate when the reduced width is positive |
+| `equation.emit` | Equations | Removing the chosen term and emitting the scaled remainder preserves the RHS, including coefficients 0, 1 and −1 |
+| `equation.isolate` | Equations | Any selected odd pivot gives an equivalent equality. A missing or even candidate keeps the input |
+| `equation.rewrite` | Equations | Constant, contradictory, reduced and unchanged results preserve the complete set of environments |
+| `equation.substitute` | EquationScope | Finite, width-matched replacements preserve values under retained definitions |
+| `equation.scope` | EquationScope | Every surviving model satisfies the definitions accumulated from full-width variable equalities |
+| `equation.query` | EquationScope | Temporary equalities preserve joint models. The next query uses only persistent definitions |
+
+The model scans possible exponents for the maximum, while Rust takes
+the minimum trailing-zero count of the nonzero coefficients. Both use
+the same divisibility criterion. The theorem allows any candidate index,
+so it makes no cost or ordering claim. An isolated composite atom or a
+self-referential pivot remains an equality. Arbitrary high bits are free
+only for the isolated single-variable class, subject to other assertions.
+
+The scope model operates on lists of equalities after projection. It
+retains definitions and uses a finite sequence of typed replacements.
+The cache flag abstracts the occurs, freshness and resource checks.
+The proof covers the semantics of finite replacement under those
+definitions. It leaves concrete cycle detection, visit and term budgets,
+conjunction flattening, pointer-based width caches, scalar host operations,
+and the mutable solver's query lifecycle open. Production rejection or
+resource exhaustion provides no evidence of unsatisfiability.
+
 ## Fallthrough and pass obligations
 
 | Suffix | Source | Required behavior |

@@ -1,10 +1,10 @@
 {
   "inspector_sha256": "4d213c960d1caeb2bbfb5647826bbf4bcc196d378f85f0d9de28a6a528365efa",
   "profile": "strict",
-  "rule_map_sha256": "03f8376d2e4234e92c3b2d535a15a845cd7b156c4a27b209fd4f6b8af723fa8c",
+  "rule_map_sha256": "7576f53488c890237a19af49a5b354953fe8b4eeeca473861a6e9c4cc2065b57",
   "schema_version": 1,
   "semantics_version": 1,
-  "source_sha256": "41d3ccadfd21c2b434ff79d89bebf972e2f6cccd85c1ab18830cf722d951004b",
+  "source_sha256": "657fd50c0e6de4cd592270fcae5903031b1261dd5bde048730a17dc6b4c48fcc",
   "targets": {
     "solver.rewrite.add.cancel_left": "020f0a258dbc835a33c55c35af5aa929b6839a8f4921b4ff8eb237280b82fa00",
     "solver.rewrite.add.cancel_right": "961e5f322a6af784ddb355e4d5d2dad8fcf8fd4151f1852e7259a50be1d2e169",
@@ -30,6 +30,19 @@
     "solver.rewrite.dag.opaque": "2fe6f41a204203af1673624ee2289ff245aab035e0e2302d15fe749dc403fd8d",
     "solver.rewrite.eq.fold": "b8fa8e44cd22c607e87ee09e953f2a9bec44481c311ecd2e083dc1d7c1dd56b0",
     "solver.rewrite.eq.self": "10faf2248a07af55932d49a3053f1e5f0032f70acd4250f7afde599bf1aecabd",
+    "solver.rewrite.equation.classes": "d92865e808152c1bb97c81ca8ead8258fd8b0fba8b6414d9dc2b99da1dba2344",
+    "solver.rewrite.equation.collect": "81afae34338085ce6931666f50d1f932e19eda0a11a61ddfd3b45e2131c7268d",
+    "solver.rewrite.equation.divide": "f962fc726588650aed27a3690a591f1365318686b7cc1697777012ab434422f2",
+    "solver.rewrite.equation.emit": "a72c3015245fb50956a883ac3aeafe1dedb503a354ada594414e1e6e64dd586d",
+    "solver.rewrite.equation.factor": "bee1942d8c0cbe32818147b48ff4f36a995ac52a1c3c2485dab2befbfc8f45dc",
+    "solver.rewrite.equation.inverse": "d3f9e5c1a51df847e38ad9af01f2293232efcfb771269bec165e1a1dcf887489",
+    "solver.rewrite.equation.isolate": "8712bd7c7e01223da5c3e760722cc248ddb95ad459d8d1f86aee625a4b9c0b74",
+    "solver.rewrite.equation.normalize": "7696c333bbd1f5ee6e7b0abb455ad6239d3d63d21992249d6889112e31fd4882",
+    "solver.rewrite.equation.pivot": "b2b5adffc03870d3f7c043e71355ccd32df125e65d47189ef6d8b7816fe2734e",
+    "solver.rewrite.equation.query": "82949fe0d1d9b5a3fce9a29134e8be7e184708638bfc75a4b62ae418b9ce8d4f",
+    "solver.rewrite.equation.rewrite": "3a0f2dfbde8f3c425a3af7aa95eb24ea16e049bf81cc3210043fe32ecb6d140c",
+    "solver.rewrite.equation.scope": "0de55e9d44f8b5fd4b2de28f91b3a1416ae47a50bf6cd96d98fb283f0db703e7",
+    "solver.rewrite.equation.substitute": "4bfb58d5169feb8ef2c8bd40fff31a63c4ddca4a9b5dfe2dbec8e48e0efd14e9",
     "solver.rewrite.extract.fold": "1c0ae9f34644be694b3b8e6f43a762f075b6714cdb610519f38973898fd03e10",
     "solver.rewrite.extract.full": "9bfd2a2a75d06380fb3f9288866542c18f8634f64fd6c7de34dea580cab39ee7",
     "solver.rewrite.extract.high": "590ce50fbef72fdf3c11e480c49b00285f4df3e439d0c2dca3d2c46b06bc9d97",
@@ -354,6 +367,146 @@
     "Fission.Solver.Word.Cache.insert_sound": {
       "lean_module": "FissionFormal.Solver.Cache",
       "statement_sha256": "7664aa03e18dc04b0c4bd168beb92edd7c3333010f937460b725a54e59b95e70"
+    },
+    "Fission.Solver.Word.Equation.accumulate_sound": {
+      "lean_module": "FissionFormal.Solver.EquationForm",
+      "statement_sha256": "f8de522d0f92fd33d2af471b9ace33a3ef80dcef46c71dce310eaae8ef389f21"
+    },
+    "Fission.Solver.Word.Equation.answer_iff": {
+      "lean_module": "FissionFormal.Solver.EquationScope",
+      "statement_sha256": "07a9d79dca94e67ea051ecea05debc70c3b061e71b3537059a6a07d557382f5f"
+    },
+    "Fission.Solver.Word.Equation.atom_sound": {
+      "lean_module": "FissionFormal.Solver.EquationForm",
+      "statement_sha256": "adf4cffe800c8bb955ad3b8138c6620c44a7b6fdd7cebe3f640842ceb8f7742c"
+    },
+    "Fission.Solver.Word.Equation.class_iff": {
+      "lean_module": "FissionFormal.Solver.EquationWord",
+      "statement_sha256": "b986b39c4a95233102d5d601e022028a8fc0727a659dbbea3c0921a23ddd4368"
+    },
+    "Fission.Solver.Word.Equation.combine_sound": {
+      "lean_module": "FissionFormal.Solver.EquationForm",
+      "statement_sha256": "9467062f7c4efa4e95e913cd6f85aded96b61e3939738c1edc4a452d585b46a4"
+    },
+    "Fission.Solver.Word.Equation.common_lt": {
+      "lean_module": "FissionFormal.Solver.EquationDivide",
+      "statement_sha256": "52338dc18819d48e90ab1899c349c04367ece5cff0d88971e1f3b1a40a43bf56"
+    },
+    "Fission.Solver.Word.Equation.common_spec": {
+      "lean_module": "FissionFormal.Solver.EquationDivide",
+      "statement_sha256": "acb4c1f372d4d50236c0bacf9c6921544eca8646eba44f09c6aa82a5d8a7c98d"
+    },
+    "Fission.Solver.Word.Equation.divide_iff": {
+      "lean_module": "FissionFormal.Solver.EquationDivide",
+      "statement_sha256": "7fda3944bcd29683d4dc1d758f9d93097f7ab7ec3613dfc1ba2a62dacdc076df"
+    },
+    "Fission.Solver.Word.Equation.divide_total": {
+      "lean_module": "FissionFormal.Solver.EquationDivide",
+      "statement_sha256": "5b245c0c6c2be1855034c62cc0d375b14c1945d20dcc7457907ef23114ce2816"
+    },
+    "Fission.Solver.Word.Equation.divides_iff": {
+      "lean_module": "FissionFormal.Solver.EquationDivide",
+      "statement_sha256": "900a01aae5c385e20cd7fadc8e7f6f3d4619ff9971ea49529076b0d8c57d8182"
+    },
+    "Fission.Solver.Word.Equation.emit_sound": {
+      "lean_module": "FissionFormal.Solver.Equations",
+      "statement_sha256": "4673eb21d43bb407a580eef2b127a971486bb019efdbca258b93c1cce64abea9"
+    },
+    "Fission.Solver.Word.Equation.eq_iff": {
+      "lean_module": "FissionFormal.Solver.Equations",
+      "statement_sha256": "42df160dc55a3cdef4e5b23a0aae5bf6b0023b60366a70a5495cdf76aec97e4a"
+    },
+    "Fission.Solver.Word.Equation.form_sound": {
+      "lean_module": "FissionFormal.Solver.EquationForm",
+      "statement_sha256": "3842b05c3269e1d9fa661aa035ddbba64917dbe15af932b5bbb94c1f9b940e5e"
+    },
+    "Fission.Solver.Word.Equation.free_high": {
+      "lean_module": "FissionFormal.Solver.EquationWord",
+      "statement_sha256": "3fda3753f83f95665fe2f3612e976f0c74253aaff4b88d594e24db38c73a1fe6"
+    },
+    "Fission.Solver.Word.Equation.has_odd": {
+      "lean_module": "FissionFormal.Solver.EquationDivide",
+      "statement_sha256": "14dfaf4048d85367f8dafb81003137d1d4e2211a6dbc675fe575ed1b25a5d4a0"
+    },
+    "Fission.Solver.Word.Equation.insert_sound": {
+      "lean_module": "FissionFormal.Solver.EquationForm",
+      "statement_sha256": "131b082cef96a65f64bddfd2b27f711459b8ad72803833b5f202aa6a6456c55c"
+    },
+    "Fission.Solver.Word.Equation.inverse_sound": {
+      "lean_module": "FissionFormal.Solver.EquationWord",
+      "statement_sha256": "a5a6d2b95c1706c5a530d545aaf6d0d177d80c87c323599619678af3c357b7b9"
+    },
+    "Fission.Solver.Word.Equation.isolate_iff": {
+      "lean_module": "FissionFormal.Solver.Equations",
+      "statement_sha256": "9f0ca6b1478eeb4c07047d17cf831ef41245c236a3f4b5a2a35a7695b51eb9df"
+    },
+    "Fission.Solver.Word.Equation.learn_sound": {
+      "lean_module": "FissionFormal.Solver.EquationScope",
+      "statement_sha256": "342aa03b2ed3d48eb2f88b0d25b610fe51e74b20c7ff56d209e5edb574ed5d60"
+    },
+    "Fission.Solver.Word.Equation.low_eval": {
+      "lean_module": "FissionFormal.Solver.EquationDivide",
+      "statement_sha256": "615a6c9b7e9fa4a01eca0d9f7a2368b191dfcf3e6b9fa55e3a4a3235bfbf7688"
+    },
+    "Fission.Solver.Word.Equation.newton_error": {
+      "lean_module": "FissionFormal.Solver.EquationWord",
+      "statement_sha256": "706c524cc4d9026b8c0ae20414f3dcbd4a5aa9904bf00553419bc919be37d9e2"
+    },
+    "Fission.Solver.Word.Equation.next_query_iff": {
+      "lean_module": "FissionFormal.Solver.EquationScope",
+      "statement_sha256": "1bc29e2e317ec2145217471de4bfec82706e3d8da566da94b67fbe896e547e76"
+    },
+    "Fission.Solver.Word.Equation.normalize_iff": {
+      "lean_module": "FissionFormal.Solver.EquationForm",
+      "statement_sha256": "a5f8083d1980023e47412ba12b60eb27eaee6f1f4c33ffd5fc86235e2e73ed17"
+    },
+    "Fission.Solver.Word.Equation.pivot_exists": {
+      "lean_module": "FissionFormal.Solver.Equations",
+      "statement_sha256": "eea1a7e647b559da44cf3d8a6bac8b9d2a6e5ba092ca49e082a5f5b35041103d"
+    },
+    "Fission.Solver.Word.Equation.pivot_iff": {
+      "lean_module": "FissionFormal.Solver.Equations",
+      "statement_sha256": "6ae9bac54c03eb33aefee9b08b0a91cfa54d84401d431dfc9a0c1c88c885898f"
+    },
+    "Fission.Solver.Word.Equation.query_iff": {
+      "lean_module": "FissionFormal.Solver.EquationScope",
+      "statement_sha256": "594184b43c5b7e7ed509b39503a4a5af6347476fed25889ee28ba6c83a75421a"
+    },
+    "Fission.Solver.Word.Equation.reconstruct": {
+      "lean_module": "FissionFormal.Solver.EquationWord",
+      "statement_sha256": "97f46c7a89a25a31cc398ca0365d47ca515363c923f42282d245a5e5d818fb1b"
+    },
+    "Fission.Solver.Word.Equation.remove_sound": {
+      "lean_module": "FissionFormal.Solver.Equations",
+      "statement_sha256": "09872414bab1bb168fbc914381347a3aa62bfa0141801b27eee4778af4fd1ce2"
+    },
+    "Fission.Solver.Word.Equation.replace_eval": {
+      "lean_module": "FissionFormal.Solver.EquationScope",
+      "statement_sha256": "c71a7f6aa76e5b8ffe326e7c5c744e9b1ca09840d98674b4c4ed42f49f4b7a6d"
+    },
+    "Fission.Solver.Word.Equation.resolve_eval": {
+      "lean_module": "FissionFormal.Solver.EquationScope",
+      "statement_sha256": "b558e5760a16206bcf523e24db3b98df9263aa6dc0eb38aa18a6456099caf5d7"
+    },
+    "Fission.Solver.Word.Equation.rewrite_iff": {
+      "lean_module": "FissionFormal.Solver.Equations",
+      "statement_sha256": "a84ca3d13500387fe10d4a4e0008ca95cfd229776b2d19c960860e5bee54799f"
+    },
+    "Fission.Solver.Word.Equation.rollback": {
+      "lean_module": "FissionFormal.Solver.EquationScope",
+      "statement_sha256": "6a58b77f20da9d6a6ce7c5d2e7b819222db0179ff30bc8c35bc5a3be44cf3ac6"
+    },
+    "Fission.Solver.Word.Equation.run_sound": {
+      "lean_module": "FissionFormal.Solver.EquationScope",
+      "statement_sha256": "67543330f4fd5b2371d45429ba26956fc197080e41e556a94a4932aa884828d2"
+    },
+    "Fission.Solver.Word.Equation.shell_sound": {
+      "lean_module": "FissionFormal.Solver.EquationForm",
+      "statement_sha256": "76296b0b2cec3ceac37f1eb42b1aefc57f5521e66b180a9a13e2040f9c0a5781"
+    },
+    "Fission.Solver.Word.Equation.solve_iff": {
+      "lean_module": "FissionFormal.Solver.Equations",
+      "statement_sha256": "223b15997745291bf93f0f7b341d3ee86ba09ca3216c84a53ce595f6ddf3f6f8"
     },
     "Fission.Solver.Word.Product.analysis_sound": {
       "lean_module": "FissionFormal.Solver.RangeAnalysis",
