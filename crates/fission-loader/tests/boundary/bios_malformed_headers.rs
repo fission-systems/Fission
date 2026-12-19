@@ -20,7 +20,7 @@ fn load(data: Vec<u8>) {
 
 /// The heuristic first bytes, the reset-vector bytes and the file-size end.
 fn bios_mutation_sites() -> Vec<(usize, usize)> {
-    let ep = 0x10000 - 0x10000 + 0xfff0;
+    let ep = 0xfff0;
     let mut sites = vec![(0, 1), (0, 4), (1, 1), (2, 1)];
     for at in (ep - 4..ep + 5).step_by(1) {
         sites.push((at, 1));
