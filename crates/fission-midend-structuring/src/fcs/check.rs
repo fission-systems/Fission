@@ -152,85 +152,88 @@ fn expand_return(cfg: &Cfg, b: usize, label: bool) -> Result<Vec<Item>, CheckErr
     }])
 }
 
-/// One arm of a `Conditional`: `None` is the omitted (fallthrough) arm.
-fn expand_arm(
-    cfg: &Cfg,
+/// What expansion reads while it walks the certificate.
+struct Expander<'a> {
+    cfg: &'a Cfg,
     targeted: u64,
-    block: usize,
-    a: &Arm,
-    slot: u8,
-) -> Result<Option<Vec<Item>>, CheckError> {
-    let edge = Edge { src: block, slot };
-    let want = cfg.edge_target(edge).unwrap();
-    match a {
-        Arm::Nested(n) if n.entry() != want => err(
-            Clause::Pol,
-            format!(
-                "arm for slot {slot} of block {block} starts at {} not {want}",
-                n.entry()
-            ),
-        ),
-        Arm::Nested(n) => Ok(Some(expand(cfg, n, targeted)?)),
-        Arm::Transfer(Exit::Fallthrough(e)) if *e != edge => err(
-            Clause::Pol,
-            format!("fallthrough names {e:?}, arm is {edge:?}"),
-        ),
-        Arm::Transfer(Exit::Fallthrough(_)) => Ok(None),
-        Arm::Transfer(Exit::Goto(e)) if *e != edge => {
-            err(Clause::Pol, format!("goto names {e:?}, arm is {edge:?}"))
-        }
-        // The goto becomes a one-statement list: a pseudo item.
-        Arm::Transfer(Exit::Goto(_)) => Ok(Some(vec![Item {
-            b: GOTO_ITEM,
-            label: false,
-            term: Tail::Goto(want),
-        }])),
-    }
 }
 
-fn expand_cond(
-    cfg: &Cfg,
-    targeted: u64,
-    block: usize,
-    (t, f): (&Arm, &Arm),
-    label: bool,
-) -> Result<Vec<Item>, CheckError> {
-    let Term::Cond(..) = cfg.term(block) else {
-        return err(Clause::Malformed, format!("block {block} is not a Cond"));
-    };
-    let at = expand_arm(cfg, targeted, block, t, 0)?;
-    let af = expand_arm(cfg, targeted, block, f, 1)?;
-    let (negated, then_, else_) = match (at, af) {
-        (None, Some(x)) => (true, x, Vec::new()),
-        (Some(x), None) => (false, x, Vec::new()),
-        (Some(x), Some(y)) => (false, x, y),
-        (None, None) => return err(Clause::Malformed, "both arms omitted"),
-    };
-    Ok(vec![Item {
-        b: block,
-        label,
-        term: Tail::If {
-            negated,
-            then_,
-            else_,
-        },
-    }])
+impl Expander<'_> {
+    /// One arm of a `Conditional`: `None` is the omitted (fallthrough) arm.
+    fn arm(&self, block: usize, a: &Arm, slot: u8) -> Result<Option<Vec<Item>>, CheckError> {
+        let edge = Edge { src: block, slot };
+        let want = self.cfg.edge_target(edge).unwrap();
+        match a {
+            Arm::Nested(n) if n.entry() != want => err(
+                Clause::Pol,
+                format!(
+                    "arm for slot {slot} of block {block} starts at {} not {want}",
+                    n.entry()
+                ),
+            ),
+            Arm::Nested(n) => Ok(Some(self.region(n)?)),
+            Arm::Transfer(Exit::Fallthrough(e)) if *e != edge => err(
+                Clause::Pol,
+                format!("fallthrough names {e:?}, arm is {edge:?}"),
+            ),
+            Arm::Transfer(Exit::Fallthrough(_)) => Ok(None),
+            Arm::Transfer(Exit::Goto(e)) if *e != edge => {
+                err(Clause::Pol, format!("goto names {e:?}, arm is {edge:?}"))
+            }
+            // The goto becomes a one-statement list: a pseudo item.
+            Arm::Transfer(Exit::Goto(_)) => Ok(Some(vec![Item {
+                b: GOTO_ITEM,
+                label: false,
+                term: Tail::Goto(want),
+            }])),
+        }
+    }
+
+    fn cond(
+        &self,
+        block: usize,
+        (t, f): (&Arm, &Arm),
+        label: bool,
+    ) -> Result<Vec<Item>, CheckError> {
+        let Term::Cond(..) = self.cfg.term(block) else {
+            return err(Clause::Malformed, format!("block {block} is not a Cond"));
+        };
+        let at = self.arm(block, t, 0)?;
+        let af = self.arm(block, f, 1)?;
+        let (negated, then_, else_) = match (at, af) {
+            (None, Some(x)) => (true, x, Vec::new()),
+            (Some(x), None) => (false, x, Vec::new()),
+            (Some(x), Some(y)) => (false, x, y),
+            (None, None) => return err(Clause::Malformed, "both arms omitted"),
+        };
+        Ok(vec![Item {
+            b: block,
+            label,
+            term: Tail::If {
+                negated,
+                then_,
+                else_,
+            },
+        }])
+    }
+
+    fn region(&self, r: &Region) -> Result<Vec<Item>, CheckError> {
+        let label = |b: usize| self.targeted & (1 << b) != 0;
+        match r {
+            Region::Basic { block, exit } => expand_basic(self.cfg, *block, exit, label(*block)),
+            Region::Return(b) => expand_return(self.cfg, *b, label(*b)),
+            Region::Conditional { block, t, f } => self.cond(*block, (t, f), label(*block)),
+            Region::Sequence(a, b) => {
+                let mut v = self.region(a)?;
+                v.extend(self.region(b)?);
+                Ok(v)
+            }
+        }
+    }
 }
 
 fn expand(cfg: &Cfg, r: &Region, targeted: u64) -> Result<Vec<Item>, CheckError> {
-    let label = |b: usize| targeted & (1 << b) != 0;
-    match r {
-        Region::Basic { block, exit } => expand_basic(cfg, *block, exit, label(*block)),
-        Region::Return(b) => expand_return(cfg, *b, label(*b)),
-        Region::Conditional { block, t, f } => {
-            expand_cond(cfg, targeted, *block, (t, f), label(*block))
-        }
-        Region::Sequence(a, b) => {
-            let mut v = expand(cfg, a, targeted)?;
-            v.extend(expand(cfg, b, targeted)?);
-            Ok(v)
-        }
-    }
+    Expander { cfg, targeted }.region(r)
 }
 
 // ---- comparison with the emitted statements -----------------------------

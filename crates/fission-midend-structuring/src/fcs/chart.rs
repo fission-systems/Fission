@@ -159,6 +159,14 @@ fn product<'a, X, Y>(xs: &'a [X], ys: &'a [Y]) -> impl Iterator<Item = (&'a X, &
     xs.iter().flat_map(move |x| ys.iter().map(move |y| (x, y)))
 }
 
+/// COND's test block, its successors, and how the rest is split into arms.
+#[derive(Clone, Copy)]
+struct CondSplit {
+    block: usize,
+    succs: (usize, usize),
+    owned: (u64, u64),
+}
+
 /// The work budget ran out.
 struct Exhausted;
 
@@ -206,14 +214,13 @@ impl Chart<'_> {
             .collect()
     }
 
-    /// COND over the split `(rt, rf)` of block `b`'s arms.
-    fn cond_split(
-        &mut self,
-        b: usize,
-        (st, sf): (usize, usize),
-        (rt, rf): (u64, u64),
-        formed: &mut Vec<Cand>,
-    ) -> Result<(), Exhausted> {
+    /// COND over the split `owned = (rt, rf)` of `block`'s arms.
+    fn cond_split(&mut self, split: CondSplit, formed: &mut Vec<Cand>) -> Result<(), Exhausted> {
+        let CondSplit {
+            block: b,
+            succs: (st, sf),
+            owned: (rt, rf),
+        } = split;
         let usable = (rt == 0 || self.in_family(rt)) && (rf == 0 || self.in_family(rf));
         if !usable || !cond_sets_ok(&self.ctx, b, rt, rf) {
             return Ok(());
@@ -237,7 +244,12 @@ impl Chart<'_> {
             };
             let rest = r & !(1 << b);
             for rt in submasks(rest) {
-                self.cond_split(b, (st, sf), (rt, rest ^ rt), formed)?;
+                let split = CondSplit {
+                    block: b,
+                    succs: (st, sf),
+                    owned: (rt, rest ^ rt),
+                };
+                self.cond_split(split, formed)?;
             }
         }
         Ok(())

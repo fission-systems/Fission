@@ -714,25 +714,35 @@ fn same_key_pairs_keep_their_order(cfg: &Cfg, b: usize) -> u32 {
         return 0;
     };
     let rest = cfg.all() & !(1 << b);
-    let mut pairs = 0;
     // Any owned set that could be the true arm.
-    for r in submasks(rest).filter(|&r| r != 0) {
-        if r & (1 << st) == 0 || !cond_sets_ok(&ctx, b, r, 0) {
-            continue;
+    submasks(rest)
+        .filter(|&r| r != 0 && r & (1 << st) != 0 && cond_sets_ok(&ctx, b, r, 0))
+        .map(|r| candidates_entered_at(&ctx, r, st))
+        .map(|list| count_order_preserving_pairs(&ctx, b, &list))
+        .sum()
+}
+
+/// Every candidate owning exactly `r` that is entered at `entry`.
+fn candidates_entered_at(ctx: &Ctx, r: u64, entry: usize) -> Vec<Cand> {
+    let mut list = Vec::new();
+    walk(ctx, r, &mut |c| {
+        if c.entry == entry {
+            list.push(c.clone());
         }
-        let mut list = Vec::new();
-        walk(&ctx, r, &mut |c| {
-            if c.entry == st {
-                list.push(c.clone());
-            }
-        });
-        for x in &list {
-            for y in list.iter().filter(|y| y.key() == x.key()) {
-                pairs += u32::from(nesting_preserves_order(&ctx, b, x, y));
-            }
-        }
-    }
-    pairs
+    });
+    list
+}
+
+/// The same-key pairs of `list` that could be nested under `b`, each asserted.
+fn count_order_preserving_pairs(ctx: &Ctx, b: usize, list: &[Cand]) -> u32 {
+    let same_key = list.iter().flat_map(|x| {
+        list.iter()
+            .filter(move |y| y.key() == x.key())
+            .map(move |y| (x, y))
+    });
+    same_key
+        .map(|(x, y)| u32::from(nesting_preserves_order(ctx, b, x, y)))
+        .sum()
 }
 
 /// Asserts and returns whether the pair could be nested at all.
@@ -815,26 +825,38 @@ fn keyless_arms(table: &[Option<Cand>], rs: u64, entry: usize) -> Vec<ArmIn<'_>>
     }
 }
 
-/// The cheapest COND candidate with test block `b` for owned set `r`.
-fn keyless_cond(
-    cfg: &Cfg,
-    ctx: &Ctx,
-    table: &[Option<Cand>],
-    r: u64,
-    b: usize,
-    slot: &mut Option<Cand>,
-) {
-    let Term::Cond(st, sf) = cfg.term(b) else {
-        return;
-    };
-    let rest = r & !(1 << b);
-    for rt in submasks(rest).filter(|&rt| cond_sets_ok(ctx, b, rt, rest ^ rt)) {
-        let (ta, fa) = (
-            keyless_arms(table, rt, st),
-            keyless_arms(table, rest ^ rt, sf),
-        );
-        for (a, f) in ta.iter().flat_map(|a| fa.iter().map(move |f| (a, f))) {
-            if let Some(c) = cond(ctx, b, *a, *f) {
+/// The keyless memo's table so far, with what it needs to extend it.
+struct Keyless<'a> {
+    cfg: &'a Cfg,
+    ctx: &'a Ctx<'a>,
+    table: &'a [Option<Cand>],
+}
+
+impl Keyless<'_> {
+    /// The cheapest COND candidate with test block `b` for owned set `r`.
+    fn cond(&self, r: u64, b: usize, slot: &mut Option<Cand>) {
+        let Term::Cond(st, sf) = self.cfg.term(b) else {
+            return;
+        };
+        let rest = r & !(1 << b);
+        for rt in submasks(rest).filter(|&rt| cond_sets_ok(self.ctx, b, rt, rest ^ rt)) {
+            let ta = keyless_arms(self.table, rt, st);
+            let fa = keyless_arms(self.table, rest ^ rt, sf);
+            for (a, f) in ta.iter().flat_map(|a| fa.iter().map(move |f| (a, f))) {
+                if let Some(c) = cond(self.ctx, b, *a, *f) {
+                    keep_cheaper(slot, c);
+                }
+            }
+        }
+    }
+
+    /// The cheapest SEQ candidate for owned set `r`.
+    fn seq(&self, r: u64, slot: &mut Option<Cand>) {
+        for r1 in proper_submasks(r) {
+            let pair = self.table[r1 as usize]
+                .as_ref()
+                .zip(self.table[(r ^ r1) as usize].as_ref());
+            if let Some(c) = pair.and_then(|(a, b)| seq(self.ctx, a, b)) {
                 keep_cheaper(slot, c);
             }
         }
@@ -843,22 +865,16 @@ fn keyless_cond(
 
 /// The cheapest candidate for owned set `r` from the smaller sets' cheapest.
 fn keyless_cheapest(cfg: &Cfg, ctx: &Ctx, table: &[Option<Cand>], r: u64) -> Option<Cand> {
+    let memo = Keyless { cfg, ctx, table };
     let mut slot: Option<Cand> = None;
-    if r.count_ones() == 1 {
-        for c in leaves(ctx, r.trailing_zeros() as usize) {
-            keep_cheaper(&mut slot, c);
-        }
+    let single = (r.count_ones() == 1).then(|| r.trailing_zeros() as usize);
+    for c in single.into_iter().flat_map(|b| leaves(ctx, b)) {
+        keep_cheaper(&mut slot, c);
     }
     for b in fission_midend_structuring::fcs::cfg::bits(r) {
-        keyless_cond(cfg, ctx, table, r, b, &mut slot);
+        memo.cond(r, b, &mut slot);
     }
-    for r1 in proper_submasks(r) {
-        if let (Some(a), Some(b)) = (&table[r1 as usize], &table[(r ^ r1) as usize]) {
-            if let Some(c) = seq(ctx, a, b) {
-                keep_cheaper(&mut slot, c);
-            }
-        }
-    }
+    memo.seq(r, &mut slot);
     slot
 }
 

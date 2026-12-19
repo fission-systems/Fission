@@ -177,23 +177,26 @@ fn arms_enter_at_targets(at: &ArmIn, af: &ArmIn, st: usize, sf: usize) -> bool {
     enters(at, st) && enters(af, sf)
 }
 
+/// The block normal flow offers after one arm, if any: a nested arm's own
+/// `cont`, the edge target for a fallthrough, nothing for a goto.
+fn offered_cont(arm: &ArmIn, target: usize) -> Option<usize> {
+    match arm {
+        ArmIn::Nested(h) => h.cont,
+        ArmIn::Fall => Some(target),
+        ArmIn::Goto => None,
+    }
+}
+
 /// C4: every normal-flow edge leaving the result targets one block. The outer
 /// `None` is a violation; the inner one is `⊥`.
 fn merged_cont(at: &ArmIn, af: &ArmIn, st: usize, sf: usize) -> Option<Option<usize>> {
-    let mut cont: Option<usize> = None;
-    for (arm, s) in [(at, st), (af, sf)] {
-        let offered = match arm {
-            ArmIn::Nested(h) => h.cont,
-            ArmIn::Fall => Some(s),
-            ArmIn::Goto => None,
-        };
-        match (offered, cont) {
-            (Some(k), Some(x)) if k != x => return None,
-            (Some(k), None) => cont = Some(k),
-            _ => {}
-        }
-    }
-    Some(cont)
+    [(at, st), (af, sf)]
+        .into_iter()
+        .filter_map(|(arm, s)| offered_cont(arm, s))
+        .try_fold(None, |acc, k| match acc {
+            Some(x) if x != k => None,
+            _ => Some(Some(k)),
+        })
 }
 
 /// C6 / I2: every edge entering the result from outside targets an offered
