@@ -186,6 +186,8 @@ pub struct LoweringStats {
     pub aig_nodes_created: u64,
     /// Structural-hashing hits inside `add_and`.
     pub strash_hits: u64,
+    /// Constant-time Boolean rewrites applied during AIG construction.
+    pub aig_local_rewrites: u64,
     /// Number of nodes lowered via modular affine normalization.
     pub modular_affine_rewrites: u64,
     /// First lowering budget exhausted, if any.
@@ -933,6 +935,36 @@ impl AigManager {
         }
     }
 
+    /// Inspect only the immediate children of a gate. The existing graph
+    /// remains immutable, including nodes already emitted to CNF.
+    fn and_children(&self, literal: AigLit) -> Option<(AigLit, AigLit)> {
+        let index = literal.index().checked_sub(1)? as usize;
+        match *self.nodes.get(index)? {
+            AigNode::And(left, right) => Some((left, right)),
+            AigNode::Var(_) => None,
+        }
+    }
+
+    /// Constant-time local absorption and restriction. A replacement pair is
+    /// interned without a recursive rewrite, so circuit construction remains
+    /// bounded even when its operands are deep, shared AIGs.
+    fn restrict_and(&self, a: AigLit, b: AigLit) -> Option<Result<AigLit, (AigLit, AigLit)>> {
+        let (left, right) = self.and_children(b)?;
+        for (matched, other) in [(left, right), (right, left)] {
+            if a == matched {
+                return Some(if b.is_inverted() {
+                    Err((a, other.not()))
+                } else {
+                    Ok(b)
+                });
+            }
+            if a == matched.not() {
+                return Some(Ok(if b.is_inverted() { a } else { AigLit::FALSE }));
+            }
+        }
+        None
+    }
+
     /// Add an AND gate, returning the literal. Applies structural hashing.
     pub fn add_and(&mut self, a: AigLit, b: AigLit) -> AigLit {
         if a == AigLit::FALSE || b == AigLit::FALSE {
@@ -954,12 +986,34 @@ impl AigManager {
             return AigLit::FALSE;
         }
 
+        // Reuse an exact structural match before inspecting its children.
+        let key = (a.min(b), a.max(b));
+        if let Some(&idx) = self.strash.get(&key) {
+            self.stats.strash_hits += 1;
+            return AigLit::new(idx, false);
+        }
+        if let Some(rewrite) = self.restrict_and(a, b).or_else(|| self.restrict_and(b, a)) {
+            self.stats.aig_local_rewrites += 1;
+            return match rewrite {
+                Ok(literal) => literal,
+                Err((left, right)) => self.intern_and(left, right),
+            };
+        }
+        self.allocate_and(key)
+    }
+
+    /// Intern a normalized pair without invoking the local rewrite again.
+    fn intern_and(&mut self, a: AigLit, b: AigLit) -> AigLit {
         // One key per unordered pair: `a & b` and `b & a` are one gate.
         let key = (a.min(b), a.max(b));
         if let Some(&idx) = self.strash.get(&key) {
             self.stats.strash_hits += 1;
             return AigLit::new(idx, false);
         }
+        self.allocate_and(key)
+    }
+
+    fn allocate_and(&mut self, key: (AigLit, AigLit)) -> AigLit {
         if self.aig_budget_reached() {
             self.record_budget_exceeded(LoweringBudgetKind::AigNodes {
                 limit: self.budget.max_aig_nodes,
@@ -5435,6 +5489,71 @@ mod tests {
         let literal = |count: usize| ((count as u64 + 1) << 1) | 1;
         assert!(literal(MAX_ADDRESSABLE_AIG_NODES) < u64::from(u32::MAX));
         assert!(literal(MAX_ADDRESSABLE_AIG_NODES + 2) > u64::from(u32::MAX));
+    }
+
+    #[test]
+    fn local_and_rewrites_reuse_existing_literals() {
+        let mut aig = AigManager::new();
+        let x = aig.add_var(1, 1)[0];
+        let y = aig.add_var(2, 1)[0];
+        for a in [x, x.not()] {
+            for b in [y, y.not()] {
+                let inner = aig.add_and(a, b);
+                let other = aig.add_and(a, b.not());
+                let before = aig.node_count();
+                assert_eq!(aig.add_and(a, inner), inner);
+                assert_eq!(aig.add_and(inner, a), inner);
+                assert_eq!(aig.add_and(a.not(), inner), AigLit::FALSE);
+                assert_eq!(aig.add_and(a, inner.not()), other);
+                assert_eq!(aig.add_and(a.not(), inner.not()), a.not());
+                assert_eq!(aig.node_count(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn local_and_rewrites_preserve_published_cnf_and_models() {
+        let mut aig = AigManager::new();
+        let x = aig.add_var(1, 1)[0];
+        let y = aig.add_var(2, 1)[0];
+        let inner = aig.add_and(x, y);
+        let mut cnf = CnfBuilder::new();
+        aig.to_cnf(&mut cnf);
+        let x_cnf = cnf.get_cnf_lit(x);
+        let y_cnf = cnf.get_cnf_lit(y);
+        let mut sat = SatSolver::new();
+        for clause in cnf.clauses.drain(..) {
+            assert!(sat.add_clause(clause.0));
+        }
+        assert!(sat.solve_with_assumptions(None, &[x_cnf, y_cnf.not()]));
+
+        let old_nodes = aig.nodes.clone();
+        let restricted = aig.add_and(x, inner.not());
+        assert_eq!(&aig.nodes[..old_nodes.len()], old_nodes.as_slice());
+        assert_eq!(aig.node_count(), old_nodes.len() + 1);
+        assert_eq!(aig.lowering_stats().aig_local_rewrites, 1);
+        aig.to_cnf(&mut cnf);
+        let restricted_cnf = cnf.get_cnf_lit(restricted);
+        assert_eq!(cnf.clauses.len(), 3);
+        for clause in cnf.clauses.drain(..) {
+            assert!(sat.add_clause(clause.0));
+        }
+        for xv in [false, true] {
+            for yv in [false, true] {
+                let x_assumption = if xv { x_cnf } else { x_cnf.not() };
+                let y_assumption = if yv { y_cnf } else { y_cnf.not() };
+                let expected = xv && !yv;
+                let result = if expected {
+                    restricted_cnf
+                } else {
+                    restricted_cnf.not()
+                };
+                assert!(sat.solve_with_assumptions(None, &[x_assumption, y_assumption, result]));
+                assert!(
+                    !sat.solve_with_assumptions(None, &[x_assumption, y_assumption, result.not()])
+                );
+            }
+        }
     }
 
     #[test]
