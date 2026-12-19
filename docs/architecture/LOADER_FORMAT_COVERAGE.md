@@ -40,6 +40,7 @@ relocations into `RelocationsDb`, **Imp** imports/exports, **Ent** entry point,
 | MCLF (MobiCore trustlet/driver) (`formats/mclf.rs`) | `MCLF`/`FLCM` magic, 0x48-byte header | yes | `.text` (file offset 0 incl. header), `.data`, optional `.bss` | entry function only | | | yes (`entry`, Thumb bit masked) | | Little-endian `MCLF` / big-endian `FLCM` header: version >= 0x20001, text/data file span within the file, 32-bit range checks, and entry inside `.text`; a set bit 0 marks the entry low-bit/Thumb mode. Loads as `ARM:LE:32:v7` / `ARM:BE:32:v7`. Added after the baseline; fixture `fixtures/mclf/hello.mclf` (hand-built), Thumb bytes decode with `llvm-mc --disassemble --triple=thumbv7-none-eabi` to `movs r0, #42; bx lr` |
 | GBA ROM (Game Boy Advance) (`formats/gba.rs`) | 156-byte Nintendo logo at 0x04, 0xC0-byte header | yes | one `.text` section covering the ROM at 0x08000000 | entry function only | | | yes (image start 0x08000000) | | Requires the Nintendo logo and the fixed 0x96 byte at 0xB2, and at least one byte beyond the header; maps the whole ROM as RX. Loads as `ARM:LE:32:v4t`. Added after the baseline; fixture `fixtures/gba/hello.gba` (hand-built), entry branch and code decode with `llvm-mc --disassemble --triple=armv4t-none-eabi` to `b #184; mov r0, #42; bx lr` |
 | GB ROM (Nintendo Game Boy) (`formats/gb.rs`) | 48-byte Nintendo logo at 0x104, 0x150-byte header area | yes | one `.text` section covering the ROM at address 0 | entry function only | | | yes (fixed entry 0x100) | | Requires the Nintendo logo and at least 0x150 bytes; maps the whole cartridge as RX and loads as `SM83:LE:16:default`. Added after the baseline; fixture `fixtures/gb/hello.gb` (hand-built), entry bytes decode with `objdump -D -b binary -m z80` to `ld a,0x2a; ret` (`3e 2a c9`, shared SM83 encodings) |
+| NES ROM (iNES / NROM) (`formats/nes.rs`) | `NES\x1a` magic, 16-byte iNES header | yes | `.prg0`/`.prg1` or `.prg`, optional `.chr`, optional `.trainer` | entry function only | | | yes (reset vector) | | Mapper 0 (NROM) only: 1 or 2 PRG banks, 0 or 1 CHR banks; 16 KiB PRG maps at 0x8000 and mirrors at 0xC000, 32 KiB maps at 0x8000, CHR at 0x0000, trainer at 0x7000; the reset vector at the end of PRG must be 0x8000..0xFFFF. Other mappers are refused by number (`UnsupportedFormat`). Loads as `6502:LE:16:default`. Added after the baseline; fixture `fixtures/nes/hello.nes` (hand-built) with `lda #$2a; rts` at PRG offset 0 and reset vector 0x8000 (6502 opcode table) |
 | NE (Win16/OS2) | `MZ` + `NE` | **no**: segments parsed, then `LoadSpecNotFound` | | | | | | | |
 | Unix a.out (`formats/aout.rs`) | OMAGIC/NMAGIC/ZMAGIC, LE or BE | **no**: header parsed, then `LoadSpecNotFound` | | | | | | | |
 | ELF core dump | `\x7fELF`, `ET_CORE` | yes, as plain ELF | `PT_LOAD` | | | | 0 | | notes (`NT_PRSTATUS`, `NT_FILE`) ignored; by code reading, no test |
@@ -136,6 +137,10 @@ first within a rank.
     offsets with optional LZ4 compression and SHA-256 hashes; the offset-0 ABI
     layout maps at flat base 0x08000000 as `AARCH64:LE:64:v8A`, refusing
     zbic/zstd. **Done** (`fixtures/nso/hello.nso`).
+16. **NES ROM (NROM).** The `NES\x1a` header maps 1–2 PRG banks at
+    0x8000/0xC000, CHR at 0x0000 and an optional trainer at 0x7000; the reset
+    vector is the entry and loads as `6502:LE:16:default`. Mapper 0 only;
+    other mappers fail closed by number. **Done** (`fixtures/nes/hello.nes`).
 
 Measured on real files (2026-12-02, see the support matrix), the inputs still
 not read, most frequent first: dyld shared caches; PLT stubs on non-x86 ELF

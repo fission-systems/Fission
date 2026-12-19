@@ -8,6 +8,7 @@ pub mod hex;
 pub mod java_class;
 pub mod mclf;
 pub mod mz_ne;
+pub mod nes;
 pub mod nro;
 pub mod nso;
 pub mod omf;
