@@ -14,6 +14,10 @@
 //!
 //! `cargo xtask bench` runs crate microbenchmarks and records normalized results.
 //!
+//! `cargo xtask new <adr|proposal|crate>` writes the files those things always need and
+//! registers them where CI looks; `cargo xtask install-hooks` installs a pre-push hook
+//! that runs the fast checks (see `scaffold`).
+//!
 //! `cargo xtask semantic-fuzz` tests the decompiler end to end with Csmith
 //! programs: decompiled functions are recompiled in place of the originals
 //! and the two programs' behavior is compared (see `semantic_fuzz`, ADR 0026).
@@ -24,6 +28,7 @@ mod delivery;
 mod json;
 mod preflight;
 mod remote;
+mod scaffold;
 mod semantic_fuzz;
 mod workspace;
 
@@ -45,6 +50,10 @@ usage: cargo xtask preflight [--fast] [--full] [--debug | --release] [--base REF
        cargo xtask docs check [--base REF | --anchors-only]
        cargo xtask dist <plan|pack> --target TRIPLE --binary FILE --out NEW_DIR
        cargo xtask resources <list|check|verify> [...]
+       cargo xtask new adr SLUG [--title T] [--status S] [--date YYYY-MM-DD]
+       cargo xtask new proposal SLUG [--title T] [--decompiler] [--date YYYY-MM-DD]
+       cargo xtask new crate fission-NAME --description TEXT [--no-catalog]
+       cargo xtask install-hooks [--uninstall] [--force]
        cargo xtask coverage summary --lcov FILE --threshold PERCENT [--crate NAME] [--format text|json]
 
 preflight:
@@ -111,6 +120,14 @@ Check documentation, plan or explicitly package an existing binary, inspect
 resource pins and verify local archives, or summarize existing LCOV evidence.
 No resource installation, remote dispatch or release publication.
 
+new / install-hooks:
+`new adr` takes the next ADR number and adds its row to docs/adr/README.md; `new
+proposal` writes docs/proposals/<date>-<slug>.md; `new crate` writes a crate that
+already follows ADR 0029 and adds it to the root Cargo.toml, docs/PROJECT_MAP.md and
+docs/WORKSPACE_CATALOG.md, then runs the layout and drift checks on it. Nothing is
+overwritten. `install-hooks` writes a pre-push hook (doc drift + `preflight --fast`);
+`--no-verify` or FISSION_SKIP_HOOKS=1 skips it. See `xtask/scaffold.py`.
+
 semantic-fuzz:
 End-to-end semantic differential testing with Csmith (Linux). See
 `cargo xtask semantic-fuzz help` and docs/SEMANTIC_FUZZ.md.";
@@ -125,6 +142,8 @@ fn main() -> ExitCode {
         Some(command @ ("docs" | "dist" | "resources" | "coverage")) => {
             delivery::run(command, &args[1..])
         }
+        Some("new") => scaffold::run("new", &args[1..]),
+        Some("install-hooks") => scaffold::run("install-hooks", &args[1..]),
         Some("preflight") => match preflight::Options::parse(&args[1..]) {
             Ok(options) => preflight::run(&options),
             Err(message) => {

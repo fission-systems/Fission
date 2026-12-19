@@ -2,7 +2,7 @@
 name = "xtask"
 version = "1.2.0"
 edition = "2024"
-description = "Developer tasks for the Fission workspace (`cargo xtask preflight`, `cleanup`, `remote`)"
+description = "Developer tasks for the Fission workspace (`cargo xtask preflight`, `cleanup`, `remote`, `new`, `install-hooks`)"
 license = "Apache-2.0"
 publish = false
 

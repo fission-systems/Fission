@@ -60,6 +60,9 @@ cargo clippy -p <crate> --locked -- -D warnings -A clippy::style -A clippy::comp
 cargo xtask preflight                           # CI Fast Gate checks for your commits (--fast/--full/--release)
 cargo xtask cleanup                             # list stale target*/ dirs and merged worktrees (--apply removes)
 cargo xtask remote nextest run -p fission-pcode # run a heavy cargo command on a GitHub runner
+cargo xtask new crate fission-NAME --description TEXT  # ADR 0029 crate + Cargo.toml/PROJECT_MAP/catalog/Cargo.lock registration
+cargo xtask new adr SLUG | new proposal SLUG [--decompiler]  # next ADR number + index row; dated proposal
+cargo xtask install-hooks                       # pre-push: doc drift + preflight --fast (--no-verify skips; --uninstall removes)
 ```
 
 - Never run `cargo fmt --all` as a separate sweep on unrelated work, and never `rustfmt` a single file (it follows `mod` into submodules).
