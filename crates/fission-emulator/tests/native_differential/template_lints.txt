@@ -68,8 +68,6 @@ x86_64 zero-extend XSTORE ia.sinc:10832 #1802 VIA PadLock 32-bit results keep bi
 x86_64 zero-extend XSTORE ia.sinc:10836 #1802 VIA PadLock 32-bit results keep bits 63:32
 
 # ── AArch64 ───────────────────────────────────────────────────────────────────
-aarch64 flags FJCVTZS AARCH64neon.sinc:10979 #1798 NZCV not written ('0':Z:'00')
-aarch64 float-to-int FJCVTZS AARCH64neon.sinc:10979 #1798 no modulo 2^32 / NaN handling
 aarch64 zero-extend ABS AARCH64base.sinc:8375 #1801 CSSC W form keeps X[d]<63:32>
 aarch64 zero-extend CLASTA AARCH64sve.sinc:374 #1801 SVE scalar W form keeps X[d]<63:32>
 aarch64 zero-extend CLASTB AARCH64sve.sinc:437 #1801 SVE scalar W form keeps X[d]<63:32>

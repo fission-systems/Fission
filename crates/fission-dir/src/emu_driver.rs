@@ -1336,6 +1336,7 @@ impl EmulatorHarness {
     }
 
     fn run_typed_machine(&mut self, address: u64) -> Result<RunOutcome> {
+        let address = self.emu.normalize_low_bit_code_entry(address);
         // The typed harness constructs an ordinary ABI caller. Seed saved
         // SIMD slices so a callee clearing a previously zero register cannot
         // accidentally pass the preservation check.
@@ -2273,6 +2274,7 @@ impl EmulatorHarness {
     /// Set up a call of `address` with `args` on the current state, stopped
     /// at its first instruction.
     fn setup_call(&mut self, address: u64, args: &[u64]) -> Result<()> {
+        let address = self.emu.normalize_low_bit_code_entry(address);
         self.last_call_args = args.to_vec();
         // Set up the call like a real `call`/`bl`: write the sentinel
         // return address to the link register (ARM/MIPS/PPC) or push it on

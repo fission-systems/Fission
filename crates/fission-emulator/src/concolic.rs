@@ -70,6 +70,10 @@ pub struct GuestRuntimeState {
     pub(crate) blocked_syscall_events: BTreeMap<u64, u64>,
     /// The ISA mode the decoder lifts in (ARM/Thumb), a fact the guest changes.
     pub(crate) decode_context: Option<fission_sleigh::runtime::PackedContextOverride>,
+    /// Target-address decode-context commits discovered by decoding
+    /// (`globalset`), so a restore keeps the decoder context of its point.
+    pub(crate) decode_context_commits:
+        BTreeMap<u64, fission_sleigh::runtime::PackedContextOverride>,
     /// [`Emulator::host_stdin_consumed`] and [`Emulator::host_stdin_outcomes`]:
     /// where the guest was in the host stdin stream. Not restored here (a
     /// concolic path owns no stream); a TTD seek sets them and replays the log.
@@ -150,6 +154,7 @@ impl GuestRuntimeState {
             insn_checkpoint: emu.insn_checkpoint.clone(),
             blocked_syscall_events: emu.blocked_syscall_events.clone(),
             decode_context: emu.decode_context,
+            decode_context_commits: emu.decode_context_commits.clone(),
             host_stdin_consumed: emu.host_stdin_consumed,
             host_stdin_outcomes: emu.host_stdin_outcomes,
             symbolic_stdin_bytes: emu.symbolic_stdin_bytes,
@@ -169,6 +174,7 @@ impl GuestRuntimeState {
                 .map_or(0, |state| emu.os.concolic_state_bytes(state))
             + self.insn_checkpoint.len()
                 * std::mem::size_of::<(u64, u32, [u8; 8], [Option<u32>; 8])>()
+            + self.decode_context_commits.len() * 160
             + self.blocked_syscall_events.len() * 48
             + self.call_stack.approx_bytes()
             + self.image_info.as_ref().map_or(0, |_| {
@@ -221,6 +227,7 @@ impl GuestRuntimeState {
             insn_checkpoint,
             blocked_syscall_events,
             decode_context,
+            decode_context_commits,
             host_stdin_consumed,
             host_stdin_outcomes,
             symbolic_stdin_bytes,
@@ -244,6 +251,7 @@ impl GuestRuntimeState {
              halt={halt_requested} task_switch={task_switch_requested} \
              budget_pc={pcode_budget_pc:x?} pcode_ops={pcode_ops} insn_checkpoint={insn_checkpoint:?} \
              blocked={blocked_syscall_events:?} decode={decode_context:?} \
+             decode_commits={decode_context_commits:?} \
              host_stdin={host_stdin_consumed}+{host_stdin_outcomes} symbolic_stdin={symbolic_stdin_bytes} os_state={}",
             vfs.next_fd,
             match os_state {
@@ -292,6 +300,7 @@ impl GuestRuntimeState {
         emu.insn_checkpoint = self.insn_checkpoint.clone();
         emu.blocked_syscall_events = self.blocked_syscall_events.clone();
         emu.decode_context = self.decode_context;
+        emu.decode_context_commits = self.decode_context_commits.clone();
         emu.symbolic_stdin_bytes = self.symbolic_stdin_bytes;
         Ok(())
     }
@@ -439,7 +448,8 @@ impl ConcolicPathState {
         }
         // Validate and restore OS-owned state first so an unsupported or
         // mismatched OS snapshot fails before mutating the emulator.
-        let isa_mode_changes = emu.decode_context != self.runtime.decode_context;
+        let isa_mode_changes = emu.decode_context != self.runtime.decode_context
+            || emu.decode_context_commits != self.runtime.decode_context_commits;
         self.runtime.restore(emu)?;
 
         match translations {

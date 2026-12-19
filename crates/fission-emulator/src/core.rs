@@ -411,6 +411,19 @@ pub struct Emulator {
     /// ARM has an encoding for nearly every 32-bit word -- so the emulator
     /// executed plausible nonsense instead.
     pub(crate) decode_context: Option<fission_sleigh::runtime::PackedContextOverride>,
+    /// Target-address context commitments from decoded instructions'
+    /// `globalset` directives, keyed by the guest address they apply at.
+    ///
+    /// SLEIGH's `globalset` is a static decode annotation, not a run-time
+    /// register write: a Thumb `IT` instruction commits the predicate for the
+    /// instructions after it, an ARM `BLX` commits Thumb mode at its target,
+    /// a Blackfin `LSETUP` commits `lpend` at the loop end. The decoder reads
+    /// these from the context register; the emulator keeps them here so a
+    /// later block at the target address is decoded under the committed state.
+    /// A commit whose flowing bits take effect is also folded into
+    /// `decode_context`, so a later block reached by fall-through keeps them.
+    pub(crate) decode_context_commits:
+        std::collections::BTreeMap<u64, fission_sleigh::runtime::PackedContextOverride>,
     /// ARMv7-M system registers. See [`crate::arch::cortex_m`]; inert on every
     /// other architecture, because nothing reaches for them.
     pub cortex_m: crate::arch::cortex_m::CortexMState,
@@ -586,6 +599,20 @@ type TtdRuntimeEntry = Result<Arc<TtdRuntimeSnapshot>, String>;
 pub(crate) struct TaintOpSnapshot {
     inputs: Vec<Vec<u32>>,
     loaded_bytes: Vec<Option<u32>>,
+}
+
+/// Overlay `pending` on `base`; committed bits win and uncommitted baseline
+/// bits (such as ARM Thumb `TMode`) remain intact.
+fn merge_decode_context(
+    base: Option<fission_sleigh::runtime::PackedContextOverride>,
+    pending: Option<fission_sleigh::runtime::PackedContextOverride>,
+) -> Option<fission_sleigh::runtime::PackedContextOverride> {
+    match (base, pending) {
+        (Some(base), Some(pending)) => Some(base.merge_override(pending)),
+        (Some(base), None) => Some(base),
+        (None, Some(pending)) => Some(pending),
+        (None, None) => None,
+    }
 }
 
 impl TaintOpSnapshot {
@@ -818,6 +845,7 @@ impl Emulator {
             task_switch_requested: false,
             magic_range,
             decode_context,
+            decode_context_commits: std::collections::BTreeMap::new(),
             cortex_m: crate::arch::cortex_m::CortexMState::at_reset(),
             image_info: None,
             pe_image_info: None,
@@ -1029,6 +1057,37 @@ impl Emulator {
         self.write_register_u64(sp, value)
     }
 
+    /// Merge `flowing` bits into the base decode context.
+    ///
+    /// Context fields not marked `noflow` in the language definition flow
+    /// from one instruction to the next (ARM's `TMode`, for one), so a commit
+    /// setting one of them has to outlive the instruction that made it.
+    fn promote_flowing_context(&mut self, flowing: fission_sleigh::runtime::PackedContextOverride) {
+        let merged = match self.decode_context {
+            Some(base) => base.merge_override(flowing),
+            None => flowing,
+        };
+        if self.decode_context != Some(merged) {
+            self.decode_context = Some(merged);
+        }
+    }
+
+    /// The context a block entered at `self.pc` decodes under, after folding
+    /// any flowing bits committed at `self.pc` into the base context.
+    ///
+    /// This is the key a cached translation is stored and looked up under.
+    /// It is idempotent; calling it before a cache lookup and again while
+    /// collecting the block produces the same value.
+    fn entry_decode_context(&mut self) -> Option<fission_sleigh::runtime::PackedContextOverride> {
+        let pending = self.decode_context_commits.get(&self.pc).copied();
+        if let Some(flow) =
+            pending.and_then(|p| p.retain_flow_mask(self.sleigh.flowing_context_masks()))
+        {
+            self.promote_flowing_context(flow);
+        }
+        merge_decode_context(self.decode_context, pending)
+    }
+
     /// Commit `ISAModeSwitch` to the decode context: ARM's `setISAMode`.
     ///
     /// SLEIGH models interworking in two halves. `SetISAModeSwitch(value)`
@@ -1038,19 +1097,26 @@ impl Emulator {
     /// never moves, so a `bx` into the other instruction set kept decoding in
     /// the mode the image started in.
     ///
-    /// A mode change invalidates every cached block, because the same
-    /// address decodes to different instructions in the two modes and the
-    /// translation cache is keyed on the address alone. That is why the flush
-    /// is conditional: `bx lr` is how every Thumb function returns, and it
-    /// commits Thumb again each time. Flushing on those would be flushing
-    /// on every return.
+    /// A mode change flushes the cached blocks. They are keyed by decode
+    /// context as well as address now, so the old mode's entries could no
+    /// longer be hit by a lookup in the new mode, but flushing releases them
+    /// instead of leaving both modes' translations resident. The flush is
+    /// conditional: `bx lr` is how every Thumb function returns, and it
+    /// commits Thumb again each time. Flushing on those would be flushing on
+    /// every return.
     pub fn commit_isa_mode(&mut self) {
         // Not `unwrap_or(0)`. A failed read would read as "ARM", and switching
         // a Thumb-only image into ARM mode makes every instruction after it
         // nonsense -- ARM has an encoding for nearly every word, so it would
         // not even fail. Leaving the mode alone when the answer is unknown is
         // the only safe direction.
-        let Ok(raw) = self.read_register_u64("ISAModeSwitch") else {
+        // The runtime `.sla` register map names the byte `TB`; the cspec
+        // exposes it to loaders/ABI code as `ISAModeSwitch`. Accept either
+        // name so an architecture that lacks the register stays inert.
+        let Ok(raw) = self
+            .read_register_u64("ISAModeSwitch")
+            .or_else(|_| self.read_register_u64("TB"))
+        else {
             return;
         };
         let Some(wanted) = self.sleigh.isa_mode_override(raw != 0) else {
@@ -1238,12 +1304,21 @@ impl Emulator {
     }
 
     fn write_arg0_signo(&mut self, signo: u64) -> Result<()> {
-        // Best-effort: use arch calling convention first integer arg register.
+        // Best-effort: use arch calling convention first integer arg register,
+        // or the stack slot above the pushed return address for cdecl
+        // (x86-32), where the handler reads its signo argument from the stack.
         let regs = self.arch.cc.arg_regs();
         if let Some(reg) = regs.first() {
             self.write_register_u64(reg, signo)?;
+            return Ok(());
         }
-        Ok(())
+        let sp = self.read_stack_pointer();
+        let slot = sp.wrapping_add(self.arch.cc.stack_arg_offset(0));
+        let width = usize::from(self.arch.pointer_size).min(8);
+        let bytes =
+            crate::pcode::state::encode_u64(signo, width, self.state.spaces_layout.big_endian);
+        let ram = self.state.ram_space();
+        self.state.write_space(ram, slot, &bytes[..width])
     }
 
     /// Register a dynamic-analysis watcher.
@@ -2179,7 +2254,7 @@ impl Emulator {
             .active_block_revision
             .filter(|rev| rev.entry_pc == pc)
             .or_else(|| self.latest_block_revisions.get(&pc).copied())
-            .or_else(|| self.block_cache.block_revision(pc))
+            .or_else(|| self.block_cache.block_revision(pc, self.decode_context))
             .unwrap_or_else(|| {
                 crate::observe::CodeRevisionId::untracked(pc, self.block_cache.epoch())
             });
@@ -2516,6 +2591,38 @@ impl Emulator {
         }
 
         result
+    }
+
+    /// Align an entry address carrying a language's low-bit code-mode marker
+    /// (ARM/Thumb's bit 0) and select that decode mode.
+    ///
+    /// `call --addr 0x2061d` on a Thumb function passes the ABI's odd address
+    /// the way `bx`/`blx` would; decoding from the odd address itself reads
+    /// the wrong bytes. A language without a low-bit mode returns the address
+    /// unchanged.
+    pub fn normalize_low_bit_code_entry(&mut self, address: u64) -> u64 {
+        let low_bit = address & 1 == 1;
+        let wants_low = low_bit || self.binary.decodes_in_low_bit_mode(address);
+        let Some(low_mode) = self.sleigh.low_bit_code_mode_override() else {
+            return if low_bit { address } else { address };
+        };
+        let mode = if wants_low {
+            low_mode
+        } else {
+            let Some(arm_mode) = self.sleigh.isa_mode_override(false) else {
+                return if low_bit { address & !1 } else { address };
+            };
+            arm_mode
+        };
+        let merged = match self.decode_context {
+            Some(base) => base.merge_override(mode),
+            None => mode,
+        };
+        if self.decode_context != Some(merged) {
+            self.decode_context = Some(merged);
+            self.block_cache.flush_all();
+        }
+        if low_bit { address & !1 } else { address }
     }
 
     /// Override the SLEIGH decode context used for subsequent instructions.
@@ -4472,6 +4579,10 @@ impl Emulator {
         let mut cur = self.pc;
         let page = cur & !0xFFF;
         let ram = self.state.ram_space();
+        // Cloned once per block (a short fixed array) so the loop can mutate
+        // the emulator while consulting the frontend's context-flow mask.
+        let flow_masks = self.sleigh.flowing_context_masks().to_vec();
+        let mut flowing_override: Option<fission_sleigh::runtime::PackedContextOverride> = None;
 
         for _ in 0..MAX_TB_INSNS {
             if (cur & !0xFFF) != page {
@@ -4479,7 +4590,7 @@ impl Emulator {
             }
             // Stop before an already-cached block rather than decode its
             // instructions a second time into this one.
-            if !out.is_empty() && self.block_cache.lookup(cur).is_some() {
+            if !out.is_empty() && self.block_cache.contains(cur) {
                 break;
             }
             // And before a breakpoint, so the program counter lands exactly on
@@ -4493,6 +4604,20 @@ impl Emulator {
                 break;
             }
 
+            let pending = self.decode_context_commits.get(&cur).copied();
+            // A flowing field committed at this address carries on to the
+            // fall-through, exactly as the lift's decode walk does.
+            if let Some(flow) = pending.and_then(|p| p.retain_flow_mask(&flow_masks)) {
+                flowing_override = Some(match flowing_override {
+                    Some(existing) => existing.merge_override(flow),
+                    None => flow,
+                });
+            }
+            let context_override = merge_decode_context(
+                merge_decode_context(self.decode_context, flowing_override),
+                pending,
+            );
+
             let bytes_vec = self
                 .state
                 .read_space(ram, cur, 16)
@@ -4500,7 +4625,7 @@ impl Emulator {
 
             let (pcode_ops, inst_len, details) = self
                 .sleigh
-                .decode_and_lift_with_context_override(&bytes_vec, cur, self.decode_context)
+                .decode_and_lift_with_context_override(&bytes_vec, cur, context_override)
                 .map_err(|e| anyhow::anyhow!("Decode/lift failed at 0x{:X}: {:#}", cur, e))?;
 
             let table = std::sync::Arc::as_ptr(&details.userops) as usize;
@@ -4508,6 +4633,30 @@ impl Emulator {
                 self.registered_userops = table;
                 for (id, name) in details.userops.iter() {
                     self.userop_map.entry(*id).or_insert_with(|| name.clone());
+                }
+            }
+
+            // Carry the decoder's `globalset` context commits to the addresses
+            // they name, so a later instruction (in this block, a branch
+            // target, or a block reached after an interrupt) decodes with the
+            // committed predicate/mode/loop state.
+            for &(target_addr, word_index, mask, value) in &details.pending_context_commits {
+                if target_addr == cur {
+                    let flow_word = flow_masks.get(word_index as usize).copied().unwrap_or(0);
+                    let flow_mask = mask & flow_word;
+                    if flow_mask != 0 {
+                        let mut commit = fission_sleigh::runtime::PackedContextOverride::default();
+                        commit.merge_commit_word(word_index, flow_mask, value)?;
+                        flowing_override = Some(match flowing_override {
+                            Some(existing) => existing.merge_override(commit),
+                            None => commit,
+                        });
+                    }
+                } else {
+                    self.decode_context_commits
+                        .entry(target_addr)
+                        .or_default()
+                        .merge_commit_word(word_index, mask, value)?;
                 }
             }
 
@@ -4566,6 +4715,9 @@ impl Emulator {
             }
         }
 
+        if let Some(flowing) = flowing_override {
+            self.promote_flowing_context(flowing);
+        }
         if out.is_empty() {
             anyhow::bail!("TB collection produced no instructions at 0x{:X}", self.pc);
         }
@@ -4628,7 +4780,8 @@ impl Emulator {
         //   1. Cache hit  → interpret the decoded block.
         //   2. Cache miss → decode the block, cache it, interpret it.
 
-        if let Some(block) = self.block_cache.lookup(self.pc) {
+        let entry_context = self.entry_decode_context();
+        if let Some(block) = self.block_cache.lookup(self.pc, entry_context) {
             if block.self_loop && self.skip_self_loop() {
                 return Ok(!self.halt_requested);
             }
@@ -4638,7 +4791,7 @@ impl Emulator {
             // `latest_block_revisions` on every hit: that insert cost 7% of an
             // emulation-bound run, and the map only answers for blocks run
             // without a cached revision.
-            self.active_block_revision = self.block_cache.block_revision(self.pc);
+            self.active_block_revision = self.block_cache.block_revision(self.pc, entry_context);
             return self.run_prepared_interpreted(&block);
         }
 
@@ -4673,9 +4826,11 @@ impl Emulator {
             self.state.register_space(),
             self.state.unique_space(),
         )?);
-        self.block_cache.insert(start_pc, block.clone());
+        self.block_cache
+            .insert(start_pc, entry_context, block.clone());
         if let Some(rev) = code_revision {
-            self.block_cache.set_block_revision(start_pc, rev);
+            self.block_cache
+                .set_block_revision(start_pc, entry_context, rev);
         }
         self.run_prepared_interpreted(&block)
     }
@@ -5881,6 +6036,30 @@ mod tests {
         emu.record_ttd_snapshot();
         emu.ttd_seek(step).expect("seek back");
         assert_eq!(emu.decode_context, early);
+    }
+
+    /// A rewind also puts back the target-address context commits discovered
+    /// by decoding, so replaying a Thumb IT block or Blackfin loop sees the
+    /// same committed context its point in the original run had.
+    #[test]
+    fn a_seek_restores_the_decoders_context_commits() {
+        use fission_sleigh::runtime::PackedContextOverride;
+        let mut emu = hand_recorded_emulator();
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        let step = emu.inst_count;
+        let mut commit = PackedContextOverride::default();
+        commit
+            .merge_commit_word(0, 0x0400_0000, 0x0400_0000)
+            .unwrap();
+        emu.decode_context_commits.insert(0x2000, commit);
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        emu.ttd_seek(step).expect("seek back");
+        assert!(
+            !emu.decode_context_commits.contains_key(&0x2000),
+            "a commit discovered after the snapshot survived the rewind"
+        );
     }
 
     /// Measurement, not a gate: bytes retained for a guest that writes
