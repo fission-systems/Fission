@@ -489,6 +489,10 @@ pub fn classify(exit: Option<i32>, output: &str) -> Verdict {
                     .or_else(|| {
                         l.strip_prefix("error: ")
                             .and_then(|r| r.split_once(" exited with "))
+                            // Lake also emits "Child exited with 1" on a build error.
+                            .filter(|(label, _)| {
+                                replay::Kernel::ALL.iter().any(|k| k.label() == *label)
+                            })
                             .map(|(label, _)| label.to_string())
                     })
             }) {
