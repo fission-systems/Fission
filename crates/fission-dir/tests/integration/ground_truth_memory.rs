@@ -290,6 +290,28 @@ fn an_early_exit_on_a_call_result_still_tests_the_result() {
     );
 }
 
+/// A test that picks one of two tail calls
+/// (`fixtures/conditional_tail_call_fixture.c`): the compiler leaves
+/// `je on_b@plt` with `jmp on_a@plt` after it. Lowered as an unconditional
+/// transfer, the jump lost its test, the tree called `on_b` and then
+/// `on_a`, and printed `on_b` as a data global, so no run could be checked.
+/// With the test kept the tree is `if (c) return on_a(); else return on_b();`,
+/// runs are checked, and none disagrees with the machine.
+#[test]
+fn a_conditional_jump_to_a_plt_stub_keeps_its_condition() {
+    let report = check_in("conditional_tail_call_fixture.so", "pick");
+    assert!(
+        !matches!(report.outcome, VerifyOutcome::Diverged(_)),
+        "pick: {:?}",
+        report.outcome
+    );
+    assert!(
+        report.denominators.checked_runs > 0,
+        "{:?}",
+        report.denominators
+    );
+}
+
 /// An `-O0` frame (`fixtures/ground_truth_fixture_o0.c`): the buffer passed
 /// to a call lives in the whole-frame backing, counted from the steady-state
 /// stack pointer, while the frame pointer is the base the scalar slots are

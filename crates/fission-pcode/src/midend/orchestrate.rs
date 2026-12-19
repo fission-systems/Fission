@@ -136,6 +136,9 @@ pub fn build_raw_hir(
     };
     let split = super::cfg::split_complex_instruction_local_cfg(pcode);
     let pcode = split.as_ref().unwrap_or(pcode);
+    let external_exits =
+        super::cfg::split_external_conditional_branches(pcode, binary, type_context);
+    let pcode = external_exits.as_ref().unwrap_or(pcode);
     super::builder::with_discarded_register_origins(|| {
         let mut builder = PreviewBuilder::new_with_binary(pcode, options, binary, type_context);
         // Only call arities and parameter types are read from this build.
@@ -275,6 +278,9 @@ fn render_mlil_preview_with_binary_and_context_output(
     };
     let split = super::cfg::split_complex_instruction_local_cfg(pcode);
     let pcode = split.as_ref().unwrap_or(pcode);
+    let external_exits =
+        super::cfg::split_external_conditional_branches(pcode, binary, type_context);
+    let pcode = external_exits.as_ref().unwrap_or(pcode);
     let debug = RenderDebugFlags::from_env();
     let debug_log = |stage: &str| {
         if debug.preview_debug {

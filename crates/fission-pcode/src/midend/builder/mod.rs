@@ -14,7 +14,7 @@ use state::RegisterParamWidthUndo;
 mod calls;
 mod control;
 mod debug;
-mod dynamic_guards;
+pub(super) mod dynamic_guards;
 mod entry_analysis;
 mod expr;
 mod init;
