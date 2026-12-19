@@ -471,20 +471,29 @@ mod language_variant_spec_tests {
             .filter(|entry| entry.arch == "x86")
         {
             for language_id in &entry.language_ids {
-                let direct = RuntimeSleighFrontend::language_variant_spec(entry, language_id);
+                // A failed lookup must fail the test, not compare equal to
+                // another failed lookup.
+                let direct = RuntimeSleighFrontend::language_variant_spec(entry, language_id)
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "lookup failed for {} {language_id}: {error:#}",
+                            entry.entry_id
+                        )
+                    });
                 for _ in 0..2 {
                     let cached = RuntimeSleighFrontend::cached_language_variant_spec(
                         &cache,
                         entry,
                         language_id,
                         RuntimeSleighFrontend::language_variant_spec,
-                    );
-                    assert_eq!(
-                        cached.as_ref().ok(),
-                        direct.as_ref().ok(),
-                        "{} {language_id}",
-                        entry.entry_id
-                    );
+                    )
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "cached lookup failed for {} {language_id}: {error:#}",
+                            entry.entry_id
+                        )
+                    });
+                    assert_eq!(cached, direct, "{} {language_id}", entry.entry_id);
                 }
                 checked += 1;
             }
