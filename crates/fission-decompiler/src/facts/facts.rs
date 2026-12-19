@@ -28,6 +28,8 @@ use fission_static::analysis::decomp::facts::FactStore;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
+mod caller_returns;
+
 fn get_well_known_function_hints(name: &str) -> Option<NirFunctionHints> {
     let lower = name.to_ascii_lowercase();
     if lower == "main" || lower == "wmain" || lower == "winmain" || lower == "wwinmain" {
@@ -278,6 +280,16 @@ pub(crate) fn build_nir_type_context(
         } else if let Some(go_hints) = get_go_function_hints(name, binary) {
             function_hints = Some(go_hints);
         }
+    }
+    if function_hints
+        .as_ref()
+        .and_then(|hints| hints.return_type_name.as_deref())
+        .is_none_or(|name| name.trim().is_empty())
+        && caller_returns::internal_function_result_unobserved(binary, address)
+    {
+        let mut hints = function_hints.unwrap_or_default();
+        hints.return_type_name = Some("void".to_string());
+        function_hints = Some(hints);
     }
     let mut ctx = (*base).clone();
     ctx.function_hints = function_hints;
@@ -1635,6 +1647,11 @@ fn refine_callee_summaries(
                 .call_effect_summaries
                 .insert(target_ref.symbol.clone(), effect_summary);
         }
+        let had_existing_prototype = type_context
+            .call_prototype_summaries
+            .contains_key(&target_ref.symbol);
+        let target_returns_void = !had_existing_prototype
+            && caller_returns::internal_function_result_unobserved(binary, target_addr);
         if let Some(prototype_summary) = prototype_summary {
             if let Some(log) = restore.as_deref_mut() {
                 log.prototypes.push((
@@ -1662,6 +1679,13 @@ fn refine_callee_summaries(
                     .call_prototype_summaries
                     .insert(target_ref.symbol.clone(), prototype_summary);
             }
+        }
+        if target_returns_void
+            && let Some(existing) = type_context
+                .call_prototype_summaries
+                .get_mut(&target_ref.symbol)
+        {
+            existing.returns_void = true;
         }
     }
 }
