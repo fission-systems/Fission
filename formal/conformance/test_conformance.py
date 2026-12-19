@@ -69,11 +69,15 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(len(self.compare([hit], "0 add.zero_left x 8 0\n", wrong)), 1)
         self.assertFalse(self.compare([hit], wrong, wrong))
 
-    def test_each_rule_detects_a_lost_hit_and_a_spurious_hit(self):
+    def rule_samples(self):
         hits, guards = {}, {}
         for case in generate(504):
             if case.family != "budget":
                 (guards if case.shape == "miss" else hits).setdefault(case.rule, case)
+        return hits, guards
+
+    def test_each_rule_detects_a_lost_hit_and_a_spurious_hit(self):
+        hits, guards = self.rule_samples()
         miss = "0 - miss 0 0\n"
         for rule, case in hits.items():
             _, shape, width, value = case.expected()

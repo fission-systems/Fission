@@ -362,78 +362,86 @@ pub(super) fn decode_construct_templates(
                 })
                 .collect::<String>();
 
+            // Ghidra Constructor::context keeps ContextOp and ContextCommit
+            // entries interleaved in source order. The committed value is
+            // snapshotted when the commit is applied, so a commit's position
+            // among the context ops must be preserved.
             let mut context_changes = Vec::new();
-            for child in constructor
-                .children
-                .iter()
-                .filter(|child| child.id == sla_format::ELEM_CONTEXT_OP)
-            {
-                match decode_context_op(child) {
-                    Ok(change) => context_changes.push(change),
-                    Err(err) => {
-                        if trace_sla_parse {
-                            eprintln!(
+            let mut context_commits = Vec::new();
+            for child in &constructor.children {
+                match child.id {
+                    sla_format::ELEM_CONTEXT_OP => match decode_context_op(child) {
+                        Ok(change) => context_changes.push(change),
+                        Err(err) => {
+                            if trace_sla_parse {
+                                eprintln!(
                             "[sla-parse] decode_context_op failed subtable={subtable_name} slot={local_index} source_key={source_key} err={err:#}"
                         );
+                            }
+                            return Err(format!("decode_context_op:{err:#}"));
                         }
-                        return Err(format!("decode_context_op:{err:#}"));
-                    }
-                }
-            }
-
-            // Ghidra: ContextCommit elements encode deferred global context changes.
-            // Each ELEM_COMMIT child carries: symbol_id (ATTR_ID), word_index (ATTR_NUMBER),
-            // and mask (ATTR_MASK). See ContextCommit.encode() in Ghidra.
-            let mut context_commits = Vec::new();
-            for child in constructor
-                .children
-                .iter()
-                .filter(|child| child.id == sla_format::ELEM_COMMIT)
-            {
-                let symbol_id = child
-                    .attr_unsigned(sla_format::ATTR_ID)
-                    .ok_or_else(|| "context_commit_missing_symbol_id".to_string())
-                    .and_then(|value| {
-                        unsigned_to_u32(value, "context commit symbol id")
-                            .map_err(|err| err.to_string())
-                    })?;
-                let word_index = child
-                    .attr_unsigned(sla_format::ATTR_NUMBER)
-                    .ok_or_else(|| "context_commit_missing_word_index".to_string())
-                    .and_then(|value| {
-                        unsigned_to_u32(value, "context commit word index")
-                            .map_err(|err| err.to_string())
-                    })?;
-                let mask = child
-                    .attr_unsigned(sla_format::ATTR_MASK)
-                    .ok_or_else(|| "context_commit_missing_mask".to_string())
-                    .and_then(|value| {
-                        unsigned_to_u32(value, "context commit mask").map_err(|err| err.to_string())
-                    })?;
-                let target = if let Some(sym) = operand_symbols.get(&symbol_id) {
-                    CompiledContextCommitTarget::OperandHandle {
-                        hand_index: usize_to_u32(sym.hand_index, "context commit operand handle")
+                    },
+                    sla_format::ELEM_COMMIT => {
+                        let symbol_id = child
+                            .attr_unsigned(sla_format::ATTR_ID)
+                            .ok_or_else(|| "context_commit_missing_symbol_id".to_string())
+                            .and_then(|value| {
+                                unsigned_to_u32(value, "context commit symbol id")
+                                    .map_err(|err| err.to_string())
+                            })?;
+                        let word_index = child
+                            .attr_unsigned(sla_format::ATTR_NUMBER)
+                            .ok_or_else(|| "context_commit_missing_word_index".to_string())
+                            .and_then(|value| {
+                                unsigned_to_u32(value, "context commit word index")
+                                    .map_err(|err| err.to_string())
+                            })?;
+                        let mask = child
+                            .attr_unsigned(sla_format::ATTR_MASK)
+                            .ok_or_else(|| "context_commit_missing_mask".to_string())
+                            .and_then(|value| {
+                                unsigned_to_u32(value, "context commit mask")
+                                    .map_err(|err| err.to_string())
+                            })?;
+                        let target = if let Some(sym) = operand_symbols.get(&symbol_id) {
+                            CompiledContextCommitTarget::OperandHandle {
+                                hand_index: usize_to_u32(
+                                    sym.hand_index,
+                                    "context commit operand handle",
+                                )
+                                .map_err(|err| err.to_string())?,
+                            }
+                        } else {
+                            match symbol_names.get(&symbol_id).map(String::as_str) {
+                                Some("inst_start") => CompiledContextCommitTarget::InstStart,
+                                Some("inst_next") => CompiledContextCommitTarget::InstNext,
+                                Some("inst_next2") => {
+                                    return Err("context_commit_unsupported_inst_next2".to_string());
+                                }
+                                Some(name) => {
+                                    return Err(format!(
+                                        "context_commit_unsupported_target:{name}"
+                                    ));
+                                }
+                                None => {
+                                    return Err("context_commit_unknown_target_symbol".to_string());
+                                }
+                            }
+                        };
+                        context_commits.push(CompiledContextCommit {
+                            symbol_id,
+                            target,
+                            word_index,
+                            mask,
+                            change_index: usize_to_u32(
+                                context_changes.len(),
+                                "context commit change index",
+                            )
                             .map_err(|err| err.to_string())?,
+                        });
                     }
-                } else {
-                    match symbol_names.get(&symbol_id).map(String::as_str) {
-                        Some("inst_start") => CompiledContextCommitTarget::InstStart,
-                        Some("inst_next") => CompiledContextCommitTarget::InstNext,
-                        Some("inst_next2") => {
-                            return Err("context_commit_unsupported_inst_next2".to_string());
-                        }
-                        Some(name) => {
-                            return Err(format!("context_commit_unsupported_target:{name}"));
-                        }
-                        None => return Err("context_commit_unknown_target_symbol".to_string()),
-                    }
-                };
-                context_commits.push(CompiledContextCommit {
-                    symbol_id,
-                    target,
-                    word_index,
-                    mask,
-                });
+                    _ => {}
+                }
             }
 
             Ok(CompiledSlaConstructorTemplate {

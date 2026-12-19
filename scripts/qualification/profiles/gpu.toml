@@ -1,0 +1,24 @@
+name = "gpu"
+description = "GPU shader and accelerator targets."
+fallback = false
+processors = ["AMDGPU", "RadeonF32", "VideoCore4"]
+
+required_axes = [
+  "profile",
+  "language",
+  "entry",
+  "abi",
+  "endian",
+  "address_bits",
+  "compiler",
+  "format",
+  "opt_level",
+  "provenance",
+  "loader",
+]
+
+oracle_expectations = """
+Device/reference compiler/runtime or validated shader ISA model for L5.
+Record what cannot execute outside the device; never present manual-only
+evidence as execution.
+"""
