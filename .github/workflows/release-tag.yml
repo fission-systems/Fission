@@ -177,6 +177,16 @@ jobs:
       source_sha: ${{ needs.verify-gates.outputs.sha }}
       version: ${{ needs.verify-gates.outputs.tag }}
 
+  # Observational until qualification criteria are reviewed. No publication credentials.
+  formal-observation:
+    needs: [verify-gates, package]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/formal.yml
+    with:
+      source_sha: ${{ needs.verify-gates.outputs.sha }}
+      release_tag: ${{ needs.verify-gates.outputs.tag }}
+
   publish:
     name: Attest and publish verified artifacts
     needs: [verify-gates, release-e2e, package]
