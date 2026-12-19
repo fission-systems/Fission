@@ -1,0 +1,52 @@
+suffix	rust	matcher	before	after	theorems	dependencies
+{add,sub,xor}.fold	simplify_{op}	equal widths, masked literals	op(c,d)	Const(op(c,d))	localRewrite_sound fold_sound Word.hostFold_sound	-
+{add,xor}.zero_{left,right}	simplify_{op}	equal widths, indicated side masked zero	op(x,0) or op(0,x)	x	localRewrite_sound reject_widths	-
+sub.zero_right	simplify_sub	equal widths, masked zero	x-0	x	localRewrite_sound reject_widths	-
+{sub,xor}.self	simplify_{op}	equal widths and same ID	op(x,x)	Const(0)	localRewrite_sound	-
+add.merge_{left,right}	simplify_add	nested add and two literals	add(add(x,c),d) up to orientation	x+(c+d)	Word.nestedAdd_eval Word.merge_eval	-
+add.cancel_{left,right}	simplify_add	nested subtraction and repeated ID	add(x-y,y) up to orientation	x	Word.nestedAdd_eval	-
+sub.cancel_{right,left}	simplify_sub	nested addition and repeated ID	(x+y)-y or (y+x)-y	x	Word.nestedSub_eval	-
+sub.merge_add	simplify_sub	two literals	(x+c)-d	x+(c-d)	Word.nestedSub_eval Word.merge_eval	-
+sub.merge_sub	simplify_sub	two literals	(x-c)-d	x-(c+d)	Word.nestedSub_eval Word.merge_eval	-
+{mul,and,or}.fold	simplify_{op}	equal widths, masked literals	op(c,d)	Const(op(c,d))	Word.binary_eval Word.hostFold_sound	-
+{mul,and}.zero_{left,right}	simplify_{op}	masked zero on indicated side	op(x,0) up to orientation	Const(0)	Word.identities_eval	-
+mul.one_{left,right}	simplify_mul	masked one on indicated side	mul(x,1) up to orientation	x	Word.identities_eval	-
+{and,or}.self	simplify_{op}	same ID	op(x,x)	x	Word.identities_eval	-
+and.mask_{left,right}	simplify_and	all ones on indicated side	and(x,M) up to orientation	x	Word.identities_eval	-
+or.zero_{left,right}	simplify_or	masked zero on indicated side	or(x,0) up to orientation	x	Word.identities_eval	-
+or.mask_{left,right}	simplify_or	all ones on indicated side	or(x,M) up to orientation	Const(M)	Word.identities_eval	-
+xor.cancel_{left,right}_{right,left}	cancel_xor	repeated inner ID	xor(xor(x,y),y) up to orientation	x	Word.nestedXor_eval	-
+xor.merge_{left,right}_{right,left}	cancel_xor	inner and outer literals	xor(xor(x,c),d) up to orientation	xor(x,xor(c,d))	Word.nestedXor_eval Word.merge_eval	-
+{shl,lshr,ashr}.fold	simplify_shift	equal widths, unsigned count, sign fill only for ashr	op(c,d)	Const(op(c,d))	Word.binary_eval Word.hostFold_sound	-
+{shl,lshr,ashr}.zero_amount	simplify_shift	zero count	op(x,0)	x	Word.binary_eval	-
+{shl,lshr}.overshift	simplify_shift	unsigned d >= w	op(x,d)	Const(0)	Word.binary_eval	-
+{eq,neq,ult,ule,slt,sle,sgt}.fold	simplify_compare	equal widths, signed for slt/sle/sgt	op(c,d)	Const(op(c,d),1)	Word.compare_eval Word.hostCompare_sound	-
+{eq,neq,ult,ule,slt,sle,sgt}.self	simplify_compare	same ID	op(x,x)	Const(op in [eq,ule,sle],1)	Word.compare_eval	-
+concat.fold	simplify_concat	checked sum <= 64	Concat(c,d)	Const((c << width(d)) OR d)	Word.concat_eval Word.concat_host	-
+extract.full	apply_extract	i=0 and n=width(x)	E(x,i,n)	x	Word.extract_eval	-
+extract.fold	apply_extract	literal source	E(c,i,n)	low n bits of c >> i	Word.extract_eval Word.slice_host	-
+extract.nested	apply_extract	i+n <= m and checked offset	E(E(x,j,m),i,n)	E(x,j+i,n)	Word.extract_eval Word.nested_slice	-
+extract.high	apply_extract	i >= width(l) and fits h	E(Concat(h,l),i,n)	E(h,i-width(l),n)	Word.extract_eval	-
+extract.low	apply_extract	i+n <= width(l)	E(Concat(h,l),i,n)	E(l,i,n)	Word.extract_eval	-
+extract.residual	apply_extract	after a hop, crossing or stop including fuel 256	initial extract	current residual extract	Word.extract_eval	extract.nested extract.high extract.low
+ite.live_{true,false}	simplify_ite	literal condition, selected arm at maximum width	Ite(c,t,f)	selected arm	Word.mux_eval	-
+ite.same	simplify_ite	equal arm IDs	Ite(x,y,y)	y	Word.equalArms_eval	-
+ite.identity	simplify_ite	one-bit arms	Ite(x,1,0)	x	Word.mux_eval	-
+ite.invert	simplify_ite	one-bit arms	Ite(x,0,1)	xor(x,1)	Word.mux_eval Word.xorConst_eval	ite.invert.emit ite.invert.merge_left ite.invert.merge_right
+ite.invert.fold	xor_with_const	literal helper input, shadowed	xor(c,k)	Const(xor(c,k))	Word.xorConst_eval	-
+ite.invert.zero	xor_with_const	zero helper key, shadowed	xor(x,0)	x	Word.xorConst_eval	-
+ite.invert.merge_{right,left}	xor_with_const	inner literal on indicated side	xor(xor(x,c),1) up to inner orientation	xor(x,xor(c,1))	Word.xorConst_eval	-
+ite.invert.emit	xor_with_const	helper fallback	xor(x,1)	BinaryConst(x XOR 1)	Word.xorConst_eval	-
+known.{eq,neq,ult,ule,slt,sle,sgt}.{true,false}	known_compare	matching widths and decisive fact comparison for stated outcome	op(a,b)	one-bit outcome	Word.knownCompare_sound Word.analyze_eval	-
+known.{add,sub,mul,udiv,urem,sdiv,srem,smod,and,or,xor,shl,lshr,ashr,extract,concat,ite}.constant	rewrite_with_known_bits	full mask at semantic width and successful u64 extraction	op(children)	masked known constant	Word.knownFold_sound Word.analyze_eval	-
+range.{add,sub,mul,udiv,urem,sdiv,srem,smod,and,or,xor,shl,lshr,ashr,eq,neq,ult,ule,slt,sle,sgt,extract,concat,ite}.singleton	rewrite_with_ranges	singleton at expected width	op(children)	masked singleton	Word.Range.singleton_sound Word.analyze_eval	-
+structural.decline	rewrite_dag_op_existing	no match on typed input	typed operation	preserved candidate for analysis	Word.dispatch_eval Word.structural_sound	-
+known.decline	rewrite_with_known_bits	missing or inconclusive fact	candidate	candidate for range	Word.analyze_eval	-
+range.decline	rewrite_with_ranges	missing or inconclusive fact	candidate	candidate	Word.analyze_eval	-
+dag.opaque	rewrite_dag_op_existing	wide, FP, array or opaque parent	original node	preserve unsupported behavior	-	-
+dag.ite_{true,false}	aig.intern_expr_iterative_mode	literal condition, dead width <= live width, scan bounded by 4096	Ite(c,t,f)	visit live arm	Word.early_sound Word.visitMux_eval	ite.live_true ite.live_false
+dag.lookup	expr_dag.lookup_with_alias	sound prior abstract root cache	lookup(root)	equivalent root on hit	Word.Cache.insert_sound Word.intern_sound	-
+dag.apply	aig.intern_rewrite_result	direct typed recipe construction	operation	equivalent node	Word.dispatch_eval Word.structural_sound	-
+dag.facts	aig.build_dag_node_fields	miss, production transfers and reduction	operation and child facts	sound cached facts	-	-
+pass.materialize	simplify_expr	valid structural tree, analyses disabled	tree	equivalent valid tree	Word.structural_sound Word.pass_valid Word.checked_success	@structural
+pass.{intern_failure,materialize_failure}	simplify_expr	abstract budget failure, prior cache sound	original tree	unchanged tree	Word.run_sound Word.checked_sound	dag.lookup

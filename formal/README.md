@@ -97,6 +97,14 @@ Use a new evidence directory. The [runner guide](conformance/README.md)
 describes the 23 rule IDs, separate budget controls, negative tests,
 versioned JSON Lines and limits of this finite comparison.
 
+## FVI-06 — Solver verification registry
+
+Run `python3 formal/registry/check.py` from the repository root for the
+model audit. Add `--evidence target/fvi-504 --json` to replay FVI-05
+observations and emit per-ID levels and missing obligations. See the
+[registry guide](registry/README.md) for freshness, comparison against a
+base report, review policy and limits of conditional claims.
+
 ## Rust integration tests
 
 The Lean-backed tests are `#[ignore]`d so that a machine without Lean is
