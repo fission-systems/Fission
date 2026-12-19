@@ -156,7 +156,7 @@ impl LoaderPipeline {
                 pe::PeLoader::parse_with_library_dirs(data, path, options.library_dirs)
             }
             DetectedFormat::Coff => coff::CoffLoader::parse(data, path),
-            DetectedFormat::Elf => elf::ElfLoader::parse(data, path),
+            DetectedFormat::Elf => elf::ElfLoader::parse_with_language(data, path, language),
             DetectedFormat::MachO => macho::MachoLoader::parse(data, path),
             DetectedFormat::IntelHex => {
                 hex::IntelHexLoader::parse_with_language(data, path, language)
