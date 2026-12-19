@@ -87,7 +87,7 @@ carries the definition of done at the end of this page.
 | `le` | OS/2 LE, VxD, DOS-extender LX | **Unknown** | M | `x86` (16-bit real / 32-bit protected) | Dropped for narrow audience; reopen only with demand. Fixture from a public DOS extender/VxD sample or spec-built header |
 | `omf` | OMF-86, OMF-51, OMF-386 | **Partial**: OMF-86 loads; the `OMF` magic is a typed `UnsupportedLoaderFamily(OmfLoader)`; OMF-51 open | M | `x86`, `8051` | Existing `fixtures/omf` NASM test against its listing; add an 8051 OMF fixture + the named refusal test |
 | `xcoff64` | AIX XCOFF64 | **Unknown** | S–M | `PowerPC` | Synthetic 64-bit XCOFF header/section table checked against the format spec; `llvm-readobj` if a fixture can be built. XCOFF32 is not a radare2 plugin |
-| `cgc` | DARPA CGC (ELF-like) | **Unknown** | S | `x86` | Synthetic CGC magic/header; compare mapped facts with the equivalent ELF header; malformed sweep |
+| `cgc` | DARPA CGC (ELF-like) | **Loaded** (ELF32 LE header + `PT_LOAD` sections, entry in executable segment) | done | `x86` (`x86:LE:32:default`) | Hand-built `fixtures/cgc/hello.cgc` from the CGC ELF32-like layout; text bytes decode with `objdump -D -b binary -m i386` to `mov $0x2a,%eax; ret`; boundary sweep covers ELF header, program header and code words |
 | `p9` | Plan 9 executables | **Unknown** | M | Per header (`x86`, `ARM`, `MIPS`, `PowerPC`, `Sparc`...) | Fixture from a 9front/plan9port toolchain if available, else spec-built header; entry/sections vs spec |
 | `qnx` | QNX executables | **Unknown** | M | Per header (`x86`, `ARM`, `MIPS`, `PowerPC`, `SuperH`) | Spec-built header + section map; a real QNX SDP sample if available, with source recorded |
 | `menuet` | Menuet/KolibriOS | **Unknown** | S | `x86` | Synthetic header or KolibriOS demo binary fixture; entry + section map, mutation sweep |
@@ -193,14 +193,14 @@ Reviewed and deliberately outside the loader matrix:
 ## Reading this matrix
 
 - **Loaded today** covers radare2's mainstream set: ELF, Mach-O/fat, PE/PE+,
-  COFF, TE, OMF-86, MZ (DOS), PSX EXE, DOL, NRO, DEX, Java class, WebAssembly
-  and UF2, plus container formats beyond radare2's loader list (ZIP, gzip, XZ,
-  7z, CAB, CFB, ar, UPX).
+  COFF, TE, OMF-86, MZ (DOS), PSX EXE, DOL, NRO, CGC, DEX, Java class,
+  WebAssembly and UF2, plus container formats beyond radare2's loader list
+  (ZIP, gzip, XZ, 7z, CAB, CFB, ar, UPX).
 - **Cheapest parity wins** are formats whose ISA is already in the manifest
-  and whose layout is a header plus a handful of regions: `cgc`, `nso`,
-  `pebble`, `mclf`, `ftab`, `bios`, `avr`, the 8/16-bit console ROMs, and a
-  load spec for the already-parsed `a.out` header. Each is an `S` loader plus
-  the shared fixture/oracle/mutation harness.
+  and whose layout is a header plus a handful of regions: `nso`, `pebble`,
+  `mclf`, `ftab`, `bios`, `avr`, the 8/16-bit console ROMs, and a load spec
+  for the already-parsed `a.out` header. Each is an `S` loader plus the
+  shared fixture/oracle/mutation harness.
 - **Medium work** is mostly symbols/relocations or a second image:
   `xcoff64`, `p9`, `qnx`, `hunk`, `rel`, `nds`/`3ds`, `bootimg`, `mdmp`,
   `dmp64`, `art`, `lua`, `pyc`, `mbn`/`mdt`. A few of these are better

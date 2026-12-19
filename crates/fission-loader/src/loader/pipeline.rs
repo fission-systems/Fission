@@ -1,6 +1,6 @@
 use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
-    formats::{aout, dex, dol, hex, java_class, mz_ne, nro, omf, psxexe, te, uf2, wasm},
+    formats::{aout, cgc, dex, dol, hex, java_class, mz_ne, nro, omf, psxexe, te, uf2, wasm},
     macho, pe,
 };
 use crate::prelude::*;
@@ -30,6 +30,7 @@ pub enum DetectedFormat {
     PsxExe,
     Dol,
     Nro,
+    Cgc,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,6 +180,7 @@ impl LoaderPipeline {
             DetectedFormat::PsxExe => psxexe::PsxExeLoader::parse(data, path),
             DetectedFormat::Dol => dol::DolLoader::parse(data, path),
             DetectedFormat::Nro => nro::NroLoader::parse(data, path),
+            DetectedFormat::Cgc => cgc::CgcLoader::parse(data, path),
         }
     }
 
@@ -208,6 +210,9 @@ impl LoaderPipeline {
         }
         if bytes.starts_with(b"\x7fELF") {
             return Ok(LoaderRoute::Executable(DetectedFormat::Elf));
+        }
+        if cgc::CgcLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Cgc));
         }
         if coff::CoffLoader::looks_like_coff_object(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Coff));

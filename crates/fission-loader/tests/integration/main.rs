@@ -17,6 +17,7 @@ mod android_packed_relocations;
 mod archive_members;
 mod cab_members;
 mod cfb_members;
+mod cgc_loader;
 mod coff_malformed_headers;
 mod coff_relocations;
 mod container_members;
