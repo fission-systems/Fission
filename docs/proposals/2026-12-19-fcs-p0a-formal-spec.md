@@ -86,6 +86,7 @@ P0 accepts only functions whose CFG `G = (V, E, v0, τ)` satisfies all of:
 | A5 | No multiway, unresolved indirect, `Unsupported`, or `Fallthrough(None)` terminator; no zero-successor block that is not `Ret` | same |
 | A6 | No out-of-band entry (exception landing pads) | `lsda_landing_pad_labels()` empty; `active_switch_targets()` empty |
 | A7 | `n = |V|` within the mode's limit (Exact and Oracle modes only) | §5 |
+| A8 | `h_max ≥ 1` if the function has any `Cond` block | Every `Conditional` has `h ≥ 1` (§6); with `h_max = 0` and a `Cond` block no closed derivation exists, so FCS declines |
 
 Rejection means FCS declines and the existing path runs unchanged. FCS never encodes an unsupported control flow "approximately" (see counterexample 7).
 
@@ -102,7 +103,7 @@ RegionExpr ::= Basic(b, Exit)                    b has τ(b) = Br
              | Return(b)                         b has τ(b) = Ret
              | Conditional(b, Arm_T, Arm_F)      b has τ(b) = Cond; each arm records its CFG edge (T or F)
              | Sequence(RegionExpr, RegionExpr)  binary; n-ary is sugar, associativity is NOT claimed
-             | Residual(R, e)                    R non-empty; priced escape hatch (§4.4)
+             | Residual(R, e)                    R non-empty; priced reference, never optimal when h_max ≥ 1 (§4.4)
 
 Arm   ::= Nested(RegionExpr) | Transfer(Exit)
 Exit  ::= Fallthrough(edge) | Goto(edge)
@@ -201,16 +202,18 @@ CLOSE        H : own(H)=V, entry(H)=v0, cont(H)=⊥, ext(H)=∅
   ⊢ Closed(H)           a *closed derivation*: the only kind that may be emitted
 ```
 
-**Totality (Lemma R).** `Residual(V, v0)` is always a valid closed derivation (all edges explicit, all labels offered, nothing pending). So a closed derivation exists for every admitted function and the optimum is well defined.
+**Totality (Lemma R).** Let `h_max ≥ 1`. Every admitted function has a closed derivation with `U = 0`, the *all-goto derivation*: `Basic(b, Goto)` for each `Br` block, `Conditional(b, Transfer(Goto), Transfer(Goto))` for each `Cond` block, `Return(b)` for each `Ret` block, composed by `SEQ` as a left-nested chain with `v0` first and the rest in ascending block index. Every operand has `cont = ⊥` (Q1 holds), every block is offered at the outermost list (`top` of a singleton is itself), so Q2 resolves every forward and backward edge, and nothing is left pending at the root. Its cost is `U = 0`, `G = #Br + 2·#Cond`, `h ≤ 1`. So a closed derivation exists and the optimum is well defined. (Review finding: an earlier draft claimed this role for `Residual(V, v0)`; the all-goto derivation is strictly cheaper, see §4.4.)
 
 ### 4.3 What is deliberately not in the interface
 
 - Labels are not charged in `A` (§6). A resolved label is derived data and the existing cleanup removes unreferenced ones (`cleanup_redundant_labels`). Charging them compositionally would need interface-visible state ("which labels are already counted").
 - The label-scope policy is strict: a `Goto` may target only a label offered at the outermost statement list of an *enclosing-or-same* list. `top(H)` is exactly that set, so no extra scope state is carried. This is **stricter** than the existing validator, which only requires that the label exist somewhere in the function (`defined_labels` is collected function-wide in `fission-midend-prehir/src/ir/validation.rs`). The local checker therefore adds a rule, not a duplicate (§7).
 
-### 4.4 Residual is a priced escape hatch
+### 4.4 Residual is a priced reference, not a search choice
 
-`Residual(R, e)` emits `R`'s blocks in one canonical order (reverse postorder of the subgraph induced on `R` from `e`, ties by block index), every out-edge as an explicit `if`/`goto`/`return`, nothing falls through. Its cost is charged **without** crediting accidental fallthrough, so `U` upper-bounds the obligations it hides. `U` is first in the lexicographic order, so Residual is chosen only when no cheaper closed derivation exists. A single-block Residual still counts `U ≥ 1` (counterexample 8).
+`Residual(R, e)` emits every block of `R` exactly once, in one canonical order: the reverse postorder of the subgraph induced on `R` starting at `e`; then, for each block of `R` not yet visited, in ascending block index, the reverse postorder from that block, appended in that sequence. Restarting is required because `R` need not be connected or reachable from `e` inside `R` (for the diamond `s→a,b; a,b→j`, `R = {a, b}` has no path between its blocks). Every out-edge is an explicit `if`/`goto`/`return`, nothing falls through. Its cost is charged **without** crediting accidental fallthrough, so `U` upper-bounds the obligations it hides. A single-block Residual still counts `U ≥ 1`.
+
+**It is never part of an optimal derivation when `h_max ≥ 1`.** The all-goto derivation of Lemma R has `U = 0`, and `U` is first in the lexicographic order, so any derivation containing a Residual (`U ≥ 1`) loses to it. Residual is therefore kept only as a pricing reference for the cost model and a shape for checker tests; whether it should stay in the grammar at all is open decision Q3.
 
 ---
 
@@ -257,7 +260,7 @@ Safe prunings (allowed in Exact):
 - **S0 (height cap).** Drop `H` if `h(H) > h_max`: `h` never decreases under composition.
 - **S1 (same-key dominance).** Drop `H'` if dominated by `H` as above, over the **five** components, so that `h` is a resource, not a tie-break. By Lemma M, any root completion of `H'` is matched by `H` at no greater cost and no greater height.
 - **S2 (offer superset).** Drop `H'` if `H` has the same `(own, entry, cont, ext)`, `top(H) ⊇ top(H')` and `c(H) ≤ c(H')`: ancestors only test membership in `top`, and offering more labels is free (labels are not charged).
-- **S3 (incumbent bound).** Given an incumbent closed derivation `Z` **in FCS's own grammar and cost** (for example `Residual(V, v0)` or the best found), drop a partial derivation `P` if `[U,G,D,A](P) >lex [U,G,D,A](Z)`. Safe because every completion has components `≥` those of `P` (Lemma M(b)), and a lexicographically greater lower bound implies a lexicographically greater final vector (first differing index argument). **The baseline decompiler output is not a valid incumbent**: it need not be representable in the FCS grammar or cost.
+- **S3 (incumbent bound).** Given an incumbent closed derivation `Z` **in FCS's own grammar and cost** (for example the all-goto derivation of Lemma R, or the best found), drop a partial derivation `P` if `[U,G,D,A](P) >lex [U,G,D,A](Z)`. Safe for the **optimum**, because every completion has components `≥` those of `P` (Lemma M(b)), and a lexicographically greater lower bound implies a lexicographically greater final vector (first differing index argument). **S3 does not preserve the non-dominated frontier**: it discards candidates that are lexicographically worse but Pareto-incomparable. Example: for `s: Cond` with two returning successors `a`, `b`, the nested form costs `[U,G,D,A,h] = [0,0,2,4,1]` and a flat form (one fallthrough, one goto) costs `[0,1,0,5,1]` offering all three labels; neither dominates, yet S3 removes the flat form once the nested one is the incumbent. Hence: with S3 enabled, Exact is compared with the Oracle on the optimal vector only; frontier comparisons run with S3 disabled (§9.3). **The baseline decompiler output is not a valid incumbent**: it need not be representable in the FCS grammar or cost.
 - **S4 (closed-world entry, I2/I3).** Do not form a candidate with an external in-edge into a non-offered block, or with `cont ∈ own`.
 
 Heuristics (not safe; **forbidden in Exact**, allowed in Bounded only if named in the result): top-K or beam cutoffs, region-family restriction, budget truncation, pruning by the baseline's goto count, skipping nested-arm combinations.
@@ -336,7 +339,7 @@ A certificate that says "arm 1 is the then-arm" without the CFG edge lets a mate
 `τ(b) = Switch` has out-degree `k`. Encoding it as nested `if` tests is expressible but loses the recovered `switch`; `structuring_quality.rs` records that such a candidate "describes it perfectly as nested `if`s — and loses the `switch`" and that three tests caught it. A5 rejects: FCS declines the whole function. **T-07:** a function with one `Switch` terminator is declined and the baseline output is byte-identical to a run without FCS.
 
 **8. Residual zero-cost abuse.**
-If Residual's obligations were free, `Residual(V, v0)` would win everywhere with cost zero and FCS would be a dump. `U` charges every out-edge obligation, including a single-block Residual and the virtual exit port of `Ret`, and `U` is first lexicographically. **T-08:** for each of the CFGs of T-01..T-03, the closed derivation chosen is not `Residual(V, v0)` and `U = 0`; for a CFG where nothing else closes, `U` equals the edge count plus returns.
+If Residual's obligations were free, `Residual(V, v0)` would win everywhere with cost zero and FCS would be a dump. `U` charges every out-edge obligation, including a single-block Residual and the virtual exit port of `Ret`, and `U` is first lexicographically. Review note: because the all-goto derivation (Lemma R) always has `U = 0` when `h_max ≥ 1`, Residual is never optimal even with the charge; the charge keeps the cost model honest, it is not what prevents the dump. A CFG "where only Residual closes" cannot be built under `h_max ≥ 1` and is not required. **T-08:** (a) for each CFG of T-01..T-03 the chosen derivation has `U = 0` and contains no `Residual`; (b) a direct unit test of the cost formula: on a hand-built CFG `U(Residual(V, v0)) = |E| + |Ret blocks|` and the all-goto derivation of the same CFG has `U = 0` and a strictly lexicographically smaller cost; (c) for a Residual over a disconnected `R`, the emitted order contains every block of `R` exactly once.
 
 **9. Cumulative depth ranking inversion.**
 Illustrative numbers. Two candidates for one region: `H1` has node depth sum 5 with 10 nodes, `H2` has node depth sum 8 with 4 nodes. Nested one level deeper, a node-based depth adds the node count: `H1 → 15`, `H2 → 12`, so the ranking flips. Block-based `D` adds `|own|`, the same for both candidates of one region, so order is preserved (Lemma M). **T-09:** property test: nesting any pair of same-key candidates under a `Conditional` preserves their `D` order.
@@ -373,7 +376,7 @@ Two distinct forms. (a) A truncated candidate list memoized as `Exact` and later
 
 ### 9.3 Conditions that block P0-B (any one)
 
-- Exact Region Chart and the Exhaustive Oracle disagree on the optimal cost vector or on the root's set of non-dominated `(cost, key)` pairs for any test CFG (T-01..T-13 and a generated set up to the `n` of Q5).
+- Exact Region Chart and the Exhaustive Oracle disagree on the optimal cost vector (S3 enabled), or, with S3 disabled, on the root's set of non-dominated cost vectors over `[U,G,D,A,h]`, for any test CFG (T-01..T-13 and a generated set up to the `n` of Q5).
 - A semantic counterexample: the local checker accepts an output that `fission_cli verify` finds Diverged where the baseline is Equivalent, with the checked-run count reported.
 - T-11b fails (lowering is order-dependent in a way FCS cannot isolate).
 - T-12 fails (an FCS attempt changes baseline output).
@@ -390,7 +393,7 @@ No target improvement on the corpus is set or implied by this RFC.
 |---|---|---|
 | Q1 | Allow a non-owning `ReturnTail` transfer (clone of a return-only block), as the host does today? | No: exclusive ownership; FCS may count more jumps than the baseline on return joins |
 | Q2 | Label scope: top-level-of-enclosing-list only (§4.3), or any enclosing statement list? | Strict, as written |
-| Q3 | Residual internal order: canonical RPO of the induced subgraph | As written |
+| Q3 | Keep `Residual` in the grammar at all? It is never optimal when `h_max ≥ 1` (§4.4). If kept: canonical order with restarts as in §4.4 | Keep as a non-optimal pricing reference; revisit when P0-B starts |
 | Q4 | Body-to-block provenance for the checker (`StmtOrigin`? a side table?) | Side table returned with the materialized statements |
 | Q5 | Maximum `n` for Oracle-vs-Exact tests (derivation count is super-exponential; Exact is `~3^n`) | Oracle `n ≤ 8`, Exact `n ≤ 12` in tests, to be revised after the census |
 | Q6 | Generic Pareto helper shared with `candidate_frontier.rs`, or a separate copy of the pattern | Separate, with a note |
@@ -428,6 +431,7 @@ Changes made while turning the draft into rules, so a reviewer can see what was 
 7. **S3 incumbent** must be an FCS-grammar derivation, not the baseline.
 8. **The draft's selection example** ends with "cumulative block depth 7" without defining the candidates; it is replaced by counterexample 10, whose numbers are explicitly illustrative.
 9. **Return joins** (§2): exclusive ownership may cost jumps the baseline does not pay; flagged as Q1 rather than hidden.
+10. **Fixed after automated review of this PR** (three P2 findings, each checked against the text): S3 preserves only the optimum, not the frontier (§5.4, §9.3); the Residual order now restarts at unvisited blocks (§4.4); Residual is never optimal because the all-goto derivation has `U = 0`, so Lemma R, counterexample 8 and T-08 were restated, and A8 (`h_max ≥ 1`) was added.
 
 ---
 
