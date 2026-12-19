@@ -236,47 +236,54 @@ fn eval(e: &PreHirExpr, vars: &BTreeMap<String, u64>) -> u64 {
     }
 }
 
+/// One statement's effect: its own flow, before label resolution.
+fn step(stmt: &PreHirStmt, vars: &mut BTreeMap<String, u64>, fuel: &mut u32) -> Flow {
+    match stmt {
+        PreHirStmt::Label(_) => Flow::Done,
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name),
+            rhs,
+            ..
+        } => {
+            let v = eval(rhs, vars);
+            vars.insert(name.clone(), v);
+            Flow::Done
+        }
+        PreHirStmt::Block(inner) => exec(inner, vars, fuel),
+        PreHirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            let body = if eval(cond, vars) != 0 {
+                then_body
+            } else {
+                else_body
+            };
+            exec(body, vars, fuel)
+        }
+        PreHirStmt::Goto(l) => Flow::Goto(l.clone()),
+        PreHirStmt::Return(Some(e), _) => Flow::Ret(eval(e, vars)),
+        other => panic!("fixture statement {other:?}"),
+    }
+}
+
+/// Where a `Goto` lands in this list, if the label is here.
+fn label_at(list: &[PreHirStmt], label: &str) -> Option<usize> {
+    list.iter()
+        .position(|s| matches!(s, PreHirStmt::Label(x) if x == label))
+}
+
 fn exec(list: &[PreHirStmt], vars: &mut BTreeMap<String, u64>, fuel: &mut u32) -> Flow {
     let mut pc = 0;
     while pc < list.len() {
         *fuel = fuel
             .checked_sub(1)
             .expect("emitted body does not terminate");
-        let flow = match &list[pc] {
-            PreHirStmt::Label(_) => Flow::Done,
-            PreHirStmt::Assign {
-                lhs: PreHirLValue::Var(name),
-                rhs,
-                ..
-            } => {
-                let v = eval(rhs, vars);
-                vars.insert(name.clone(), v);
-                Flow::Done
-            }
-            PreHirStmt::Block(inner) => exec(inner, vars, fuel),
-            PreHirStmt::If {
-                cond,
-                then_body,
-                else_body,
-                ..
-            } => {
-                let body = if eval(cond, vars) != 0 {
-                    then_body
-                } else {
-                    else_body
-                };
-                exec(body, vars, fuel)
-            }
-            PreHirStmt::Goto(l) => Flow::Goto(l.clone()),
-            PreHirStmt::Return(Some(e), _) => Flow::Ret(eval(e, vars)),
-            other => panic!("fixture statement {other:?}"),
-        };
-        match flow {
+        match step(&list[pc], vars, fuel) {
             Flow::Done => pc += 1,
-            Flow::Goto(l) => match list
-                .iter()
-                .position(|s| matches!(s, PreHirStmt::Label(x) if *x == l))
-            {
+            Flow::Goto(l) => match label_at(list, &l) {
                 Some(at) => pc = at,
                 None => return Flow::Goto(l),
             },
