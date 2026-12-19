@@ -4307,13 +4307,23 @@ fn wave22_kvx_match_oracle() {
 #[test]
 fn kvx_scalar_word_count_instructions() {
     // Single-syllable ALU encodings from the pinned KV3-1/KV3-2 specs:
-    // clzw / ctzw r0 = r1; ret via ra. Upper source bits must be ignored.
+    // clzw / ctzw / cbsw r0 = r1; ret via ra. Upper source bits must be ignored.
     for language in ["KVX:LE:64:kv3-1", "KVX:LE:64:kv3-2"] {
         for (opcode, source, expected) in [
             (0x7002_3001u32, 0xFFFF_FFFF_0000_0080u64, 24u64),
             (0x7002_3001, 0xFFFF_FFFF_0000_0000, 32),
             (0x7302_3001, 0xFFFF_FFFF_0000_0080, 7),
             (0x7302_3001, 0x0000_0000_8000_0000, 31),
+            (0x7202_3001, 0xFFFF_FFFF_0000_0000, 0),
+            (0x7202_3001, 0xFFFF_FFFF_AAAA_5555, 16),
+            (0x7202_3001, 0x0000_0000_FFFF_FFFF, 32),
+            // Existing ordinary P-code paths for CLZD, CTZD and CBSD.
+            (0x7002_2001, 0, 64),
+            (0x7002_2001, 0x0000_0001_0000_0000, 31),
+            (0x7302_2001, 0x0000_0001_0000_0000, 32),
+            (0x7302_2001, 0x8000_0000_0000_0000, 63),
+            (0x7202_2001, 0xFFFF_FFFF_0000_0000, 32),
+            (0x7202_2001, u64::MAX, 64),
         ] {
             let mut code = [0u8; 8];
             code[..4].copy_from_slice(&opcode.to_le_bytes());

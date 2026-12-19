@@ -1458,30 +1458,7 @@ impl Emulator {
         }
         self.callother_result = 0;
         self.pending_unanswered_userop = None;
-        if let Some(count) = crate::arch::kvx::WordCount::from_userop(self.arch.name, &userop_name)
-        {
-            // Both pinned KVX specs pass one 64-bit register to an 8-byte
-            // temporary. Read it explicitly: the generic input collection
-            // substitutes zero on read failure, which is not a valid answer.
-            let result = match op.inputs.as_slice() {
-                [_, arg]
-                    if output_size == 8
-                        && arg.size == 8
-                        && !arg.is_constant
-                        && arg.space_id == self.state.register_space() =>
-                {
-                    Evaluator::concrete(&mut self.state, &mut self.solver)
-                        .read_varnode_u64(arg)
-                        .ok()
-                        .and_then(|value| count.evaluate(value))
-                }
-                _ => None,
-            };
-            if let Some(value) = result {
-                self.callother_result = value;
-            } else {
-                self.note_unanswered_userop(&userop_name);
-            }
+        if crate::arch::kvx::answer_word_count(self, &userop_name, op) {
             return self.settle_unanswered_userop();
         }
         let os = std::sync::Arc::clone(&self.os);
