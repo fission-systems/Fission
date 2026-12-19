@@ -255,7 +255,10 @@ merged or whose PR is merged/closed. Read-only unless --apply is given.
                          (default ~/fission-benchmark); --no-hints skips it
 
 Never removed: the main checkout, a worktree that is dirty, has commits on
-no remote ref, is locked, or is a process's cwd; a build dir a process uses."#;
+no remote ref, is locked, or is a process's cwd; a build dir a process uses.
+With --apply, processes are scanned again right before removal: anything a
+process started using since the report is skipped, and a failed scan removes
+nothing."#;
 
 const REMOTE_HELP: &str = r#"remote:
 Runs `cargo <arguments>` on a GitHub-hosted runner (.github/workflows/remote.yml)
@@ -268,6 +271,14 @@ untouched. Needs `gh` signed in with permission to dispatch workflows.
   --artifact PATH  also bring back PATH (relative to the checkout) into
                    target/remote/<run>/files; repeatable
   --keep           keep the remote/<sha> branch
+  --allow-sensitive  publish even if the snapshot holds what looks like a
+                   secret. The repository is public, so before pushing, the
+                   files and lines the snapshot changes against HEAD are
+                   checked for new .env, key and credential files and for
+                   high-confidence tokens (private-key blocks, GitHub, AWS,
+                   Anthropic, Google, Slack); it names file and kind, never
+                   the value, and refuses. A guard against accidents, not a
+                   secret scanner: ignore such files in .gitignore
 
 Options go before the cargo arguments; everything from the first argument
 that is not one of them (or after `--`) is cargo's.

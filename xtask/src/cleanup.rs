@@ -15,8 +15,9 @@
 //!   the working tree is clean, every commit is on some remote ref, no process
 //!   uses it, and git last touched it more than `--min-age-hours` ago.
 //!
-//! Report mode (the default) changes nothing. `--apply` prints the removal
-//! list first, deletes build directories (never through a symlink, never
+//! Report mode (the default) changes nothing. `--apply` scans processes again
+//! (the survey can be minutes old; a failed scan removes nothing), skips what
+//! a process started using since, prints the removal list, deletes build directories (never through a symlink, never
 //! outside a worktree root), removes worktrees with `git worktree remove`
 //! (no `--force`) and finishes with `git worktree prune`.
 //!
@@ -837,16 +838,39 @@ pub fn remove_build_dir(path: &Path, roots: &[PathBuf]) -> Result<(), String> {
     std::fs::remove_dir_all(&resolved).map_err(|e| format!("{}: {e}", resolved.display()))
 }
 
-/// Remove every candidate. Build directories go first, so a worktree is
-/// never removed while its build output is still being deleted.
-pub fn apply(survey: &Survey) -> bool {
-    let removals: Vec<&Item> = survey.removals().collect();
+/// Who uses `item` now, per a scan taken just before removal.
+fn busy_now(item: &Item, fresh: &Processes) -> Option<String> {
+    fresh
+        .user_of(&item.path)
+        .map(|u| format!("pid {} ({})", u.pid, u.command))
+}
+
+/// Remove every candidate that no process in `fresh` uses. `fresh` is a scan
+/// taken after the survey, which can be minutes old (PR lookup, sizing): a
+/// build or a shell started since must keep what it uses. A worktree is also
+/// kept when anything below it, its `target/` included, is in use, since
+/// `git worktree remove` deletes ignored files too. Build directories go
+/// first, so a worktree is never removed while its build output is still
+/// being deleted. A skipped item is not a failure; run again later.
+pub fn apply(survey: &Survey, fresh: &Processes) -> bool {
+    let mut skipped = 0;
+    let mut removals: Vec<&Item> = Vec::new();
+    for item in survey.removals() {
+        match busy_now(item, fresh) {
+            Some(who) => {
+                skipped += 1;
+                println!("skipped   {} (in use now by {who})", item.path.display());
+            }
+            None => removals.push(item),
+        }
+    }
     println!("\nRemoving {} item(s):", removals.len());
     for item in &removals {
         println!("  {}", item.path.display());
     }
+    let selected = |item: &&Item| removals.iter().any(|r| r.path == item.path);
     let mut ok = true;
-    for item in survey.build_dirs.iter().filter(|i| i.verdict.removes()) {
+    for item in survey.build_dirs.iter().filter(selected) {
         match remove_build_dir(&item.path, &survey.roots) {
             Ok(()) => println!("removed   {}", item.path.display()),
             Err(e) => {
@@ -855,7 +879,7 @@ pub fn apply(survey: &Survey) -> bool {
             }
         }
     }
-    for item in survey.worktrees.iter().filter(|i| i.verdict.removes()) {
+    for item in survey.worktrees.iter().filter(selected) {
         let path = item.path.to_string_lossy();
         match git(&survey.main, &["worktree", "remove", &path]) {
             Ok(_) => println!("removed   {path} (git worktree remove)"),
@@ -871,6 +895,11 @@ pub fn apply(survey: &Survey) -> bool {
             ok = false;
             eprintln!("FAILED    {e}");
         }
+    }
+    if skipped > 0 {
+        println!(
+            "{skipped} item(s) skipped because a process started using them; run again later."
+        );
     }
     ok
 }
@@ -1010,7 +1039,10 @@ fn run_inner(options: &Options) -> Result<bool, String> {
         }
         return Ok(true);
     }
-    Ok(apply(&survey))
+    // Re-scan right before removing: the survey above can be minutes old. A
+    // failed scan removes nothing.
+    let fresh = scan_processes()?;
+    Ok(apply(&survey, &fresh))
 }
 
 #[cfg(all(test, unix))]
@@ -1348,7 +1380,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside.0, fx.main.join("target-link")).unwrap();
         let env = env(fx.processes(), &Fixture::prs());
         let survey = survey(&fx.main, &options(), &env).unwrap();
-        assert!(apply(&survey));
+        assert!(apply(&survey, &env.processes));
 
         for gone in ["wts/merged", "wts/closed"] {
             assert!(!fx.main.parent().unwrap().join(gone).exists(), "{gone}");
@@ -1471,12 +1503,59 @@ mod tests {
         assert!(verdicts(&survey.worktrees)["wts/merged"], "a candidate");
 
         std::fs::write(fx.wts.join("merged/late.txt"), "unsaved work").unwrap();
-        assert!(!apply(&survey), "the refusal is reported as a failure");
+        assert!(
+            !apply(&survey, &env.processes),
+            "the refusal is reported as a failure"
+        );
         assert_eq!(
             std::fs::read_to_string(fx.wts.join("merged/late.txt")).unwrap(),
             "unsaved work"
         );
         assert!(!fx.wts.join("closed").exists(), "the rest still go");
+    }
+
+    /// The survey can be minutes old by the time `apply` runs. A process that
+    /// started in between keeps what it uses: a build writing a candidate's
+    /// `target/` keeps that directory and its worktree, a shell in a worktree
+    /// keeps it, and a build in a plain `target-*` keeps that. An unused
+    /// candidate is still removed (positive control).
+    #[test]
+    fn a_process_started_after_the_survey_keeps_what_it_uses() {
+        let fx = Fixture::new();
+        std::fs::create_dir_all(fx.main.join("target-old")).unwrap();
+        std::fs::create_dir_all(fx.main.join("target-fresh")).unwrap();
+        let env = env(fx.processes(), &Fixture::prs());
+        let survey = survey(&fx.main, &options(), &env).unwrap();
+        let verdict = verdicts(&survey.build_dirs);
+        assert!(verdict["repo/target-old"] && verdict["repo/target-fresh"]);
+        assert!(verdict["unmerged/target"] && verdict["merged/target"]);
+
+        let mut fresh = env.processes.uses.clone();
+        for (pid, command, path) in [
+            (90, "cargo", fx.wts.join("merged/target/debug/bin")),
+            (91, "zsh", fx.wts.join("closed")),
+            (92, "rustc", fx.main.join("target-old/obj")),
+        ] {
+            fresh.push(Use {
+                pid,
+                command: command.into(),
+                path,
+            });
+        }
+        assert!(apply(&survey, &Processes { uses: fresh }));
+
+        assert!(
+            fx.wts.join("merged/target/debug/bin").exists(),
+            "build output"
+        );
+        assert!(
+            fx.wts.join("merged").exists(),
+            "its worktree, with the build"
+        );
+        assert!(fx.wts.join("closed").exists(), "a shell works there");
+        assert!(fx.main.join("target-old").exists());
+        assert!(!fx.main.join("target-fresh").exists(), "unused: removed");
+        assert!(!fx.wts.join("unmerged/target").exists(), "unused: removed");
     }
 
     /// A commit made after the survey is on a branch, and `apply` never
@@ -1489,7 +1568,7 @@ mod tests {
         commit(&fx.wts.join("merged"), "late.txt");
         let late = sh(&fx.main, &["rev-parse", "merged"]).trim().to_string();
 
-        assert!(apply(&survey));
+        assert!(apply(&survey, &env.processes));
         assert!(!fx.wts.join("merged").exists());
         assert_eq!(sh(&fx.main, &["rev-parse", "merged"]).trim(), late);
         assert!(sh(&fx.main, &["cat-file", "-t", &late]).starts_with("commit"));

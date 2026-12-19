@@ -7,6 +7,10 @@
 //! waits for the run, prints the command's output and exit status, downloads
 //! any requested paths, and deletes the branch.
 //!
+//! Because the repository is public, the snapshot is checked first for what
+//! looks like a secret (see `check_publishable`) and refused unless
+//! `--allow-sensitive`.
+//!
 //! The repository is public, so hosted runners cost nothing, and a heavy test
 //! run no longer loads this machine or fills its `target/`. Pushes to
 //! `remote/*` start no other workflow.
@@ -32,6 +36,8 @@ pub struct Options {
     pub artifacts: Vec<String>,
     /// Keep the `remote/<sha>` branch after the run.
     pub keep: bool,
+    /// Publish even if the snapshot holds what looks like a secret.
+    pub allow_sensitive: bool,
     /// Arguments to `cargo`.
     pub cargo: Vec<String>,
 }
@@ -41,6 +47,7 @@ impl Options {
         let mut os = OSES[0].1;
         let mut artifacts = Vec::new();
         let mut keep = false;
+        let mut allow_sensitive = false;
         let mut rest = args.iter();
         let mut cargo = Vec::new();
         while let Some(arg) = rest.next() {
@@ -73,6 +80,7 @@ impl Options {
                     return Err("use cargo xtask help remote for wrapper help".into());
                 }
                 "--keep" => keep = true,
+                "--allow-sensitive" => allow_sensitive = true,
                 "--" => {
                     cargo.extend(rest.by_ref().cloned());
                 }
@@ -97,6 +105,7 @@ impl Options {
             os,
             artifacts,
             keep,
+            allow_sensitive,
             cargo,
         })
     }
@@ -249,6 +258,261 @@ fn snapshot(root: &Path) -> Result<String, String> {
     result
 }
 
+// ---------------------------------------------------------------------------
+// What the snapshot would publish
+
+// The pushed branch is world-readable on a public repository while the run
+// lasts, and a deleted branch can stay cached. The work tree goes up as it is,
+// untracked files included, so a `.env` that is not ignored, or a key pasted
+// into a file, would be published. This looks only at what the snapshot
+// changes against HEAD (what is already tracked is already public), and only
+// for high-confidence shapes. It is a guard against accidents, not a secret
+// scanner: it does not replace a `.gitignore` entry or `--allow-sensitive`
+// judgment.
+
+/// The two halves of a private-key header, kept apart so this file does not
+/// contain the whole marker (it would stop itself being pushed).
+const PEM_BEGIN: &str = "-----BEGIN ";
+const PEM_PRIVATE: &str = "PRIVATE KEY-----";
+
+fn alnum(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+}
+
+fn alnum_dash(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_'
+}
+
+fn upper_digit(c: char) -> bool {
+    c.is_ascii_uppercase() || c.is_ascii_digit()
+}
+
+/// Token prefix, the fewest characters of its alphabet that must follow it,
+/// that alphabet, and the name reported.
+const TOKENS: [(&str, usize, fn(char) -> bool, &str); 15] = [
+    ("ghp_", 36, alnum, "GitHub token"),
+    ("gho_", 36, alnum, "GitHub token"),
+    ("ghu_", 36, alnum, "GitHub token"),
+    ("ghs_", 36, alnum, "GitHub token"),
+    ("ghr_", 36, alnum, "GitHub token"),
+    ("github_pat_", 22, alnum_dash, "GitHub token"),
+    ("AKIA", 16, upper_digit, "AWS access key id"),
+    ("ASIA", 16, upper_digit, "AWS access key id"),
+    ("sk-ant-", 20, alnum_dash, "Anthropic API key"),
+    ("AIza", 35, alnum_dash, "Google API key"),
+    ("xoxb-", 10, alnum_dash, "Slack token"),
+    ("xoxp-", 10, alnum_dash, "Slack token"),
+    ("xoxa-", 10, alnum_dash, "Slack token"),
+    ("xoxr-", 10, alnum_dash, "Slack token"),
+    ("xoxs-", 10, alnum_dash, "Slack token"),
+];
+
+/// Why a new file's name alone says "do not publish", if it does.
+fn secret_file_name(path: &str) -> Option<&'static str> {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    if name == ".env" {
+        return Some("environment file");
+    }
+    if let Some(rest) = name.strip_prefix(".env.") {
+        let template = ["example", "sample", "template", "dist", "defaults"];
+        return (!template.contains(&rest)).then_some("environment file");
+    }
+    if [
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        ".git-credentials",
+        "credentials.json",
+    ]
+    .contains(&name.as_str())
+    {
+        return Some("credentials file");
+    }
+    if ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].contains(&name.as_str()) {
+        return Some("private key file");
+    }
+    [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+        .then_some("key or certificate file")
+}
+
+/// What an added line holds that looks like a secret, if anything.
+fn secret_in_line(line: &str) -> Option<&'static str> {
+    if line.contains(PEM_BEGIN) && line.contains(PEM_PRIVATE) {
+        return Some("private key block");
+    }
+    for (prefix, min, alphabet, what) in TOKENS {
+        for (at, _) in line.match_indices(prefix) {
+            // A prefix in the middle of a word is not a token.
+            if line[..at].chars().next_back().is_some_and(alnum) {
+                continue;
+            }
+            let run = line[at + prefix.len()..]
+                .chars()
+                .take_while(|&c| alphabet(c))
+                .count();
+            if run >= min {
+                return Some(what);
+            }
+        }
+    }
+    None
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Finding {
+    path: String,
+    what: &'static str,
+    /// Line in the new file; 0 for a finding about the file name.
+    line: u64,
+}
+
+/// Findings in a `git diff -U0` stream: added lines only (a removed secret is
+/// not published). The value itself is never kept.
+fn scan_diff(diff: impl std::io::BufRead) -> Vec<Finding> {
+    let mut findings: Vec<Finding> = Vec::new();
+    let mut path = String::new();
+    let mut line_no = 0u64;
+    let mut diff = diff;
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        match diff.read_until(b'\n', &mut raw) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let text = String::from_utf8_lossy(&raw);
+        let line = text.trim_end_matches(['\n', '\r']);
+        if let Some(name) = line.strip_prefix("+++ ") {
+            path = name.strip_prefix("b/").unwrap_or(name).to_string();
+        } else if let Some(hunk) = line.strip_prefix("@@ ") {
+            // `@@ -a,b +c,d @@`: the new file continues at line c.
+            line_no = hunk
+                .split_whitespace()
+                .find_map(|part| part.strip_prefix('+'))
+                .and_then(|range| range.split(',').next())
+                .and_then(|start| start.parse().ok())
+                .unwrap_or(0);
+        } else if let Some(added) = line.strip_prefix('+') {
+            if let Some(what) = secret_in_line(added) {
+                // One finding per file and kind: a key block is many lines.
+                if !findings.iter().any(|f| f.path == path && f.what == what) {
+                    findings.push(Finding {
+                        path: path.clone(),
+                        what,
+                        line: line_no,
+                    });
+                }
+            }
+            line_no += 1;
+        }
+    }
+    findings
+}
+
+/// Counts and findings for the change from `head` to `commit`.
+struct Publication {
+    changed: usize,
+    untracked: usize,
+    findings: Vec<Finding>,
+}
+
+fn publication(root: &Path, head: &str, commit: &str) -> Result<Publication, String> {
+    let root_str = root.to_str().ok_or("checkout path is not UTF-8")?;
+    let names = |filter: Option<&str>| -> Result<Vec<String>, String> {
+        let mut args = vec!["-C", root_str, "-c", "core.quotepath=off", "diff"];
+        args.extend(["--name-only", "--no-renames", "-z"]);
+        let filter = filter.map(|f| format!("--diff-filter={f}"));
+        args.extend(filter.as_deref());
+        args.extend([head, commit]);
+        Ok(output("git", &args, &[])?
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect())
+    };
+    let changed = names(None)?;
+    // A file added against HEAD is untracked work (or a `git add`ed new file).
+    let added = names(Some("A"))?;
+    let mut findings: Vec<Finding> = added
+        .iter()
+        .filter_map(|path| {
+            secret_file_name(path).map(|what| Finding {
+                path: path.clone(),
+                what,
+                line: 0,
+            })
+        })
+        .collect();
+
+    let mut diff = Command::new("git")
+        .args(["-C", root_str, "-c", "core.quotepath=off", "diff"])
+        .args([
+            "-U0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-renames",
+            head,
+            commit,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|err| format!("git: {err}"))?;
+    let reader = std::io::BufReader::new(diff.stdout.take().ok_or("git diff has no stdout")?);
+    findings.extend(scan_diff(reader));
+    if !diff.wait().map_err(|err| format!("git: {err}"))?.success() {
+        return Err("git diff of the snapshot failed".into());
+    }
+    Ok(Publication {
+        changed: changed.len(),
+        untracked: added.len(),
+        findings,
+    })
+}
+
+/// Refuse to publish a snapshot that holds what looks like a secret, unless
+/// `allow_sensitive`. The message names the file and kind, never the value.
+fn check_publishable(
+    root: &Path,
+    head: &str,
+    commit: &str,
+    allow_sensitive: bool,
+) -> Result<(), String> {
+    if commit == head {
+        return Ok(());
+    }
+    let found = publication(root, head, commit)?;
+    eprintln!(
+        "remote: publishing {} changed file(s), {} of them new",
+        found.changed, found.untracked
+    );
+    if found.findings.is_empty() {
+        return Ok(());
+    }
+    let list: Vec<String> = found
+        .findings
+        .iter()
+        .map(|f| match f.line {
+            0 => format!("  {}: {}", f.path, f.what),
+            line => format!("  {}:{line}: {}", f.path, f.what),
+        })
+        .collect();
+    if allow_sensitive {
+        eprintln!(
+            "remote: publishing anyway (--allow-sensitive):\n{}",
+            list.join("\n")
+        );
+        return Ok(());
+    }
+    Err(format!(
+        "the snapshot holds what looks like a secret, and the repository is public:\n{}\n\
+         Add the file to .gitignore or remove the value; pass --allow-sensitive if it is not a secret",
+        list.join("\n")
+    ))
+}
+
 /// The exit status to report from the `status` file the runner wrote. Only a
 /// plain `0` is success: a missing, empty, unparsable or negative value
 /// (a crashed step writes none; a signed Windows code is negative) must never
@@ -306,6 +570,8 @@ pub fn run(options: &Options) -> ExitCode {
 fn run_inner(options: &Options) -> Result<ExitCode, String> {
     let root = PathBuf::from(output("git", &["rev-parse", "--show-toplevel"], &[])?);
     let commit = snapshot(&root)?;
+    let head = output("git", &["rev-parse", "HEAD"], &[])?;
+    check_publishable(&root, &head, &commit, options.allow_sensitive)?;
     let nonce = generate_nonce();
     let request_id = make_request_id(&commit, options, &nonce);
     let branch = remote_branch(&commit, &request_id);
@@ -594,6 +860,198 @@ mod tests {
             "cargo xtask remote <remote@xtask.invalid>"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- what the snapshot would publish -------------------------------------
+
+    /// Values are built at run time so this file holds no token-shaped text:
+    /// the guard would otherwise refuse to push it.
+    fn token(prefix: &str, len: usize, fill: char) -> String {
+        format!("{prefix}{}", fill.to_string().repeat(len))
+    }
+
+    #[test]
+    fn secret_file_names_are_recognized_and_templates_are_not() {
+        for secret in [
+            ".env",
+            "crates/x/.env",
+            ".env.local",
+            ".env.production",
+            "ops/id_rsa",
+            "deploy/id_ed25519",
+            "certs/server.pem",
+            "a/b/signing.KEY",
+            "store.p12",
+            "release.keystore",
+            ".npmrc",
+            "home/.netrc",
+            "credentials.json",
+        ] {
+            assert!(secret_file_name(secret).is_some(), "{secret}");
+        }
+        for fine in [
+            ".env.example",
+            ".env.sample",
+            ".env.template",
+            "id_rsa.pub",
+            "README.md",
+            "environment.rs",
+            "keys.rs",
+            "monkey.rs",
+            "src/key_store.rs",
+            "docs/pem-format.md",
+        ] {
+            assert_eq!(secret_file_name(fine), None, "{fine}");
+        }
+    }
+
+    #[test]
+    fn secret_shaped_lines_are_recognized_and_ordinary_ones_are_not() {
+        let github = token("ghp_", 36, 'a');
+        assert_eq!(
+            secret_in_line(&format!("TOKEN={github}")),
+            Some("GitHub token")
+        );
+        assert_eq!(
+            secret_in_line(&token("github_pat_", 30, 'B')),
+            Some("GitHub token")
+        );
+        assert_eq!(
+            secret_in_line(&format!("key: {}", token("AKIA", 16, 'Q'))),
+            Some("AWS access key id")
+        );
+        assert_eq!(
+            secret_in_line(&token("sk-ant-", 24, 'x')),
+            Some("Anthropic API key")
+        );
+        assert_eq!(
+            secret_in_line(&token("xoxb-", 12, '1')),
+            Some("Slack token")
+        );
+        let pem = format!("{PEM_BEGIN}RSA {PEM_PRIVATE}");
+        assert_eq!(secret_in_line(&pem), Some("private key block"));
+
+        // Near misses: too short, wrong alphabet, mid-word, plain code.
+        assert_eq!(secret_in_line(&token("ghp_", 35, 'a')), None);
+        assert_eq!(secret_in_line(&token("AKIA", 16, 'q')), None, "lowercase");
+        assert_eq!(secret_in_line(&format!("x{github}")), None, "mid-word");
+        assert_eq!(
+            secret_in_line(&format!("{PEM_BEGIN}CERTIFICATE-----")),
+            None
+        );
+        for plain in [
+            "let a = 1;",
+            "// the ghp_ prefix",
+            "const PREFIX: &str = \"AKIA\";",
+            "fn secret_in_line() {}",
+        ] {
+            assert_eq!(secret_in_line(plain), None, "{plain}");
+        }
+    }
+
+    #[test]
+    fn a_diff_scan_reports_added_lines_with_their_line_numbers_only() {
+        let github = token("ghp_", 36, 'z');
+        let diff = format!(
+            "diff --git a/old b/old\n--- a/old\n+++ b/old\n@@ -3 +3 @@\n-TOKEN={github}\n\
+             +TOKEN=redacted\n\
+             diff --git a/new.txt b/new.txt\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,3 @@\n\
+             +first\n+second\n+TOKEN={github}\n+TOKEN={github}\n"
+        );
+        let found = scan_diff(diff.as_bytes());
+        assert_eq!(
+            found,
+            vec![Finding {
+                path: "new.txt".into(),
+                what: "GitHub token",
+                line: 3
+            }],
+            "a removed secret is not published; one finding per file and kind"
+        );
+        assert!(scan_diff(&b""[..]).is_empty());
+    }
+
+    /// A repository with `HEAD` carrying a tracked file that already holds a
+    /// token, a `.gitignore`, and a clean tree.
+    fn publication_repo(name: &str) -> (PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("fission-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.join(".gitignore"), "ignored.env\n.env.ignored\n").unwrap();
+        std::fs::write(dir.join("tracked.txt"), token("ghp_", 36, 'k')).unwrap();
+        std::fs::write(dir.join("notes.txt"), "plain\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        (dir, head)
+    }
+
+    #[test]
+    fn a_snapshot_with_a_secret_is_refused_unless_allowed_and_never_shows_it() {
+        let (dir, head) = publication_repo("publish");
+        let github = token("ghp_", 36, 'n');
+
+        // Clean tree: HEAD itself. A tracked secret already in HEAD is not new.
+        assert!(check_publishable(&dir, &head, &head, false).is_ok());
+        // A harmless change passes, so the refusals below are the guard's.
+        std::fs::write(dir.join("notes.txt"), "plain, edited\n").unwrap();
+        std::fs::write(dir.join("new.rs"), "fn main() {}\n").unwrap();
+        let commit = snapshot(&dir).unwrap();
+        assert!(check_publishable(&dir, &head, &commit, false).is_ok());
+
+        // Three ways to publish one by accident.
+        std::fs::write(dir.join(".env"), "A=1\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), format!("see {github}\n")).unwrap();
+        std::fs::write(dir.join("ignored.env"), "ignored by .gitignore").unwrap();
+        std::fs::write(dir.join(".env.ignored"), "ignored").unwrap();
+        let commit = snapshot(&dir).unwrap();
+        let error = check_publishable(&dir, &head, &commit, false).unwrap_err();
+        assert!(error.contains(".env: environment file"), "{error}");
+        assert!(error.contains("notes.txt:1: GitHub token"), "{error}");
+        assert!(!error.contains(&github), "the value is never printed");
+        assert!(
+            !error.contains("ignored"),
+            "ignored files are not in it: {error}"
+        );
+        assert!(
+            !error.contains("tracked.txt"),
+            "HEAD's own content is not new"
+        );
+
+        // The override publishes, and still says what it published.
+        assert!(check_publishable(&dir, &head, &commit, true).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn allow_sensitive_is_an_option_before_the_command_only() {
+        assert!(!parse(&["check"]).unwrap().allow_sensitive);
+        assert!(
+            parse(&["--allow-sensitive", "check"])
+                .unwrap()
+                .allow_sensitive
+        );
+        // After the command it is cargo's argument.
+        assert!(
+            !parse(&["check", "--allow-sensitive"])
+                .unwrap()
+                .allow_sensitive
+        );
     }
 
     #[test]
