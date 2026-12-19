@@ -6,7 +6,7 @@
 use fission_core::resources::ResourceProvider;
 use fission_knowledge::{
     FKB_SOURCE, FissionKnowledge, KnowledgeProvenance, LEGACY_TYPEDB_SOURCE, ResolvedLayout,
-    TypeResolution,
+    TypeResolution, legacy_knowledge_provenance_enabled,
 };
 use fission_loader::loader::LoadedBinary;
 use fission_signatures::typedb::{TypeDatabase, TypeDbRecord, discover_type_databases};
@@ -36,6 +36,10 @@ pub fn aggregate_records() -> impl Iterator<Item = &'static TypeDbRecord> {
         .filter(|record| matches!(record.kind.as_str(), "struct" | "union"))
 }
 
+fn legacy_knowledge_id(record: &TypeDbRecord) -> String {
+    format!("legacy-typedb:{}", record.type_id)
+}
+
 pub fn prototype_hints(record: &TypeDbRecord) -> crate::NirFunctionHints {
     use crate::NirFunctionHints;
     let mut param_names = Vec::with_capacity(record.parameters.len());
@@ -46,7 +50,7 @@ pub fn prototype_hints(record: &TypeDbRecord) -> crate::NirFunctionHints {
             param_type_names.insert(index, parameter.type_name.clone());
         }
     }
-    NirFunctionHints {
+    let mut hints = NirFunctionHints {
         param_names,
         param_type_names,
         variadic_fixed_arity: record.variadic.then_some(record.parameters.len()),
@@ -55,7 +59,31 @@ pub fn prototype_hints(record: &TypeDbRecord) -> crate::NirFunctionHints {
             .clone()
             .filter(|name| !name.trim().is_empty()),
         ..NirFunctionHints::default()
+    };
+    if legacy_knowledge_provenance_enabled() {
+        use crate::midend_core::ir::NirHintSourceTags;
+        let knowledge_id = legacy_knowledge_id(record);
+        let mut tags = NirHintSourceTags::default();
+        for (index, name) in hints.param_names.iter().enumerate() {
+            if !name.trim().is_empty() {
+                tags.param_names.insert(index, knowledge_id.clone());
+            }
+        }
+        for (index, type_name) in &hints.param_type_names {
+            if !type_name.trim().is_empty() {
+                tags.param_type_names.insert(*index, knowledge_id.clone());
+            }
+        }
+        if hints
+            .return_type_name
+            .as_deref()
+            .is_some_and(|name| !name.trim().is_empty())
+        {
+            tags.return_type_name = Some(knowledge_id);
+        }
+        hints.knowledge_sources = tags;
     }
+    hints
 }
 
 pub fn aggregate_hint(record: &TypeDbRecord) -> Option<crate::NirStructTypeHint> {
@@ -81,7 +109,7 @@ pub fn aggregate_hint(record: &TypeDbRecord) -> Option<crate::NirStructTypeHint>
         name: record.qualified_name.clone(),
         size,
         fields,
-        knowledge_id: None,
+        knowledge_id: legacy_knowledge_provenance_enabled().then(|| legacy_knowledge_id(record)),
     })
 }
 
@@ -437,6 +465,7 @@ pub enum PrototypeHintOutcome {
     Resolved {
         hints: crate::NirFunctionHints,
         source: &'static str,
+        knowledge_id: Option<String>,
         provenance: Option<KnowledgeProvenance>,
         structural_provenance: Option<KnowledgeProvenance>,
     },
@@ -462,12 +491,16 @@ impl PrototypeHintOutcome {
 
 pub fn prototype_hint_outcome(binary: &LoadedBinary, symbol: &str) -> PrototypeHintOutcome {
     match fkb_prototype_resolution(binary, symbol) {
-        KnowledgeResolution::Resolved(selected) => PrototypeHintOutcome::Resolved {
-            hints: selected.hints,
-            source: FKB_SOURCE,
-            provenance: Some(selected.provenance),
-            structural_provenance: Some(selected.structural_provenance),
-        },
+        KnowledgeResolution::Resolved(selected) => {
+            let knowledge_id = Some(selected.provenance.entity_id.clone());
+            PrototypeHintOutcome::Resolved {
+                hints: selected.hints,
+                source: FKB_SOURCE,
+                knowledge_id,
+                provenance: Some(selected.provenance),
+                structural_provenance: Some(selected.structural_provenance),
+            }
+        }
         KnowledgeResolution::Ambiguous { reason, candidates } => {
             PrototypeHintOutcome::Ambiguous { reason, candidates }
         }
@@ -478,6 +511,8 @@ pub fn prototype_hint_outcome(binary: &LoadedBinary, symbol: &str) -> PrototypeH
             Some(record) => PrototypeHintOutcome::Resolved {
                 hints: prototype_hints(record),
                 source: LEGACY_TYPEDB_SOURCE,
+                knowledge_id: legacy_knowledge_provenance_enabled()
+                    .then(|| legacy_knowledge_id(record)),
                 provenance: None,
                 structural_provenance: None,
             },

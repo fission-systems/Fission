@@ -142,6 +142,7 @@ and logged here.
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 physical tag fields, logical ST rotation and TOP/status preservation; unchanged source reproduced both pinned streams before recompilation | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-arithmetic-control-context...feat/x87-physical-stack-state) |
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 checked simple pushes and register/extended stores, deferred pending-stack-fault checks; both previous streams reproduced before modification | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-physical-stack-state...feat/x87-stack-fault-delivery) |
 | 2026-12-16 | `x86/x86`, `x86/x86-64` | x87 tag of a stored value written as `zext(!valid) * (2 - zext(zero))` instead of `2 - 2*zext(valid) - zext(zero)`: equal for every value (valid and zero exclude each other), but visibly never 3 (empty) to the decompiler's non-relational analysis; both previous streams reproduced before modification | #2301 |
+| 2026-12-17 | `Sparc/SparcV9_32`, `Sparc/SparcV9_64` | `save` spills `l2` from `l3` and `restore` reloads `l7` from `l6`'s slot, corrupting callee-saved `%l2`/`%l7` across register-window rotation | CAQP |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -516,6 +517,12 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   the `z` forms only. Not changed: `fctidu[z]`/`fctiwu[z]` (`FPRC.sinc`), whose out-of-range arithmetic is
   wrong (fission-systems/Fission#2009). Evidence: `float_varnodes::ppc_fcti_*` (emulator; the
   first fails with the upstream spec). Re-apply with `scripts/sleigh/apply_ppc_fcti_guards.py`.
+- `Sparc/SparcV9.sinc` (and the compiled `Sparc/SparcV9_{32,64}`): the `save` macro spills
+  local slot `+2` from `%l3` instead of `%l2`, and `restore` reloads `%l7` from `%l6`'s local
+  slot (`+6`) instead of its own (`+7`). A plain SPARC leaf using `save`/`ret`/`restore` therefore
+  returns with `%l2`/`%l7` changed (callee-saved ABI violation; see the emulator test
+  `sparc_window_semantics::save_and_restore_preserve_callee_saved_locals`). Re-apply with
+  `scripts/sleigh/apply_sparcv9_window_local_registers.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

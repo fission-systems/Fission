@@ -48,43 +48,87 @@ def parse(argv):
     parser.add_argument("--seed", type=int, help="u64 scalar seed (default 504)")
     parser.add_argument("--replay", action="store_true", help="prove: run Lean's leanchecker")
     args = parser.parse_args(argv)
-    run_scalar = args.command == "conformance" or (args.command == "check" and args.base is not None)
-    if args.timeout <= 0 or args.timeout > 2**31 - 1:
+    validate_options(args, parser)
+    configure_scalar(args, parser)
+    return args
+
+
+def validate_options(args, parser):
+    if not 0 < args.timeout < 2**31:
         parser.error("expected a positive timeout of at most 2147483647 seconds")
-    if args.base is not None and (not args.base or args.command not in ("check", "impact")):
-        parser.error("--base requires check or impact and a nonempty ref")
+    validate_base(args, parser)
     if args.replay and args.command != "prove":
         parser.error("--replay requires prove")
-    if args.command == "impact" and (args.evidence or args.base_report):
+
+
+def validate_base(args, parser):
+    accepts_base = args.command in ("check", "impact")
+    if args.base is not None and not all((args.base, accepts_base)):
+        parser.error("--base requires check or impact and a nonempty ref")
+    if args.command == "impact" and any((args.evidence, args.base_report)):
         parser.error("impact takes a Git base only")
-    if run_scalar:
-        if args.evidence:
-            parser.error("cannot substitute saved evidence for a requested run")
-        if args.seed is None:
-            args.seed = 504
-        if args.output is None:
-            args.output = ROOT / "target" / "formal" / f"scalar-{args.seed}"
-        if not 0 <= args.seed < 2**64:
-            parser.error("expected a u64 seed")
-    elif args.output or args.seed is not None:
-        parser.error("--output and --seed require conformance or check --base")
-    return args
+
+
+def configure_scalar(args, parser):
+    requested = args.command == "conformance" or (args.command == "check" and args.base is not None)
+    if not requested:
+        if args.output or args.seed is not None:
+            parser.error("--output and --seed require conformance or check --base")
+        return
+    scalar_defaults(args, parser)
+
+
+def scalar_defaults(args, parser):
+    if args.evidence:
+        parser.error("cannot substitute saved evidence for a requested run")
+    if args.seed is None:
+        args.seed = 504
+    if args.output is None:
+        args.output = ROOT / "target" / "formal" / f"scalar-{args.seed}"
+    if not 0 <= args.seed < 2**64:
+        parser.error("expected a u64 seed")
+
+
+TARGET_FILES = {"formal/registry/rules.tsv", "formal/registry/review.json"}
+
+
+def shared_inputs(review):
+    return {key: value for key, value in review.items() if key != "targets"}
+
+
+def changed_targets(targets, previous, current):
+    if previous.keys() != current.keys() or previous["targets"].keys() != targets.keys():
+        return set()
+    if shared_inputs(previous) != shared_inputs(current):
+        return set()
+    return {k for k in targets if previous["targets"][k] != current["targets"][k]}
 
 
 def select(targets, files, previous, current):
     """Shared sources invalidate all IDs. Narrow only a reviewed target-only change."""
     if not files:
         return set(), "no relevant changes"
-    if files <= {"formal/registry/rules.tsv", "formal/registry/review.json"}:
-        if (previous.keys() == current.keys() and previous["targets"].keys() == targets.keys()
-                and all(previous[k] == current[k] for k in current if k != "targets")):
-            changed = {k for k in targets if previous["targets"][k] != current["targets"][k]}
-            if changed:
-                for key in catalog.ordered(targets):
-                    if changed.intersection(targets[key]["dependencies"]):
-                        changed.add(key)
-                return changed, "target changes and dependent claims"
+    if files <= TARGET_FILES:
+        changed = changed_targets(targets, previous, current)
+        if changed:
+            return with_dependents(targets, changed), "target changes and dependent claims"
     return set(targets), "shared or uncertain inputs"
+
+
+def with_dependents(targets, changed):
+    for key in catalog.ordered(targets):
+        if changed.intersection(targets[key]["dependencies"]):
+            changed.add(key)
+    return changed
+
+
+def reviewed_inputs(git, base, targets, timeout):
+    previous = json.loads(git("show", base + ":formal/registry/review.json"),
+                          object_pairs_hook=catalog.unique)
+    current = catalog.read(check.LOCK)
+    if current != evidence.review(targets, evidence.inputs(timeout), current["theorems"]):
+        raise ValueError("unreviewed change")
+    return previous, current
 
 
 def impact(ref, timeout):
@@ -108,12 +152,8 @@ def impact(ref, timeout):
                         ("ls-files", "--others", "--exclude-standard", "-z")):
             files.update(filter(None, git(*command, "--", *paths).split("\0")))
         previous, current = {}, {}
-        if files and files <= {"formal/registry/rules.tsv", "formal/registry/review.json"}:
-            previous = json.loads(git("show", base + ":formal/registry/review.json"),
-                                  object_pairs_hook=catalog.unique)
-            current = catalog.read(check.LOCK)
-            if current != evidence.review(targets, evidence.inputs(timeout), current["theorems"]):
-                raise ValueError("unreviewed change")
+        if files and files <= TARGET_FILES:
+            previous, current = reviewed_inputs(git, base, targets, timeout)
         selected, reason = select(targets, files, previous, current)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as exc:
         selected = set(targets)
@@ -162,48 +202,88 @@ def audit_tests(timeout):
     return suites
 
 
+def needs_scalar(command, plan):
+    return command == "conformance" or bool(plan and plan["selected"])
+
+
 def execute(args):
     plan = None
-    if args.command == "impact" or args.base is not None:
-        plan = impact(args.base or "origin/main", args.timeout)
-        if args.command == "impact":
-            return dict(status="planned", **plan), 0
-    if args.command == "conformance" or (plan and plan["selected"]):
+    if args.command == "impact":
+        return dict(status="planned", **impact(args.base or "origin/main", args.timeout)), 0
+    if args.base is not None:
+        plan = impact(args.base, args.timeout)
+    if needs_scalar(args.command, plan):
         result = run_scalar(args.output, args.seed, args.timeout)
         if result["status"] != "pass":
-            state, code = {"error": ("tool_error", 2), "timeout": ("timeout", 3),
-                           "fail": ("failed", 1)}[result["status"]]
-            return dict(status=state, scalar=result, impact=plan,
-                        reason=result.get("error", "scalar mismatch")), code
+            return scalar_failure(result, plan)
         args.evidence = args.output
 
+    return verify(args, plan)
+
+
+def scalar_failure(result, plan):
+    state, code = {"error": ("tool_error", 2), "timeout": ("timeout", 3),
+                   "fail": ("failed", 1)}[result["status"]]
+    return dict(status=state, scalar=result, impact=plan,
+                reason=result.get("error", "scalar mismatch")), code
+
+
+def complete(metrics, require_scalar):
+    if not metrics["registered"] or not metrics["proven"]:
+        return False
+    return not require_scalar or metrics["conformance_tested"] > 0
+
+
+def verify(args, plan):
     options = argparse.Namespace(timeout=args.timeout, base=args.base_report,
                                  evidence=args.evidence, candidate=None)
     record, code = check.check(options)
     if plan is not None:
         record["impact"] = plan
-    metrics = record["metrics"]
-    if not code and (not metrics["registered"] or not metrics["proven"]
-                     or (args.evidence and not metrics["conformance_tested"])):
+    if not code and not complete(record["metrics"], args.evidence):
         record.update(status="incomplete", reason="empty required verification population")
         return record, 4
-    if not code and args.replay:
-        record["leanchecker"] = replay(args.timeout)
-    if not code and args.command == "audit":
-        record["self_tests"] = audit_tests(args.timeout)
+    if not code:
+        run_checks(args, record)
+    finish_report(args, record)
+    return record, 4 if record["status"] == "stale" else code
+
+
+def finish_report(args, record):
     if args.command == "report":
-        record["trusted_computing_base"] = TCB
-        record["toolchain"] = (FORMAL / "lean-toolchain").read_text().strip()
-        record["python"] = platform.python_version()
-        record["driver_sha256"] = catalog.fingerprint({
-            name: catalog.scalar.digest(HERE / name)
-            for name in ("formal.py", "src/formal.rs", "src/main.rs")})
+        add_provenance(record)
     if args.replay or args.command == "audit":
-        meta = evidence.inputs(args.timeout)
-        catalog.require(all(record[k] == v for k, v in meta.items()), "inputs changed during checks")
-    if record["status"] == "stale":
-        code = 4
-    return record, code
+        check_inputs(record, args.timeout)
+
+
+def check_inputs(record, timeout):
+    meta = evidence.inputs(timeout)
+    catalog.require(all(record[k] == v for k, v in meta.items()), "inputs changed during checks")
+
+
+def run_checks(args, record):
+    if args.replay:
+        record["leanchecker"] = replay(args.timeout)
+    if args.command == "audit":
+        record["self_tests"] = audit_tests(args.timeout)
+
+
+def add_provenance(record):
+    record["trusted_computing_base"] = TCB
+    record["toolchain"] = (FORMAL / "lean-toolchain").read_text().strip()
+    record["python"] = platform.python_version()
+    record["driver_sha256"] = catalog.fingerprint({
+        name: catalog.scalar.digest(HERE / name)
+        for name in ("formal.py", "src/formal.rs", "src/main.rs", "src/registry.rs")})
+
+
+def print_plan(plan, standalone):
+    print("selected", len(plan["selected"]), "full" if plan["full"] else "partial")
+    if standalone:
+        for key in plan["selected"]:
+            print(key)
+    else:
+        print(plan["reason"])
 
 
 def human(record):
@@ -214,14 +294,14 @@ def human(record):
         print("revision", record["source_revision"])
     plan = record if "selected" in record else record.get("impact")
     if plan:
-        print("selected", len(plan["selected"]), "full" if plan["full"] else "partial")
-        if plan is not record:
-            print(plan["reason"])
-        else:
-            for key in plan["selected"]:
-                print(key)
-    if "metrics" not in record:
-        return
+        print_plan(plan, plan is record)
+    if "metrics" in record:
+        print_metrics(record)
+        print_targets(record)
+        print("report_sha256", record["report_sha256"])
+
+
+def print_metrics(record):
     print(record["lean"])
     print("profile", record["profile"])
     attempt = record["conformance"]
@@ -233,13 +313,23 @@ def human(record):
     for field in ("leanchecker", "self_tests", "trusted_computing_base"):
         for value in record.get(field, []):
             print(field, value)
+
+
+def print_targets(record):
     if record["command"] == "coverage":
         for key, target in record["targets"].items():
             print(target["verification_level"], key)
-    else:
-        for key in record["missing"]["proven"]:
-            print(key, check.results_reason(record["targets"][key]))
-    print("report_sha256", record["report_sha256"])
+        return
+    for key in record["missing"]["proven"]:
+        print(key, check.results_reason(record["targets"][key]))
+
+
+def failure(error):
+    reason = f"{error} {error.output or ''}"
+    if (error.cmd[1:3] in (["env", "leanchecker"], ["-m", "unittest"])
+            or "registry/Inspect.lean" in error.cmd):
+        return dict(status="failed", reason=reason), 1
+    return dict(status="tool_error", reason=reason), 2
 
 
 def main(argv):
@@ -253,25 +343,24 @@ def main(argv):
     except subprocess.TimeoutExpired as error:
         record, code = dict(status="timeout", reason=str(error)), 3
     except subprocess.CalledProcessError as error:
-        reason = f"{error} {error.output or ''}"
-        if (error.cmd[1:3] in (["env", "leanchecker"], ["-m", "unittest"])
-                or "registry/Inspect.lean" in error.cmd):
-            record, code = dict(status="failed", reason=reason), 1
-        else:
-            record, code = dict(status="tool_error", reason=reason), 2
+        record, code = failure(error)
     except (ImportError, FileNotFoundError, PermissionError) as error:
         record, code = dict(status="tool_error", reason=str(error)), 2
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         record, code = dict(status="invalid", reason=str(error)), 2
+    emit(record, command, "--json" in argv)
+    return code
+
+
+def emit(record, command, as_json):
     record.update(schema_version=1, command=command)
     if "report_sha256" in record:
         del record["report_sha256"]
         record["report_sha256"] = catalog.fingerprint(record)
-    if "--json" in argv:
+    if as_json:
         print(json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False))
     else:
         human(record)
-    return code
 
 
 if __name__ == "__main__":

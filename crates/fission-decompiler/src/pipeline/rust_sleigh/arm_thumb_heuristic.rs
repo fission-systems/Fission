@@ -227,6 +227,7 @@ mod tests {
             direct_target: Some(0x8000250),
             references: vec![],
             pending_context_commits: vec![],
+            deferred_call_prefix: false,
         }];
         record_direct_call_targets(hash, /* caller_was_thumb */ false, &instructions);
         assert!(should_prefer_thumb_decode(0x8000250, &bytes, 0, hash));

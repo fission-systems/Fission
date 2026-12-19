@@ -42,7 +42,11 @@ class EvidenceTests(unittest.TestCase):
         self.corpus = "\n".join(reversed(rows)) + (
             "\ntotal: 1649 rewrites checked of 1649 stated; kernel 1637, bv_decide clean 0, "
             "bv_decide refused 4, neither 8, refuted 8; skipped " + json.dumps(evidence.SKIPPED))
-        self.replay = "\n".join(
+        self.replay = self.replay_log(hashes, digest)
+
+    @staticmethod
+    def replay_log(hashes, digest):
+        return "\n".join(
             [f"FVI kernel {name} {digest}" for name in sorted(evidence.KERNELS)]
             + [f"FVI replay {profile} {key} Established" for key in hashes[::68][:24]
                for profile in ("lean", "independent", "paranoid")])
