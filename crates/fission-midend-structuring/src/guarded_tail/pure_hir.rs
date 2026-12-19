@@ -14,7 +14,7 @@ use crate::cleanup::{
 use crate::guarded_tail_pure::{
     count_var_defs_stmt, count_var_reads_expr, count_var_reads_lvalue, count_var_reads_stmt,
     expr_contains_var, lvalue_contains_var, replace_var_in_expr, replace_var_in_lvalue,
-    replace_var_in_stmt, slice_defines_var, slice_reads_var,
+    replace_var_in_stmt, slice_defines_var, slice_reads_var, stmt_defines_var,
 };
 use crate::regions::{
     BlockGraphLegalityReason, BlockGraphRegionKind, BlockGraphRegionProof, EmitReadyDecision,
@@ -946,6 +946,69 @@ pub fn evaluate_condition_assumptions(
         .find_map(|assumption| condition_matches_assumption(expr, assumption))
 }
 
+/// Drop every assumption that running `stmts` can falsify.
+///
+/// An assumption is a fact about the *value* of a condition at one program
+/// point, recorded as the condition's text. It stops being a fact once a
+/// variable the text names is assigned, or, when the text reads memory, once
+/// a statement that may write memory runs. Matching later text against it
+/// without this answers about a value that no longer exists.
+fn retain_assumptions_across(assumptions: &mut Vec<ConditionAssumption>, stmts: &[PreHirStmt]) {
+    if assumptions.is_empty() {
+        return;
+    }
+    assumptions.retain(|assumption| {
+        let names = crate::guarded_tail_pure::expr_var_names(&assumption.expr);
+        let reads_memory = expr_reads_memory(&assumption.expr);
+        stmts.iter().all(|stmt| {
+            !names.iter().any(|name| stmt_defines_var(stmt, name))
+                && !(reads_memory && stmt_may_write_memory(stmt))
+        })
+    });
+}
+
+fn expr_reads_memory(expr: &PreHirExpr) -> bool {
+    match expr {
+        PreHirExpr::Var(_)
+        | PreHirExpr::AddressOfGlobal(_)
+        | PreHirExpr::AddressOfLocal(_)
+        | PreHirExpr::Const(_, _) => false,
+        PreHirExpr::Load { .. }
+        | PreHirExpr::Index { .. }
+        | PreHirExpr::FieldAccess { .. }
+        | PreHirExpr::AggregateCopy { .. }
+        | PreHirExpr::Call { .. } => true,
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. } => expr_reads_memory(expr),
+        PreHirExpr::Binary { lhs, rhs, .. } => expr_reads_memory(lhs) || expr_reads_memory(rhs),
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            expr_reads_memory(cond) || expr_reads_memory(then_expr) || expr_reads_memory(else_expr)
+        }
+    }
+}
+
+/// Whether `stmt` can change memory. Compound statements answer `true`
+/// without looking inside: the caller only asks about assumptions that read
+/// memory, which are rare, and a wrong `false` here would keep a stale fact.
+fn stmt_may_write_memory(stmt: &PreHirStmt) -> bool {
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            !matches!(lhs, PreHirLValue::Var(_)) || expr_reads_memory(rhs)
+        }
+        PreHirStmt::Label(_) | PreHirStmt::Goto(_) | PreHirStmt::Break | PreHirStmt::Continue => {
+            false
+        }
+        PreHirStmt::Return(_, _) => false,
+        _ => true,
+    }
+}
+
 pub fn expr_is_pure_value(expr: &PreHirExpr) -> bool {
     match expr {
         PreHirExpr::Var(_)
@@ -1675,9 +1738,14 @@ pub fn rewrite_guarded_tail_sequence(
 fn rewrite_sequence_budgeted(
     stmts: &[PreHirStmt],
     join_label: &str,
-    assumptions: &[ConditionAssumption],
+    incoming_assumptions: &[ConditionAssumption],
     budget: &mut RewriteBudget,
 ) -> GuardedTailRewriteResult {
+    // What is known about a condition holds only until something it reads is
+    // written. `if (v == 0) goto J; v = f(); if (v != 0) ...` tests two
+    // different values of `v`: the second test must stay, whatever the first
+    // one said.
+    let mut assumptions: Vec<ConditionAssumption> = incoming_assumptions.to_vec();
     let mut out = Vec::with_capacity(stmts.len());
     let mut idx = 0usize;
     // Some path through `out` jumped to the join, and the rest did not.
@@ -1732,7 +1800,7 @@ fn rewrite_sequence_budgeted(
                     // which is false on the path that reaches it.
                     let skipped = &stmts[idx + 1..label_pos];
                     let rest = &stmts[label_pos + 1..];
-                    let mut skipped_assumptions = assumptions.to_vec();
+                    let mut skipped_assumptions = assumptions.clone();
                     skipped_assumptions.push(ConditionAssumption {
                         expr: cond.clone(),
                         value: !branch_when_true,
@@ -1771,6 +1839,7 @@ fn rewrite_sequence_budgeted(
                         {
                             out.push(PreHirStmt::Label(branch_label));
                         }
+                        retain_assumptions_across(&mut assumptions, &stmts[idx..label_pos]);
                         idx = label_pos + 1;
                         continue;
                     }
@@ -1784,7 +1853,7 @@ fn rewrite_sequence_budgeted(
                     if !budget.charge(crate::stmt_dag::expanded_stmt_count(rest)) {
                         break;
                     }
-                    let mut target_assumptions = assumptions.to_vec();
+                    let mut target_assumptions = assumptions.clone();
                     target_assumptions.push(ConditionAssumption {
                         expr: cond.clone(),
                         value: branch_when_true,
@@ -1834,8 +1903,8 @@ fn rewrite_sequence_budgeted(
                     };
                 }
 
-                if let Some(value) = evaluate_condition_assumptions(cond, assumptions) {
-                    let mut next_assumptions = assumptions.to_vec();
+                if let Some(value) = evaluate_condition_assumptions(cond, &assumptions) {
+                    let mut next_assumptions = assumptions.clone();
                     next_assumptions.push(ConditionAssumption {
                         expr: cond.clone(),
                         value,
@@ -1859,18 +1928,19 @@ fn rewrite_sequence_budgeted(
                         }
                         exits_on_some_paths = true;
                     }
+                    retain_assumptions_across(&mut assumptions, &stmts[idx..idx + 1]);
                     idx += 1;
                     continue;
                 }
 
-                let mut then_assumptions = assumptions.to_vec();
+                let mut then_assumptions = assumptions.clone();
                 then_assumptions.push(ConditionAssumption {
                     expr: cond.clone(),
                     value: true,
                 });
                 let then_rewritten =
                     rewrite_sequence_budgeted(then_body, join_label, &then_assumptions, budget);
-                let mut else_assumptions = assumptions.to_vec();
+                let mut else_assumptions = assumptions.clone();
                 else_assumptions.push(ConditionAssumption {
                     expr: cond.clone(),
                     value: false,
@@ -1879,10 +1949,13 @@ fn rewrite_sequence_budgeted(
                     rewrite_sequence_budgeted(else_body, join_label, &else_assumptions, budget);
 
                 if then_rewritten.exits_to_join || else_rewritten.exits_to_join {
+                    // The arms may have written what an assumption reads.
+                    let mut rest_assumptions = assumptions.clone();
+                    retain_assumptions_across(&mut rest_assumptions, &stmts[idx..idx + 1]);
                     let rest = rewrite_sequence_budgeted(
                         &stmts[idx + 1..],
                         join_label,
-                        assumptions,
+                        &rest_assumptions,
                         budget,
                     );
                     if then_rewritten.exits_to_join && else_rewritten.exits_to_join {
@@ -1959,7 +2032,7 @@ fn rewrite_sequence_budgeted(
                 out.push(PreHirStmt::Goto(target.clone()));
             }
             PreHirStmt::Block(inner) => {
-                let rewritten = rewrite_sequence_budgeted(inner, join_label, assumptions, budget);
+                let rewritten = rewrite_sequence_budgeted(inner, join_label, &assumptions, budget);
                 out.push(PreHirStmt::Block(std::rc::Rc::new(rewritten.stmts)));
                 if rewritten.exits_to_join {
                     return GuardedTailRewriteResult {
@@ -1979,6 +2052,7 @@ fn rewrite_sequence_budgeted(
             }
             stmt => out.push(stmt.clone()),
         }
+        retain_assumptions_across(&mut assumptions, &stmts[idx..idx + 1]);
         idx += 1;
     }
 
@@ -4486,6 +4560,143 @@ mod terminal_tail_exit_tests {
         assert_eq!(
             resolve_terminal_tail_exit_stmt(&body, "L"),
             Some(ret(var("x")))
+        );
+    }
+}
+
+#[cfg(test)]
+mod stale_assumption_tests {
+    use super::*;
+    use fission_midend_core::ir::NirType;
+
+    fn ty() -> NirType {
+        NirType::Int {
+            bits: 64,
+            signed: false,
+        }
+    }
+
+    fn var(name: &str) -> PreHirExpr {
+        PreHirExpr::Var(name.to_string())
+    }
+
+    fn is_zero(name: &str) -> PreHirExpr {
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Eq,
+            lhs: Box::new(var(name)),
+            rhs: Box::new(PreHirExpr::Const(0, ty())),
+            ty: ty(),
+        }
+    }
+
+    fn call(target: &str) -> PreHirExpr {
+        PreHirExpr::Call {
+            origin: None,
+            target: target.to_string(),
+            args: Vec::new(),
+            ty: ty(),
+        }
+    }
+
+    fn assign_var(name: &str, rhs: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var(name.to_string()),
+            rhs,
+        }
+    }
+
+    fn ret(expr: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::Return(Some(expr), Default::default())
+    }
+
+    fn goto_if(cond: PreHirExpr, label: &str) -> PreHirStmt {
+        PreHirStmt::If {
+            cond,
+            then_body: std::rc::Rc::new(vec![PreHirStmt::Goto(label.to_string())]),
+            else_body: std::rc::Rc::new(Vec::new()),
+            origin: Default::default(),
+        }
+    }
+
+    fn guard(cond: PreHirExpr, body: Vec<PreHirStmt>) -> PreHirStmt {
+        PreHirStmt::If {
+            cond,
+            then_body: std::rc::Rc::new(body),
+            else_body: std::rc::Rc::new(Vec::new()),
+            origin: Default::default(),
+        }
+    }
+
+    fn count_ifs(stmts: &[PreHirStmt]) -> usize {
+        stmts
+            .iter()
+            .map(|stmt| match stmt {
+                PreHirStmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => 1 + count_ifs(then_body) + count_ifs(else_body),
+                PreHirStmt::Block(body) => count_ifs(body),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// `if (v == 0) goto L; v = f(); if (!(v == 0)) return v; L: ...`
+    ///
+    /// The second test reads the `v` that `f()` returned, not the one the
+    /// first test saw, so what the first test fell through on says nothing
+    /// about it. Folding it away runs `return v` even when `f()` returned 0.
+    #[test]
+    fn a_test_after_its_variable_is_reassigned_is_not_folded_by_an_earlier_test() {
+        let stmts = vec![
+            goto_if(is_zero("v"), "L"),
+            assign_var("v", call("f")),
+            guard(
+                PreHirExpr::Unary {
+                    op: PreHirUnaryOp::Not,
+                    expr: Box::new(is_zero("v")),
+                    ty: ty(),
+                },
+                vec![ret(var("v"))],
+            ),
+            PreHirStmt::Label("L".to_string()),
+            ret(PreHirExpr::Const(0, ty())),
+        ];
+        let rewritten = rewrite_guarded_tail_sequence(&stmts, "J", &[]);
+        assert_eq!(
+            count_ifs(&rewritten.stmts),
+            2,
+            "the second test must survive: {:?}",
+            rewritten.stmts
+        );
+    }
+
+    /// The same shape with no write between the two tests: the second test
+    /// restates the first and is decided by it.
+    #[test]
+    fn a_test_that_restates_an_earlier_one_with_nothing_written_between_is_folded() {
+        let stmts = vec![
+            goto_if(is_zero("v"), "L"),
+            assign_var("w", call("f")),
+            guard(
+                PreHirExpr::Unary {
+                    op: PreHirUnaryOp::Not,
+                    expr: Box::new(is_zero("v")),
+                    ty: ty(),
+                },
+                vec![ret(var("w"))],
+            ),
+            PreHirStmt::Label("L".to_string()),
+            ret(PreHirExpr::Const(0, ty())),
+        ];
+        let rewritten = rewrite_guarded_tail_sequence(&stmts, "J", &[]);
+        assert_eq!(
+            count_ifs(&rewritten.stmts),
+            1,
+            "only the first test remains: {:?}",
+            rewritten.stmts
         );
     }
 }

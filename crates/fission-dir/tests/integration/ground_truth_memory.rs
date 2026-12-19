@@ -341,6 +341,28 @@ fn an_arm_that_reaches_the_join_does_not_run_into_its_own_exit_block() {
     );
 }
 
+/// A lookup that tests a value it reassigns between two tests
+/// (`fixtures/reassigned_guard_fixture.c`): `if (x) { d = getdata(x); if (d)
+/// return tocall(d); } return 0;`. Both tests are a jump on the return
+/// register to one block that returns 0, and `getdata` writes that register
+/// between them. Guarded-tail promotion took the first test's outcome for the
+/// second, dropped the test of `d`, and the tree called `tocall` on the
+/// runs where the machine returned 0.
+#[test]
+fn a_test_of_a_reassigned_value_is_not_decided_by_the_test_before_the_write() {
+    let report = check_in("reassigned_guard_fixture.so", "seek_id");
+    assert!(
+        !matches!(report.outcome, VerifyOutcome::Diverged(_)),
+        "seek_id: {:?}",
+        report.outcome
+    );
+    assert!(
+        report.denominators.checked_runs > 0,
+        "{:?}",
+        report.denominators
+    );
+}
+
 /// An `-O0` frame (`fixtures/ground_truth_fixture_o0.c`): the buffer passed
 /// to a call lives in the whole-frame backing, counted from the steady-state
 /// stack pointer, while the frame pointer is the base the scalar slots are
