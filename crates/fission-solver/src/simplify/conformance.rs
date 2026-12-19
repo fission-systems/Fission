@@ -1,57 +1,52 @@
 //! Test-only bridge to the structural matcher. The wire format carries
 //! inputs only. Expected results and bindings stay in the independent runner.
-use super::{rewrite_dag_op_existing, simplify_expr, DagOp, ExprDag, Rewrite, Sort};
+use super::{rewrite_dag_op_existing, simplify_expr, DagNodeId, DagOp, ExprDag, Rewrite, Sort};
 use crate::ast::SymExpr;
 use std::io::{BufRead, Write};
 
-fn observe(line: &str) -> String {
-    let fields: Vec<_> = line.split_ascii_whitespace().collect();
-    let [id, op, wa, wb, left, right] = fields.as_slice() else {
-        panic!("malformed conformance vector");
+fn leaf(dag: &mut ExprDag, token: &str, size: u32) -> (DagNodeId, SymExpr) {
+    let sort = Sort::BitVector(size);
+    let (node, expr) = match token {
+        "x" | "y" => {
+            let expr = SymExpr::new_var(token, size);
+            let SymExpr::Var { id, name, .. } = &expr else {
+                unreachable!()
+            };
+            (
+                DagOp::Var {
+                    id: *id,
+                    name: name.clone(),
+                    sort: sort.clone(),
+                },
+                expr,
+            )
+        }
+        _ => {
+            let val = token.parse().expect("u64 payload");
+            (DagOp::Const { val, size }, SymExpr::Const { val, size })
+        }
     };
-    let mut dag = ExprDag::new();
-    let mut leaf = |token: &str, size: u32| {
-        let sort = Sort::BitVector(size);
-        let (node, expr) = match token {
-            "x" | "y" => {
-                let expr = SymExpr::new_var(token, size);
-                let SymExpr::Var { id, name, .. } = &expr else {
-                    unreachable!()
-                };
-                (
-                    DagOp::Var {
-                        id: *id,
-                        name: name.clone(),
-                        sort: sort.clone(),
-                    },
-                    expr,
-                )
-            }
-            _ => {
-                let val = token.parse().expect("u64 payload");
-                (DagOp::Const { val, size }, SymExpr::Const { val, size })
-            }
-        };
-        (dag.insert(node, sort, true).expect("leaf"), expr)
-    };
+    (dag.insert(node, sort, true).expect("leaf"), expr)
+}
 
-    let (a, x) = leaf(left, wa.parse().expect("left width"));
-    let (b, y) = if left == right && wa == wb {
-        (a, x.clone())
-    } else {
-        leaf(right, wb.parse().expect("right width"))
-    };
+fn operation(
+    op: &str,
+    left: &(DagNodeId, SymExpr),
+    right: &(DagNodeId, SymExpr),
+) -> (DagOp, SymExpr) {
+    let (a, x) = left;
+    let (b, y) = right;
     // Avoid folding constructors. Test both the raw recipe and the
     // materialized public result so another analysis cannot hide a miss.
     macro_rules! pair {
         ($variant:ident) => {
             (
-                DagOp::$variant(a, b),
+                DagOp::$variant(*a, *b),
                 SymExpr::$variant(Box::new(x.clone()), Box::new(y.clone())),
             )
         };
     }
-    let (node, raw) = match *op {
+    match op {
         "add" | "budget_add" => pair!(Add),
         "sub" => pair!(Sub),
         "xor" => pair!(Xor),
@@ -69,24 +64,54 @@ fn observe(line: &str) -> String {
         "sle" => pair!(Sle),
         "sgt" => pair!(Sgt),
         _ => panic!("unknown operation {op}"),
-    };
-    if *op == "budget_add" {
-        use crate::aig::{
-            clone_sym_expr_iterative, AigManager, LoweringBudget, LoweringBudgetKind,
-        };
+    }
+}
 
-        let mut manager = AigManager::new();
-        manager.set_lowering_budget(LoweringBudget {
-            max_unique_nodes: 0,
-            ..LoweringBudget::default()
-        });
-        assert!(matches!(
-            manager.intern_simplified_root(&raw),
-            Err(LoweringBudgetKind::UniqueNodes { limit: 0 })
-        ));
-        assert_eq!(clone_sym_expr_iterative(&raw), raw);
+fn check_budget_fallback(raw: &SymExpr) {
+    use crate::aig::{clone_sym_expr_iterative, AigManager, LoweringBudget, LoweringBudgetKind};
+
+    let mut manager = AigManager::new();
+    manager.set_lowering_budget(LoweringBudget {
+        max_unique_nodes: 0,
+        ..LoweringBudget::default()
+    });
+    assert!(matches!(
+        manager.intern_simplified_root(raw),
+        Err(LoweringBudgetKind::UniqueNodes { limit: 0 })
+    ));
+    assert_eq!(clone_sym_expr_iterative(raw), *raw);
+}
+
+type Leaf = (DagNodeId, SymExpr);
+
+fn operands(
+    dag: &mut ExprDag,
+    (left, wa): (&str, &str),
+    (right, wb): (&str, &str),
+) -> (Leaf, Leaf) {
+    let lhs = leaf(dag, left, wa.parse().expect("left width"));
+    let rhs = if left == right && wa == wb {
+        lhs.clone()
+    } else {
+        leaf(dag, right, wb.parse().expect("right width"))
+    };
+    (lhs, rhs)
+}
+
+fn observe(line: &str) -> String {
+    let fields: Vec<_> = line.split_ascii_whitespace().collect();
+    let [id, op, wa, wb, left, right] = fields.as_slice() else {
+        panic!("malformed conformance vector");
+    };
+    let mut dag = ExprDag::new();
+    let (lhs, rhs) = operands(&mut dag, (left, wa), (right, wb));
+    let (node, raw) = operation(op, &lhs, &rhs);
+    if *op == "budget_add" {
+        check_budget_fallback(&raw);
         return format!("{id} pass.intern_failure original {wa} 0");
     }
+    let (a, x) = lhs;
+    let (b, y) = rhs;
     let Some(hit) = rewrite_dag_op_existing(&dag, &node) else {
         return format!("{id} - miss 0 0");
     };

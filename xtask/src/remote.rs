@@ -62,6 +62,9 @@ impl Options {
                     }
                     artifacts.push(path.clone());
                 }
+                "-h" | "--help" | "help" => {
+                    return Err("use cargo xtask help remote for wrapper help".into());
+                }
                 "--keep" => keep = true,
                 "--" => {
                     cargo.extend(rest.by_ref().cloned());
@@ -388,6 +391,9 @@ mod tests {
     #[test]
     fn bad_input_is_refused() {
         assert!(parse(&[]).is_err());
+        assert!(parse(&["--help"]).is_err());
+        assert!(parse(&["--os", "linux", "--help"]).is_err());
+        assert!(parse(&["--keep", "-h"]).is_err());
         assert!(parse(&["--os", "solaris", "check"]).is_err());
         assert!(parse(&["--artifact", "/etc/passwd", "check"]).is_err());
         assert!(parse(&["--artifact", "../x", "check"]).is_err());
