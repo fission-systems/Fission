@@ -312,6 +312,27 @@ fn a_conditional_jump_to_a_plt_stub_keeps_its_condition() {
     );
 }
 
+/// Two arms, each leaving through an exit block of its own (`return cold()`),
+/// and one `return 7` join between the first arm and its exit
+/// (`fixtures/shared_join_fixture.s`). The jump from the first arm to the join
+/// was printed as "fall off the end of the arm", and the first arm's exit block
+/// follows the join in layout order, so the tree ran into it: `first_call()`
+/// was followed by `return cold_one()` where the machine returns 7.
+#[test]
+fn an_arm_that_reaches_the_join_does_not_run_into_its_own_exit_block() {
+    let report = check_in("shared_join_fixture.so", "pick");
+    assert!(
+        !matches!(report.outcome, VerifyOutcome::Diverged(_)),
+        "pick: {:?}",
+        report.outcome
+    );
+    assert!(
+        report.denominators.checked_runs > 0,
+        "{:?}",
+        report.denominators
+    );
+}
+
 /// An `-O0` frame (`fixtures/ground_truth_fixture_o0.c`): the buffer passed
 /// to a call lives in the whole-frame backing, counted from the steady-state
 /// stack pointer, while the frame pointer is the base the scalar slots are
