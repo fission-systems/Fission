@@ -91,6 +91,7 @@ impl Profile {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
+    pub plan_only: bool,
     pub fast: bool,
     pub full: bool,
     pub profile: Profile,
@@ -100,6 +101,7 @@ pub struct Options {
 impl Options {
     pub fn parse(args: &[String]) -> Result<Options, String> {
         let mut options = Options {
+            plan_only: false,
             fast: false,
             full: false,
             profile: Profile::Debug,
@@ -109,6 +111,7 @@ impl Options {
         let mut iter = args.iter();
         while let Some(arg) = iter.next() {
             match arg.as_str() {
+                "--plan" => options.plan_only = true,
                 "--fast" => options.fast = true,
                 "--full" => options.full = true,
                 "--debug" | "--release" => {
@@ -789,7 +792,7 @@ struct Outcome {
     note: String,
 }
 
-fn repo_root() -> Result<PathBuf, String> {
+pub(crate) fn repo_root() -> Result<PathBuf, String> {
     let top = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .output()
@@ -831,6 +834,9 @@ fn run_inner(options: &Options) -> Result<bool, String> {
         (merge_base, paths, "pull_request")
     };
     if paths.is_empty() {
+        if options.plan_only {
+            println!("PLAN ONLY: no checks executed; this is not validation.");
+        }
         println!(
             "preflight: no commits on HEAD since {} ({}); nothing to check. \
              Commit first, or pass --full.",
@@ -876,6 +882,21 @@ fn run_inner(options: &Options) -> Result<bool, String> {
         );
     }
 
+    if options.plan_only {
+        println!("PLAN ONLY: no checks executed; this is not validation.");
+        for (i, check) in checks.iter().enumerate() {
+            println!(
+                "[{}/{}] {}: {}",
+                i + 1,
+                checks.len(),
+                check.name,
+                check.display()
+            );
+        }
+        report_skipped(options, &selection);
+        return Ok(true);
+    }
+
     let mut outcomes = Vec::new();
     for (i, check) in checks.iter().enumerate() {
         println!(
@@ -904,6 +925,11 @@ fn run_inner(options: &Options) -> Result<bool, String> {
     }
 
     print!("{}", summary(&checks, &outcomes));
+    report_skipped(options, &selection);
+    Ok(all_passed(&checks, &outcomes))
+}
+
+fn report_skipped(options: &Options, selection: &Selection) {
     let skipped: Vec<&str> = NOT_LOCAL
         .iter()
         .filter(|(flag, _)| selection.job(flag))
@@ -918,7 +944,6 @@ fn run_inner(options: &Options) -> Result<bool, String> {
     if options.fast && selection.job("run_tests") {
         println!("--fast: nextest, doctests and feature suites skipped.");
     }
-    Ok(all_passed(&checks, &outcomes))
 }
 
 /// The exit status: every check that CI also runs passed.
@@ -1009,7 +1034,8 @@ mod tests {
         let o = options();
         assert_eq!(o.profile, Profile::Debug);
         assert_eq!(o.base, "origin/main");
-        assert!(!o.fast && !o.full);
+        assert!(!o.fast && !o.full && !o.plan_only);
+        assert!(Options::parse(&["--plan".into()]).unwrap().plan_only);
         let o = Options::parse(&["--release".into(), "--base".into(), "HEAD~1".into()]).unwrap();
         assert_eq!(o.profile, Profile::Release);
         assert_eq!(o.base, "HEAD~1");

@@ -109,7 +109,8 @@ impl<'a> PreviewBuilder<'a> {
         target_vn: &Varnode,
         succ_addrs: &[u64],
     ) {
-        let guessed_target = branch_target_address(target_vn)
+        let guessed_target = self
+            .branch_target_address(target_vn)
             .map(|v| format!("0x{v:x}"))
             .unwrap_or_else(|| "<none>".to_string());
         let target_fmt = self.format_varnode(target_vn);

@@ -234,6 +234,12 @@ pub struct DecodedInstruction {
     /// decoding the instruction at `target_address`.
     #[serde(default)]
     pub pending_context_commits: Vec<(u64, u32, u32, u32)>,
+    /// A `CALL` op this instruction emits executes only part-way through its
+    /// p-code (parallel packet, named flow section, ...): earlier ops of the
+    /// same instruction are real work that must run before a call stub
+    /// intercepts the transfer.
+    #[serde(default)]
+    pub deferred_call_prefix: bool,
 }
 
 impl DecodedInstruction {

@@ -107,6 +107,7 @@ fn call_with_rip_reference() -> DecodedInstruction {
             operand_index: 0,
         }],
         pending_context_commits: Vec::new(),
+        deferred_call_prefix: false,
     }
 }
 
@@ -126,6 +127,7 @@ fn jmp_with_rip_reference_flow_none() -> DecodedInstruction {
             operand_index: 0,
         }],
         pending_context_commits: Vec::new(),
+        deferred_call_prefix: false,
     }
 }
 

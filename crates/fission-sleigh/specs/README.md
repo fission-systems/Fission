@@ -144,6 +144,7 @@ and logged here.
 | 2026-12-16 | `x86/x86`, `x86/x86-64` | x87 tag of a stored value written as `zext(!valid) * (2 - zext(zero))` instead of `2 - 2*zext(valid) - zext(zero)`: equal for every value (valid and zero exclude each other), but visibly never 3 (empty) to the decompiler's non-relational analysis; both previous streams reproduced before modification | #2301 |
 | 2026-12-16 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | AArch64 vector/FP fixes for BIF/BIT/BSL 64-bit zeroing, SABD `.4S` lane 2, FMOV half immediate and GPR↔H bit moves, FCVTXN round-to-odd, FJCVTZS NZCV, BFCVT/BFCVTN/BFCVTN2 BFloat16, and RMIF flag preservation (#1793, #1796–#1800, #1871); control: unchanged source reproduced all three pinned AARCH64 digests first | #2568 |
 | 2026-12-16 | `x86/x86`, `x86/x86-64` | VEX.128 scalar FP arithmetic (`VADDSD`/`VADDSS`/`VMULSD`/`VMULSS`/`VSUBSD`/`VSUBSS`) now keeps SRC1 bits 127:64 (SD) / 127:32 (SS) per SDM Vol. 2A instead of zeroing them through a scalar `zext` (#1807); control: unchanged source reproduced both pinned x86 digests first | #2568 |
+| 2026-12-17 | `Sparc/SparcV9_32`, `Sparc/SparcV9_64` | `save` spills `l2` from `l3` and `restore` reloads `l7` from `l6`'s slot, corrupting callee-saved `%l2`/`%l7` across register-window rotation | CAQP |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -540,6 +541,12 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   the `z` forms only. Not changed: `fctidu[z]`/`fctiwu[z]` (`FPRC.sinc`), whose out-of-range arithmetic is
   wrong (fission-systems/Fission#2009). Evidence: `float_varnodes::ppc_fcti_*` (emulator; the
   first fails with the upstream spec). Re-apply with `scripts/sleigh/apply_ppc_fcti_guards.py`.
+- `Sparc/SparcV9.sinc` (and the compiled `Sparc/SparcV9_{32,64}`): the `save` macro spills
+  local slot `+2` from `%l3` instead of `%l2`, and `restore` reloads `%l7` from `%l6`'s local
+  slot (`+6`) instead of its own (`+7`). A plain SPARC leaf using `save`/`ret`/`restore` therefore
+  returns with `%l2`/`%l7` changed (callee-saved ABI violation; see the emulator test
+  `sparc_window_semantics::save_and_restore_preserve_callee_saved_locals`). Re-apply with
+  `scripts/sleigh/apply_sparcv9_window_local_registers.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

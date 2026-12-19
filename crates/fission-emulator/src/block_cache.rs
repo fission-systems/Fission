@@ -12,47 +12,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::interp::PreparedBlock;
 
-/// A cached translation's identity: entry PC and the decode context it was
-/// decoded under.
-///
-/// The same bytes at one address can decode to different instructions under a
-/// different SLEIGH context -- ARM/Thumb interworking, a Thumb IT block's
-/// `condit`, Blackfin hardware-loop `lpend` -- so the address alone is not a
-/// key. `None` is the common no-context case (x86, AArch64); a context whose
-/// mask is empty is the same as `None`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct BlockKey {
-    pub pc: u64,
-    pub context: Option<fission_sleigh::runtime::PackedContextOverride>,
-}
-
-impl BlockKey {
-    pub fn new(pc: u64, context: Option<fission_sleigh::runtime::PackedContextOverride>) -> Self {
-        Self {
-            pc,
-            context: context.filter(|c| !c.mask().is_zero()),
-        }
-    }
-}
-
-impl std::hash::Hash for BlockKey {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        state.write_u64(self.pc);
-        match self.context {
-            None => state.write_u8(0),
-            Some(context) => {
-                state.write_u8(1);
-                for &word in context.context().words() {
-                    state.write_u32(word);
-                }
-                for &word in context.mask().words() {
-                    state.write_u32(word);
-                }
-            }
-        }
-    }
-}
-
 /// Bound the number of retained translations even when every guest PC is new.
 /// A block is only a decoded copy: evicting it never changes guest state.
 const MAX_CACHED_BLOCKS: usize = 8192;
@@ -89,17 +48,14 @@ type HashMap<K, V> = PcHashMap<K, V>;
 /// made once per block, where a `BTreeSet` walk showed up in profiles.
 pub type PcHashSet = std::collections::HashSet<u64, std::hash::BuildHasherDefault<PcHasher>>;
 
-/// Guest PC and decode context → decoded block, with page → blocks for
-/// invalidation.
+/// Guest PC → decoded block, with page → blocks for invalidation.
 #[derive(Default)]
 pub struct BlockCache {
-    blocks: HashMap<BlockKey, (Arc<PreparedBlock>, Vec<u64>)>,
-    /// Entry PC → the keys cached for it (one per decode context).
-    by_pc: HashMap<u64, Vec<BlockKey>>,
+    blocks: HashMap<u64, (Arc<PreparedBlock>, Vec<u64>)>,
     /// Page base → entry PCs of the blocks with an instruction on that page.
     page_to_blocks: HashMap<u64, Vec<u64>>,
     /// Revision metadata for cached blocks, cleared with them.
-    block_revisions: HashMap<BlockKey, crate::observe::CodeRevisionId>,
+    block_revisions: HashMap<u64, crate::observe::CodeRevisionId>,
     /// Monotonic mapping/invalidation epoch, bumped on every invalidation.
     epoch: AtomicU64,
     /// Pages [`Self::invalidate_page`] was called for since the last
@@ -127,64 +83,35 @@ impl BlockCache {
         self.epoch.load(Ordering::Acquire)
     }
 
-    pub fn set_block_revision(
-        &mut self,
-        pc: u64,
-        context: Option<fission_sleigh::runtime::PackedContextOverride>,
-        revision: crate::observe::CodeRevisionId,
-    ) {
-        self.block_revisions
-            .insert(BlockKey::new(pc, context), revision);
+    pub fn set_block_revision(&mut self, pc: u64, revision: crate::observe::CodeRevisionId) {
+        self.block_revisions.insert(pc, revision);
     }
 
-    pub fn block_revision(
-        &self,
-        pc: u64,
-        context: Option<fission_sleigh::runtime::PackedContextOverride>,
-    ) -> Option<crate::observe::CodeRevisionId> {
-        self.block_revisions
-            .get(&BlockKey::new(pc, context))
-            .copied()
+    pub fn block_revision(&self, pc: u64) -> Option<crate::observe::CodeRevisionId> {
+        self.block_revisions.get(&pc).copied()
     }
 
-    /// The decoded block entered at `pc` under `context`, if one is cached.
-    pub fn lookup(
-        &self,
-        pc: u64,
-        context: Option<fission_sleigh::runtime::PackedContextOverride>,
-    ) -> Option<Arc<PreparedBlock>> {
-        self.blocks
-            .get(&BlockKey::new(pc, context))
-            .map(|(block, _)| block.clone())
+    /// The decoded block entered at `pc`, if one is cached.
+    pub fn lookup(&self, pc: u64) -> Option<Arc<PreparedBlock>> {
+        self.blocks.get(&pc).map(|(block, _)| block.clone())
     }
 
-    /// Whether a block is cached at `pc` under any context.
+    /// Whether a block is cached at `pc`.
     pub fn contains(&self, pc: u64) -> bool {
-        self.by_pc.contains_key(&pc)
+        self.blocks.contains_key(&pc)
     }
 
-    /// Cache a decoded block under its entry PC and decode context.
-    pub fn insert(
-        &mut self,
-        pc: u64,
-        context: Option<fission_sleigh::runtime::PackedContextOverride>,
-        block: Arc<PreparedBlock>,
-    ) {
-        let key = BlockKey::new(pc, context);
-        if self.blocks.len() >= MAX_CACHED_BLOCKS && !self.blocks.contains_key(&key) {
+    /// Cache a decoded block under its entry PC.
+    pub fn insert(&mut self, pc: u64, block: Arc<PreparedBlock>) {
+        if self.blocks.len() >= MAX_CACHED_BLOCKS && !self.blocks.contains_key(&pc) {
             // Amortize maintenance by dropping translations in a batch.
             // Unlike invalidation, this does not change the code or mapping
             // epoch. Keep written-page history: a block decoded after this
             // eviction can still be stale when the original image is restored.
             self.blocks.clear();
-            self.by_pc.clear();
             self.page_to_blocks.clear();
             self.block_revisions.clear();
             self.new_pages.clear();
-        }
-        let entry = self.by_pc.entry(pc).or_default();
-        if !entry.contains(&key) {
-            entry.push(key);
         }
         let mut pages: Vec<u64> = Vec::new();
         for insn in &block.insns {
@@ -205,7 +132,7 @@ impl BlockCache {
                 list.push(pc);
             }
         }
-        self.blocks.insert(key, (block, pages));
+        self.blocks.insert(pc, (block, pages));
     }
 
     /// Whether any cached block has an instruction on `page`.
@@ -275,22 +202,17 @@ impl BlockCache {
             return;
         };
         for pc in pcs {
-            let keys = self.by_pc.remove(&pc).unwrap_or_default();
-            for key in keys {
-                self.block_revisions.remove(&key);
-                if let Some((_, pages)) = self.blocks.remove(&key) {
-                    for page in pages.iter().filter(|p| **p != page_addr) {
-                        if let Some(list) = self.page_to_blocks.get_mut(page) {
-                            list.retain(|x| *x != pc);
-                            if list.is_empty() {
-                                self.page_to_blocks.remove(page);
-                            }
+            self.block_revisions.remove(&pc);
+            if let Some((_, pages)) = self.blocks.remove(&pc) {
+                for page in pages.iter().filter(|p| **p != page_addr) {
+                    if let Some(list) = self.page_to_blocks.get_mut(page) {
+                        list.retain(|x| *x != pc);
+                        if list.is_empty() {
+                            self.page_to_blocks.remove(page);
                         }
                     }
-                    tracing::debug!(
-                        "block cache: dropped the block at 0x{pc:X} (code page written)"
-                    );
                 }
+                tracing::debug!("block cache: dropped the block at 0x{pc:X} (code page written)");
             }
         }
     }
@@ -337,7 +259,6 @@ impl BlockCache {
         self.epoch.fetch_add(1, Ordering::AcqRel);
         let dropped = self.blocks.len();
         self.blocks.clear();
-        self.by_pc.clear();
         self.page_to_blocks.clear();
         self.block_revisions.clear();
         self.written_pages.clear();
@@ -387,19 +308,19 @@ mod tests {
         let epoch = cache.epoch();
         for index in 0..MAX_CACHED_BLOCKS {
             let pc = 0x10000 + index as u64 * 0x1000;
-            cache.insert(pc, None, block_at(pc, 2));
+            cache.insert(pc, block_at(pc, 2));
         }
         assert_eq!(cache.len(), MAX_CACHED_BLOCKS);
-        cache.insert(written, None, block_at(written, 2));
+        cache.insert(written, block_at(written, 2));
         assert_eq!(cache.len(), 1);
         assert_eq!(cache.epoch(), epoch);
-        assert!(cache.lookup(0x10000, None).is_none());
+        assert!(cache.lookup(0x10000).is_none());
         assert!(!cache.has_page(0x10000));
-        assert!(cache.lookup(written, None).is_some());
+        assert!(cache.lookup(written).is_some());
 
         // The earlier guest write is still tracked after capacity eviction.
         assert_eq!(cache.drop_blocks_for_restore(|_| true), 1);
-        assert!(cache.lookup(written, None).is_none());
+        assert!(cache.lookup(written).is_none());
         assert!(cache.is_empty());
     }
 
@@ -407,28 +328,22 @@ mod tests {
     fn a_write_to_any_page_of_a_block_drops_it() {
         let mut cache = BlockCache::new();
         // An instruction straddling two pages.
-        cache.insert(0x1FFE, None, block_at(0x1FFE, 4));
-        cache.insert(0x3000, None, block_at(0x3000, 2));
+        cache.insert(0x1FFE, block_at(0x1FFE, 4));
+        cache.insert(0x3000, block_at(0x3000, 2));
         assert_eq!(cache.len(), 2);
         cache.invalidate_range(0x2000, 1);
-        assert!(cache.lookup(0x1FFE, None).is_none());
+        assert!(cache.lookup(0x1FFE).is_none());
         assert!(
             !cache.has_page(0x1000),
             "the block's other page is forgotten"
         );
-        assert!(cache.lookup(0x3000, None).is_some());
+        assert!(cache.lookup(0x3000).is_some());
         // Blocks decoded from the written bytes go too, once the image is
         // restored; untouched pages stay hot.
-        cache.insert(0x2000, None, block_at(0x2000, 2));
+        cache.insert(0x2000, block_at(0x2000, 2));
         assert_eq!(cache.drop_blocks_on_written_pages(), 1);
-        assert!(
-            cache.lookup(0x2000, None).is_none(),
-            "block from written bytes"
-        );
-        assert!(
-            cache.lookup(0x3000, None).is_some(),
-            "untouched page stays hot"
-        );
+        assert!(cache.lookup(0x2000).is_none(), "block from written bytes");
+        assert!(cache.lookup(0x3000).is_some(), "untouched page stays hot");
         assert_eq!(cache.drop_blocks_on_written_pages(), 0, "drained");
         let before = cache.epoch();
         cache.flush_all();
@@ -439,56 +354,24 @@ mod tests {
     #[test]
     fn a_restore_drops_blocks_the_restored_image_does_not_back() {
         let mut cache = BlockCache::new();
-        cache.insert(0x1000, None, block_at(0x1000, 2));
+        cache.insert(0x1000, block_at(0x1000, 2));
         // The baseline's code: decoded, then the first restore keeps it.
         assert_eq!(cache.drop_blocks_for_restore(|_| true), 0);
         // A run writes to a page before any block there was decoded, then
         // decodes from the written bytes: stale once the image is restored.
         cache.note_exec_write(0x2000);
-        cache.insert(0x2000, None, block_at(0x2000, 2));
+        cache.insert(0x2000, block_at(0x2000, 2));
         // A run maps a new page and decodes from it; the restored image does
         // not have it.
-        cache.insert(0x5000, None, block_at(0x5000, 2));
+        cache.insert(0x5000, block_at(0x5000, 2));
         let dropped = cache.drop_blocks_for_restore(|page| page != 0x5000);
         assert_eq!(dropped, 2);
+        assert!(cache.lookup(0x1000).is_some(), "baseline code stays hot");
+        assert!(cache.lookup(0x2000).is_none(), "decoded after a write");
         assert!(
-            cache.lookup(0x1000, None).is_some(),
-            "baseline code stays hot"
-        );
-        assert!(
-            cache.lookup(0x2000, None).is_none(),
-            "decoded after a write"
-        );
-        assert!(
-            cache.lookup(0x5000, None).is_none(),
+            cache.lookup(0x5000).is_none(),
             "decoded from a page the image lacks"
         );
         assert_eq!(cache.drop_blocks_for_restore(|_| false), 0, "drained");
-    }
-
-    #[test]
-    fn the_same_address_under_two_contexts_is_cached_separately() {
-        use fission_sleigh::runtime::PackedContextOverride;
-        let mut cache = BlockCache::new();
-        let arm = Some(PackedContextOverride::new(0, 1));
-        let thumb = Some(PackedContextOverride::new(1, 1));
-        cache.insert(0x1000, arm, block_at(0x1000, 4));
-        cache.insert(0x1000, thumb, block_at(0x1000, 2));
-        assert_eq!(cache.len(), 2);
-        assert!(cache.contains(0x1000));
-        assert!(cache.lookup(0x1000, arm).is_some());
-        assert!(cache.lookup(0x1000, thumb).is_some());
-        assert!(cache.lookup(0x1000, None).is_none());
-        // An empty-mask override is the no-context key, not a second entry.
-        cache.insert(
-            0x1000,
-            Some(PackedContextOverride::default()),
-            block_at(0x1000, 4),
-        );
-        assert!(cache.lookup(0x1000, None).is_some());
-        assert_eq!(cache.len(), 3);
-        cache.invalidate_range(0x1000, 1);
-        assert!(cache.is_empty());
-        assert!(!cache.contains(0x1000));
     }
 }
