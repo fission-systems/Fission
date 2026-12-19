@@ -1,0 +1,2517 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/architecture/CROSS_ARCHITECTURE_QUALIFICATION/">
+      
+      
+        <link rel="prev" href="../ARCHITECTURE/">
+      
+      
+        <link rel="next" href="../../BENCHMARK_FRESHBENCH/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Cross-architecture qualification - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#cross-architecture-qualification-program-caqp" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Cross-architecture qualification
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    <li class="md-tabs__item md-tabs__item--active">
+      <a href="./" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Cross-architecture qualification
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Semantic fuzzing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v1.2.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cross-architecture qualification
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cross-architecture qualification
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#existing-assets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Existing assets
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#qualification-profiles" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Qualification profiles
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#evidence-levels-l0l7" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Evidence levels L0–L7
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#combination-matrix" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Combination matrix
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#loader-and-relocation-evidence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Loader and relocation evidence
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#intake-and-promotion-workflow" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Intake and promotion workflow
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#baseline-snapshot-2026-12-17" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Baseline snapshot (2026-12-17)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#commands-used-by-the-program" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Commands used by the program
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_MICRO/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microbenchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Semantic fuzzing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE_DOWNSTREAM/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release downstream (한국어)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_12" >
+        
+          
+          <label class="md-nav__link" for="__nav_12" id="__nav_12_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#existing-assets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Existing assets
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#qualification-profiles" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Qualification profiles
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#evidence-levels-l0l7" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Evidence levels L0–L7
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#combination-matrix" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Combination matrix
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#loader-and-relocation-evidence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Loader and relocation evidence
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#intake-and-promotion-workflow" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Intake and promotion workflow
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#baseline-snapshot-2026-12-17" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Baseline snapshot (2026-12-17)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#commands-used-by-the-program" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Commands used by the program
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="cross-architecture-qualification-program-caqp">Cross-Architecture Qualification Program (CAQP)<a class="headerlink" href="#cross-architecture-qualification-program-caqp" title="Permanent link">&para;</a></h1>
+<p>CAQP is an evidence and reporting program for Fission's SLEIGH-backed
+architectures. It does not add a second lifter or a second test framework. It
+extends the assets and probes Fission already maintains into one explicit
+per-entry qualification statement:</p>
+<ul>
+<li>which capability was checked (decode, lift, decompile, execution,
+  verification, or matrix qualification);</li>
+<li>which command, fixture, or oracle produced the result;</li>
+<li>which results are mechanical evidence and which come from an independent
+  oracle;</li>
+<li>what is skipped, refused, or still marked <code>xfail</code>.</li>
+</ul>
+<p>The program is deliberately conservative. Decoding, lifting, decompiling, and
+running a fixture are different claims, and none of them proves a later claim.
+Ghidra output, Unlace expectations, and FreshBench scores are not correctness
+oracles (ADR 0017, ADR 0019). The primary product priority remains x86/x86-64
+source-semantic correctness; non-mainstream architectures still use the same
+owner rules and evidence rules as the main pipeline.</p>
+<h2 id="existing-assets">Existing assets<a class="headerlink" href="#existing-assets" title="Permanent link">&para;</a></h2>
+<p>CAQP treats these checked-in sources as canonical. A report should read them
+rather than keep a parallel list of architectures or fixtures.</p>
+<table>
+<thead>
+<tr>
+<th>Asset</th>
+<th>Role in CAQP</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-sleigh/fixtures/unlace_processors/rows.json"><code>crates/fission-sleigh/fixtures/unlace_processors/rows.json</code></a></td>
+<td>Raw-image smoke rows: mapped function address, language, entry, optional <code>emulate</code> intent, and <code>xfail</code> markers. Each row is a qualification case.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-sleigh/fixtures/unlace_processors/README.md"><code>crates/fission-sleigh/fixtures/unlace_processors/README.md</code></a></td>
+<td>Provenance, fixture rules, and the three existing row checks (a), (b), and (c).</td>
+</tr>
+<tr>
+<td><a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-sleigh/specs/ghidra_language_manifest.json"><code>crates/fission-sleigh/specs/ghidra_language_manifest.json</code></a></td>
+<td>Language/entry inventory (<code>.slaspec</code> / <code>.sla</code>, variants, processors).</td>
+</tr>
+<tr>
+<td><a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-sleigh/specs/compiled.sha256"><code>crates/fission-sleigh/specs/compiled.sha256</code></a></td>
+<td>Pinned digest of each compiled <code>.sla</code> element stream.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-sleigh/specs/executable-imported-entries.txt"><code>crates/fission-sleigh/specs/executable-imported-entries.txt</code></a></td>
+<td>Per-entry production promotion list for imported processors, each line naming its execution-oracle test.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-emulator/tests/integration/imported_elf_oracles.rs"><code>crates/fission-emulator/tests/integration/imported_elf_oracles.rs</code></a></td>
+<td>Execution-oracle regression suite referenced by the promotion list.</td>
+</tr>
+<tr>
+<td><code>fission_cli</code> (<code>info</code>, <code>disasm</code>, <code>raw-pcode</code>, <code>decomp</code>, <code>call</code>, <code>verify</code>)</td>
+<td>Observable CLI contract and probes; <code>raw-pcode</code> shows lifted p-code before the midend, and <code>verify</code> reports per-tier verdicts with run counts.</td>
+</tr>
+<tr>
+<td><code>cargo nextest run -p fission-slacomp</code>, <code>-p fission-sleigh-specs</code></td>
+<td>Spec compilation and pinned-digest checks.</td>
+</tr>
+</tbody>
+</table>
+<p>The existing row checks map directly to CAQP levels:</p>
+<ul>
+<li><code>fission-sleigh</code> <code>runtime::unlace_processor_smoke_tests</code>: decode/lift plus
+  rejection of <code>unimpl</code> constructors on reachable instructions (row check (a)).</li>
+<li><code>fission-cli</code> <code>unlace_processor_smoke_cli::decomp_shard_*</code>: <code>decomp --json</code>
+  envelope check for executable candidates and refusal of compile-only ids
+  (row check (b)).</li>
+<li><code>fission-cli</code> <code>unlace_processor_smoke_cli::emulated_rows_match_their_documented_intent</code>:
+  <code>call</code> matches a fixture's documented intent (row check (c)). This is
+  mechanical evidence only and promotes nothing.</li>
+</ul>
+<h2 id="qualification-profiles">Qualification profiles<a class="headerlink" href="#qualification-profiles" title="Permanent link">&para;</a></h2>
+<p>Profiles keep unlike execution models from being scored as if they were the
+same ISA class. A profile changes the oracle and matrix requirements, not the
+honesty rule: a pass in one profile never counts as a pass in another.</p>
+<table>
+<thead>
+<tr>
+<th>Profile</th>
+<th>Scope</th>
+<th>Matrix requirements</th>
+<th>Primary oracle expectations</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>cpu</code> (default)</td>
+<td>General-purpose CPU, MCU, and DSP instruction sets and raw firmware targets</td>
+<td>ISA/variant × ABI/cspec × endian × address width/word size × optimization level × fixture provenance</td>
+<td>External CPU execution/reference simulator or ISA manual vectors; entry promotion requires L5</td>
+</tr>
+<tr>
+<td><code>gpu</code></td>
+<td>GPU/shader and accelerator targets: seeded with <code>AMDGPU</code>, <code>RadeonF32</code>, <code>VideoCore4</code></td>
+<td>Same axes; kernel/shader entry conventions and memory model are profile-specific; workgroup/device state replaces ordinary process state when applicable</td>
+<td>Device/reference compiler/runtime or validated shader ISA model; define what cannot be executed outside the device and never present a manual-only result as execution</td>
+</tr>
+<tr>
+<td><code>vm-bytecode</code></td>
+<td>Bytecode and virtual-machine targets: seeded with <code>Wasm</code>, <code>EVM</code>, <code>CIL</code>, <code>CPython</code>, <code>Lua</code>, <code>JavaCard</code>, <code>MULTOS</code>, <code>V8Ignition</code>, <code>eBPF</code>, <code>sBPF</code>, <code>CHIP8</code>, <code>EBC</code></td>
+<td>Same axes plus VM/version variant and host-boundary model</td>
+<td>Reference interpreter/VM or normative bytecode semantics; host-interaction effects and unsupported runtime services must be named</td>
+</tr>
+</tbody>
+</table>
+<p>Profile membership is an explicit input to the matrix report. New processors
+must be assigned to a profile in the report, not inferred from the processor
+name. A GPU or VM result is reported in its own rows and totals and is never
+folded into the CPU qualification total.</p>
+<h2 id="evidence-levels-l0l7">Evidence levels L0–L7<a class="headerlink" href="#evidence-levels-l0l7" title="Permanent link">&para;</a></h2>
+<p>These levels are CAQP evidence levels. They are not the L0–L3 CI/release gate
+names in <a href="../../CI_RELEASE_GATES/"><code>CI_RELEASE_GATES.md</code></a>. A row's highest
+satisfied level requires every lower level to pass as well.</p>
+<table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Capability</th>
+<th>Evidence / probe</th>
+<th>Pass rule</th>
+<th>What it does not prove</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L0</td>
+<td>Registered</td>
+<td>Language/entry in <code>ghidra_language_manifest.json</code> and a row mapping or recorded skip; <code>fission-slacomp</code> and <code>fission-sleigh-specs</code>; loader/relocation evidence recorded separately from decode evidence</td>
+<td>Spec compiles, digest matches <code>compiled.sha256</code>, entry has an explicit row/profile status, and the loader record names the format, mapped entry, relocation outcome, and test/command</td>
+<td>Nothing about decoding or semantics; loader/relocation evidence is not inferred from a successful decode</td>
+</tr>
+<tr>
+<td>L1</td>
+<td>Decode</td>
+<td><code>fission_cli disasm --language &lt;id&gt; --base &lt;base&gt; &lt;image&gt; --addr &lt;addr&gt;</code>; row check (a) decode portion</td>
+<td>Every reachable target instruction decodes; no <code>DecodeNoMatch</code> or out-of-range probe error</td>
+<td>Operands, p-code semantics, or control flow correctness</td>
+</tr>
+<tr>
+<td>L2</td>
+<td>Lift</td>
+<td><code>fission_cli raw-pcode</code>; row check (a) lift portion</td>
+<td>P-code lifts for reachable instructions without unsupported templates; no reachable instruction selects an <code>unimpl</code> constructor; flow kind and references agree with the decoded flow</td>
+<td>That the p-code is architecturally correct</td>
+</tr>
+<tr>
+<td>L3</td>
+<td>Decompile</td>
+<td><code>fission_cli decomp --json</code>; row check (b)</td>
+<td>For an <code>executable_candidate</code>, <code>ok</code> with non-empty code; for a compile-only id, refusal as not lift-ready</td>
+<td>Semantic equivalence, readability, or presentation quality</td>
+</tr>
+<tr>
+<td>L4</td>
+<td>Mechanical fixture execution</td>
+<td><code>fission_cli call</code> on a row's <code>emulate</code> cases; row check (c)</td>
+<td>Every documented case returns the declared value; a row with no <code>emulate</code> cases is <code>na</code>, never an L4 pass</td>
+<td>Independent correctness; this is another project's stated intent and is not an oracle</td>
+</tr>
+<tr>
+<td>L5</td>
+<td>Independent behavior oracle</td>
+<td>An execution/reference oracle test (for example <code>imported_elf_oracles.rs</code>, <code>QEMU</code>, <code>Unicorn</code>, a reference simulator, or hand-checked ISA manual vectors); promotion line in <code>executable-imported-entries.txt</code></td>
+<td>Oracle registers/flags/memory match for the recorded cases; the entry is promoted only with its own oracle line</td>
+<td>Decompiler output correctness. L5 is per-entry for the recorded oracle cases; a promotion line does not make every fixture or row in that entry L5-passing</td>
+</tr>
+<tr>
+<td>L6</td>
+<td>Decompiler semantic verification</td>
+<td><code>fission_cli verify --tier concrete</code>, <code>--tier ground-truth</code>, or <code>--tier symbolic</code>; record verdict, checked counts/denominators, seed, and tier</td>
+<td>The chosen tier reports <code>Equivalent</code> with a non-zero checked denominator and no unresolved <code>Diverged</code>; report <code>Inconclusive</code>/<code>Unsupported</code> explicitly instead of counting as pass</td>
+<td>Absence of all bugs; the <code>ground-truth</code> tier executes machine code in Fission's emulator, so it complements but does not replace L5</td>
+</tr>
+<tr>
+<td>L7</td>
+<td>Matrix qualification</td>
+<td>A CAQP matrix report generated from the canonical assets plus L1–L6 probe results</td>
+<td>All required cells for the profile reach their target levels; no unresolved <code>xfail</code> in the cell; outputs are deterministic; commands, artifacts, and remaining limitations are recorded</td>
+<td>A single row, fixture, or profile's result never implies another profile's L7</td>
+</tr>
+</tbody>
+</table>
+<p><code>xfail</code> is an open failure at its level: it must keep failing until the owner
+fix is landed and the marker is removed. <code>skip</code> records why a row is outside
+the matrix and is never counted as coverage. <code>refused</code> for a compile-only id
+is the required L3 gate behavior, not a decompilation pass. <code>na</code> means the
+level has no applicable evidence for that row (for example L4 without an
+<code>emulate</code> case); L5 remains <code>unknown</code> unless the specific row/case has an
+oracle record, even when the entry is promoted for another oracle case.</p>
+<h2 id="combination-matrix">Combination matrix<a class="headerlink" href="#combination-matrix" title="Permanent link">&para;</a></h2>
+<p>A matrix cell is the intersection of the profile and coverage axes:</p>
+<ul>
+<li><strong>profile</strong>: <code>cpu</code>, <code>gpu</code>, <code>vm-bytecode</code>, or a new explicit profile;</li>
+<li><strong>ISA/language</strong>: language id (<code>processor:endian:size:variant</code>) and entry
+  (<code>processor/entry</code>);</li>
+<li><strong>ABI/cspec</strong>: compiler spec or calling convention when the language has one;
+  otherwise <code>default</code> or <code>na</code>;</li>
+<li><strong>endianness</strong> and <strong>address width / word size</strong>: from the language id and
+  the compiled SLA default space (word-addressed targets need the word size
+  recorded separately);</li>
+<li><strong>compiler/toolchain</strong>: compiler name and version (and target triple when
+  applicable), or <code>hand-assembled</code>/<code>manual-listing</code> when no compiler produced
+  the bytes;</li>
+<li><strong>binary format</strong>: <code>raw</code>, <code>ELF</code>, <code>PE</code>, <code>Mach-O</code>, or another loader format;</li>
+<li><strong>optimization level</strong>: <code>O0</code>, <code>O1</code>, <code>O2</code>, <code>O3</code>, <code>Os</code>, <code>Oz</code>, or <code>na</code> for
+  hand-assembled/raw manual fixtures and source-free images;</li>
+<li><strong>fixture provenance</strong>: <code>manual-listing</code>, <code>hand-assembled</code>, <code>tool-built</code>,
+  <code>compiled-source</code>, or another recorded source;</li>
+<li><strong>loader/relocation record</strong>: format, image base/entry, relocation handling
+  and the independent loader test or command; recorded separately from L1/L2
+  decode evidence.</li>
+</ul>
+<p>Each matrix row should have the following logical record (a generator can emit
+one JSON object per row):</p>
+<div class="language-json highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="p">{</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span><span class="nt">"profile"</span><span class="p">:</span><span class="w"> </span><span class="s2">"cpu"</span><span class="p">,</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span><span class="nt">"language"</span><span class="p">:</span><span class="w"> </span><span class="s2">"StarCore:LE:32:SC140"</span><span class="p">,</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">  </span><span class="nt">"entry"</span><span class="p">:</span><span class="w"> </span><span class="s2">"StarCore/sc140"</span><span class="p">,</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">  </span><span class="nt">"processor"</span><span class="p">:</span><span class="w"> </span><span class="s2">"StarCore"</span><span class="p">,</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">  </span><span class="nt">"endian"</span><span class="p">:</span><span class="w"> </span><span class="s2">"LE"</span><span class="p">,</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">  </span><span class="nt">"address_bits"</span><span class="p">:</span><span class="w"> </span><span class="mi">32</span><span class="p">,</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">  </span><span class="nt">"word_size"</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">  </span><span class="nt">"abi"</span><span class="p">:</span><span class="w"> </span><span class="s2">"default"</span><span class="p">,</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="w">  </span><span class="nt">"compiler"</span><span class="p">:</span><span class="w"> </span><span class="s2">"hand-assembled"</span><span class="p">,</span>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a><span class="w">  </span><span class="nt">"format"</span><span class="p">:</span><span class="w"> </span><span class="s2">"raw"</span><span class="p">,</span>
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="w">  </span><span class="nt">"opt_level"</span><span class="p">:</span><span class="w"> </span><span class="s2">"na"</span><span class="p">,</span>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="w">  </span><span class="nt">"provenance"</span><span class="p">:</span><span class="w"> </span><span class="s2">"manual-listing"</span><span class="p">,</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="w">  </span><span class="nt">"loader"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="w">    </span><span class="nt">"evidence"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"raw loader integration test"</span><span class="p">],</span>
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="w">    </span><span class="nt">"relocations"</span><span class="p">:</span><span class="w"> </span><span class="s2">"na"</span>
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a><span class="w">  </span><span class="p">},</span>
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a><span class="w">  </span><span class="nt">"row_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"starcore_call_decompiles"</span><span class="p">,</span>
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a><span class="w">  </span><span class="nt">"level"</span><span class="p">:</span><span class="w"> </span><span class="mi">3</span><span class="p">,</span>
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a><span class="w">  </span><span class="nt">"verdict"</span><span class="p">:</span><span class="w"> </span><span class="s2">"pass"</span><span class="p">,</span>
+</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a><span class="w">  </span><span class="nt">"evidence"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"rows"</span><span class="p">,</span><span class="w"> </span><span class="s2">"check(a)"</span><span class="p">,</span><span class="w"> </span><span class="s2">"check(b)"</span><span class="p">],</span>
+</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a><span class="w">  </span><span class="nt">"xfail"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
+</span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a><span class="w">  </span><span class="nt">"not_run"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"L4: no emulate case"</span><span class="p">,</span><span class="w"> </span><span class="s2">"L5: no per-case oracle"</span><span class="p">,</span><span class="w"> </span><span class="s2">"L6: verify not run"</span><span class="p">]</span>
+</span><span id="__span-0-24"><a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a><span class="p">}</span>
+</span></code></pre></div>
+<p>The example's highest supported level is L3: <code>rows</code> plus checks (a) and
+(b) prove decode/lift and decompile-envelope success, not L4–L6. A record
+claiming L6 must include <code>fission_cli verify</code> output (tier, verdict, checked
+counts/denominators, seed), and a row claiming L5 must name its oracle case;
+an entry-level propagation line in <code>executable-imported-entries.txt</code> does not
+upgrade unrelated rows to L5.</p>
+<p>Cell verdicts are <code>pass</code>, <code>fail</code>, <code>xfail</code>, <code>skip</code>, <code>refused</code>, <code>na</code>, or
+<code>unknown</code>. A cell is only <code>pass</code> at a level when every required row in it passes
+that level and all lower levels. A missing axis value is <code>unknown</code>, not pass.
+The report should include totals by profile and by level so a passing row cannot
+be mistaken for a qualified architecture.</p>
+<h2 id="loader-and-relocation-evidence">Loader and relocation evidence<a class="headerlink" href="#loader-and-relocation-evidence" title="Permanent link">&para;</a></h2>
+<p>Loader behavior is a separate evidence surface from SLEIGH decode/lift. A
+matrix record must name:</p>
+<ul>
+<li>the loaded format (<code>raw</code>, <code>ELF</code>, <code>PE</code>, <code>Mach-O</code>, etc.) and image base/entry;</li>
+<li>the loader test or command that maps the image (for example the loader
+  crate's format tests, an ELF/PE fixture test, or a CLI <code>info</code> record);</li>
+<li>whether relocations were applied, skipped, or not applicable, and the
+  evidence for that outcome.</li>
+</ul>
+<p>A successful decode at an address never substitutes for this record: a raw
+image can decode without loader mapping tests, and a relocated ELF can decode
+at the wrong address if relocation/mapping evidence is missing.</p>
+<h2 id="intake-and-promotion-workflow">Intake and promotion workflow<a class="headerlink" href="#intake-and-promotion-workflow" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong>Reproduce the failure.</strong> Use a checked-in row/fixture or a real-binary
+   command; record the exact language, base, address, command, and observed
+   error. Keep the test independent of function names, addresses, or benchmark
+   rows.</li>
+<li><strong>Fix the owner.</strong> Decode/context defects belong in <code>fission-sleigh</code> or
+   <code>fission-emulator</code>; control-flow target facts in <code>fission-pcode-ir</code> or
+   <code>fission-pcode</code>; spec defects in the SLEIGH module with a recorded re-apply
+   patch and updated digest. Do not paper over a decode/CFG defect in the
+   printer or CLI.</li>
+<li><strong>Pin the regression.</strong> Add a test that fails for the stated reason without
+   the fix (or remove the row's <code>xfail</code> marker only after the independent
+   check passes). Keep unrelated <code>xfail</code> markers untouched.</li>
+<li><strong>Re-run the row checks.</strong> Run <code>fission-sleigh</code> smoke checks, the matching
+   <code>fission-cli</code> decomp/emulate checks, and the touched crate tests. Report
+   commands, actual results, and checks not run.</li>
+<li><strong>Promote an executable entry only with L5 evidence.</strong> Add or update the
+   oracle test in <code>imported_elf_oracles.rs</code>, then add the per-entry line to
+   <code>executable-imported-entries.txt</code> and regenerate the manifest when needed.
+   A row's mechanical <code>emulate</code> intent or a passing decompile is not enough.</li>
+<li><strong>Verify before claiming correctness.</strong> Use <code>fission_cli verify</code> with the
+   recorded tier and run counts when the claim is about decompiled semantics;
+   label <code>Inconclusive</code>/<code>Unsupported</code>/<code>Diverged</code> results and emulator gaps as
+   limitations.</li>
+<li><strong>Close the matrix cell.</strong> Update the profile/level totals, record any
+   <code>na</code>/<code>skip</code>/<code>not_run</code> fields, and only then claim L7 for that cell/profile.</li>
+</ol>
+<h2 id="baseline-snapshot-2026-12-17">Baseline snapshot (2026-12-17)<a class="headerlink" href="#baseline-snapshot-2026-12-17" title="Permanent link">&para;</a></h2>
+<p>This is an inventory snapshot of the current canonical files, not an L7 claim
+and not a release qualification. The counts are reproducible from <code>rows.json</code>,
+<code>executable-imported-entries.txt</code>, and the language manifest. The static
+<code>python3 -m caqp report</code> run records L0 registration plus xfail/skip markers;
+L1–L6 stay <code>unknown</code> until the existing checks are executed or evidence is
+supplied, and loader evidence remains explicitly missing until recorded.</p>
+<p>Raw-image row inventory (<code>rows.json</code>):</p>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th style="text-align: right;">Count</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Total rows</td>
+<td style="text-align: right;">448</td>
+</tr>
+<tr>
+<td>Mapped to a Fission language</td>
+<td style="text-align: right;">304</td>
+</tr>
+<tr>
+<td>Skipped: container row, not a raw image</td>
+<td style="text-align: right;">100</td>
+</tr>
+<tr>
+<td>Skipped: no SLEIGH language in Fission</td>
+<td style="text-align: right;">26</td>
+</tr>
+<tr>
+<td>Skipped: TMS320C28 excluded by licence</td>
+<td style="text-align: right;">18</td>
+</tr>
+<tr>
+<td>Rows with remaining <code>xfail</code> markers</td>
+<td style="text-align: right;">15 (decode: 15, decomp: 10 on those rows)</td>
+</tr>
+<tr>
+<td>Rows with <code>emulate</code> cases</td>
+<td style="text-align: right;">4</td>
+</tr>
+</tbody>
+</table>
+<p>Mapped rows by profile (the profile split is the explicit seed above):</p>
+<table>
+<thead>
+<tr>
+<th>Profile</th>
+<th style="text-align: right;">Rows</th>
+<th style="text-align: right;">Languages</th>
+<th>Endian</th>
+<th>Address width (rows)</th>
+<th style="text-align: right;">Executable-entry lines</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>cpu</code></td>
+<td style="text-align: right;">237</td>
+<td style="text-align: right;">88</td>
+<td>BE 53 / LE 184</td>
+<td>16: 63, 24: 13, 32: 108, 64: 53</td>
+<td style="text-align: right;">215</td>
+</tr>
+<tr>
+<td><code>gpu</code></td>
+<td style="text-align: right;">42</td>
+<td style="text-align: right;">9</td>
+<td>LE 42</td>
+<td>64: 42</td>
+<td style="text-align: right;">12</td>
+</tr>
+<tr>
+<td><code>vm-bytecode</code></td>
+<td style="text-align: right;">25</td>
+<td style="text-align: right;">10</td>
+<td>BE 9 / LE 16</td>
+<td>16: 5, 32: 18, 64: 2</td>
+<td style="text-align: right;">17</td>
+</tr>
+</tbody>
+</table>
+<p><code>executable-imported-entries.txt</code> has 244 non-comment per-entry promotion
+lines across 138 processors. Those lines record L5 execution-oracle promotion; they are not
+blanket L7 qualification of the processor or profile. The remaining row
+<code>xfail</code>s are outside the P0 set addressed by the current follow-up (x86,
+PowerPC64LE Power10 prefixed forms, and MIPS R6 MSA); they stay visible as open
+failures until their owner fixes land.</p>
+<h2 id="commands-used-by-the-program">Commands used by the program<a class="headerlink" href="#commands-used-by-the-program" title="Permanent link">&para;</a></h2>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>cargo<span class="w"> </span>nextest<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-slacomp
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>cargo<span class="w"> </span>nextest<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-sleigh-specs
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>cargo<span class="w"> </span>nextest<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-sleigh<span class="w"> </span>--lib<span class="w"> </span>unlace_processor_smoke
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>cargo<span class="w"> </span>nextest<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--test<span class="w"> </span>integration<span class="w"> </span>unlace_processor_smoke
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>cargo<span class="w"> </span>nextest<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-emulator<span class="w"> </span>--test<span class="w"> </span>integration<span class="w"> </span>imported_elf_oracles
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>fission_cli<span class="w"> </span>--language<span class="w"> </span>&lt;id&gt;<span class="w"> </span>--base<span class="w"> </span>&lt;base&gt;<span class="w"> </span>disasm<span class="w"> </span>&lt;image&gt;<span class="w"> </span>--addr<span class="w"> </span>&lt;addr&gt;
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>fission_cli<span class="w"> </span>--language<span class="w"> </span>&lt;id&gt;<span class="w"> </span>--base<span class="w"> </span>&lt;base&gt;<span class="w"> </span>raw-pcode<span class="w"> </span>&lt;image&gt;<span class="w"> </span>--addr<span class="w"> </span>&lt;addr&gt;
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>fission_cli<span class="w"> </span>--language<span class="w"> </span>&lt;id&gt;<span class="w"> </span>--base<span class="w"> </span>&lt;base&gt;<span class="w"> </span>decomp<span class="w"> </span>&lt;image&gt;<span class="w"> </span>--addr<span class="w"> </span>&lt;addr&gt;<span class="w"> </span>--json
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>&lt;binary&gt;<span class="w"> </span>--addr<span class="w"> </span>&lt;addr&gt;<span class="w"> </span>--tier<span class="w"> </span>ground-truth<span class="w"> </span>--json
+</span></code></pre></div>
+<p>The CAQP automation lives in <code>scripts/qualification/</code> and reuses these
+existing checks rather than implementing a second test framework:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nv">PYTHONPATH</span><span class="o">=</span>scripts/qualification<span class="w"> </span>python3<span class="w"> </span>-m<span class="w"> </span>caqp<span class="w"> </span>inventory
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="nv">PYTHONPATH</span><span class="o">=</span>scripts/qualification<span class="w"> </span>python3<span class="w"> </span>-m<span class="w"> </span>caqp<span class="w"> </span>plan
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="nv">PYTHONPATH</span><span class="o">=</span>scripts/qualification<span class="w"> </span>python3<span class="w"> </span>-m<span class="w"> </span>caqp<span class="w"> </span>report<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">  </span>--json<span class="w"> </span>/tmp/caqp.json<span class="w"> </span>--markdown<span class="w"> </span>/tmp/caqp.md
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="c1"># optional: execute the existing checks and record their row/entry evidence</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="nv">PYTHONPATH</span><span class="o">=</span>scripts/qualification<span class="w"> </span>python3<span class="w"> </span>-m<span class="w"> </span>caqp<span class="w"> </span>report<span class="w"> </span>--execute<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="w">  </span>--evidence-out<span class="w"> </span>/tmp/caqp-evidence.jsonl
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>python3<span class="w"> </span>-m<span class="w"> </span>unittest<span class="w"> </span>discover<span class="w"> </span>-s<span class="w"> </span>scripts/qualification/tests<span class="w"> </span>-p<span class="w"> </span><span class="s1">'test_*.py'</span>
+</span></code></pre></div>
+<p>These are the existing probes; CAQP does not introduce a second semantic
+oracle or treat benchmark metrics as qualification evidence.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
