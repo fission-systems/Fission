@@ -5,6 +5,19 @@
 
 use fission_core::CallingConvention;
 
+/// A scalar float parameter carrier in an independent-bank ABI.
+///
+/// `offset` is the REGISTER-space low-address byte of the carrier register
+/// bank entry; `bits` is the scalar width (`32` for float / single, `64` for
+/// double). Wider aliases of the same low bytes (for example ARM `s0` and
+/// `d0`, or AArch64 `s0` and `d0`) resolve to the same offset with their own
+/// scalar width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndependentFloatParamCarrier {
+    pub offset: u64,
+    pub bits: u32,
+}
+
 /// Minimal ABI view for param-register naming.
 #[derive(Debug, Clone)]
 pub struct AbiState {
@@ -177,6 +190,92 @@ impl AbiState {
                 .iter()
                 .any(|candidate| candidate.eq_ignore_ascii_case(name))
         })
+    }
+
+    /// Resolve a scalar floating-point register name to its independent-bank
+    /// parameter carrier.
+    ///
+    /// Only independent-bank prototypes (for example SysV AMD64, AAPCS64 and
+    /// ARM hard-float) have a separate float carrier sequence. Grouped ABIs
+    /// pair each float register with an integer slot and use
+    /// [`Self::float_param_hw_names`] instead.
+    pub fn independent_float_param_carrier_for_name(
+        &self,
+        name: &str,
+    ) -> Option<IndependentFloatParamCarrier> {
+        if self.float_shares_int_slots {
+            return None;
+        }
+        let offsets = self.cspec_float_param_offsets.as_deref()?;
+        independent_float_carrier_for_name(self.abi, offsets, self.pointer_size, name)
+    }
+}
+
+fn parse_register_index(name: &str, prefix: char) -> Option<usize> {
+    let rest = name.strip_prefix(prefix)?;
+    if rest.is_empty() || !rest.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse().ok()
+}
+
+/// Resolve a scalar float parameter register in an independent-bank ABI.
+///
+/// The cspec supplies the bank's offsets; this table only translates the
+/// hardware names the register model gives the body variables. Scalar aliases
+/// that share the same low-address bytes (for example ARM `s0`/`d0` or
+/// AArch64 `s0`/`d0`) resolve to the same carrier offset with their own width.
+fn independent_float_carrier_for_name(
+    abi: CallingConvention,
+    offsets: &[u64],
+    pointer_size: u32,
+    name: &str,
+) -> Option<IndependentFloatParamCarrier> {
+    match abi {
+        CallingConvention::WindowsX64
+        | CallingConvention::SystemVAmd64
+        | CallingConvention::X86_32 => {
+            let bits = float_param_bits_for_name(name)?;
+            offsets.iter().find_map(|&offset| {
+                float_hw_names_for_offset(abi, offset, pointer_size)
+                    .iter()
+                    .any(|candidate| candidate.eq_ignore_ascii_case(name))
+                    .then_some(IndependentFloatParamCarrier { offset, bits })
+            })
+        }
+        CallingConvention::AArch64 => {
+            // AArch64's cspec lists q0..qN, one vector register per entry.
+            // sN/dN are scalar views of qN's low-address bytes.
+            let lower = name.to_ascii_lowercase();
+            let (bits, index) = if let Some(index) = parse_register_index(&lower, 's') {
+                (32, index)
+            } else if let Some(index) = parse_register_index(&lower, 'd') {
+                (64, index)
+            } else {
+                return None;
+            };
+            let offset = *offsets.get(index)?;
+            Some(IndependentFloatParamCarrier { offset, bits })
+        }
+        CallingConvention::Arm32 => {
+            // ARM's cspec lists s0..s15 as 4-byte float pentries. sN is one
+            // such slot; double dN is the alias covering the adjacent pair
+            // starting at s(2N).
+            let lower = name.to_ascii_lowercase();
+            if let Some(index) = parse_register_index(&lower, 's') {
+                let offset = *offsets.get(index)?;
+                Some(IndependentFloatParamCarrier { offset, bits: 32 })
+            } else if let Some(index) = parse_register_index(&lower, 'd') {
+                let slot = index.checked_mul(2)?;
+                let offset = *offsets.get(slot)?;
+                let next = *offsets.get(slot.checked_add(1)?)?;
+                (next == offset.checked_add(4)?)
+                    .then_some(IndependentFloatParamCarrier { offset, bits: 64 })
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }
 
@@ -456,6 +555,99 @@ mod tests {
         assert!(float_hw_names_for_offset(CallingConvention::LoongArch64, 0x1200, 8).is_empty());
         assert!(!float_hw_names_for_offset(CallingConvention::WindowsX64, 0x1200, 8).is_empty());
         assert!(!float_hw_names_for_offset(CallingConvention::SystemVAmd64, 0x1200, 8).is_empty());
+    }
+
+    #[test]
+    fn independent_float_carriers_resolve_scalar_aliases_per_bank() {
+        let sysv = AbiState::new(CallingConvention::SystemVAmd64, true, 8, 0)
+            .with_float_params(Some(vec![0x1200, 0x1240]), false);
+        assert_eq!(
+            sysv.independent_float_param_carrier_for_name("xmm1_qa"),
+            Some(IndependentFloatParamCarrier {
+                offset: 0x1240,
+                bits: 64
+            })
+        );
+        assert_eq!(
+            sysv.independent_float_param_carrier_for_name("XMM0_DA"),
+            Some(IndependentFloatParamCarrier {
+                offset: 0x1200,
+                bits: 32
+            })
+        );
+        assert!(
+            sysv.independent_float_param_carrier_for_name("rdi")
+                .is_none()
+        );
+
+        let aarch64 = AbiState::new(CallingConvention::AArch64, true, 8, 0)
+            .with_float_params(Some(vec![0x5000, 0x5020]), false);
+        assert_eq!(
+            aarch64.independent_float_param_carrier_for_name("s1"),
+            Some(IndependentFloatParamCarrier {
+                offset: 0x5020,
+                bits: 32
+            })
+        );
+        assert_eq!(
+            aarch64.independent_float_param_carrier_for_name("d1"),
+            Some(IndependentFloatParamCarrier {
+                offset: 0x5020,
+                bits: 64
+            })
+        );
+        assert!(
+            aarch64
+                .independent_float_param_carrier_for_name("s2")
+                .is_none()
+        );
+        assert!(
+            aarch64
+                .independent_float_param_carrier_for_name("q0")
+                .is_none()
+        );
+
+        let arm_offsets: Vec<u64> = (0..16).map(|i| 0x300 + 4 * i).collect();
+        let arm = AbiState::new(CallingConvention::Arm32, false, 4, 0)
+            .with_float_params(Some(arm_offsets), false);
+        assert_eq!(
+            arm.independent_float_param_carrier_for_name("s0"),
+            Some(IndependentFloatParamCarrier {
+                offset: 0x300,
+                bits: 32
+            })
+        );
+        assert_eq!(
+            arm.independent_float_param_carrier_for_name("d0"),
+            Some(IndependentFloatParamCarrier {
+                offset: 0x300,
+                bits: 64
+            })
+        );
+        assert_eq!(
+            arm.independent_float_param_carrier_for_name("d4"),
+            Some(IndependentFloatParamCarrier {
+                offset: 0x320,
+                bits: 64
+            })
+        );
+        assert_eq!(
+            arm.independent_float_param_carrier_for_name("s9"),
+            Some(IndependentFloatParamCarrier {
+                offset: 0x324,
+                bits: 32
+            })
+        );
+        // d8 starts beyond the 16 single-precision cspec parameter slots.
+        assert!(arm.independent_float_param_carrier_for_name("d8").is_none());
+
+        let win64 = AbiState::new(CallingConvention::WindowsX64, true, 8, 0)
+            .with_float_params(Some(vec![0x1200]), true);
+        assert!(
+            win64
+                .independent_float_param_carrier_for_name("xmm0_qa")
+                .is_none()
+        );
     }
 
     #[test]

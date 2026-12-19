@@ -624,6 +624,221 @@ fn promote_direct_param_register_reads(func: &mut PreHirFunction) -> usize {
     if !renames.is_empty() {
         rename_vars_in_function_refs(func, &renames);
     }
+    promotions += promote_independent_float_param_registers(func);
+    promotions
+}
+
+fn next_formal_param_slot(func: &PreHirFunction) -> usize {
+    func.params
+        .iter()
+        .filter_map(|binding| match binding.origin {
+            Some(NirBindingOrigin::ParamIndex(index)) => Some(index),
+            _ => binding
+                .name
+                .strip_prefix("param_")
+                .and_then(|suffix| suffix.parse::<usize>().ok())
+                .map(|index| index.saturating_sub(1)),
+        })
+        .max()
+        .map_or(0, |slot| slot.saturating_add(1))
+        .max(func.params.len())
+}
+
+fn expr_is_simple_var_use(expr: &PreHirExpr, target: &str) -> bool {
+    match expr {
+        PreHirExpr::Var(_) | PreHirExpr::Const(_, _) => true,
+        PreHirExpr::Cast { expr, .. } => expr_is_simple_var_use(expr, target),
+        PreHirExpr::Call { args, .. } => args.iter().all(|arg| expr_is_simple_var_use(arg, target)),
+        PreHirExpr::AddressOfGlobal(name) | PreHirExpr::AddressOfLocal(name) => name != target,
+        _ => !expr_contains_var(expr, target),
+    }
+}
+
+fn stmt_has_complex_var_use(stmt: &PreHirStmt, target: &str) -> bool {
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            lvalue_address_contains_var(lhs, target) || !expr_is_simple_var_use(rhs, target)
+        }
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
+            !expr_is_simple_var_use(expr, target)
+        }
+        PreHirStmt::VaStart { va_list, .. } => !expr_is_simple_var_use(va_list, target),
+        PreHirStmt::Block(body) => body
+            .iter()
+            .any(|stmt| stmt_has_complex_var_use(stmt, target)),
+        PreHirStmt::While { cond, body, .. } => {
+            !expr_is_simple_var_use(cond, target)
+                || body
+                    .iter()
+                    .any(|stmt| stmt_has_complex_var_use(stmt, target))
+        }
+        PreHirStmt::DoWhile { body, cond, .. } => {
+            body.iter()
+                .any(|stmt| stmt_has_complex_var_use(stmt, target))
+                || !expr_is_simple_var_use(cond, target)
+        }
+        PreHirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            init.as_deref()
+                .is_some_and(|stmt| stmt_has_complex_var_use(stmt, target))
+                || cond
+                    .as_ref()
+                    .is_some_and(|cond| !expr_is_simple_var_use(cond, target))
+                || update
+                    .as_deref()
+                    .is_some_and(|stmt| stmt_has_complex_var_use(stmt, target))
+                || body
+                    .iter()
+                    .any(|stmt| stmt_has_complex_var_use(stmt, target))
+        }
+        PreHirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            !expr_is_simple_var_use(cond, target)
+                || then_body
+                    .iter()
+                    .any(|stmt| stmt_has_complex_var_use(stmt, target))
+                || else_body
+                    .iter()
+                    .any(|stmt| stmt_has_complex_var_use(stmt, target))
+        }
+        PreHirStmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            !expr_is_simple_var_use(expr, target)
+                || cases.iter().any(|case| {
+                    case.body
+                        .iter()
+                        .any(|stmt| stmt_has_complex_var_use(stmt, target))
+                })
+                || default
+                    .iter()
+                    .any(|stmt| stmt_has_complex_var_use(stmt, target))
+        }
+        PreHirStmt::Label(_)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Return(None, _)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => false,
+    }
+}
+
+struct IndependentFloatParamGroup {
+    end: u64,
+    bits: u32,
+    names: BTreeSet<String>,
+}
+
+/// Promote entry reads of scalar float registers in an independent-bank ABI.
+///
+/// The integer and float register banks advance independently (SysV AMD64,
+/// AAPCS64, ARM hard-float), so a float carrier's bank index is not a shared C
+/// parameter position. Order the used carrier groups by register-space offset
+/// and append them after any already-recovered formals. Overlapping scalar
+/// aliases of one register (for example ARM `s0`/`d0` or AArch64 `s0`/`d0`)
+/// collapse into one group.
+fn promote_independent_float_param_registers(func: &mut PreHirFunction) -> usize {
+    if func.float_param_offsets.is_empty() || func.float_shares_int_slots {
+        return 0;
+    }
+    let abi = abi_state_for_func(func);
+    let mut body_vars = HashSet::default();
+    for stmt in &func.body {
+        collect_var_names_in_stmt(stmt, &mut body_vars);
+    }
+    let mut carriers = Vec::new();
+    for name in body_vars {
+        if name.starts_with("param_") || func.params.iter().any(|param| param.name == name) {
+            continue;
+        }
+        let Some(carrier) = abi.independent_float_param_carrier_for_name(name) else {
+            continue;
+        };
+        if !matches!(carrier.bits, 32 | 64) {
+            continue;
+        }
+        if func.body.iter().any(|stmt| stmt_assigns_var(stmt, name)) {
+            continue;
+        }
+        let Some(local) = func.locals.iter().find(|binding| binding.name == name) else {
+            continue;
+        };
+        let scalar_width_matches = match local.ty {
+            NirType::Float { bits } => bits == carrier.bits,
+            NirType::Int { bits, .. } => {
+                bits == carrier.bits
+                    && !func
+                        .body
+                        .iter()
+                        .any(|stmt| stmt_has_complex_var_use(stmt, name))
+            }
+            _ => false,
+        };
+        if !scalar_width_matches {
+            continue;
+        }
+        carriers.push((carrier.offset, carrier.bits, name.to_string()));
+    }
+    if carriers.is_empty() {
+        return 0;
+    }
+    carriers.sort_by(|lhs, rhs| {
+        lhs.0
+            .cmp(&rhs.0)
+            .then_with(|| rhs.1.cmp(&lhs.1))
+            .then_with(|| lhs.2.cmp(&rhs.2))
+    });
+    let mut groups: Vec<IndependentFloatParamGroup> = Vec::new();
+    for (offset, bits, name) in carriers {
+        let Some(end) = offset.checked_add(u64::from(bits / 8)) else {
+            continue;
+        };
+        if let Some(last) = groups.last_mut()
+            && offset < last.end
+        {
+            last.end = last.end.max(end);
+            last.bits = last.bits.max(bits);
+            last.names.insert(name);
+            continue;
+        }
+        let mut names = BTreeSet::new();
+        names.insert(name);
+        groups.push(IndependentFloatParamGroup { end, bits, names });
+    }
+
+    let mut slot = next_formal_param_slot(func);
+    let mut renames = Vec::new();
+    let mut promotions = 0usize;
+    for group in groups {
+        if func
+            .variadic_fixed_arity
+            .is_some_and(|fixed_arity| slot >= fixed_arity)
+        {
+            break;
+        }
+        let param_name = format!("param_{}", slot + 1);
+        ensure_param_binding(func, slot, NirType::Float { bits: group.bits });
+        for name in group.names {
+            remove_local_binding(func, &name);
+            renames.push((name, param_name.clone()));
+        }
+        promotions += 1;
+        slot += 1;
+    }
+    if !renames.is_empty() {
+        rename_vars_in_function_refs(func, &renames);
+    }
     promotions
 }
 
@@ -1250,5 +1465,251 @@ mod tests {
                 offset: 8,
             })
         );
+    }
+
+    fn arm_float_param_offsets() -> Vec<u64> {
+        (0..16).map(|index| 0x300 + 4 * index).collect()
+    }
+
+    fn float_binding(name: &str, bits: u32) -> PreHirBinding {
+        PreHirBinding {
+            name: name.to_string(),
+            ty: NirType::Float { bits },
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        }
+    }
+
+    fn store_from(register: &str) -> PreHirStmt {
+        PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Deref {
+                ptr: Box::new(PreHirExpr::Var("p".to_string())),
+                ty: NirType::Unknown,
+            },
+            rhs: PreHirExpr::Var(register.to_string()),
+        }
+    }
+
+    #[test]
+    fn arm_hard_float_double_read_promotes_to_double_formal() {
+        let mut func = PreHirFunction {
+            name: "round_to_int".to_string(),
+            locals: vec![PreHirBinding {
+                name: "d0".to_string(),
+                ty: NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::TempPreserved),
+                initializer: None,
+            }],
+            body: vec![
+                store_from("d0"),
+                PreHirStmt::Return(None, Default::default()),
+            ],
+            calling_convention: CallingConvention::Arm32,
+            is_64bit: false,
+            int_param_offsets: vec![0x20, 0x24, 0x28, 0x2c],
+            float_param_offsets: arm_float_param_offsets(),
+            float_shares_int_slots: false,
+            ..Default::default()
+        };
+
+        assert!(apply_entry_param_promotion_pass(&mut func));
+        assert_eq!(func.params.len(), 1);
+        assert_eq!(func.params[0].name, "param_1");
+        assert_eq!(func.params[0].ty, NirType::Float { bits: 64 });
+        assert_eq!(func.params[0].origin, Some(NirBindingOrigin::ParamIndex(0)));
+        assert!(!func.locals.iter().any(|binding| binding.name == "d0"));
+        assert!(matches!(
+            &func.body[0],
+            PreHirStmt::Assign { rhs: PreHirExpr::Var(name), .. } if name == "param_1"
+        ));
+    }
+
+    #[test]
+    fn written_float_register_is_not_promoted_as_entry_formal() {
+        let mut func = PreHirFunction {
+            name: "written".to_string(),
+            locals: vec![float_binding("d0", 64)],
+            body: vec![
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("d0".to_string()),
+                    rhs: PreHirExpr::Const(0, NirType::Float { bits: 64 }),
+                },
+                PreHirStmt::Return(Some(PreHirExpr::Var("d0".to_string())), Default::default()),
+            ],
+            calling_convention: CallingConvention::Arm32,
+            is_64bit: false,
+            int_param_offsets: vec![0x20, 0x24, 0x28, 0x2c],
+            float_param_offsets: arm_float_param_offsets(),
+            ..Default::default()
+        };
+
+        assert!(!apply_entry_param_promotion_pass(&mut func));
+        assert!(func.params.is_empty());
+        assert!(func.locals.iter().any(|binding| binding.name == "d0"));
+    }
+
+    #[test]
+    fn independent_float_formals_follow_existing_integer_formals() {
+        let mut func = PreHirFunction {
+            name: "mixed".to_string(),
+            locals: vec![float_binding("d0", 64)],
+            body: vec![
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("x".to_string()),
+                    rhs: PreHirExpr::Var("r0".to_string()),
+                },
+                store_from("d0"),
+                PreHirStmt::Return(None, Default::default()),
+            ],
+            calling_convention: CallingConvention::Arm32,
+            is_64bit: false,
+            int_param_offsets: vec![0x20, 0x24, 0x28, 0x2c],
+            float_param_offsets: arm_float_param_offsets(),
+            float_shares_int_slots: false,
+            ..Default::default()
+        };
+
+        assert!(apply_entry_param_promotion_pass(&mut func));
+        assert_eq!(
+            func.params
+                .iter()
+                .map(|param| (param.name.as_str(), param.ty.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    "param_1",
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                ),
+                ("param_2", NirType::Float { bits: 64 }),
+            ]
+        );
+        assert!(matches!(
+            &func.body[0],
+            PreHirStmt::Assign { rhs: PreHirExpr::Var(name), .. } if name == "param_1"
+        ));
+        assert!(matches!(
+            &func.body[1],
+            PreHirStmt::Assign { rhs: PreHirExpr::Var(name), .. } if name == "param_2"
+        ));
+    }
+
+    #[test]
+    fn overlapping_scalar_aliases_are_one_float_formal() {
+        let mut func = PreHirFunction {
+            name: "aliases".to_string(),
+            locals: vec![
+                float_binding("d0", 64),
+                PreHirBinding {
+                    name: "s0".to_string(),
+                    ty: NirType::Float { bits: 32 },
+                    surface_type_name: None,
+                    origin: Some(NirBindingOrigin::Temp),
+                    initializer: None,
+                },
+            ],
+            body: vec![
+                store_from("d0"),
+                store_from("s0"),
+                PreHirStmt::Return(None, Default::default()),
+            ],
+            calling_convention: CallingConvention::Arm32,
+            is_64bit: false,
+            int_param_offsets: vec![0x20, 0x24, 0x28, 0x2c],
+            float_param_offsets: arm_float_param_offsets(),
+            float_shares_int_slots: false,
+            ..Default::default()
+        };
+
+        assert!(apply_entry_param_promotion_pass(&mut func));
+        assert_eq!(func.params.len(), 1);
+        assert_eq!(func.params[0].name, "param_1");
+        assert_eq!(func.params[0].ty, NirType::Float { bits: 64 });
+        for stmt in &func.body[..2] {
+            assert!(matches!(
+                stmt,
+                PreHirStmt::Assign { rhs: PreHirExpr::Var(name), .. } if name == "param_1"
+            ));
+        }
+    }
+
+    #[test]
+    fn aggregate_float_register_save_is_not_a_scalar_formal() {
+        let mut func = PreHirFunction {
+            name: "variadic_save".to_string(),
+            locals: vec![PreHirBinding {
+                name: "xmm0_qa".to_string(),
+                ty: NirType::Aggregate {
+                    size: 16,
+                    fields: Vec::new(),
+                },
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::TempPreserved),
+                initializer: None,
+            }],
+            body: vec![
+                store_from("xmm0_qa"),
+                PreHirStmt::Return(None, Default::default()),
+            ],
+            calling_convention: CallingConvention::SystemVAmd64,
+            is_64bit: true,
+            int_param_offsets: vec![0x38, 0x30, 0x10, 0x08, 0x80, 0x88],
+            float_param_offsets: vec![0x1200, 0x1240],
+            float_shares_int_slots: false,
+            ..Default::default()
+        };
+
+        assert!(!apply_entry_param_promotion_pass(&mut func));
+        assert!(func.params.is_empty());
+        assert!(func.locals.iter().any(|binding| binding.name == "xmm0_qa"));
+    }
+
+    #[test]
+    fn integer_typed_float_register_used_in_expression_is_not_promoted() {
+        let mut func = PreHirFunction {
+            name: "self_compare".to_string(),
+            locals: vec![PreHirBinding {
+                name: "xmm2_da".to_string(),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::TempPreserved),
+                initializer: None,
+            }],
+            body: vec![
+                PreHirStmt::Expr(
+                    PreHirExpr::Binary {
+                        op: fission_midend_prehir::PreHirBinaryOp::Eq,
+                        lhs: Box::new(PreHirExpr::Var("xmm2_da".to_string())),
+                        rhs: Box::new(PreHirExpr::Var("xmm2_da".to_string())),
+                        ty: NirType::Bool,
+                    },
+                    Default::default(),
+                ),
+                PreHirStmt::Return(None, Default::default()),
+            ],
+            calling_convention: CallingConvention::SystemVAmd64,
+            is_64bit: true,
+            int_param_offsets: vec![0x38, 0x30, 0x10, 0x08, 0x80, 0x88],
+            float_param_offsets: vec![0x1200, 0x1240, 0x1280],
+            float_shares_int_slots: false,
+            ..Default::default()
+        };
+
+        assert!(!apply_entry_param_promotion_pass(&mut func));
+        assert!(func.params.is_empty());
+        assert!(func.locals.iter().any(|binding| binding.name == "xmm2_da"));
     }
 }
