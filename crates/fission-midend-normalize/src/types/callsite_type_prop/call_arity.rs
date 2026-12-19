@@ -36,7 +36,49 @@ pub(super) fn drop_unused_call_receivers(func: &mut PreHirFunction) -> usize {
     if !has_droppable_receiver_candidate(&func.body, &protected) {
         return 0;
     }
-    drop_unused_call_receivers_in_stmts(&mut func.body, &HashSet::default(), &protected).0
+    // Liveness below is structural: a `goto` ends a statement list without
+    // saying what the jump target reads. Where one can follow a receiver, the
+    // receiver is dropped only if its name is read nowhere in the function.
+    let read_anywhere: HashSet<String> =
+        crate::analysis::defuse::DefUseRefMap::build_uses(&func.body)
+            .keys()
+            .map(|name| (*name).to_owned())
+            .collect();
+    drop_unused_call_receivers_in_stmts(
+        &mut func.body,
+        &HashSet::default(),
+        &protected,
+        &read_anywhere,
+        false,
+    )
+    .0
+}
+
+/// Whether control can leave `stmt` by a `goto`, anywhere inside it.
+fn stmt_has_goto(stmt: &PreHirStmt) -> bool {
+    match stmt {
+        PreHirStmt::Goto(_) => true,
+        PreHirStmt::Block(body)
+        | PreHirStmt::While { body, .. }
+        | PreHirStmt::DoWhile { body, .. }
+        | PreHirStmt::For { body, .. } => body.iter().any(stmt_has_goto),
+        PreHirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => then_body.iter().any(stmt_has_goto) || else_body.iter().any(stmt_has_goto),
+        PreHirStmt::Switch { cases, default, .. } => {
+            cases.iter().any(|case| case.body.iter().any(stmt_has_goto))
+                || default.iter().any(stmt_has_goto)
+        }
+        PreHirStmt::Assign { .. }
+        | PreHirStmt::Expr(_, _)
+        | PreHirStmt::VaStart { .. }
+        | PreHirStmt::Label(_)
+        | PreHirStmt::Return(_, _)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => false,
+    }
 }
 
 /// Whether any statement `drop_unused_call_receivers_in_stmts` visits is a
@@ -72,12 +114,16 @@ fn drop_unused_call_receivers_in_stmts(
     stmts: &mut Vec<PreHirStmt>,
     live_after: &HashSet<String>,
     protected: &HashSet<String>,
+    read_anywhere: &HashSet<String>,
+    goto_after: bool,
 ) -> (usize, crate::analysis::liveness::LivenessTransfer) {
     use crate::analysis::liveness::{LivenessTransfer, stmts_may_fall_through};
 
     let mut live = live_after.clone();
     let mut dropped = 0;
     let mut reverse_transfers = Vec::with_capacity(stmts.len());
+    // A `goto` among the statements after `index` (here or in an enclosing list).
+    let mut goto_follows = goto_after;
     for index in (0..stmts.len()).rev() {
         let mut precomputed_transfer: Option<LivenessTransfer> = None;
         match &mut stmts[index] {
@@ -87,6 +133,8 @@ fn drop_unused_call_receivers_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     &body_live_after,
                     protected,
+                    read_anywhere,
+                    goto_follows,
                 );
                 dropped += d;
                 precomputed_transfer = Some(t);
@@ -103,11 +151,15 @@ fn drop_unused_call_receivers_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                     &then_live_after,
                     protected,
+                    read_anywhere,
+                    goto_follows,
                 );
                 let (d_else, else_t) = drop_unused_call_receivers_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                     &else_live_after,
                     protected,
+                    read_anywhere,
+                    goto_follows,
                 );
                 dropped += d_then + d_else;
                 precomputed_transfer = Some(LivenessTransfer::for_if_parts(cond, then_t, else_t));
@@ -125,6 +177,8 @@ fn drop_unused_call_receivers_in_stmts(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                         &case_live_after,
                         protected,
+                        read_anywhere,
+                        goto_follows,
                     );
                     dropped += d_case;
                     arms.push(t_case);
@@ -134,6 +188,8 @@ fn drop_unused_call_receivers_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                     &default_live_after,
                     protected,
+                    read_anywhere,
+                    goto_follows,
                 );
                 dropped += d_def;
                 arms.push(t_def);
@@ -153,6 +209,7 @@ fn drop_unused_call_receivers_in_stmts(
                 ..
             } if !protected.contains(name)
                 && !live.contains(name)
+                && (!goto_follows || !read_anywhere.contains(name))
                 && expr_is_known_api_call_result(rhs) =>
             {
                 Some(rhs.clone())
@@ -167,6 +224,7 @@ fn drop_unused_call_receivers_in_stmts(
             precomputed_transfer.unwrap_or_else(|| LivenessTransfer::for_stmt(&stmts[index]));
         transfer.apply_live_in(&mut live);
         reverse_transfers.push(transfer);
+        goto_follows |= stmt_has_goto(&stmts[index]);
     }
     let summary = LivenessTransfer::compose_all(reverse_transfers.into_iter().rev());
     (dropped, summary)
@@ -276,6 +334,70 @@ mod unused_receiver_tests {
             panic!("expected if statement");
         };
         assert!(matches!(then_body.as_slice(), [PreHirStmt::Assign { .. }]));
+    }
+
+    /// `eax = f(); goto join; ... join: use(eax)`. The structural liveness
+    /// below sees `goto` as the end of the list, so the read at the label was
+    /// invisible and the result was thrown away.
+    #[test]
+    fn receiver_read_at_a_goto_target_stays_assigned() {
+        let mut func = PreHirFunction {
+            locals: vec![temp("eax")],
+            body: vec![
+                assign_call("eax"),
+                PreHirStmt::Goto("join".to_string()),
+                PreHirStmt::Label("other".to_string()),
+                PreHirStmt::Return(None, Default::default()),
+                PreHirStmt::Label("join".to_string()),
+                PreHirStmt::Return(Some(PreHirExpr::Var("eax".to_string())), Default::default()),
+            ],
+            ..Default::default()
+        };
+
+        assert_eq!(drop_unused_call_receivers(&mut func), 0);
+        assert!(matches!(func.body[0], PreHirStmt::Assign { .. }));
+    }
+
+    /// The same, with the jump inside a branch that follows the call.
+    #[test]
+    fn receiver_before_a_branch_that_jumps_to_its_reader_stays_assigned() {
+        let mut func = PreHirFunction {
+            locals: vec![temp("eax")],
+            body: vec![
+                assign_call("eax"),
+                PreHirStmt::If {
+                    origin: Default::default(),
+                    cond: PreHirExpr::Const(1, NirType::Bool),
+                    then_body: vec![PreHirStmt::Goto("join".to_string())].into(),
+                    else_body: Vec::new().into(),
+                },
+                PreHirStmt::Return(None, Default::default()),
+                PreHirStmt::Label("join".to_string()),
+                PreHirStmt::Return(Some(PreHirExpr::Var("eax".to_string())), Default::default()),
+            ],
+            ..Default::default()
+        };
+
+        assert_eq!(drop_unused_call_receivers(&mut func), 0);
+        assert!(matches!(func.body[0], PreHirStmt::Assign { .. }));
+    }
+
+    /// A `goto` does not make a receiver live that nothing reads at all.
+    #[test]
+    fn receiver_nobody_reads_is_still_dropped_before_a_goto() {
+        let mut func = PreHirFunction {
+            locals: vec![temp("eax")],
+            body: vec![
+                assign_call("eax"),
+                PreHirStmt::Goto("join".to_string()),
+                PreHirStmt::Label("join".to_string()),
+                PreHirStmt::Return(None, Default::default()),
+            ],
+            ..Default::default()
+        };
+
+        assert_eq!(drop_unused_call_receivers(&mut func), 1);
+        assert!(matches!(func.body[0], PreHirStmt::Expr(..)));
     }
 
     #[test]
