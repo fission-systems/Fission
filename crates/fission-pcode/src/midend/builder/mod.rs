@@ -963,6 +963,7 @@ impl<'a> PreviewBuilder<'a> {
         if self.join_web.seed.is_none() && !self.join_web.repair_disabled {
             self.detect_join_webs(address);
         }
+        self.drop_return_values(&mut body);
 
         let (has_bare_return, has_value_return) = Self::return_surface_shape(&body);
         let return_type = body

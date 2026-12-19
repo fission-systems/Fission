@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import catalog
@@ -146,7 +147,8 @@ class RegistryTests(unittest.TestCase):
             out = Path(tmp)
             for state, status in (("timeout", "timeout"), ("error", "tool_error")):
                 (out / "report.json").write_text(json.dumps(dict(status=state, error="rust")))
-                attempt = evidence.conformance(out, self.targets, {}, "", 1)
+                args = SimpleNamespace(evidence=out, timeout=1)
+                attempt = evidence.conformance(args, self.targets, {}, "")
                 self.assertEqual(attempt["status"], status)
                 self.assertEqual(attempt["reason"], "rust")
 

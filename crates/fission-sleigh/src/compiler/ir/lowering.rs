@@ -396,23 +396,48 @@ fn executable_constructor_from_sla_template(
     display_template.constructor_hash = signature_hash;
 
     let mut decode_steps = Vec::new();
-    let template_has_own_pcode = sla_template
-        .constructor_template
-        .ops
+    let main_ops = &sla_template.constructor_template.ops;
+    let has_non_build_pcode = main_ops
         .iter()
-        .any(|op| op.opcode != CompiledOpTplOpcode::Build)
+        .any(|op| op.opcode != CompiledOpTplOpcode::Build);
+    // A flow-through wrapper whose only template content is the auto-inserted
+    // BUILD of the operand its display aliases has no p-code of its own and can
+    // be replaced by that operand's decoded state. Any additional BUILD is real
+    // p-code: Hexagon's `EndPacket: EndOfLoop is ... & CrossBuild & EndOfLoop
+    // { build CrossBuild; build EndOfLoop; }` forwards its display to
+    // EndOfLoop but must still emit CrossBuild, so replacing it with EndOfLoop
+    // dropped every FLOW section from Hexagon execute packets.
+    let builds_beyond_flowthru = main_ops.iter().any(|op| {
+        if op.opcode != CompiledOpTplOpcode::Build {
+            return false;
+        }
+        let operand_index = op.inputs.first().and_then(|input| {
+            let CompiledVarnodeTpl::Varnode { offset, .. } = input else {
+                return None;
+            };
+            let CompiledConstTpl::Real { value } = offset.as_ref() else {
+                return None;
+            };
+            usize::try_from(*value).ok()
+        });
+        sla_template.flowthru_operand_index != operand_index
+    });
+    let template_has_own_pcode = has_non_build_pcode
         // Constructors with an explicit `export` handle (for example VAX
         // `R1_1: M1_1 is M1_1 { export *:1 M1_1; }` or Rabbit `mAbs2`) must
         // materialize their own exported `HandleTpl` rather than letting the
         // child subtable replace them.
         || sla_template.constructor_template.result.is_some()
+        || main_ops.len() > 1
+        || builds_beyond_flowthru
+        // A replaced wrapper's deferred `globalset` commits (e.g. Hexagon's
+        // phase-0 `packetOffset` propagation to `inst_next`) would be lost with
+        // its ConstructState, so such a wrapper must stay in the parse tree.
+        || !sla_template.context_commits.is_empty()
         || sla_template.named_templates.iter().any(|template| {
-            template.as_ref().is_some_and(|template| {
-                template
-                    .ops
-                    .iter()
-                    .any(|op| op.opcode != CompiledOpTplOpcode::Build)
-            })
+            template
+                .as_ref()
+                .is_some_and(|template| !template.ops.is_empty())
         });
     if !template_has_own_pcode {
         if let Some(flowthru_operand_index) = sla_template.flowthru_operand_index {

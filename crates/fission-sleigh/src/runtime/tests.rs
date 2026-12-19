@@ -72,6 +72,27 @@ fn op(
 }
 
 #[test]
+fn trailing_short_instruction_decision_probe_zero_fills_past_the_slice() {
+    let frontend = RuntimeSleighFrontend::new_for_language("StarCore:LE:32:SC140").unwrap();
+    // `RTS` is a 16-bit instruction at the end of the image. The StarCore
+    // decision tree still probes bit 24 before the leaf pattern is checked.
+    let decoded = frontend
+        .decode_single_no_pcode(&[0x71, 0x9f], 0x24, None)
+        .expect("RTS decodes at the end of the byte slice");
+    assert_eq!(decoded.instruction_text(), "rts");
+    assert_eq!(decoded.length, 2);
+
+    // A longer instruction whose remaining bytes are absent must not decode
+    // from the zero-filled probe bytes.
+    assert!(
+        frontend
+            .decode_single_no_pcode(&[0xff, 0x2b], 0x1e, None)
+            .is_err(),
+        "truncated BSR must not decode on zero padding"
+    );
+}
+
+#[test]
 fn runtime_instruction_address_advance_fails_on_overflow() {
     assert_eq!(checked_instruction_fallthrough(0x1000, 4).unwrap(), 0x1004);
     assert!(checked_instruction_fallthrough(u64::MAX, 1).is_err());
@@ -1557,6 +1578,61 @@ fn mips32_be_branch_reports_its_delay_slot_bytes() {
         .expect("MIPS32 BE addu lifts");
     assert_eq!(length, 4);
     assert_eq!(details.delay_slot_bytes, 0);
+}
+
+/// A delayed instruction's `inst_next` is the address after its delay slot
+/// (Ghidra `ParserContext::naddr`), not the delay-slot instruction itself.
+#[test]
+fn mips_jal_links_past_its_delay_slot() {
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("MIPS:LE:32:default").expect("MIPS32 LE runtime");
+    // jal 0x100020 ; addiu a2, a2, 1 (delay slot)
+    let words: [u32; 2] = [0x0c04_0008, 0x24c6_0001];
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let (ops, _, _) = frontend
+        .decode_and_lift_with_context_override(&bytes, 0x100000, None)
+        .expect("MIPS jal lifts");
+    assert!(
+        ops.iter().any(|op| {
+            op.opcode == PcodeOpcode::Copy
+                && op.inputs.len() == 1
+                && op.inputs[0] == Varnode::constant(0x100008, 4)
+        }),
+        "jal must link to the instruction after its delay slot (0x100008): {ops:?}"
+    );
+}
+
+/// SPARC spells a call as `call target; if (didrestore == 0) goto inst_next;
+/// return [o7]`. Even though a guarded RETURN is the strongest flow op, the
+/// instruction is a call with fall-through after its delay slot: decoding a
+/// function does not stop at it.
+#[test]
+fn sparc_call_is_a_call_whose_fallthrough_is_past_the_delay_slot() {
+    let frontend = RuntimeSleighFrontend::new_for_language("sparc:BE:64:default")
+        .expect("SPARC V9 64 runtime");
+    // call 0x100020 ; nop (delay slot) ; add %o1, %o0, %o0
+    let words: [u32; 3] = [0x4000_0008, 0x0100_0000, 0x9002_4008];
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+    let decoded = frontend
+        .decode_window(&bytes, 0x100000, 1)
+        .expect("SPARC call decodes");
+    assert_eq!(
+        decoded[0].flow_kind,
+        crate::runtime::DecodedFlowKind::Call,
+        "{:?}",
+        decoded[0]
+    );
+    let func = frontend
+        .lift_raw_pcode_function(&bytes, 0x100000)
+        .expect("SPARC call lifts");
+    assert!(
+        func.blocks
+            .iter()
+            .flat_map(|block| block.ops.iter())
+            .any(|op| op.address == 0x100008),
+        "fallthrough after the call's delay slot must be decoded: {:?}",
+        func.blocks
+    );
 }
 
 #[test]

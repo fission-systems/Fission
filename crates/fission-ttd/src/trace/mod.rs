@@ -1,7 +1,7 @@
 //! Durable trace storage (RFC #1076, P1).
 //!
 //! The launch a recording was made from ([`LaunchManifest`]), the recorded
-//! inputs a replay is fed ([`StdinLog`]) and the `.fisstrace` container that
+//! inputs a replay is fed ([`StdinLog`], [`HostFileLog`]) and the `.fisstrace` container that
 //! stores them ([`TraceWriter`], [`Trace`]): a versioned header, checksummed
 //! sections and a committing footer. What the other sections hold
 //! (checkpoints, deltas) is added by the modules that produce them; the
@@ -9,6 +9,7 @@
 
 mod codec;
 mod container;
+mod host_files;
 mod launch_manifest;
 mod manifest_codec;
 mod stdin;
@@ -19,6 +20,7 @@ pub use container::{
     TraceWriter, write_atomic,
 };
 
+pub use host_files::HostFileLog;
 pub use launch_manifest::{
     DynlinkManifest, HostFileIdentity, LaunchManifest, LaunchMismatch, LibraryIdentity,
 };

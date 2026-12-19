@@ -38,6 +38,7 @@ mod normalize_slots;
 mod out_param_reload;
 mod register_read_width;
 mod relative_branch_targets;
+mod return_value_paths;
 mod signum_struct;
 mod snapshot_printer;
 mod structuring_conditionals;

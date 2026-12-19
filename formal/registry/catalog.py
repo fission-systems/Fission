@@ -56,13 +56,17 @@ def inventory():
     rows = re.findall(r"^\| \x60([^\x60]+)\x60 \|", text, re.M)
     ids = [key for row in rows for key in expand(row)]
     table = text.split("| Opcodes |")[-1].split("These are")[0]
-    for names, known in re.findall(r"^\| ([A-Z]\w*(?:, \w+)*) \| ([^|]+) \|", table, re.M):
-        for op in names.lower().split(", "):
-            ids.append(f"range.{op}.singleton")
-            if "Excluded" not in known:
-                ids.append(f"known.{op}.constant")
+    ids.extend(consumer_ids(table))
     require(len(ids) == len(set(ids)), "duplicate ID in rule map")
     return set(ids)
+
+
+def consumer_ids(table):
+    for names, known in re.findall(r"^\| ([A-Z]\w*(?:, \w+)*) \| ([^|]+) \|", table, re.M):
+        for op in names.lower().split(", "):
+            yield f"range.{op}.singleton"
+            if "Excluded" not in known:
+                yield f"known.{op}.constant"
 
 
 def check_dispatch(ids, source):
@@ -78,6 +82,42 @@ def check_dispatch(ids, source):
     for group, symbol in (("known", "rewrite_with_known_bits"), ("range", "range_rewriteable")):
         covered = {k.split(".")[1] for k in ids if k.startswith(group + ".")} - {"decline"}
         require(covered == operations(symbol), f"{group} dispatch drift")
+
+
+def common_assumptions(family, op):
+    assumptions = ["Valid DAG metadata, stable IDs and faithful projection to typed values",
+                   "Earlier guards missed, literals masked to width, arithmetic modulo 2^w"]
+    if family in ("known", "range"):
+        assumptions.append("Conditional consumer only. Supplied facts contain every evaluation "
+                           "and agree with the semantic width")
+        if op in ("udiv", "urem", "sdiv", "srem", "smod"):
+            assumptions.append("Helper implication only. Production reachability pending")
+    elif family in ("dag", "pass"):
+        assumptions.append("Abstract roots and sound prior cache only. No mutable DAG refinement")
+    return assumptions
+
+
+def uses_max_width(family, op):
+    return family == "range" and op in "add sub mul udiv urem and or xor eq neq ult ule".split()
+
+
+def needs_equal_width(family, op):
+    return family not in ("dag", "pass", "structural") and op != "decline"
+
+
+def width_assumptions(key, family, op):
+    assumptions = []
+    if op == "extract":
+        assumptions.append("Nonempty in-bounds slice on every visit")
+    elif op == "concat":
+        assumptions.append("Checked sum of widths at most 64")
+    elif op == "ite" or key.startswith("dag.ite_"):
+        assumptions.append("One-bit condition, maximum arm width result")
+    elif uses_max_width(family, op):
+        assumptions.append("Zero extension to maximum operand width")
+    elif needs_equal_width(family, op):
+        assumptions.append("Equal operand widths including inspected nested operands")
+    return assumptions
 
 
 def scope(key):
@@ -96,27 +136,10 @@ def scope(key):
             "Child facts contain the operands. No range reduction or mutable cache",
             "Mixed arithmetic and Ite arms zero-extend. Shift operands have equal width",
         ]
-    assumptions = ["Valid DAG metadata, stable IDs and faithful projection to typed values",
-                   "Earlier guards missed, literals masked to width, arithmetic modulo 2^w"]
-    if family in ("known", "range"):
-        assumptions.append("Conditional consumer only. Supplied facts contain every evaluation "
-                           "and agree with the semantic width")
-        if op in ("udiv", "urem", "sdiv", "srem", "smod"):
-            assumptions.append("Helper implication only. Production reachability pending")
-    elif family in ("dag", "pass"):
-        assumptions.append("Abstract roots and sound prior cache only. No mutable DAG refinement")
-    else:
+    if family not in ("known", "range", "dag", "pass"):
         op = family
-    if op == "extract":
-        assumptions.append("Nonempty in-bounds slice on every visit")
-    elif op == "concat":
-        assumptions.append("Checked sum of widths at most 64")
-    elif op == "ite" or key.startswith("dag.ite_"):
-        assumptions.append("One-bit condition, maximum arm width result")
-    elif family == "range" and op in "add sub mul udiv urem and or xor eq neq ult ule".split():
-        assumptions.append("Zero extension to maximum operand width")
-    elif family not in ("dag", "pass", "structural") and op != "decline":
-        assumptions.append("Equal operand widths including inspected nested operands")
+    assumptions = common_assumptions(family, op)
+    assumptions.extend(width_assumptions(key, family, op))
     if ".merge_" in key:
         assumptions.append("Merged zero returns the remaining child, otherwise emit the operation")
     if key == "dag.opaque":
@@ -125,13 +148,8 @@ def scope(key):
 
 
 def target(key, row):
-    module, _, symbol = row["rust"].replace("{op}", key.split(".")[0]).rpartition(".")
-    require(module in ("", "aig", "expr_dag", "known_bits", "range") and symbol.isidentifier(), f"bad source {key}")
-    source = Path("crates/fission-solver/src") / ((module or "simplify") + ".rs")
-    require(re.search(rf"\bfn {symbol}\b", (ROOT / source).read_text()), f"missing {symbol}")
-    names = row["theorems"]
-    require((names == "-") == (key in PENDING), f"unexpected proof obligation {key}")
-    proofs = [] if names == "-" else ["Fission.Solver." + n for n in names.split()]
+    source, symbol = rust_binding(key, row)
+    proofs = proof_names(key, row)
     domain, assumptions = scope(key)
     deps = row["dependencies"]
     return dict(id=PREFIX + key, component="fission-solver", owner="FVI",
@@ -154,18 +172,38 @@ def ordered(targets):
     return list(TopologicalSorter(graph).static_order())
 
 
-def load(path=HERE / "rules.tsv"):
-    require(SEMANTICS == VERSION, "conformance semantics changed")
+def add_family(targets, row):
+    require(None not in row and all(row.values()), "invalid or incomplete row")
+    for key in expand(row["suffix"]):
+        require(PREFIX + key not in targets, f"duplicate ID {key}")
+        targets[PREFIX + key] = target(key, row)
+
+
+def read_targets(path):
     targets = {}
     with path.open(newline="") as stream:
         rows = csv.DictReader(stream, delimiter="\t")
         require(rows.fieldnames == "suffix rust matcher before after theorems dependencies".split(),
                 "invalid registry columns")
         for row in rows:
-            require(None not in row and all(row.values()), "invalid or incomplete row")
-            for key in expand(row["suffix"]):
-                require(PREFIX + key not in targets, f"duplicate ID {key}")
-                targets[PREFIX + key] = target(key, row)
+            add_family(targets, row)
+    return targets
+
+
+def bind_tests(targets):
+    # Bind every positive and negative theorem reference in the adapter population.
+    for case in generate(504):
+        key = PREFIX + case.rule
+        require(key in targets and case.vector(0)["theorem"] in targets[key]["theorems"],
+                f"unbound conformance case {key}")
+        if case.family != "budget":
+            targets[key]["test_ids"] = ["scalar-v1/" + key]
+    require(sum(bool(t["test_ids"]) for t in targets.values()) == 23, "scalar ID drift")
+
+
+def load(path=HERE / "rules.tsv"):
+    require(SEMANTICS == VERSION, "conformance semantics changed")
+    targets = read_targets(path)
     ids = inventory()
     check_dispatch(ids, (ROOT / "crates/fission-solver/src/simplify.rs").read_text())
     expected = {PREFIX + key for key in ids}
@@ -176,12 +214,19 @@ def load(path=HERE / "rules.tsv"):
         if t["dependencies"] == [PREFIX + "@structural"]:
             t["dependencies"] = structural
     ordered(targets)
-    # Bind every positive and negative theorem reference in the adapter population.
-    for case in generate(504):
-        key = PREFIX + case.rule
-        require(key in targets and case.vector(0)["theorem"] in targets[key]["theorems"],
-                f"unbound conformance case {key}")
-        if case.family != "budget":
-            targets[key]["test_ids"] = ["scalar-v1/" + key]
-    require(sum(bool(t["test_ids"]) for t in targets.values()) == 23, "scalar ID drift")
+    bind_tests(targets)
     return dict(sorted(targets.items()))
+
+
+def rust_binding(key, row):
+    module, _, symbol = row["rust"].replace("{op}", key.split(".")[0]).rpartition(".")
+    require(module in ("", "aig", "expr_dag", "known_bits", "range") and symbol.isidentifier(), f"bad source {key}")
+    source = Path("crates/fission-solver/src") / ((module or "simplify") + ".rs")
+    require(re.search(rf"\bfn {symbol}\b", (ROOT / source).read_text()), f"missing {symbol}")
+    return source, symbol
+
+
+def proof_names(key, row):
+    names = row["theorems"]
+    require((names == "-") == (key in PENDING), f"unexpected proof obligation {key}")
+    return [] if names == "-" else ["Fission.Solver." + n for n in names.split()]
