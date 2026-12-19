@@ -131,7 +131,7 @@ const COMMANDS: &[Spec] = &[
     spec!("plan", "plan -- COMMAND [ARGS...]", "read_only", Plan),
     spec!(
         "preflight",
-        "preflight [--plan] [--fast] [--full] [--base REF] [--json] [--quiet] [--only NAMES] [--skip NAMES]",
+        "preflight [--plan] [--worktree] [--fast] [--full] [--base REF] [--json] [--quiet] [--only NAMES] [--skip NAMES]",
         "conditional",
         Preflight
     ),
@@ -212,6 +212,11 @@ Runs the CI Fast Gate checks for the commits on this branch, with CI's own
 commands (scripts/ci/*.sh, scripts/check/*.sh and the workflow files).
 
   --plan       print selected checks without executing them (--list is the same)
+  --worktree   also select from staged, unstaged and untracked changes (not
+               only commits), to ask which packages the work in progress
+               affects; `preflight --plan --worktree --json` lists them. The
+               targeted-tests check reads commits only, so it is left out
+               (listed under `omitted`). Not with --full
   --fast       skip nextest, doctests and optional-feature suites
   --full       check the whole workspace, as a workflow_dispatch run does
                (clippy uses the --workspace command main pushes run)

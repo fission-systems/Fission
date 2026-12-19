@@ -113,6 +113,8 @@ pub struct Options {
     pub plan_only: bool,
     pub fast: bool,
     pub full: bool,
+    /// Select from uncommitted and untracked changes too, not only commits.
+    pub worktree: bool,
     pub profile: Profile,
     pub base: String,
     /// Machine-readable report on stdout; progress goes to stderr.
@@ -131,6 +133,7 @@ impl Options {
             plan_only: false,
             fast: false,
             full: false,
+            worktree: false,
             profile: Profile::Debug,
             base: "origin/main".to_string(),
             json: false,
@@ -144,6 +147,7 @@ impl Options {
             match arg.as_str() {
                 "--fast" => options.fast = true,
                 "--full" => options.full = true,
+                "--worktree" => options.worktree = true,
                 "--plan" | "--list" => options.plan_only = true,
                 "--json" => options.json = true,
                 "--quiet" => options.quiet = true,
@@ -187,6 +191,9 @@ impl Options {
                 }
                 other => return Err(format!("unknown argument `{other}`")),
             }
+        }
+        if options.worktree && options.full {
+            return Err("--worktree and --full are mutually exclusive".into());
         }
         if let Some(both) = options.only.iter().find(|n| options.skip.contains(n)) {
             return Err(format!("`{both}` is in both --only and --skip"));
@@ -786,27 +793,47 @@ fn python(root: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, Str
 }
 
 /// Changed paths and the merge base, as `change_plan.py` lists them for a
-/// pull request (renames as a removal and an addition).
-fn changed_paths(root: &Path, base: &str) -> Result<(String, Vec<String>), String> {
+/// pull request (renames as a removal and an addition). With `worktree`, the
+/// staged, unstaged and untracked (not ignored) changes count too: what a
+/// commit of the work in progress would add to the pull request.
+fn changed_paths(root: &Path, base: &str, worktree: bool) -> Result<(String, Vec<String>), String> {
     let merge_base = git(root, &["merge-base", base, "HEAD"])?.trim().to_string();
-    let diff = git(
-        root,
-        &[
-            "diff",
-            "--name-only",
-            "--no-renames",
-            "-z",
-            &merge_base,
-            "HEAD",
-        ],
-    )?;
-    let paths = diff
+    // Without HEAD, `git diff` compares the working tree with the merge base.
+    let end = if worktree { None } else { Some("HEAD") };
+    let mut diff = vec!["diff", "--name-only", "--no-renames", "-z", &merge_base];
+    diff.extend(end);
+    let mut listing = git(root, &diff)?;
+    if worktree {
+        let untracked = git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+        listing.push('\0');
+        listing.push_str(&untracked);
+    }
+    let mut paths: Vec<String> = listing
         .split('\0')
         .filter(|p| !p.is_empty())
         .map(str::to_string)
         .collect();
+    paths.sort();
+    paths.dedup();
     Ok((merge_base, paths))
 }
+
+/// Remove the checks `--worktree` cannot run, and say so.
+fn drop_commit_only(checks: &mut Vec<Check>) -> Vec<Omitted> {
+    let mut omitted = Vec::new();
+    checks.retain(|c| {
+        let commit_only = COMMIT_ONLY_CHECKS.contains(&c.name);
+        if commit_only {
+            omitted.push((c.name.to_string(), "--worktree"));
+        }
+        !commit_only
+    });
+    omitted
+}
+
+/// Checks that read commits only, which `--worktree` work has not made yet:
+/// run on it they would pass without looking at the change.
+const COMMIT_ONLY_CHECKS: [&str; 1] = ["targeted-tests"];
 
 fn select(root: &Path, paths: &[String], event: &str) -> Result<Selection, String> {
     let list = paths.join("\n") + "\n";
@@ -1015,7 +1042,7 @@ fn run_inner(options: &Options) -> Result<bool, String> {
             "workflow_dispatch",
         )
     } else {
-        let (merge_base, paths) = changed_paths(&root, &options.base)?;
+        let (merge_base, paths) = changed_paths(&root, &options.base, options.worktree)?;
         (merge_base, paths, "pull_request")
     };
     let json = options.json;
@@ -1039,7 +1066,12 @@ fn run_inner(options: &Options) -> Result<bool, String> {
             problems.join("\n")
         ));
     }
-    let mut omitted = filter_checks(&mut checks, options)?;
+    let mut omitted = if options.worktree {
+        drop_commit_only(&mut checks)
+    } else {
+        Vec::new()
+    };
+    omitted.extend(filter_checks(&mut checks, options)?);
     if options.fast && selection.job("run_tests") {
         omitted.push(("nextest, doctests, feature suites".to_string(), "--fast"));
     }
@@ -1050,10 +1082,15 @@ fn run_inner(options: &Options) -> Result<bool, String> {
         .copied()
         .collect();
     let header = format!(
-        "preflight: base {} (merge-base {}), {} changed path(s), event {}, lane {}",
+        "preflight: base {} (merge-base {}), {} changed path(s){}, event {}, lane {}",
         options.base,
         &merge_base[..merge_base.len().min(12)],
         if options.full { 0 } else { paths.len() },
+        if options.worktree {
+            " (work tree included)"
+        } else {
+            ""
+        },
         event,
         selection.lane
     );
@@ -1076,7 +1113,7 @@ fn run_inner(options: &Options) -> Result<bool, String> {
             selection.crates.join(", ")
         ));
     }
-    if !dirty.trim().is_empty() {
+    if !dirty.trim().is_empty() && !options.worktree {
         progress(
             "preflight: note: uncommitted changes are checked here, but CI's change \
              selection sees only commits",
@@ -1113,16 +1150,25 @@ fn print_plan(json: bool, scope: &Scope, checks: &[Check]) {
 fn nothing_to_check(options: &Options, merge_base: &str) -> Result<bool, String> {
     if let Some(name) = options.only.iter().chain(&options.skip).next() {
         return Err(format!(
-            "no check named `{name}`: nothing is planned, there are no commits on HEAD \
+            "no check named `{name}`: nothing is planned, there are no changes on HEAD \
              since {}",
             options.base
         ));
     }
     let note = format!(
-        "preflight: no commits on HEAD since {} ({}); nothing to check. \
-         Commit first, or pass --full.",
+        "preflight: no {} since {} ({}); nothing to check. {}",
+        if options.worktree {
+            "changes in the work tree or commits on HEAD"
+        } else {
+            "commits on HEAD"
+        },
         options.base,
-        &merge_base[..merge_base.len().min(12)]
+        &merge_base[..merge_base.len().min(12)],
+        if options.worktree {
+            "Edit something, or pass --full."
+        } else {
+            "Commit first, pass --worktree for uncommitted work, or pass --full."
+        }
     );
     if options.plan_only {
         progress("PLAN ONLY: no checks executed; this is not validation.");
@@ -1823,6 +1869,84 @@ mod tests {
             run_cmd(&mut ok, true, "sh").unwrap(),
             (true, "fine\n".to_string())
         );
+    }
+
+    // --- --worktree -----------------------------------------------------------
+
+    /// A scratch git repository with a `base` tag, one commit after it, and
+    /// work in progress: an unstaged edit, a staged new file, an untracked
+    /// file, an ignored file and a deleted tracked file.
+    fn scratch_repo(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("xtask-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(&dir)
+                .stdout(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        let write = |file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
+        git(&["init", "-q"]);
+        write(".gitignore", "ignored.txt\n");
+        write("a.txt", "a\n");
+        write("gone.txt", "gone\n");
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+        git(&["tag", "base"]);
+        write("committed.txt", "c\n");
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "committed"]);
+        write("a.txt", "changed\n");
+        write("staged.txt", "s\n");
+        git(&["add", "staged.txt"]);
+        write("untracked.txt", "u\n");
+        write("ignored.txt", "i\n");
+        std::fs::remove_file(dir.join("gone.txt")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn worktree_selection_adds_uncommitted_and_untracked_paths() {
+        let dir = scratch_repo("worktree-paths");
+        let (_, commits) = changed_paths(&dir, "base", false).unwrap();
+        assert_eq!(commits, vec!["committed.txt"], "default: commits only");
+        let (_, all) = changed_paths(&dir, "base", true).unwrap();
+        assert_eq!(
+            all,
+            vec![
+                "a.txt",
+                "committed.txt",
+                "gone.txt",
+                "staged.txt",
+                "untracked.txt"
+            ],
+            "edits, a staged file, an untracked file and a deletion count; \
+             an ignored file does not"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worktree_conflicts_with_full_and_drops_commit_only_checks() {
+        assert!(Options::parse(&["--worktree".into(), "--full".into()]).is_err());
+        let o = Options::parse(&["--worktree".into()]).unwrap();
+        assert!(o.worktree);
+        let sel = selection(&["run_pass_gate", "run_tests"], &["a"], &[]);
+        let mut checks = plan(&o, &ci_config(), &sel, "x");
+        assert!(
+            names(&checks).contains(&"targeted-tests"),
+            "positive control: the plan has the gate before the mode drops it"
+        );
+        let total = checks.len();
+        let omitted = drop_commit_only(&mut checks);
+        assert_eq!(omitted, vec![("targeted-tests".to_string(), "--worktree")]);
+        assert_eq!(checks.len(), total - 1);
+        assert!(!names(&checks).contains(&"targeted-tests"));
     }
 
     #[test]
