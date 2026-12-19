@@ -10,6 +10,7 @@ mod cgc_malformed_headers;
 mod dol_malformed_headers;
 mod elf_malformed_headers;
 mod macho_malformed_headers;
+mod mclf_malformed_headers;
 mod mz_malformed_headers;
 mod nro_malformed_headers;
 mod pe_te_malformed_headers;

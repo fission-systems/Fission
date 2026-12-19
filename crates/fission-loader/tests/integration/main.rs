@@ -31,6 +31,7 @@ mod identity_coverage_and_truncation;
 mod java_class;
 mod macho_indirect_symbols;
 mod macho_kext_filetype;
+mod mclf_loader;
 mod mz_loader;
 mod nro_loader;
 mod omf_object;

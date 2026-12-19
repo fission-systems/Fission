@@ -36,6 +36,7 @@ relocations into `RelocationsDb`, **Imp** imports/exports, **Ent** entry point,
 | DOL (GameCube / Wii) (`formats/dol.rs`) | header shape: a non-empty text section plus non-zero entry | yes | `text_0..6`, `data_0..10`, optional `.bss` | entry function only | | | yes (header entry point) | | Big-endian header with no magic: active sections map from their file offsets/load addresses/sizes (text RX, data RW, BSS unbacked RW); the entry must lie in a text section and every range stays inside the file and the 32-bit address space. Loads as `PowerPC:BE:32:default`. Added after the baseline; fixture `fixtures/dol/hello.dol` (hand-built), text bytes decode with `objdump -D -b binary -m powerpc:common --endian=big` to `li r3,42; blr` |
 | NRO (Nintendo Switch homebrew) (`formats/nro.rs`) | `NRO0` at offset 0x10, 0x80-byte header | yes | `.text`, `.rodata`, `.data`, optional `.bss` | entry function only | | | yes (ABI entry at image base + 0) | | Maps the offset-0 ABI layout at flat base 0x08000000 as `AARCH64:LE:64:v8A`: `.text` covers the header and code (RX), `.rodata` (R), `.data` (RW), BSS after data (RW); segments must be disjoint and inside the declared image size. Version > 1 and non-zero text offsets are refused; trailing assets past the image size are ignored. Added after the baseline; fixture `fixtures/nro/hello.nro` (hand-built), branch/code bytes decode with `llvm-mc --disassemble --triple=aarch64-unknown-none-elf` to `b #128; mov w0, #42; ret` |
 | CGC (DARPA Cyber Grand Challenge) (`formats/cgc.rs`) | `\x7fCGC` ELF32 little-endian header | yes | one section per `PT_LOAD` (`.text`/`.data`/`.rodata`) | entry function only | | | yes (`e_entry`) | | Validates ELF class/data, `ET_EXEC`, `EM_386`, program header table bounds, `p_filesz <= p_memsz`, file/32-bit memory bounds, and that `e_entry` lies in an executable `PT_LOAD`. Loads as `x86:LE:32:default`. Added after the baseline; fixture `fixtures/cgc/hello.cgc` (hand-built), text bytes decode with `objdump -D -b binary -m i386` to `mov $0x2a,%eax; ret` |
+| MCLF (MobiCore trustlet/driver) (`formats/mclf.rs`) | `MCLF`/`FLCM` magic, 0x48-byte header | yes | `.text` (file offset 0 incl. header), `.data`, optional `.bss` | entry function only | | | yes (`entry`, Thumb bit masked) | | Little-endian `MCLF` / big-endian `FLCM` header: version >= 0x20001, text/data file span within the file, 32-bit range checks, and entry inside `.text`; a set bit 0 marks the entry low-bit/Thumb mode. Loads as `ARM:LE:32:v7` / `ARM:BE:32:v7`. Added after the baseline; fixture `fixtures/mclf/hello.mclf` (hand-built), Thumb bytes decode with `llvm-mc --disassemble --triple=thumbv7-none-eabi` to `movs r0, #42; bx lr` |
 | NE (Win16/OS2) | `MZ` + `NE` | **no**: segments parsed, then `LoadSpecNotFound` | | | | | | | |
 | Unix a.out (`formats/aout.rs`) | OMAGIC/NMAGIC/ZMAGIC, LE or BE | **no**: header parsed, then `LoadSpecNotFound` | | | | | | | |
 | ELF core dump | `\x7fELF`, `ET_CORE` | yes, as plain ELF | `PT_LOAD` | | | | 0 | | notes (`NT_PRSTATUS`, `NT_FILE`) ignored; by code reading, no test |
@@ -118,6 +119,10 @@ first within a rank.
 11. **CGC.** The magic is ELF's with `\x7fCGC`; the 32-bit little-endian ELF
     header and `PT_LOAD` program headers map as `x86:LE:32:default` with the
     entry in an executable segment. **Done** (`fixtures/cgc/hello.cgc`).
+12. **MCLF.** The `MCLF`/`FLCM` header maps text from file offset 0 (header
+    included) at `text_va`, data after it at `data_va`, and unbacked BSS after
+    data; the entry (bit 0 = Thumb) must lie in text. **Done** as ARM v7 LE/BE
+    (`fixtures/mclf/hello.mclf`).
 
 Measured on real files (2026-12-02, see the support matrix), the inputs still
 not read, most frequent first: dyld shared caches; PLT stubs on non-x86 ELF

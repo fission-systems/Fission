@@ -120,7 +120,7 @@ carries the definition of done at the end of this page.
 | `gns1` | Apple C4000 GNS1 baseband firmware | **Unknown** | M | caller language / baseband (not pinned) | Synthetic segment table from the public layout; region bases (0x12000000 / 0x15000000 / internal 0x10000000) vs spec; mutation sweep |
 | `mbn` | Qualcomm MBN/SBL baseband firmware | **Unknown** | M | `ARM` | Public header docs + synthetic segment/hash table fixture; map segments, validate sizes, mutation sweep |
 | `mdt` | Qualcomm MDT firmware (wraps ELF) | **Unknown** | M | `ARM`, `Hexagon` (MDT wraps ELF) | Synthetic header; one embedded ELF member checked through the existing ELF loader; mutation sweep |
-| `mclf` | Samsung MobiCore MCLF trustlet/driver | **Unknown** | S–M | `ARM` | Synthetic header from public `mcLoadFormat.h`; load mapping + mutation sweep |
+| `mclf` | Samsung MobiCore MCLF trustlet/driver | **Loaded** (`.text`/`.data`/`.bss`, Thumb-bit entry, little- or big-endian header) | done | `ARM` (`ARM:LE:32:v7`, `ARM:BE:32:v7`) | Hand-built `fixtures/mclf/hello.mclf` from the MCLF header layout; Thumb bytes decode with `llvm-mc --disassemble --triple=thumbv7-none-eabi` to `movs r0, #42; bx lr`; boundary sweep covers header, code and data words |
 | `mdmp` | Windows minidump | **Unknown** | M | per header/stream (`x86`, `x86-64`, `ARM64`, ...) | Build a synthetic minidump in test per spec (modules/threads/memory); memory ranges as sections with no single entry; validation against spec |
 | `dmp64` | Windows x64 crash dump | **Unknown** | M | `x86` (64-bit) | Synthetic dump header/streams per spec; section map vs header; real dump if available (record source) |
 | `pdb` | Microsoft PDB | **Partial**: PE-sidecar PDB parsed (`pdb_sidecar.rs`); a standalone `.pdb` is not routed | S–M | n/a (debug data) | Existing PDB fixtures cover the sidecar; if standalone input is wanted, add an explicit route/typed refusal without a second parser |
@@ -193,14 +193,14 @@ Reviewed and deliberately outside the loader matrix:
 ## Reading this matrix
 
 - **Loaded today** covers radare2's mainstream set: ELF, Mach-O/fat, PE/PE+,
-  COFF, TE, OMF-86, MZ (DOS), PSX EXE, DOL, NRO, CGC, DEX, Java class,
+  COFF, TE, OMF-86, MZ (DOS), PSX EXE, DOL, NRO, CGC, MCLF, DEX, Java class,
   WebAssembly and UF2, plus container formats beyond radare2's loader list
   (ZIP, gzip, XZ, 7z, CAB, CFB, ar, UPX).
 - **Cheapest parity wins** are formats whose ISA is already in the manifest
   and whose layout is a header plus a handful of regions: `nso`, `pebble`,
-  `mclf`, `ftab`, `bios`, `avr`, the 8/16-bit console ROMs, and a load spec
-  for the already-parsed `a.out` header. Each is an `S` loader plus the
-  shared fixture/oracle/mutation harness.
+  `ftab`, `bios`, `avr`, the 8/16-bit console ROMs, and a load spec for the
+  already-parsed `a.out` header. Each is an `S` loader plus the shared
+  fixture/oracle/mutation harness.
 - **Medium work** is mostly symbols/relocations or a second image:
   `xcoff64`, `p9`, `qnx`, `hunk`, `rel`, `nds`/`3ds`, `bootimg`, `mdmp`,
   `dmp64`, `art`, `lua`, `pyc`, `mbn`/`mdt`. A few of these are better

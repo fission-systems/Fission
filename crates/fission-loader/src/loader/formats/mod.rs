@@ -4,6 +4,7 @@ pub mod dex;
 pub mod dol;
 pub mod hex;
 pub mod java_class;
+pub mod mclf;
 pub mod mz_ne;
 pub mod nro;
 pub mod omf;
