@@ -67,8 +67,8 @@ For agents and scripts:
                60 lines
   --json       one JSON report on stdout (checks, results, output_tail of each
                failure, not_run_locally, omitted); progress goes to stderr.
-               Implies --quiet. "complete": false means --only, --skip or
-               --fast left planned checks out, so "ok" covers only the rest.
+               Implies --quiet. `complete: false` means --only, --skip or
+               --fast left planned checks out, so `ok` covers only the rest.
                Combine with --list for a machine-readable plan
   --only A,B   run only these checks (names from --list); --skip A,B leaves
                them out. An empty list or a name not in the plan is an error
