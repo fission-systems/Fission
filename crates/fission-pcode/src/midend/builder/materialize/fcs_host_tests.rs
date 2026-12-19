@@ -45,12 +45,81 @@ fn run_prelude(builder: &mut PreviewBuilder) {
     builder.plan_exact_call_argument_merges();
 }
 
-/// `rcx = (rcx == 1) ? 9 : 7; rax = rcx; return rax`: a return join whose
+/// The same function with the join and the `Return` in separate blocks, so
+/// the `Return` has one predecessor and FCS is admitted:
+/// `rcx = (rcx == 1) ? 9 : 7; rax = rcx` (join), then `return rax`.
+///
+/// A named aggregate parameter type makes the SSA plan decline on it (the
+/// joined storage is the only candidate and its layout cannot be carried), so
+/// the same fixture serves both SSA variants.
+fn diamond(carrier: u64) -> PcodeFunction {
+    let returned = register(0);
+    let cond = varnode(0x900);
+    let mut b0 = block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntEqual,
+                Some(cond.clone()),
+                vec![register(carrier), constant(1)],
+            ),
+            op(1, PcodeOpcode::CBranch, None, vec![constant(0x3000), cond]),
+        ],
+    );
+    b0.successors = vec![1, 2];
+    let mut b1 = block_at(
+        0x2000,
+        1,
+        vec![
+            op(
+                2,
+                PcodeOpcode::Copy,
+                Some(register(carrier)),
+                vec![constant(7)],
+            ),
+            op(3, PcodeOpcode::Branch, None, vec![constant(0x4000)]),
+        ],
+    );
+    b1.successors = vec![3];
+    let mut b2 = block_at(
+        0x3000,
+        2,
+        vec![op(
+            4,
+            PcodeOpcode::Copy,
+            Some(register(carrier)),
+            vec![constant(9)],
+        )],
+    );
+    b2.successors = vec![3];
+    let mut b3 = block_at(
+        0x4000,
+        3,
+        vec![op(
+            5,
+            PcodeOpcode::Copy,
+            Some(returned.clone()),
+            vec![register(carrier)],
+        )],
+    );
+    b3.successors = vec![4];
+    let b4 = block_at(
+        0x4004,
+        4,
+        vec![op(6, PcodeOpcode::Return, None, vec![returned])],
+    );
+    pcode_function(vec![b0, b1, b2, b3, b4])
+}
+
+/// `rcx = (rcx == 1) ? 9 : 7; rax = rcx; return rax` with the `Return` itself
+/// shared by both arms (FCS declines it, see the test of that name). The join's
 /// carrier is the parameter register itself. That is the shape in which a
 /// named aggregate parameter type makes the SSA plan decline (the joined
 /// storage is the only candidate and its layout cannot be carried), so the
 /// same fixture serves both SSA variants.
-fn diamond(carrier: u64) -> PcodeFunction {
+fn shared_return_join(carrier: u64) -> PcodeFunction {
     let returned = register(0);
     let cond = varnode(0x900);
     let mut b0 = block_at(
@@ -432,13 +501,20 @@ fn t14_return_join_under_both_ssa_variants_and_two_certificates() {
     eprintln!("T-14: 4 bodies, {runs} runs checked against the p-code");
 }
 
-/// T-11b: the table captured in different block orders gives the same
-/// statements, in both SSA variants.
+/// T-11b: the table captured in different block orders, in both SSA variants.
+/// The two topological orders (every block after all of its predecessors)
+/// must give the same statements. The anti-topological order is the stress:
+/// the host resolves a value from what it has already lowered, and on this
+/// shape lowering the join's `Return` first reads `rcx` where lowering it
+/// after its predecessor reads `rax`. The values are equal here; the point is
+/// that the capture order is observable, which is why the adapter captures
+/// topologically.
 #[test]
 fn t11b_capture_order_does_not_change_the_output() {
     let pcode = diamond(PARAM_REG);
     let options = test_options();
     let context = declining_context();
+    let mut anti_differs = Vec::new();
     for plan_accepted in [true, false] {
         let ctx = (!plan_accepted).then_some(&context);
         let mut outputs = Vec::new();
@@ -455,11 +531,17 @@ fn t11b_capture_order_does_not_change_the_output() {
             let (_, body) = body_of(structure_by_fcs_detailed(&mut builder, &config).unwrap());
             outputs.push(format!("{body:?}"));
         }
-        assert!(
-            outputs.windows(2).all(|w| w[0] == w[1]),
-            "plan_accepted={plan_accepted}: {outputs:#?}"
+        assert_eq!(
+            outputs[0], outputs[1],
+            "plan_accepted={plan_accepted}: the topological orders disagree"
         );
+        anti_differs.push(outputs[0] != outputs[2]);
     }
+    // Observable in at least one variant, or the order would not matter at all.
+    assert!(
+        anti_differs.iter().any(|&d| d),
+        "the anti-topological order changed nothing in either variant"
+    );
 }
 
 fn baseline(builder: &mut PreviewBuilder) -> String {
@@ -574,5 +656,28 @@ fn the_research_preview_matches_the_commit_and_leaves_the_host_alone() {
             "preview and commit disagree (plan_accepted={plan_accepted})"
         );
         assert_body_matches_pcode(&pcode, &body);
+    }
+}
+
+/// A `Return` shared by two arms whose value the host recovers per incoming
+/// edge is declined: one opaque `Return` for every edge would not be the
+/// host's meaning (measured on a real function that computed its result
+/// lazily in the predecessor). Both SSA variants.
+#[test]
+fn a_shared_return_join_that_carries_a_value_is_declined() {
+    let pcode = shared_return_join(PARAM_REG);
+    let options = test_options();
+    let context = declining_context();
+    for plan_accepted in [true, false] {
+        let ctx = (!plan_accepted).then_some(&context);
+        let mut builder = prepared(&pcode, &options, ctx, plan_accepted);
+        let outcome = structure_by_fcs_detailed(&mut builder, &HostConfig::default()).unwrap();
+        assert!(
+            matches!(
+                outcome,
+                HostOutcome::Declined(HostDecline::ReturnJoinCarriesValue(3))
+            ),
+            "plan_accepted={plan_accepted}: {outcome:?}"
+        );
     }
 }

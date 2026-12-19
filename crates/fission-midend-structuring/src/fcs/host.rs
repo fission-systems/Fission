@@ -52,6 +52,11 @@ pub enum HostDecline {
     VirtualOrIrreducible,
     /// Exception landing pads or active switch targets: entries FCS cannot see (A6).
     OutOfBandEntry,
+    /// A `Return` block with several predecessors whose value the host
+    /// recovers per incoming edge (`lower_return_join_expr_for_predecessor`).
+    /// The predecessor's body does not materialize that value, so one opaque
+    /// `Return` for all edges would drop it. Carries the join's block index.
+    ReturnJoinCarriesValue(usize),
     /// A terminator's target address names no block.
     UnresolvedTarget(usize),
     /// The terminators and the host's successor lists disagree.
@@ -64,17 +69,16 @@ pub enum HostDecline {
 
 /// Order in which the body table is captured.
 ///
-/// RFC §1.1 warns that the host resolves a block's value flow from what it
-/// has already lowered, so the capture order could matter. It was measured
-/// (RFC T-11b) on a builder in the production state (heritage, call-result
-/// priming, SSA and join-web plans prepared) with the SSA plan both accepted
-/// and declined: all three orders below gave byte-identical statements on
-/// that one fixture. An earlier probe on a bare `PreviewBuilder::new` (no
-/// prelude) showed a difference; that state is not the one structuring runs
-/// in, and the difference is not evidence about it. The topological default
-/// is kept as the conservative choice (every block is lowered after all of
-/// its predecessors); it is not shown to be necessary. `AntiTopological` is
-/// the stress order for the T-11b comparison.
+/// RFC §1.1 warns that the host resolves a value from what it has already
+/// lowered. Measured (RFC T-11b), on a builder in the production state
+/// (heritage, call-result priming, SSA and join-web plans prepared): on a
+/// diamond into a join and then a `Return`, the two topological orders agree
+/// byte for byte with the SSA plan accepted and declined, and lowering the
+/// `Return` before its predecessor reads `rcx` where the other orders read
+/// `rax` (equal values, different statements). So the order is observable,
+/// and every block is captured after all of its predecessors. (An earlier
+/// probe on a bare `PreviewBuilder::new` showed a different difference; that
+/// state is not the one structuring runs in and is not evidence.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CaptureOrder {
     /// Kahn's algorithm, smallest ready block index first.
@@ -359,11 +363,43 @@ fn read_cfg<H: StructuringHost>(host: &mut H) -> Result<Cfg, HostDecline> {
         })
         .map_err(|_| HostDecline::LoweringFailed)?;
     let cfg = Cfg::new(terms_of(host, &observed)?).map_err(HostDecline::Admission)?;
-    if successors_agree(host, &cfg) {
-        Ok(cfg)
-    } else {
-        Err(HostDecline::SuccessorMismatch)
+    if !successors_agree(host, &cfg) {
+        return Err(HostDecline::SuccessorMismatch);
     }
+    match return_join_carrying_a_value(host, &cfg) {
+        Ok(None) => Ok(cfg),
+        Ok(Some(join)) => Err(HostDecline::ReturnJoinCarriesValue(join)),
+        Err(_) => Err(HostDecline::LoweringFailed),
+    }
+}
+
+/// The first shared `Return` block (two or more predecessors) for which the
+/// host recovers a value along some incoming edge, asked on a fork that is
+/// thrown away. The host's own drivers replace such an edge by
+/// `return <that value>`; its body statements do not carry the value, so an
+/// opaque `Return` shared by every edge is not the host's meaning (measured:
+/// a join whose predecessor computes the result lazily lost that computation).
+fn return_join_carrying_a_value<H: StructuringHost>(
+    host: &mut H,
+    cfg: &Cfg,
+) -> Result<Option<usize>, MlilPreviewError> {
+    let edges: Vec<(usize, usize)> = (0..cfg.n())
+        .filter(|&b| cfg.term(b) == Term::Ret && bits(cfg.pred(b)).count() >= 2)
+        .flat_map(|b| bits(cfg.pred(b)).map(move |p| (p, b)))
+        .collect();
+    if edges.is_empty() {
+        return Ok(None);
+    }
+    host.lower_observed(|h| {
+        for &(pred, join) in &edges {
+            if h.lower_return_join_expr_for_predecessor(pred, join)?
+                .is_some()
+            {
+                return Ok(Some(join));
+            }
+        }
+        Ok(None)
+    })
 }
 
 /// What lowering, materializing and checking produced.
