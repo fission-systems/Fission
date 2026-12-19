@@ -277,6 +277,10 @@
          <lastmod>2026-12-19</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/adr/0034-formal-verification-of-core-algorithms/</loc>
+         <lastmod>2026-12-19</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/architecture/ARCHITECTURE/</loc>
          <lastmod>2026-12-19</lastmod>
     </url>
@@ -302,6 +306,10 @@
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/FID_GDT/</loc>
+         <lastmod>2026-12-19</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/architecture/FORMAL_VERIFICATION/</loc>
          <lastmod>2026-12-19</lastmod>
     </url>
     <url>
