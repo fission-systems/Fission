@@ -32,6 +32,7 @@ relocations into `RelocationsDb`, **Imp** imports/exports, **Ent** entry point,
 | Intel HEX (`formats/hex.rs`) | `:` + hex digits | with an explicit language (CLI `--language`); without one, `LoadSpecNotFound` | one per contiguous run | entry only | | | start record (type 03/05) when it lands on a record | | baseline: never loaded, although the 1.0 matrix listed it as best effort. Loaded data is the decoded image (`formats/sparse.rs`) |
 | Motorola S-record (`formats/hex.rs`) | `S0`-`S9` line | as Intel HEX | one per contiguous run | entry only | | | S7/S8/S9 when it lands on a record (Thumb bit kept) | | as Intel HEX |
 | MZ (DOS) (`formats/mz_ne.rs`) | `MZ` without a PE/NE header | yes | one `dos_image` section | entry function only | `e_crlc`/`e_lfarlc` words get the load segment added and are recorded (one kind, size 2) | | yes (`e_cs:e_ip`) | | Loads as `x86:LE:16:Real Mode` at load segment 0x1000 (linear image base 0x10000): entry = base + CS*16 + IP; declared file size (`e_cp`/`e_cblp`) bounds the image and must not exceed the file. `e_minalloc`/`e_maxalloc` are not mapped (DOS allocation hints, not file bytes). Added after the baseline; fixture `fixtures/mz/hello_mz.exe` (hand-built from the DOS EXE layout), post-patch bytes match `objdump -D -b binary -m i8086` |
+| PSX EXE (Sony PlayStation 1) (`formats/psxexe.rs`) | `PS-X EXE` magic, 0x800-byte header | yes | one `.text` section at `T_ADDR` | entry function only | | | yes (`PC0`) | | Loads as `MIPS:LE:32:default`: `T_SIZE` must fit after the 0x800-byte header and `PC0` must lie inside `T_ADDR..T_ADDR+T_SIZE` (no 32-bit wrap). The other header fields are BIOS register/stack state and name no file-backed image. Added after the baseline; fixture `fixtures/psxexe/hello.psx` (hand-built), text bytes decode with `objdump -D -b binary -m mips:isa32 -EL` to `li v0,42; jr ra; nop` |
 | NE (Win16/OS2) | `MZ` + `NE` | **no**: segments parsed, then `LoadSpecNotFound` | | | | | | | |
 | Unix a.out (`formats/aout.rs`) | OMAGIC/NMAGIC/ZMAGIC, LE or BE | **no**: header parsed, then `LoadSpecNotFound` | | | | | | | |
 | ELF core dump | `\x7fELF`, `ET_CORE` | yes, as plain ELF | `PT_LOAD` | | | | 0 | | notes (`NT_PRSTATUS`, `NT_FILE`) ignored; by code reading, no test |
@@ -99,6 +100,10 @@ first within a rank.
    the file is instead of "unknown binary format". Lifting is a separate
    project for each and is not implied. **Done** for WebAssembly, JVM and
    DEX (#1575); .NET IL-only assemblies still load as their x86 stub.
+8. **PSX EXE.** A `PS-X EXE` magic and a 0x800-byte header are enough to map
+   one `.text` at `T_ADDR` as `MIPS:LE:32:default` and seed the `PC0` entry;
+   the header's register fields are BIOS state, not image bytes. **Done**
+   (`fixtures/psxexe/hello.psx`).
 
 Measured on real files (2026-12-02, see the support matrix), the inputs still
 not read, most frequent first: dyld shared caches; PLT stubs on non-x86 ELF

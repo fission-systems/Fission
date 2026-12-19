@@ -1,6 +1,6 @@
 use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
-    formats::{aout, dex, hex, java_class, mz_ne, omf, te, uf2, wasm},
+    formats::{aout, dex, hex, java_class, mz_ne, omf, psxexe, te, uf2, wasm},
     macho, pe,
 };
 use crate::prelude::*;
@@ -27,6 +27,7 @@ pub enum DetectedFormat {
     JavaClass,
     Dex,
     Omf,
+    PsxExe,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,6 +174,7 @@ impl LoaderPipeline {
             DetectedFormat::JavaClass => java_class::JavaClassLoader::parse(data, path),
             DetectedFormat::Dex => dex::DexLoader::parse(data, path),
             DetectedFormat::Omf => omf::OmfLoader::parse(data, path),
+            DetectedFormat::PsxExe => psxexe::PsxExeLoader::parse(data, path),
         }
     }
 
@@ -240,6 +242,9 @@ impl LoaderPipeline {
         }
         if aout::UnixAoutLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::UnixAout));
+        }
+        if psxexe::PsxExeLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::PsxExe));
         }
         if let Some(container) = containers::detect_container(bytes)? {
             return Ok(LoaderRoute::Container(container));

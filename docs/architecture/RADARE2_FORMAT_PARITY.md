@@ -93,7 +93,7 @@ carries the definition of done at the end of this page.
 | `menuet` | Menuet/KolibriOS | **Unknown** | S | `x86` | Synthetic header or KolibriOS demo binary fixture; entry + section map, mutation sweep |
 | `hunk` | Amiga HUNK executable | **Unknown** | M | `68000` | Parse `HUNK_HEADER`/`HUNK_CODE`/`HUNK_DATA`/relocation hunks; fixture from Amiga cross toolchain or hand-built per spec |
 | `pdp11` | DEC PDP-11 executables | **Unknown** (a.out magic parser exists, no PDP-11 load spec) | S–M | `PDP11` (`PDP-11`) | Fixture from a PDP-11 a.out toolchain or synthetic header; entry + text/data mapping; tie to coverage item 6 |
-| `psxexe` | Sony PlayStation 1 EXE | **Unknown** | S | `MIPS` | Hi/lo-address mapping (entry at load base + header) from a public PSn00bSDK/psyq sample or synthetic header; mutation sweep |
+| `psxexe` | Sony PlayStation 1 EXE | **Loaded** (`.text` at `T_ADDR`, entry `PC0`, `T_SIZE`/32-bit bounds) | done | `MIPS` (`MIPS:LE:32:default`) | Hand-built `fixtures/psxexe/hello.psx` from the PS-X EXE layout; text bytes decode with `objdump -D -b binary -m mips:isa32 -EL` to `li v0,42; jr ra; nop`; boundary sweep covers header and code words |
 | `dol` | GameCube/Wii DOL | **Unknown** | S | `PowerPC` | `devkitPPC` hello or synthetic DOL; 7 text/data section table + entry vs spec |
 | `rel` | Nintendo Wii relocatable (.rel) | **Unknown** | M | `PowerPC` | `devkitPPC` `.rel` sample + relocation table facts; add to boundary sweep |
 | `xbe` | Microsoft Xbox XBE | **Unknown** (dropped in proposed order) | M | `x86` | Reopen only on demand; nxdk sample; sections/TLS/imports vs spec |
@@ -193,14 +193,14 @@ Reviewed and deliberately outside the loader matrix:
 ## Reading this matrix
 
 - **Loaded today** covers radare2's mainstream set: ELF, Mach-O/fat, PE/PE+,
-  COFF, TE, OMF-86, MZ (DOS), DEX, Java class, WebAssembly and UF2, plus
-  container formats beyond radare2's loader list (ZIP, gzip, XZ, 7z, CAB, CFB,
-  ar, UPX).
+  COFF, TE, OMF-86, MZ (DOS), PSX EXE, DEX, Java class, WebAssembly and UF2,
+  plus container formats beyond radare2's loader list (ZIP, gzip, XZ, 7z, CAB,
+  CFB, ar, UPX).
 - **Cheapest parity wins** are formats whose ISA is already in the manifest
-  and whose layout is a header plus a handful of regions: `cgc`, `psxexe`,
-  `dol`, `nro`/`nso`, `pebble`, `mclf`, `ftab`, `bios`, `avr`, the 8/16-bit
-  console ROMs, and a load spec for the already-parsed `a.out` header.
-  Each is an `S` loader plus the shared fixture/oracle/mutation harness.
+  and whose layout is a header plus a handful of regions: `cgc`, `dol`,
+  `nro`/`nso`, `pebble`, `mclf`, `ftab`, `bios`, `avr`, the 8/16-bit console
+  ROMs, and a load spec for the already-parsed `a.out` header. Each is an `S`
+  loader plus the shared fixture/oracle/mutation harness.
 - **Medium work** is mostly symbols/relocations or a second image:
   `xcoff64`, `p9`, `qnx`, `hunk`, `rel`, `nds`/`3ds`, `bootimg`, `mdmp`,
   `dmp64`, `art`, `lua`, `pyc`, `mbn`/`mdt`. A few of these are better

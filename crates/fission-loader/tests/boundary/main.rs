@@ -10,3 +10,4 @@ mod elf_malformed_headers;
 mod macho_malformed_headers;
 mod mz_malformed_headers;
 mod pe_te_malformed_headers;
+mod psxexe_malformed_headers;

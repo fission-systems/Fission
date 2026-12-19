@@ -4,6 +4,7 @@ pub mod hex;
 pub mod java_class;
 pub mod mz_ne;
 pub mod omf;
+pub mod psxexe;
 pub mod raw;
 pub(crate) mod sparse;
 pub mod te;
