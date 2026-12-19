@@ -188,6 +188,8 @@ pub struct LoweringStats {
     pub strash_hits: u64,
     /// Constant-time Boolean rewrites applied during AIG construction.
     pub aig_local_rewrites: u64,
+    /// XOR and ITE calls normalized to a shared circuit phase.
+    pub aig_phase_normalizations: u64,
     /// Number of nodes lowered via modular affine normalization.
     pub modular_affine_rewrites: u64,
     /// First lowering budget exhausted, if any.
@@ -1028,13 +1030,25 @@ impl AigManager {
         AigLit::new(idx, false)
     }
 
-    /// Add an XOR gate using AND and NOT.
+    /// Add an XOR gate using AND and NOT. Normalize input phases so all
+    /// complemented and commuted variants share the same structural keys.
     pub fn add_xor(&mut self, a: AigLit, b: AigLit) -> AigLit {
+        let inverted = a.is_inverted() ^ b.is_inverted();
+        if a.is_inverted() || b.is_inverted() {
+            self.stats.aig_phase_normalizations += 1;
+        }
+        let a = AigLit::new(a.index(), false);
+        let b = AigLit::new(b.index(), false);
+        let (a, b) = (a.min(b), a.max(b));
         // a XOR b = (a AND !b) OR (!a AND b)
-        // = !(!(a AND !b) AND !(!a AND b))
         let t1 = self.add_and(a, b.not());
         let t2 = self.add_and(a.not(), b);
-        self.add_and(t1.not(), t2.not()).not()
+        let result = self.add_and(t1.not(), t2.not()).not();
+        if inverted {
+            result.not()
+        } else {
+            result
+        }
     }
 
     pub fn add_or(&mut self, a: AigLit, b: AigLit) -> AigLit {
@@ -1098,11 +1112,50 @@ impl AigManager {
         out
     }
 
-    /// `c ? t : e` for one bit.
-    pub fn add_ite(&mut self, c: AigLit, t: AigLit, e: AigLit) -> AigLit {
+    /// `c ? t : e` for one bit. Normalize the selector and output phases
+    /// before interning the circuit, without changing existing nodes.
+    pub fn add_ite(&mut self, mut c: AigLit, mut t: AigLit, mut e: AigLit) -> AigLit {
+        if c == AigLit::TRUE || t == e {
+            return t;
+        }
+        if c == AigLit::FALSE {
+            return e;
+        }
+        // A constant arm is already a one-gate function. Do not
+        // complement both arms and materialize a redundant intermediate.
+        if t == AigLit::FALSE {
+            return self.add_and(c.not(), e);
+        }
+        if t == AigLit::TRUE {
+            return self.add_or(c, e);
+        }
+        if e == AigLit::FALSE {
+            return self.add_and(c, t);
+        }
+        if e == AigLit::TRUE {
+            return self.add_or(c.not(), t);
+        }
+        let swapped = c.is_inverted();
+        if swapped {
+            c = c.not();
+            std::mem::swap(&mut t, &mut e);
+        }
+        let inverted = t.is_inverted();
+        if inverted {
+            t = t.not();
+            e = e.not();
+        }
+        if swapped || inverted {
+            self.stats.aig_phase_normalizations += 1;
+        }
         let then_side = self.add_and(c, t);
         let else_side = self.add_and(c.not(), e);
-        self.add_or(then_side, else_side)
+        let result = self.add_or(then_side, else_side);
+        if inverted {
+            result.not()
+        } else {
+            result
+        }
     }
 
     /// `a - b` and whether it did *not* borrow -- that is, whether `a >= b`.
@@ -5552,6 +5605,110 @@ mod tests {
                 assert!(
                     !sat.solve_with_assumptions(None, &[x_assumption, y_assumption, result.not()])
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn phase_strash_reuses_complemented_xor_and_mux_after_cnf() {
+        let mut aig = AigManager::new();
+        let x = aig.add_var(1, 1)[0];
+        let y = aig.add_var(2, 1)[0];
+        let z = aig.add_var(3, 1)[0];
+        let xor = aig.add_xor(x, y);
+        let mux = aig.add_ite(x, y, z);
+        let mut cnf = CnfBuilder::new();
+        aig.to_cnf(&mut cnf);
+        let old_nodes = aig.nodes.clone();
+        let old_clauses = cnf.clauses.len();
+        for a in [x, x.not()] {
+            for b in [y, y.not()] {
+                let expected = if a.is_inverted() ^ b.is_inverted() {
+                    xor.not()
+                } else {
+                    xor
+                };
+                assert_eq!(aig.add_xor(a, b), expected);
+                assert_eq!(aig.add_xor(b, a), expected);
+            }
+        }
+        for condition in [x, x.not()] {
+            let (t, e) = if condition.is_inverted() {
+                (z, y)
+            } else {
+                (y, z)
+            };
+            assert_eq!(aig.add_ite(condition, t, e), mux);
+            assert_eq!(aig.add_ite(condition, t.not(), e.not()), mux.not());
+        }
+        assert_eq!(aig.nodes, old_nodes);
+        aig.to_cnf(&mut cnf);
+        assert_eq!(cnf.clauses.len(), old_clauses);
+
+        let inputs = [x, y, z].map(|lit| cnf.get_cnf_lit(lit));
+        let outputs = [xor, mux].map(|lit| cnf.get_cnf_lit(lit));
+        let mut sat = SatSolver::new();
+        for clause in cnf.clauses.drain(..) {
+            assert!(sat.add_clause(clause.0));
+        }
+        for assignment in 0u8..8 {
+            let [a, b, c] = [0, 1, 2].map(|bit| assignment & (1 << bit) != 0);
+            let assumptions = [a, b, c]
+                .into_iter()
+                .zip(inputs)
+                .map(|(value, lit)| if value { lit } else { lit.not() })
+                .collect::<Vec<_>>();
+            for (expected, output) in [a ^ b, if a { b } else { c }].into_iter().zip(outputs) {
+                let correct = if expected { output } else { output.not() };
+                let mut probe = assumptions.clone();
+                probe.push(correct);
+                assert!(sat.solve_with_assumptions(None, &probe));
+                *probe.last_mut().unwrap() = correct.not();
+                assert!(!sat.solve_with_assumptions(None, &probe));
+            }
+        }
+    }
+
+    #[test]
+    fn phase_strash_handles_constants_and_identical_inputs() {
+        let mut aig = AigManager::new();
+        let x = aig.add_var(1, 1)[0];
+        let y = aig.add_var(2, 1)[0];
+        let before = aig.node_count();
+        for a in [x, x.not(), AigLit::FALSE, AigLit::TRUE] {
+            assert_eq!(aig.add_xor(a, AigLit::FALSE), a);
+            assert_eq!(aig.add_xor(a, AigLit::TRUE), a.not());
+            assert_eq!(aig.add_xor(a, a), AigLit::FALSE);
+            assert_eq!(aig.add_xor(a, a.not()), AigLit::TRUE);
+            assert_eq!(aig.add_ite(AigLit::TRUE, a, y), a);
+            assert_eq!(aig.add_ite(AigLit::FALSE, y, a), a);
+            assert_eq!(aig.add_ite(y, a, a), a);
+        }
+        assert_eq!(aig.node_count(), before);
+    }
+
+    #[test]
+    fn phase_strash_constant_mux_arms_need_at_most_one_gate() {
+        for data_inverted in [false, true] {
+            for select_inverted in [false, true] {
+                for constant in [AigLit::FALSE, AigLit::TRUE] {
+                    for constant_then in [false, true] {
+                        let mut aig = AigManager::new();
+                        let c = AigLit::new(aig.add_var(1, 1)[0].index(), select_inverted);
+                        let d = AigLit::new(aig.add_var(2, 1)[0].index(), data_inverted);
+                        let (t, e) = if constant_then {
+                            (constant, d)
+                        } else {
+                            (d, constant)
+                        };
+                        let before = aig.node_count();
+                        let out = aig.add_ite(c, t, e);
+                        assert_eq!(aig.node_count(), before + 1);
+                        assert_eq!(aig.add_ite(c, t.not(), e.not()), out.not());
+                        assert_eq!(aig.add_ite(c.not(), e, t), out);
+                        assert_eq!(aig.node_count(), before + 1);
+                    }
+                }
             }
         }
     }
