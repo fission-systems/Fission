@@ -1,11 +1,11 @@
 # FCS P0-A — Layout-independent frontier composition (formal specification)
 
-**Status:** Draft for owner review. Specification only (P0-A).
+**Status:** Draft for owner review. Specification (P0-A). On 2026-12-19 the owner asked to open a draft implementation PR (P0-B) in parallel with this review instead of waiting for it; that PR stays draft, and §9.3's last condition (P0-A review must pass) is the merge gate for it, not a gate on writing it.
 **Date:** 2026-12-19. **Base:** `c6ebdab12b528f61eb64d745845fda7d57d62f7a`.
 **Proposed owner:** `fission-midend-structuring` (free functions over `StructuringHost`; no edge to `fission-pcode`). **Integration:** none. FCS stays a standalone experiment; it is not registered as an alternative driver (owner decision, 2026-12-19).
 
 This is neither an ADR nor a Decompiler Change Proposal (`docs/templates/DECOMPILER_CHANGE_PROPOSAL.md`)
-([ADR 0006](../adr/0006-decompiler-quality-change-gate.md)). It makes **no quality claim**, no novelty claim and no performance claim. No production code, test or driver is added by this document. Nothing here was executed: every statement is labeled in the [evidence ledger](#11-evidence-ledger) as *read from source*, *derived by hand* or *unknown*.
+([ADR 0006](../adr/0006-decompiler-quality-change-gate.md)). It makes **no quality claim**, no novelty claim and no performance claim. No production code, test or driver is added by this document (the P0-B draft PR adds them separately, unregistered). Nothing here was executed: every statement is labeled in the [evidence ledger](#11-evidence-ledger) as *read from source*, *derived by hand* or *unknown*.
 
 FCS = Frontier-Constrained Structuring: structure an acyclic CFG by composing partial programs that each own an exact set of original blocks, and whose obligations toward the rest of the function (where control continues, which labels they need, which they offer) are part of their type.
 
@@ -316,18 +316,20 @@ h(H)                           structural nesting height: a resource, never a ti
 
 **Plan and materialize are separate.** Planning produces a *certificate*: the derivation tree, where each `Conditional` arm names the CFG edge (id and T/F) it realizes, and each `Exit` names its edge. Materialization turns the certificate into `PreHirStmt`s inside one `lower_isolated`, from the already-lowered `(body, terminator)` pairs of §1.1, adding only `Label`, `Goto`, `If`, `Block`, `Return` statements, and `Not(Var(snapshot))`-style negation for an inverted test. It commits only when the checker accepts.
 
-**Local checker.** An independent module (shares no code with the planner or the materializer) takes the CFG, the host-lowered reference `(body, terminator)` per block, the certificate, and the materialized statements. It reconstructs a labeled graph `G'` from the statements and accepts iff all of these hold:
+**Local checker.** An independent module (shares no code with the planner or the materializer) takes the CFG, the **body table** (the host-lowered `(body, terminator)` per block index, captured once from `lower_block_stmts` / `lower_block_terminator` before materialization), the certificate, and the materialized statements. It expands the certificate with the table into a block-tagged program, requires the emitted statements to equal that program with the tags dropped, and reconstructs a labeled graph `G'` from the tagged program's textual flow. It accepts iff all of these hold:
 
 | Clause | Checks |
 |---|---|
-| C-own | Every original block's body appears exactly once, unchanged (structural equality), and nothing else is emitted besides the allowed statement kinds |
+| C-own | The emitted statements equal, position by position, the certificate expanded with the host-lowered `(body, terminator)` table: every original block's body appears exactly once, unchanged (structural equality), and nothing else is emitted besides the allowed statement kinds |
 | C-edge | `G' = G` as labeled graphs: every CFG edge, including its T/F label, is realized exactly once by fallthrough, nested-arm entry, `Goto`, or `Return`; no extra edge exists |
 | C-pol | For each `if`, the then-arm realizes the edge the certificate says, and the condition is the host's terminator condition (or its negation), never a re-lowered one |
 | C-eval | Each block's body precedes its terminator test; the test is evaluated once, at the original position relative to its body |
 | C-scope | Every `Goto` target label is defined once, at the outermost statement list of an enclosing-or-same list (§4.3) |
 | C-cont | Every list ends so that no fallthrough reaches a block other than the certificate's `cont` |
 | C-det | Same inputs give byte-identical output |
-| C-prov | Body-to-block provenance is unambiguous (open decision Q4: two blocks with identical bodies must not alias) |
+| C-prov | Provenance is the certificate's block index, never the content or the `StmtOrigin` of an emitted statement (decision Q4). Two blocks with identical bodies cannot alias because the checker never recovers a block from a statement; it expands the certificate and compares |
+
+**Why a table and not `StmtOrigin` (decision Q4).** `StmtOrigin` is an instruction address in an `Option<u64>` whose equality and hash are constant (`fission-midend-core/src/ir/hir.rs`), passes that synthesize a statement leave it `NONE`, and blocks with the same start address exist (`lower_block_stmts_uses_block_index_for_duplicate_start_addresses`), so it cannot name a block. The host already keys bodies by block index (`lowered_block_stmts_cache`). A marker statement would need a new `PreHirStmt` variant, which P0 does not add. Limits: C-own shows that FCS did not alter, duplicate or drop a body, not that lowering was right. Two blocks with identical bodies exchanged in the output are not caught by C-own (the bodies are equal); C-edge and C-pol catch the exchange through the terminators and edges, and each negative control in P0-B records which clause fired.
 
 **What the checker proves and does not.** Preservation of the structuring transition: the output realizes exactly the CFG edges over unchanged block bodies. It does **not** prove that lowering (p-code → PreHIR) is correct, that expressions are right, or that the final printed code is equivalent. Whole-decompiler correctness is judged only by `fission_cli verify` / `fission-dir` over the canonical p-code foundation ([ADR 0014 §2](../adr/0014-dir-product-vs-prestructure-substrate.md), [ADR 0021](../adr/0021-dir-is-a-verification-tool.md)), with the checked-run counts reported next to every verdict. Neither GED nor Ghidra is an oracle.
 
@@ -430,10 +432,10 @@ Exclusive ownership means FCS and the baseline write shared returns differently 
 | Q1 | Allow a non-owning transfer to a return-only block (the host's per-edge `return` or its post-pass clone)? | **Decided 2026-12-19: no.** Exclusive ownership stays; §9.4 comparison protocol and T-14 added; the per-edge `return` is a possible P1 extension decided on the return-join census |
 | Q2 | Label scope policy (S, E, F of §4.3) | **Decided 2026-12-19: E.** F is measured only in the Oracle (§9.2 item 4) and becomes a separate proposal only if that measurement shows a material gain |
 | Q3 | Keep `Residual` in the grammar? | **Decided 2026-12-19: no.** `Residual` and the component `U` are removed from P0 (§4.4); the seed derivation replaces its roles; a delegating construct returns only when a later phase admits something the grammar cannot express |
-| Q4 | Body-to-block provenance for the checker (`StmtOrigin`? a side table?) | Side table returned with the materialized statements |
-| Q5 | Maximum `n` for Oracle-vs-Exact tests (derivation count is super-exponential; Exact is `~3^n`) | Oracle `n ≤ 8`, Exact `n ≤ 12` in tests, to be revised after the census |
-| Q6 | Generic Pareto helper shared with `candidate_frontier.rs`, or a separate copy of the pattern | Separate, with a note |
-| Q7 | Where P0-B code would live: a module in `fission-midend-structuring` behind no registration | As proposed; revisit only after P0-B passes |
+| Q4 | Body-to-block provenance for the checker (`StmtOrigin`? a side table?) | **Decided 2026-12-19: body table.** The certificate carries block indices; the table maps block index to the host-lowered body and terminator; the checker compares the expanded certificate with the output (§7) |
+| Q5 | Maximum `n` for Oracle-vs-Exact tests (derivation count is super-exponential; Exact is `~3^n`) | **Default adopted 2026-12-19** (the owner asked to proceed without discussing Q5–Q7 one by one): Oracle `n ≤ 8`, Exact `n ≤ 12` in tests, to be revised from the measured P0-B run time and the census |
+| Q6 | Generic Pareto helper shared with `candidate_frontier.rs`, or a separate copy of the pattern | **Default adopted 2026-12-19:** separate copy, because FCS compares four components under a key, and the existing helper is bound to `StructuringQuality` (§1.3) |
+| Q7 | Where P0-B code would live: a module in `fission-midend-structuring` behind no registration | **Default adopted 2026-12-19:** `crates/fission-midend-structuring/src/fcs/`, not registered in `try_alternative_structurings` (owner decision: standalone only) |
 
 ---
 
@@ -475,6 +477,7 @@ Changes made while turning the draft into rules, so a reviewer can see what was 
 10. **Fixed after automated review of this PR** (three P2 findings, each checked against the text): S3 preserves only the optimum, not the frontier (§5.4, §9.3); the (since removed) Residual order now restarts at unvisited blocks; Residual was never optimal because the all-goto derivation always closes, so Lemma R, counterexample 8 and T-08 were restated, and A8 (`h_max ≥ 1`) was added.
 11. **Label scope fixed to E** (§4.3, §9.2 item 4): Q2 decided; S rejected, F measured only in the Oracle, with the decision rule recorded before the measurement.
 12. **`Residual` and `U` removed** (§4.4, §6, counterexample 8, Q3): dominated in P0, it enlarged the chart and the Oracle and drew two review findings; the seed derivation replaces its roles, the cost vector becomes `(G, D, A)` with resource `h`, and the conditions for reintroducing a delegating construct are recorded.
+13. **Provenance by body table** (§7, Q4): `StmtOrigin` cannot name a block; the checker expands the certificate with a block-indexed table and compares. Q5–Q7 take their defaults (owner asked to proceed without discussing them separately), and P0-B starts as a draft PR in parallel with this review.
 
 ---
 
