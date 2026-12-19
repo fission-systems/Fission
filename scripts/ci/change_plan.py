@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from gate_registry import path_flags, resolve
+
 SHA = re.compile(r"[0-9a-f]{40}")
 SHARED = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}
 DECOMPILER = (
@@ -174,7 +176,7 @@ def event_paths(event: str, payload: dict, checkout: str) -> list[str]:
     return names or ["Cargo.toml"]
 
 
-def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
+def classify_facts(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
     # Cargo.lock can already contain a dependency newly enabled by a manifest.
     dependency_change = any(
         path in DEPENDENCY_SET or path.rsplit("/", 1)[-1] == "Cargo.toml" for path in paths
@@ -206,46 +208,54 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
     verify_gate = lanes or before_merge and (full or any(path.startswith(VERIFY) for path in paths))
     single_binary = lanes or before_merge and (full or any(path.startswith(SINGLE_BINARY) for path in paths))
     return lane, {
-        "run_doc_checks": event == "workflow_dispatch" or any(
-            path in DOC_ROOT or path.startswith(DOC_CHECKS) for path in paths
-        ),
-        "run_replay_checks": event == "workflow_dispatch" or any(
-            path.startswith(REPLAY_CHECKS) for path in paths
-        ),
-        "run_security": rust or security or dependency_change or event == "workflow_dispatch",
-        # A push to main always compiles the whole workspace: two PRs that are
-        # each green can still fail to build together, and a docs-only push is
-        # the next chance to notice.
-        "run_lint": rust or event == "push",
-        "run_advisories": event == "workflow_dispatch" or dependency_change,
-        "run_pass_gate": lane != "docs",
-        "run_script_checks": workflows or scripts or security or event == "workflow_dispatch",
-        "run_actionlint": workflows or event == "workflow_dispatch",
-        "run_tests": rust or workflows,
-        "run_debugger_tests": native,
-        "run_cli_smoke": workflows,
-        # Any crate in the module's graph can reach for a process, a thread
-        # or a file path the wasm target does not have.
-        "run_wasm": rust or workflows,
-        "run_macos_test": rust and not before_merge,
-        "run_platform_debugger": native and before_merge,
-        "run_solver_diff": lanes or before_merge and (full or any(path.startswith("crates/fission-solver/") for path in paths)),
-        "run_native_diff": lanes or before_merge and (full or any(path.startswith(NATIVE_DIFF) for path in paths)),
-        "run_decode_diff": lanes or before_merge and (full or any(path.startswith(DECODE_DIFF) for path in paths)),
-        "run_loader_fixtures": loader_fixtures,
-        "run_decomp_corpus": decomp_corpus,
-        "run_verify_gate": verify_gate,
-        "run_single_binary": single_binary,
-        # The one Linux CLI those four run; on a main push it runs only to
-        # save the Rust cache pull requests restore (ci.yml release-cli).
-        "run_release_cli": (
-            decomp_corpus or loader_fixtures or verify_gate or single_binary or (event == "push" and rust)
-        ),
-        "run_package_check": before_merge and any(path.startswith(RELEASE) for path in paths),
-        "run_sweep_smoke": before_merge and any(path.startswith(SWEEP) for path in paths),
-        "run_sccache_fallback": event == "workflow_dispatch" or any(
-            path.startswith(SCCACHE_FALLBACK) for path in paths
-        ),
+        "dispatch": event == "workflow_dispatch",
+        "push": event == "push",
+        "docs_match": any(path in DOC_ROOT or path.startswith(DOC_CHECKS) for path in paths),
+        "replay_match": any(path.startswith(REPLAY_CHECKS) for path in paths),
+        "rust": rust,
+        "security": security,
+        "dependency_change": dependency_change,
+        "non_docs": lane != "docs",
+        "workflows": workflows,
+        "scripts": scripts,
+        "native": native,
+        "before_merge": before_merge,
+        "after_merge_or_dispatch": not before_merge,
+        "premerge_definition": lanes,
+        "full": full,
+        "solver_match": any(path.startswith("crates/fission-solver/") for path in paths),
+        "native_diff_match": any(path.startswith(NATIVE_DIFF) for path in paths),
+        "decode_diff_match": any(path.startswith(DECODE_DIFF) for path in paths),
+        "loader_fixtures": loader_fixtures,
+        "decomp_corpus": decomp_corpus,
+        "verify_gate": verify_gate,
+        "single_binary": single_binary,
+        "release_match": any(path.startswith(RELEASE) for path in paths),
+        "sweep_match": any(path.startswith(SWEEP) for path in paths),
+        "sccache_match": any(path.startswith(SCCACHE_FALLBACK) for path in paths),
+    }
+
+
+def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
+    """Retain the existing path-only output contract for CI and preflight."""
+    lane, facts = classify_facts(paths, event)
+    return lane, path_flags(facts)
+
+
+def explain(paths: list[str], event: str, metadata: dict | None = None,
+            root: Path | None = None) -> dict:
+    from select_affected_crates import ROOT, affected_packages, test_partitions
+
+    paths = paths or ["Cargo.toml"]
+    lane, facts = classify_facts(paths, event)
+    selected = path_flags(facts)
+    packages = affected_packages(paths, metadata, root or ROOT) if selected["run_tests"] else set()
+    return {
+        "event": event,
+        "lane": lane,
+        "changed_paths": sorted(set(paths)),
+        "test_partitions": test_partitions(packages) if selected["run_tests"] else None,
+        **resolve(facts, packages),
     }
 
 
@@ -258,9 +268,15 @@ def main() -> None:
         help="Local (cargo xtask preflight): plan for the changed paths listed in this file",
     )
     parser.add_argument("--event", default="pull_request", help="event to plan for with --classify")
+    parser.add_argument("--explain", action="store_true", help="JSON gate and package selection with --classify")
     args = parser.parse_args()
+    if args.explain and args.classify is None:
+        parser.error("--explain requires --classify")
     if args.classify is not None:
         paths = [line for line in args.classify.read_text().splitlines() if line]
+        if args.explain:
+            print(json.dumps(explain(paths, args.event), indent=2, sort_keys=True))
+            return
         lane, jobs = plan(paths or ["Cargo.toml"], args.event)
         print(f"lane={lane}")
         for name, enabled in jobs.items():
