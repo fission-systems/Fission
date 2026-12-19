@@ -4,8 +4,14 @@
 //! header is not part of the loaded image: `e_cparhdr` gives its length in
 //! 16-byte paragraphs and `e_cp`/`e_cblp` give the declared file size, which
 //! bounds the load module. This loader maps the module at linear address
-//! 0x10000 (load segment 0x1000), and `e_cs:e_ip` is the entry offset from
-//! that load segment: `entry = image_base + cs * 16 + ip`.
+//! 0x10000 (load segment 0x1000), and the entry is `image_base + e_ip`.
+//!
+//! Only `e_cs == 0` is loaded. The `x86:LE:16:Real Mode` language derives
+//! `currentCS` from the linear address (`(addr >> 4) & 0xf000`), so a flat
+//! mapping represents the code segment `0x1000` and no other. A nonzero
+//! `e_cs` would make the real DOS `CS` (`0x1000 + e_cs`) differ from the
+//! lifted one and silently mis-target CS-relative jumps and reads, so it is
+//! refused instead of guessed.
 //!
 //! `e_crlc`/`e_lfarlc` name a table of `(offset, segment)` words inside the
 //! image. A DOS loader adds the load segment to each word; this loader applies
@@ -17,8 +23,8 @@
 
 use crate::loader::reader::{ByteReader, Endian};
 use crate::loader::types::{
-    ArchitectureDescriptor, BinaryLoadSpec, DataBuffer, FunctionInfo, LoadedBinary,
-    LoadedBinaryBuilder, RelocationEntry, SectionInfo,
+    ArchitectureDescriptor, BinaryLoadSpec, DataBuffer, FunctionInfo, InferredFieldInfo,
+    InferredTypeInfo, LoadedBinary, LoadedBinaryBuilder, RelocationEntry, SectionInfo,
 };
 use crate::prelude::*;
 
@@ -177,8 +183,50 @@ impl MzLoader {
             .entry_point(entry_point)
             .add_section(section)
             .add_function(entry)
+            .add_inferred_types([dos_header_type()])
             .add_relocations(relocations)
             .build()
+    }
+}
+
+/// `IMAGE_DOS_HEADER` as read from the file. The header precedes the load
+/// module and is not mapped, so the type carries no metadata address.
+fn dos_header_type() -> InferredTypeInfo {
+    const FIELDS: [&str; 14] = [
+        "e_magic",
+        "e_cblp",
+        "e_cp",
+        "e_crlc",
+        "e_cparhdr",
+        "e_minalloc",
+        "e_maxalloc",
+        "e_ss",
+        "e_sp",
+        "e_csum",
+        "e_ip",
+        "e_cs",
+        "e_lfarlc",
+        "e_ovno",
+    ];
+    InferredTypeInfo {
+        name: "IMAGE_DOS_HEADER".to_string(),
+        mangled_name: String::new(),
+        kind: "struct".to_string(),
+        source: "mz_header".to_string(),
+        fields: FIELDS
+            .iter()
+            .enumerate()
+            .map(|(index, name)| InferredFieldInfo {
+                name: (*name).to_string(),
+                type_name: "WORD".to_string(),
+                offset: (index * 2) as u32,
+                size: 2,
+            })
+            .collect(),
+        size: MZ_HEADER_MIN as u32,
+        metadata_address: 0,
+        vtables: Vec::new(),
+        bases: Vec::new(),
     }
 }
 
@@ -266,10 +314,13 @@ fn parse_mz_header(bytes: &[u8]) -> Result<MzHeader> {
         }
     }
 
-    let entry_offset = cs
-        .checked_mul(16)
-        .and_then(|value| value.checked_add(ip))
-        .ok_or_else(|| err!(loader, "MalformedHeader: MZ entry offset overflows"))?;
+    if cs != 0 {
+        return Err(err!(
+            loader,
+            "UnsupportedFormat: MZ entry segment e_cs=0x{cs:x} is not representable in the flat load model (only e_cs=0)"
+        ));
+    }
+    let entry_offset = ip;
     if entry_offset >= image_size {
         return Err(err!(
             loader,

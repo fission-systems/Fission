@@ -73,26 +73,64 @@ fn an_mz_image_loads_as_real_mode_with_its_relocation_applied() {
 }
 
 #[test]
-fn mz_entry_is_cs_ip_relative_to_the_load_segment() {
+fn mz_entry_is_ip_relative_to_the_load_segment() {
     let mut bytes = fixture();
-    // 0001:0004 -> 0x10000 + 0x10 + 4 = 0x10014, inside the 0x20-byte image.
+    // 0000:0004 -> 0x10000 + 4, inside the 0x20-byte image.
     bytes[0x14..0x16].copy_from_slice(&4u16.to_le_bytes());
-    bytes[0x16..0x18].copy_from_slice(&1u16.to_le_bytes());
     let binary = load(bytes);
-    assert_eq!(binary.entry_point, 0x1_0014);
+    assert_eq!(binary.entry_point, 0x1_0004);
     let entry = binary
         .functions
         .iter()
         .find(|f| f.name == "entry")
         .expect("entry function");
-    assert_eq!(entry.address, 0x1_0014);
+    assert_eq!(entry.address, 0x1_0004);
+}
+
+#[test]
+fn mz_refuses_a_nonzero_entry_segment() {
+    // The flat model derives CS from the linear address, so it cannot
+    // represent 0001:0004 (DOS CS 0x1001); loading it would mis-target
+    // CS-relative jumps and reads.
+    let mut bytes = fixture();
+    bytes[0x14..0x16].copy_from_slice(&4u16.to_le_bytes());
+    bytes[0x16..0x18].copy_from_slice(&1u16.to_le_bytes());
+    let err = LoadedBinary::from_bytes(bytes, "cs.exe".to_string())
+        .expect_err("nonzero e_cs must be refused")
+        .to_string();
+    assert!(err.contains("UnsupportedFormat"), "{err}");
+}
+
+#[test]
+fn mz_records_the_dos_header_as_an_inferred_type() {
+    let binary = load(fixture());
+    let ty = binary
+        .inferred_types
+        .iter()
+        .find(|ty| ty.source == "mz_header")
+        .expect("IMAGE_DOS_HEADER type");
+    assert_eq!(ty.name, "IMAGE_DOS_HEADER");
+    assert_eq!(ty.size, 0x1c);
+    let offset_of = |name: &str| {
+        ty.fields
+            .iter()
+            .find(|f| f.name == name)
+            .map(|f| (f.offset, f.size))
+    };
+    assert_eq!(offset_of("e_magic"), Some((0, 2)));
+    assert_eq!(offset_of("e_ip"), Some((0x14, 2)));
+    assert_eq!(offset_of("e_cs"), Some((0x16, 2)));
+    assert_eq!(offset_of("e_lfarlc"), Some((0x18, 2)));
 }
 
 #[test]
 fn mz_refuses_truncated_or_out_of_bounds_headers() {
     let bytes = fixture();
     for cut in 0..bytes.len() {
-        let _ = LoadedBinary::from_bytes(bytes[..cut].to_vec(), "cut.exe".to_string());
+        assert!(
+            LoadedBinary::from_bytes(bytes[..cut].to_vec(), "cut.exe".to_string()).is_err(),
+            "truncated MZ at {cut} bytes must be refused"
+        );
     }
 
     // Last page size above a 512-byte page, and a zero page count.
