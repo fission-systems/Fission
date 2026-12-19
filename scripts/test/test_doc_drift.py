@@ -152,7 +152,7 @@ class DocDriftTests(unittest.TestCase):
             path.write_text(path.read_text() + "| [0002](0002-other.md) | Other |\n", encoding="utf-8")
 
         found = self.only(plant, "adr-index")
-        self.assertTrue(any("0002" in f and "both" in f for f in found), found)
+        self.assertTrue(any("0002-second.md" in f and "0002-other.md" in f for f in found), found)
 
     def test_translation_loses_a_section(self):
         def plant(root: Path) -> None:
