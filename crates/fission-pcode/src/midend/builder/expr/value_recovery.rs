@@ -108,6 +108,21 @@ impl<'a> PreviewBuilder<'a> {
                         )
                     });
         }
+        // A guarded write (`cmov`'s copy behind a forward branch inside its
+        // own block) is skipped on the path where the branch is taken, and
+        // scalar SSA places no phi for that path: the block's other exit
+        // still carries the value from before. It reaches every later block
+        // together with that value, never alone.
+        if self
+            .pcode
+            .blocks
+            .get(definition.block_idx)
+            .is_some_and(|block| {
+                self.op_is_inside_same_block_forward_cmov_body(block, definition.op_idx)
+            })
+        {
+            return false;
+        }
         let vn_end = vn.offset.saturating_add(u64::from(vn.size));
         let merges_in_space = |phis: &[NirPhiNode], space_id: u64| {
             // Sorted by storage, and the pieces of one space are disjoint.

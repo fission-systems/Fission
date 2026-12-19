@@ -2463,6 +2463,7 @@ mod tests {
                         knowledge_provenance: Vec::new(),
                         decomp_sec: 0.001,
                         variables: Vec::new(),
+                        return_type: None,
                         line_mappings: Vec::new(),
                         globals: Vec::new(),
                         frame: Vec::new(),

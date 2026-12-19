@@ -1904,6 +1904,68 @@ mod tests {
         );
     }
 
+    /// `if (a == b) return 1; return a > 7 && b < 3;` compiled to `mov al, 1` and
+    /// `setl al; and al, cl`: every value returned is a truth value, and the
+    /// machine writes the low byte alone. Lifting the setcc-derived `uchar` to
+    /// `int` claims the register's high bits, which nothing wrote.
+    #[test]
+    fn a_function_returning_only_truth_values_is_bool_not_int() {
+        let u8_ty = NirType::Int {
+            bits: 8,
+            signed: false,
+        };
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let truth_and = PreHirExpr::Binary {
+            op: PreHirBinaryOp::And,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::SGe,
+                lhs: Box::new(PreHirExpr::Var("param_1".into())),
+                rhs: Box::new(PreHirExpr::Const(8, i32_ty.clone())),
+                ty: NirType::Bool,
+            }),
+            rhs: Box::new(PreHirExpr::Var("flag".into())),
+            ty: u8_ty.clone(),
+        };
+        let build = |other: PreHirExpr| PreHirFunction {
+            name: "either".to_owned(),
+            int_param_offsets: Vec::new(),
+            params: vec![make_param("param_1", i32_ty.clone())],
+            locals: vec![PreHirBinding {
+                name: "flag".to_owned(),
+                ty: NirType::Bool,
+                surface_type_name: None,
+                origin: None,
+                initializer: None,
+            }],
+            return_type: u8_ty.clone(),
+            surface_return_type_name: None,
+            body: vec![PreHirStmt::If {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("cond".into()),
+                then_body: vec![PreHirStmt::Return(Some(other), Default::default())].into(),
+                else_body: vec![PreHirStmt::Return(
+                    Some(truth_and.clone()),
+                    Default::default(),
+                )]
+                .into(),
+            }],
+            ..Default::default()
+        };
+
+        let mut func = build(PreHirExpr::Const(1, u8_ty.clone()));
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, NirType::Bool);
+
+        // Positive control: a return that is not a truth value keeps the
+        // lift to a 32-bit integer.
+        let mut func = build(PreHirExpr::Const(2, u8_ty.clone()));
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, i32_ty);
+    }
+
     /// Return type already i32, but join temp stayed uchar after setnz+neg
     /// (x64 signum O2 after partial-reg compose). Recompilation truncates -1.
     #[test]
