@@ -1,8 +1,8 @@
 use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
     formats::{
-        aout, avr, bios, cgc, dex, dol, ftab, gb, gba, hex, java_class, mbn, mclf, mz_ne, nes, nro,
-        nso, omf, pebble, psxexe, te, uf2, wasm,
+        aout, avr, bios, cgc, dex, dol, ftab, gb, gba, hex, java_class, mbn, mclf, mdt, mz_ne, nes,
+        nro, nso, omf, pebble, psxexe, te, uf2, wasm,
     },
     macho, pe,
 };
@@ -45,6 +45,7 @@ pub enum DetectedFormat {
     Ftab,
     Gns1,
     Mbn,
+    Mdt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +207,7 @@ impl LoaderPipeline {
             DetectedFormat::Ftab => ftab::FtabLoader::parse_with_language(data, path, language),
             DetectedFormat::Gns1 => ftab::Gns1Loader::parse_with_language(data, path, language),
             DetectedFormat::Mbn => mbn::MbnLoader::parse_with_language(data, path, language),
+            DetectedFormat::Mdt => mdt::MdtLoader::parse(data, path),
         }
     }
 
@@ -232,6 +234,11 @@ impl LoaderPipeline {
         }
         if looks_like_pe(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Pe));
+        }
+        // Before generic ELF: an MDT descriptor is an ELF32 image whose first
+        // program header carries the Qualcomm layout type in p_flags.
+        if mdt::MdtLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Mdt));
         }
         if bytes.starts_with(b"\x7fELF") {
             return Ok(LoaderRoute::Executable(DetectedFormat::Elf));

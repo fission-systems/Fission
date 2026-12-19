@@ -39,6 +39,7 @@ mod macho_indirect_symbols;
 mod macho_kext_filetype;
 mod mbn_loader;
 mod mclf_loader;
+mod mdt_loader;
 mod mz_loader;
 mod nes_loader;
 mod nro_loader;

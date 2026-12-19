@@ -19,6 +19,7 @@ mod gns1_malformed_headers;
 mod macho_malformed_headers;
 mod mbn_malformed_headers;
 mod mclf_malformed_headers;
+mod mdt_malformed_headers;
 mod mz_malformed_headers;
 mod nes_malformed_headers;
 mod nro_malformed_headers;

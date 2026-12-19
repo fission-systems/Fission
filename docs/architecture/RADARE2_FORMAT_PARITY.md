@@ -119,7 +119,7 @@ carries the definition of done at the end of this page.
 | `ftab` | Apple C4000 FTAB firmware container | **Loaded** (entries + embedded GNS1 sections; explicit language required) | done | caller language (not pinned) | Hand-built `fixtures/ftab/hello.ftab` with `rkos` and embedded GNS1 entries; integration tests cover entry/segment mapping and rejection of bad counts/tags/ranges; boundary sweep covers header/table/payload words |
 | `gns1` | Apple C4000 GNS1 baseband firmware | **Loaded** (region A/B segment translation, text/data sections; explicit language required) | done | caller language (not pinned) | Hand-built `fixtures/gns1/hello.gns1` from the public segment-table layout; integration tests cover region-A text at 0x10000000, region-B data at 0x15000100, explicit-language requirement and malformed tables; boundary sweep covers table/data words |
 | `mbn` | Qualcomm MBN/SBL baseband firmware | **Loaded** (legacy version 3 `.text`/`.signature`/`.cert`; explicit language required) | done | caller language (not pinned) | Hand-built `fixtures/mbn/hello.mbn` (52 bytes, v3 header + code/signature/certificate; Thumb code decodes with `llvm-mc` to `movs r0, #42; bx lr`); integration tests cover section mapping, explicit-language requirement and malformed pointers/sizes; boundary sweep covers header/payload words |
-| `mdt` | Qualcomm MDT firmware (wraps ELF) | **Unknown** | M | `ARM`, `Hexagon` (MDT wraps ELF) | Synthetic header; one embedded ELF member checked through the existing ELF loader; mutation sweep |
+| `mdt` | Qualcomm MDT firmware (wraps ELF) | **Loaded** (ELF32 layout descriptor; embedded or sibling `.bNN` parts, entry translation) | done | `ARM` via ELF opinion; other ELF machines follow the ELF opinion path | Hand-built split `fixtures/mdt/hello.mdt` + `hello.b00`/`hello.b01` from the Linux `qcom_mdt` layout; `hello.b00` ARM bytes decode with `llvm-mc --disassemble --triple=armv7-none-eabi` to `mov r0, #42; bx lr`; integration tests cover split sibling reading, non-split in-memory parts, entry p_paddr-to-p_vaddr translation and missing/wrong-size siblings; boundary sweep covers descriptor/program-header words |
 | `mclf` | Samsung MobiCore MCLF trustlet/driver | **Loaded** (`.text`/`.data`/`.bss`, Thumb-bit entry, little- or big-endian header) | done | `ARM` (`ARM:LE:32:v7`, `ARM:BE:32:v7`) | Hand-built `fixtures/mclf/hello.mclf` from the MCLF header layout; Thumb bytes decode with `llvm-mc --disassemble --triple=thumbv7-none-eabi` to `movs r0, #42; bx lr`; boundary sweep covers header, code and data words |
 | `mdmp` | Windows minidump | **Unknown** | M | per header/stream (`x86`, `x86-64`, `ARM64`, ...) | Build a synthetic minidump in test per spec (modules/threads/memory); memory ranges as sections with no single entry; validation against spec |
 | `dmp64` | Windows x64 crash dump | **Unknown** | M | `x86` (64-bit) | Synthetic dump header/streams per spec; section map vs header; real dump if available (record source) |
@@ -194,16 +194,16 @@ Reviewed and deliberately outside the loader matrix:
 
 - **Loaded today** covers radare2's mainstream set: ELF, Mach-O/fat, PE/PE+,
   COFF, TE, OMF-86, MZ (DOS), PSX EXE, DOL, NRO, NSO, CGC, MCLF, GBA, Game
-  Boy, NES, Pebble app, AVR, BIOS, FTAB, GNS1, MBN, DEX, Java class,
+  Boy, NES, Pebble app, AVR, BIOS, FTAB, GNS1, MBN, MDT, DEX, Java class,
   WebAssembly and UF2, plus container formats beyond radare2's loader list
   (ZIP, gzip, XZ, 7z, CAB, CFB, ar, UPX).
 - **Cheapest parity wins** are formats whose ISA is already in the manifest
   and whose layout is a header plus a handful of regions: the remaining
-  console ROMs and `mdt`. Each is an `S`/`M` loader plus the shared
+  console ROMs. Each is an `S`/`M` loader plus the shared
   fixture/oracle/mutation harness.
 - **Medium work** is mostly symbols/relocations or a second image:
   `xcoff64`, `p9`, `qnx`, `hunk`, `rel`, `nds`/`3ds`, `bootimg`, `mdmp`,
-  `dmp64`, `art`, `lua`, `pyc`, `mdt`. A few of these are better
+  `dmp64`, `art`, `lua`, `pyc`. A few of these are better
   represented as extractors/members (`zimg`, `xtr.xalz`) than as a load
   spec that compresses inline bytes.
 - **Large or gated work:** `dyldcache`/`xnu_kernelcache` need real split
