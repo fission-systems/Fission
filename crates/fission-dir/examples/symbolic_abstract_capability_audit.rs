@@ -647,6 +647,7 @@ fn validate_references_input(
             })?;
         let registry = fission_sleigh::runtime::intrinsic_registry_for_language(
             &language.language_id,
+            fission_pcode_ir::SemanticBackend::Symbolic,
             &capabilities,
         )
         .with_context(|| {
