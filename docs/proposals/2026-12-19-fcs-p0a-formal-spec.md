@@ -1,0 +1,454 @@
+# FCS P0-A — Layout-independent frontier composition (formal specification)
+
+**Status:** Draft for owner review. Specification only (P0-A).
+**Date:** 2026-12-19. **Base:** `c6ebdab12b528f61eb64d745845fda7d57d62f7a`.
+**Proposed owner:** `fission-midend-structuring` (free functions over `StructuringHost`; no edge to `fission-pcode`). **Integration:** none. FCS stays a standalone experiment; it is not registered as an alternative driver (owner decision, 2026-12-19).
+
+This is neither an ADR nor a [Decompiler Change Proposal](../templates/DECOMPILER_CHANGE_PROPOSAL.md)
+([ADR 0006](../adr/0006-decompiler-quality-change-gate.md)). It makes **no quality claim**, no novelty claim and no performance claim. No production code, test or driver is added by this document. Nothing here was executed: every statement is labeled in the [evidence ledger](#11-evidence-ledger) as *read from source*, *derived by hand* or *unknown*.
+
+FCS = Frontier-Constrained Structuring: structure an acyclic CFG by composing partial programs that each own an exact set of original blocks, and whose obligations toward the rest of the function (where control continues, which labels they need, which they offer) are part of their type.
+
+---
+
+## 0. Reading guide
+
+| § | Content |
+|---|---|
+| 1 | What the existing code fixes for FCS (SSA edge copies, snapshots, isolation, Pareto reuse) |
+| 2 | Input domain and admission |
+| 3 | Stratified grammar and termination |
+| 4 | Frontier contract algebra: interface, inference rules |
+| 5 | Layout-independent region chart: modes, states, safe vs unsafe pruning |
+| 6 | Cost vector and resource contract |
+| 7 | Verification contract and local checker |
+| 8 | The thirteen required counterexamples |
+| 9 | Experiment need, artifacts for the 11/910 rows, rejection criteria |
+| 10 | Open decisions for the owner |
+| 11 | Evidence ledger; 12 corrections to the v0.4 draft; Anchors |
+
+---
+
+## 1. Codebase contract
+
+### 1.1 What FCS must treat as fixed (P0 contract "T")
+
+`PreviewBuilder::lower_block_stmts` (`crates/fission-pcode/src/midend/builder/materialize/mod.rs`) builds one block's body in this order: explicit merge bindings → lowered ops → `append_ssa_edge_copies`. The result is memoized in `lowered_block_stmts_cache`. `lower_block_terminator` is separate and memoized in `terminator_cache`.
+
+`append_ssa_edge_copies` (`builder/ssa_emission.rs`) does the following, read from source:
+
+- one successor: the edge copies `block → successor` are appended to the block body;
+- two successors with a planned conditional edge: the body gets `bVarN = <cond>;` then `if (bVarN) { copies(true edge) } else { copies(false edge) }`;
+- `lower_block_terminator` (`builder/control/terminator.rs`) then **rewrites the `Cond` terminator's condition to `Var(snapshot)`** when a snapshot exists for the block.
+
+Consequences, which become the P0 contract T:
+
+1. PHI copies are materialized **in the predecessor's body, on the predecessor's side of the edge**. They do not depend on where the successor is placed. This is the fact that makes layout independence plausible at all.
+2. A block's `(body, terminator)` pair is **atomic**. FCS never re-lowers, reorders, splits, duplicates or drops either half, never recomputes a branch condition from the original expression (the snapshot variable is the condition), and never moves a body across its own terminator.
+3. A polarity inversion negates the same `Var(snapshot)`; it never lowers the condition again.
+
+**Not established (hazards, not claims).**
+- `prepare_ssa_emission` can return `false` and decline the whole plan (several admission and validation exits). The paths that handle PHIs in that case (`synthesize_explicit_merge_bindings_for_block`, join webs) were not traced. FCS must therefore not assume that every PHI is handled by `append_ssa_edge_copies`; it assumes only T above and treats `lower_block_stmts` / `lower_block_terminator` outputs as opaque.
+- `replay_terminator_web_reads` (`terminator.rs`) documents that a cached terminator "carries the web reads it made then" and that placement is "the pin or the outermost site being lowered". Lowering is therefore **not obviously order-independent**. P0-B needs a determinism test that materializes the same certificate under two different block orders and compares the statements (T-11b below).
+
+### 1.2 Host isolation (read from `StructuringHost`, `host_impl.rs`)
+
+- `lower_observed` forks the host and discards everything; the result may be inspected, never emitted. It **shares the structuring work counter** with the real host, so unbounded observing exhausts the budget the baseline path also uses.
+- `lower_isolated` forks, and commits only identities the accepted body references, and only on `Ok(Some(_))`; `Ok(None)` or `Err` merges nothing.
+- FCS rule: planning reads each block's terminator once through `lower_observed` (≤ n observations); materialization runs inside one `lower_isolated`, returns `Ok(Some)` only after the local checker accepts, and `Ok(None)` otherwise.
+
+### 1.3 Reuse map for `candidate_frontier.rs` and `structuring_quality.rs`
+
+| Existing item | Verdict | Why |
+|---|---|---|
+| `combine_sequential`: counts add, `nesting_depth` takes max | Concept reusable, code not | It is over `StructuringQuality` (11 axes: switches, guard sizes, select terms …); FCS needs `U`, `D`, `h`, no interface. Define a separate `FcsCost`. |
+| `StructuringQuality::nesting_depth` ("deepest nesting of conditionals and loops") | Same quantity as FCS height `h` on the P0 domain | Equal where there are no loops or switches. It is **not** the cumulative block depth `D` of §6. |
+| `dominates` (9 axes incl. `nesting_depth`) and the rank-sorted one-pass sweep | Pattern reusable | Not generic over the cost type. Reuse means a new generic helper or a copy of the pattern (open decision Q6). |
+| `rank` deterministic total order | Pattern reusable | FCS needs the same property: a dominating cost ranks first. |
+| `remaining_bounds`, `cannot_be_admitted` | Not reused | Axis-wise optimistic bound for *sequences of regions*. FCS bound is rule S3 (§5.4) over partial derivations. |
+| `admits` / `improves_on_axis` | Not reused in P0 | Integration policy against a baseline. No integration in P0. |
+| Module doc: "how regions nested inside one another combine (only sequences are modelled)" | **Names the gap FCS fills** | The existing prototype says nesting composition is not modelled; FCS's `D` shift by `|R|` and `h = 1 + max` are exactly that. |
+
+The module doc also warns that local dominance "is not assumed to compose" and lists three facts that make pruning sound for sequences. FCS must re-establish the analogous facts for *its* constructors; §5.4 states them (Lemma M) as proof sketches, not as tested facts.
+
+---
+
+## 2. Input domain and admission
+
+P0 accepts only functions whose CFG `G = (V, E, v0, τ)` satisfies all of:
+
+| # | Condition | Source of the check (host accessor, read from `host.rs`) |
+|---|---|---|
+| A1 | Acyclic: no SCC larger than one block, no self edge | `cfg_facts().scc()` (accessors seen: `irreducible_count`, `max_component_size`; an acyclicity query is specified in P0-B) |
+| A2 | No node-split or virtual-block state | `virtual_block_map()` is the identity; `fas_virtual_edges()` and `irreducible_edges()` empty |
+| A3 | Every block reachable from block 0; block 0 has no predecessor | `successors()`, `predecessors()` |
+| A4 | Each terminator is exactly one of `Br(e)`, `Cond(e_T, e_F)` with distinct resolved targets, `Ret` | `LoweredTerminator::{Fallthrough(Some), Goto}` → `Br`; `Cond` (a `false_target` of `None` resolves through `fallthrough_index`; reject if it equals the true target or cannot be resolved) → `Cond`; `Return` → `Ret` |
+| A5 | No multiway, unresolved indirect, `Unsupported`, or `Fallthrough(None)` terminator; no zero-successor block that is not `Ret` | same |
+| A6 | No out-of-band entry (exception landing pads) | `lsda_landing_pad_labels()` empty; `active_switch_targets()` empty |
+| A7 | `n = |V|` within the mode's limit (Exact and Oracle modes only) | §5 |
+
+Rejection means FCS declines and the existing path runs unchanged. FCS never encodes an unsupported control flow "approximately" (see counterexample 7).
+
+**Prohibitions in P0.** No block duplication, no condition synthesis, no effect motion. Consequence, stated up front because it affects comparisons: the existing host *emits a `return` where a jump reaches a return block* (doc comment of `block_terminator_origin`; not traced further). That is a clone of a return-only block. Under exclusive ownership FCS must express such a transfer as a `Goto`, so it can count **more** jumps than the baseline on return-join patterns. Whether to allow a non-owning `ReturnTail` transfer is open decision Q1.
+
+---
+
+## 3. Stratified grammar
+
+Owned-block expressions and non-owning transfers are separate sorts. Labels are not expressions.
+
+```text
+RegionExpr ::= Basic(b, Exit)                    b has τ(b) = Br
+             | Return(b)                         b has τ(b) = Ret
+             | Conditional(b, Arm_T, Arm_F)      b has τ(b) = Cond; each arm records its CFG edge (T or F)
+             | Sequence(RegionExpr, RegionExpr)  binary; n-ary is sugar, associativity is NOT claimed
+             | Residual(R, e)                    R non-empty; priced escape hatch (§4.4)
+
+Arm   ::= Nested(RegionExpr) | Transfer(Exit)
+Exit  ::= Fallthrough(edge) | Goto(edge)
+```
+
+- `Label` is a property: "block `v` is offered as a label by this expression" (`top(H)`, §4.1). It never appears as an operand.
+- Polarity does not appear in the grammar. Each arm carries the CFG edge it realizes (T/F). Printing order is derived: a `Transfer(Fallthrough)` arm is the omitted one; otherwise original order. Polarity changes neither the interface nor any cost component, so it is not a search dimension; it is a certificate field that the checker verifies (§7, counterexample 6).
+- `Conditional` owns its test block `b`. `Sequence` operands are non-empty and disjoint. `Residual` owns `R`.
+
+**Termination (Lemma T).** Every derivation step either builds a leaf (`Basic`, `Return`, `Residual`) or recurses on a strictly smaller owned set: `Conditional` arms own subsets of `own(H) \ {b}`; `Sequence` operands are non-empty disjoint parts of `own(H)`. No constructor owns zero blocks, `Exit` and `Label` never recurse. So `|own|` is a well-founded measure; a derivation has at most `n` leaves and the set of derivations for a given `V` is finite.
+
+---
+
+## 4. Frontier contract algebra
+
+### 4.1 Interface of a candidate
+
+```text
+own(H)   ⊆ V, non-empty        exactly the original blocks H emits
+entry(H) ∈ own(H)              the block control reaches by falling in from the preceding statement
+top(H)   ⊆ own(H)              blocks whose labels H offers (those at H's outermost statement list); entry(H) ∈ top(H)
+cont(H)  ∈ V \ own(H) ∪ {⊥}    the block that must be textually next; ⊥ = H never completes normally
+ext(H)   ⊆ E                   pending explicit gotos: edges leaving own(H) realized as Goto, targets still unresolved
+```
+
+Derived: `nrm(H)` = out-edges of `own(H)` that leave it and are not in `ext(H)`; all of them target `cont(H)`. `req(H)` = targets of `ext(H)` (the draft's `Q`); `top(H)` is the draft's `L`. `N` of the draft is `(entry, cont)`. `X` is `ext`. `T` is the constant contract of §1.1, identical for every candidate, so it is **not** part of the chart key.
+
+**Invariants every candidate satisfies**
+
+- **I1 (edge ownership).** Every edge whose source is in `own(H)` is realized exactly once: internally, in `nrm`, or in `ext`.
+- **I2 (closed-world entry).** Every edge `(u, v)` with `u ∉ own(H)`, `v ∈ own(H)` has `v ∈ top(H)`. An edge into a nested block can never be satisfied by any context, so such a candidate is not formed (safe, context-free pruning S4).
+- **I3.** `cont(H) ∉ own(H)`.
+
+The chart key is `(own, entry, top, cont, ext)`. Candidates with different keys are never compared by cost.
+
+### 4.2 Inference rules
+
+Cost components are written `[U, G, D, A, h]` (§6). Costs of a rule depend only on its premises' costs and on constants determined by owned sets, which is what makes pruning safe (Lemma M).
+
+```text
+BASIC-FALL   τ(b)=Br(e), e=(b,v)
+  ⊢ Basic(b, Fallthrough(e)) : own={b} entry=b top={b} cont=v  ext=∅      cost [0,0,0,1,0]
+
+BASIC-GOTO   τ(b)=Br(e)
+  ⊢ Basic(b, Goto(e))        : own={b} entry=b top={b} cont=⊥  ext={e}    cost [0,1,0,2,0]
+
+RET          τ(b)=Ret
+  ⊢ Return(b)                : own={b} entry=b top={b} cont=⊥  ext=∅      cost [0,0,0,1,0]
+```
+
+```text
+COND         τ(b)=Cond(e_T,e_F), e_T=(b,s_T), e_F=(b,s_F), s_T≠s_F
+             arm_i ∈ { Nested(H_i) | Transfer(Fallthrough(e_i)) | Transfer(Goto(e_i)) }, i ∈ {T,F}
+  side conditions
+    C1  Nested(H_i) ⇒ entry(H_i)=s_i, and e_i is the normal entry of H_i (not a goto)
+    C2  own(H_T) ∩ own(H_F) = ∅ and b ∉ own(H_T) ∪ own(H_F)
+    C3  no CFG edge between own(H_T) and own(H_F), in either direction   (no jump into a sibling's nested scope)
+    C4  let N = nrm(H_T) ∪ nrm(H_F) ∪ { e_i | arm_i = Transfer(Fallthrough(e_i)) };
+        all edges of N have one common target c; cont = c, or ⊥ if N = ∅
+    C5  not both arms are Transfer(Fallthrough)      (unreachable by C4 because s_T ≠ s_F; stated for the checker)
+    C6  I2 for the result (top = {b}): every edge from outside own(H) into own(H) targets b
+  ⊢ Conditional(b, arm_T, arm_F) :
+      own   = {b} ⊎ own(H_T) ⊎ own(H_F)           (a Transfer arm contributes ∅)
+      entry = b      top = {b}      cont = c
+      ext   = ext(H_T) ∪ ext(H_F) ∪ { e_i | arm_i = Transfer(Goto(e_i)) }
+      cost  = U: U_T+U_F      G: G_T+G_F + #Transfer(Goto) arms
+              D: D_T+|own(H_T)| + D_F+|own(H_F)|       (Transfer arm: 0)
+              A: 1 + 1 + A_T + A_F + #Transfer(Goto) arms   (head body, the if, arms, gotos)
+              h: 1 + max(h_T, h_F)                      (Transfer arm: h = 0)
+```
+
+```text
+SEQ          H1 : I1,  H2 : I2,   own(H1) ∩ own(H2) = ∅
+  side conditions
+    Q1  cont(H1) = ⊥  or  cont(H1) = entry(H2)                  normal flow of H1 enters H2's first block
+    Q2  ∀ e=(u,v) ∈ ext(H1), v ∈ own(H2):  v ∈ top(H2)           forward gotos are resolved to an offered label
+        ∀ e=(u,v) ∈ ext(H2), v ∈ own(H1):  v ∈ top(H1)           backward gotos likewise
+    Q3  cont(H2) ∉ own(H1)                                        (I3 for the result)
+    Q4  I2 for the result (follows from I2 of both operands plus Q1)
+  ⊢ Sequence(H1, H2) :
+      own   = own(H1) ⊎ own(H2)       entry = entry(H1)       top = top(H1) ⊎ top(H2)       cont = cont(H2)
+      ext   = (ext(H1) \ resolved) ∪ (ext(H2) \ resolved)
+      cost  = componentwise sum for U, G, D, A;  h = max(h1, h2)
+```
+
+An edge from `own(H1)` to `entry(H2)` is **normal** when it is in `nrm(H1)` (so `cont(H1) = entry(H2)`) and **explicit** when it is in `ext(H1)`; one target may be entered both ways (counterexample 3). Edges from `own(H2)` back into `own(H1)` exist because text order is not topological order (§5); they are always `ext` edges and are resolved by Q2.
+
+```text
+RESIDUAL     R ⊆ V non-empty, e ∈ R, canonical internal order (§4.4)
+  ⊢ Residual(R, e) : own=R entry=e top=R cont=⊥ ext = every out-edge leaving R
+      cost [U = Σ out(b), G = 0, D = 0, A = |R| + Σ stmts(b), h = 1 if R contains a Cond block else 0]
+      out(Br)=1, out(Cond)=2, out(Ret)=1 (virtual exit port); stmts(Br)=1, stmts(Cond)=3, stmts(Ret)=0
+      not formed for a lone Ret block (RET covers it)
+
+CLOSE        H : own(H)=V, entry(H)=v0, cont(H)=⊥, ext(H)=∅
+  ⊢ Closed(H)           a *closed derivation*: the only kind that may be emitted
+```
+
+**Totality (Lemma R).** `Residual(V, v0)` is always a valid closed derivation (all edges explicit, all labels offered, nothing pending). So a closed derivation exists for every admitted function and the optimum is well defined.
+
+### 4.3 What is deliberately not in the interface
+
+- Labels are not charged in `A` (§6). A resolved label is derived data and the existing cleanup removes unreferenced ones (`cleanup_redundant_labels`). Charging them compositionally would need interface-visible state ("which labels are already counted").
+- The label-scope policy is strict: a `Goto` may target only a label offered at the outermost statement list of an *enclosing-or-same* list. `top(H)` is exactly that set, so no extra scope state is carried. This is **stricter** than the existing validator, which only requires that the label exist somewhere in the function (`defined_labels` is collected function-wide in `fission-midend-prehir/src/ir/validation.rs`). The local checker therefore adds a rule, not a duplicate (§7).
+
+### 4.4 Residual is a priced escape hatch
+
+`Residual(R, e)` emits `R`'s blocks in one canonical order (reverse postorder of the subgraph induced on `R` from `e`, ties by block index), every out-edge as an explicit `if`/`goto`/`return`, nothing falls through. Its cost is charged **without** crediting accidental fallthrough, so `U` upper-bounds the obligations it hides. `U` is first in the lexicographic order, so Residual is chosen only when no cheaper closed derivation exists. A single-block Residual still counts `U ≥ 1` (counterexample 8).
+
+---
+
+## 5. Layout-independent region chart
+
+### 5.1 Why there is no fixed order
+
+An interval chart over one reverse postorder can only own contiguous runs, so which structures exist depends on which topological order was picked. FCS instead indexes the chart by the **owned block set**; the text order is an output of composition. Fixed RPO intervals and dominator regions are therefore only *region-generation policies* in Restricted mode.
+
+### 5.2 Modes
+
+| Mode | Region generation | Optimality | Allowed prunings |
+|---|---|---|---|
+| **Exhaustive Oracle** | Plain enumeration of every derivation of the grammar in §3–4 for `V`. **No memo table, no pruning**, implemented independently of the chart | Optimal over the declared finite grammar | none |
+| **Exact Region Chart** | Same region set and rules as the Oracle, memoized by `(R, key)` | Equal to the Oracle (the P0-B gate, §9) | safe prunings S0–S4 only |
+| **Restricted Chart** | A policy-generated family of regions (RPO intervals, dominator regions, reachable closure) | Optimal only inside that family; says so | S0–S4 |
+| **Bounded Chart** | Restricted family plus a deterministic work budget | None; result is labeled bounded | S0–S4 and any heuristic, each named |
+
+**Cost of Exact, stated without discount.** There are up to `2^n − 1` owned sets. Ordered two-way splits of all sets are `Σ_R 2^{|R|} = 3^n` (not counting interface multiplicity or the `Conditional` arm assignments, which are of the same order per test block). Exact is exponential by design and is a research instrument for small `n`; any practical use is judged by how far *safe* pruning and region policies cut it. The per-test limit on `n` is open decision Q5.
+
+### 5.3 Chart states
+
+Per cell `(R)` and per `(R, key)`:
+
+| State | Meaning | Transitions |
+|---|---|---|
+| `Unseen` | not computed | → `Partial`, `Exact` |
+| `Partial(reason)` | enumeration stopped (work budget, child `Partial`, restricted family) | never promoted |
+| `Exact` | every rule instance for `R` was applied to children that are all `Exact`, with only safe prunings | terminal |
+| `Infeasible(key)` | proven that no candidate with this key exists | terminal; never used as a negative for other keys |
+
+- `Partial` is contagious upward: a parent built from any `Partial` child is `Partial`. Only an `Exact` root with a closed derivation yields an Exact-mode result.
+- Budget exhaustion in Exact mode produces `Inconclusive` and **no output**; it never returns best-so-far. Bounded mode may return a labeled result.
+- The budget is a deterministic work counter owned by FCS (rule applications), never wall clock, never the shared `structuring_total_work_counter` (counterexample 12).
+
+### 5.4 Pruning
+
+Let two candidates `H`, `H'` have the **same** key and cost vectors `c(H) ≤ c(H')` componentwise over `[U, G, D, A, h]`, with at least one strict inequality.
+
+**Lemma M (monotone composition; proof sketch, not machine-checked).** (a) The side conditions of every rule depend only on keys, never on costs. (b) Each cost component of every rule is a nondecreasing function of the premises' components plus a constant determined by owned sets (`|own(H_i)|` in `D`, constants in `A`). Hence replacing a subderivation by one with the same key and componentwise-smaller cost yields a valid derivation of the same root whose cost is componentwise smaller.
+
+Safe prunings (allowed in Exact):
+
+- **S0 (height cap).** Drop `H` if `h(H) > h_max`: `h` never decreases under composition.
+- **S1 (same-key dominance).** Drop `H'` if dominated by `H` as above, over the **five** components, so that `h` is a resource, not a tie-break. By Lemma M, any root completion of `H'` is matched by `H` at no greater cost and no greater height.
+- **S2 (offer superset).** Drop `H'` if `H` has the same `(own, entry, cont, ext)`, `top(H) ⊇ top(H')` and `c(H) ≤ c(H')`: ancestors only test membership in `top`, and offering more labels is free (labels are not charged).
+- **S3 (incumbent bound).** Given an incumbent closed derivation `Z` **in FCS's own grammar and cost** (for example `Residual(V, v0)` or the best found), drop a partial derivation `P` if `[U,G,D,A](P) >lex [U,G,D,A](Z)`. Safe because every completion has components `≥` those of `P` (Lemma M(b)), and a lexicographically greater lower bound implies a lexicographically greater final vector (first differing index argument). **The baseline decompiler output is not a valid incumbent**: it need not be representable in the FCS grammar or cost.
+- **S4 (closed-world entry, I2/I3).** Do not form a candidate with an external in-edge into a non-offered block, or with `cont ∈ own`.
+
+Heuristics (not safe; **forbidden in Exact**, allowed in Bounded only if named in the result): top-K or beam cutoffs, region-family restriction, budget truncation, pruning by the baseline's goto count, skipping nested-arm combinations.
+
+**Determinism.** Iterate blocks by index, regions by a canonical bitset order, candidates by a total order `(cost vector, key, certificate string)`, and never rely on hash iteration order (the crate fixes its hasher, `lib.rs`). Equal-cost ties break by the smallest certificate string.
+
+---
+
+## 6. Cost and resource contract
+
+```text
+C(H) = ( U, G, D, A )          compared lexicographically, smaller is better
+h(H)                           structural nesting height: a resource, never a tie-break
+```
+
+| Component | Definition | Composition |
+|---|---|---|
+| `U` Residual obligations | Original control-flow obligations delegated to `Residual`: one per out-edge of a Residual block, one virtual exit port per `Ret` block in it | sum |
+| `G` explicit gotos | `Goto` exits created outside `Residual` (counted when created, once each) | sum |
+| `D` cumulative block nesting depth | `Σ_{b ∈ own} depth(b)`, `depth(b)` = number of enclosing `Conditional` arms | `D(Seq)=D1+D2`; `D(Cond)=D_T+|own(H_T)|+D_F+|own(H_F)|` |
+| `A` canonical AST node count | Block-body nodes, `if` nodes, `goto` and `return` nodes; **no label nodes** | sum, plus 1 per `if` |
+| `h` height | `h(Basic)=h(Return)=0`; `h(Seq)=max`; `h(Cond)=1+max(h_T,h_F)`; `Transfer` arms 0; `h(Residual)` as in §4.2 | as stated |
+
+- A `Conditional` with two `goto` arms has `h = 1` (a goto-only test is still a nesting level).
+- `D` counts **original blocks**, not AST nodes. Counting nodes makes the nesting shift depend on the candidate (`A(H)`), which inverts rankings between candidates of the same region (counterexample 9). Counting blocks makes the shift `|own|`, a function of the key.
+- Reported alongside `C`: the materialized jump count `J = G + (number of Residual out-edges)`, to compare with the existing `gotos` measure. `J` is a reported quantity, not an objective.
+- The goto-first lexicographic order is a **research objective**. It is not an optimization of human readability and says nothing about [`fission_cli verify`](../adr/0021-dir-is-a-verification-tool.md) outcomes. A goto is not a failure, and goto count is not correctness evidence (ADR 0021).
+
+---
+
+## 7. Verification contract
+
+**Plan and materialize are separate.** Planning produces a *certificate*: the derivation tree, where each `Conditional` arm names the CFG edge (id and T/F) it realizes, each `Exit` names its edge, and each `Residual` names its canonical order. Materialization turns the certificate into `PreHirStmt`s inside one `lower_isolated`, from the already-lowered `(body, terminator)` pairs of §1.1, adding only `Label`, `Goto`, `If`, `Block`, `Return` statements, and `Not(Var(snapshot))`-style negation for an inverted test. It commits only when the checker accepts.
+
+**Local checker.** An independent module (shares no code with the planner or the materializer) takes the CFG, the host-lowered reference `(body, terminator)` per block, the certificate, and the materialized statements. It reconstructs a labeled graph `G'` from the statements and accepts iff all of these hold:
+
+| Clause | Checks |
+|---|---|
+| C-own | Every original block's body appears exactly once, unchanged (structural equality), and nothing else is emitted besides the allowed statement kinds |
+| C-edge | `G' = G` as labeled graphs: every CFG edge, including its T/F label, is realized exactly once by fallthrough, nested-arm entry, `Goto`, or `Return`; no extra edge exists |
+| C-pol | For each `if`, the then-arm realizes the edge the certificate says, and the condition is the host's terminator condition (or its negation), never a re-lowered one |
+| C-eval | Each block's body precedes its terminator test; the test is evaluated once, at the original position relative to its body |
+| C-scope | Every `Goto` target label is defined once, at the outermost statement list of an enclosing-or-same list (§4.3) |
+| C-cont | Every list ends so that no fallthrough reaches a block other than the certificate's `cont` |
+| C-det | Same inputs give byte-identical output |
+| C-prov | Body-to-block provenance is unambiguous (open decision Q4: two blocks with identical bodies must not alias) |
+
+**What the checker proves and does not.** Preservation of the structuring transition: the output realizes exactly the CFG edges over unchanged block bodies. It does **not** prove that lowering (p-code → PreHIR) is correct, that expressions are right, or that the final printed code is equivalent. Whole-decompiler correctness is judged only by `fission_cli verify` / `fission-dir` over the canonical p-code foundation ([ADR 0014 §2](../adr/0014-dir-product-vs-prestructure-substrate.md), [ADR 0021](../adr/0021-dir-is-a-verification-tool.md)), with the checked-run counts reported next to every verdict. Neither GED nor Ghidra is an oracle.
+
+---
+
+## 8. Required counterexamples
+
+Each entry gives the failure of the naive rule, how this RFC's rules handle it, and the test P0-B must pass before it may proceed. All CFG analysis below was done by hand; **none of it was run**.
+
+**1. Non-series-parallel DAG; non-contiguous owned set.**
+CFG: `s: Cond→(a, b)`, `a: Cond→(c, d)`, `b: Br→d`, `c: Br→g`, `d: Br→g`, `g: Ret`. The edges `a→c, a→d, b→d` form an "N". Two valid topological orders: `π1 = s a c b d g`, `π2 = s b a d c g`.
+A structure with one goto: `s: if (s) { a; if (a) { c; goto g; } } else { b; }  d;  g: return;` The `then`-arm owns `{a, c}`, the `else`-arm `{b}`, and `d` is the common continuation (a's false edge and b's edge fall into `d`; `c→g` is the single `Goto`). Under `π1` the set `{a, c}` is contiguous; under `π2` it is not (`d` lies between), so an interval chart over `π2` cannot form it, while a chart over owned sets can. Different valid RPOs of one DAG therefore give different reachable structures. That `G = 0` is impossible is a hand argument over `a`'s two arms: (i) `c` nested and `d` a fallthrough transfer needs one common continuation but `c` continues to `g` and `d` is `d`, so C4 fails; (ii) `d` nested inside `a`'s arm is entered from `b`, outside `own`, so I2 fails; (iii) two fallthrough transfers have two continuations, so C4 fails. The Oracle must confirm. **Test T-01:** Exact finds a closed derivation with `G ≤ 1` and equals the Oracle. The Restricted(RPO intervals) chart over `π2` cannot derive *this* structure; whether its best derivation costs more is exactly what the test measures, and no claim is made beforehand.
+
+**2. Plain SP diamond with an interleaved topological order.**
+`s: Cond→(x1, y1)`, `x1→x2→j`, `y1→y2→j`, `j: Ret`. The order `s x1 y1 x2 y2 j` is topological, and neither arm `{x1,x2}` nor `{y1,y2}` is contiguous. Goto-free structure: `Conditional(s, Nested(Seq(x1,x2)), Nested(Seq(y1,y2)))` with `cont = j`, `G = 0`. **T-02:** Exact returns `G = 0`; a fixed-order interval chart over this order cannot form these two arms, and the test records whether its best derivation has `G > 0`.
+
+**3. Sequence mixing normal and goto entry.**
+`a: Cond→(b, Y)`, `b: Cond→(X, Y)`, `X: Br→Z`, `Y: Br→Z`, `Z: Ret`. Intended text: `if (a) { if (b) { X; goto Z; } } Y; Z: Z;`. `H1 = Conditional(a, Nested(Conditional(b, Nested(Basic(X, Goto)), Transfer(Fallthrough))), Transfer(Fallthrough))` has `cont = Y`, `ext = {X→Z}`. `H2 = Sequence(Basic(Y, Fallthrough), Return(Z))` has `entry = Y`, `top = {Y, Z}`. SEQ: Q1 holds (`cont(H1) = Y = entry(H2)`), Q2 resolves `X→Z` against `Z ∈ top(H2)`. `Z` is entered by fallthrough from `Y` and by goto from `X`. **T-03:** accepted, certificate checked by C-edge and C-scope. Negative control: if `Z` were inside a nested arm, `Z ∉ top` and Q2 rejects.
+
+**4. Bottom-up composition without a parent label environment.**
+A memo keyed on `R` alone that stores the cheapest candidate would return, for `R = {X, a, b}`, the one with the pending `goto Z`; if `Z` can only be placed where it is not visible, the parent cannot use it and the right answer is a more expensive candidate with a different interface. Here the pending obligation is part of the key (`ext`), so the cheaper candidate is never compared against, nor substituted for, one with another `ext`. **T-04:** a hand-built CFG where the cheapest candidate for a subset is unusable by every parent; Exact must still equal the Oracle.
+
+**5. Zero-size recursion (`Empty`, `Label`).**
+With `Sequence(Empty, H) = H` or a `Label` operand, derivations loop without shrinking. Grammar §3 has no owner-less expression, `Label` is an attribute, `Transfer` never recurses. Lemma T. **T-05:** a property test that `|own|` strictly decreases along every rule application.
+
+**6. Missing branch polarity.**
+A certificate that says "arm 1 is the then-arm" without the CFG edge lets a materializer print `if (c) { F-successor … }` and silently swap the successors. Each arm names its edge with its T/F label; C-pol compares. **T-06:** mutate one certificate's arm assignment and see C-pol reject; a negated condition must be the host's `Var(snapshot)` negated, never a recomputation.
+
+**7. Multiway admission.**
+`τ(b) = Switch` has out-degree `k`. Encoding it as nested `if` tests is expressible but loses the recovered `switch`; `structuring_quality.rs` records that such a candidate "describes it perfectly as nested `if`s — and loses the `switch`" and that three tests caught it. A5 rejects: FCS declines the whole function. **T-07:** a function with one `Switch` terminator is declined and the baseline output is byte-identical to a run without FCS.
+
+**8. Residual zero-cost abuse.**
+If Residual's obligations were free, `Residual(V, v0)` would win everywhere with cost zero and FCS would be a dump. `U` charges every out-edge obligation, including a single-block Residual and the virtual exit port of `Ret`, and `U` is first lexicographically. **T-08:** for each of the CFGs of T-01..T-03, the closed derivation chosen is not `Residual(V, v0)` and `U = 0`; for a CFG where nothing else closes, `U` equals the edge count plus returns.
+
+**9. Cumulative depth ranking inversion.**
+Illustrative numbers. Two candidates for one region: `H1` has node depth sum 5 with 10 nodes, `H2` has node depth sum 8 with 4 nodes. Nested one level deeper, a node-based depth adds the node count: `H1 → 15`, `H2 → 12`, so the ranking flips. Block-based `D` adds `|own|`, the same for both candidates of one region, so order is preserved (Lemma M). **T-09:** property test: nesting any pair of same-key candidates under a `Conditional` preserves their `D` order.
+
+**10. Height composition and lexicographic order.**
+Illustrative numbers. `H1 = (G=0, h=3)`, `H2 = (G=1, h=1)`, root cap `h_max = 3`, and the region is nested under one `Conditional`. After nesting, `H1` has `h = 4 > 3` and is inadmissible; only `H2` completes. Pruning `H2` because `H1` is lexicographically better on `G` would leave no closed derivation and wrongly report infeasible. S1 compares over `[U,G,D,A,h]`, so `H2` survives (neither dominates). **T-10:** a CFG where the lexicographic winner of a subregion cannot satisfy the cap and the second can; Exact equals the Oracle with the cap enabled.
+
+**11. PHI and condition snapshot loss.**
+Per §1.1, a conditional block's body ends with `bVar = cond; if (bVar) {copies_T} else {copies_F}` and its terminator tests `Var(bVar)`. Hazards: re-lowering the terminator in another context, testing the original expression instead of `bVar`, or treating the assignment as dead once the arm structure "implies" it. Contract T forbids all three; C-own requires the body unchanged, C-pol requires the host's condition. **T-11a:** a fixture with a conditional edge copy keeps `bVar` and both copy blocks. **T-11b:** materialize one certificate under two different block orders and compare statements byte for byte (§1.1 hazard on lowering order); if they differ, P0-B stops.
+
+**12. Budget poisoning.**
+Two distinct forms. (a) A truncated candidate list memoized as `Exact` and later reused where completeness is assumed: states are part of the memo entry, `Partial` never promotes (§5.3). (b) Planning through `lower_observed` charges the **shared** work counter, so an optional FCS attempt can exhaust the budget the baseline's later `lower_isolated` calls depend on and degrade the baseline to linear output. FCS owns its counter; the host is touched at most `n` times to read terminators. **T-12:** a run where FCS declines (and one where it exhausts its own budget) produces output byte-identical to a run with no FCS attempt, on the same inputs.
+
+**13. Illegal lexical-scope entry.**
+`if (s) { a; L: x; } else { b; goto L; }` jumps into a sibling's nested list. The existing validator accepts any function-wide label, so it would pass. This RFC rejects it as policy (§4.3): C3 in COND forbids edges between arms, I2 forbids external edges into non-offered blocks, and C-scope checks the emitted text. (Whether C itself permits it is not claimed here; the rule is a structuring policy, not a language rule.) **T-13:** the certificate above is not derivable; a hand-written materialization of it is rejected by C-scope while the existing structural validator still accepts it, which is recorded as the reason the local checker exists.
+
+---
+
+## 9. Experiment need and rejection criteria
+
+### 9.1 The 11 changed rows of ADR 0021
+
+[ADR 0021](../adr/0021-dir-is-a-verification-tool.md) records (read from source): "A structuring ablation on the FreshBench sample (2026-12-03, 910 rows) turned every alternative structuring driver off: 11 rows changed and GED distance moved 0.3%."
+
+- Searched at the base commit: `docs/`, `scripts/`, the `benchmark/` directory (absent), and `git log --all` message search for "ablation". **No per-row identifiers, CFGs or run directories were found.** The only other "ablation" hits are the unrelated black-box learning ablation in `docs/proposals/2026-11-23-wbcq-p3-evaluation.md`.
+- So the 11 rows **cannot be classified** (SP, Non-SP DAG, cyclic, irreducible): status *unknown*.
+- Even with the rows, the ablation measured the *existing* alternative drivers, not FCS. A small effect there neither supports nor refutes FCS's potential, and nothing in this RFC cites it as evidence for or against.
+
+### 9.2 Measurement plan before any P0-B code (not executed)
+
+1. **CFG census** on the FreshBench sample set (go/stop evidence only, never a tuning target): per function, acyclic or not, terminator mix, `n`, SP vs Non-SP (series-parallel reduction), and the share declined by A1–A6. Result: how many functions are in scope at all.
+2. **Difficulty distribution**: of the in-scope functions, how many have no goto-free derivation in the P0 grammar (Oracle on small `n`). This is the only upper bound on what FCS could change.
+3. Apply the repository's shape rule: act only on shapes repeating in ≥ 3 functions across 2 programs and mixed optimization levels ([AGENTS.md](../../AGENTS.md)). Any quality claim later uses the whole M1 corpus and `sweep diff`, off the shared Mac, and `verify` decides correctness.
+
+### 9.3 Conditions that block P0-B (any one)
+
+- Exact Region Chart and the Exhaustive Oracle disagree on the optimal cost vector or on the root's set of non-dominated `(cost, key)` pairs for any test CFG (T-01..T-13 and a generated set up to the `n` of Q5).
+- A semantic counterexample: the local checker accepts an output that `fission_cli verify` finds Diverged where the baseline is Equivalent, with the checked-run count reported.
+- T-11b fails (lowering is order-dependent in a way FCS cannot isolate).
+- T-12 fails (an FCS attempt changes baseline output).
+- The census finds no repeating shape in scope (the ≥ 3 functions / 2 programs rule).
+- P0-A review does not pass. No structuring engine is implemented before it does.
+
+No target improvement on the corpus is set or implied by this RFC.
+
+---
+
+## 10. Open decisions for the owner
+
+| # | Question | Default if not decided |
+|---|---|---|
+| Q1 | Allow a non-owning `ReturnTail` transfer (clone of a return-only block), as the host does today? | No: exclusive ownership; FCS may count more jumps than the baseline on return joins |
+| Q2 | Label scope: top-level-of-enclosing-list only (§4.3), or any enclosing statement list? | Strict, as written |
+| Q3 | Residual internal order: canonical RPO of the induced subgraph | As written |
+| Q4 | Body-to-block provenance for the checker (`StmtOrigin`? a side table?) | Side table returned with the materialized statements |
+| Q5 | Maximum `n` for Oracle-vs-Exact tests (derivation count is super-exponential; Exact is `~3^n`) | Oracle `n ≤ 8`, Exact `n ≤ 12` in tests, to be revised after the census |
+| Q6 | Generic Pareto helper shared with `candidate_frontier.rs`, or a separate copy of the pattern | Separate, with a note |
+| Q7 | Where P0-B code would live: a module in `fission-midend-structuring` behind no registration | As proposed; revisit only after P0-B passes |
+
+---
+
+## 11. Evidence ledger
+
+| Statement | Status |
+|---|---|
+| `append_ssa_edge_copies` appends edge copies to the body for one successor, and `bVar = cond; if (bVar) {…}` for a planned conditional; the `Cond` terminator condition becomes `Var(snapshot)` | **Read from source** @ base |
+| `prepare_ssa_emission` can decline the whole plan | **Read from source**; the handling of PHIs on those paths is **not traced** |
+| `lower_observed` shares the work counter; `lower_isolated` commits only on `Ok(Some)` | **Read from source** (`host.rs` docs and `host_impl.rs`) |
+| `combine_sequential` takes the max of `nesting_depth`; `dominates` includes `nesting_depth`; module doc says nested regions are not modelled | **Read from source** |
+| ADR 0021's 910 rows / 11 changed / 0.3% | **Read from source**; per-row data **not found** |
+| The existing label validator is function-wide, not scope-aware | **Read from source** (`validation.rs`: `defined_labels` collected over all nested lists) |
+| `block_terminator_origin` doc: a `return` is emitted where a jump reaches a return block | **Read from a doc comment**, not traced |
+| `replay_terminator_web_reads` doc: placement depends on the lowering site | **Read from a doc comment**, hazard only |
+| Lemma T (termination), Lemma R (totality), Lemma M (monotone composition), S0–S4 soundness, counting `3^n` | **Derived by hand**, not machine-checked, not tested |
+| Counterexample structures and their goto counts (1–3, 10) | **Derived by hand**; the Oracle must confirm (T-01..T-13) |
+| Costs 9 and 10 numbers | **Illustrative**, not measured |
+| Anything about FCS output quality, speed, or novelty | **Unknown**; no claim made. Related work was not surveyed, so no novelty statement is made |
+
+## 12. Corrections to the v0.4 draft
+
+Changes made while turning the draft into rules, so a reviewer can see what was not in v0.4:
+
+1. **Single normal continuation.** The draft says "normal entry and normal continuation ports". A structured `if`/`else` can only fall into one next block, so `cont(H)` is a single block (C4); the draft's `N` set was under-specified.
+2. **Backward gotos.** The draft's `E12` covers `R1 → R2` only. Because text order is not topological order, edges `R2 → R1` exist; Q2 covers both directions.
+3. **Exposed labels are determined, not chosen.** `top(H)` is the set at the outermost list, so exposure is a function of the expression; this removes an interface dimension. `In_pending` is derived and enforced by I2/S4.
+4. **Labels are not in `A`**, to keep costs compositional (§4.3, §6).
+5. **Polarity is not a search dimension** (§3); it is a certificate field the checker verifies.
+6. **Residual gets a canonical layout and no fallthrough credit** (§4.4), so its cost is a deterministic upper bound; the draft left its layout implicit.
+7. **S3 incumbent** must be an FCS-grammar derivation, not the baseline.
+8. **The draft's selection example** ends with "cumulative block depth 7" without defining the candidates; it is replaced by counterexample 10, whose numbers are explicitly illustrative.
+9. **Return joins** (§2): exclusive ownership may cost jumps the baseline does not pay; flagged as Q1 rather than hidden.
+
+---
+
+## Anchors
+
+Read at `c6ebdab12b528f61eb64d745845fda7d57d62f7a`:
+
+```text
+crates/fission-pcode/src/midend/builder/ssa_emission.rs        append_ssa_edge_copies
+crates/fission-pcode/src/midend/builder/ssa_emission.rs        SsaConditionalCopies
+crates/fission-pcode/src/midend/builder/ssa_emission.rs        prepare_ssa_emission
+crates/fission-pcode/src/midend/builder/materialize/mod.rs     lower_block_stmts
+crates/fission-pcode/src/midend/builder/control/terminator.rs  replay_terminator_web_reads
+crates/fission-pcode/src/midend/structuring/host_impl.rs       lower_isolated
+crates/fission-pcode/src/midend/structuring/host_impl.rs       lower_observed
+crates/fission-midend-structuring/src/host.rs                  StructuringHost
+crates/fission-midend-structuring/src/linear_types.rs          LoweredTerminator
+crates/fission-midend-structuring/src/candidate_frontier.rs    combine_sequential
+crates/fission-midend-structuring/src/candidate_frontier.rs    dominates
+crates/fission-midend-structuring/src/structuring_quality.rs   StructuringQuality
+crates/fission-midend-structuring/src/cfg_analysis/mod.rs      CfgFactCache
+crates/fission-midend-prehir/src/ir/validation.rs              defined_labels (LabelGotoResolution)
+docs/adr/0021-dir-is-a-verification-tool.md                    structuring ablation (910 rows)
+```
