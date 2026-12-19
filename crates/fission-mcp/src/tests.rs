@@ -2,7 +2,9 @@ use super::*;
 use crate::process::read_output;
 use crate::protocol::{request_id_in_prefix, tail};
 use serde_json::json;
-use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::io::Write;
+use std::io::{self, Read};
 use std::process::Command;
 use std::time::Instant;
 
@@ -302,8 +304,10 @@ fn missing_envelope_reports_child_exit_status() {
 }
 
 /// `Echo` that also removes a variable every cargo-run test process has.
+#[cfg(unix)]
 struct EchoNoManifestDir;
 
+#[cfg(unix)]
 impl ToolRunner for EchoNoManifestDir {
     fn tools(&self) -> Vec<Value> {
         Echo.tools()
@@ -318,6 +322,7 @@ impl ToolRunner for EchoNoManifestDir {
     }
 }
 
+#[cfg(unix)]
 fn child_sees_manifest_dir<R: ToolRunner>(runner: R) -> bool {
     let server = Server {
         info: INFO,
@@ -538,8 +543,10 @@ fn an_oversized_prefix_yields_only_a_complete_request_id() {
 }
 
 /// Replies as the client sees them: one JSON value per written line.
+#[cfg(unix)]
 struct Replies(std::sync::mpsc::Sender<Value>, Vec<u8>);
 
+#[cfg(unix)]
 impl Write for Replies {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.1.extend_from_slice(bytes);
@@ -555,12 +562,14 @@ impl Write for Replies {
     }
 }
 
+#[cfg(unix)]
 struct Client {
     input: Option<io::PipeWriter>,
     replies: std::sync::mpsc::Receiver<Value>,
     server: Option<thread::JoinHandle<anyhow::Result<()>>>,
 }
 
+#[cfg(unix)]
 impl Client {
     fn start(limits: ServerLimits) -> Self {
         let (reader, writer) = io::pipe().unwrap();
@@ -615,6 +624,7 @@ impl Client {
     }
 }
 
+#[cfg(unix)]
 fn sh_server(timeout: Duration) -> Server<Echo> {
     Server {
         info: INFO,
@@ -628,6 +638,7 @@ fn sh_server(timeout: Duration) -> Server<Echo> {
     }
 }
 
+#[cfg(unix)]
 fn limits(workers: usize, max_admitted: usize, queue_wait: Duration) -> ServerLimits {
     ServerLimits {
         workers,
@@ -782,6 +793,88 @@ fn a_timeout_kills_the_grandchildren() {
     );
 }
 
+/// After a timeout, `child.wait()` must have reaped the direct child.
+/// Deleting that wait leaves a zombie and this test fails (issue #1950).
+#[cfg(unix)]
+#[test]
+fn a_timed_out_child_is_reaped() {
+    let pid_path = scratch_file("reap");
+    let _ = std::fs::remove_file(&pid_path);
+    let script = format!(
+        "echo $$ > '{}'; exec sleep 30",
+        pid_path.to_string_lossy().replace('\'', "'\\''")
+    );
+    let mut command = Command::new("sh");
+    command.arg("-c").arg(&script);
+    let output = output_with_timeout(&mut command, Duration::from_millis(200)).unwrap();
+    assert!(output.is_none(), "expected a timeout, got {output:?}");
+    let pid_text = std::fs::read_to_string(&pid_path).expect("child wrote its pid");
+    let _ = std::fs::remove_file(&pid_path);
+    let pid: libc::pid_t = pid_text.trim().parse().expect("pid");
+    // SAFETY: WNOHANG status query for a pid this test recorded itself.
+    let waited = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+    assert_eq!(
+        waited, -1,
+        "child {pid} was still waitable (not reaped); got {waited}"
+    );
+    assert_eq!(
+        io::Error::last_os_error().raw_os_error(),
+        Some(libc::ECHILD),
+        "expected ECHILD after reap, got {}",
+        io::Error::last_os_error()
+    );
+}
+
+/// A timeout must kill Windows grandchildren via the Job Object, not only
+/// return promptly. Elapsed-time alone is not enough: after a timeout the
+/// reader threads are not joined, so `child.wait()` returns when `cmd` dies
+/// even if a grandchild is still running. The grandchild writes `started`
+/// immediately and `done` after ~2s; we wait for `started` so the launch is
+/// not raced, then wait ~3s and assert `done` is absent. Positive control:
+/// skipping `Job::contain` makes `done` appear.
+#[cfg(windows)]
+#[test]
+fn a_timeout_kills_the_grandchildren() {
+    let started = scratch_file("win-gc-started");
+    let done = scratch_file("win-gc-done");
+    let helper = scratch_file("win-gc-helper").with_extension("cmd");
+    let _ = std::fs::remove_file(&started);
+    let _ = std::fs::remove_file(&done);
+    // A .cmd helper avoids nested `cmd /C` quoting. `start /B` launches the
+    // grandchild; the parent then sleeps via ping so the call times out.
+    // `scratch_file` paths have no spaces, so bare redirection is safe.
+    let helper_body = format!(
+        "@echo off\r\n\
+         start /B cmd /C \"(echo started)>{0} & ping -n 3 127.0.0.1 >NUL & (echo done)>{1}\"\r\n\
+         ping -n 30 127.0.0.1 >NUL\r\n",
+        started.display(),
+        done.display()
+    );
+    std::fs::write(&helper, helper_body).expect("write helper");
+    let mut command = Command::new("cmd");
+    command.args(["/C", helper.to_str().expect("utf-8 helper path")]);
+    let output = output_with_timeout(&mut command, Duration::from_millis(500)).unwrap();
+    assert!(output.is_none(), "expected a timeout, got {output:?}");
+    let wait_started = Instant::now();
+    while !started.exists() {
+        assert!(
+            wait_started.elapsed() < Duration::from_secs(3),
+            "grandchild never created {}",
+            started.display()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_secs(3));
+    assert!(
+        !done.exists(),
+        "grandchild outlived the timeout and wrote {}",
+        done.display()
+    );
+    let _ = std::fs::remove_file(&started);
+    let _ = std::fs::remove_file(&done);
+    let _ = std::fs::remove_file(&helper);
+}
+
 /// The deadline still applies after the direct child exits if a
 /// descendant inherited its output pipes.
 #[cfg(unix)]
@@ -915,8 +1008,10 @@ fn a_missing_envelope_quotes_a_bounded_tail_of_both_streams() {
     assert_eq!(tail("ab", 0), "");
 }
 
+#[cfg(unix)]
 struct RichRunner;
 
+#[cfg(unix)]
 impl ToolRunner for RichRunner {
     fn tools(&self) -> Vec<Value> {
         vec![

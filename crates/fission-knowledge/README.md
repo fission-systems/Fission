@@ -25,3 +25,10 @@ without changing analysis. For FreshBench legacy/FKB ablations, opt in to
 legacy FunctionDB/TypeDB provenance records with
 `FISSION_KNOWLEDGE_PROVENANCE_LEGACY=1` (default off preserves the legacy-only
 JSON shape).
+
+## Microbenchmarks
+
+Run `cargo bench --profile quick-release -p fission-knowledge --bench throughput`.
+Measures eligible/rejected target contexts, warm resolver queries on the synthetic
+mini-generation, byte-length scaling for misses, and provenance application-site
+canonicalization scaling and allocations. No installed FKB is required.

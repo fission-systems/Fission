@@ -12,7 +12,7 @@ use fission_pcode_ir::{
     IntrinsicControlEffect, IntrinsicDeclaration, IntrinsicEffects, IntrinsicEnvironmentEffect,
     IntrinsicIdentity, IntrinsicMemoryEffect, IntrinsicOrderingEffect, IntrinsicRegisterEffect,
     IntrinsicRegistry, IntrinsicScope, IntrinsicSignature, IntrinsicValueKind,
-    IntrinsicWidthConstraint, OperandDecl, SemanticProvenance,
+    IntrinsicWidthConstraint, OperandDecl, SemanticBackend, SemanticProvenance,
 };
 use std::collections::BTreeMap;
 
@@ -45,14 +45,15 @@ pub fn is_supervisor_call_userop(name: &str) -> bool {
 fn promote_with_backend(
     language_id: &str,
     name: &str,
-    backend: &BackendIntrinsicCapabilities,
+    backend: SemanticBackend,
+    capabilities: &BackendIntrinsicCapabilities,
     documented_ref: &str,
 ) -> (SemanticProvenance, ImplementationAvailability) {
-    let avail = backend.availability_for(language_id, name);
+    let avail = capabilities.availability_on(backend, language_id, name);
     match &avail {
         ImplementationAvailability::Verified { backend: b } => (
             SemanticProvenance::VerifiedImplementation {
-                backend: b.clone(),
+                backend: *b,
                 witness: documented_ref.to_string(),
             },
             avail,
@@ -72,11 +73,12 @@ fn promote_with_backend(
 /// resolves cleanly to [`CheckedIntrinsicOutcome::OpaqueBarrier`].
 #[must_use]
 pub fn build_default_intrinsic_registry(
+    backend: SemanticBackend,
     scope: IntrinsicScope,
     userops: &BTreeMap<u32, String>,
-    backend: &BackendIntrinsicCapabilities,
+    capabilities: &BackendIntrinsicCapabilities,
 ) -> IntrinsicRegistry {
-    let mut registry = IntrinsicRegistry::new(scope.clone(), userops.clone());
+    let mut registry = IntrinsicRegistry::new(backend, scope.clone(), userops.clone());
     let family = language_family(&scope.language_id);
 
     for (&id, name) in userops {
@@ -86,6 +88,7 @@ pub fn build_default_intrinsic_registry(
                     &scope.language_id,
                     name,
                     backend,
+                    capabilities,
                     &format!(
                         "Intel SDM Vol. 2 CRC32: fixed Castagnoli polynomial {X86_CRC32_POLY:#010x}"
                     ),
@@ -125,6 +128,7 @@ pub fn build_default_intrinsic_registry(
                     &scope.language_id,
                     name,
                     backend,
+                    capabilities,
                     "Intel SDM Vol. 2 RDTSC",
                 );
                 Some(IntrinsicDeclaration {
@@ -157,6 +161,7 @@ pub fn build_default_intrinsic_registry(
                     &scope.language_id,
                     name,
                     backend,
+                    capabilities,
                     "Intel SDM Vol. 2 LOCK/UNLOCK bus serialization",
                 );
                 Some(IntrinsicDeclaration {
@@ -185,6 +190,7 @@ pub fn build_default_intrinsic_registry(
                     &scope.language_id,
                     name,
                     backend,
+                    capabilities,
                     "x86 SYSCALL supervisor transition",
                 );
                 Some(IntrinsicDeclaration {
@@ -213,6 +219,7 @@ pub fn build_default_intrinsic_registry(
                     &scope.language_id,
                     name,
                     backend,
+                    capabilities,
                     &format!(
                         "ARMv8-A CRC32{{B,W}}/CRC32C{{B,W}}: the polynomial is the third operand \
                          (`crcpoly`: {AARCH64_CRC32_POLY:#010x} for CRC32, \
@@ -259,6 +266,7 @@ pub fn build_default_intrinsic_registry(
                     &scope.language_id,
                     name,
                     backend,
+                    capabilities,
                     "ARMv8-A DMB DataMemoryBarrier",
                 );
                 Some(IntrinsicDeclaration {
@@ -298,6 +306,7 @@ pub fn build_default_intrinsic_registry(
                     &scope.language_id,
                     name,
                     backend,
+                    capabilities,
                     "ARMv8-A SVC supervisor exception",
                 );
                 Some(IntrinsicDeclaration {

@@ -1163,6 +1163,13 @@ impl Emulator {
             if let Some(snapshot) = &symbolic_snapshot {
                 self.apply_symbolic_shadow_to_op(op, snapshot);
             }
+            if op.opcode == PcodeOpcode::CallOther {
+                self.note_callother_shadow_dependency(
+                    op,
+                    symbolic_snapshot.as_ref(),
+                    taint_snapshot.as_ref(),
+                );
+            }
 
             match step {
                 StepResult::Next => idx += 1,
@@ -1341,7 +1348,8 @@ impl Emulator {
                                 .get(&userop_id)
                                 .cloned()
                                 .unwrap_or_else(|| format!("userop_{userop_id}"));
-                            self.metrics.note_unhandled_userop(&name);
+                            self.note_unanswered_userop(&name);
+                            self.settle_unanswered_userop()?;
                         }
                         idx += 1;
                         continue;
@@ -1448,6 +1456,7 @@ impl Emulator {
             return Ok(());
         }
         self.callother_result = 0;
+        self.pending_unanswered_userop = None;
         let os = std::sync::Arc::clone(&self.os);
         let result = if crate::os::env::is_syscall_userop(&userop_name) {
             os.dispatch_hle(self, "syscall").unwrap_or_else(|e| {
@@ -1463,11 +1472,17 @@ impl Emulator {
                     tracing::warn!("CallOther dispatch error: {:?}", e);
                     // A failed dispatch is swallowed into a no-op: the output
                     // keeps whatever it held, which nothing answered.
-                    self.metrics
-                        .note_unhandled_userop(&format!("{userop_name} (dispatch error)"));
+                    self.note_unanswered_userop_cause(
+                        &userop_name,
+                        crate::core::UnansweredUseropCause::HandlerFailed(format!("{e:#}")),
+                    );
                     HleResult::Continue
                 })
         };
+        // Under `UnansweredUseropPolicy::Fail` this stops here, before the
+        // caller writes `callother_result` (a `0` nothing computed) to the
+        // userop's output varnode.
+        self.settle_unanswered_userop()?;
         match result {
             HleResult::Schedule => self.task_switch_requested = true,
             HleResult::Deadlock => {
@@ -1529,6 +1544,54 @@ impl Emulator {
         let lead = snapshot.leads.get(k).copied().unwrap_or(0);
         crate::shadow_ops::span_value(self, nodes, &concrete, lead)
             .and_then(|value| value.expr(self))
+    }
+
+    /// Count a `CALLOTHER` that ran with a symbolic or tainted argument: no shadow model connects
+    /// its result to its arguments, so that dependency is gone from here on. Count only.
+    ///
+    /// Two sources are counted under separate keys. The operands the op names are counted under the
+    /// userop's name. A supervisor call (`syscall`, `svc`, ...) names none: its arguments are
+    /// registers the p-code never mentions, so those are counted under `"<name> [registers] nr=<number>"` when
+    /// any register of the syscall ABI (number and six arguments) carries a shadow, with the raw
+    /// syscall number appended. That one is an upper bound: the handler may use fewer than six.
+    fn note_callother_shadow_dependency(
+        &mut self,
+        op: &fission_pcode_ir::ir::PcodeOp,
+        symbolic: Option<&SymbolicOpSnapshot>,
+        taint: Option<&crate::core::TaintOpSnapshot>,
+    ) {
+        let arguments: Vec<usize> = (1..op.inputs.len()).collect();
+        let named_operands = symbolic.is_some_and(|s| self.snapshot_any_symbolic(s, &arguments))
+            || taint.is_some_and(|t| t.any_argument_tainted());
+        let id = op.inputs.first().map_or(0, |vn| vn.constant_val as u32);
+        let name = self
+            .userop_map
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("userop_{id}"));
+        if named_operands {
+            self.metrics.note_shadow_dependency_dropped(&name);
+        }
+        if crate::os::env::is_syscall_userop(&name) && self.syscall_registers_shadowed() {
+            let number = self.raw_syscall_number();
+            self.metrics
+                .note_shadow_dependency_dropped(&format!("{name} [registers] nr={number}"));
+        }
+    }
+
+    /// Whether any register of the syscall ABI holds a shadowed byte.
+    fn syscall_registers_shadowed(&mut self) -> bool {
+        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
+        std::iter::once(abi.number)
+            .chain(abi.args.iter().copied())
+            .any(|register| {
+                self.register_location(register)
+                    .map(|(space, offset, size)| {
+                        (0..u64::from(size).min(8))
+                            .any(|i| self.state.get_shadow_memory(space, offset + i).is_some())
+                    })
+                    .unwrap_or(false)
+            })
     }
 
     /// Whether any byte of the inputs `ks` was symbolic before the op.
@@ -2291,6 +2354,375 @@ mod tests {
             u64::from_le_bytes(value.try_into().unwrap()),
             emu.fs_base + 0x2A
         );
+    }
+
+    /// An environment with no answer for any userop: it takes the trait's
+    /// default `dispatch_userop`.
+    struct NoAnswerEnv;
+
+    impl OsEnvironment for NoAnswerEnv {
+        fn patch_imports(&self, _state: &mut MachineState, _binary: &LoadedBinary) -> Result<()> {
+            Ok(())
+        }
+
+        fn resolve_stub(&self, _binary: &LoadedBinary, _magic_addr: u64) -> Option<String> {
+            None
+        }
+
+        fn dispatch_hle(&self, _emu: &mut Emulator, _func_name: &str) -> Result<HleResult> {
+            Ok(HleResult::Continue)
+        }
+    }
+
+    /// An environment whose userop handler exists and errors.
+    struct HandlerFailsEnv;
+
+    impl OsEnvironment for HandlerFailsEnv {
+        fn patch_imports(&self, _state: &mut MachineState, _binary: &LoadedBinary) -> Result<()> {
+            Ok(())
+        }
+
+        fn resolve_stub(&self, _binary: &LoadedBinary, _magic_addr: u64) -> Option<String> {
+            None
+        }
+
+        fn dispatch_hle(&self, _emu: &mut Emulator, _func_name: &str) -> Result<HleResult> {
+            Ok(HleResult::Continue)
+        }
+
+        fn dispatch_userop(
+            &self,
+            _emu: &mut Emulator,
+            _userop_name: &str,
+            _input_vals: &[u64],
+            _output_size: u32,
+        ) -> Result<HleResult> {
+            anyhow::bail!("handler could not decide")
+        }
+    }
+
+    /// One `CALLOTHER` of `userop_id` that writes `register(0, 8)`, or writes
+    /// nothing when `with_output` is false.
+    fn callother_insn(userop_id: u32, with_output: bool) -> [GuestInsn; 1] {
+        [GuestInsn {
+            pc: 0x1000,
+            len: 4,
+            ops: vec![PcodeOp {
+                seq_num: 0,
+                opcode: PcodeOpcode::CallOther,
+                address: 0x1000,
+                output: with_output.then(|| register(0, 8)),
+                inputs: vec![constant(i64::from(userop_id), 4)],
+                asm_mnemonic: Some("CALLOTHER".to_string()),
+            }],
+        }]
+    }
+
+    const SENTINEL: u64 = 0xFEED_FACE_CAFE_BEEF;
+
+    fn seed_output(emu: &mut Emulator) {
+        let space = emu.state.register_space();
+        emu.state
+            .write_space(space, 0, &SENTINEL.to_le_bytes())
+            .expect("seed output register");
+    }
+
+    fn read_output(emu: &mut Emulator) -> u64 {
+        let space = emu.state.register_space();
+        let bytes = emu.state.read_space(space, 0, 8).expect("read output");
+        u64::from_le_bytes(bytes.try_into().unwrap())
+    }
+
+    /// `CALLOTHER` of `userop_id` reading `register(0x40, 8)` into `register(0, 8)`.
+    fn callother_with_argument(userop_id: u32) -> [GuestInsn; 1] {
+        let mut insn = callother_insn(userop_id, true);
+        insn[0].ops[0].inputs.push(register(0x40, 8));
+        insn
+    }
+
+    /// Run the argument-reading `CALLOTHER` under `mode` with the argument shadowed or not, and
+    /// return the emulator and whether the output still has a shadow.
+    fn run_callother_with_shadowed_argument(
+        mode: crate::observe::ShadowMode,
+        shadowed: bool,
+    ) -> (Emulator, bool) {
+        let mut emu = test_emulator();
+        emu.os = std::sync::Arc::new(NoAnswerEnv);
+        emu.userop_map.insert(0xD20, "mystery_op".to_string());
+        emu.set_unanswered_userop_policy(crate::core::UnansweredUseropPolicy::ContinueAsZero);
+        emu.set_shadow_mode(mode);
+        let reg = emu.state.register_space();
+        if shadowed {
+            let node = emu.solver.register_var("arg".to_string(), 64);
+            for i in 0..8 {
+                emu.state.set_shadow_memory(reg, 0x40 + i, node);
+            }
+        }
+        emu.interpret_translation_block(&callother_with_argument(0xD20))
+            .expect("legacy policy runs on");
+        let output_shadowed = (0..8).any(|i| emu.state.get_shadow_memory(reg, i).is_some());
+        (emu, output_shadowed)
+    }
+
+    /// A userop with no shadow model severs the argument's symbolic dependency: its concrete
+    /// answer is written and the output carries no expression. The run counts it.
+    #[test]
+    fn callother_with_a_symbolic_argument_is_counted_as_a_dropped_dependency() {
+        let (emu, output_shadowed) =
+            run_callother_with_shadowed_argument(crate::observe::ShadowMode::Symbolic, true);
+        assert!(!output_shadowed, "the dependency really is gone");
+        assert_eq!(
+            emu.metrics.shadow_dependencies_dropped.get("mystery_op"),
+            Some(&1)
+        );
+    }
+
+    /// Same for taint: the userop's output is untainted although its argument was tainted.
+    #[test]
+    fn callother_with_a_tainted_argument_is_counted_as_a_dropped_dependency() {
+        let (emu, _) =
+            run_callother_with_shadowed_argument(crate::observe::ShadowMode::Taint, true);
+        assert_eq!(
+            emu.metrics.shadow_dependencies_dropped.get("mystery_op"),
+            Some(&1)
+        );
+    }
+
+    /// A syscall names no operands; its arguments are registers. A symbolic argument register is
+    /// counted under `"syscall [registers] nr=<number>"`, a concrete one is not.
+    #[test]
+    fn syscall_with_a_symbolic_argument_register_is_counted_separately() {
+        for (shadowed, expected) in [(true, Some(&1)), (false, None)] {
+            let mut emu = test_emulator();
+            emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+            emu.userop_map.insert(0xD31, "syscall".to_string());
+            emu.write_register_u64("RAX", 39).expect("getpid");
+            if shadowed {
+                let (space, offset, size) = emu.register_location("RDI").expect("RDI");
+                let node = emu.solver.register_var("arg".to_string(), 64);
+                for i in 0..u64::from(size) {
+                    emu.state.set_shadow_memory(space, offset + i, node);
+                }
+            }
+            emu.interpret_translation_block(&callother_insn(0xD31, false))
+                .expect("getpid runs");
+            assert_eq!(
+                emu.metrics
+                    .shadow_dependencies_dropped
+                    .get("syscall [registers] nr=39"),
+                expected,
+                "shadowed: {shadowed}"
+            );
+            assert!(
+                !emu.metrics
+                    .shadow_dependencies_dropped
+                    .contains_key("syscall"),
+                "no named operand carried a shadow"
+            );
+        }
+    }
+
+    /// Controls: concrete arguments, or no shadow mode, lose nothing and count nothing.
+    #[test]
+    fn callother_without_a_shadowed_argument_counts_no_dropped_dependency() {
+        for mode in [
+            crate::observe::ShadowMode::Symbolic,
+            crate::observe::ShadowMode::Taint,
+        ] {
+            let (emu, _) = run_callother_with_shadowed_argument(mode, false);
+            assert!(emu.metrics.shadow_dependencies_dropped.is_empty());
+        }
+        let (emu, _) = run_callother_with_shadowed_argument(crate::observe::ShadowMode::Off, true);
+        assert!(emu.metrics.shadow_dependencies_dropped.is_empty());
+    }
+
+    /// Nothing opts in: a fresh emulator stops on an unanswered userop.
+    #[test]
+    fn unanswered_userop_default_policy_is_fail() {
+        let mut emu = test_emulator();
+        assert_eq!(
+            emu.unanswered_userop_policy(),
+            crate::core::UnansweredUseropPolicy::Fail
+        );
+        emu.os = std::sync::Arc::new(NoAnswerEnv);
+        emu.userop_map.insert(0xD16, "mystery_op".to_string());
+        seed_output(&mut emu);
+
+        let err = emu
+            .interpret_translation_block(&callother_insn(0xD16, true))
+            .err()
+            .expect("the default stops on an unanswered userop");
+        assert!(
+            err.downcast_ref::<crate::core::UnansweredUserop>()
+                .is_some()
+        );
+        assert_eq!(read_output(&mut emu), SENTINEL);
+    }
+
+    /// `stop` is answered for the EVM only. On any other processor the same
+    /// name means something else (a low-power halt on most), so it stays
+    /// unanswered: the name is not the meaning. The x86 emulator is the
+    /// negative control for the EVM guard.
+    #[test]
+    fn stop_is_not_answered_outside_the_evm() {
+        let mut emu = test_emulator();
+        assert!(emu.arch.name.starts_with("x86:"));
+        emu.userop_map.insert(0xD17, "stop".to_string());
+
+        let err = emu
+            .interpret_translation_block(&callother_insn(0xD17, false))
+            .err()
+            .expect("`stop` on x86 is not the EVM's");
+        let typed = err
+            .downcast_ref::<crate::core::UnansweredUserop>()
+            .expect("typed unanswered-userop error");
+        assert_eq!(typed.name, "stop");
+    }
+
+    /// Legacy policy: the unanswered userop is counted and its output is the
+    /// invented `0`. This pins the behaviour `Fail` exists to remove.
+    #[test]
+    fn unanswered_userop_continue_policy_writes_invented_zero_and_counts() {
+        let mut emu = test_emulator();
+        emu.os = std::sync::Arc::new(NoAnswerEnv);
+        emu.userop_map.insert(0xD10, "mystery_op".to_string());
+        emu.set_unanswered_userop_policy(crate::core::UnansweredUseropPolicy::ContinueAsZero);
+        seed_output(&mut emu);
+
+        emu.interpret_translation_block(&callother_insn(0xD10, true))
+            .expect("legacy policy runs on");
+
+        assert_eq!(read_output(&mut emu), 0, "the output is the invented zero");
+        assert_eq!(emu.metrics.unhandled_userops.get("mystery_op"), Some(&1));
+    }
+
+    /// Strict policy: the same instruction stops with a typed error, the
+    /// output is never written, and the miss is still counted.
+    #[test]
+    fn unanswered_userop_fail_policy_stops_before_writing_a_value() {
+        let mut emu = test_emulator();
+        emu.os = std::sync::Arc::new(NoAnswerEnv);
+        emu.userop_map.insert(0xD11, "mystery_op".to_string());
+        emu.set_unanswered_userop_policy(crate::core::UnansweredUseropPolicy::Fail);
+        seed_output(&mut emu);
+
+        let err = emu
+            .interpret_translation_block(&callother_insn(0xD11, true))
+            .err()
+            .expect("an unanswered userop must stop the run");
+
+        let typed = err
+            .downcast_ref::<crate::core::UnansweredUserop>()
+            .expect("typed unanswered-userop error");
+        assert_eq!(typed.name, "mystery_op");
+        assert_eq!(typed.cause, crate::core::UnansweredUseropCause::NoHandler);
+        assert!(
+            err.downcast_ref::<GuestTrap>().is_none(),
+            "an unanswered userop is not evidence of guest behaviour"
+        );
+        assert_eq!(read_output(&mut emu), SENTINEL, "no value was invented");
+        assert_eq!(emu.metrics.unhandled_userops.get("mystery_op"), Some(&1));
+    }
+
+    /// A handler that exists and fails is not an answer either.
+    #[test]
+    fn unanswered_userop_fail_policy_reports_a_failing_handler() {
+        let mut emu = test_emulator();
+        emu.os = std::sync::Arc::new(HandlerFailsEnv);
+        emu.userop_map.insert(0xD12, "flaky_op".to_string());
+        emu.set_unanswered_userop_policy(crate::core::UnansweredUseropPolicy::Fail);
+        seed_output(&mut emu);
+
+        let err = emu
+            .interpret_translation_block(&callother_insn(0xD12, true))
+            .err()
+            .expect("a failed handler must stop the run");
+
+        let typed = err
+            .downcast_ref::<crate::core::UnansweredUserop>()
+            .expect("typed unanswered-userop error");
+        assert!(matches!(
+            typed.cause,
+            crate::core::UnansweredUseropCause::HandlerFailed(ref why)
+                if why.contains("handler could not decide")
+        ));
+        assert_eq!(read_output(&mut emu), SENTINEL);
+        assert_eq!(
+            emu.metrics
+                .unhandled_userops
+                .get("flaky_op (dispatch error)"),
+            Some(&1)
+        );
+    }
+
+    /// A userop with no output has no value to invent, but its effect is
+    /// unmodeled all the same: it must stop under `Fail` too.
+    #[test]
+    fn unanswered_userop_fail_policy_stops_a_userop_with_no_output() {
+        let mut emu = test_emulator();
+        emu.os = std::sync::Arc::new(NoAnswerEnv);
+        emu.userop_map.insert(0xD13, "effect_only_op".to_string());
+        emu.set_unanswered_userop_policy(crate::core::UnansweredUseropPolicy::Fail);
+
+        let err = emu
+            .interpret_translation_block(&callother_insn(0xD13, false))
+            .err()
+            .expect("an effect nothing models must stop the run");
+        assert!(
+            err.downcast_ref::<crate::core::UnansweredUserop>()
+                .is_some()
+        );
+    }
+
+    /// The vector layer's own "recognized but not answered" path (a known
+    /// NEON op with no output) goes through the same policy.
+    #[test]
+    fn unanswered_userop_fail_policy_covers_the_vector_path() {
+        let mut emu = test_emulator();
+        emu.userop_map.insert(0xD14, "NEON_umaxp".to_string());
+        emu.set_unanswered_userop_policy(crate::core::UnansweredUseropPolicy::ContinueAsZero);
+
+        emu.interpret_translation_block(&callother_insn(0xD14, false))
+            .expect("legacy policy runs on");
+        assert_eq!(emu.metrics.unhandled_userops.get("NEON_umaxp"), Some(&1));
+
+        emu.set_unanswered_userop_policy(crate::core::UnansweredUseropPolicy::Fail);
+        let err = emu
+            .interpret_translation_block(&callother_insn(0xD14, false))
+            .err()
+            .expect("the vector path must honour the policy");
+        let typed = err
+            .downcast_ref::<crate::core::UnansweredUserop>()
+            .expect("typed unanswered-userop error");
+        assert_eq!(typed.name, "NEON_umaxp");
+    }
+
+    /// Negative control for over-trapping: an answered userop is untouched by
+    /// the strict policy.
+    #[test]
+    fn unanswered_userop_fail_policy_leaves_an_answered_userop_alone() {
+        let mut emu = test_emulator();
+        emu.userop_map.insert(0xD15, "segment_fs".to_string());
+        emu.fs_base = 0x7FFF_0000_0000;
+        emu.set_unanswered_userop_policy(crate::core::UnansweredUseropPolicy::Fail);
+
+        let insns = [GuestInsn {
+            pc: 0x1000,
+            len: 4,
+            ops: vec![PcodeOp {
+                seq_num: 0,
+                opcode: PcodeOpcode::CallOther,
+                address: 0x1000,
+                output: Some(register(0, 8)),
+                inputs: vec![constant(0xD15, 4), constant(0x2A, 8)],
+                asm_mnemonic: Some("CALLOTHER".to_string()),
+            }],
+        }];
+        emu.interpret_translation_block(&insns)
+            .expect("an answered userop runs under the strict policy");
+
+        assert_eq!(read_output(&mut emu), emu.fs_base + 0x2A);
+        assert!(emu.metrics.unhandled_userops.is_empty());
     }
 
     #[test]
