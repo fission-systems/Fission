@@ -1512,6 +1512,20 @@ impl Emulator {
             }
             return Ok(());
         }
+        if matches!(
+            userop_name.as_str(),
+            "_fxsave" | "_fxsave64" | "_fxrstor" | "_fxrstor64"
+        ) {
+            anyhow::ensure!(
+                input_vals.len() == 1 && output_size == 0,
+                "invalid FX state userop"
+            );
+            return self.fx_state_userop(
+                input_vals[0],
+                userop_name.starts_with("_fxrstor"),
+                userop_name.ends_with("64"),
+            );
+        }
         self.callother_result = 0;
         self.pending_unanswered_userop = None;
         // Pure arithmetic userops declared by the Hexagon SLEIGH spec.
