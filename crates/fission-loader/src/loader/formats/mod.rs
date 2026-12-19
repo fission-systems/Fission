@@ -2,6 +2,7 @@ pub mod aout;
 pub mod cgc;
 pub mod dex;
 pub mod dol;
+pub mod gb;
 pub mod gba;
 pub mod hex;
 pub mod java_class;

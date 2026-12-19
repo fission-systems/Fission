@@ -38,6 +38,7 @@ relocations into `RelocationsDb`, **Imp** imports/exports, **Ent** entry point,
 | CGC (DARPA Cyber Grand Challenge) (`formats/cgc.rs`) | `\x7fCGC` ELF32 little-endian header | yes | one section per `PT_LOAD` (`.text`/`.data`/`.rodata`) | entry function only | | | yes (`e_entry`) | | Validates ELF class/data, `ET_EXEC`, `EM_386`, program header table bounds, `p_filesz <= p_memsz`, file/32-bit memory bounds, and that `e_entry` lies in an executable `PT_LOAD`. Loads as `x86:LE:32:default`. Added after the baseline; fixture `fixtures/cgc/hello.cgc` (hand-built), text bytes decode with `objdump -D -b binary -m i386` to `mov $0x2a,%eax; ret` |
 | MCLF (MobiCore trustlet/driver) (`formats/mclf.rs`) | `MCLF`/`FLCM` magic, 0x48-byte header | yes | `.text` (file offset 0 incl. header), `.data`, optional `.bss` | entry function only | | | yes (`entry`, Thumb bit masked) | | Little-endian `MCLF` / big-endian `FLCM` header: version >= 0x20001, text/data file span within the file, 32-bit range checks, and entry inside `.text`; a set bit 0 marks the entry low-bit/Thumb mode. Loads as `ARM:LE:32:v7` / `ARM:BE:32:v7`. Added after the baseline; fixture `fixtures/mclf/hello.mclf` (hand-built), Thumb bytes decode with `llvm-mc --disassemble --triple=thumbv7-none-eabi` to `movs r0, #42; bx lr` |
 | GBA ROM (Game Boy Advance) (`formats/gba.rs`) | 156-byte Nintendo logo at 0x04, 0xC0-byte header | yes | one `.text` section covering the ROM at 0x08000000 | entry function only | | | yes (image start 0x08000000) | | Requires the Nintendo logo and the fixed 0x96 byte at 0xB2, and at least one byte beyond the header; maps the whole ROM as RX. Loads as `ARM:LE:32:v4t`. Added after the baseline; fixture `fixtures/gba/hello.gba` (hand-built), entry branch and code decode with `llvm-mc --disassemble --triple=armv4t-none-eabi` to `b #184; mov r0, #42; bx lr` |
+| GB ROM (Nintendo Game Boy) (`formats/gb.rs`) | 48-byte Nintendo logo at 0x104, 0x150-byte header area | yes | one `.text` section covering the ROM at address 0 | entry function only | | | yes (fixed entry 0x100) | | Requires the Nintendo logo and at least 0x150 bytes; maps the whole cartridge as RX and loads as `SM83:LE:16:default`. Added after the baseline; fixture `fixtures/gb/hello.gb` (hand-built), entry bytes decode with `objdump -D -b binary -m z80` to `ld a,0x2a; ret` (`3e 2a c9`, shared SM83 encodings) |
 | NE (Win16/OS2) | `MZ` + `NE` | **no**: segments parsed, then `LoadSpecNotFound` | | | | | | | |
 | Unix a.out (`formats/aout.rs`) | OMAGIC/NMAGIC/ZMAGIC, LE or BE | **no**: header parsed, then `LoadSpecNotFound` | | | | | | | |
 | ELF core dump | `\x7fELF`, `ET_CORE` | yes, as plain ELF | `PT_LOAD` | | | | 0 | | notes (`NT_PRSTATUS`, `NT_FILE`) ignored; by code reading, no test |
@@ -127,6 +128,9 @@ first within a rank.
 13. **GBA ROM.** The 156-byte Nintendo logo at 0x04 and 0xC0-byte header map
     the whole cartridge at 0x08000000 as one RX section, with entry at the
     image start and `ARM:LE:32:v4t`. **Done** (`fixtures/gba/hello.gba`).
+14. **Game Boy ROM.** The 48-byte Nintendo logo at 0x104 and 0x150-byte header
+    area map the whole cartridge at address 0 as one RX section with entry
+    0x100 and `SM83:LE:16:default`. **Done** (`fixtures/gb/hello.gb`).
 
 Measured on real files (2026-12-02, see the support matrix), the inputs still
 not read, most frequent first: dyld shared caches; PLT stubs on non-x86 ELF

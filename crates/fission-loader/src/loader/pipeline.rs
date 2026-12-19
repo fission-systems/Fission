@@ -1,7 +1,7 @@
 use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
     formats::{
-        aout, cgc, dex, dol, gba, hex, java_class, mclf, mz_ne, nro, omf, psxexe, te, uf2, wasm,
+        aout, cgc, dex, dol, gb, gba, hex, java_class, mclf, mz_ne, nro, omf, psxexe, te, uf2, wasm,
     },
     macho, pe,
 };
@@ -35,6 +35,7 @@ pub enum DetectedFormat {
     Cgc,
     Mclf,
     Gba,
+    GameBoy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,6 +188,7 @@ impl LoaderPipeline {
             DetectedFormat::Cgc => cgc::CgcLoader::parse(data, path),
             DetectedFormat::Mclf => mclf::MclfLoader::parse(data, path),
             DetectedFormat::Gba => gba::GbaLoader::parse(data, path),
+            DetectedFormat::GameBoy => gb::GameBoyLoader::parse(data, path),
         }
     }
 
@@ -225,6 +227,9 @@ impl LoaderPipeline {
         }
         if gba::GbaLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Gba));
+        }
+        if gb::GameBoyLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::GameBoy));
         }
         if coff::CoffLoader::looks_like_coff_object(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Coff));

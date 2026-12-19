@@ -9,6 +9,7 @@ mod mutation;
 mod cgc_malformed_headers;
 mod dol_malformed_headers;
 mod elf_malformed_headers;
+mod gb_malformed_headers;
 mod gba_malformed_headers;
 mod macho_malformed_headers;
 mod mclf_malformed_headers;
