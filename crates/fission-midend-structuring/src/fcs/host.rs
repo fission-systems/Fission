@@ -61,14 +61,17 @@ pub enum HostDecline {
 
 /// Order in which the body table is captured.
 ///
-/// The host resolves a block's value flow from what it has already lowered:
-/// on the real host a join's `return` is `Var(r)` when its predecessors'
-/// bodies were lowered first and a `Select` over their values when it was
-/// lowered first (RFC T-11b; `fission-pcode` `structuring_fcs`). So the
-/// capture order is part of the contract: both topological orders put every
-/// block after all of its predecessors, and the two must agree
-/// (T-11b). `AntiTopological` exists only as the negative control that shows
-/// the difference is real.
+/// RFC §1.1 warns that the host resolves a block's value flow from what it
+/// has already lowered, so the capture order could matter. It was measured
+/// (RFC T-11b) on a builder in the production state (heritage, call-result
+/// priming, SSA and join-web plans prepared) with the SSA plan both accepted
+/// and declined: all three orders below gave byte-identical statements on
+/// that one fixture. An earlier probe on a bare `PreviewBuilder::new` (no
+/// prelude) showed a difference; that state is not the one structuring runs
+/// in, and the difference is not evidence about it. The topological default
+/// is kept as the conservative choice (every block is lowered after all of
+/// its predecessors); it is not shown to be necessary. `AntiTopological` is
+/// the stress order for the T-11b comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CaptureOrder {
     /// Kahn's algorithm, smallest ready block index first.

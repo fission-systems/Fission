@@ -1,0 +1,535 @@
+//! FCS on a builder in the state production uses: after the prelude
+//! (heritage, call-result priming, SSA emission plan, join-web plan), not the
+//! bare `PreviewBuilder::new` state, which no production path runs a
+//! structuring driver in. RFC T-11b, T-12 and T-14 (the mechanical part: no
+//! `fission_cli verify` is involved, see the module doc of `fcs::host`).
+//!
+//! The fixture is a return-join diamond `rax = (rcx == 1) ? 9 : 7; return rax`
+//! whose arms define the return register differently. Each FCS body is run by
+//! an interpreter of the emitted statements and compared with an interpreter
+//! of the original p-code; the two share no code.
+
+use std::collections::BTreeMap;
+
+use super::*;
+use crate::midend::builder::materialize::test_support::{
+    block_at, constant, op, pcode_function, test_options, varnode,
+};
+use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
+use fission_midend_structuring::collapse_driver::structure_by_match_fold;
+use fission_midend_structuring::fcs::chart::{Config, Family, Mode};
+use fission_midend_structuring::fcs::host::{
+    CaptureOrder, HostConfig, HostDecline, HostOutcome, structure_by_fcs_detailed,
+};
+
+fn register(offset: u64) -> Varnode {
+    Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    }
+}
+
+/// The register `rcx` is read from in the accepted variant (an ABI parameter).
+const PARAM_REG: u64 = 0x08;
+
+/// The part of `build_hir_pass_with_checkpoint` that precedes structuring.
+fn run_prelude(builder: &mut PreviewBuilder) {
+    builder.run_incremental_heritage().expect("heritage");
+    builder.prime_call_result_bindings();
+    builder.prepare_ssa_emission();
+    assert!(builder.prepare_join_web_emission(), "join web plan");
+    builder.plan_exact_call_argument_merges();
+}
+
+/// `rcx = (rcx == 1) ? 9 : 7; rax = rcx; return rax`: a return join whose
+/// carrier is the parameter register itself. That is the shape in which a
+/// named aggregate parameter type makes the SSA plan decline (the joined
+/// storage is the only candidate and its layout cannot be carried), so the
+/// same fixture serves both SSA variants.
+fn diamond(carrier: u64) -> PcodeFunction {
+    let returned = register(0);
+    let cond = varnode(0x900);
+    let mut b0 = block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntEqual,
+                Some(cond.clone()),
+                vec![register(carrier), constant(1)],
+            ),
+            op(1, PcodeOpcode::CBranch, None, vec![constant(0x3000), cond]),
+        ],
+    );
+    b0.successors = vec![1, 2];
+    let mut b1 = block_at(
+        0x2000,
+        1,
+        vec![
+            op(
+                2,
+                PcodeOpcode::Copy,
+                Some(register(carrier)),
+                vec![constant(7)],
+            ),
+            op(3, PcodeOpcode::Branch, None, vec![constant(0x4000)]),
+        ],
+    );
+    b1.successors = vec![3];
+    let mut b2 = block_at(
+        0x3000,
+        2,
+        vec![op(
+            4,
+            PcodeOpcode::Copy,
+            Some(register(carrier)),
+            vec![constant(9)],
+        )],
+    );
+    b2.successors = vec![3];
+    let b3 = block_at(
+        0x4000,
+        3,
+        vec![
+            op(
+                5,
+                PcodeOpcode::Copy,
+                Some(returned.clone()),
+                vec![register(carrier)],
+            ),
+            op(6, PcodeOpcode::Return, None, vec![returned]),
+        ],
+    );
+    pcode_function(vec![b0, b1, b2, b3])
+}
+
+/// A type context that makes the SSA plan decline (the parameter is a named
+/// aggregate pointer; see `ssa_conditional_edge_initializes_...`).
+fn declining_context() -> PreviewTypeContext {
+    let mut context = PreviewTypeContext::default();
+    let mut hints = crate::midend::ir::NirFunctionHints::default();
+    hints.param_type_names.insert(0, "Node*".into());
+    context.function_hints = Some(hints);
+    context.struct_types.insert(
+        "Node".into(),
+        crate::midend::ir::NirStructTypeHint {
+            name: "Node".into(),
+            size: 16,
+            fields: Vec::new(),
+            knowledge_id: None,
+        },
+    );
+    context
+}
+
+/// The two SSA variants: `true` accepts the plan, `false` declines it.
+fn prepared<'a>(
+    pcode: &'a PcodeFunction,
+    options: &'a MlilPreviewOptions,
+    context: Option<&'a PreviewTypeContext>,
+    plan_accepted: bool,
+) -> PreviewBuilder<'a> {
+    let mut builder = PreviewBuilder::new(pcode, options, context);
+    run_prelude(&mut builder);
+    assert_eq!(
+        !builder.ssa_emission.bindings.is_empty(),
+        plan_accepted,
+        "the fixture must be in the {} SSA variant",
+        if plan_accepted {
+            "accepted"
+        } else {
+            "declined"
+        }
+    );
+    builder
+}
+
+// ---- the two independent interpreters ------------------------------------
+
+/// What the original p-code returns in `rax` for `rcx = arg`.
+fn pcode_result(pcode: &PcodeFunction, carrier: u64, arg: u64) -> u64 {
+    let mut regs: BTreeMap<u64, u64> = BTreeMap::from([(carrier, arg)]);
+    let mut uniq: BTreeMap<u64, u64> = BTreeMap::new();
+    let value = |v: &Varnode, regs: &BTreeMap<u64, u64>, uniq: &BTreeMap<u64, u64>| {
+        if v.is_constant {
+            v.constant_val as u64
+        } else if v.space_id == RUST_SLEIGH_REGISTER_SPACE_ID {
+            regs[&v.offset]
+        } else {
+            uniq[&v.offset]
+        }
+    };
+    let mut at = 0usize;
+    loop {
+        let blk = &pcode.blocks[at];
+        let mut next = blk.successors.first().map(|s| *s as usize);
+        for o in &blk.ops {
+            match o.opcode {
+                PcodeOpcode::IntEqual => {
+                    let r = u64::from(
+                        value(&o.inputs[0], &regs, &uniq) == value(&o.inputs[1], &regs, &uniq),
+                    );
+                    uniq.insert(o.output.as_ref().unwrap().offset, r);
+                }
+                PcodeOpcode::Copy => {
+                    let r = value(&o.inputs[0], &regs, &uniq);
+                    regs.insert(o.output.as_ref().unwrap().offset, r);
+                }
+                PcodeOpcode::CBranch => {
+                    let taken = value(&o.inputs[1], &regs, &uniq) != 0;
+                    let target = o.inputs[0].constant_val as u64;
+                    let to = pcode.blocks.iter().position(|b| b.start_address == target);
+                    next = if taken { to } else { Some(at + 1) };
+                }
+                PcodeOpcode::Branch => {
+                    let target = o.inputs[0].constant_val as u64;
+                    next = pcode.blocks.iter().position(|b| b.start_address == target);
+                }
+                PcodeOpcode::Return => return regs[&0],
+                other => panic!("fixture uses no {other:?}"),
+            }
+        }
+        at = next.expect("a block that does not return has a successor");
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Flow {
+    Done,
+    Ret(u64),
+    Goto(String),
+}
+
+fn eval(e: &PreHirExpr, vars: &BTreeMap<String, u64>) -> u64 {
+    match e {
+        PreHirExpr::Const(c, _) => *c as u64,
+        PreHirExpr::Var(v) => vars[v],
+        PreHirExpr::Cast { expr, .. } => eval(expr, vars),
+        PreHirExpr::Unary {
+            op: PreHirUnaryOp::Not,
+            expr,
+            ..
+        } => u64::from(eval(expr, vars) == 0),
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Eq,
+            lhs,
+            rhs,
+            ..
+        } => u64::from(eval(lhs, vars) == eval(rhs, vars)),
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            if eval(cond, vars) != 0 {
+                eval(then_expr, vars)
+            } else {
+                eval(else_expr, vars)
+            }
+        }
+        other => panic!("fixture expression {other:?}"),
+    }
+}
+
+fn exec(list: &[PreHirStmt], vars: &mut BTreeMap<String, u64>, fuel: &mut u32) -> Flow {
+    let mut pc = 0;
+    while pc < list.len() {
+        *fuel = fuel
+            .checked_sub(1)
+            .expect("emitted body does not terminate");
+        let flow = match &list[pc] {
+            PreHirStmt::Label(_) => Flow::Done,
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                rhs,
+                ..
+            } => {
+                let v = eval(rhs, vars);
+                vars.insert(name.clone(), v);
+                Flow::Done
+            }
+            PreHirStmt::Block(inner) => exec(inner, vars, fuel),
+            PreHirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                let body = if eval(cond, vars) != 0 {
+                    then_body
+                } else {
+                    else_body
+                };
+                exec(body, vars, fuel)
+            }
+            PreHirStmt::Goto(l) => Flow::Goto(l.clone()),
+            PreHirStmt::Return(Some(e), _) => Flow::Ret(eval(e, vars)),
+            other => panic!("fixture statement {other:?}"),
+        };
+        match flow {
+            Flow::Done => pc += 1,
+            Flow::Goto(l) => match list
+                .iter()
+                .position(|s| matches!(s, PreHirStmt::Label(x) if *x == l))
+            {
+                Some(at) => pc = at,
+                None => return Flow::Goto(l),
+            },
+            ret => return ret,
+        }
+    }
+    Flow::Done
+}
+
+/// Names read but never assigned: the formals the body expects.
+fn free_vars(list: &[PreHirStmt], assigned: &mut Vec<String>, read: &mut Vec<String>) {
+    fn expr_vars(e: &PreHirExpr, out: &mut Vec<String>) {
+        match e {
+            PreHirExpr::Var(v) => out.push(v.clone()),
+            PreHirExpr::Cast { expr, .. } | PreHirExpr::Unary { expr, .. } => expr_vars(expr, out),
+            PreHirExpr::Binary { lhs, rhs, .. } => {
+                expr_vars(lhs, out);
+                expr_vars(rhs, out);
+            }
+            PreHirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                expr_vars(cond, out);
+                expr_vars(then_expr, out);
+                expr_vars(else_expr, out);
+            }
+            _ => {}
+        }
+    }
+    for s in list {
+        match s {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(n),
+                rhs,
+                ..
+            } => {
+                expr_vars(rhs, read);
+                assigned.push(n.clone());
+            }
+            PreHirStmt::Block(b) => free_vars(b, assigned, read),
+            PreHirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                expr_vars(cond, read);
+                free_vars(then_body, assigned, read);
+                free_vars(else_body, assigned, read);
+            }
+            PreHirStmt::Return(Some(e), _) => expr_vars(e, read),
+            _ => {}
+        }
+    }
+}
+
+/// Runs of `body` against the p-code on `ARGS`; the number of runs checked.
+const ARGS: [u64; 6] = [0, 1, 2, 7, 0x8000_0000, u64::MAX];
+
+fn assert_body_matches_pcode(pcode: &PcodeFunction, body: &[PreHirStmt]) -> usize {
+    let (mut assigned, mut read) = (Vec::new(), Vec::new());
+    free_vars(body, &mut assigned, &mut read);
+    read.sort();
+    read.dedup();
+    let formals: Vec<&String> = read.iter().filter(|v| !assigned.contains(v)).collect();
+    assert_eq!(
+        formals.len(),
+        1,
+        "one formal expected, got {formals:?} in {body:#?}"
+    );
+    for arg in ARGS {
+        let mut vars = BTreeMap::from([(formals[0].clone(), arg)]);
+        let got = exec(body, &mut vars, &mut 1_000);
+        assert_eq!(
+            got,
+            Flow::Ret(pcode_result(pcode, PARAM_REG, arg)),
+            "rcx = {arg:#x}: {body:#?}"
+        );
+    }
+    ARGS.len()
+}
+
+// ---- tests ---------------------------------------------------------------
+
+fn body_of(outcome: HostOutcome) -> (fission_midend_structuring::fcs::Plan, Vec<PreHirStmt>) {
+    match outcome {
+        HostOutcome::Emitted { plan, body } => (plan, body),
+        other => panic!("expected an emitted body, got {other:?}"),
+    }
+}
+
+fn has_goto(list: &[PreHirStmt]) -> bool {
+    list.iter().any(|s| match s {
+        PreHirStmt::Goto(_) => true,
+        PreHirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => has_goto(then_body) || has_goto(else_body),
+        _ => false,
+    })
+}
+
+fn seed_config() -> HostConfig {
+    HostConfig {
+        fcs: Config {
+            mode: Mode::Restricted(Family::Intervals(Vec::new())),
+            ..Config::default()
+        },
+        ..HostConfig::default()
+    }
+}
+
+/// T-14, mechanical part: both SSA variants, two certificates each (the
+/// optimum, which falls into the join, and the all-goto seed, which jumps to
+/// it). The checker accepts all four (the adapter emits only what it
+/// accepts), and each body returns what the p-code returns on every run.
+#[test]
+fn t14_return_join_under_both_ssa_variants_and_two_certificates() {
+    let pcode = diamond(PARAM_REG);
+    let options = test_options();
+    let context = declining_context();
+    let mut runs = 0;
+    let mut certificates = Vec::new();
+    for plan_accepted in [true, false] {
+        let ctx = (!plan_accepted).then_some(&context);
+        for (name, config) in [("optimum", HostConfig::default()), ("seed", seed_config())] {
+            let mut builder = prepared(&pcode, &options, ctx, plan_accepted);
+            let (plan, body) = body_of(structure_by_fcs_detailed(&mut builder, &config).unwrap());
+            assert_eq!(name == "seed", plan.chose_seed, "{name}");
+            assert_eq!(name == "seed", has_goto(&body), "{name}: {body:#?}");
+            runs += assert_body_matches_pcode(&pcode, &body);
+            certificates.push((plan_accepted, plan.cert.canon()));
+        }
+    }
+    // Two distinct certificates per variant, not one repeated.
+    for variant in [true, false] {
+        let mine: Vec<_> = certificates.iter().filter(|(v, _)| *v == variant).collect();
+        assert_eq!(mine.len(), 2);
+        assert_ne!(mine[0].1, mine[1].1);
+    }
+    eprintln!("T-14: 4 bodies, {runs} runs checked against the p-code");
+}
+
+/// T-11b: the table captured in different block orders gives the same
+/// statements, in both SSA variants.
+#[test]
+fn t11b_capture_order_does_not_change_the_output() {
+    let pcode = diamond(PARAM_REG);
+    let options = test_options();
+    let context = declining_context();
+    for plan_accepted in [true, false] {
+        let ctx = (!plan_accepted).then_some(&context);
+        let mut outputs = Vec::new();
+        for order in [
+            CaptureOrder::Topological,
+            CaptureOrder::TopologicalLargestFirst,
+            CaptureOrder::AntiTopological,
+        ] {
+            let mut builder = prepared(&pcode, &options, ctx, plan_accepted);
+            let config = HostConfig {
+                order,
+                ..HostConfig::default()
+            };
+            let (_, body) = body_of(structure_by_fcs_detailed(&mut builder, &config).unwrap());
+            outputs.push(format!("{body:?}"));
+        }
+        assert!(
+            outputs.windows(2).all(|w| w[0] == w[1]),
+            "plan_accepted={plan_accepted}: {outputs:#?}"
+        );
+    }
+}
+
+fn baseline(builder: &mut PreviewBuilder) -> String {
+    format!("{:?}", structure_by_match_fold(builder).expect("baseline"))
+}
+
+/// T-12: an FCS attempt leaves the baseline driver's output on the same
+/// prepared builder byte-identical to a run with no attempt, whether the
+/// attempt emits, is declined by admission, or exhausts its own budget.
+#[test]
+fn t12_an_fcs_attempt_does_not_change_the_baseline_output() {
+    let pcode = diamond(PARAM_REG);
+    let options = test_options();
+    let want = baseline(&mut prepared(&pcode, &options, None, true));
+
+    let mut emitted = prepared(&pcode, &options, None, true);
+    assert!(matches!(
+        structure_by_fcs_detailed(&mut emitted, &HostConfig::default()).unwrap(),
+        HostOutcome::Emitted { .. }
+    ));
+    assert_eq!(baseline(&mut emitted), want, "after an emitted attempt");
+
+    let mut exhausted = prepared(&pcode, &options, None, true);
+    let cfg = HostConfig {
+        fcs: Config {
+            exact_budget: Some(1),
+            ..Config::default()
+        },
+        ..HostConfig::default()
+    };
+    assert!(matches!(
+        structure_by_fcs_detailed(&mut exhausted, &cfg).unwrap(),
+        HostOutcome::Inconclusive { .. }
+    ));
+    assert_eq!(baseline(&mut exhausted), want, "after an exhausted attempt");
+}
+
+/// T-12, declined by admission: a loop.
+#[test]
+fn t12_a_declined_attempt_does_not_change_the_baseline_output() {
+    let carrier = register(PARAM_REG);
+    let cond = varnode(0x900);
+    let mut b0 = block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntEqual,
+                Some(cond.clone()),
+                vec![carrier, constant(1)],
+            ),
+            op(1, PcodeOpcode::CBranch, None, vec![constant(0x1000), cond]),
+        ],
+    );
+    b0.successors = vec![1, 0];
+    let b1 = block_at(
+        0x2000,
+        1,
+        vec![op(2, PcodeOpcode::Return, None, vec![register(0)])],
+    );
+    let pcode = pcode_function(vec![b0, b1]);
+    let options = test_options();
+    let want = baseline(&mut prepared_any(&pcode, &options));
+    let mut builder = prepared_any(&pcode, &options);
+    match structure_by_fcs_detailed(&mut builder, &HostConfig::default()).unwrap() {
+        HostOutcome::Declined(HostDecline::Admission(_)) => {}
+        other => panic!("a loop must be declined, got {other:?}"),
+    }
+    assert_eq!(baseline(&mut builder), want);
+}
+
+/// A prepared builder whatever its SSA variant.
+fn prepared_any<'a>(
+    pcode: &'a PcodeFunction,
+    options: &'a MlilPreviewOptions,
+) -> PreviewBuilder<'a> {
+    let mut builder = PreviewBuilder::new(pcode, options, None);
+    run_prelude(&mut builder);
+    builder
+}

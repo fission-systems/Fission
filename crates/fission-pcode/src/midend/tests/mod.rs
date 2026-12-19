@@ -42,7 +42,6 @@ mod return_value_paths;
 mod signum_struct;
 mod snapshot_printer;
 mod structuring_conditionals;
-mod structuring_fcs;
 mod structuring_guarded_tail;
 mod structuring_linear;
 mod structuring_loops;
