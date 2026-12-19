@@ -10,7 +10,7 @@ export const sans = loadSans('normal', {
   subsets: ['latin'],
 }).fontFamily;
 
-// The trace gradient of image/fission-mark.svg.
+// The trace gradient of docs/assets/branding/fission-mark.svg.
 export const brand = {
   blue: '#159CFF',
   azure: '#3E85FB',

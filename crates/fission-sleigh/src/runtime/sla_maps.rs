@@ -221,25 +221,29 @@ pub fn sla_spec_version_for_load_spec(load_spec: &BinaryLoadSpec) -> Option<Stri
 }
 
 /// Build the typed, version-scoped [`fission_pcode_ir::IntrinsicRegistry`] from the
-/// packaged `.sla` userop table for `load_spec` and the caller's backend capability matrix.
+/// packaged `.sla` userop table for `load_spec`, for one `backend` and the caller's per-backend
+/// capability matrix (only `backend`'s entries are read).
 pub fn intrinsic_registry_for_load_spec(
     load_spec: &BinaryLoadSpec,
-    backend: &fission_pcode_ir::BackendIntrinsicCapabilities,
+    backend: fission_pcode_ir::SemanticBackend,
+    capabilities: &fission_pcode_ir::BackendIntrinsicCapabilities,
 ) -> Option<fission_pcode_ir::IntrinsicRegistry> {
-    intrinsic_registry_for_language(load_spec.pair.language_id.as_str(), backend)
+    intrinsic_registry_for_language(load_spec.pair.language_id.as_str(), backend, capabilities)
 }
 
 /// Same as [`intrinsic_registry_for_load_spec`], keyed by the Ghidra language id alone (the
 /// `.sla` is selected by language id only), for callers that carry just the id.
 pub fn intrinsic_registry_for_language(
     language_id: &str,
-    backend: &fission_pcode_ir::BackendIntrinsicCapabilities,
+    backend: fission_pcode_ir::SemanticBackend,
+    capabilities: &fission_pcode_ir::BackendIntrinsicCapabilities,
 ) -> Option<fission_pcode_ir::IntrinsicRegistry> {
     let maps = sla_runtime_maps_logged(language_id)?;
     let scope = fission_pcode_ir::IntrinsicScope::new(language_id, maps.spec_version.as_str());
     Some(build_default_intrinsic_registry(
+        backend,
         scope,
         &maps.userops,
-        backend,
+        capabilities,
     ))
 }

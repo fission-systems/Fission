@@ -1,7 +1,7 @@
 //! Ghidra XML Function-Start Pattern Parser
 //!
 //! Parses Ghidra's `<patternlist>` XML format (e.g. `x86-64win_patterns.xml`)
-//! using the in-house [`crate::xml_lite`] reader and produces [`GhidraFuncPattern`] entries for the
+//! using the in-house `crate::xml_lite` reader and produces [`GhidraFuncPattern`] entries for the
 //! function-discovery pipeline.
 
 use crate::xml_lite::{Event, Reader};

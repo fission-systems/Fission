@@ -8,7 +8,7 @@ use std::process::Command;
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-emulator/testdata/win_x64_write.exe"
+    "/../fission-emulator/fixtures/win_x64_write.exe"
 );
 const ENTRY: &str = "0x140001000";
 
@@ -90,7 +90,7 @@ fn debug_decomp_bundle_writes_to_bare_filename() {
 fn x64_and3_rem_pio2_decompiles_without_timing_out() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-causal/testdata/x64_and3.elf"
+        "/../fission-causal/fixtures/x64_and3.elf"
     );
     let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
         .args([

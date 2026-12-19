@@ -6,7 +6,7 @@
 //! `address_not_executable` entry in the envelope's `warnings`. An address in
 //! an executable section says nothing, and an unmapped one stays a failure.
 //!
-//! The fixture is `crates/fission-dir/testdata/ground_truth_fixture.elf`
+//! The fixture is `crates/fission-dir/fixtures/ground_truth_fixture.elf`
 //! (x86-64, static, not PIE). Its sections, as `info --sections` reads them:
 //! `.comment` (not allocated, so mapped at 0 with no permissions -- the row
 //! the issue reports as "the ELF header" at 0x1 in a PIE), `.rodata` at
@@ -21,7 +21,7 @@ const CODE: &str = "address_not_executable";
 
 fn fixture() -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-dir/testdata/ground_truth_fixture.elf")
+        .join("../fission-dir/fixtures/ground_truth_fixture.elf")
         .to_string_lossy()
         .into_owned()
 }
@@ -234,7 +234,7 @@ fn a_pie_names_the_allocated_section_not_debug_info_mapped_at_zero() {
     // allocated) is mapped at 0 with 0x1d8d bytes and covers `.interp` at
     // 0x318, which is the section the bytes at 0x318 come from.
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-loader/testdata/x64_dyn_lsda_pie_test.elf")
+        .join("../fission-loader/fixtures/x64_dyn_lsda_pie_test.elf")
         .to_string_lossy()
         .into_owned();
     let output = run(&[
@@ -272,4 +272,64 @@ fn plain_text_output_warns_on_stderr_and_keeps_stdout_code_only() {
         "{stdout}"
     );
     assert!(!stderr.contains("@fission-warning"), "stderr: {stderr}");
+}
+
+#[test]
+fn unmapped_address_fails_in_plain_text_and_json() {
+    let fixture = fixture();
+    let mut args = vec!["--no-db", "decomp", &fixture, "--addr", "0xdeadbeef"];
+    let text = run(&args);
+    assert_eq!(text.status.code(), Some(1), "{text:?}");
+    assert!(String::from_utf8_lossy(&text.stdout).contains("Error decompiling"));
+    args.push("--json");
+    let json = run(&args);
+    assert_eq!(json.status.code(), Some(1), "{json:?}");
+    let rows: Value = serde_json::from_slice(&json.stdout).expect("error rows are retained");
+    assert!(rows[0]["error"].is_string(), "{rows}");
+    let (envelope, _) = contract_decomp("0xdeadbeef");
+    assert_eq!(envelope["error"]["code"], "all_items_failed", "{envelope}");
+    assert!(envelope["data"][0]["error"].is_string(), "{envelope}");
+}
+
+#[test]
+fn mixed_address_batch_remains_successful_but_all_failed_batch_does_not() {
+    let fixture = fixture();
+    let dir = fission_util::tempdir::tempdir().expect("temporary directory");
+    let addresses = dir.path().join("addresses.txt");
+    let args = [
+        "--no-db",
+        "decomp",
+        &fixture,
+        "--addresses-file",
+        addresses.to_str().unwrap(),
+        "--json",
+    ];
+    std::fs::write(
+        &addresses,
+        "0xdeadbeef
+0xdeadbeee
+",
+    )
+    .unwrap();
+    let failed = run(&args);
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    std::fs::write(
+        &addresses,
+        "0xdeadbeef
+0x201470
+",
+    )
+    .unwrap();
+    let mixed = run(&args);
+    assert!(mixed.status.success(), "{mixed:?}");
+    let rows: Value = serde_json::from_slice(&mixed.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["error"].is_string())
+            .count(),
+        1
+    );
 }

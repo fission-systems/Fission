@@ -15,7 +15,7 @@ SHARED = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}
 DECOMPILER = (
     "crates/fission-pcode", "crates/fission-midend-", "crates/fission-sleigh/",
     "crates/fission-decompiler/", "crates/fission-cspec/",
-    "scripts/quality/", "benchmark/config/",
+    "scripts/quality/",
 )
 DEBUGGER = (
     "crates/fission-dynamic/", "crates/fission-loader/src/loader/elf/",
@@ -64,6 +64,13 @@ NATIVE_DIFF = (
     "crates/fission-emulator/src/block.rs",
     "crates/fission-emulator/tests/native_differential/",
     ".github/workflows/native-differential.yml",
+)
+# What the decode differential checks: the SLEIGH decoder (runtime and specs;
+# the test lives under crates/fission-sleigh/tests/), the oracles' install and
+# the nightly run's definition.
+DECODE_DIFF = (
+    "crates/fission-sleigh/", ".github/actions/setup-decode-oracles/",
+    ".github/workflows/decode-differential.yml",
 )
 # What `fission_cli verify` exercises on the gate's fixtures: the decompiler
 # that produced the code, the loader and static facts it starts from, the
@@ -183,7 +190,7 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
             security = True
         elif path.startswith((".github/workflows/", ".github/actions/", ".github/scripts/", ".github/actionlint.", "scripts/ci/")):
             workflows = True
-        elif path.startswith(("scripts/", "benchmark/config/")):
+        elif path.startswith("scripts/"):
             scripts = True
         elif path.startswith(("crates/", "utils/", ".cargo/")) or path in SHARED:
             rust = True
@@ -224,6 +231,7 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
         "run_platform_debugger": native and before_merge,
         "run_solver_diff": lanes or before_merge and (full or any(path.startswith("crates/fission-solver/") for path in paths)),
         "run_native_diff": lanes or before_merge and (full or any(path.startswith(NATIVE_DIFF) for path in paths)),
+        "run_decode_diff": lanes or before_merge and (full or any(path.startswith(DECODE_DIFF) for path in paths)),
         "run_loader_fixtures": loader_fixtures,
         "run_decomp_corpus": decomp_corpus,
         "run_verify_gate": verify_gate,

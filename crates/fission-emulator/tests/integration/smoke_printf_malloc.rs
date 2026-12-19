@@ -34,7 +34,7 @@ fn run_linux(path: &Path, max_inst: u64) -> Result<Emulator> {
 
 #[test]
 fn smoke_dyn_printf_malloc_hle() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dyn_printf_malloc.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dyn_printf_malloc.elf");
     assert!(path.is_file(), "missing {}", path.display());
     let emu = run_linux(&path, 100_000).unwrap_or_else(|e| panic!("dyn printf_malloc: {e:#}"));
     assert!(
@@ -72,7 +72,7 @@ fn smoke_dyn_printf_malloc_hle() {
 #[ignore = "not CI-stable: the static musl CRT does not halt yet; run with --ignored"]
 fn smoke_static_printf_malloc_optional() {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
     assert!(path.is_file(), "missing {}", path.display());
     let emu = run_linux(&path, 500_000).unwrap_or_else(|e| panic!("static printf_malloc: {e:#}"));
     assert!(

@@ -17,6 +17,10 @@ pub enum HleResult {
     Halt(u32),
     /// Jump to `pc` without popping a return address (e.g. `__libc_start_main` → main).
     JumpTo(u64),
+    /// No stub answers the named import and strict HLE is on
+    /// ([`Emulator::set_strict_hle`]): the handler changed nothing, and the
+    /// run stops at the import instead of making up a return value.
+    Unimplemented(String),
 }
 
 /// Abstraction over an OS execution environment.
@@ -98,7 +102,7 @@ pub trait OsEnvironment: Send + Sync {
         // A no-op behind a warning is a wrong value the run never mentions.
         // Recording it is what lets a report say which of the userops a corpus
         // reaches are actually answered.
-        emu.metrics.note_unhandled_userop(userop_name);
+        emu.note_unanswered_userop(userop_name);
         Ok(HleResult::Continue)
     }
 
@@ -123,11 +127,26 @@ pub trait OsEnvironment: Send + Sync {
     }
 
     /// The content of a snapshot [`Self::capture_concolic_state`] produced,
-    /// as deterministic text, for tests that compare two machines. An
-    /// environment with private state overrides it; the default says only
-    /// that the snapshot is opaque.
+    /// as deterministic text, for tests that compare two machines. This is a
+    /// diagnostic description, not an equality contract. An environment with
+    /// private state overrides it; the default says only that the snapshot is
+    /// opaque.
     fn describe_concolic_state(&self, _snapshot: &(dyn std::any::Any + Send + Sync)) -> String {
         "opaque".to_string()
+    }
+
+    /// Whether two captured OS snapshots are semantically equal.
+    ///
+    /// The default is fail-closed: an opaque snapshot has no proven equality
+    /// contract, so state-merging callers must not treat two independently
+    /// captured snapshots as interchangeable. Implementations that can prove
+    /// complete equality may override this.
+    fn concolic_states_equal(
+        &self,
+        _a: &(dyn std::any::Any + Send + Sync),
+        _b: &(dyn std::any::Any + Send + Sync),
+    ) -> bool {
+        false
     }
 
     /// Restore private OS-layer mutable state from a snapshot produced by
@@ -282,6 +301,26 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
     })
 }
 
+/// Userops whose meaning belongs to one architecture, answered only there.
+///
+/// A name is not a meaning: `stop` is declared as a pcodeop by about twenty
+/// SLEIGH processors (RL78, HCS08/HCS12, 65816, S12Z, 78K0, Z8, 68000, Hexagon,
+/// CSKY, ...) and on most of them it is a low-power halt, not what it is on the
+/// EVM. So this is keyed on the language, and every other processor's `stop`
+/// stays unanswered (an error under `UnansweredUseropPolicy::Fail`) until its
+/// own semantics are modeled.
+///
+/// - EVM `stop`: `STOP` lifts to `stop(); return [0:4];`. The userop is a
+///   marker with no operands and no output; the termination is the `return`
+///   that follows it, so there is nothing for the userop itself to do.
+fn answer_architecture_scoped_userop(emu: &mut Emulator, name: &str) -> bool {
+    if name == "stop" && emu.arch.name.starts_with("EVM:") {
+        emu.callother_result = 0;
+        return true;
+    }
+    false
+}
+
 /// Answer a processor userop. Returns whether it was one.
 ///
 /// The result, if the op has an output, is left in `emu.callother_result`.
@@ -296,6 +335,9 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
 /// work queue if the deliberate silences are taken out of it.
 pub fn answer_processor_userop(emu: &mut Emulator, name: &str, inputs: &[u64]) -> bool {
     use ProcessorUserop::*;
+    if answer_architecture_scoped_userop(emu, name) {
+        return true;
+    }
     let Some(op) = classify_processor_userop(name) else {
         return false;
     };
@@ -341,8 +383,7 @@ pub fn answer_processor_userop(emu: &mut Emulator, name: &str, inputs: &[u64]) -
             bytes[4..8].copy_from_slice(&ebx.to_le_bytes());
             bytes[8..12].copy_from_slice(&edx.to_le_bytes());
             bytes[12..16].copy_from_slice(&ecx.to_le_bytes());
-            let ram = emu.state.ram_space();
-            if emu.state.write_space(ram, address, &bytes).is_err() {
+            if emu.state.write_ram_unwatched(address, &bytes).is_err() {
                 return false;
             }
             emu.callother_result = address;

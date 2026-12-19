@@ -6,6 +6,7 @@ use fission_midend_core::ir::{
 use fission_midend_core::ir::{
     SsaGuardRangePrecision, SsaMemoryRegion, SsaMemoryValueId, SsaOpSite, SsaValueDefinition,
 };
+use fission_pcode_ir::block_cfg::signed_const_displacement;
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,37 +14,6 @@ pub(in crate::midend::builder) struct ResolvedGlobalPointer {
     pub name: String,
     pub byte_offset: i64,
     pub global_size: Option<u64>,
-}
-
-/// A constant operand read as the *signed displacement* it is.
-///
-/// `const_offset` hands back `constant_val` as stored, and a 32-bit lifter
-/// stores `add ebp, -168` as `0xffffff58`. Used unchanged that is a stack
-/// offset of 4,294,967,128, which `incoming_stack_argument_index` then divides
-/// into a parameter index of 1,073,741,780 -- and
-/// `ensure_incoming_stack_param_binding` fills every slot from zero up to it.
-/// Measured on `dexter.dll`: four of its 132 functions each reached 3GB in
-/// about two seconds building `param_N` bindings, one 200MB allocation among
-/// them, before anything else in the function was looked at.
-///
-/// Sign-extension is by the varnode's own width, the same rule
-/// `signed_constant_delta` applies in the SSA builder. A four-byte
-/// displacement whose top bit is set is negative in every calling convention
-/// here; read as unsigned it would address four gigabytes up the stack.
-fn signed_const_displacement(vn: &Varnode) -> Option<i64> {
-    let raw = const_offset(vn)?;
-    let bits = vn.size.checked_mul(8)?;
-    if !(1..64).contains(&bits) {
-        return Some(raw);
-    }
-    let mask = (1_u64 << bits) - 1;
-    let value = (raw as u64) & mask;
-    let sign_bit = 1_u64 << (bits - 1);
-    Some(if value & sign_bit == 0 {
-        value as i64
-    } else {
-        (value | !mask) as i64
-    })
 }
 
 impl<'a> PreviewBuilder<'a> {
@@ -157,6 +127,24 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// Whether the entry value of the upper lane `value` of a parameter
+    /// register is consumed (see `upper_lane_value_is_consumed`).
+    pub(in crate::midend::builder) fn register_upper_lane_is_consumed(
+        &self,
+        value: SsaValueId,
+    ) -> bool {
+        let index = self.register_param_use_index.get_or_init(|| {
+            std::rc::Rc::new(param_width_evidence::SsaUseIndex::build(&self.scalar_ssa))
+        });
+        param_width_evidence::upper_lane_value_is_consumed(
+            self.pcode,
+            &self.scalar_ssa,
+            index,
+            &self.register_param_walk_budget,
+            value,
+        )
+    }
+
     /// Whether the upper 32 bits of the register read `vn`, being lowered at
     /// the current site, are consumed. See `param_width_evidence`.
     ///
@@ -218,7 +206,26 @@ impl<'a> PreviewBuilder<'a> {
         if read_bits > 32 && !self.register_read_upper_half_is_consumed(vn) {
             return;
         }
-        let target_bits = read_bits;
+        self.record_register_param_width_evidence(param_index, read_bits);
+    }
+
+    /// Record that the entry value of parameter `param_index` is observed up
+    /// to `target_bits` wide, without the upper-half walk that
+    /// `refine_register_param_type_from_varnode` needs for a bare wide read.
+    /// The caller owns the proof: an emitted lane of the register above bit 32
+    /// is such a proof, because the lane exists only as an observed value.
+    pub(in crate::midend::builder) fn record_register_param_width_evidence(
+        &mut self,
+        param_index: usize,
+        target_bits: u32,
+    ) {
+        let before = self
+            .register_param_width_evidence
+            .get(&param_index)
+            .copied();
+        if before.is_some_and(|known| target_bits <= known) {
+            return;
+        }
         self.register_param_width_undo.push(RegisterParamWidthUndo {
             param_index,
             evidence_before: before,
@@ -278,7 +285,12 @@ impl<'a> PreviewBuilder<'a> {
         if !self.options.is_64bit
             && !matches!(
                 self.options.calling_convention,
-                CallingConvention::Arm32 | CallingConvention::PowerPc32 | CallingConvention::Mips32
+                CallingConvention::Arm32
+                    | CallingConvention::PowerPc32
+                    | CallingConvention::LoongArch32
+                    | CallingConvention::Mips32
+                    | CallingConvention::RiscV32
+                    | CallingConvention::Generic
             )
         {
             return None;
@@ -534,19 +546,19 @@ impl<'a> PreviewBuilder<'a> {
             PcodeOpcode::Load => self.resolve_relocated_load_pointer(op, budget - 1),
             PcodeOpcode::IntAdd | PcodeOpcode::PtrSub => {
                 let mut base = self.resolve_relocated_pointer(op.inputs.first()?, budget - 1)?;
-                let delta = const_offset(op.inputs.get(1)?)?;
+                let delta = signed_const_displacement(op.inputs.get(1)?)?;
                 base.byte_offset = base.byte_offset.checked_add(delta)?;
                 Some(base)
             }
             PcodeOpcode::IntSub => {
                 let mut base = self.resolve_relocated_pointer(op.inputs.first()?, budget - 1)?;
-                let delta = const_offset(op.inputs.get(1)?)?;
+                let delta = signed_const_displacement(op.inputs.get(1)?)?;
                 base.byte_offset = base.byte_offset.checked_sub(delta)?;
                 Some(base)
             }
             PcodeOpcode::PtrAdd => {
                 let mut base = self.resolve_relocated_pointer(op.inputs.first()?, budget - 1)?;
-                let index = const_offset(op.inputs.get(1)?)?;
+                let index = signed_const_displacement(op.inputs.get(1)?)?;
                 let scale = const_offset(op.inputs.get(2)?)?;
                 let delta = index.checked_mul(scale)?;
                 base.byte_offset = base.byte_offset.checked_add(delta)?;
@@ -649,9 +661,9 @@ impl<'a> PreviewBuilder<'a> {
     /// `FUN_0x140002700(5368725523, x)` -- both are two- and three-byte
     /// strings the blind scan is right to skip and this is right to read.
     ///
-    /// Deliberately strict: read-only storage, a terminator immediately before
-    /// so the run is a whole string rather than somebody's suffix, and
-    /// printable characters all the way to the terminator.
+    /// Deliberately strict: read-only storage and printable characters all the
+    /// way to a NUL terminator. The address may be inside a longer literal:
+    /// compilers merge strings and reuse their NUL-terminated suffixes.
     ///
     /// The same bytes can also be UTF-16. `L"path"` is `70 00 61 00 ...`, and
     /// read a byte at a time it stops after one character: the call printed
@@ -840,6 +852,17 @@ impl<'a> PreviewBuilder<'a> {
         ptr: &Varnode,
         budget: usize,
     ) -> Option<u64> {
+        self.resolve_global_address_at(ptr, budget, self.current_lowering_site)
+    }
+
+    /// Resolve definitions at their use sites so an in-place register update
+    /// reads the prior value instead of recursively selecting itself.
+    fn resolve_global_address_at(
+        &self,
+        ptr: &Varnode,
+        budget: usize,
+        use_site: Option<LoweringSite>,
+    ) -> Option<u64> {
         if ptr.is_constant {
             return if ptr.offset != 0 {
                 Some(ptr.offset)
@@ -852,14 +875,16 @@ impl<'a> PreviewBuilder<'a> {
         if budget == 0 {
             return None;
         }
-        let (_, op) = self.lookup_def_site(ptr)?;
+        let (site, op) = self.lookup_def_site_at(ptr, use_site)?;
+        let input_use_site = Some(site);
         match op.opcode {
             PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
-                self.resolve_global_address(op.inputs.first()?, budget - 1)
+                self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)
             }
             PcodeOpcode::IntAdd | PcodeOpcode::PtrSub => {
-                let base = self.resolve_global_address(op.inputs.first()?, budget - 1)?;
-                let delta = const_offset(op.inputs.get(1)?)?;
+                let base =
+                    self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
+                let delta = signed_const_displacement(op.inputs.get(1)?)?;
                 if delta >= 0 {
                     base.checked_add(delta as u64)
                 } else {
@@ -867,8 +892,9 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
             PcodeOpcode::IntSub => {
-                let base = self.resolve_global_address(op.inputs.first()?, budget - 1)?;
-                let delta = const_offset(op.inputs.get(1)?)?;
+                let base =
+                    self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
+                let delta = signed_const_displacement(op.inputs.get(1)?)?;
                 if delta >= 0 {
                     base.checked_sub(delta as u64)
                 } else {
@@ -876,37 +902,46 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
             PcodeOpcode::IntOr => {
-                let lhs = self.resolve_global_address(op.inputs.first()?, budget - 1)?;
-                let rhs = self.resolve_global_address(op.inputs.get(1)?, budget - 1)?;
+                let lhs =
+                    self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
+                let rhs =
+                    self.resolve_global_address_at(op.inputs.get(1)?, budget - 1, input_use_site)?;
                 Some(lhs | rhs)
             }
             PcodeOpcode::IntAnd => {
-                let lhs = self.resolve_global_address(op.inputs.first()?, budget - 1)?;
-                let rhs = self.resolve_global_address(op.inputs.get(1)?, budget - 1)?;
+                let lhs =
+                    self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
+                let rhs =
+                    self.resolve_global_address_at(op.inputs.get(1)?, budget - 1, input_use_site)?;
                 Some(lhs & rhs)
             }
             PcodeOpcode::IntXor => {
-                let lhs = self.resolve_global_address(op.inputs.first()?, budget - 1)?;
-                let rhs = self.resolve_global_address(op.inputs.get(1)?, budget - 1)?;
+                let lhs =
+                    self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
+                let rhs =
+                    self.resolve_global_address_at(op.inputs.get(1)?, budget - 1, input_use_site)?;
                 Some(lhs ^ rhs)
             }
             PcodeOpcode::IntLeft => {
-                let value = self.resolve_global_address(op.inputs.first()?, budget - 1)?;
+                let value =
+                    self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
                 let shift = const_offset(op.inputs.get(1)?)?;
                 u32::try_from(shift)
                     .ok()
                     .map(|shift| value.checked_shl(shift).unwrap_or(0))
             }
             PcodeOpcode::IntRight => {
-                let value = self.resolve_global_address(op.inputs.first()?, budget - 1)?;
+                let value =
+                    self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
                 let shift = const_offset(op.inputs.get(1)?)?;
                 u32::try_from(shift)
                     .ok()
                     .map(|shift| value.checked_shr(shift).unwrap_or(0))
             }
             PcodeOpcode::PtrAdd => {
-                let base = self.resolve_global_address(op.inputs.first()?, budget - 1)?;
-                let index = const_offset(op.inputs.get(1)?)?;
+                let base =
+                    self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
+                let index = signed_const_displacement(op.inputs.get(1)?)?;
                 let scale = const_offset(op.inputs.get(2)?)?;
                 let delta = index.checked_mul(scale)?;
                 if delta >= 0 {
@@ -1339,7 +1374,7 @@ impl<'a> PreviewBuilder<'a> {
                     let offset = self.rsp_frame_coordinate_table.as_ref()?.get(&use_site)?;
                     return Some((StackBase::Rsp, *offset));
                 }
-                "rbp" | "ebp" | "fp" => {
+                "rbp" | "ebp" | "fp" if self.frame_pointer_holds_frame => {
                     return Some((StackBase::Rbp, self.rbp_frame_bias));
                 }
                 _ => {}
@@ -1437,8 +1472,10 @@ impl<'a> PreviewBuilder<'a> {
     /// `rsp_prologue_delta_table` entry for this exact op site -- covers
     /// every access after the prologue, and any function whose prologue
     /// didn't fit the recognized push/sub pattern in the first place),
-    /// falls back to the old hardcoded `0`, matching pre-existing behavior
-    /// exactly.
+    /// takes the block to begin at that steady-state depth (`0`) and adds
+    /// what the block itself has pushed or released before `site`, where
+    /// that is proven (`block_stack_pointer_delta_at`): `push ebx; mov eax,
+    /// [esp+8]` reads the slot `[esp+4]` named before the push.
     ///
     /// Inside the prologue (e.g. a `push reg`'s `Store` half, which reads
     /// `rsp` *after* that same push's own `IntSub` already ran), converts
@@ -1484,8 +1521,65 @@ impl<'a> PreviewBuilder<'a> {
             if site.block_idx != 0 && self.block_writes_rsp_register(site.block_idx) {
                 return None;
             }
+            // A block two predecessors reach at different proven depths, or
+            // one past it before the stack pointer is known again, has no one
+            // coordinate, and its start is not one of them: taken for it, two
+            // pushes there printed as one `local_0`. Such a site has none.
+            if self.options.calling_convention.call_pushes_return_address()
+                && self.stack_pointer_join_conflicts.contains(&site.block_idx)
+                && !self.stack_pointer_coordinate_proven(site)
+            {
+                return None;
+            }
         }
-        Some(0)
+        Some(self.block_stack_pointer_delta_at(site))
+    }
+
+    /// Whether the bare stack pointer's coordinate at `site` is tracked from
+    /// its block's start rather than assumed to be that start: whether two
+    /// `esp`-relative addresses taken at different points of one block name
+    /// their slots consistently. Nowhere in a function where a call whose
+    /// pop is not proven reaches a stack-pointer read
+    /// (`stack_pointer_walk_gated`): every site there keeps the old reading.
+    pub(in crate::midend::builder) fn stack_pointer_coordinate_proven(
+        &self,
+        site: LoweringSite,
+    ) -> bool {
+        if self.stack_pointer_walk_gated {
+            return false;
+        }
+        if self.stack_frame_backing.is_some()
+            && let Some(offsets) = &self.rsp_frame_coordinate_table
+        {
+            return offsets.contains_key(&site);
+        }
+        if site.block_idx == 0 {
+            return self.rsp_prologue_delta_table.contains_key(&site);
+        }
+        !self.block_writes_rsp_register(site.block_idx)
+            && self.block_stack_pointer_deltas.contains_key(&site)
+    }
+
+    /// The bare stack pointer's coordinate at `site` where
+    /// [`Self::stack_pointer_coordinate_proven`] holds, and `None` elsewhere.
+    pub(in crate::midend::builder) fn proven_stack_pointer_coordinate(
+        &self,
+        site: LoweringSite,
+    ) -> Option<i64> {
+        if !self.stack_pointer_coordinate_proven(site) {
+            return None;
+        }
+        self.rsp_register_space_offset_at(Some(site))
+    }
+
+    /// The bare stack pointer's coordinate at `site` as the block walk
+    /// proves it: where its block begins, moved by what the block has pushed
+    /// or released before `site`. Zero -- the post-prologue depth -- where
+    /// the walk has none.
+    fn block_stack_pointer_delta_at(&self, site: Option<LoweringSite>) -> i64 {
+        site.and_then(|site| self.block_stack_pointer_deltas.get(&site))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Whether p-code block `block_idx` (assumed not to be the recognized
@@ -1585,6 +1679,16 @@ impl<'a> PreviewBuilder<'a> {
                     0xf0 => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
+                CallingConvention::RiscV32 => match ptr.offset {
+                    0x2008 => Some((StackBase::Rsp, 0)),
+                    0x2020 => Some((StackBase::Rbp, 0)),
+                    _ => None,
+                },
+                CallingConvention::RiscV64 => match ptr.offset {
+                    0x2010 => Some((StackBase::Rsp, 0)),
+                    0x2040 => Some((StackBase::Rbp, 0)),
+                    _ => None,
+                },
                 CallingConvention::AArch64 => match ptr.offset {
                     0x08 => Some((StackBase::Rsp, 0)),
                     0x40e8 => Some((StackBase::Rbp, 0)),
@@ -1595,18 +1699,27 @@ impl<'a> PreviewBuilder<'a> {
                     0x20 => self
                         .rsp_register_space_offset_at(use_site)
                         .map(|off| (StackBase::Rsp, off)),
-                    0x28 => Some((StackBase::Rbp, self.rbp_frame_bias)),
+                    0x28 if self.frame_pointer_holds_frame => {
+                        Some((StackBase::Rbp, self.rbp_frame_bias))
+                    }
                     0x10 if !self.options.is_64bit => self
                         .rsp_register_space_offset_at(use_site)
                         .map(|off| (StackBase::Rsp, off)),
-                    0x14 if !self.options.is_64bit => Some((StackBase::Rbp, self.rbp_frame_bias)),
+                    0x14 if !self.options.is_64bit && self.frame_pointer_holds_frame => {
+                        Some((StackBase::Rbp, self.rbp_frame_bias))
+                    }
                     _ => None,
                 },
                 CallingConvention::X86_32 => match ptr.offset {
                     0x10 => self
                         .rsp_register_space_offset_at(use_site)
                         .map(|off| (StackBase::Rsp, off)),
-                    0x14 => Some((StackBase::Rbp, self.rbp_frame_bias)),
+                    // `ebp` is a frame base only where nothing but the
+                    // frame writes it; elsewhere `[ebp]` reads through an
+                    // ordinary pointer.
+                    0x14 if self.frame_pointer_holds_frame => {
+                        Some((StackBase::Rbp, self.rbp_frame_bias))
+                    }
                     _ => None,
                 },
                 CallingConvention::Generic => self
@@ -1627,8 +1740,10 @@ impl<'a> PreviewBuilder<'a> {
             // score says that costs more than it recovers: perfect 641 -> 605
             // and distance 7,399 -> 7,663 over 1,095 ARM rows. So it is the
             // readable layer's trade, not the scored layer's -- which is what
-            // the two output modes are for. x86 never reaches here: rsp and
-            // rbp are architectural and always hit the whitelist above.
+            // the two output modes are for. On x86 only a register the
+            // whitelist leaves out reaches here: one that is not rsp, and
+            // rbp where the function uses it as an ordinary register
+            // (`frame_pointer_holds_frame`).
             if self.options.selection_axis != SelectionAxis::Jumps {
                 return None;
             }
@@ -1640,7 +1755,7 @@ impl<'a> PreviewBuilder<'a> {
                 "rsp" | "esp" => self
                     .rsp_register_space_offset_at(use_site)
                     .map(|offset| (StackBase::Rsp, offset)),
-                "rbp" | "ebp" => Some((StackBase::Rbp, 0)),
+                "rbp" | "ebp" if self.frame_pointer_holds_frame => Some((StackBase::Rbp, 0)),
                 _ => None,
             };
         }
@@ -2178,6 +2293,7 @@ impl<'a> PreviewBuilder<'a> {
         index: usize,
         ty: NirType,
     ) -> (String, NirType) {
+        debug_assert!(index < crate::midend::abi::MAX_RECOVERED_STACK_PARAMS);
         let placeholder_ty = type_from_size(self.options.pointer_size, false);
         for slot in 0..=index {
             let slot_ty = if slot == index {
@@ -2237,7 +2353,9 @@ impl<'a> PreviewBuilder<'a> {
             return;
         };
         let min_stack_params = (purge as u64 / u64::from(pointer_size)) as usize;
-        if min_stack_params == 0 {
+        if min_stack_params == 0
+            || min_stack_params > crate::midend::abi::MAX_RECOVERED_STACK_PARAMS
+        {
             return;
         }
         let placeholder_ty = type_from_size(pointer_size, false);
@@ -2319,7 +2437,10 @@ impl<'a> PreviewBuilder<'a> {
                 }
             });
         }
-        if let Some(rest) = mem.strip_prefix("RBP") {
+        if let Some(rest) = mem
+            .strip_prefix("RBP")
+            .filter(|_| self.frame_pointer_holds_frame)
+        {
             return parse_stack_displacement(rest).and_then(|disp| {
                 let offset = if self.stack_frame_backing.is_some() {
                     self.rbp_frame_bias.checked_add(disp)?
@@ -2340,7 +2461,10 @@ impl<'a> PreviewBuilder<'a> {
                 }
             });
         }
-        if let Some(rest) = mem.strip_prefix("EBP") {
+        if let Some(rest) = mem
+            .strip_prefix("EBP")
+            .filter(|_| self.frame_pointer_holds_frame)
+        {
             return parse_stack_displacement(rest).and_then(|disp| {
                 let offset = if self.stack_frame_backing.is_some() {
                     self.rbp_frame_bias.checked_add(disp)?
@@ -2605,12 +2729,9 @@ mod slot_param_name_tests {
 }
 
 /// The NUL-terminated byte string starting at `start`: printable ASCII (and
-/// tab/newline/return) up to a terminator within `max_len` bytes, preceded by
-/// a NUL so it is not the tail of a longer string.
+/// tab/newline/return) up to a terminator within `max_len` bytes. `start` may
+/// point into a longer literal when the suffix is independently NUL-terminated.
 fn read_narrow_string(bytes: &[u8], start: usize, max_len: usize) -> Option<String> {
-    if start == 0 || bytes.get(start - 1) != Some(&0) {
-        return None;
-    }
     let limit = bytes.len().min(start.saturating_add(max_len));
     let mut end = start;
     while end < limit {
@@ -2705,4 +2826,207 @@ fn read_utf16le_string(bytes: &[u8], start: usize, max_units: usize) -> Option<S
         return None;
     }
     String::from_utf16(&units).ok()
+}
+
+#[cfg(test)]
+mod incoming_stack_param_bounds_tests {
+    use super::*;
+
+    #[test]
+    fn large_aligned_frame_access_does_not_allocate_formal_parameter_holes() {
+        let pcode = PcodeFunction { blocks: vec![] };
+        let options = MlilPreviewOptions {
+            is_64bit: false,
+            pointer_size: 4,
+            calling_convention: CallingConvention::X86_32,
+            ..Default::default()
+        };
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.entry_frame_pointer_established = true;
+        let ty = type_from_size(4, false);
+        let offset = 0x1_0008;
+        let binding = builder.ensure_stack_slot_binding(StackBase::Rbp, offset, ty);
+        assert!(binding.is_some());
+        assert!(builder.params.is_empty());
+        assert!(builder.locals.contains_key(&offset));
+    }
+}
+
+#[cfg(test)]
+mod signed_global_displacement_tests {
+    use super::*;
+
+    fn resolve_global(opcode: PcodeOpcode, inputs: Vec<Varnode>) -> Option<u64> {
+        let target = Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x100,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![crate::pcode::PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: Vec::new(),
+                ops: vec![PcodeOp {
+                    seq_num: 0,
+                    opcode,
+                    address: 0x1000,
+                    output: Some(target.clone()),
+                    inputs,
+                    asm_mnemonic: None,
+                }],
+            }],
+        };
+        let options = MlilPreviewOptions::default();
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.resolve_global_address(&target, 16)
+    }
+
+    #[test]
+    fn global_address_arithmetic_sign_extends_width_four_offsets() {
+        let base = Varnode::constant(0x4000_0000, 4);
+        let negative = Varnode::constant(0xffff_fbd4, 4);
+        assert_eq!(
+            resolve_global(PcodeOpcode::IntAdd, vec![base.clone(), negative.clone()]),
+            Some(0x3fff_fbd4)
+        );
+        assert_eq!(
+            resolve_global(PcodeOpcode::IntSub, vec![base.clone(), negative]),
+            Some(0x4000_042c)
+        );
+        assert_eq!(
+            resolve_global(
+                PcodeOpcode::PtrAdd,
+                vec![base, Varnode::constant(-1, 4), Varnode::constant(4, 4)],
+            ),
+            Some(0x3fff_fffc)
+        );
+    }
+
+    #[test]
+    fn relocated_pointer_retains_negative_width_four_byte_offset() {
+        let base = 0x0040_1000_u64;
+        let target = Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x100,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![crate::pcode::PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: Vec::new(),
+                ops: vec![PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::IntAdd,
+                    address: 0x1000,
+                    output: Some(target.clone()),
+                    inputs: vec![
+                        Varnode::constant(base as i64, 4),
+                        Varnode::constant(0xffff_fbd4, 4),
+                    ],
+                    asm_mnemonic: None,
+                }],
+            }],
+        };
+        let mut options = MlilPreviewOptions::default();
+        options
+            .relocation_names
+            .insert(base, "global_object".to_string());
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+
+        assert_eq!(
+            builder.resolve_relocated_pointer(&target, 16),
+            Some(ResolvedGlobalPointer {
+                name: "global_object".to_string(),
+                byte_offset: -0x42c,
+                global_size: None,
+            })
+        );
+    }
+
+    #[test]
+    fn relocated_pointer_signed_displacements_cover_sub_and_scaled_add() {
+        fn resolve(opcode: PcodeOpcode, inputs: Vec<Varnode>, base: u64) -> Option<i64> {
+            let target = Varnode {
+                space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+                offset: 0x100,
+                size: 4,
+                is_constant: false,
+                constant_val: 0,
+            };
+            let pcode = PcodeFunction {
+                blocks: vec![crate::pcode::PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: Vec::new(),
+                    ops: vec![PcodeOp {
+                        seq_num: 0,
+                        opcode,
+                        address: 0x1000,
+                        output: Some(target.clone()),
+                        inputs,
+                        asm_mnemonic: None,
+                    }],
+                }],
+            };
+            let mut options = MlilPreviewOptions::default();
+            options
+                .relocation_names
+                .insert(base, "global_object".to_string());
+            let builder = PreviewBuilder::new(&pcode, &options, None);
+            builder
+                .resolve_relocated_pointer(&target, 16)
+                .map(|pointer| pointer.byte_offset)
+        }
+
+        let base = 0x0040_1000_u64;
+        let negative = Varnode::constant(0xffff_fbd4, 4);
+        assert_eq!(
+            resolve(
+                PcodeOpcode::IntSub,
+                vec![Varnode::constant(base as i64, 4), negative.clone()],
+                base,
+            ),
+            Some(0x42c)
+        );
+        assert_eq!(
+            resolve(
+                PcodeOpcode::PtrSub,
+                vec![Varnode::constant(base as i64, 4), negative],
+                base,
+            ),
+            Some(-0x42c)
+        );
+        assert_eq!(
+            resolve(
+                PcodeOpcode::PtrAdd,
+                vec![
+                    Varnode::constant(base as i64, 4),
+                    Varnode::constant(-1, 4),
+                    Varnode::constant(16, 4),
+                ],
+                base,
+            ),
+            Some(-16)
+        );
+    }
+
+    #[test]
+    fn global_ptr_sub_sign_extends_width_four_negative_displacement() {
+        assert_eq!(
+            resolve_global(
+                PcodeOpcode::PtrSub,
+                vec![
+                    Varnode::constant(0x4000_0000, 4),
+                    Varnode::constant(0xffff_fbd4, 4),
+                ],
+            ),
+            Some(0x3fff_fbd4)
+        );
+    }
 }

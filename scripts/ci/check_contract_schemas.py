@@ -14,23 +14,23 @@ import tempfile
 from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parents[2]
-PE = "crates/fission-loader/testdata/x64_pdb_struct_test.exe"
-ELF = "crates/fission-dir/testdata/ground_truth_fixture.elf"
-SHARED = "crates/fission-sleigh/testdata/a64_csel_select.so"
-QUOTIENT = "crates/fission-quotient/testdata/quotient_fixture.elf"
-QUOTIENT_A64 = "crates/fission-quotient/testdata/quotient_fixture_aarch64.elf"
-CONCOLIC = "crates/fission-emulator/testdata/x64_concolic_branch_sys.elf"
-WIN_EXE = "crates/fission-emulator/testdata/win_x64_write.exe"
-SEH_EXE = "crates/fission-loader/testdata/x64_seh_guarded_test.exe"
-HLE_MISS = "crates/fission-fuzz/testdata/hle_miss_x64.elf"
-SEGV_GRANT = "crates/fission-causal/testdata/x64_segv_grant.elf"
-FID_DIR = "crates/fission-decompiler/testdata"
+PE = "crates/fission-loader/fixtures/x64_pdb_struct_test.exe"
+ELF = "crates/fission-dir/fixtures/ground_truth_fixture.elf"
+SHARED = "crates/fission-sleigh/fixtures/a64_csel_select.so"
+QUOTIENT = "crates/fission-quotient/fixtures/quotient_fixture.elf"
+QUOTIENT_A64 = "crates/fission-quotient/fixtures/quotient_fixture_aarch64.elf"
+CONCOLIC = "crates/fission-emulator/fixtures/x64_concolic_branch_sys.elf"
+WIN_EXE = "crates/fission-emulator/fixtures/win_x64_write.exe"
+SEH_EXE = "crates/fission-loader/fixtures/x64_seh_guarded_test.exe"
+HLE_MISS = "crates/fission-fuzz/fixtures/hle_miss_x64.elf"
+SEGV_GRANT = "crates/fission-causal/fixtures/x64_segv_grant.elf"
+FID_DIR = "crates/fission-decompiler/fixtures"
 LIST_IMPORTS = "crates/fission-script/examples/list_imports.rhai"
-DWARF5 = "crates/fission-loader/testdata/x64_dwarf5_strx.elf"
-DYN_ELF = "crates/fission-loader/testdata/x64_dyn_puts.elf"
-INDIRECT = "crates/fission-emulator/testdata/indirect_dispatch_x64.elf"
-SWITCH = "crates/fission-sleigh/testdata/x64_pie_relative_switch.elf"
-PLANTED = "crates/fission-fuzz/testdata/planted_x64.elf"
+DWARF5 = "crates/fission-loader/fixtures/x64_dwarf5_strx.elf"
+DYN_ELF = "crates/fission-loader/fixtures/x64_dyn_puts.elf"
+INDIRECT = "crates/fission-emulator/fixtures/indirect_dispatch_x64.elf"
+SWITCH = "crates/fission-sleigh/fixtures/x64_pie_relative_switch.elf"
+PLANTED = "crates/fission-fuzz/fixtures/planted_x64.elf"
 
 
 def invoke(cli: str, *args: str, status: int = 0) -> dict:
@@ -175,7 +175,7 @@ def check_more(cli: str, scratch: Path) -> None:
                     ("script", "run", WIN_EXE, "--script", LIST_IMPORTS)],
          ("script", "run", "missing-fission-fixture.elf", "--script", LIST_IMPORTS)),
         ("inventory", [("inventory", "program-metadata", SHARED), ("inventory", "program-metadata", PE),
-                       ("inventory", "program-metadata", "crates/fission-loader/testdata/x64_dyn_puts.elf")],
+                       ("inventory", "program-metadata", "crates/fission-loader/fixtures/x64_dyn_puts.elf")],
          ("inventory", "program-metadata", "missing-fission-fixture.elf")),
         ("raw-pcode", [("raw-pcode", SHARED, "--addr", "0x10414"), ("raw-pcode", PE, "--addr", "0x140001040")],
          ("raw-pcode", "missing-fission-fixture.elf", "--addr", "0x0")),

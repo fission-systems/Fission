@@ -22,7 +22,7 @@ const DATA: u64 = 0x5001_0000;
 
 fn x64_machine(code: &[u8], count: u64) -> Emulator {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
@@ -52,7 +52,7 @@ fn x64_machine(code: &[u8], count: u64) -> Emulator {
 }
 
 fn aarch64_machine(code: &[u8], count: u64) -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/aarch64_control_flow.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/aarch64_control_flow.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
@@ -768,5 +768,19 @@ fn evex_integer_compare_writes_mask_bits_and_clears_inactive_bits() {
     assert_eq!(
         u64::from_le_bytes(read_reg_bytes(&mut emu, "K1", 8).try_into().unwrap()),
         1u64 << 62
+    );
+
+    // vpcmpub k1{k2}, zmm0, zmm1, 7: TRUE, the encoding whose predicate
+    // SLEIGH exports as a constant rather than through a unique.
+    let mut emu = x64_machine(&[0x62, 0xf3, 0x7d, 0x4a, 0x3e, 0xc9, 7], 1);
+    write_reg_bytes(&mut emu, "ZMM0", &[0; 64]);
+    write_reg_bytes(&mut emu, "ZMM1", &[0; 64]);
+    write_reg_bytes(&mut emu, "K1", &0u64.to_le_bytes());
+    write_reg_bytes(&mut emu, "K2", &(!(1u64 << 8)).to_le_bytes());
+    let _ = emu.run();
+    assert!(emu.metrics.unhandled_userops.is_empty());
+    assert_eq!(
+        u64::from_le_bytes(read_reg_bytes(&mut emu, "K1", 8).try_into().unwrap()),
+        !(1u64 << 8)
     );
 }

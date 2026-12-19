@@ -9,6 +9,7 @@ mod merge_eligibility;
 mod merge_types;
 mod stack_views;
 mod variable_reads;
+mod widening;
 
 #[cfg(test)]
 mod tests;
@@ -29,6 +30,7 @@ use merge_types::{force_unify_types_for_merge, unify_types_for_merge};
 pub use stack_views::rewrite_stack_view_as_array_element;
 use stack_views::{get_stack_span_from_parts, spans_overlap};
 use variable_reads::{collect_cooccurring_var_pairs, collect_read_vars};
+use widening::{WidenedName, WideningFacts, apply_widening_plan};
 
 pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
     let mut changed = false;
@@ -208,6 +210,9 @@ pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
         live_ranges.extend_loop_ranges(loop_start, loop_end);
     }
 
+    let widening = WideningFacts::collect(func);
+    // Per merged-in name: the width its assignments must extend to and how.
+    let mut extension_plan: HashMap<String, WidenedName> = HashMap::default();
     let mut disjoint_renames = Vec::new();
     let mut disjoint_merged = vec![false; func.locals.len()];
     let mut current_locals = func.locals.clone();
@@ -232,7 +237,6 @@ pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
             continue;
         }
         let b1_name = current_locals[i].name.clone();
-        let b1_ty = current_locals[i].ty.clone();
         let b1_init = current_locals[i].initializer.is_some();
         if param_names.contains(&b1_name) || b1_init {
             continue;
@@ -247,7 +251,6 @@ pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
         if !name_facts[i].eligible {
             continue;
         }
-        let span1 = get_stack_span_from_parts(current_locals[i].origin, &b1_ty);
 
         for j in (i + 1)..current_locals.len() {
             if disjoint_merged[j] {
@@ -297,6 +300,9 @@ pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
                 continue;
             }
 
+            // A preceding merge in this same outer iteration may have
+            // widened the survivor or supplied its storage origin.
+            let span1 = get_stack_span_from_parts(current_locals[i].origin, &current_locals[i].ty);
             let span2 = get_stack_span_from_parts(current_locals[j].origin, b2_ty);
             if let (Some((off1, _, _)), Some((off2, _, _))) = (span1, span2) {
                 if off1 != off2 {
@@ -329,7 +335,15 @@ pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
                 continue;
             }
 
-            if let Some(unified_ty) = unify_types_for_merge(&b1_ty, b2_ty) {
+            if let Some(unified_ty) = unify_types_for_merge(&current_locals[i].ty, b2_ty) {
+                // A merge that widens a name must keep what its readers see.
+                let Some(widened) = widening_plan(
+                    &widening,
+                    &unified_ty,
+                    merge_members[i].iter().chain(merge_members[j].iter()),
+                ) else {
+                    continue;
+                };
                 let p1 = name_facts[i].priority;
                 let p2 = name_facts[j].priority;
 
@@ -357,6 +371,7 @@ pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
                 };
 
                 disjoint_renames.push((merge_name.clone(), keep_name.clone()));
+                extension_plan.extend(widened);
 
                 current_locals[keep_idx].ty = unified_ty;
 
@@ -395,6 +410,10 @@ pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
         }
     }
 
+    if !extension_plan.is_empty() && apply_widening_plan(&mut func.body, &extension_plan) {
+        changed = true;
+    }
+
     if !disjoint_renames.is_empty() {
         // A merge can pick a survivor that a later merge itself removes.
         // Resolve the plan in reverse before applying the simultaneous rename.
@@ -418,6 +437,43 @@ pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
     }
 
     changed
+}
+
+/// The assignment extensions a merge to `unified_ty` needs, or `None` when
+/// some name it widens has a read that a wider variable cannot preserve.
+fn widening_plan<'a>(
+    facts: &WideningFacts,
+    unified_ty: &NirType,
+    names: impl Iterator<Item = &'a String>,
+) -> Option<Vec<(String, WidenedName)>> {
+    let NirType::Int {
+        bits: merged_bits, ..
+    } = unified_ty
+    else {
+        return Some(Vec::new());
+    };
+    let mut plan = Vec::new();
+    for name in names {
+        let Some(bits) = facts.original_bits(name) else {
+            // A name without a known integer width takes the merged type. It
+            // can only be accepted if no read of it looks above the bits it
+            // is already assumed to have, since there is no width to extend
+            // its assignments from.
+            let widened = facts.widening_requirement(name, *merged_bits)?;
+            if !widened.is_noop() {
+                return None;
+            }
+            continue;
+        };
+        if bits >= *merged_bits {
+            continue;
+        }
+        let widened = facts.widening_requirement(name, bits)?;
+        if !widened.is_noop() {
+            plan.push((name.clone(), widened));
+        }
+    }
+    Some(plan)
 }
 
 struct LocalNameFacts {

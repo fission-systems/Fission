@@ -201,6 +201,12 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
         feature_gate: None,
     },
     CommandSemantics {
+        name: "runtime",
+        category: "knowledge",
+        effects: &["read", "write"],
+        feature_gate: None,
+    },
+    CommandSemantics {
         name: "mcp",
         category: "contract",
         effects: &["read", "execute"],
@@ -389,6 +395,7 @@ fn resource_status_json() -> Value {
                 "path": sig.path,
                 "exists": sig.exists,
                 "fid_databases": sig.fid_databases,
+                "flirt_signatures": sig.flirt_signatures,
             })
         })
         .collect();

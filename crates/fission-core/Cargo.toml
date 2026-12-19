@@ -1,12 +1,12 @@
 [package]
 name = "fission-core"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Fission core utilities"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["fission", "decompiler", "reverse-engineering", "ghidra"]
 categories = ["development-tools::debugging"]
 
@@ -26,3 +26,10 @@ rkyv = { version = "0.8", features = ["bytecheck"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 
 [dev-dependencies]
+
+[[bench]]
+name = "throughput"
+harness = false
+
+[lints]
+workspace = true

@@ -1,13 +1,14 @@
 //! Time-travel debugging primitives shared across dynamic backends.
 
-// CI runs `cargo clippy ... -D warnings`; keep rustc warnings strict via other crates / rustc defaults.
 #![forbid(unsafe_code)]
-#![allow(clippy::all)]
 
 mod capability;
 mod recorder;
 mod snapshot;
 mod types;
+
+// Recorded inputs a replay is fed (RFC #1076 P1).
+pub mod trace;
 
 pub use capability::{
     CapabilitySupport, TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,

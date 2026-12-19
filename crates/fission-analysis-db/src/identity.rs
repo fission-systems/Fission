@@ -24,6 +24,8 @@ pub enum FactSource {
     SymbolTable,
     DebugInfo,
     RelocationTable,
+    /// A constant-pool entry (Java class file, DEX) read from the file.
+    ConstantPool,
     StaticDiscovery,
     Unknown,
 }
@@ -174,6 +176,7 @@ fn snapshot_analysis_revision(
     functions: &[FunctionRecord],
     symbols: &[SymbolRecord],
     relocations: &[RelocationRecord],
+    constant_pool: &[ConstantPoolRecord],
 ) -> u64 {
     let mut hash = FNV_OFFSET_BASIS;
     fnv_write_str(&mut hash, schema);
@@ -207,6 +210,23 @@ fn snapshot_analysis_revision(
     for reloc in relocations {
         fnv_write_u64(&mut hash, reloc.address);
         fnv_write_opt_str(&mut hash, reloc.symbol_name.as_deref());
+    }
+    // Written only when present, so the revision of a binary without a pool
+    // is the one it had before the table existed.
+    if !constant_pool.is_empty() {
+        fnv_write_u64(&mut hash, constant_pool.len() as u64);
+        for entry in constant_pool {
+            fnv_write_u64(&mut hash, entry.space as u64);
+            fnv_write_u64(&mut hash, u64::from(entry.token));
+            fnv_write_u64(&mut hash, entry.kind as u64);
+            fnv_write_opt_str(&mut hash, entry.owner.as_deref());
+            fnv_write_opt_str(&mut hash, entry.name.as_deref());
+            fnv_write_opt_str(&mut hash, entry.descriptor.as_deref());
+            fnv_write_opt_str(
+                &mut hash,
+                entry.value.as_ref().map(|v| format!("{v:?}")).as_deref(),
+            );
+        }
     }
     hash
 }
@@ -285,6 +305,7 @@ impl ProgramViewIdentity {
         functions: &[FunctionRecord],
         symbols: &[SymbolRecord],
         relocations: &[RelocationRecord],
+        constant_pool: &[ConstantPoolRecord],
         project_decision_revision: IdentityField<u64>,
         has_project_decisions: bool,
     ) -> Self {
@@ -313,6 +334,7 @@ impl ProgramViewIdentity {
                 functions,
                 symbols,
                 relocations,
+                constant_pool,
             )),
             project_decision_revision,
             has_project_decisions,

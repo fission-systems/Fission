@@ -96,8 +96,7 @@ fn instruction_cbranch_exits_to_fallthrough(ops: &[PcodeOp], fallthrough: u64) -
             let Some(target_seq) = relative_pcode_target_seq(op, target) else {
                 return false;
             };
-            !ops.iter()
-                .any(|candidate| candidate.address == op.address && candidate.seq_num == target_seq)
+            !ops.iter().any(|candidate| candidate.seq_num == target_seq)
         })
 }
 
@@ -748,9 +747,9 @@ fn jump_table_targets_from(
 /// instructions, which decoded to more garbage with more indirect branches,
 /// and the fixed point never converged.
 ///
-/// Architectures that really do put a table between instructions (ARM's
-/// `tbb`/`tbh`) are matched during the lift instead, by shape rather than by
-/// guess -- see `branchind_scaled_offset_table`.
+/// Inline tables are read after a dispatch's p-code shape identifies the
+/// table, and only when the table ends at a decoded instruction boundary with
+/// every target at an instruction start.
 fn readonly_bytes_at<'a>(
     memory_context: &'a DecodeMemoryContext,
     addr: u64,
@@ -811,8 +810,12 @@ struct Dispatch {
     /// What the loaded entry was multiplied by before the base was added back
     /// (`add x, base, w, lsl #2` scales a byte entry by four).
     entry_scale: Option<u64>,
+    /// The absolute table target has its low (ARM/Thumb mode) bit cleared
+    /// before the indirect branch.
+    target_clears_low_bit: bool,
     /// Produced by something the reader does not model: an `and`, a partial
-    /// read it cannot place, a load from an unknown address. As an index it
+    /// read it cannot place, a load from an unknown address. The one supported
+    /// mask is the low pointer bit on an absolute table target. As an index it
     /// is still an index -- scaled, it starts a fresh stride -- but as an
     /// *addend* it is an unknown amount, never zero. Without this flag a
     /// default value meant both "nothing was added" and "something was",
@@ -835,6 +838,7 @@ impl Dispatch {
             && self.table.is_none()
             && self.index_source.is_none()
             && self.index_scale.is_none()
+            && !self.target_clears_low_bit
             && !self.opaque
     }
 }
@@ -992,7 +996,12 @@ fn dispatch_at_branch_with(
                 // else -- an unknown register, a masked value, a second load
                 // -- is an amount the table does not say, and the target is
                 // unknown.
-                if lhs.opaque || rhs.opaque || entry.table.is_some() && !other.is_plain_constant() {
+                if lhs.opaque
+                    || rhs.opaque
+                    || lhs.target_clears_low_bit
+                    || rhs.target_clears_low_bit
+                    || entry.table.is_some() && !other.is_plain_constant()
+                {
                     Dispatch::opaque()
                 } else {
                     Dispatch {
@@ -1018,8 +1027,33 @@ fn dispatch_at_branch_with(
                         entry_width: entry.entry_width,
                         entry_signed: entry.entry_signed,
                         entry_scale: entry.entry_scale,
+                        target_clears_low_bit: false,
                         opaque: false,
                     }
+                }
+            }
+            PcodeOpcode::IntAnd if op.inputs.len() == 2 => {
+                let lhs = read(&env, &written, &op.inputs[0]);
+                let rhs = read(&env, &written, &op.inputs[1]);
+                let is_absolute_table_target = |value: Dispatch, mask: &Varnode| {
+                    value.table.is_some()
+                        && value.added_const.is_none()
+                        && value.entry_scale.is_none()
+                        && !value.opaque
+                        && clears_only_low_pointer_bit(mask)
+                };
+                if is_absolute_table_target(lhs, &op.inputs[1]) {
+                    Dispatch {
+                        target_clears_low_bit: true,
+                        ..lhs
+                    }
+                } else if is_absolute_table_target(rhs, &op.inputs[0]) {
+                    Dispatch {
+                        target_clears_low_bit: true,
+                        ..rhs
+                    }
+                } else {
+                    Dispatch::opaque()
                 }
             }
             // Scaling appears even when it scales by one: an `[base + index*1]`
@@ -1189,11 +1223,17 @@ pub fn resolve_indirect_branch_dispatches(
     // this for its *flat* return value, never to attach edges.
     let mut found: BTreeMap<u64, ResolvedDispatch> = BTreeMap::new();
     let mut cfg_facts: Option<Option<DispatchCfgFacts<'_>>> = None;
+    let instruction_addresses = function
+        .blocks
+        .iter()
+        .flat_map(|block| block.ops.iter().map(|op| op.address))
+        .collect();
     let table = TableWindow {
         entry_address,
         bytes,
         memory_context,
         little_endian,
+        instruction_addresses,
     };
 
     for (block_idx, block) in function.blocks.iter().enumerate() {
@@ -1253,6 +1293,7 @@ struct TableWindow<'a> {
     bytes: &'a [u8],
     memory_context: &'a DecodeMemoryContext,
     little_endian: bool,
+    instruction_addresses: std::collections::BTreeSet<u64>,
 }
 
 impl TableWindow<'_> {
@@ -1261,8 +1302,9 @@ impl TableWindow<'_> {
     }
 
     /// A table of 4- or 8-byte absolute addresses, or of displacements from
-    /// the constant the dispatch adds back, read until a target leaves the
-    /// function.
+    /// the constant the dispatch adds back. In read-only data it ends when a
+    /// target leaves the function; an inline table ends where decoded
+    /// instructions resume.
     fn read_address_or_displacement_table(&self, value: Dispatch) -> Option<Vec<u64>> {
         const MAX_JUMP_TABLE_CASES: u64 = 4096;
         if value.opaque {
@@ -1288,7 +1330,18 @@ impl TableWindow<'_> {
             .filter(|scale| *scale == 4 || *scale == 8)
             .and_then(|scale| usize::try_from(scale).ok())?;
         let entry_width_u64 = u64_from_usize(entry_width)?;
+        // A branch can read an inline jump table from executable bytes. The
+        // ordinary table reader uses read-only sections only; for an in-function
+        // table, accept bytes only at non-instruction addresses and only when
+        // every decoded target is an instruction start. This lets the exact
+        // post-decode expression recover tables the in-lift reader may have
+        // truncated after consulting a stale register definition, without
+        // treating arbitrary instruction words as table entries.
+        let inline_table = readonly_bytes_at(self.memory_context, table_base, entry_width)
+            .is_none()
+            && internal_byte_offset(self.entry_address, self.bytes.len(), table_base).is_some();
         let mut targets = Vec::new();
+        let mut inline_table_terminated = !inline_table;
         for ordinal in 0..MAX_JUMP_TABLE_CASES {
             let Some(entry_addr) = ordinal
                 .checked_mul(entry_width_u64)
@@ -1296,9 +1349,21 @@ impl TableWindow<'_> {
             else {
                 break;
             };
-            let Some(raw) = readonly_bytes_at(self.memory_context, entry_addr, entry_width) else {
+            if inline_table && self.instruction_addresses.contains(&entry_addr) {
+                inline_table_terminated = true;
                 break;
-            };
+            }
+            let raw =
+                readonly_bytes_at(self.memory_context, entry_addr, entry_width).or_else(|| {
+                    if !inline_table {
+                        return None;
+                    }
+                    let offset =
+                        internal_byte_offset(self.entry_address, self.bytes.len(), entry_addr)?;
+                    let end = offset.checked_add(entry_width)?;
+                    self.bytes.get(offset..end)
+                });
+            let Some(raw) = raw else { break };
             let target = match displacement_base {
                 Some(base) => read_signed_entry(raw, self.little_endian)
                     .and_then(|disp| add_signed_base(base, disp)),
@@ -1307,6 +1372,14 @@ impl TableWindow<'_> {
             let Some(target) = target else {
                 break;
             };
+            let target = if value.target_clears_low_bit {
+                target & !1
+            } else {
+                target
+            };
+            if inline_table && !self.instruction_addresses.contains(&target) {
+                break;
+            }
             // A target outside the function is how a table ends: the bytes
             // after it are some other table, or not a table at all.
             if !self.targets_function(target) {
@@ -1317,8 +1390,10 @@ impl TableWindow<'_> {
             }
         }
         // One entry proves nothing -- any four readable bytes that happen
-        // to point into the function would pass.
-        (targets.len() >= 2).then_some(targets)
+        // to point into the function would pass. An inline table must also
+        // end exactly where decoded instructions resume; stopping at an
+        // invalid target or exhausting the scan is not enough evidence.
+        (inline_table_terminated && targets.len() >= 2).then_some(targets)
     }
 
     /// A table of 1- or 2-byte entries, each widened as the dispatch widens
@@ -2136,6 +2211,208 @@ pub(super) mod tests {
 
         assert_eq!(eval_const_expr(&output, &defs, 0), None);
     }
+
+    #[test]
+    fn delay_slot_lifting_preserves_ops_and_resolves_internal_labels() {
+        for (lang_id, bytes, expected_op) in [
+            (
+                "MIPS:BE:32:default",
+                [0x03u8, 0xe0, 0x00, 0x08, 0x00, 0xa4, 0x10, 0x21],
+                PcodeOpcode::IntAdd,
+            ),
+            (
+                "MIPS:LE:32:default",
+                [0x08u8, 0x00, 0xe0, 0x03, 0x21, 0x10, 0xa4, 0x00],
+                PcodeOpcode::IntAdd,
+            ),
+            (
+                "MIPS:BE:32:default",
+                [0x03u8, 0xe0, 0x00, 0x08, 0x00, 0x23, 0x10, 0x0a],
+                PcodeOpcode::CBranch,
+            ),
+            (
+                "sparc:BE:32:default",
+                [0x81u8, 0xc3, 0xe0, 0x08, 0x90, 0x02, 0x40, 0x08],
+                PcodeOpcode::IntAdd,
+            ),
+            (
+                "sparc:BE:32:default",
+                [0x81u8, 0xc3, 0xe0, 0x08, 0x91, 0x66, 0x80, 0x0a],
+                PcodeOpcode::CBranch,
+            ),
+        ] {
+            let frontend = RuntimeSleighFrontend::new_for_language(lang_id)
+                .unwrap_or_else(|e| panic!("init {lang_id}: {e}"));
+            let func = frontend
+                .lift_raw_pcode_function(&bytes, 0x100000)
+                .unwrap_or_else(|e| panic!("lift {lang_id}: {e}"));
+            assert!(
+                func.blocks
+                    .iter()
+                    .flat_map(|b| b.ops.iter())
+                    .any(|op| op.opcode == expected_op),
+                "{lang_id} delay slot op {:?} missing in {:?}",
+                expected_op,
+                func.blocks
+            );
+        }
+    }
+
+    /// Alpha `lda r1, 16(r31)` exports `*[const]:8 val` (`disp_regz`): the
+    /// value, not memory at it. The lifter lowers the dereference, so no
+    /// consumer sees a LOAD from the const space (the emulator refuses one).
+    #[test]
+    fn alpha_lda_with_the_zero_register_lowers_its_const_dereference() {
+        // lda r1, 0x10(r31) ; ret
+        let bytes: Vec<u8> = [0x203f_0010u32, 0x6bfa_8001]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        let frontend = RuntimeSleighFrontend::new_for_language("21264:LE:64:unix")
+            .expect("init 21264:LE:64:unix");
+        let func = frontend
+            .lift_raw_pcode_function(&bytes, 0x100000)
+            .expect("lift lda");
+        let ops: Vec<_> = func.blocks.iter().flat_map(|b| b.ops.iter()).collect();
+        assert!(
+            !ops.iter().any(|op| op.opcode == PcodeOpcode::Load
+                && op
+                    .inputs
+                    .first()
+                    .is_some_and(|v| v.is_constant && v.constant_val == 0)),
+            "lda must not emit a Load from the const space: {ops:?}"
+        );
+        assert!(
+            ops.iter()
+                .any(|op| op.address == 0x100000 && op.opcode == PcodeOpcode::Copy),
+            "lda copies its value: {ops:?}"
+        );
+    }
+
+    /// A conditional branch with a delay slot falls through past the slot
+    /// (MIPS32 Vol. II, BEQ: the target is taken "after the instruction in the
+    /// delay slot is executed"; the not-taken path continues after the slot).
+    /// The branch's p-code already holds the slot's ops, so the slot must not
+    /// also be lifted as the fall-through's first instruction: that ran it
+    /// twice on the not-taken path (`a2 + 4` printed for `a2 + 3`).
+    #[test]
+    fn conditional_branch_falls_through_past_its_delay_slot() {
+        // beq a0,a1,+0x18 ; addiu a2,a2,1 (slot) ; addiu v0,a2,2 ; jr ra ; nop
+        // nop ; jr ra ; addiu v0,a2,4 (slot)
+        let words: [u32; 8] = [
+            0x1085_0005,
+            0x24c6_0001,
+            0x24c2_0002,
+            0x03e0_0008,
+            0,
+            0,
+            0x03e0_0008,
+            0x24c2_0004,
+        ];
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let frontend = RuntimeSleighFrontend::new_for_language("MIPS:LE:32:default")
+            .expect("init MIPS:LE:32:default");
+        let func = frontend
+            .lift_raw_pcode_function(&bytes, 0x100000)
+            .expect("lift beq");
+        let starts: Vec<u64> = func.blocks.iter().map(|b| b.start_address).collect();
+        assert!(
+            !starts.contains(&0x100004),
+            "slot lifted as a block: {starts:x?}"
+        );
+        assert!(
+            starts.contains(&0x100008),
+            "no fall-through block: {starts:x?}"
+        );
+        let slot_adds = func
+            .blocks
+            .iter()
+            .flat_map(|b| b.ops.iter())
+            .filter(|op| {
+                op.opcode == PcodeOpcode::IntAdd
+                    && op.output.as_ref() == op.inputs.first()
+                    && op
+                        .inputs
+                        .get(1)
+                        .is_some_and(|v| v.is_constant && v.constant_val == 1)
+            })
+            .count();
+        assert_eq!(
+            slot_adds, 1,
+            "the slot's addiu runs once: {:?}",
+            func.blocks
+        );
+    }
+
+    #[test]
+    fn ppc64_rldic_const_deref_and_isel_lift_cleanly() {
+        // rldic 4, 4, 63, 0 (BE) followed by blr
+        let be = RuntimeSleighFrontend::new_for_language("PowerPC:BE:64:default")
+            .expect("init PowerPC:BE:64:default");
+        let be_func = be
+            .lift_raw_pcode_function(&[0x78, 0x84, 0xf8, 0x0a, 0x4e, 0x80, 0x00, 0x20], 0x100000)
+            .expect("lift rldic");
+        let ops: Vec<_> = be_func.blocks.iter().flat_map(|b| b.ops.iter()).collect();
+        assert!(
+            !ops.iter().any(|op| op.opcode == PcodeOpcode::Load
+                && op
+                    .inputs
+                    .first()
+                    .is_some_and(|v| v.is_constant && v.constant_val == 0)),
+            "rldic must not emit Load from const space: {ops:?}"
+        );
+
+        // iselgt 3, 4, 5 (LE) followed by blr
+        let le = RuntimeSleighFrontend::new_for_language("PowerPC:LE:64:default")
+            .expect("init PowerPC:LE:64:default");
+        let le_func = le
+            .lift_raw_pcode_function(&[0x5e, 0x28, 0x64, 0x7c, 0x20, 0x00, 0x80, 0x4e], 0x100000)
+            .expect("lift iselgt");
+        assert!(
+            le_func
+                .blocks
+                .iter()
+                .flat_map(|b| b.ops.iter())
+                .any(|op| op.opcode == PcodeOpcode::CBranch),
+            "iselgt should lift conditional branch semantics"
+        );
+    }
+
+    #[test]
+    fn loongarch64_rotate_and_shift64_use_logical_rotate_and_6bit_mask() {
+        let la64 = RuntimeSleighFrontend::new_for_language("Loongarch:LE:64:lp64d")
+            .expect("init Loongarch:LE:64:lp64d");
+        // rotri.w $a2, $a0, 25 ; ret
+        let rotri = la64
+            .lift_raw_pcode_function(&[0x86, 0xe4, 0x4c, 0x00, 0x20, 0x00, 0x00, 0x4c], 0x100000)
+            .expect("lift rotri.w");
+        let rotri_ops: Vec<_> = rotri.blocks.iter().flat_map(|b| b.ops.iter()).collect();
+        assert!(
+            rotri_ops
+                .iter()
+                .any(|op| op.opcode == PcodeOpcode::IntRight),
+            "rotri.w must use logical right shift: {rotri_ops:?}"
+        );
+        assert!(
+            !rotri_ops
+                .iter()
+                .any(|op| op.opcode == PcodeOpcode::IntSRight),
+            "rotri.w must not use arithmetic right shift: {rotri_ops:?}"
+        );
+
+        // srli.d $a0, $a0, 37 ; ret -> 0x00459484 (LE: 84 94 45 00)
+        let srli = la64
+            .lift_raw_pcode_function(&[0x84, 0x94, 0x45, 0x00, 0x20, 0x00, 0x00, 0x4c], 0x100000)
+            .expect("lift srli.d");
+        let srli_ops: Vec<_> = srli.blocks.iter().flat_map(|b| b.ops.iter()).collect();
+        assert!(
+            srli_ops.iter().any(|op| op
+                .inputs
+                .iter()
+                .any(|v| v.is_constant && v.constant_val == 0x3f)),
+            "srli.d must mask imm10_6 with 0x3f: {srli_ops:?}"
+        );
+    }
 }
 
 impl RuntimeSleighFrontend {
@@ -2436,14 +2713,21 @@ impl RuntimeSleighFrontend {
 
             decoded_contexts.insert(current, current_override_val);
             decoded_instruction_records.insert(current, instruction);
-            instruction_lengths.insert(current, decoded_len);
+            // The flow length is the instruction plus the delay-slot instructions
+            // its p-code already contains (`RuntimeExecutionDetails::delay_slot_bytes`,
+            // the one fact the emulator's fall-through reads too): the fall-through
+            // is past the slot, so the slot never runs a second time on its own.
+            let flow_len = decoded_len
+                .checked_add(u64::from(details.delay_slot_bytes))
+                .ok_or_else(|| anyhow!("delay-slot flow length overflows at 0x{:x}", current))?;
+            instruction_lengths.insert(current, flow_len);
 
             let terminal = ins_ops
                 .last()
                 .is_some_and(|op| contract.is_terminal_control_flow(op.opcode));
             let last_opcode = ins_ops.last().map(|op| op.opcode);
             let direct_target = ins_ops.last().and_then(direct_pcode_branch_target);
-            let fallthrough = checked_instruction_fallthrough(current, decoded_len)?;
+            let fallthrough = checked_instruction_fallthrough(current, flow_len)?;
 
             let cbranch_exits_to_fallthrough =
                 instruction_cbranch_exits_to_fallthrough(&ins_ops, fallthrough);
@@ -2573,10 +2857,10 @@ impl RuntimeSleighFrontend {
                     .is_some_and(|op| contract.is_terminal_control_flow(op.opcode));
                 let last_opcode = ins_ops.last().map(|op| op.opcode);
                 let direct_target = ins_ops.last().and_then(direct_pcode_branch_target);
-                let decoded_len = *instruction_lengths
+                let flow_len = *instruction_lengths
                     .get(&addr)
                     .ok_or_else(|| anyhow!("missing instruction length for 0x{:x}", addr))?;
-                let fallthrough = checked_instruction_fallthrough(addr, decoded_len)?;
+                let fallthrough = checked_instruction_fallthrough(addr, flow_len)?;
                 let cbranch_exits_to_fallthrough =
                     instruction_cbranch_exits_to_fallthrough(ins_ops, fallthrough);
 
@@ -3613,6 +3897,53 @@ mod raw_seed_lift_tests {
                 Some(crate::runtime::RuntimeSleighError::DecodeNoMatch { .. })
             ),
             "{error:#}"
+        );
+    }
+
+    /// `x86:LE:16:Real Mode` and `x86:LE:32:default` are one `x86.sla`; they
+    /// differ in their `.pspec`, whose `opsize`/`addrsize` start an
+    /// instruction as 16-bit or 32-bit. Real Mode decoded as 32-bit because
+    /// the entry's frontend carried only the 32-bit default.
+    ///
+    /// The expected text is NASM's (`ndisasm -b16` / `-b32`) for the same bytes
+    /// `8e d8 b8 02 01 cd 21`.
+    #[test]
+    fn x86_real_mode_decodes_with_16_bit_operand_and_address_size() {
+        let bytes = [0x8e, 0xd8, 0xb8, 0x02, 0x01, 0xcd, 0x21];
+        let text_and_len = |language: &str| -> Vec<(String, usize)> {
+            let frontend = RuntimeSleighFrontend::new_for_language(language)
+                .unwrap_or_else(|error| panic!("{language}: {error:#}"));
+            let mut at = 0;
+            let mut out = Vec::new();
+            while at < bytes.len() {
+                let Ok((decoded, _, len, _)) = frontend
+                    .decode_instruction_and_lift_with_context_override(
+                        &bytes[at..],
+                        at as u64,
+                        None,
+                    )
+                else {
+                    break;
+                };
+                out.push((
+                    format!("{} {}", decoded.mnemonic, decoded.operands_text).to_lowercase(),
+                    len as usize,
+                ));
+                at += len as usize;
+            }
+            out
+        };
+        let sixteen = vec![
+            ("mov ds,ax".to_string(), 2),
+            ("mov ax,0x102".to_string(), 3),
+            ("int 0x21".to_string(), 2),
+        ];
+        assert_eq!(text_and_len("x86:LE:16:Real Mode"), sixteen);
+        assert_eq!(text_and_len("x86:LE:16:Protected Mode"), sixteen);
+        // The 32-bit language of the same entry is unchanged.
+        assert_eq!(
+            text_and_len("x86:LE:32:default").first(),
+            Some(&("mov ds,eax".to_string(), 2))
         );
     }
 }

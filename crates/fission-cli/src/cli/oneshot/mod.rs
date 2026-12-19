@@ -245,6 +245,7 @@ fn run() -> Result<()> {
         ParsedInvocation::Verify(args) => run_verify(args),
         ParsedInvocation::Schema(args) => crate::cli::contract::run_schema(&args),
         ParsedInvocation::Skill(args) => crate::cli::skill::run_skill(&args),
+        ParsedInvocation::Runtime(args) => crate::cli::runtime::run_runtime(&args),
         ParsedInvocation::Mcp => crate::cli::mcp::run_mcp(),
         ParsedInvocation::Languages(args) => languages::run(&args),
         ParsedInvocation::Call(args) => call::run(&args),
@@ -463,11 +464,12 @@ pub(super) fn verify_function_value(
         Ok(pair) => {
             if run_concrete {
                 let samples = fission_dir::default_samples(pair.hir.params.len());
-                let report = fission_dir::diff_prehir_hir_declared(
+                let report = fission_dir::diff_prehir_hir_with_return_policy(
                     &pair.prehir,
                     &pair.hir,
                     &samples,
                     pair.debug_info_declares_void,
+                    pair.debug_info_overrides_return_signedness(),
                 );
                 tiers.push((
                     "concrete",
@@ -516,7 +518,12 @@ pub(super) fn verify_function_value(
                 let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
                     &pair.prehir,
                     &pair.hir,
-                    symbolic_options(args, if binary.is_64bit { 64 } else { 32 }),
+                    symbolic_options_for_pair(
+                        args,
+                        if binary.is_64bit { 64 } else { 32 },
+                        &pair,
+                        &pair.hir,
+                    ),
                 );
                 let assurance = symbolic_assurance_fields(&report);
                 let (category, desc, reason, mut fields) = match report.outcome {
@@ -664,11 +671,12 @@ fn verify_mutation_matrix(
 
     let samples = fission_dir::default_samples(pair.hir.params.len());
     let mut concrete = |hir: &HirFunction| {
-        fission_dir::diff_prehir_hir_declared(
+        fission_dir::diff_prehir_hir_with_return_policy(
             &pair.prehir,
             hir,
             &samples,
             pair.debug_info_declares_void,
+            pair.debug_info_overrides_return_signedness_for(hir),
         )
         .outcome
         .category()
@@ -706,7 +714,7 @@ fn verify_mutation_matrix(
         let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
             &pair.prehir,
             hir,
-            symbolic_options(args, if binary.is_64bit { 64 } else { 32 }),
+            symbolic_options_for_pair(args, if binary.is_64bit { 64 } else { 32 }, pair, hir),
         );
         match report.outcome {
             fission_dir::symbolic::SymbolicOutcome::Equivalent => "equivalent",
@@ -755,6 +763,8 @@ fn kill_matrix_fields(matrix: &fission_dir::mutate::KillMatrix) -> serde_json::V
                 operator.as_str().to_string(),
                 serde_json::json!({
                     "sites": counts.sites,
+                    "excluded_equivalent": counts.excluded_equivalent,
+                    "excluded_pseudo_calls": counts.excluded_pseudo_calls,
                     "mutants": counts.mutants,
                     "killed": counts.killed,
                     "survived": counts.survived,
@@ -772,6 +782,8 @@ fn kill_matrix_fields(matrix: &fission_dir::mutate::KillMatrix) -> serde_json::V
                 "operator": s.operator.as_str(),
                 "site": s.site,
                 "address": s.address.map(|a| format!("0x{a:x}")),
+                "before": s.before,
+                "after": s.after,
             })
         })
         .collect();
@@ -791,8 +803,16 @@ fn print_kill_table(matrix: &fission_dir::mutate::KillMatrix) {
     }
     eprintln!("mutation kill rate (killed / (killed + survived)):");
     eprintln!(
-        "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>8}",
-        "tier", "operator", "mutants", "killed", "survived", "inconclusive", "rate"
+        "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>10} {:>10} {:>8}",
+        "tier",
+        "operator",
+        "mutants",
+        "killed",
+        "survived",
+        "inconclusive",
+        "equiv_skip",
+        "pseudo_skip",
+        "rate"
     );
     for (tier, total) in matrix.per_tier() {
         for ((cell_tier, operator), counts) in &matrix.cells {
@@ -800,24 +820,28 @@ fn print_kill_table(matrix: &fission_dir::mutate::KillMatrix) {
                 continue;
             }
             eprintln!(
-                "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>8}",
+                "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>10} {:>10} {:>8}",
                 tier,
                 operator.as_str(),
                 counts.mutants,
                 counts.killed,
                 counts.survived,
                 counts.inconclusive,
+                counts.excluded_equivalent,
+                counts.excluded_pseudo_calls,
                 rate(counts.killed, counts.survived)
             );
         }
         eprintln!(
-            "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>8}",
+            "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>10} {:>10} {:>8}",
             tier,
             "(all)",
             total.mutants,
             total.killed,
             total.survived,
             total.inconclusive,
+            total.excluded_equivalent,
+            total.excluded_pseudo_calls,
             rate(total.killed, total.survived)
         );
     }
@@ -902,6 +926,21 @@ fn ground_truth_plan(args: &crate::cli::args::VerifyArgs) -> fission_dir::RunPla
 /// The symbolic tier's options, from the command line.
 /// `pointer_bits`: the binary's pointer width, the width the decompiler
 /// itself reads pointers at (`LoadedBinary::is_64bit`).
+fn symbolic_options_for_pair(
+    args: &crate::cli::args::VerifyArgs,
+    pointer_bits: u32,
+    pair: &fission_dir::PreHirHirPair,
+    hir: &fission_decompiler::HirFunction,
+) -> fission_dir::symbolic::SymbolicVerificationOptions {
+    let mut opts = symbolic_options(args, pointer_bits);
+    if opts.return_mode == fission_dir::symbolic::ReturnComparisonMode::LanguageValue
+        && pair.debug_info_overrides_return_signedness_for(hir)
+    {
+        opts.return_mode = fission_dir::symbolic::ReturnComparisonMode::BitPattern;
+    }
+    opts
+}
+
 fn symbolic_options(
     args: &crate::cli::args::VerifyArgs,
     pointer_bits: u32,
@@ -1191,6 +1230,60 @@ fn report_tier(
 /// each one costs a solver query, and the counts per stash cover the rest.
 const SYMBOLIC_REPORT_STATE_CAP: usize = 64;
 
+/// Mark Linux ELF `argv[1..]` strings symbolic on the initial guest stack.
+fn symbolize_argv(emu: &mut fission_emulator::core::Emulator) -> Result<()> {
+    let info = emu
+        .image_info
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("--sym-argv currently requires a Linux ELF guest"))?;
+    let ptr_size = usize::from(emu.arch.pointer_size);
+    let big_endian = emu.state.spaces_layout.big_endian;
+    let ram = emu.state.ram_space();
+    for index in 1..info.argc {
+        let entry = info.argv.wrapping_add(index.wrapping_mul(ptr_size as u64));
+        let bytes = emu.state.read_space_readonly(ram, entry, ptr_size)?;
+        let string_addr = if big_endian {
+            let mut raw = [0u8; 8];
+            raw[8 - ptr_size..].copy_from_slice(&bytes);
+            u64::from_be_bytes(raw)
+        } else {
+            let mut raw = [0u8; 8];
+            raw[..ptr_size].copy_from_slice(&bytes);
+            u64::from_le_bytes(raw)
+        };
+        let mut len = 0usize;
+        while len < 4096 {
+            match emu
+                .state
+                .read_space_readonly(ram, string_addr.wrapping_add(len as u64), 1)
+            {
+                Ok(byte) if byte[0] == 0 => break,
+                Ok(_) => len += 1,
+                Err(_) => break,
+            }
+        }
+        if len > 0 {
+            emu.symbolize_range(string_addr, len, &format!("argv{index}"));
+        }
+    }
+    Ok(())
+}
+
+fn windows_command_line(path: &str, args: &[String]) -> String {
+    let quote = |arg: &str| {
+        if arg.is_empty() || arg.contains([' ', '\t', '"']) {
+            format!("\"{}\"", arg.replace('"', "\\\""))
+        } else {
+            arg.to_string()
+        }
+    };
+    std::iter::once(path)
+        .chain(args.iter().map(String::as_str))
+        .map(quote)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     // Offline SRD diff: no guest execution required.
     if let Some(paths) = &args.srd_diff {
@@ -1216,6 +1309,23 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     let binary_path = args.binary.as_ref().ok_or_else(|| {
         anyhow::anyhow!("sandbox requires BINARY (or use --srd-diff LEFT RIGHT for offline SRD)")
     })?;
+    let stdin_bytes = if let Some(path) = &args.stdin_file {
+        if path == std::path::Path::new("-") {
+            let mut bytes = Vec::new();
+            io::Read::read_to_end(&mut io::stdin(), &mut bytes)
+                .context("read binary stdin from this process")?;
+            Some(bytes)
+        } else {
+            Some(
+                fs::read(path)
+                    .with_context(|| format!("read sandbox stdin file {}", path.display()))?,
+            )
+        }
+    } else {
+        args.stdin_mock
+            .as_ref()
+            .map(|text| text.as_bytes().to_vec())
+    };
 
     // A loader or library directory that is not there would quietly fall back
     // to emulated imports, and the run would not be the one asked for.
@@ -1248,8 +1358,11 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
 
     let mut logging_options =
         fission_core::logging::LoggingOptions::from_config(&fission_core::CONFIG.logging);
-    logging_options.level = "debug".to_string(); // Force debug for sandbox
-    logging_options.include_span_events = true;
+    // Keep sandbox stderr quiet by default so `--json` / `--contract` and
+    // plain runs are not buried in loader/emulator DEBUG/INFO trace lines;
+    // `RUST_LOG=debug` still overrides this default.
+    logging_options.level = "warn".to_string();
+    logging_options.include_span_events = false;
     fission_core::logging::init_with_options(logging_options);
 
     tracing::info!("Starting sandbox for {}", binary_path.display());
@@ -1265,9 +1378,22 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     let mut pe_image = None;
     match binary.format.as_str() {
         "PE" => {
-            pe_image = Some(fission_emulator::os::windows::loader::load_pe(
-                &mut state, &binary,
-            )?);
+            if args.args.is_empty() {
+                pe_image = Some(fission_emulator::os::windows::loader::load_pe(
+                    &mut state, &binary,
+                )?);
+            } else {
+                let pe_args = fission_emulator::os::windows::PeProcessArgs {
+                    command_line: windows_command_line(
+                        &binary_path.display().to_string(),
+                        &args.args,
+                    ),
+                    ..Default::default()
+                };
+                pe_image = Some(fission_emulator::os::windows::loader::load_pe_with_args(
+                    &mut state, &binary, &pe_args,
+                )?);
+            }
         }
         "ELF" | "ELF64" => {
             // argv[0] mirrors what a real `execve` gives the guest when
@@ -1326,7 +1452,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         fmt => anyhow::bail!("Unsupported binary format for sandbox: {}", fmt),
     };
 
-    let trace_stdin = args.stdin_mock.clone();
+    let trace_stdin = stdin_bytes.clone();
 
     // Create Emulator and Run
     let mut emu = fission_emulator::core::Emulator::new(state, binary, sleigh, arch, os)?
@@ -1339,10 +1465,12 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         // person is at it. Piped or backgrounded, an open stdin that never
         // closes would block the run forever on the first REPL prompt.
         .with_host_stdin(
-            args.stdin_mock.is_none() && std::io::IsTerminal::is_terminal(&std::io::stdin()),
+            stdin_bytes.is_none() && std::io::IsTerminal::is_terminal(&std::io::stdin()),
         )
-        .with_stdin_mock(args.stdin_mock)
         .with_ttd(args.ttd_record.unwrap_or(0));
+    if let Some(bytes) = &stdin_bytes {
+        emu.seed_stdin(bytes);
+    }
     // Protocol stdout is one JSON document. The guest bytes remain in VFS
     // and are attached to the typed report; text mode keeps console echo.
     emu.set_host_stdout_echo(!args.json);
@@ -1353,6 +1481,16 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     }
     if let Some(info) = pe_image {
         emu.apply_windows_image(info)?;
+    }
+
+    if args.sym_explore {
+        if args.sym_argv {
+            symbolize_argv(&mut emu)?;
+        }
+        for &(addr, size) in &args.sym_ranges {
+            let marked = emu.symbolize_range(addr, size, "sym");
+            tracing::info!("Marked {marked} bytes symbolic at 0x{addr:x}");
+        }
     }
 
     // Setup Ctrl+C handler
@@ -1382,8 +1520,12 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     if args.coverage {
         emu.add_observer(Box::new(fission_emulator::observe::Coverage::new()));
     }
-    if args.taint {
+    let taint_enabled = args.taint || !args.taint_ranges.is_empty();
+    if taint_enabled {
         emu.set_shadow_mode(fission_emulator::observe::ShadowMode::Taint);
+    }
+    for &(addr, size) in &args.taint_ranges {
+        emu.taint_range(addr, size as u64, format!("cli:0x{addr:x}:{size}"));
     }
     if args.indirect_trace_out.is_some() {
         emu.add_observer(Box::new(
@@ -1396,11 +1538,12 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     let mut symbolic_report = None;
     if args.sym_explore {
         let mut sym_runner =
-            fission_emulator::sym::SymbolicExecutor::new(emu).with_max_steps(args.sym_max_steps);
+            fission_sym::SymbolicExecutor::new(emu).with_max_steps(args.sym_max_steps);
         if let Some(target) = args.find {
-            sym_runner.use_technique(Box::new(
-                fission_emulator::sym::exploration::DirectedSearch::new(target, args.avoid.clone()),
-            ));
+            sym_runner.use_technique(Box::new(fission_sym::exploration::DirectedSearch::new(
+                target,
+                args.avoid.clone(),
+            )));
         }
         sym_runner.explore()?;
         symbolic_report = Some(sym_runner.report(SYMBOLIC_REPORT_STATE_CAP));
@@ -1412,7 +1555,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         if let Some(path) = &args.indirect_trace_out {
             let inputs = fission_analysis_kernel::record::inputs_digest(
                 &args.args,
-                trace_stdin.as_deref().map(str::as_bytes),
+                trace_stdin.as_deref(),
                 args.max_inst,
             );
             let error = outcome.as_ref().err().map(|error| format!("{error:#}"));
@@ -1508,7 +1651,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         Some(log) => report.with_behavior(log, coverage),
         None => report,
     };
-    let report = if args.taint {
+    let report = if taint_enabled {
         report.with_taint(&emu.taint)
     } else {
         report
@@ -1662,12 +1805,14 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     })? {
         load::Loaded::Program(program) => *program,
         load::Loaded::ArchiveListing {
+            container,
             members,
             universal,
             size,
         } => {
             return Ok(print_archive_info(
                 &cli.binary,
+                container,
                 &members,
                 &universal,
                 size,
@@ -1787,6 +1932,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
             &binary,
             cli.json,
             cli.include_nonuser_functions,
+            cli.list_facts,
         )?);
     }
 
@@ -1842,6 +1988,25 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         )?);
     }
 
+    // `disasm --name`: the name stands for one entry address, found the same
+    // way `decomp --name` finds it. The result fills the address fields, so the
+    // two branches below run unchanged and return before the `decomp --name`
+    // branch further down can see `function_name`.
+    let disasm_by_name;
+    let cli = match cli.function_name.as_deref() {
+        Some(name) if cli.disasm_by_name => {
+            let address = function_select::select_function_address_by_name(&binary, name)
+                .map_err(crate::cli::contract::FunctionSelectorError)?;
+            disasm_by_name = OneShotArgs {
+                disasm: (!cli.disasm_whole_function).then_some(address),
+                disasm_function: cli.disasm_whole_function.then_some(address),
+                ..cli.clone()
+            };
+            &disasm_by_name
+        }
+        _ => cli,
+    };
+
     if let Some(addr) = cli.disasm {
         return Ok(disassemble(
             &binary,
@@ -1863,6 +2028,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
             cli.raw_pcode_max_bytes,
             cli.raw_pcode_instruction_limit,
             cli.raw_pcode_continue_past_indirect,
+            cli.raw_pcode_optimize,
             cli.json,
         )?);
     }
@@ -2220,6 +2386,7 @@ mod verify_fields_tests {
                     sections: Vec::new(),
                     limit: 10,
                     with_xrefs: false,
+                    crypto: false,
                 }),
                 ..base.clone()
             },
@@ -2270,7 +2437,10 @@ mod verify_fields_tests {
                 ..base.clone()
             },
             super::OneShotArgs {
-                lookup: Some(super::LookupQuery::Whatis { address: 0x1000 }),
+                lookup: Some(super::LookupQuery::Whatis {
+                    address: 0x1000,
+                    facts: false,
+                }),
                 ..base.clone()
             },
             super::OneShotArgs {
@@ -2292,6 +2462,7 @@ mod verify_fields_tests {
                     sections: Vec::new(),
                     limit: 10,
                     with_xrefs: true,
+                    crypto: false,
                 }),
                 ..base.clone()
             },
@@ -2394,13 +2565,13 @@ mod disasm_discovery_tests {
     fn only_a_language_with_a_low_bit_code_mode_needs_discovery_for_disasm() {
         use super::disasm_needs_function_discovery;
         assert!(disasm_needs_function_discovery(&fixture(
-            "fission-loader/testdata/arm_mixed_mode_stripped.elf"
+            "fission-loader/fixtures/arm_mixed_mode_stripped.elf"
         )));
         assert!(!disasm_needs_function_discovery(&fixture(
-            "fission-causal/testdata/x64_password.elf"
+            "fission-causal/fixtures/x64_password.elf"
         )));
         assert!(!disasm_needs_function_discovery(&fixture(
-            "fission-causal/testdata/a64_password.elf"
+            "fission-causal/fixtures/a64_password.elf"
         )));
     }
 
@@ -2409,7 +2580,7 @@ mod disasm_discovery_tests {
     /// discovery `disasm` would decode it as ARM.
     #[test]
     fn discovery_decides_the_thumb_context_of_a_stripped_interworking_function() {
-        let mut binary = fixture("fission-loader/testdata/arm_mixed_mode_stripped.elf");
+        let mut binary = fixture("fission-loader/fixtures/arm_mixed_mode_stripped.elf");
         let frontend = fission_sleigh::runtime::RuntimeSleighFrontend::new_for_load_spec(
             binary.load_spec().expect("load spec"),
         )

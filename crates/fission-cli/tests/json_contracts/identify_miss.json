@@ -1,7 +1,7 @@
 {
   "command": [
     "identify",
-    "crates/fission-dir/testdata/ground_truth_fixture.elf",
+    "crates/fission-dir/fixtures/ground_truth_fixture.elf",
     "--function",
     "0x201510",
     "--json",

@@ -1,4 +1,6 @@
-use fission_loader::loader::{DataBuffer, FunctionCandidateInfo, LoadedBinaryBuilder, SectionInfo};
+use fission_loader::loader::{
+    DataBuffer, FunctionCandidateInfo, FunctionInfo, LoadedBinaryBuilder, SectionInfo,
+};
 use fission_sleigh::runtime::{DecodedInstruction, DecodedReference, RuntimeSleighFrontend};
 use std::sync::{Mutex, OnceLock};
 
@@ -174,7 +176,7 @@ fn discovery_candidate_targets_exclude_jump_only() {
 #[test]
 fn discover_accepts_call_target_inside_executable_when_not_known() {
     let binary = pe64_executable_shell();
-    assert!(binary.function_addr_index.get(&SAMPLE_RIP_TARGET).is_none());
+    assert!(!binary.function_addr_index.contains_key(&SAMPLE_RIP_TARGET));
 
     let mut calls = Vec::new();
     let mut jumps = Vec::new();
@@ -767,7 +769,7 @@ fn walk_function_boundaries_terminates_on_noreturn_call() {
 
 fn arm_mixed_mode_fixture(name: &str) -> fission_loader::LoadedBinary {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-loader/testdata")
+        .join("../fission-loader/fixtures")
         .join(name);
     fission_loader::LoadedBinary::from_file(&path).expect("load mixed ARM/Thumb fixture")
 }
@@ -1014,13 +1016,13 @@ fn the_executable_sweep_finds_the_same_targets_at_every_rayon_pool_size() {
         .collect();
     let binary = LoadedBinaryBuilder::new("thumb-sweep.bin".to_string(), DataBuffer::Heap(bytes))
         .format("ELF")
-        .entry_point(TEXT | 1) // the ABI's Thumb bit: a Thumb image
-        .arch_spec("ARM:LE:32:v8")
+        .entry_point(TEXT | 1) // Thumb entry in an explicit M-profile image
+        .arch_spec("ARM:LE:32:v8-m")
         .architecture(ArchitectureDescriptor {
             processor: "ARM".to_string(),
             endian: "little".to_string(),
             bitness: 32,
-            variant: "v8".to_string(),
+            variant: "v8-m".to_string(),
             abi: None,
             raw_machine: "EM_ARM".to_string(),
         })
@@ -1256,7 +1258,7 @@ fn a_swept_run_gives_back_each_instruction_it_packed_and_only_from_its_own_bytes
 fn function_discovery_decodes_each_instruction_about_once() {
     let _guard = sleigh_runtime_discovery_lock();
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-loader/testdata/go_hello_linux_amd64.elf");
+        .join("../fission-loader/fixtures/go_hello_linux_amd64.elf");
     let mut binary = fission_loader::LoadedBinary::from_file(&path).unwrap();
     let report = super::discover_functions_with_runtime(&mut binary);
     let swept = report.decoded_instruction_count;
@@ -1423,13 +1425,14 @@ fn a_jump_through_a_slot_without_an_import_relocation_is_not_an_import_thunk() {
     assert_eq!(import_thunk_slot_at(&binary, 0x10030), None);
 }
 
-/// An odd entry point makes the whole image decode as Thumb, but the PLT is
-/// ARM code that a Thumb `blx` enters. The stub is still found, in ARM mode.
+/// An odd entry point carries Thumb evidence, but the PLT can contain ARM
+/// code that a Thumb `blx` enters. The stub is still found in ARM mode.
 #[test]
 fn an_arm_plt_stub_in_a_thumb_image_is_found_in_arm_mode() {
     let _guard = sleigh_runtime_discovery_lock();
     let binary = arm_plt_shell(0x10001);
-    assert!(binary.executes_thumb());
+    assert!(!binary.executes_thumb());
+    assert!(binary.holds_low_bit_mode_code());
     assert_eq!(import_thunk_slot_at(&binary, 0x10000), Some(0x1100c));
     assert_eq!(import_thunk_slot_at(&binary, 0x10010), None);
 }
@@ -1493,7 +1496,7 @@ fn an_x86_64_jump_through_a_slot_after_setting_an_argument_is_not_a_thunk() {
     assert_eq!(import_thunk_slot_at(&binary, 0x401150), None);
 }
 
-/// `fission-loader/testdata/arm_dyn_plt.c`, built ARM and Thumb. Every stub a
+/// `fission-loader/fixtures/arm_dyn_plt.c`, built ARM and Thumb. Every stub a
 /// call or tail call enters is named after the import its slot's
 /// `R_ARM_JUMP_SLOT` binds, at the stub's own address. Addresses and names
 /// are `llvm-objdump -d`'s `<name@plt>` labels on the call instructions.
@@ -1836,5 +1839,139 @@ fn the_executable_sweep_resyncs_on_the_a32_grain_past_a_literal_pool() {
     assert!(
         misaligned.is_empty(),
         "misaligned jump targets {misaligned:x?}"
+    );
+}
+
+#[test]
+fn discover_functions_names_main_from_libc_start_main_and_skips_interior_pattern_hits() {
+    use fission_loader::loader::types::ArchitectureDescriptor;
+
+    const BASE: u64 = 0x100_0000;
+    const TEXT: u64 = 0x100_14e0;
+    const GOT_SLOT: u64 = 0x100_27a0;
+    // _start at 0x10014e0:
+    //   10014e0: 48 8d 3d 0b 00 00 00   lea rdi, [rip + 0xb] -> 0x10014f2 (main)
+    //   10014e7: ff 15 b3 12 00 00      call qword ptr [rip + 0x12b3] -> 0x10027a0
+    //   10014ed: f4                     hlt
+    //   10014ee..0x10014f2: cc cc cc cc
+    // main at 0x10014f2:
+    //   10014f2: 55                     push rbp
+    //   10014f3: 48 89 e5               mov rbp, rsp
+    //   10014f6: 31 c0                  xor eax, eax
+    //   10014f8: 5d                     pop rbp
+    //   10014f9: c3                     ret
+    // helper at 0x10014fa (with interior callee-saved prologue bytes matching XML patterns):
+    //   10014fa: 55                     push rbp
+    //   10014fb: 48 89 e5               mov rbp, rsp
+    //   10014fe: 41 57                  push r15
+    //   1001500: 41 56                  push r14
+    //   1001502: 41 55                  push r13
+    //   1001504: 41 54                  push r12
+    //   1001506: 53                     push rbx
+    //   1001507: 5b                     pop rbx
+    //   1001508: 41 5c                  pop r12
+    //   100150a: 41 5d                  pop r13
+    //   100150c: 41 5e                  pop r14
+    //   100150e: 41 5f                  pop r15
+    //   1001510: 5d                     pop rbp
+    //   1001511: c3                     ret
+    let text_bytes: Vec<u8> = vec![
+        0x48, 0x8d, 0x3d, 0x0b, 0x00, 0x00, 0x00, // lea rdi, [rip + 0xb]
+        0xff, 0x15, 0xb3, 0x12, 0x00, 0x00, // call [rip + 0x12b3]
+        0xf4, // hlt
+        0xcc, 0xcc, 0xcc, 0xcc, // padding
+        0x55, 0x48, 0x89, 0xe5, 0x31, 0xc0, 0x5d, 0xc3, // main @ 0x10014f2
+        0x55, 0x48, 0x89, 0xe5, // helper @ 0x10014fa
+        0x41, 0x57, // 0x10014fe (interior push r15)
+        0x41, 0x56, // 0x1001500 (interior push r14)
+        0x41, 0x55, // 0x1001502 (interior push r13)
+        0x41, 0x54, // 0x1001504 (interior push r12)
+        0x53, 0x5b, 0x41, 0x5c, 0x41, 0x5d, 0x41, 0x5e, 0x41, 0x5f, 0x5d, 0xc3,
+    ];
+    let text_len = text_bytes.len() as u64;
+    let mut iat_symbols = std::collections::HashMap::new();
+    iat_symbols.insert(GOT_SLOT, "__libc_start_main@GLIBC_2.34".to_string());
+
+    let mut binary = LoadedBinaryBuilder::new(
+        "stripped_libc_start.elf".to_string(),
+        DataBuffer::Heap(text_bytes),
+    )
+    .format("ELF64")
+    .load_spec(fission_core::architecture::BinaryLoadSpec::new(
+        "ELF64",
+        BASE,
+        "x86:LE:64:default",
+        "gcc",
+        "unit-test",
+    ))
+    .image_base(BASE)
+    .entry_point(TEXT)
+    .architecture(ArchitectureDescriptor {
+        processor: "x86".to_string(),
+        endian: "little".to_string(),
+        bitness: 64,
+        variant: "default".to_string(),
+        abi: None,
+        raw_machine: "EM_X86_64".to_string(),
+    })
+    .is_64bit(true)
+    .add_section(SectionInfo {
+        name: ".text".to_string(),
+        virtual_address: TEXT,
+        virtual_size: text_len,
+        file_offset: 0,
+        file_size: text_len,
+        is_executable: true,
+        is_readable: true,
+        is_writable: false,
+    })
+    .add_iat_symbols(iat_symbols)
+    .add_function(FunctionInfo {
+        name: "_start".to_string(),
+        address: TEXT,
+        size: 0x12,
+        origin: Some("elf-entry".to_string()),
+        ..Default::default()
+    })
+    .build()
+    .expect("stripped ELF image");
+
+    let _guard = sleigh_runtime_discovery_lock();
+    discover_functions_with_runtime(&mut binary);
+
+    let main_fn = binary
+        .functions
+        .iter()
+        .find(|f| f.name == "main")
+        .expect("main recovered from __libc_start_main");
+    assert_eq!(main_fn.address, 0x100_14f2);
+
+    for interior in [0x100_14fe, 0x100_1500, 0x100_1502, 0x100_1504] {
+        assert!(
+            binary.function_at(interior).is_none(),
+            "unexpected bogus interior function at {interior:#x}: {:?}",
+            binary.functions
+        );
+    }
+}
+
+/// `main` of `arm_dyn_plt.c` in the Thumb build starts at 0x710, right after
+/// `copy_and_print`'s `blx __stack_chk_fail`, a `nop` and a 12-byte literal
+/// pool: no instruction boundary the plausibility check recognises comes
+/// before it. A pattern hit there is a real function, so the walk of the
+/// function before it must not swallow it.
+#[test]
+fn a_pattern_hit_after_a_no_return_call_and_a_literal_pool_is_kept() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let mut binary = arm_mixed_mode_fixture("arm_dyn_plt_thumb.elf");
+    discover_functions_with_runtime(&mut binary);
+    assert!(
+        binary.function_at(0x710).is_some(),
+        "main at 0x710 was dropped: {:x?}",
+        binary
+            .functions
+            .iter()
+            .map(|f| (f.address, f.name.as_str()))
+            .collect::<Vec<_>>()
     );
 }

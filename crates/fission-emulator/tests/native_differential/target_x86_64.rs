@@ -25,6 +25,7 @@ pub static ISA: Isa = Isa {
         "XMM11", "XMM12", "XMM13", "XMM14", "XMM15",
     ],
     control: ("MXCSR", 0x1F80),
+    status: None,
     ignored_gprs: 0,
 };
 
@@ -1173,6 +1174,8 @@ fn has_prefix(bytes: &[u8], prefix: u8) -> bool {
 #[cfg(target_arch = "x86_64")]
 fn extra() -> Vec<(&'static str, u64)> {
     let (cs, ss, ds, es): (u16, u16, u16, u16);
+    // SAFETY: `mov r16, sreg` reads a segment selector into a register. It is permitted at CPL 3,
+    // writes no memory and no flags, and the outputs are plain integers.
     unsafe {
         std::arch::asm!("mov {0:x}, cs", out(reg) cs);
         std::arch::asm!("mov {0:x}, ss", out(reg) ss);

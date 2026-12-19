@@ -6,19 +6,19 @@
 //! each remaining byte with zero where that keeps the crash. Every candidate
 //! is executed in the emulator; nothing is assumed.
 
-use crate::harness::{CrashSignature, ExecStatus, Harness};
+use crate::harness::{CrashSignature, ExecStatus, FuzzTarget};
 use anyhow::Result;
 
 /// Returns the minimized input and the executions spent.
-pub fn minimize(
-    harness: &mut Harness,
+pub fn minimize<T: FuzzTarget>(
+    harness: &mut T,
     input: &[u8],
     signature: &CrashSignature,
     budget: u64,
 ) -> Result<(Vec<u8>, u64)> {
     let mut spent = 0u64;
     let mut current = input.to_vec();
-    let crashes = |harness: &mut Harness, candidate: &[u8], spent: &mut u64| -> Result<bool> {
+    let crashes = |harness: &mut T, candidate: &[u8], spent: &mut u64| -> Result<bool> {
         *spent += 1;
         Ok(matches!(harness.exec(candidate)?, ExecStatus::Crash(s) if s == *signature))
     };

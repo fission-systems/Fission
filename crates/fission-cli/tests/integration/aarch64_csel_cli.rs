@@ -10,7 +10,7 @@ use std::process::Command;
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-sleigh/testdata/a64_csel_select.so"
+    "/../fission-sleigh/fixtures/a64_csel_select.so"
 );
 
 fn cli(args: &[&str]) -> Vec<u8> {
@@ -66,5 +66,17 @@ fn a_select_agrees_with_the_machine_code_and_calls_nothing() {
         assert_eq!(ground_truth["denominators"]["checked_runs"], checked);
         assert_eq!(ground_truth["denominators"]["agreed_runs"], checked);
         assert_eq!(ground_truth["denominators"]["diverged_runs"], 0);
+        if matches!(name, "sel_zero" | "sel_two" | "sel_inc" | "sel_cst") {
+            assert_eq!(
+                verdict["tiers"]["concrete"]["category"], "equivalent",
+                "{name}: {}",
+                verdict["tiers"]["concrete"]
+            );
+            assert_ne!(
+                verdict["tiers"]["symbolic"]["category"], "diverged",
+                "{name}: {}",
+                verdict["tiers"]["symbolic"]
+            );
+        }
     }
 }

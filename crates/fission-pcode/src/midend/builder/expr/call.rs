@@ -17,8 +17,7 @@ fn callother_index(input: &Varnode) -> Option<u64> {
 fn packed_fp_result_type(language: Option<&str>, name: &str, op: &PcodeOp) -> Option<NirType> {
     use fission_midend_core::vector::{LaneType, VectorType};
 
-    if !language.is_some_and(|id| id.starts_with("x86:LE:"))
-        || op.opcode != PcodeOpcode::CallOther
+    if !language.is_some_and(|id| id.starts_with("x86:LE:")) || op.opcode != PcodeOpcode::CallOther
     {
         return None;
     }
@@ -344,10 +343,52 @@ impl<'a> PreviewBuilder<'a> {
                 .map(|input| self.lower_varnode(input, visiting))
                 .collect::<Result<Vec<_>, _>>()?
         };
+        if matches!(target.as_str(), "NEON_fpmuladd" | "NEON_fpmulsub")
+            && args.len() == 3
+            && let Some(out) = op.output.as_ref()
+            && matches!(out.size, 2 | 4 | 8)
+        {
+            let mut it = args.into_iter();
+            let a = it.next().unwrap();
+            let b = it.next().unwrap();
+            let c = it.next().unwrap();
+            let (a, b, c) = if op.inputs.len() == 4 {
+                (
+                    super::op_lowering::coerce_float_const_operand(a, &op.inputs[1]),
+                    super::op_lowering::coerce_float_const_operand(b, &op.inputs[2]),
+                    super::op_lowering::coerce_float_const_operand(c, &op.inputs[3]),
+                )
+            } else {
+                (a, b, c)
+            };
+            self.note_operand_metatypes(PcodeOpcode::FloatAdd, &[&a, &b, &c]);
+            let ty = crate::midend::support::float_type_from_size(out.size);
+            let outer_op = if target == "NEON_fpmulsub" {
+                PreHirBinaryOp::Sub
+            } else {
+                PreHirBinaryOp::Add
+            };
+            let prod = PreHirExpr::Binary {
+                op: PreHirBinaryOp::Mul,
+                lhs: Box::new(b),
+                rhs: Box::new(c),
+                ty: ty.clone(),
+            };
+            return Ok(PreHirExpr::Binary {
+                op: outer_op,
+                lhs: Box::new(a),
+                rhs: Box::new(prod),
+                ty,
+            });
+        }
         let ty = self
             .packed_callother_result_type(op)
             .filter(|_| args.len() == 2)
-            .or_else(|| op.output.as_ref().map(|out| type_from_size(out.size, false)))
+            .or_else(|| {
+                op.output
+                    .as_ref()
+                    .map(|out| type_from_size(out.size, false))
+            })
             .unwrap_or(NirType::Unknown);
         Ok(PreHirExpr::Call {
             origin: None,
@@ -392,7 +433,6 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 }
-
 
 #[cfg(test)]
 mod packed_fp_tests {
@@ -481,5 +521,4 @@ mod packed_fp_tests {
             builder.ensure_temp_binding_for_output(&op, op.output.as_ref().unwrap(), false);
         assert_eq!(binding.ty, expected);
     }
-
 }

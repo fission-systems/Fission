@@ -35,6 +35,13 @@ impl BatchSelectionAccounting {
 #[derive(Debug)]
 pub(crate) struct BatchFunctionSelection {
     pub(crate) functions: Vec<FunctionInfo>,
+    /// The address each function was requested at, aligned with `functions`.
+    /// `Some` for addresses the caller named (`--addr`, `--addresses-file`);
+    /// `None` for selection by discovery (`--all`) or internal selections.
+    /// The requested address can differ from `FunctionInfo::address`, for
+    /// example an ARM Thumb request carrying its low mode bit or an address
+    /// inside the function rather than at its entry.
+    pub(crate) requested_addresses: Vec<Option<u64>>,
     pub(crate) accounting: BatchSelectionAccounting,
     /// Addresses the caller named (`--addr`, `--addresses-file`) that lie
     /// outside every executable section, in request order. They are still
@@ -189,8 +196,10 @@ pub(crate) fn select_batch_functions(
     }
     accounting.functions_selected_total = selected.len();
 
+    let requested_addresses = vec![None; selected.len()];
     BatchFunctionSelection {
         functions: selected,
+        requested_addresses,
         accounting,
         non_executable: Vec::new(),
     }
@@ -300,7 +309,10 @@ pub(crate) fn select_requested_functions_from_addresses_file(
     binary: &LoadedBinary,
     address_file: &Path,
 ) -> io::Result<Vec<(u64, FunctionInfo)>> {
-    let contents = fs::read_to_string(address_file)?;
+    // Marked at the source so every caller (decomp, verify, inventory)
+    // classifies a missing list as `input_not_found`.
+    let contents =
+        fs::read_to_string(address_file).map_err(crate::cli::contract::mark_input_read_io_error)?;
     let canonical = canonical_functions_sorted(binary);
     let mut selected = Vec::new();
     for (line_number, line) in contents.lines().enumerate() {
@@ -348,8 +360,10 @@ pub(crate) fn select_explicit_functions(
     include_nonuser_functions: bool,
 ) -> BatchFunctionSelection {
     let accounting = BatchSelectionAccounting::exact(functions.len(), include_nonuser_functions);
+    let requested_addresses = vec![None; functions.len()];
     BatchFunctionSelection {
         functions,
+        requested_addresses,
         accounting,
         non_executable: Vec::new(),
     }

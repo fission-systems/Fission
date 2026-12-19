@@ -116,9 +116,7 @@ fn frexp(emu: &mut Emulator) -> Result<()> {
     let exp_at = emu.read_arg(1).unwrap_or(0);
     let (mantissa, exponent) = frexp_parts(x);
     if exp_at != 0 {
-        let space = emu.state.ram_space();
-        emu.state
-            .write_space(space, exp_at, &exponent.to_le_bytes())?;
+        emu.hle_write(exp_at, &exponent.to_le_bytes())?;
     }
     return_double(emu, mantissa)
 }
@@ -151,9 +149,7 @@ fn strtod(emu: &mut Emulator) -> Result<()> {
     if end_at != 0 {
         let ptr_size = u64::from(emu.arch.pointer_size);
         let end = text_at.wrapping_add(consumed as u64);
-        let space = emu.state.ram_space();
-        emu.state
-            .write_space(space, end_at, &end.to_le_bytes()[..ptr_size as usize])?;
+        emu.hle_write(end_at, &end.to_le_bytes()[..ptr_size as usize])?;
     }
     return_double(emu, value)
 }
@@ -205,15 +201,21 @@ pub fn parse_c_double(text: &[u8]) -> (f64, usize) {
         let mut mantissa = 0f64;
         let mut digits = 0;
         let mut exponent = 0i32;
-        while cursor < text.len() && text[cursor].is_ascii_hexdigit() {
-            mantissa = mantissa * 16.0 + (text[cursor] as char).to_digit(16).unwrap() as f64;
+        while cursor < text.len() {
+            let Some(digit) = (text[cursor] as char).to_digit(16) else {
+                break;
+            };
+            mantissa = mantissa * 16.0 + digit as f64;
             cursor += 1;
             digits += 1;
         }
         if cursor < text.len() && text[cursor] == b'.' {
             cursor += 1;
-            while cursor < text.len() && text[cursor].is_ascii_hexdigit() {
-                mantissa = mantissa * 16.0 + (text[cursor] as char).to_digit(16).unwrap() as f64;
+            while cursor < text.len() {
+                let Some(digit) = (text[cursor] as char).to_digit(16) else {
+                    break;
+                };
+                mantissa = mantissa * 16.0 + digit as f64;
                 exponent -= 4;
                 cursor += 1;
                 digits += 1;

@@ -128,6 +128,18 @@ impl BvTheorySolver {
                 crate::ast::Sort::BitVector(width) | crate::ast::Sort::Float(width) => width,
                 crate::ast::Sort::Array { .. } => continue,
             };
+            if matches!(expr, SymExpr::Var { sort: crate::ast::Sort::BitVector(w), .. }
+                if (65..=crate::ast::MAX_BITVECTOR_WIDTH).contains(w))
+                || matches!(
+                    expr,
+                    SymExpr::Var {
+                        sort: crate::ast::Sort::Float(80 | 128),
+                        ..
+                    }
+                )
+            {
+                continue; // Extracted losslessly by extract_wide_model.
+            }
             if width_bits == 0 || width_bits > 64 {
                 self.aig.note_unsupported(format!(
                     "cannot extract a {width_bits}-bit value into the u64 model"
@@ -182,6 +194,48 @@ impl BvTheorySolver {
         extracted
     }
 
+    /// Full-width registered bitvector variables, separate from the legacy u64 model.
+    pub fn extract_wide_model(
+        &mut self,
+        sat: &SatSolver,
+        nodes: &HashMap<SymNodeId, SymExpr>,
+    ) -> HashMap<SymNodeId, crate::solver::WideModelValue> {
+        let mut entries = HashMap::new();
+        for (&id, expr) in nodes {
+            let SymExpr::Var {
+                id: ast_id,
+                sort: crate::ast::Sort::BitVector(width) | crate::ast::Sort::Float(width),
+                ..
+            } = expr
+            else {
+                continue;
+            };
+            if !(65..=crate::ast::MAX_BITVECTOR_WIDTH).contains(width)
+                || matches!(expr, SymExpr::Var { sort: crate::ast::Sort::Float(w), .. } if !matches!(w, 80 | 128))
+            {
+                continue;
+            }
+            let (le_bytes, exact) = match self.aig.get_var_bits(*ast_id) {
+                Some(bits) if bits.len() == *width as usize => read_bit_bytes(&self.cnf, sat, bits),
+                Some(_) => {
+                    self.aig
+                        .note_unsupported("wide model bit width differs from sort".into());
+                    continue;
+                }
+                None => (vec![0; width.div_ceil(8) as usize], false),
+            };
+            entries.insert(
+                id,
+                crate::solver::WideModelValue {
+                    width_bits: *width,
+                    le_bytes,
+                    exact,
+                },
+            );
+        }
+        entries
+    }
+
     /// Given a satisfying assignment from the SAT solver, reconstructs the concrete
     /// values for all bitvector variables into `model`.
     pub fn extract_model(
@@ -216,13 +270,34 @@ impl BvTheorySolver {
                 return (0, false);
             }
         };
-        let bits = self.aig.lower_expr(expr);
+        // Model evaluation is read-only for the backend. Lower on a scratch
+        // copy, then evaluate the resulting AIG structurally from the SAT
+        // assignment: gates materialized after the SAT call have no CNF
+        // variable of their own, but their inputs do.
+        let mut scratch = self.aig.clone();
+        let bits = scratch.lower_expr(expr);
         if bits.len() != width as usize {
             self.aig
                 .note_unsupported("model bit width differs from scalar sort".into());
             return (0, false);
         }
-        read_bits_in_model(&self.cnf, sat, &bits, width)
+        let (bit_values, exact) = scratch.evaluate_literals_in_model(&self.cnf, sat, &bits);
+        let new_notes: Vec<String> = scratch
+            .unsupported()
+            .iter()
+            .filter(|message| !self.aig.unsupported().contains(message))
+            .cloned()
+            .collect();
+        for message in new_notes {
+            self.aig.note_unsupported(message);
+        }
+        let mut value = 0u64;
+        for (index, bit) in bit_values.iter().enumerate() {
+            if *bit {
+                value |= 1u64 << index;
+            }
+        }
+        (value & crate::ast::bitvector_mask(width), exact)
     }
 
     /// Returns a scalar payload. The caller must check `unsupported()` before
@@ -238,7 +313,27 @@ fn read_bits_in_model(
     bits: &[AigLit],
     width_bits: u32,
 ) -> (u64, bool) {
-    let mut value: u64 = 0;
+    let mut value = 0u64;
+    let exact = read_model_bits(cnf, sat, bits, |idx, bit| {
+        value |= u64::from(bit) << idx;
+    });
+    (value & crate::ast::bitvector_mask(width_bits), exact)
+}
+
+fn read_bit_bytes(cnf: &CnfBuilder, sat: &SatSolver, bits: &[AigLit]) -> (Vec<u8>, bool) {
+    let mut value = vec![0u8; bits.len().div_ceil(8)];
+    let exact = read_model_bits(cnf, sat, bits, |idx, bit| {
+        value[idx / 8] |= u8::from(bit) << (idx % 8);
+    });
+    (value, exact)
+}
+
+fn read_model_bits(
+    cnf: &CnfBuilder,
+    sat: &SatSolver,
+    bits: &[AigLit],
+    mut write_bit: impl FnMut(usize, bool),
+) -> bool {
     let mut all_assigned = true;
     for (bit_idx, aig_lit) in bits.iter().enumerate() {
         let aig_node_idx = aig_lit.index();
@@ -258,24 +353,13 @@ fn read_bits_in_model(
                 }
             }
         };
-        let bit_val = u64::from(if aig_lit.is_inverted() {
-            !raw_bit
-        } else {
-            raw_bit
-        });
-        value |= bit_val << bit_idx;
+        write_bit(bit_idx, raw_bit != aig_lit.is_inverted());
     }
-    let mask = if width_bits >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << width_bits) - 1
-    };
-    (value & mask, all_assigned)
+    all_assigned
 }
 
 impl Theory for BvTheorySolver {
     fn check(&mut self, _assignments: &[Lit]) -> TheoryStatus {
-        // Lazy bit2bool mapping and generating constraints
         TheoryStatus::Satisfied
     }
 }

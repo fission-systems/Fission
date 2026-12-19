@@ -77,7 +77,130 @@ impl<'a> PreviewBuilder<'a> {
         {
             return None;
         }
-        self.register_param_for_write(output)
+        // No earlier write in this block is not enough: the value the guarded
+        // write replaces is whatever reaches the block's entry. At a loop
+        // header or any other join that value is the merge's carrier, not the
+        // formal parameter; naming the guarded write after the parameter gives
+        // its two paths two variables, and a read after the skip sees the
+        // wrong one on the path that skipped the write. The guarded write
+        // instead takes the name of the value it replaces.
+        let reaching = self.register_value_reaching_block_entry(block_idx, output)?;
+        // Only a register that can carry a formal parameter was ever handed
+        // one here. Any other register keeps the later naming steps, such as
+        // the primary-return surface, exactly as before.
+        if !matches!(reaching, ReachingRegisterCarrier::Entry)
+            && !self
+                .register_namer()
+                .register_name_with_param_owned(output.offset, output.size)
+                .is_some_and(|(_, index)| index.is_some())
+        {
+            return None;
+        }
+        match reaching {
+            ReachingRegisterCarrier::Entry => self.register_param_for_write(output),
+            ReachingRegisterCarrier::Merge(merge_block) => self
+                .explicit_merge_bindings
+                .get(&(merge_block, VarnodeKey::from(output)))
+                .cloned()
+                .or_else(|| self.dominating_register_write_name(block_idx, op_idx, output)),
+            ReachingRegisterCarrier::DominatingWrite => {
+                self.dominating_register_write_name(block_idx, op_idx, output)
+            }
+        }
+    }
+
+    /// The materialized name of the nearest write of `output` that dominates
+    /// the op at `block_idx`/`op_idx`.
+    ///
+    /// A read is named after that write: every write reaching a merge is
+    /// emitted under one name, so whichever dominates the site carries it.
+    /// `None` until that write has been materialized, or when the nearest
+    /// write is of a different piece of the register.
+    fn dominating_register_write_name(
+        &mut self,
+        block_idx: usize,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> Option<String> {
+        let saved_site = self
+            .current_lowering_site
+            .replace(LoweringSite { block_idx, op_idx });
+        let dominating = self.lookup_dominating_def_site(output);
+        self.current_lowering_site = saved_site;
+        let (_, def_op) = dominating?;
+        let def_output = def_op.output.as_ref()?;
+        if VarnodeKey::from(def_output) != VarnodeKey::from(output) {
+            return None;
+        }
+        self.materialized_vns
+            .get(&MaterializedVarnodeKey::new(def_output, def_op))
+            .cloned()
+    }
+
+    /// Where the value of `output`'s register that reaches the entry of
+    /// `block_idx` comes from, or `None` when a partial or wider merge leaves
+    /// it unknown.
+    ///
+    /// Scalar SSA places a phi wherever writes of a storage merge, and its phi
+    /// placement is not pruned by liveness. So walking the dominator chain
+    /// from the block upward, the first block that merges the register or
+    /// the first strict dominator that writes it owns the reaching value;
+    /// with neither, the function's entry value reaches the block.
+    fn register_value_reaching_block_entry(
+        &self,
+        block_idx: usize,
+        output: &Varnode,
+    ) -> Option<ReachingRegisterCarrier> {
+        let output_end = output.offset.saturating_add(u64::from(output.size));
+        // `Some(true)`: a phi for exactly this storage; `Some(false)`: a phi
+        // that only overlaps it.
+        let merge_here = |block: usize| {
+            let phis = u32::try_from(block)
+                .ok()
+                .and_then(|block| self.scalar_ssa.phis.get(&block))?;
+            phis.iter()
+                .filter(|phi| {
+                    phi.storage.space_id == output.space_id
+                        && phi.storage.offset < output_end
+                        && output.offset
+                            < phi
+                                .storage
+                                .offset
+                                .saturating_add(u64::from(phi.storage.size))
+                })
+                .map(|phi| phi.storage.offset == output.offset && phi.storage.size == output.size)
+                .reduce(|exact, other| exact && other)
+        };
+        let mut block = block_idx;
+        loop {
+            match merge_here(block) {
+                Some(true) => return Some(ReachingRegisterCarrier::Merge(block)),
+                Some(false) => return None,
+                None => {}
+            }
+            match self.heritage_idom.get(block).copied().flatten() {
+                Some(parent) => {
+                    let writes_register = self.pcode.blocks.get(parent).is_some_and(|parent| {
+                        parent.ops.iter().any(|op| {
+                            op.output.as_ref().is_some_and(|written| {
+                                self.varnode_aliases_value(written, output)
+                                    || (written.space_id == output.space_id
+                                        && written.offset < output_end
+                                        && output.offset
+                                            < written
+                                                .offset
+                                                .saturating_add(u64::from(written.size)))
+                            })
+                        })
+                    });
+                    if writes_register {
+                        return Some(ReachingRegisterCarrier::DominatingWrite);
+                    }
+                    block = parent;
+                }
+                None => return (block == 0).then_some(ReachingRegisterCarrier::Entry),
+            }
+        }
     }
 
     /// The name of a call result that reaches a merge together with this
@@ -377,11 +500,33 @@ impl<'a> PreviewBuilder<'a> {
         false
     }
 
-    fn prove_same_block_register_join(
+    pub(super) fn prove_same_block_register_join(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         op_idx: usize,
         output: &Varnode,
+    ) -> Option<SameBlockRegisterJoinProof> {
+        self.prove_same_block_register_join_inner(block, op_idx, output, true)
+    }
+
+    /// The same proof, for a read that arrives before the default has a name
+    /// (a terminator is lowered ahead of its block's statements): the proof
+    /// then names the default's op and leaves `binding_name` empty.
+    pub(in crate::midend::builder) fn prove_same_block_register_join_unnamed(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> Option<SameBlockRegisterJoinProof> {
+        self.prove_same_block_register_join_inner(block, op_idx, output, false)
+    }
+
+    fn prove_same_block_register_join_inner(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+        require_name: bool,
     ) -> Option<SameBlockRegisterJoinProof> {
         if output.is_constant || !is_register_space_id(output.space_id) {
             return None;
@@ -426,15 +571,41 @@ impl<'a> PreviewBuilder<'a> {
         {
             return None;
         }
-        if Self::output_has_consumed_interval_before_redefinition(block, op_idx, output)
-            && !current_definition_reads_prior_value
-        {
+        // A write inside a cmov body is conditional: it is one half of a
+        // select with the reaching prior definition, whether or not its value
+        // is consumed and the register redefined later in the block (a chain
+        // of cmovs, or `cmov` then `dec`). The consumed-interval refusal is
+        // for independent rewrites, which a guarded write never is.
+        let consumed_then_redefined =
+            Self::output_has_consumed_interval_before_redefinition(block, op_idx, output)
+                && !current_definition_reads_prior_value;
+        let guarded_write = self.op_is_inside_same_block_forward_cmov_body(block, op_idx);
+        if consumed_then_redefined && !guarded_write {
             return None;
         }
+        // A guarded write that is consumed and then redefined is joined only
+        // with a prior of its own width: see below.
+        let require_same_width = consumed_then_redefined && guarded_write;
         let block_idx = self.lowering_block_index(block);
         let output_key = VarnodeKey::from(output);
         for prior_idx in (0..op_idx).rev() {
             let prior_op = &block.ops[prior_idx];
+            // An op that lists no output but defines registers its p-code
+            // never names ends the search: a call destroys the registers the
+            // ABI does not preserve, and a user-defined op (a syscall,
+            // `int 0x80`) leaves its result in the return register. Nothing
+            // before it is the default the guarded write selects against. A
+            // write that reads the register is not such a select: its p-code
+            // names the value it updates, and ending the search at an ISA-mode
+            // switch left ARM's `pc = load; setISAMode; pc &= ~1` with two
+            // names and `pc` undeclared.
+            if !current_definition_reads_prior_value
+                && prior_op.output.is_none()
+                && (prior_op.opcode == PcodeOpcode::CallOther
+                    || self.call_clobbers_register_varnode(output, prior_op))
+            {
+                return None;
+            }
             let Some(prior_out) = prior_op.output.as_ref() else {
                 continue;
             };
@@ -442,6 +613,22 @@ impl<'a> PreviewBuilder<'a> {
             if prior_key != output_key
                 && !Self::varnode_key_may_alias_output(&prior_key, &output_key)
                 && !self.varnode_aliases_value(prior_out, output)
+            {
+                continue;
+            }
+            // A guarded write is one half of a select with the value the
+            // register held before it. When the prior is wider than the write,
+            // one name stands for both only if nothing observes the bytes the
+            // write does not cover: a shared 64-bit variable written by a
+            // 32-bit guarded move would sign-extend (or truncate) where the
+            // machine zero-extends. A pure widening of the same storage
+            // (`rax = zext(eax)`) says nothing new about the written bytes and
+            // is skipped; any other prior of another width is a default only
+            // when no read before the register is fully redefined is wider
+            // than the write.
+            if require_same_width
+                && prior_out.size != output.size
+                && Self::is_widening_of_same_storage(prior_op, prior_out, output)
             {
                 continue;
             }
@@ -457,21 +644,148 @@ impl<'a> PreviewBuilder<'a> {
             // Cover positively proves the two definitions' live ranges
             // interfere, and keep searching further back for one that
             // doesn't.
-            if self.cover_proves_distinct_and_interfering(
-                block_idx, op_idx, output, prior_idx, prior_out,
-            ) {
+            //
+            // None of that applies to a guarded write. When the guard is
+            // false the register still holds its reaching definition,
+            // whatever that value was computed for, so the two meet at the
+            // join by construction. The cover reads the instruction-local
+            // branch as straight-line code and can call them interfering
+            // (`lea rdi,[r9-16]; cmovb rdi,r9`); skipping the reaching
+            // definition then lost the default, or picked an older one that
+            // does not reach.
+            if !guarded_write
+                && self.cover_proves_distinct_and_interfering(
+                    block_idx, op_idx, output, prior_idx, prior_out,
+                )
+            {
                 continue;
             }
-            let name = self
+            let name = match self
                 .materialized_vns
                 .get(&MaterializedVarnodeKey::new(prior_out, prior_op))
-                .cloned()?;
+                .cloned()
+            {
+                Some(name) => name,
+                None if !require_name => String::new(),
+                None => return None,
+            };
+            let mut widen_to_bytes = None;
+            if require_same_width {
+                // The width that matters is the one the variable is declared
+                // at as well as the writing varnode's: a 64-bit write into a
+                // 32-bit variable truncates it, and a 32-bit write into a
+                // 64-bit one extends it (sign-extends where the machine
+                // zero-extends).
+                let binding_width = match self.temps.get(&name).map(|binding| &binding.ty) {
+                    Some(NirType::Int { bits, .. }) => Some(bits / 8),
+                    _ => None,
+                };
+                if binding_width.is_some_and(|width| width < output.size)
+                    || prior_out.size < output.size
+                {
+                    return None;
+                }
+                let prior_width = binding_width.unwrap_or(0).max(prior_out.size);
+                if prior_width > output.size {
+                    // A wider default is the select's other half only when it
+                    // is a constant: the constant can be read at the guarded
+                    // write's width, and nothing may observe the bytes above
+                    // it. A computed wider value carries bits (and a type) the
+                    // narrow write does not, and sharing one variable with it
+                    // changed the type of unrelated later definitions.
+                    let constant_default = prior_op.opcode == PcodeOpcode::Copy
+                        && prior_op
+                            .inputs
+                            .first()
+                            .is_some_and(|input| input.is_constant);
+                    if !constant_default
+                        || prior_out.offset != output.offset
+                        || !self.guarded_write_observed_only_at_its_own_width(
+                            block,
+                            op_idx,
+                            output,
+                            prior_width,
+                        )
+                    {
+                        return None;
+                    }
+                    widen_to_bytes = Some(prior_width);
+                } else if prior_width != output.size {
+                    return None;
+                }
+            }
             return Some(SameBlockRegisterJoinProof {
                 binding_name: name,
                 prior_op_idx: prior_idx,
+                widen_to_bytes,
             });
         }
         None
+    }
+
+    /// Every read of the register after the guarded write at `op_idx` and
+    /// before an unconditional redefinition of the full prior width reads no
+    /// more than the `output.size` bytes the write covers, so the bytes above
+    /// them are never observed. A call, return or branch (an implicit reader),
+    /// or the end of the block without such a redefinition, answers `false`.
+    fn guarded_write_observed_only_at_its_own_width(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+        prior_size: u32,
+    ) -> bool {
+        let overlaps = |vn: &Varnode| {
+            !vn.is_constant
+                && vn.space_id == output.space_id
+                && vn.offset < output.offset + u64::from(prior_size)
+                && output.offset < vn.offset + u64::from(vn.size)
+        };
+        for (idx, op) in block.ops.iter().enumerate().skip(op_idx + 1) {
+            if matches!(
+                op.opcode,
+                PcodeOpcode::Call
+                    | PcodeOpcode::CallInd
+                    | PcodeOpcode::Return
+                    | PcodeOpcode::Branch
+                    | PcodeOpcode::BranchInd
+            ) {
+                return false;
+            }
+            if op.inputs.iter().any(|input| {
+                overlaps(input) && (input.offset != output.offset || input.size > output.size)
+            }) {
+                return false;
+            }
+            if let Some(written) = op.output.as_ref()
+                && overlaps(written)
+                && written.offset == output.offset
+                && written.size >= prior_size
+                && !self.op_is_inside_same_block_forward_cmov_body(block, idx)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `prior_out = zext/sext(input)` where `input` is the same register
+    /// storage as `output`: it widens the register without changing the bytes
+    /// `output` names.
+    fn is_widening_of_same_storage(
+        prior_op: &PcodeOp,
+        prior_out: &Varnode,
+        output: &Varnode,
+    ) -> bool {
+        matches!(prior_op.opcode, PcodeOpcode::IntZExt | PcodeOpcode::IntSExt)
+            && prior_out.size > output.size
+            && prior_out.offset == output.offset
+            && prior_op.inputs.first().is_some_and(|input| {
+                !input.is_constant
+                    && is_register_space_id(input.space_id)
+                    && input.offset == output.offset
+                    && input.size == output.size
+            })
     }
 
     /// The binding of the default half when `op_idx` is the guarded half of
@@ -703,4 +1017,14 @@ impl<'a> PreviewBuilder<'a> {
     fn type_is_scalar_live_register_merge(ty: &NirType) -> bool {
         matches!(ty, NirType::Bool | NirType::Int { .. })
     }
+}
+
+/// Where the value of a register that reaches a block's entry lives.
+enum ReachingRegisterCarrier {
+    /// The function's entry value, carried by the ABI parameter.
+    Entry,
+    /// The phi of the register at this block, carried by its merge binding.
+    Merge(usize),
+    /// A write in a strict dominator, with no merge in between.
+    DominatingWrite,
 }

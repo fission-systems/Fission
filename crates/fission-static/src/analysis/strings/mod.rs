@@ -39,47 +39,82 @@ pub fn extract_strings(data: &[u8], base_addr: u64, min_length: usize) -> Vec<Ex
     strings
 }
 
-/// Extract ASCII strings from binary data
+/// Extract single-byte-terminated text runs: printable ASCII, and well-formed
+/// UTF-8 sequences within them.
+///
+/// A run is not broken by a multi-byte character, so `utf8: 안녕 café` is one
+/// string rather than `utf8: ` and ` caf`. `min_length` counts characters.
+/// `length` stays the byte length, so addresses and spans are exact.
 fn extract_ascii_strings(data: &[u8], base_addr: u64, min_length: usize) -> Vec<ExtractedString> {
     let mut strings = Vec::new();
-    let mut current_string = Vec::new();
-    let mut start_offset = 0;
+    let mut start = 0usize;
+    let mut end = 0usize; // exclusive end of the current run, in bytes
+    let mut chars = 0usize;
+    let mut i = 0usize;
 
-    for (i, &byte) in data.iter().enumerate() {
-        if is_printable_ascii(byte) {
-            if current_string.is_empty() {
-                start_offset = i;
-            }
-            current_string.push(byte);
-        } else {
-            if current_string.len() >= min_length {
-                if let Ok(s) = String::from_utf8(current_string.clone()) {
-                    strings.push(ExtractedString {
-                        address: base_addr + start_offset as u64,
-                        content: s,
-                        string_type: StringType::Ascii,
-                        length: current_string.len(),
-                    });
-                }
-            }
-            current_string.clear();
-        }
-    }
-
-    // Check last string
-    if current_string.len() >= min_length {
-        if let Ok(s) = String::from_utf8(current_string) {
-            let len = s.len();
+    let flush = |start: usize, end: usize, chars: usize, strings: &mut Vec<ExtractedString>| {
+        if chars >= min_length
+            && end > start
+            && let Ok(text) = std::str::from_utf8(&data[start..end])
+        {
             strings.push(ExtractedString {
-                address: base_addr + start_offset as u64,
-                content: s,
+                address: base_addr + start as u64,
+                content: text.to_owned(),
                 string_type: StringType::Ascii,
-                length: len,
+                length: end - start,
             });
         }
-    }
+    };
 
+    while i < data.len() {
+        let width = if is_printable_ascii(data[i]) {
+            1
+        } else {
+            utf8_char_len(&data[i..])
+        };
+        if width == 0 {
+            flush(start, end, chars, &mut strings);
+            chars = 0;
+            i += 1;
+            continue;
+        }
+        if chars == 0 {
+            start = i;
+        }
+        chars += 1;
+        i += width;
+        end = i;
+    }
+    flush(start, end, chars, &mut strings);
     strings
+}
+
+/// Byte length of the well-formed, printable multi-byte UTF-8 character at the
+/// start of `bytes`, or 0. Controls (C0/C1), U+FFFD, noncharacters and
+/// surrogates are not text; overlong forms are rejected by `from_utf8`.
+fn utf8_char_len(bytes: &[u8]) -> usize {
+    let len = match bytes.first() {
+        Some(0xC2..=0xDF) => 2,
+        Some(0xE0..=0xEF) => 3,
+        Some(0xF0..=0xF4) => 4,
+        _ => return 0,
+    };
+    let Some(chunk) = bytes.get(..len) else {
+        return 0;
+    };
+    let Ok(text) = std::str::from_utf8(chunk) else {
+        return 0;
+    };
+    let Some(c) = text.chars().next() else {
+        return 0;
+    };
+    let cp = c as u32;
+    let noncharacter = (0xFDD0..=0xFDEF).contains(&cp) || (cp & 0xFFFE) == 0xFFFE;
+    if c.is_control() || c == '\u{FFFD}' || noncharacter {
+        0
+    } else {
+        len
+    }
 }
 
 /// Extract UTF-16 LE Unicode strings from binary data.
@@ -297,5 +332,45 @@ mod odd_offset_tests {
             found.iter().all(|s| s.address % 2 == 0),
             "odd-phase junk reported: {found:?}"
         );
+    }
+
+    #[test]
+    fn utf8_text_is_one_string_with_exact_byte_span() {
+        let text = "utf8: 안녕하세요 café";
+        let mut data = vec![0u8, 0xff];
+        data.extend_from_slice(text.as_bytes());
+        data.extend_from_slice(&[0, 0]);
+        let found = extract_ascii_strings(&data, 0x1000, 4);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].content, text);
+        assert_eq!(found[0].address, 0x1002);
+        assert_eq!(found[0].length, text.len());
+    }
+
+    #[test]
+    fn min_length_counts_characters_not_bytes() {
+        // Three 3-byte characters: 9 bytes but 3 characters.
+        let data = "\0한글자\0".as_bytes();
+        assert!(extract_ascii_strings(data, 0, 4).is_empty());
+        assert_eq!(extract_ascii_strings(data, 0, 3).len(), 1);
+    }
+
+    #[test]
+    fn malformed_or_control_utf8_ends_the_run() {
+        // Lone continuation, truncated lead, overlong C0 80, C1 control (C2 85), U+FFFD.
+        for bad in [
+            &[0x80u8][..],
+            &[0xE3, 0x81][..],
+            &[0xC0, 0x80][..],
+            &[0xC2, 0x85][..],
+            &[0xEF, 0xBF, 0xBD][..],
+        ] {
+            let mut data = b"abcd".to_vec();
+            data.extend_from_slice(bad);
+            data.extend_from_slice(b"efgh");
+            let found = extract_ascii_strings(&data, 0, 4);
+            let texts: Vec<_> = found.iter().map(|s| s.content.as_str()).collect();
+            assert_eq!(texts, ["abcd", "efgh"], "bytes {bad:02x?}");
+        }
     }
 }

@@ -81,5 +81,5 @@ process creation, cross-process shared futexes, robust futex lists, or the
 broader Linux signal-delivery ABI.
 
 The libc-free two-task regression fixture is maintained in
-`crates/fission-emulator/testdata/src/linux_guest_futex.S`; the checked-in ELF
+`crates/fission-emulator/fixtures/src/linux_guest_futex.S`; the checked-in ELF
 is executed only inside Fission by `tests/linux_guest_tasks.rs`.

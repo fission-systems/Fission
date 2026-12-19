@@ -34,9 +34,12 @@ pub(in crate::midend::builder) use self::loop_carried::LoopCarriedDefinitionProo
 pub(in crate::midend::builder) use self::no_consumer::SpaceOpIndex;
 use self::scans::DefinitionReachesReturnProof;
 
-struct SameBlockRegisterJoinProof {
-    binding_name: String,
-    prior_op_idx: usize,
+pub(in crate::midend::builder) struct SameBlockRegisterJoinProof {
+    pub(in crate::midend::builder) binding_name: String,
+    pub(in crate::midend::builder) prior_op_idx: usize,
+    /// The guarded write is narrower than the variable it joins; the byte
+    /// width it must be zero-extended to so the variable holds a clean value.
+    widen_to_bytes: Option<u32>,
 }
 
 impl<'a> PreviewBuilder<'a> {
@@ -384,7 +387,7 @@ impl<'a> PreviewBuilder<'a> {
                             }
                             if this.is_callee_saved_push_store(op)
                                 || this.is_call_return_scaffold_store(block, op_idx, op)
-                                || this.x86_32_store_is_recovered_call_arg(block, op_idx)
+                                || this.store_is_recovered_call_arg(block, op_idx)
                             {
                                 return Ok(None);
                             }
@@ -561,7 +564,10 @@ impl<'a> PreviewBuilder<'a> {
         Ok(body)
     }
 
-    fn lowering_block_index(&self, block: &crate::pcode::PcodeBasicBlock) -> usize {
+    pub(in crate::midend::builder) fn lowering_block_index(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+    ) -> usize {
         self.block_position(block).unwrap_or(0)
     }
 
@@ -848,7 +854,7 @@ impl<'a> PreviewBuilder<'a> {
     /// rather than unique. Offsets cannot stand in for this -- a PIE image
     /// maps sections from a low base, so `is_mapped_global` is true of the
     /// runtime's own unique offsets too.
-    fn pcode_uses_runtime_space_numbering(&self) -> bool {
+    pub(in crate::midend::builder) fn pcode_uses_runtime_space_numbering(&self) -> bool {
         if let Some(known) = self.runtime_space_numbering.get() {
             return known;
         }
@@ -864,6 +870,28 @@ impl<'a> PreviewBuilder<'a> {
         });
         self.runtime_space_numbering.set(Some(runtime));
         runtime
+    }
+
+    /// Whether `vn` is storage nothing outside this function sees: a
+    /// register, or a temporary in this function's own space numbering
+    /// ([`Self::pcode_uses_runtime_space_numbering`]). Not memory: SLEIGH
+    /// lifts a directly addressed global (`mov [0x404000], ecx`) to a
+    /// varnode in RAM, space 3 in the runtime numbering, which the legacy
+    /// numbering uses for temporaries.
+    pub(in crate::midend::builder) fn is_scratch_varnode(&self, vn: &Varnode) -> bool {
+        if vn.is_constant {
+            return false;
+        }
+        if self.pcode_uses_runtime_space_numbering() {
+            matches!(
+                vn.space_id,
+                RUST_SLEIGH_UNIQUE_SPACE_ID
+                    | RUST_SLEIGH_REGISTER_SPACE_ID
+                    | RUST_SLEIGH_ALT_REGISTER_SPACE_ID
+            )
+        } else {
+            matches!(vn.space_id, UNIQUE_SPACE_ID | REGISTER_SPACE_ID)
+        }
     }
 
     fn output_is_read_by_phi(&mut self, block_idx: Option<usize>, op_idx: usize) -> bool {
@@ -1125,8 +1153,30 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Ok(None);
         }
-        let snapshot_required =
-            self.def_reads_global_written_before_use(block, op_idx, op, output, None);
+        // A merged read lowered before this definition already printed the
+        // name it ships under (`merged_read_name_claim`): that read is a
+        // consumer no rule below can see.
+        let merged_read_claim = self
+            .merged_read_name_claims
+            .get(&MaterializedVarnodeKey::new(output, op))
+            .cloned();
+        // A guarded write takes the name of the value it replaces
+        // (`guarded_write_carried_name`); if that value has no name yet, its
+        // writes claim the one chosen below.
+        let (guarded_carried_name, guarded_unnamed_carriers) =
+            match self.guarded_write_carried_name(self.lowering_block_index(block), op_idx) {
+                Ok(named) => (Some(named), Vec::new()),
+                Err(unnamed) => (None, unnamed),
+            };
+        let call_argument_snapshot_required = self
+            .output_use_sites_in_block(block, op_idx, output)
+            .into_iter()
+            .any(|(use_idx, use_op)| {
+                use_op.opcode == PcodeOpcode::Store
+                    && self.recovered_call_arg_needs_value_snapshot(block, use_idx)
+            });
+        let snapshot_required = call_argument_snapshot_required
+            || self.def_reads_global_written_before_use(block, op_idx, op, output, None);
         // Ordinary `sub/add rsp, N` prologue/epilogue adjustments are always
         // invisible bookkeeping (their effect is fully captured by the
         // stack-slot addressing model elsewhere), so this stays suppressed
@@ -1151,10 +1201,14 @@ impl<'a> PreviewBuilder<'a> {
         if self.flag_def_is_stack_pointer_only(op, output) {
             return Ok(None);
         }
-        if !snapshot_required && self.output_used_only_by_single_store(block, op_idx, output) {
+        if !snapshot_required
+            && merged_read_claim.is_none()
+            && self.output_used_only_by_single_store(block, op_idx, output)
+        {
             return Ok(None);
         }
         if !snapshot_required
+            && merged_read_claim.is_none()
             && Self::is_predicate_passthrough_to_terminator(op)
             && self.output_used_only_by_block_terminator(block, op_idx, terminator_index, output)
         {
@@ -1167,6 +1221,7 @@ impl<'a> PreviewBuilder<'a> {
             })
             .or_else(|| self.loop_head_phi_latch_binding_name(block, op_idx, output));
         if loop_carried_lhs_name.is_none()
+            && merged_read_claim.is_none()
             && !snapshot_required
             && self.output_used_only_by_passthrough_chain(block, op_idx, output)
         {
@@ -1266,6 +1321,7 @@ impl<'a> PreviewBuilder<'a> {
             && !block_idx_for_rhs
                 .is_some_and(|block_idx| self.output_exceeds_implied_ref_limit(block_idx, op_idx))
             && loop_carried_lhs_name.is_none()
+            && merged_read_claim.is_none()
             && merge_lhs_name.is_none()
             && call_result_merge_lhs_name.is_none()
             && !self.output_is_read_by_phi(block_idx_for_rhs, op_idx)
@@ -1341,7 +1397,10 @@ impl<'a> PreviewBuilder<'a> {
                     &rhs,
                     suppression_enabled,
                 );
-                if merge_lhs_name.is_none() && direct_successor_merge_lhs_name.is_none() {
+                if merge_lhs_name.is_none()
+                    && direct_successor_merge_lhs_name.is_none()
+                    && merged_read_claim.is_none()
+                {
                     // A provably consumer-free pure temporary op is dead even
                     // when builder-side suppression is disabled (normalize DCE
                     // deletes it); do not let its speculative read lock an ABI
@@ -1405,8 +1464,27 @@ impl<'a> PreviewBuilder<'a> {
             })
         };
         let mut lhs_name_is_proven_loop_carried = false;
-        let mut lhs_name = if let Some(name) =
-            self.instruction_select_half_binding_name(block, op_idx, output)
+        let mut guarded_join_widen_to: Option<u32> = None;
+        let mut lhs_name = if let Some(name) = self
+            .materialized_vns
+            .get(&MaterializedVarnodeKey::new(output, op))
+            .filter(|_| {
+                self.early_named_definitions
+                    .contains(&MaterializedVarnodeKey::new(output, op))
+            })
+            .cloned()
+        {
+            // A read past a cmov's guard that arrived before this statement
+            // (a return is lowered ahead of its block) already named this
+            // write, and the default it selects against, as one variable.
+            self.bind_materialized_output_to_existing_name(
+                op,
+                output,
+                &name,
+                preserve_materialization,
+            );
+            name
+        } else if let Some(name) = self.instruction_select_half_binding_name(block, op_idx, output)
         {
             // The guarded half of one instruction's select must write the
             // variable its default half wrote; any other name splits the
@@ -1419,6 +1497,15 @@ impl<'a> PreviewBuilder<'a> {
                 &name,
                 preserve_materialization,
             );
+            name
+        } else if let Some(name) = merged_read_claim.filter(|n| name_claim_is_safe(self, n)) {
+            self.bind_materialized_output_to_existing_name(op, output, &name, true);
+            name
+        } else if let Some((name, widen_to)) =
+            guarded_carried_name.filter(|(n, _)| name_claim_is_safe(self, n))
+        {
+            guarded_join_widen_to = widen_to;
+            self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name
         } else if let Some(name) = loop_carried_lhs_name.filter(|n| name_claim_is_safe(self, n)) {
             self.seed_loop_carried_binding_initializer_from_edge_zero(block, output, &name);
@@ -1502,9 +1589,9 @@ impl<'a> PreviewBuilder<'a> {
             self.ensure_live_register_binding(&name, binding_size);
             self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name
-        } else if let Some(name) =
-            self.same_block_prior_register_binding_name(block, op_idx, output)
-        {
+        } else if let Some(proof) = self.prove_same_block_register_join(block, op_idx, output) {
+            let name = proof.binding_name;
+            guarded_join_widen_to = proof.widen_to_bytes;
             // Reuse the prior same-block binding for register redefs (cmov default
             // + overrides on EAX/RAX). Without this, each write to the primary
             // return register gets a fresh temp and the cmov chain cannot compose.
@@ -1578,7 +1665,17 @@ impl<'a> PreviewBuilder<'a> {
         // isn't recognized as `Ptr` until later type inference), leaving the
         // loop's induction variable never reassigned -- an infinite loop at
         // runtime, not merely a readability regression.
+        //
+        // A definition that reaches a merge with no binding of its own
+        // (`MissingMergeBinding`) is in the same position: the merged read
+        // prints the register's name, not this definition's, so a fresh temp
+        // here leaves that read with the value from before it. Measured on an
+        // i686 `-O2` row: `mov ebp, [esi+4]` before a loop that advances
+        // `ebp` printed `p = *(esi + 4)` while the loop read `ebp`, the
+        // caller's value.
         if !lhs_name_is_proven_loop_carried
+            && replacement_plan.rejection_reason()
+                != Some(MaterializationRejectionReason::MissingMergeBinding)
             && self.materialized_lhs_conflicts_with_load_address_role(&lhs_name, &rhs)
         {
             lhs_name = self.bind_materialized_output_to_fresh_temp(
@@ -1620,12 +1717,37 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
         }
+        for &(site, carrier) in &guarded_unnamed_carriers {
+            self.merged_read_name_claim(site, carrier, &lhs_name);
+        }
         let merge_copy = self.call_argument_merge_copy(
             self.lowering_block_index(block),
             op_idx,
             output,
             &lhs_name,
         );
+        // A guarded write narrower than the variable it joins is zero-extended
+        // into it, as the machine's 32-bit write is. The bytes above the write
+        // are never observed (`guarded_write_observed_only_at_its_own_width`),
+        // but the variable is declared wider and a bare signed source would
+        // sign-extend into it where the machine zero-extends, changing the
+        // value of the variable itself.
+        let rhs = match guarded_join_widen_to {
+            Some(bytes) if bytes > output.size => {
+                let unsigned = |bytes: u32| NirType::Int {
+                    bits: bytes * 8,
+                    signed: false,
+                };
+                PreHirExpr::Cast {
+                    ty: unsigned(bytes),
+                    expr: Box::new(PreHirExpr::Cast {
+                        ty: unsigned(output.size),
+                        expr: Box::new(rhs),
+                    }),
+                }
+            }
+            _ => rhs,
+        };
         let assign = PreHirStmt::Assign {
             origin: Default::default(),
             lhs: PreHirLValue::Var(lhs_name),
@@ -1643,13 +1765,13 @@ impl<'a> PreviewBuilder<'a> {
 mod materialize_tests;
 
 #[cfg(test)]
+mod cmov_default_join_tests;
+#[cfg(test)]
+mod cmov_merge_select_tests;
+#[cfg(test)]
 mod join_web_repair_tests;
 #[cfg(test)]
 mod join_web_tests;
-
-pub(super) fn test_refine_partitions(accesses: &[(i64, u32)]) -> Vec<(i64, u32)> {
-    self::incremental::refine_partitions(accesses)
-}
 
 /// Expression nodes carried by one statement -- diagnostics only, so a runaway
 /// expression can be attributed to the statement that carries it.

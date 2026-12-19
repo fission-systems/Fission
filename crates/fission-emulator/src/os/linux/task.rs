@@ -223,7 +223,6 @@ impl Default for LinuxProcessCapabilities {
 pub struct LinuxTaskScheduler {
     process_identity: GuestProcessIdentity,
     lifecycle: GuestProcessLifecycle,
-    process_pending_signals: u64,
     current_tid: Option<u64>,
     root_tid: Option<u64>,
     next_tid: u64,
@@ -264,10 +263,6 @@ impl LinuxTaskScheduler {
 
     pub fn capabilities(&self) -> LinuxProcessCapabilities {
         LinuxProcessCapabilities::SUPPORTED
-    }
-
-    pub fn process_pending_signals(&self) -> u64 {
-        self.process_pending_signals
     }
 
     /// Validate that this Linux scheduler is within the single-task subset
@@ -453,7 +448,7 @@ impl LinuxTaskScheduler {
                 if u64::from(current) != (value & u64::from(u32::MAX)) {
                     return set_errno(emu, EAGAIN);
                 }
-                if emu.signals.pending & !emu.signals.blocked != 0 {
+                if emu.signals.peek_deliverable().is_some() {
                     return set_errno(emu, EINTR);
                 }
                 let timeout_ptr = emu.syscall_arg(3);
@@ -612,24 +607,23 @@ impl LinuxTaskScheduler {
         }
 
         let bit = 1u64 << (signo as u32 - 1);
+        emu.signals.queue_shared(signo);
         let uncatchable = signo == 9 || signo == 19;
         if uncatchable || emu.signals.blocked & bit == 0 {
-            emu.raise_signal(signo);
             return Ok(HleResult::Continue);
         }
 
+        // Wake an eligible waiter, but do not transfer ownership of the signal.
+        // Any eligible active task may dequeue it from shared_pending later.
         let current_tid = self.current_tid.unwrap_or(0);
-        let candidate_tid = self.tasks.iter().find_map(|(&tid, task)| {
+        let candidate = self.tasks.iter().find_map(|(&tid, task)| {
             (tid != current_tid
                 && !matches!(task.status, TaskStatus::Exited(_))
                 && task.context.signals.blocked & bit == 0)
-                .then_some(tid)
+                .then_some((tid, matches!(task.status, TaskStatus::FutexWait { .. })))
         });
-
-        if let Some(target_tid) = candidate_tid {
-            self.queue_task_signal(target_tid, signo, emu);
-        } else {
-            self.process_pending_signals |= bit;
+        if let Some((tid, true)) = candidate {
+            self.make_runnable(tid, (-EINTR) as u64, emu);
         }
         Ok(HleResult::Continue)
     }
@@ -649,16 +643,6 @@ impl LinuxTaskScheduler {
         self.lifecycle = GuestProcessLifecycle::Exited { status: code };
         tracing::info!("exit_group({}) terminated guest process", code);
         Ok(HleResult::Halt(code))
-    }
-
-    /// Move any pending process-directed signals now unblocked on the active task
-    /// into its pending mask (delivered once per signal bit).
-    pub fn deliver_unblocked_process_signals(&mut self, emu: &mut Emulator) {
-        let deliverable = self.process_pending_signals & !emu.signals.blocked;
-        if deliverable != 0 {
-            self.process_pending_signals &= !deliverable;
-            emu.signals.pending |= deliverable;
-        }
     }
 
     /// Return the identity of the currently running guest task.
@@ -831,7 +815,6 @@ impl LinuxTaskScheduler {
         let context = task.context.clone();
         self.current_tid = Some(tid);
         context.restore(tid, emu)?;
-        self.deliver_unblocked_process_signals(emu);
         emu.pc_override = Some(context.registers.pc);
         Ok(HleResult::Schedule)
     }
@@ -995,13 +978,12 @@ fn set_errno(emu: &mut Emulator, errno: i64) -> Result<HleResult> {
 }
 
 fn write_tid(emu: &mut Emulator, address: u64, tid: u64) -> Result<()> {
-    let ram = emu.state.ram_space();
     let tid = tid as u32;
     let bytes = match emu.arch.endian {
         Endianness::Little => tid.to_le_bytes(),
         Endianness::Big => tid.to_be_bytes(),
     };
-    emu.state.write_space(ram, address, &bytes)
+    emu.hle_write(address, &bytes)
 }
 
 fn read_guest_u32(emu: &Emulator, bytes: [u8; 4]) -> u32 {
@@ -1069,7 +1051,7 @@ mod tests {
 
     fn emulator() -> Emulator {
         let path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/linux_x64_hello_sys.elf");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux_x64_hello_sys.elf");
         let binary = LoadedBinary::from_file(path).expect("load x86-64 ELF fixture");
         let mut state = MachineState::new();
         let image =
@@ -1111,7 +1093,7 @@ mod tests {
             .heap_alloc(bytes.len() as u64)
             .expect("allocate guest bytes");
         emu.state
-            .write_space(emu.state.ram_space(), address, bytes)
+            .write_ram_unwatched(address, bytes)
             .expect("write guest bytes");
         address
     }
@@ -1140,9 +1122,7 @@ mod tests {
         let page = read_syscall_result(&mut emu) as u64;
         assert!(!emu.state.page_map.is_mapped(page + 0x1000));
         let text = page + 0x1000 - 5;
-        emu.state
-            .write_space(emu.state.ram_space(), text, b"hello")
-            .unwrap();
+        emu.state.write_ram_unwatched(text, b"hello").unwrap();
 
         dispatch_syscall(&env, &mut emu, 1, [1, text, u64::MAX, 0, 0, 0]);
         assert_eq!(read_syscall_result(&mut emu), 5);
@@ -1172,8 +1152,8 @@ mod tests {
         let base = read_syscall_result(&mut emu) as u64;
         let ram = emu.state.ram_space();
         let (near, far) = (base + 0x800, base + 0x28_0000);
-        emu.state.write_space(ram, near, b"near").unwrap();
-        emu.state.write_space(ram, far, b"far!").unwrap();
+        emu.state.write_ram_unwatched(near, b"near").unwrap();
+        emu.state.write_ram_unwatched(far, b"far!").unwrap();
         // Positive control: the bytes are there before the remap.
         assert_eq!(emu.state.read_space(ram, far, 4).unwrap(), b"far!");
 
@@ -1218,7 +1198,7 @@ mod tests {
         // Past the end of the file within the partial EOF page the mapping is
         // zero, and it stays read-only to the guest.
         assert_eq!(emu.state.read_space(ram, base + 16, 8).unwrap(), [0u8; 8]);
-        assert!(emu.state.write_space(ram, base, b"x").is_err());
+        assert!(emu.state.write_ram_unwatched(base, b"x").is_err());
     }
 
     /// A terabyte of address space is one mapping, as it is to a kernel --
@@ -1246,11 +1226,10 @@ mod tests {
         // length that runs to the end of the address space.
         dispatch_syscall(&env, &mut emu, 10, [base + (LEN >> 1), 0x2000, 3, 0, 0, 0]);
         assert_eq!(read_syscall_result(&mut emu), 0);
-        let ram = emu.state.ram_space();
         emu.state
-            .write_space(ram, base + (LEN >> 1), b"data")
+            .write_ram_unwatched(base + (LEN >> 1), b"data")
             .expect("the re-protected page takes a write");
-        assert!(emu.state.write_space(ram, base, b"data").is_err());
+        assert!(emu.state.write_ram_unwatched(base, b"data").is_err());
         dispatch_syscall(&env, &mut emu, 11, [base, u64::MAX - base, 0, 0, 0, 0]);
         assert_eq!(read_syscall_result(&mut emu), 0);
         assert!(!emu.state.page_map.is_mapped(base + (LEN >> 1)));
@@ -1731,7 +1710,7 @@ mod tests {
             .page_map
             .map_region(rw_base, 0x1000, crate::pcode::page_map::prot::RW, true);
         let partial = rw_base + 0x1000 - 4;
-        emu.state.write_space(ram, partial - 1, &[0xAA]).unwrap();
+        emu.state.write_ram_unwatched(partial - 1, &[0xAA]).unwrap();
 
         let fd = emu.vfs.open("cross1.bin", b"0123456789".to_vec());
         dispatch_syscall(&env, &mut emu, 0, [fd, partial, 10, 0, 0, 0]);
