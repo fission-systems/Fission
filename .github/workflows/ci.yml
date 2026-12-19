@@ -79,6 +79,11 @@ jobs:
           python3 scripts/check/repo_layout.py --self-test
           python3 scripts/check/repo_layout.py
 
+      # Always runs, docs-only changes included: the drift it catches is a
+      # crate, ADR or README section that code or docs added without the other.
+      - name: Documentation drift (crate map, ADR index, README editions)
+        run: python3 scripts/check/doc_drift.py
+
       - name: Classify changed paths
         id: filter
         shell: bash
