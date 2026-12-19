@@ -48,6 +48,17 @@ request writes nothing. The hook never replaces one it did not write without
 editing is `xtask/scaffold.py`, standard library only, with a self-test that
 `cargo nextest run -p xtask` runs.
 
+## SLEIGH spec patches
+
+| Command | Purpose |
+| --- | --- |
+| `cargo xtask sleigh-patches list` | The ordered patch series (`scripts/sleigh/patches.toml`). |
+| `cargo xtask sleigh-patches replay` | Apply the series to the pristine upstream snapshot in git history and require the checked-in `crates/fission-sleigh/specs/languages/` back, each patch a no-op on a second run. Needs the full history and a SLEIGH compiler (`cargo build --profile quick-release -p fission-slacomp`). CI runs it. |
+| `cargo xtask sleigh-patches apply [--languages DIR] [--only ID...]` | Run the series in place, in order, on a languages tree: the step when upgrading Ghidra. Digests are not touched (`crates/fission-sleigh/specs/README.md`, "Changing a spec"). |
+
+The runner is `scripts/sleigh/patch_series.py`, standard library only, with a self-test
+that `cargo nextest run -p xtask` runs.
+
 ## Existing operational commands
 
 - `cargo xtask preflight`: execute the local CI-derived checks.

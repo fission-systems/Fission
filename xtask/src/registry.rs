@@ -3,7 +3,7 @@
 use crate::json::Json;
 use crate::{
     agent_evidence, bench, cleanup, delivery, developer, lifecycle, preflight, qualification,
-    remote, scaffold, semantic_fuzz, workspace,
+    remote, scaffold, semantic_fuzz, sleigh_patches, workspace,
 };
 use std::fs::{self, File};
 use std::path::Path;
@@ -24,6 +24,7 @@ enum Route {
     Remote,
     Scaffold,
     SemanticFuzz,
+    SleighPatches,
     Workspace,
     Commands,
     Plan,
@@ -197,6 +198,12 @@ const COMMANDS: &[Spec] = &[
         SemanticFuzz
     ),
     spec!("setup", "setup <check|plan>", "read_only", Lifecycle),
+    spec!(
+        "sleigh-patches",
+        "sleigh-patches <list|apply|replay|self-test> [...]",
+        "conditional",
+        SleighPatches
+    ),
     spec!("stats", "stats", "read_only", Workspace),
     spec!("tidy", "tidy [--strict-layout]", "local_checks", Developer),
     spec!("workspace", "workspace status", "read_only", Qualification),
@@ -502,6 +509,7 @@ fn command_help(spec: &Spec) -> ExitCode {
         Route::Cleanup => println!("{CLEANUP_HELP}"),
         Route::Remote => println!("{REMOTE_HELP}"),
         Route::Scaffold => println!("{}", scaffold::HELP),
+        Route::SleighPatches => println!("{}", sleigh_patches::HELP),
         Route::Bench => println!("{}", bench::USAGE),
         Route::SemanticFuzz => println!("{}", semantic_fuzz::USAGE),
         _ => {}
@@ -548,6 +556,7 @@ pub fn dispatch(args: &[String]) -> ExitCode {
         Route::Workspace => workspace::run(name, rest),
         Route::Delivery => delivery::run(name, rest),
         Route::Scaffold => scaffold::run(name, rest),
+        Route::SleighPatches => sleigh_patches::run(rest),
         Route::Lifecycle => lifecycle::run(name, rest),
         Route::Preflight => match preflight::Options::parse(rest) {
             Ok(options) => preflight::run(&options),
@@ -588,7 +597,7 @@ mod tests {
             assert!(spec.usage.starts_with(spec.name));
             assert!(find(spec.name).is_some());
         }
-        assert_eq!(COMMANDS.len(), 35);
+        assert_eq!(COMMANDS.len(), 36);
     }
 
     #[test]
