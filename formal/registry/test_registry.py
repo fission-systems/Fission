@@ -22,7 +22,7 @@ class RegistryTests(unittest.TestCase):
         cls.lock = catalog.read(check.LOCK)
 
     def test_inventory_and_lock(self):
-        self.assertEqual(len(self.targets), 165)
+        self.assertEqual(len(self.targets), 187)
         self.assertEqual(self.lock["targets"], {k: fingerprint(t) for k, t in self.targets.items()})
         self.assertEqual(set(self.lock["theorems"]),
                          {n for t in self.targets.values() for n in t["theorems"]})
@@ -82,6 +82,23 @@ class RegistryTests(unittest.TestCase):
             self.assertTrue(stale[PREFIX + "transfer." + suffix]["stale"])
         self.assertFalse(stale[PREFIX + "pass.materialize"]["stale"])
 
+    def test_interval_claims_and_reduction_dependencies(self):
+        results = self.levels("passed")
+        rows = [v for k, v in results.items() if k.startswith(PREFIX + "interval.")]
+        self.assertEqual(len(rows), 22)
+        for row in rows:
+            self.assertEqual(row["kind"], "analysis")
+            self.assertEqual(row["scope"]["max_width"], 64)
+            self.assertEqual(row["verification_level"], "F2")
+            self.assertEqual(row["implementation_link"], "none")
+        changed = deepcopy(self.lock)
+        changed["theorems"]["Fission.Solver.Word.Range.intersect_exact"]["statement_sha256"] = "changed"
+        stale = self.levels("passed", changed)
+        for suffix in ("intersect", "reduce", "tree", "pass"):
+            self.assertTrue(stale[PREFIX + "interval." + suffix]["stale"])
+        for suffix in ("interval.union", "transfer.pass", "pass.materialize"):
+            self.assertFalse(stale[PREFIX + suffix]["stale"])
+
     def test_no_fallback(self):
         for status in ("not_run", "failed", "timeout", "unknown", "unsupported", "tool_error"):
             row = self.levels(status)[PREFIX + "add.fold"]
@@ -93,7 +110,7 @@ class RegistryTests(unittest.TestCase):
         for field in ("source_sha256", "semantics_version", "profile", "inspector_sha256"):
             results = self.levels("passed", {**self.lock, field: "different"})
             metrics, _ = check.coverage(results)
-            self.assertEqual(metrics["stale_proofs"], 163)
+            self.assertEqual(metrics["stale_proofs"], 185)
             self.assertEqual(metrics["proven"], 0)
         with self.assertRaisesRegex(ValueError, "unknown review"):
             self.levels("passed", {**self.lock, "verification_level": "F5"})
@@ -121,7 +138,7 @@ class RegistryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "removed targets"):
             check.compare_base(base, {}, {"status": "passed"})
         delta, history = check.compare_base(base, self.levels("passed"), {"status": "passed"})
-        self.assertEqual(delta["original_denominator"], 165)
+        self.assertEqual(delta["original_denominator"], 187)
         self.assertEqual(len(delta["changed_levels"]), 23)
         self.assertEqual(history, base["failures"])
 

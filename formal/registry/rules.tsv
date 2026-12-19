@@ -59,6 +59,28 @@ transfer.shift	known_bits.shift_constant	matching widths	value and amount	consta
 transfer.ite	known_bits.analyze_op	one-bit condition	condition and widened arms	selection or join	Word.Bits.join_least Word.Bits.join_sound Word.Bits.choose_sound Word.Bits.choose_mono	transfer.extend
 transfer.tree	known_bits.analyze_op	typed tree with supported widths	expression	context-independent masks	Word.Bits.binary_sound Word.Bits.mixed_sound Word.Bits.infer_sound Word.Bits.infer_consistent	transfer.extract transfer.concat transfer.and transfer.or transfer.xor transfer.add transfer.sub transfer.mul transfer.shift transfer.ite
 transfer.pass	known_bits.analyze_op	Known Bits alone on scalar trees	expression	equivalent expression	Word.Bits.analysis_sound Word.Bits.pass_known_sound	transfer.tree transfer.bounds
+interval.hull	range.from_pieces	canonical input pieces	empty or finite list	covering circular arc	Word.Range.pieces_iff Word.Range.point_sound Word.Range.linear_sound Word.Range.hull_sound	-
+interval.union	range.union	matching widths	two arcs	cover both inputs	Word.Range.union_sound	interval.hull
+interval.disjoint	range.disjoint	matching widths	two arcs	positive test excludes shared values	Word.Range.disjoint_sound	interval.hull
+interval.intersect	range.intersect	matching widths	two arcs	exact when returned	Word.Range.subset_sound Word.Range.intersect_exact	interval.hull
+interval.span	range.from_unsigned_span	inclusive projected span	integer endpoints	cover all residues	Word.Range.residues Word.Range.span_sound	interval.hull
+interval.extend	range.zero_extend	target at least source width	operand	zero-extended arc	Word.Range.extend_sound Word.Product.extend_sound	interval.hull transfer.extend
+interval.add	range.add	widen pair	two arcs	modular sum	Word.Range.add_sound	interval.span interval.extend
+interval.sub	range.sub	widen pair	two arcs	modular difference via signed span	Word.Range.sub_sound	interval.span interval.extend
+interval.mul	range.mul	widen pair	two arcs	modular product	Word.Range.mul_sound	interval.span interval.extend
+interval.extract	range.extract	nonempty in-bounds slice	operand and offset	project shifted span	Word.Range.extract_sound	interval.span
+interval.concat	range.concat	checked width sum	two arcs	appended words	Word.Range.append_nat Word.Range.concat_sound	interval.span
+interval.bounds	range.signed_bounds_i128	inhabited arc	unsigned pieces	unsigned and signed envelopes	Word.Range.unsigned_sound Word.Range.signedPieces_sound Word.Range.signed_sound	interval.hull
+interval.compare	range.compare_range	equal widths after permitted widening	two arcs	truth value or full	Word.Range.equality_sound Word.Range.ordered_sound Word.Range.compare_sound	interval.disjoint interval.bounds interval.extend
+interval.shl	range.shl	equal widths	source and amount	left shift or overshift	Word.Range.shl_sound Word.Range.shift_sound	interval.span
+interval.lshr	range.lshr	equal widths	source and amount	logical right shift or overshift	Word.Range.lshr_sound Word.Range.shift_sound	interval.extract
+interval.ashr	range.ashr	equal widths	source and amount	arithmetic right shift or sign fill	Word.Range.signFill_sound Word.Range.ashr_sound Word.Range.shift_sound	interval.bounds interval.span
+interval.ite	range.analyze_op	one-bit condition	condition and widened arms	select or cover both arms	Word.Product.choose_sound	interval.extend interval.union transfer.ite
+interval.to_bits	range.to_known_bits	inhabited arc	unsigned pieces	exclude impossible bits	Word.Range.possible_sound Word.Range.toBits_sound	interval.hull transfer.masks
+interval.from_bits	range.from_known_bits	consistent masks	known bits	unsigned enclosure	Word.Range.fromBits_sound	transfer.bounds interval.hull
+interval.reduce	range.refine_pair	one round at matching widths	bits and range	same joint values and no component widening	Word.Range.narrow_sound Word.Range.narrow_le Word.Product.reduce_sound Word.Product.reduce_bits_le Word.Product.reduce_range_le Word.Product.reduce_exact	interval.to_bits interval.from_bits interval.intersect transfer.refine
+interval.tree	range.analyze_op	scalar tree with optional known bits	typed expression	containing facts at every node	Word.Product.binary_sound Word.Product.mixed_sound Word.Product.infer_sound	interval.add interval.sub interval.mul interval.shl interval.lshr interval.ashr interval.compare interval.extract interval.concat interval.ite interval.reduce transfer.tree
+interval.pass	range.analyze_op	range alone or with known bits	typed expression	equivalent expression	Word.Product.analysis_sound Word.Product.pass_range_sound	interval.tree transfer.bounds pass.materialize
 dag.opaque	rewrite_dag_op_existing	wide, FP, array or opaque parent	original node	preserve unsupported behavior	-	-
 dag.ite_{true,false}	aig.intern_expr_iterative_mode	literal condition, dead width <= live width, scan bounded by 4096	Ite(c,t,f)	visit live arm	Word.early_sound Word.visitMux_eval	ite.live_true ite.live_false
 dag.lookup	expr_dag.lookup_with_alias	sound prior abstract root cache	lookup(root)	equivalent root on hit	Word.Cache.insert_sound Word.intern_sound	-
