@@ -60,6 +60,13 @@ impl Options {
                             "--artifact {path}: give a path inside the checkout"
                         ));
                     }
+                    if path.chars().any(char::is_whitespace) {
+                        // The workflow splits the list on whitespace: one
+                        // path would come back as several.
+                        return Err(format!(
+                            "--artifact {path:?} contains whitespace, which the remote run would split"
+                        ));
+                    }
                     artifacts.push(path.clone());
                 }
                 "-h" | "--help" | "help" => {
@@ -242,6 +249,18 @@ fn snapshot(root: &Path) -> Result<String, String> {
     result
 }
 
+/// The exit status to report from the `status` file the runner wrote. Only a
+/// plain `0` is success: a missing, empty, unparsable or negative value
+/// (a crashed step writes none; a signed Windows code is negative) must never
+/// read as a pass, and a status above 255 stays a failure.
+fn exit_status(text: Option<&str>) -> u8 {
+    match text.and_then(|s| s.trim().parse::<i64>().ok()) {
+        Some(0) => 0,
+        Some(n) if n > 0 => n.min(255) as u8,
+        _ => 1,
+    }
+}
+
 fn find_run(branch: &str, commit: &str, request_id: &str) -> Result<String, String> {
     let jq_filter = find_run_jq(commit, request_id);
     let started = Instant::now();
@@ -338,11 +357,7 @@ fn run_inner(options: &Options) -> Result<ExitCode, String> {
         }
         let log = std::fs::read_to_string(dir.join("remote.log")).unwrap_or_default();
         print!("{log}");
-        let code: u8 = std::fs::read_to_string(dir.join("status"))
-            .ok()
-            .and_then(|s| s.trim().parse::<i32>().ok())
-            .map(|s| s.clamp(0, 255) as u8)
-            .unwrap_or(1);
+        let code = exit_status(std::fs::read_to_string(dir.join("status")).ok().as_deref());
         if !options.artifacts.is_empty() {
             eprintln!("remote: files in {}", dir.join("files").display());
         }
@@ -454,6 +469,130 @@ mod tests {
         // Branch, index and worktree as they were.
         assert_eq!(git(&["rev-parse", "HEAD"]), head);
         assert_eq!(git(&["status", "--porcelain"]), status_before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only a plain 0 is a pass. Positive control: the values a healthy run
+    /// writes keep their meaning.
+    #[test]
+    fn a_status_that_is_not_a_plain_zero_is_a_failure() {
+        assert_eq!(exit_status(Some("0\n")), 0);
+        assert_eq!(exit_status(Some("101")), 101);
+        assert_eq!(exit_status(Some(" 2 \n")), 2);
+        for failing in [
+            None,
+            Some(""),
+            Some("\n"),
+            Some("ok"),
+            Some("-1"),
+            Some("-1073741819"),
+            Some("0x0"),
+            Some("0 1"),
+            Some("99999999999999999999"),
+        ] {
+            assert_ne!(exit_status(failing), 0, "{failing:?} must not pass");
+        }
+        assert_eq!(exit_status(Some("256")), 255, "above a byte stays failing");
+        assert_eq!(exit_status(Some("3221225477")), 255);
+    }
+
+    #[test]
+    fn an_artifact_path_the_runner_would_split_is_refused() {
+        let error = parse(&["--artifact", "my dir/out.json", "check"]).unwrap_err();
+        assert!(error.contains("whitespace"), "{error}");
+        assert!(parse(&["--artifact", "tab\tseparated", "check"]).is_err());
+        // Positive control: a plain path still goes through, spaces joined by
+        // the dispatch only between separate artifacts.
+        let options = parse(&["--artifact", "target/a.json", "--artifact", "b", "check"]).unwrap();
+        assert_eq!(options.artifacts, ["target/a.json", "b"]);
+    }
+
+    /// Whatever the inputs, the branch lives under `remote/` and is one path
+    /// component deep, so a push or delete can never name a user's branch.
+    #[test]
+    fn the_temporary_branch_is_always_under_remote() {
+        for commit in ["", "a", "0123456789abcdef0123456789abcdef01234567"] {
+            for request in ["", "x", "0123456789abcdef"] {
+                let branch = remote_branch(commit, request);
+                assert!(branch.starts_with("remote/"), "{branch}");
+                assert_eq!(branch.matches('/').count(), 1, "{branch}");
+                assert!(!branch.contains(".."), "{branch}");
+            }
+        }
+    }
+
+    /// The claim in the module docs: neither the branch, the index nor the
+    /// stash changes, and no ref is created. A file staged, then edited again,
+    /// and one deleted in the work tree are the shapes that go wrong when a
+    /// snapshot touches the real index.
+    #[test]
+    fn the_snapshot_changes_no_ref_stash_or_index() {
+        let dir = std::env::temp_dir().join(format!("fission-remote-refs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "someone else")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "someone else")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        git(&["init", "-q"]);
+        for name in ["partial", "gone", "stashed"] {
+            write(name, "1");
+        }
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+        git(&["tag", "v1"]);
+        write("stashed", "2");
+        git(&["stash", "push", "-q"]);
+        write("partial", "2");
+        git(&["add", "partial"]);
+        write("partial", "3");
+        std::fs::remove_file(dir.join("gone")).unwrap();
+
+        let observe = || {
+            [
+                git(&["for-each-ref"]),
+                git(&["stash", "list"]),
+                git(&["ls-files", "--stage"]),
+                git(&["diff", "--cached"]),
+                git(&["diff"]),
+                git(&["status", "--porcelain=v2", "--branch"]),
+            ]
+        };
+        let before = observe();
+        assert!(
+            !before[1].is_empty() && !before[3].is_empty() && !before[4].is_empty(),
+            "positive control: a stash, a staged and an unstaged change exist"
+        );
+        let commit = snapshot(&dir).unwrap().trim().to_string();
+        assert_eq!(observe(), before, "refs, stash and index are as they were");
+
+        assert_eq!(git(&["show", &format!("{commit}:partial")]).trim(), "3");
+        assert!(
+            git(&["ls-tree", "--name-only", &commit])
+                .lines()
+                .all(|f| f != "gone"),
+            "a deletion in the work tree is in the snapshot"
+        );
+        // The commit is the tool's own, not the user's identity.
+        assert_eq!(
+            git(&["show", "-s", "--format=%an <%ae>", &commit]).trim(),
+            "cargo xtask remote <remote@xtask.invalid>"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

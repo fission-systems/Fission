@@ -1379,6 +1379,203 @@ mod tests {
         assert!(sh(&fx.main, &["branch", "--list", "merged"]).contains("merged"));
     }
 
+    /// Add a worktree on a new branch at `main` (which is in origin/main, so
+    /// it is a candidate unless something else keeps it).
+    fn add_worktree(fx: &Fixture, name: &str) -> PathBuf {
+        let path = fx.wts.join(name);
+        sh(
+            &fx.main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                name,
+                &path.to_string_lossy(),
+                "main",
+            ],
+        );
+        path
+    }
+
+    fn quiet_env() -> Env {
+        env(Vec::new(), &[])
+    }
+
+    /// `git status` has more than untracked files: an edit to a tracked file
+    /// and a staged new file each keep their worktree.
+    #[test]
+    fn tracked_edits_and_staged_changes_keep_a_worktree() {
+        let fx = Fixture::new();
+        add_worktree(&fx, "edited");
+        let staged = add_worktree(&fx, "staged");
+        add_worktree(&fx, "clean");
+        std::fs::write(fx.wts.join("edited/README"), "changed").unwrap();
+        std::fs::write(staged.join("new.txt"), "x").unwrap();
+        sh(&staged, &["add", "new.txt"]);
+
+        let survey = survey(&fx.main, &options(), &quiet_env()).unwrap();
+        let got = verdicts(&survey.worktrees);
+        assert!(!got["wts/edited"], "{}", report(&survey, SystemTime::now()));
+        assert!(!got["wts/staged"]);
+        assert!(got["wts/clean"], "positive control: nothing keeps it");
+    }
+
+    /// A detached worktree has no branch to keep its commits reachable, so a
+    /// local commit on it must keep it; a clean one at a pushed commit goes.
+    #[test]
+    fn a_detached_worktree_with_a_local_commit_is_kept() {
+        let fx = Fixture::new();
+        for name in ["detached-clean", "detached-ahead"] {
+            let path = fx.wts.join(name);
+            sh(
+                &fx.main,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "--detach",
+                    &path.to_string_lossy(),
+                    "main",
+                ],
+            );
+        }
+        commit(&fx.wts.join("detached-ahead"), "ahead.txt");
+
+        let survey = survey(&fx.main, &options(), &quiet_env()).unwrap();
+        let got = verdicts(&survey.worktrees);
+        assert!(got["wts/detached-clean"]);
+        assert!(!got["wts/detached-ahead"]);
+        let ahead = survey
+            .worktrees
+            .iter()
+            .find(|w| w.path.ends_with("detached-ahead"))
+            .unwrap();
+        assert!(ahead.label.starts_with("detached "), "{}", ahead.label);
+        assert!(
+            ahead.verdict.reason().contains("no remote ref"),
+            "{}",
+            ahead.verdict.reason()
+        );
+    }
+
+    /// The survey and the removal are not atomic. A file written into a
+    /// candidate in between makes `git worktree remove` (never `--force`)
+    /// refuse; the work survives, the failure is reported, and the other
+    /// candidates are still removed.
+    #[test]
+    fn a_file_written_after_the_survey_survives_apply() {
+        let fx = Fixture::new();
+        let env = env(fx.processes(), &Fixture::prs());
+        let survey = survey(&fx.main, &options(), &env).unwrap();
+        assert!(verdicts(&survey.worktrees)["wts/merged"], "a candidate");
+
+        std::fs::write(fx.wts.join("merged/late.txt"), "unsaved work").unwrap();
+        assert!(!apply(&survey), "the refusal is reported as a failure");
+        assert_eq!(
+            std::fs::read_to_string(fx.wts.join("merged/late.txt")).unwrap(),
+            "unsaved work"
+        );
+        assert!(!fx.wts.join("closed").exists(), "the rest still go");
+    }
+
+    /// A commit made after the survey is on a branch, and `apply` never
+    /// deletes branches, so removing the worktree loses nothing.
+    #[test]
+    fn a_commit_made_after_the_survey_is_still_reachable() {
+        let fx = Fixture::new();
+        let env = env(fx.processes(), &Fixture::prs());
+        let survey = survey(&fx.main, &options(), &env).unwrap();
+        commit(&fx.wts.join("merged"), "late.txt");
+        let late = sh(&fx.main, &["rev-parse", "merged"]).trim().to_string();
+
+        assert!(apply(&survey));
+        assert!(!fx.wts.join("merged").exists());
+        assert_eq!(sh(&fx.main, &["rev-parse", "merged"]).trim(), late);
+        assert!(sh(&fx.main, &["cat-file", "-t", &late]).starts_with("commit"));
+    }
+
+    /// Run from inside a linked worktree, the first entry is still the main
+    /// checkout, and a process (here a real one, found by the real scanner)
+    /// working inside a candidate keeps it.
+    #[test]
+    fn run_from_a_linked_worktree_keeps_main_and_the_busy_worktree() {
+        if Command::new("lsof").arg("-v").output().is_err() {
+            eprintln!("lsof not installed; skipping");
+            return;
+        }
+        let fx = Fixture::new();
+        let list = list_worktrees(&fx.wts.join("open")).unwrap();
+        assert_eq!(canonical(&list[0].path), fx.main, "list[0] is main");
+
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .current_dir(fx.wts.join("merged"))
+            .spawn()
+            .unwrap();
+        let scan = scan_processes();
+        let _ = child.kill();
+        let _ = child.wait();
+        let mut env = env(Vec::new(), &Fixture::prs());
+        env.processes = scan.unwrap();
+
+        let survey = survey(&fx.wts.join("open"), &options(), &env).unwrap();
+        assert_eq!(survey.main, fx.main);
+        assert!(survey.worktrees.iter().all(|w| w.path != fx.main));
+        let merged = survey
+            .worktrees
+            .iter()
+            .find(|w| w.path.ends_with("merged"))
+            .unwrap();
+        assert!(
+            merged
+                .verdict
+                .reason()
+                .contains(&format!("pid {}", child.id())),
+            "{}",
+            merged.verdict.reason()
+        );
+        assert!(!merged.verdict.removes());
+    }
+
+    #[test]
+    fn a_missing_base_ref_is_an_error_not_an_empty_report() {
+        let fx = Fixture::new();
+        let options = Options {
+            base: "no-such-ref".into(),
+            ..options()
+        };
+        let error = survey(&fx.main, &options, &quiet_env())
+            .err()
+            .expect("an unknown base must not read as nothing merged");
+        assert!(error.contains("does not exist"), "{error}");
+    }
+
+    #[test]
+    fn option_values_are_checked() {
+        let parse =
+            |args: &[&str]| Options::parse(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        for bad in [
+            &["--min-age-hours", "abc"][..],
+            &["--min-age-hours", "-1"],
+            &["--min-age-hours", "1.5"],
+            &["--min-age-hours"],
+            &["--base"],
+            &["--hints"],
+            &["--apply=yes"],
+            &["apply"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+        // Only the flag named does anything: --apply alone changes nothing else.
+        let o = parse(&["--apply"]).unwrap();
+        assert!(o.apply && !o.include_main_target && o.min_age_hours == 24);
+        assert_eq!(
+            parse(&["--hints", "/x", "--no-hints"]).unwrap().hint_dir,
+            None
+        );
+    }
+
     #[test]
     fn remove_build_dir_refuses_unsafe_paths() {
         let root = Temp::new();
