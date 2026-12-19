@@ -27,4 +27,14 @@ pub trait Theory {
     /// Evaluate the current boolean assignments.
     /// Returns `TheoryStatus::Lemmas` if it generates new clauses (like bit-blasting constraints or unsat cores).
     fn check(&mut self, assignments: &[Lit]) -> TheoryStatus;
+
+    /// Literals implied by the current assignment, each as a clause
+    /// `[implied, reason_1, ...]` that is a theorem of the theory and unit
+    /// under `assignments`: every `reason_i` is false there and `implied` is
+    /// unassigned, so the search can enqueue it with this clause as its
+    /// reason. `check` is called first with the same assignments, and a
+    /// conflict or lemma it produces takes precedence over propagation.
+    fn propagate(&mut self, _assignments: &[Lit]) -> Vec<Vec<Lit>> {
+        Vec::new()
+    }
 }

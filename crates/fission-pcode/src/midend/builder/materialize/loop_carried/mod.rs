@@ -28,6 +28,14 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         let block_idx = block_idx?;
+        // A guarded update carries the name of the value it replaces, which
+        // is the loop's own variable when that value is the loop seed
+        // (`guarded_write_carried_name`). Every rule below picks a name for
+        // a value instead, and the hardware name some of them fall back to
+        // is not assigned before the loop.
+        if let Ok((name, None)) = self.guarded_write_carried_name(block_idx, op_idx) {
+            return Some(name);
+        }
         // ABI slot membership alone is not formal-parameter evidence.  When
         // entry-use inference proved that this slot is not an input, let the
         // scalar-SSA phi/latch proof claim the shared loop binding before the

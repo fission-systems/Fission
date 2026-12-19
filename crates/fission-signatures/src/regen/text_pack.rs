@@ -1,6 +1,5 @@
-//! Line-oriented text to `.fpk`: the Rust counterpart of
-//! `scripts/fpk_pack.py`, which the remaining Python packers still import
-//! until they are ported.
+//! Line-oriented text to `.fpk`: the Rust port of the retired
+//! `scripts/fpk_pack.py`.
 
 #[cfg(test)]
 use crate::fpk::FpkReader;

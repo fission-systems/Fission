@@ -1,8 +1,8 @@
 use crate::arch::ArchInfo;
+use crate::concolic::GuestRuntimeState;
 use crate::os::env::{HleResult, OsEnvironment};
 use crate::pcode::state::MachineState;
 use crate::snapshot::EmulatorSnapshot;
-use crate::sym::GuestRuntimeState;
 use crate::trace::{ExecutionTrace, TraceEntry};
 use anyhow::Result;
 use fission_loader::loader::LoadedBinary;
@@ -18,6 +18,77 @@ pub static IS_INTERRUPTED: std::sync::atomic::AtomicBool =
 
 /// Aggregate cap on symbolic stdin byte variables registered across an emulator run.
 pub const MAX_SYMBOLIC_STDIN_BYTES: usize = 64 * 1024;
+
+/// How a symbolic LOAD/STORE address (and a symbolic indirect branch target)
+/// is handled.
+///
+/// `Concretize { max_targets }`, the default with 16 targets, asks the solver
+/// for every address the pointer can take on the current path. When it
+/// enumerates them all and there are at most `max_targets` (the concrete
+/// address counted), a LOAD reads an ITE over the candidates and a STORE
+/// writes "the stored byte if the pointer is this target, else the old byte"
+/// on each byte every target covers.
+///
+/// Otherwise the access follows the concrete address alone, as
+/// `ConcreteFallback` always does (the historical concolic behaviour). That
+/// fallback records no `pointer == concrete address` constraint, so a model
+/// solved from the path condition may take the pointer elsewhere; a fork
+/// whose replay does not reach the expected target is kept as unverified,
+/// not explored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SymbolicAddressPolicy {
+    ConcreteFallback,
+    Concretize { max_targets: usize },
+}
+
+impl Default for SymbolicAddressPolicy {
+    fn default() -> Self {
+        Self::Concretize { max_targets: 16 }
+    }
+}
+
+/// What a run does when it reaches a userop (`CALLOTHER`) that no environment
+/// answers.
+///
+/// An unanswered userop has no modeled meaning here, so any value it "returns"
+/// is invented. [`Self::Fail`], the default, is the only policy that never lets
+/// such a value reach guest state; [`Self::ContinueAsZero`] is the historical
+/// behaviour and is kept only for a caller that reads
+/// `metrics.unhandled_userops` itself and must run past the first miss (the
+/// DIR harness, which attributes every later effect to it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnansweredUseropPolicy {
+    /// Count the userop in `metrics.unhandled_userops`, run it as a no-op and
+    /// write `0` to its output. The run goes on with a value nothing answered.
+    ContinueAsZero,
+    /// Stop the instruction with [`UnansweredUserop`] before any value is
+    /// written. The error is not a [`GuestTrap`]: a trap is something the
+    /// guest did, this is something the emulator cannot say.
+    #[default]
+    Fail,
+}
+
+/// Why a userop counted as unanswered.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum UnansweredUseropCause {
+    /// No environment (processor, OS or vector layer) has a handler for it.
+    #[error("no handler")]
+    NoHandler,
+    /// A handler exists and failed, so its answer is not known.
+    #[error("handler failed: {0}")]
+    HandlerFailed(String),
+}
+
+/// A userop the emulator could not answer, reported instead of a made-up
+/// value. Distinct from [`GuestTrap`]: consumers must classify this as
+/// unsupported semantics, never as evidence of guest behaviour.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unanswered userop `{name}` at {pc:#x}: {cause}")]
+pub struct UnansweredUserop {
+    pub pc: u64,
+    pub name: String,
+    pub cause: UnansweredUseropCause,
+}
 
 /// Aggregate cap on bytes marked as taint sources across an emulator run.
 pub const MAX_TAINT_MARKED_BYTES: u64 = 4 << 20;
@@ -237,6 +308,20 @@ pub struct Emulator {
     /// The pure-Rust Symbolic Solver context
     pub solver: fission_solver::Solver,
 
+    /// Policy for LOAD/STORE whose address varnode is symbolic.
+    pub(crate) symbolic_address_policy: SymbolicAddressPolicy,
+
+    /// What to do when a userop is reached that nothing answers.
+    pub(crate) unanswered_userop_policy: UnansweredUseropPolicy,
+    /// The userop the dispatch in progress could not answer, set by
+    /// [`Self::note_unanswered_userop`] and consumed by the dispatcher.
+    pub(crate) pending_unanswered_userop: Option<(String, UnansweredUseropCause)>,
+
+    /// Model values installed for a concolic replay, keyed by the guest
+    /// destination address of a symbolic input byte. Applied when an OS read
+    /// writes into that address so repeated reads observe the same model.
+    pub(crate) symbolic_input_overrides: BTreeMap<u64, u8>,
+
     /// Decoded blocks, by entry PC.
     pub block_cache: crate::block_cache::BlockCache,
 
@@ -455,6 +540,11 @@ pub struct SymBranch {
     /// Target if we inverted the condition (if false it would be rel_idx, if true it would be fallback rel_idx)
     pub alt_rel_idx: Option<usize>,
     pub alt_addr: Option<u64>,
+    /// Concrete candidate targets for a symbolic indirect branch/call/return.
+    /// Empty for a conditional branch.
+    pub indirect_targets: Vec<u64>,
+    /// The symbolic target expression node for an indirect branch.
+    pub target_node: Option<fission_solver::ast::SymNodeId>,
 }
 
 /// How many bytes of runtime state (simulated file buffers, stdin) the
@@ -545,6 +635,13 @@ pub(crate) struct CollectedTranslationBlock {
     pub(crate) insns: Vec<crate::block::GuestInsn>,
     pub(crate) flowing_after: Vec<Option<fission_sleigh::runtime::PackedContextOverride>>,
     pub(crate) entry_context: Option<fission_sleigh::runtime::PackedContextOverride>,
+}
+
+impl TaintOpSnapshot {
+    /// Whether any input past the first (for `CALLOTHER`, the userop id) carried taint.
+    pub(crate) fn any_argument_tainted(&self) -> bool {
+        self.inputs.iter().skip(1).any(|bytes| !bytes.is_empty())
+    }
 }
 
 impl Emulator {
@@ -758,6 +855,10 @@ impl Emulator {
             concolic_stop_on_branch: false,
             vfs: crate::os::vfs::SimVFS::new(),
             solver: fission_solver::Solver::new(),
+            symbolic_address_policy: SymbolicAddressPolicy::default(),
+            unanswered_userop_policy: UnansweredUseropPolicy::default(),
+            pending_unanswered_userop: None,
+            symbolic_input_overrides: BTreeMap::new(),
             block_cache: crate::block_cache::BlockCache::new(),
             single_step: false,
             thread_blocks: true,
@@ -1309,6 +1410,132 @@ impl Emulator {
 
     pub fn shadow_mode(&self) -> crate::observe::ShadowMode {
         self.shadow_mode
+    }
+
+    /// Set how symbolic LOAD/STORE addresses are handled. See
+    /// [`SymbolicAddressPolicy`].
+    pub fn set_symbolic_address_policy(&mut self, policy: SymbolicAddressPolicy) {
+        self.symbolic_address_policy = policy;
+    }
+
+    pub fn symbolic_address_policy(&self) -> SymbolicAddressPolicy {
+        self.symbolic_address_policy
+    }
+
+    /// Set what happens when a userop is reached that no environment
+    /// answers. See [`UnansweredUseropPolicy`].
+    pub fn set_unanswered_userop_policy(&mut self, policy: UnansweredUseropPolicy) {
+        self.unanswered_userop_policy = policy;
+    }
+
+    pub fn unanswered_userop_policy(&self) -> UnansweredUseropPolicy {
+        self.unanswered_userop_policy
+    }
+
+    /// Record that `name` has no answer. Every site that used to count a
+    /// userop in `metrics.unhandled_userops` goes through here, so the metric
+    /// and the policy decision cannot drift apart.
+    pub fn note_unanswered_userop(&mut self, name: &str) {
+        self.note_unanswered_userop_cause(name, UnansweredUseropCause::NoHandler);
+    }
+
+    pub(crate) fn note_unanswered_userop_cause(
+        &mut self,
+        name: &str,
+        cause: UnansweredUseropCause,
+    ) {
+        let counted = match &cause {
+            UnansweredUseropCause::NoHandler => name.to_string(),
+            UnansweredUseropCause::HandlerFailed(_) => format!("{name} (dispatch error)"),
+        };
+        self.metrics.note_unhandled_userop(&counted);
+        self.pending_unanswered_userop = Some((name.to_string(), cause));
+    }
+
+    /// Consume the pending unanswered userop. Under
+    /// [`UnansweredUseropPolicy::Fail`] it is an error, raised before the
+    /// caller writes any output; otherwise it only clears the flag.
+    pub(crate) fn settle_unanswered_userop(&mut self) -> anyhow::Result<()> {
+        let Some((name, cause)) = self.pending_unanswered_userop.take() else {
+            return Ok(());
+        };
+        if self.unanswered_userop_policy == UnansweredUseropPolicy::Fail {
+            return Err(UnansweredUserop {
+                pc: self.current_instruction_pc(),
+                name,
+                cause,
+            }
+            .into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn symbolic_address_limit(&self) -> Option<usize> {
+        match self.symbolic_address_policy {
+            SymbolicAddressPolicy::ConcreteFallback => None,
+            SymbolicAddressPolicy::Concretize { max_targets } if max_targets > 0 => {
+                Some(max_targets)
+            }
+            SymbolicAddressPolicy::Concretize { .. } => None,
+        }
+    }
+
+    /// Install per-address concrete input values used during a concolic
+    /// replay. Returns the number of override bytes installed.
+    pub fn set_symbolic_input_overrides(&mut self, overrides: BTreeMap<u64, u8>) -> usize {
+        let count = overrides.len();
+        self.symbolic_input_overrides = overrides;
+        count
+    }
+
+    pub fn clear_symbolic_input_overrides(&mut self) {
+        self.symbolic_input_overrides.clear();
+    }
+
+    pub(crate) fn symbolic_input_override(&self, addr: u64) -> Option<u8> {
+        self.symbolic_input_overrides.get(&addr).copied()
+    }
+
+    /// Restore a machine-state checkpoint that carries no full guest-runtime
+    /// snapshot (a manually built simulation state, not a
+    /// [`crate::concolic::ConcolicPathState`]).
+    ///
+    /// Validates the active OS environment's concolic snapshot capability,
+    /// preserves host hooks, flushes stale cached blocks, clears transient
+    /// fault/termination metadata, and leaves global telemetry/budgets alone.
+    pub fn restore_machine_checkpoint(
+        &mut self,
+        machine_state: &MachineState,
+        pc: u64,
+        step_index: u64,
+        vfs: Option<&crate::os::vfs::SimVFS>,
+        stdin_buffer: Option<&[u8]>,
+    ) -> Result<()> {
+        let _ = self.os.capture_concolic_state()?;
+        let hooks = std::mem::take(&mut self.state.hooks);
+        self.state = machine_state.clone();
+        self.state.hooks = hooks;
+        self.state.normalize_host_reg_file();
+        self.block_cache.flush_all();
+
+        self.pc = pc;
+        self.inst_count = step_index;
+        if let Some(vfs) = vfs {
+            self.vfs = vfs.clone();
+        }
+        self.stdin_buffer = stdin_buffer.map(<[u8]>::to_vec);
+        self.pc_override = None;
+        self.exit_code = None;
+        self.exit_signal = None;
+        self.last_fault = None;
+        self.memory_fault = None;
+        self.memory_fault_guest = None;
+        self.halt_requested = false;
+        self.task_switch_requested = false;
+        self.pcode_budget_pc = None;
+        self.insn_checkpoint.clear();
+        self.blocked_syscall_events.clear();
+        Ok(())
     }
 
     /// Declare a range of guest memory as untrusted input.
@@ -4210,6 +4437,67 @@ impl Emulator {
         self.write_register_u64(reg, value)
     }
 
+    /// Write the return register and attach a symbolic expression to all of
+    /// its bytes (symbolic shadow mode only). The concrete `value` must be
+    /// the concrete evaluation of `expr`; this keeps the HLE result coherent
+    /// for both concrete and symbolic readers.
+    pub fn write_return_val_symbolic(
+        &mut self,
+        value: u64,
+        expr: fission_solver::SymExpr,
+    ) -> Result<()> {
+        self.write_return_val(value)?;
+        if !matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic) {
+            return Ok(());
+        }
+        let reg = self.arch.cc.return_reg();
+        let (space, offset, size) = self.register_location(reg)?;
+        let width = crate::bit_width_from_byte_size(size);
+        let current = expr.get_bit_width();
+        let expr = if current == width {
+            expr
+        } else if current < width {
+            fission_solver::SymExpr::Concat(
+                Box::new(fission_solver::SymExpr::new_const(0, width - current)),
+                Box::new(expr),
+            )
+        } else {
+            fission_solver::SymExpr::Extract {
+                expr: Box::new(expr),
+                lsb: 0,
+                size: width,
+            }
+        };
+        let node = self.solver.register_node(expr);
+        for i in 0..u64::from(size) {
+            self.state.set_shadow_memory(space, offset + i, node);
+        }
+        Ok(())
+    }
+
+    /// Mark an arbitrary guest RAM range as symbolic.
+    ///
+    /// Each byte gets a fresh 8-bit solver variable named
+    /// `{prefix}_{address}`. Returns the number of bytes marked. This is the
+    /// general source API behind stdin; callers can mark loaded argv/file
+    /// buffers too (see `sandbox --sym-range`).
+    pub fn symbolize_range(&mut self, addr: u64, len: usize, prefix: &str) -> usize {
+        if matches!(self.shadow_mode, crate::observe::ShadowMode::Taint) || len == 0 {
+            return 0;
+        }
+        let ram = self.state.ram_space();
+        let mut marked = 0usize;
+        for i in 0..len {
+            let Some(at) = addr.checked_add(i as u64) else {
+                break;
+            };
+            let node = self.solver.register_var(format!("{prefix}_{at}"), 8);
+            self.state.set_shadow_memory(ram, at, node);
+            marked += 1;
+        }
+        marked
+    }
+
     /// Simulate a function return: restore PC from the return address
     /// (link register or top of stack, depending on `arch.cc`), and adjust SP
     /// by `ptr_size + self.arch.cc.callee_pop_bytes(func_name)`.
@@ -5942,7 +6230,7 @@ mod tests {
     /// address, and an address decodes differently in the other mode.
     #[test]
     fn restoring_a_checkpoint_in_another_isa_mode_flushes_kept_translations() {
-        use crate::sym::state::ConcolicPathState;
+        use crate::concolic::ConcolicPathState;
         use fission_sleigh::runtime::PackedContextOverride;
         let mut emu = fixture_emulator();
         let genuine = emu.decode_context;

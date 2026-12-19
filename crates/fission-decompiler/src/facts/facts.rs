@@ -59,6 +59,7 @@ fn get_well_known_function_hints(name: &str) -> Option<NirFunctionHints> {
         return_type_name: Some(matched_sig.return_type.clone()),
         register_local_names: HashMap::new(),
         register_local_type_names: HashMap::new(),
+        knowledge_sources: Default::default(),
     })
 }
 
@@ -112,6 +113,7 @@ fn get_go_function_hints(name: &str, binary: &LoadedBinary) -> Option<NirFunctio
         return_type_name,
         register_local_names: HashMap::new(),
         register_local_type_names: HashMap::new(),
+        knowledge_sources: Default::default(),
     })
 }
 
@@ -270,8 +272,7 @@ pub(crate) fn build_nir_type_context(
             function_hints = Some(well_known);
         } else if let Some(typedb_hints) = target_ref
             .filter(|tr| function_is_library_function(tr, fact_store, address))
-            .and_then(|tr| crate::typedb::prototype_for_symbol(&tr.symbol))
-            .map(crate::typedb::prototype_hints)
+            .and_then(|tr| crate::typedb::prototype_hints_for_symbol(binary, &tr.symbol))
         {
             function_hints = Some(typedb_hints);
         } else if let Some(go_hints) = get_go_function_hints(name, binary) {
@@ -826,12 +827,32 @@ fn build_nir_struct_type_hints(binary: &LoadedBinary) -> HashMap<String, NirStru
                         size: field.size,
                     })
                     .collect(),
+                knowledge_id: None,
             });
+    }
+    let fkb_aggregates = crate::typedb::fkb_aggregate_hint_set(binary);
+    let mut blocked_legacy = BTreeSet::new();
+    for issue in fkb_aggregates
+        .ambiguous
+        .iter()
+        .chain(fkb_aggregates.rejected.iter())
+    {
+        if let Some(name) = issue.name.as_ref() {
+            blocked_legacy.insert(name.clone());
+        }
+    }
+    for selected in fkb_aggregates.resolved {
+        struct_types
+            .entry(selected.hints.name.clone())
+            .or_insert(selected.hints);
     }
     for record in crate::typedb::aggregate_records() {
         let Some(hint) = crate::typedb::aggregate_hint(record) else {
             continue;
         };
+        if blocked_legacy.contains(&hint.name) {
+            continue;
+        }
         struct_types.entry(hint.name.clone()).or_insert(hint);
     }
     struct_types
@@ -2445,7 +2466,10 @@ fn build_preview_callee_summaries(
                 instruction_limit,
                 next_function,
                 &decoded.pcode,
-                decoded.complete_decode,
+                // A body every path of which reached its end was read whole
+                // even when the symbol table gives it no size, as the
+                // receiver walk above already takes it.
+                decoded.complete_decode || decoded.lifted_every_path,
                 decoded.single_pass_instructions,
             )
         });
@@ -3233,13 +3257,17 @@ fn build_nir_function_hints(
     // just typed.
     let chosen = nir_hints_from_user_signature(binary, address);
     let debug_hints = merge_nir_function_hints(chosen, debug_hints.as_ref());
-    let typedb_hints = typedb_function_hints(fact_store, address);
+    let typedb_hints = typedb_function_hints(binary, fact_store, address);
     let debug_hints = merge_nir_function_hints(debug_hints, typedb_hints.as_ref());
 
     merge_nir_function_hints(debug_hints, fact_store.structuring_hints(address))
 }
 
-fn typedb_function_hints(fact_store: &FactStore, address: u64) -> Option<NirFunctionHints> {
+fn typedb_function_hints(
+    binary: &LoadedBinary,
+    fact_store: &FactStore,
+    address: u64,
+) -> Option<NirFunctionHints> {
     let fact = fact_store.chosen_name_fact(address)?;
     if !matches!(
         fact.provenance,
@@ -3251,8 +3279,7 @@ fn typedb_function_hints(fact_store: &FactStore, address: u64) -> Option<NirFunc
     ) {
         return None;
     }
-    let prototype = crate::typedb::prototype_for_symbol(&fact.name)?;
-    Some(crate::typedb::prototype_hints(prototype))
+    crate::typedb::prototype_hints_for_symbol(binary, &fact.name)
 }
 
 /// Resolve register-resident DWARF locals (`DW_OP_reg*` for the whole
@@ -3441,6 +3468,7 @@ fn nir_hints_from_debug_function(
             return_type_name,
             register_local_names,
             register_local_type_names,
+            knowledge_sources: Default::default(),
         })
     }
 }
@@ -3474,16 +3502,31 @@ fn merge_nir_function_hints(
     {
         if merged.param_names[index].is_empty() && !name.is_empty() {
             merged.param_names[index] = name.clone();
+            if let Some(source) = structural.knowledge_sources.param_names.get(&index) {
+                merged
+                    .knowledge_sources
+                    .param_names
+                    .insert(index, source.clone());
+            } else {
+                merged.knowledge_sources.param_names.remove(&index);
+            }
         }
     }
     for (index, type_name) in &structural.param_type_names {
         if variadic_fixed_arity.is_some_and(|fixed| *index >= fixed) {
             continue;
         }
-        merged
-            .param_type_names
-            .entry(*index)
-            .or_insert_with(|| type_name.clone());
+        if !merged.param_type_names.contains_key(index) {
+            merged.param_type_names.insert(*index, type_name.clone());
+            if let Some(source) = structural.knowledge_sources.param_type_names.get(index) {
+                merged
+                    .knowledge_sources
+                    .param_type_names
+                    .insert(*index, source.clone());
+            } else {
+                merged.knowledge_sources.param_type_names.remove(index);
+            }
+        }
     }
     for (offset, name) in &structural.stack_local_names {
         merged
@@ -3515,10 +3558,12 @@ fn merge_nir_function_hints(
     {
         merged.debug_stack_offset_base = structural.debug_stack_offset_base;
     }
-    if merged.return_type_name.is_none() {
+    if merged.return_type_name.is_none() && structural.return_type_name.is_some() {
         merged
             .return_type_name
             .clone_from(&structural.return_type_name);
+        merged.knowledge_sources.return_type_name =
+            structural.knowledge_sources.return_type_name.clone();
     }
     merged.variadic_fixed_arity = variadic_fixed_arity;
     for (reg_name, var_name) in &structural.register_local_names {
@@ -3949,6 +3994,42 @@ mod tests {
             .collect::<BTreeSet<_>>();
 
         assert_eq!(outcomes, BTreeSet::from([(Some(4), Some(3))]));
+    }
+
+    /// `__set_thread_area` of `x64_xor_gate_o2.elf` is `mov rsi, rdi; ...;
+    /// syscall; ret`, sixteen bytes in a stripped image that gives it no size.
+    /// Every path of it was lifted, so its argument count is proven; before,
+    /// only a body that filled its sized window counted, and the caller's
+    /// `call` printed `__set_thread_area()` with the register it passed (`ptr`)
+    /// left out.
+    #[test]
+    fn a_callee_the_symbol_table_gives_no_size_still_proves_its_arity() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-causal/fixtures/x64_xor_gate_o2.elf");
+        let binary = fission_loader::loader::LoadedBinary::from_file(&path)
+            .unwrap_or_else(|e| panic!("load committed fixture {}: {e}", path.display()));
+        let target = 0x100191c;
+        assert_eq!(
+            binary.function_at_exact(target).map(|f| f.size),
+            Some(0),
+            "the premise: the fixture's symbol table gives the callee no size"
+        );
+        let mut ctx = NirTypeContext::default();
+        let facts = super::build_preview_callee_summaries(
+            &binary,
+            target,
+            "__set_thread_area",
+            &mut ctx,
+            0,
+            &mut Vec::new(),
+        )
+        .expect("callee summary");
+        let (_, prototype) = facts.summaries.expect("within budget");
+        let prototype = prototype.expect("a prototype");
+        assert!(
+            prototype.proven_min_arity == Some(1) || prototype.locked_exact_arity == Some(1),
+            "{prototype:?}"
+        );
     }
 
     #[test]

@@ -585,7 +585,45 @@ pub struct NirPointerTypeAlias {
     pub pointer_depth: u8,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// One source-attributed event emitted from the actual NIR/HIR hint
+/// application point.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NirKnowledgeApplication {
+    /// Stable source knowledge id (for FKB, the layout entity id).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub knowledge_id: String,
+    /// Application site: `param_name`, `param_type`, `return_type`,
+    /// `struct_field`, or `struct_promotion`.
+    pub location: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameter_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_offset: Option<u32>,
+}
+
+/// Per-field source identities carried alongside merged function hints.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NirHintSourceTags {
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub param_names: HashMap<usize, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub param_type_names: HashMap<usize, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_type_name: Option<String>,
+}
+
+impl NirHintSourceTags {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.param_names.is_empty()
+            && self.param_type_names.is_empty()
+            && self.return_type_name.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NirHintStats {
     pub explicit_param_name_hits: usize,
     pub explicit_local_name_hits: usize,
@@ -607,6 +645,10 @@ pub struct NirHintStats {
     /// Register-resident DWARF locals (`register_local_names`) renamed onto
     /// their matching Fission binding.
     pub explicit_register_local_name_hits: usize,
+    /// Source-attributed hint applications recorded at the actual NIR/HIR
+    /// application sites.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub knowledge_applications: Vec<NirKnowledgeApplication>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -679,6 +721,9 @@ pub struct NirFunctionHints {
     /// offset agrees on one nonempty type; conflicting register reuse stays
     /// untyped instead of leaking one scope's declaration into another.
     pub register_local_type_names: HashMap<u64, String>,
+    /// Source identities for fields that came from a traceable provider.
+    #[serde(default, skip_serializing_if = "NirHintSourceTags::is_empty")]
+    pub knowledge_sources: NirHintSourceTags,
 }
 
 /// One field of a struct/union/class type known from debug info (DWARF or
@@ -706,6 +751,8 @@ pub struct NirStructTypeHint {
     pub name: String,
     pub size: u32,
     pub fields: Vec<NirStructFieldHint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_id: Option<String>,
 }
 
 impl NirRenderOptions {

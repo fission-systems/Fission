@@ -40,6 +40,50 @@ fn arm32_callable_target_expr(expr: &PreHirExpr) -> PreHirExpr {
     }
 }
 
+/// Rewrite `return expr;` as `return;` throughout `body`, keeping the effects
+/// of `expr` as a statement when it has any.
+fn drop_returned_values(body: &mut Vec<PreHirStmt>) {
+    use std::rc::Rc;
+    fn recurse(body: &mut Rc<Vec<PreHirStmt>>) {
+        drop_returned_values(Rc::make_mut(body));
+    }
+    let mut index = 0;
+    while index < body.len() {
+        match &mut body[index] {
+            PreHirStmt::Block(inner) => recurse(inner),
+            PreHirStmt::While { body: inner, .. }
+            | PreHirStmt::DoWhile { body: inner, .. }
+            | PreHirStmt::For { body: inner, .. } => recurse(inner),
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                recurse(then_body);
+                recurse(else_body);
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                for case in cases.iter_mut() {
+                    recurse(&mut case.body);
+                }
+                recurse(default);
+            }
+            PreHirStmt::Return(value @ Some(_), origin) => {
+                let origin = *origin;
+                let Some(expr) = value.take() else {
+                    unreachable!("matched `Some` above")
+                };
+                if crate::midend::expr_has_side_effecting_call(&expr) {
+                    body.insert(index, PreHirStmt::Expr(expr, origin));
+                    index += 1;
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+}
+
 fn is_arm32_callable_mask(value: i64) -> bool {
     value == 0xffff_fffe || value == -2
 }
@@ -1122,6 +1166,158 @@ impl<'a> PreviewBuilder<'a> {
     pub(in crate::midend::builder) fn function_has_primary_return_def(&self) -> bool {
         (0..self.pcode.blocks.len())
             .any(|block_idx| self.block_has_primary_return_def_before_terminator(block_idx))
+    }
+
+    /// Whether the block writes the ABI return register, or calls something
+    /// that does, before `end`. A write inside a guarded (cmov) skip counts:
+    /// this is the "may be defined" side of [`Self::return_register_unwritten_on_a_return_path`].
+    fn block_writes_primary_return_register_before(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        end: usize,
+    ) -> bool {
+        // Any write that touches a return carrier, whatever its width: a
+        // 16-byte `pxor xmm0, xmm0` defines the float result as surely as a
+        // `movsd`, though only the low lane is the register the ABI names.
+        let carriers: Vec<Varnode> = self
+            .register_namer()
+            .return_registers()
+            .into_iter()
+            .filter(|carrier| is_register_space_id(carrier.space_id))
+            .collect();
+        block.ops.iter().enumerate().take(end).any(|(op_idx, op)| {
+            let is_call = matches!(
+                op.opcode,
+                PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+            ) && !self.call_is_return_target_artifact(block, op_idx);
+            is_call
+                || op.output.as_ref().is_some_and(|output| {
+                    (self.register_namer().is_primary_return_register(output)
+                        || (is_register_space_id(output.space_id)
+                            && carriers.iter().any(|carrier| {
+                                // The ABI's carrier is spelled in one register
+                                // space and the lifter's p-code in another
+                                // (`is_register_space_id` accepts both).
+                                output.offset < carrier.offset + u64::from(carrier.size)
+                                    && carrier.offset < output.offset + u64::from(output.size)
+                            })))
+                        && !self.is_return_target_copy(op, output)
+                })
+        })
+    }
+
+    /// Whether the function reads or writes a floating-point return carrier.
+    ///
+    /// A float result lives in a register that is also an argument register
+    /// (`xmm0` on SysV and Win64), so an untouched one on a path to `ret` can
+    /// be the argument handed back, and a function that computes in it may
+    /// return it. Only a function that never touches one can be judged by the
+    /// integer return register alone.
+    fn function_touches_float_return_carrier(&self) -> bool {
+        let carriers: Vec<Varnode> = self
+            .register_namer()
+            .float_return_registers()
+            .into_iter()
+            .filter(|carrier| is_register_space_id(carrier.space_id))
+            .collect();
+        if carriers.is_empty() {
+            return false;
+        }
+        self.pcode.blocks.iter().any(|block| {
+            block.ops.iter().any(|op| {
+                op.output.iter().chain(op.inputs.iter()).any(|vn| {
+                    !vn.is_constant
+                        && is_register_space_id(vn.space_id)
+                        && carriers.iter().any(|carrier| {
+                            vn.offset < carrier.offset + u64::from(carrier.size)
+                                && carrier.offset < vn.offset + u64::from(vn.size)
+                        })
+                })
+            })
+        })
+    }
+
+    /// Whether some path from the function entry reaches a `ret` on which
+    /// nothing wrote the ABI return register: no instruction defines it and no
+    /// call (which leaves its result there) intervenes.
+    ///
+    /// Source code that returns a value computes it on every path to the
+    /// return, so the register is written on all of them; a function with such
+    /// a path leaves the register as the caller had it and returns nothing.
+    /// That the other paths use the register as scratch (a loop cursor, an
+    /// address) does not make it a result.
+    ///
+    /// Only where the entry value of the register cannot be an argument: on an
+    /// ABI whose return register is also its first argument register
+    /// (`x0`, `r0`) an untouched register is the argument handed back.
+    pub(in crate::midend::builder) fn return_register_unwritten_on_a_return_path(&self) -> bool {
+        if !self.uses_primary_return_registers() {
+            return false;
+        }
+        let Some(ret_vn) = self
+            .register_namer()
+            .primary_return_registers()
+            .into_iter()
+            .next()
+        else {
+            return false;
+        };
+        if self
+            .register_namer()
+            .integer_param_slot_for_varnode(&ret_vn)
+            .is_some()
+        {
+            return false;
+        }
+        if self.function_touches_float_return_carrier() {
+            return false;
+        }
+        let mut visited = HashSet::default();
+        let mut work = vec![0usize];
+        while let Some(idx) = work.pop() {
+            if !visited.insert(idx) {
+                continue;
+            }
+            let Some(block) = self.pcode.blocks.get(self.pcode_block_idx(idx)) else {
+                return false;
+            };
+            let term_idx = self.block_terminator_index(block);
+            let end = term_idx.unwrap_or(block.ops.len());
+            if self.block_writes_primary_return_register_before(block, end) {
+                continue;
+            }
+            if let Some(term) =
+                term_idx.filter(|&term| block.ops[term].opcode == PcodeOpcode::Return)
+            {
+                // A `ret` whose operand is a value, not the return address,
+                // hands that value back itself.
+                let carries_value = block.ops[term]
+                    .inputs
+                    .last()
+                    .is_some_and(|input| !self.return_input_is_control_target(input));
+                if !carries_value {
+                    return true;
+                }
+                continue;
+            }
+            if let Some(succs) = self.successors.get(idx) {
+                work.extend(succs.iter().map(|&succ| succ as usize));
+            }
+        }
+        false
+    }
+
+    /// Strip the value from every `return` of a function that returns nothing
+    /// ([`Self::return_register_unwritten_on_a_return_path`]).
+    ///
+    /// Done on the finished body rather than while lowering: structuring then
+    /// sees the same graph a value-returning function has, and this only
+    /// rewrites the `return`s it leaves. A call keeps its place as a
+    /// statement, since dropping it would drop its effects.
+    pub(in crate::midend::builder) fn drop_return_values(&self, body: &mut Vec<PreHirStmt>) {
+        if self.return_register_unwritten_on_a_return_path() {
+            drop_returned_values(body);
+        }
     }
 
     fn side_effect_consumes_primary_return_register_before(

@@ -583,10 +583,6 @@ impl<'a> PreviewBuilder<'a> {
         if is_compiler_runtime_param_suppressed_name(name) || is_cspec_alloca_probe_target {
             return true;
         }
-        let lower = name.to_ascii_lowercase();
-        if lower == "main" || lower == "wmain" || lower == "winmain" || lower == "wwinmain" {
-            return true;
-        }
         self.binary
             .is_some_and(|binary| binary.entry_point != 0 && binary.entry_point == address)
     }
@@ -967,6 +963,7 @@ impl<'a> PreviewBuilder<'a> {
         if self.join_web.seed.is_none() && !self.join_web.repair_disabled {
             self.detect_join_webs(address);
         }
+        self.drop_return_values(&mut body);
 
         let (has_bare_return, has_value_return) = Self::return_surface_shape(&body);
         let return_type = body
@@ -1458,8 +1455,10 @@ impl<'a> PreviewBuilder<'a> {
             .filter(|_| op.output.as_ref().is_some_and(|out| out == output))
             .unwrap_or_else(|| pcode_output_type_from_size(op.opcode, output.size));
 
-        let mut name = None;
-        if is_register_space_id(output.space_id) {
+        // A merged read lowered first already printed this definition's
+        // name (`merged_read_name_claim`).
+        let mut name = self.merged_read_name_claims.get(&key).cloned();
+        if name.is_none() && is_register_space_id(output.space_id) {
             let namer = self.register_namer();
             let is_param_reg = namer
                 .register_name_with_param_owned(output.offset, output.size)

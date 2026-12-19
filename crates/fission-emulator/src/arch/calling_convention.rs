@@ -317,6 +317,8 @@ pub fn win32_stdcall_pop_known(func_name: &str) -> Option<u64> {
 
         // 2 args (8 bytes)
         "GetProcAddress"
+        | "NtGetContextThread"
+        | "GetThreadContext"
         | "GetConsoleMode"
         | "SetConsoleMode"
         | "GetFileSize"

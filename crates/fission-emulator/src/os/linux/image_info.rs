@@ -33,7 +33,7 @@ pub mod at {
 }
 
 /// Process image facts after ELF load (user-mode).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ImageInfo {
     pub load_addr: u64,
     pub entry: u64,

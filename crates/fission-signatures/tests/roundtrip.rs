@@ -79,7 +79,8 @@ fn packed_tables_answer_what_the_source_database_answers() {
 // cannot regenerate.
 // ---------------------------------------------------------------------------
 
-use fission_signatures::fpk::{FpkReader, RecordKey, content_matches, pack_keyed};
+use fission_signatures::fpk::{self, FpkReader, RecordKey, content_matches, pack_keyed};
+use fission_signatures::regen;
 
 /// What "reproduced" means for a pack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,41 +97,52 @@ enum Class {
 type Setting = (&'static str, Class, RecordKey, usize, bool);
 
 const P0: RecordKey = RecordKey::PipeField(0);
+/// The block targets are the modules' own constants, so a drift in a regen
+/// writer breaks this gate instead of passing against a stale literal.
+const BLOCK: usize = fpk::BLOCK_TARGET_DEFAULT;
+const EXPORTS_BLOCK: usize = regen::exports::PACK_BLOCK;
+const ORDINALS_BLOCK: usize = regen::ordinals::PACK_BLOCK;
 const SHIPPED: &[Setting] = &[
     // zstd
-    ("ghidra_exports.fpk", Class::Content, P0, 65536, false),
-    ("ordinals.fpk", Class::Content, P0, 262144, false),
-    ("go.fn.fpk", Class::Content, P0, 65536, true),
-    ("go.ty.fpk", Class::Content, P0, 65536, true),
+    (
+        "ghidra_exports.fpk",
+        Class::Content,
+        P0,
+        EXPORTS_BLOCK,
+        false,
+    ),
+    ("ordinals.fpk", Class::Content, P0, ORDINALS_BLOCK, false),
+    ("go.fn.fpk", Class::Content, P0, BLOCK, true),
+    ("go.ty.fpk", Class::Content, P0, BLOCK, true),
     // zlib. `die_signatures` holds JSON records but is packed as pipe text
     // (kind 1), keyed by everything before the first `|`.
-    ("die_signatures.fpk", Class::Bytes, P0, 65536, false),
+    ("die_signatures.fpk", Class::Bytes, P0, BLOCK, false),
     (
         "generic_clib_64_signatures.fpk",
         Class::Bytes,
         P0,
-        65536,
+        BLOCK,
         false,
     ),
     (
         "generic_clib_signatures.fpk",
         Class::Bytes,
         P0,
-        65536,
+        BLOCK,
         false,
     ),
-    ("mac_osx_signatures.fpk", Class::Content, P0, 65536, false),
-    ("ntoskrnl_signatures.fpk", Class::Content, P0, 65536, false),
-    ("structures.bysize.fpk", Class::Content, P0, 65536, false),
+    ("mac_osx_signatures.fpk", Class::Content, P0, BLOCK, false),
+    ("ntoskrnl_signatures.fpk", Class::Content, P0, BLOCK, false),
+    ("structures.bysize.fpk", Class::Content, P0, BLOCK, false),
     (
         "structures.fpk",
         Class::Content,
         RecordKey::JsonName,
-        65536,
+        BLOCK,
         false,
     ),
-    ("wdk_signatures.fpk", Class::Content, P0, 65536, false),
-    ("win_api_signatures.fpk", Class::Content, P0, 65536, false),
+    ("wdk_signatures.fpk", Class::Content, P0, BLOCK, false),
+    ("win_api_signatures.fpk", Class::Content, P0, BLOCK, false),
 ];
 
 /// Repack every `(path, bytes)` pack from its own records and compare.
@@ -179,9 +191,76 @@ fn every_shipped_pack_repacks_from_its_own_records() {
             _ => None,
         })
         .collect();
-    assert_eq!(files.len(), SHIPPED.len(), "pack count");
     if let Err(e) = check_packs(SHIPPED, &files) {
         panic!("{e}");
+    }
+}
+
+fn embedded_pack(name: &str) -> (&'static str, &'static [u8]) {
+    fission_core::resources::embedded_files()
+        .find_map(|f| match f {
+            fission_core::resources::ResourceFile::Embedded { path, bytes }
+                if path.rsplit('/').next() == Some(name) =>
+            {
+                Some((path, bytes))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{name} is embedded"))
+}
+
+/// The module writers, fed the shipped records, must reproduce the pack. This
+/// covers the pipe-text packs `regen::text_pack::pack_text` writes. Not
+/// covered (inputs not in the repo, other settings): `ghidra_exports`,
+/// `ordinals` and `go.*` (zstd; their writers take upstream tables, not
+/// records).
+#[test]
+fn text_pack_reproduces_the_shipped_pipe_text_packs() {
+    for name in [
+        "die_signatures.fpk",
+        "generic_clib_64_signatures.fpk",
+        "generic_clib_signatures.fpk",
+        "mac_osx_signatures.fpk",
+        "ntoskrnl_signatures.fpk",
+        "wdk_signatures.fpk",
+        "win_api_signatures.fpk",
+    ] {
+        let (path, bytes) = embedded_pack(name);
+        let original = FpkReader::from_bytes(bytes.to_vec()).expect("opens");
+        let text = original.read_all().expect("reads").join("\n");
+        let again = FpkReader::from_bytes(regen::text_pack::pack_text(&text, original.kind()))
+            .expect("repacked opens");
+        if let Err(e) = content_matches(&original, &again) {
+            panic!("{path}: {e}");
+        }
+    }
+}
+
+/// `structures.fpk` and `structures.bysize.fpk` from the shipped struct
+/// records, through the module's own merge and pack path. (The corpus files
+/// that produced them are not in the repo, so the merge input is the pack.)
+#[test]
+fn structures_pack_reproduces_the_shipped_structures_packs() {
+    let (path, bytes) = embedded_pack("structures.fpk");
+    let original = FpkReader::from_bytes(bytes.to_vec()).expect("opens");
+    let items: Vec<serde_json::Value> = original
+        .read_all()
+        .expect("reads")
+        .iter()
+        .map(|r| serde_json::from_str(r).expect("record is JSON"))
+        .collect();
+    let (merged, _) =
+        regen::structures::merge(&[("shipped".to_owned(), true, items)]).expect("merges");
+    let (names, sizes) = regen::structures::pack_merged(&merged).expect("packs");
+    let again = FpkReader::from_bytes(names).expect("repacked opens");
+    if let Err(e) = content_matches(&original, &again) {
+        panic!("{path}: {e}");
+    }
+    let (path, bytes) = embedded_pack("structures.bysize.fpk");
+    let original = FpkReader::from_bytes(bytes.to_vec()).expect("opens");
+    let again = FpkReader::from_bytes(sizes).expect("repacked opens");
+    if let Err(e) = content_matches(&original, &again) {
+        panic!("{path}: {e}");
     }
 }
 
@@ -192,7 +271,7 @@ fn a_pack_without_a_class_fails_the_gate() {
         1,
         fission_signatures::fpk::CODEC_ZLIB,
         P0,
-        65536,
+        BLOCK,
         false,
     );
     let err = check_packs(SHIPPED, &[("x/new_pack.fpk", &image)]).unwrap_err();
@@ -214,10 +293,36 @@ fn the_gate_detects_a_wrong_key() {
             _ => None,
         })
         .expect("structures.fpk is embedded");
-    let wrong: &[Setting] = &[("structures.fpk", Class::Content, P0, 65536, false)];
+    let wrong: &[Setting] = &[("structures.fpk", Class::Content, P0, BLOCK, false)];
     let err = check_packs(wrong, &[(path, bytes)]).unwrap_err();
     assert!(
         err.contains("structures.fpk") && err.contains("block count"),
         "{err}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Shipped JSON round-trip: `enum_groups.json` was written by Python's
+// `json.dump(table, fh, indent=1, sort_keys=True)`, and `regen::py_json` must
+// reproduce it from its own parsed value. `serde_json` keeps every member
+// value (they fit `i64`/`u64`) and key order is irrelevant under `sort_keys`.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn enum_groups_json_reserializes_to_the_shipped_bytes() {
+    use fission_signatures::regen::py_json;
+    let (path, bytes) = fission_core::resources::embedded_files()
+        .find_map(|f| match f {
+            fission_core::resources::ResourceFile::Embedded { path, bytes }
+                if path.ends_with("/enum_groups.json") =>
+            {
+                Some((path, bytes))
+            }
+            _ => None,
+        })
+        .expect("enum_groups.json is embedded");
+    let text = std::str::from_utf8(bytes).expect("enum_groups.json is UTF-8");
+    let value: serde_json::Value = serde_json::from_str(text).expect("enum_groups.json parses");
+    let again = py_json::to_string(&value, Some(1), true);
+    assert!(again == text, "{path}: re-serialized bytes differ");
 }
