@@ -1004,6 +1004,11 @@ impl EmulatorHarness {
         };
 
         let mut emu = Emulator::new(state, binary, sleigh, arch, os)?.with_max_inst(max_inst);
+        // The harness does its own accounting of everything nothing answered
+        // (`unanswered_counts`): it must run on past the first miss to say
+        // which calls came before it (`calls_before_unanswered`) and to refuse
+        // a verdict after it. Stopping there would lose that attribution.
+        emu.set_unanswered_userop_policy(fission_emulator::UnansweredUseropPolicy::ContinueAsZero);
         // A verification harness reports through its caller: guest console
         // writes must not land on this process's stdout, where a `--json`
         // report is the only thing that may be.
