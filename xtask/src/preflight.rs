@@ -400,14 +400,10 @@ impl Check {
     }
 }
 
-/// The ordered list of checks for a selection. Pure: the same inputs always
-/// give the same list.
-pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str) -> Vec<Check> {
+/// The checks CI runs on every change, before it classifies the paths: no
+/// job flag selects them.
+fn layout_checks() -> Vec<Check> {
     let mut checks = Vec::new();
-    let crates = selection.crates.join(",");
-
-    // CI runs the layout guard (ADR 0032) on every change, before it
-    // classifies the paths: no job flag selects it.
     const LAYOUT_STEP: &str = "Repository layout (ADR 0032)";
     for (name, args, other) in [
         (
@@ -425,6 +421,90 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
         check.ci[0].setup = vec![other];
         checks.push(check);
     }
+    checks
+}
+
+/// The Script Checks job's steps.
+fn script_checks() -> Vec<Check> {
+    let mut checks = Vec::new();
+    checks.push(
+        Check::new(
+            "script-syntax-py",
+            "bash",
+            &["scripts/ci/script_syntax.sh", "py"],
+        )
+        .in_ci(CI_WORKFLOW, "Python syntax (scripts/)"),
+    );
+    checks.push(
+        Check::new(
+            "script-syntax-sh",
+            "bash",
+            &["scripts/ci/script_syntax.sh", "sh"],
+        )
+        .in_ci(CI_WORKFLOW, "Shell syntax (scripts/**/*.sh)"),
+    );
+    checks.push(
+        Check::new(
+            "ci-script-tests",
+            "python3",
+            &[
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                "scripts/ci",
+                "-p",
+                "test_*.py",
+            ],
+        )
+        .in_ci(CI_WORKFLOW, "CI classifier and tooling tests"),
+    );
+    for (name, dir, step) in [
+        (
+            "release-script-tests",
+            "scripts/release",
+            "Release tooling tests",
+        ),
+        (
+            "oracle-script-tests",
+            "scripts/test",
+            "Verification oracle calibration tests",
+        ),
+    ] {
+        checks.push(
+            Check::new(
+                name,
+                "python3",
+                &["-m", "unittest", "discover", "-s", dir, "-p", "test_*.py"],
+            )
+            .in_ci(CI_WORKFLOW, step),
+        );
+    }
+    checks
+}
+
+/// The optional-feature suites the selector turned on.
+fn feature_suite_checks(ci: &CiConfig, selection: &Selection) -> Vec<Check> {
+    let mut checks = Vec::new();
+    for (flag, suite, step) in FEATURE_SUITES {
+        if selection.suites.get(flag).copied().unwrap_or(false) {
+            checks.push(
+                Check::new(suite, "bash", &["scripts/ci/feature_suite.sh", suite])
+                    .envs(&ci.test_env)
+                    .in_ci(TEST_WORKFLOW, step),
+            );
+        }
+    }
+    checks
+}
+
+/// The ordered list of checks for a selection. Pure: the same inputs always
+/// give the same list.
+pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str) -> Vec<Check> {
+    let mut checks = Vec::new();
+    let crates = selection.crates.join(",");
+
+    checks.extend(layout_checks());
 
     if selection.job("run_lint") {
         checks.push(
@@ -544,59 +624,7 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
     }
 
     if selection.job("run_script_checks") {
-        checks.push(
-            Check::new(
-                "script-syntax-py",
-                "bash",
-                &["scripts/ci/script_syntax.sh", "py"],
-            )
-            .in_ci(CI_WORKFLOW, "Python syntax (scripts/)"),
-        );
-        checks.push(
-            Check::new(
-                "script-syntax-sh",
-                "bash",
-                &["scripts/ci/script_syntax.sh", "sh"],
-            )
-            .in_ci(CI_WORKFLOW, "Shell syntax (scripts/**/*.sh)"),
-        );
-        checks.push(
-            Check::new(
-                "ci-script-tests",
-                "python3",
-                &[
-                    "-m",
-                    "unittest",
-                    "discover",
-                    "-s",
-                    "scripts/ci",
-                    "-p",
-                    "test_*.py",
-                ],
-            )
-            .in_ci(CI_WORKFLOW, "CI classifier and tooling tests"),
-        );
-        for (name, dir, step) in [
-            (
-                "release-script-tests",
-                "scripts/release",
-                "Release tooling tests",
-            ),
-            (
-                "oracle-script-tests",
-                "scripts/test",
-                "Verification oracle calibration tests",
-            ),
-        ] {
-            checks.push(
-                Check::new(
-                    name,
-                    "python3",
-                    &["-m", "unittest", "discover", "-s", dir, "-p", "test_*.py"],
-                )
-                .in_ci(CI_WORKFLOW, step),
-            );
-        }
+        checks.extend(script_checks());
     }
 
     if selection.job("run_tests") && !options.fast && !selection.crates.is_empty() {
@@ -624,15 +652,7 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
                 .env("PROFILE", profile)
                 .in_ci(TEST_WORKFLOW, "Run Doctests (Specific Crates)"),
         );
-        for (flag, suite, step) in FEATURE_SUITES {
-            if selection.suites.get(flag).copied().unwrap_or(false) {
-                checks.push(
-                    Check::new(suite, "bash", &["scripts/ci/feature_suite.sh", suite])
-                        .envs(&ci.test_env)
-                        .in_ci(TEST_WORKFLOW, step),
-                );
-            }
-        }
+        checks.extend(feature_suite_checks(ci, selection));
     }
     checks
 }
@@ -785,7 +805,11 @@ fn changed_paths(root: &Path, base: &str) -> Result<(String, Vec<String>), Strin
 
 fn select(root: &Path, paths: &[String], event: &str) -> Result<Selection, String> {
     let list = paths.join("\n") + "\n";
-    let file = std::env::temp_dir().join(format!("xtask-preflight-{}.txt", std::process::id()));
+    // One file per call: tests run `select` from several threads of one process.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file =
+        std::env::temp_dir().join(format!("xtask-preflight-{}-{call}.txt", std::process::id()));
     std::fs::write(&file, &list).map_err(|e| format!("{}: {e}", file.display()))?;
     let plan_out = python(
         root,
@@ -984,24 +1008,7 @@ fn run_inner(options: &Options) -> Result<bool, String> {
     PROGRESS_TO_STDERR.store(json, std::sync::atomic::Ordering::Relaxed);
     let capture = options.quiet || json;
     if paths.is_empty() {
-        let note = format!(
-            "preflight: no commits on HEAD since {} ({}); nothing to check. \
-             Commit first, or pass --full.",
-            options.base,
-            &merge_base[..merge_base.len().min(12)]
-        );
-        progress(&note);
-        if json {
-            print!(
-                "{}",
-                Json::object()
-                    .field("ok", true)
-                    .field("note", note)
-                    .field("checks", Json::Array(Vec::new()))
-                    .render()
-            );
-        }
-        return Ok(true);
+        return Ok(nothing_to_check(options, &merge_base));
     }
     let dirty = git(&root, &["status", "--porcelain", "--untracked-files=no"])?;
     let selection = select(&root, &paths, event)?;
@@ -1035,20 +1042,7 @@ fn run_inner(options: &Options) -> Result<bool, String> {
     );
 
     if options.list {
-        if json {
-            print!(
-                "{}",
-                report(&header, &selection, &checks, None, &not_local, true).render()
-            );
-        } else {
-            println!("{header}");
-            for check in &checks {
-                println!("{:<26} {}", check.name, check.display());
-            }
-            for (flag, job) in &not_local {
-                println!("not local: {flag}: {job}");
-            }
-        }
+        print_plan(json, &header, &selection, &checks, &not_local);
         return Ok(true);
     }
 
@@ -1066,6 +1060,64 @@ fn run_inner(options: &Options) -> Result<bool, String> {
         );
     }
 
+    let outcomes = run_checks(&checks, capture, json);
+    let ok = all_passed(&checks, &outcomes);
+    print_result(
+        options,
+        &header,
+        &selection,
+        (&checks, &outcomes),
+        &not_local,
+        ok,
+    );
+    Ok(ok)
+}
+
+/// `--list`: the plan, without running it.
+fn print_plan(
+    json: bool,
+    header: &str,
+    selection: &Selection,
+    checks: &[Check],
+    not_local: &[(&str, &str)],
+) {
+    if json {
+        print!(
+            "{}",
+            report(header, selection, checks, None, not_local, true).render()
+        );
+        return;
+    }
+    println!("{header}");
+    for check in checks {
+        println!("{:<26} {}", check.name, check.display());
+    }
+    for (flag, job) in not_local {
+        println!("not local: {flag}: {job}");
+    }
+}
+
+/// No commits on HEAD since the base: say so, and succeed.
+fn nothing_to_check(options: &Options, merge_base: &str) -> bool {
+    let note = format!(
+        "preflight: no commits on HEAD since {} ({}); nothing to check. \
+         Commit first, or pass --full.",
+        options.base,
+        &merge_base[..merge_base.len().min(12)]
+    );
+    progress(&note);
+    if options.json {
+        let empty = Json::object()
+            .field("ok", true)
+            .field("note", note)
+            .field("checks", Json::Array(Vec::new()));
+        print!("{}", empty.render());
+    }
+    true
+}
+
+/// Run every check in order; each one runs even if an earlier one failed.
+fn run_checks(checks: &[Check], capture: bool, json: bool) -> Vec<Outcome> {
     let mut outcomes = Vec::new();
     for (i, check) in checks.iter().enumerate() {
         progress(&format!(
@@ -1097,36 +1149,35 @@ fn run_inner(options: &Options) -> Result<bool, String> {
             output: if passed { String::new() } else { tail(&output) },
         });
     }
+    outcomes
+}
 
-    let ok = all_passed(&checks, &outcomes);
-    if json {
-        print!(
-            "{}",
-            report(
-                &header,
-                &selection,
-                &checks,
-                Some(&outcomes),
-                &not_local,
-                ok
-            )
-            .render()
-        );
-        eprint!("{}", summary(&checks, &outcomes));
-    } else {
-        print!("{}", summary(&checks, &outcomes));
-        if !not_local.is_empty() {
-            let jobs: Vec<&str> = not_local.iter().map(|(_, job)| *job).collect();
-            println!(
-                "\nCI also selects (not run by preflight): {}",
-                jobs.join("; ")
-            );
-        }
-        if options.fast && selection.job("run_tests") {
-            println!("--fast: nextest, doctests and feature suites skipped.");
-        }
+/// The closing report: JSON on stdout with the table on stderr, or the table.
+fn print_result(
+    options: &Options,
+    header: &str,
+    selection: &Selection,
+    (checks, outcomes): (&[Check], &[Outcome]),
+    not_local: &[(&str, &str)],
+    ok: bool,
+) {
+    if options.json {
+        let json = report(header, selection, checks, Some(outcomes), not_local, ok);
+        print!("{}", json.render());
+        eprint!("{}", summary(checks, outcomes));
+        return;
     }
-    Ok(ok)
+    print!("{}", summary(checks, outcomes));
+    if !not_local.is_empty() {
+        let jobs: Vec<&str> = not_local.iter().map(|(_, job)| *job).collect();
+        println!(
+            "\nCI also selects (not run by preflight): {}",
+            jobs.join("; ")
+        );
+    }
+    if options.fast && selection.job("run_tests") {
+        println!("--fast: nextest, doctests and feature suites skipped.");
+    }
 }
 
 /// Apply `--only` / `--skip`. A name the plan does not contain is an error
