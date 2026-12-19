@@ -290,6 +290,79 @@ fn an_early_exit_on_a_call_result_still_tests_the_result() {
     );
 }
 
+/// A test that picks one of two tail calls
+/// (`fixtures/conditional_tail_call_fixture.c`): the compiler leaves
+/// `je on_b@plt` with `jmp on_a@plt` after it. Lowered as an unconditional
+/// transfer, the jump lost its test, the tree called `on_b` and then
+/// `on_a`, and printed `on_b` as a data global, so no run could be checked.
+/// With the test kept the tree is `if (c) return on_a(); else return on_b();`,
+/// runs are checked, and none disagrees with the machine.
+#[test]
+fn a_conditional_jump_to_a_plt_stub_keeps_its_condition() {
+    let report = check_in("conditional_tail_call_fixture.so", "pick");
+    assert!(
+        !matches!(report.outcome, VerifyOutcome::Diverged(_)),
+        "pick: {:?}",
+        report.outcome
+    );
+    // The jump is a tail call only where it is taken: the machine run stubs
+    // it there and carries on where it is not. Unstubbed, the taken runs left
+    // the decoded function and ended as emulator errors.
+    assert_eq!(
+        report.denominators.skipped_emulator_errors, 0,
+        "{:?}",
+        report.denominators
+    );
+    assert!(
+        report.denominators.checked_runs > 0,
+        "{:?}",
+        report.denominators
+    );
+}
+
+/// Two arms, each leaving through an exit block of its own (`return cold()`),
+/// and one `return 7` join between the first arm and its exit
+/// (`fixtures/shared_join_fixture.s`). The jump from the first arm to the join
+/// was printed as "fall off the end of the arm", and the first arm's exit block
+/// follows the join in layout order, so the tree ran into it: `first_call()`
+/// was followed by `return cold_one()` where the machine returns 7.
+#[test]
+fn an_arm_that_reaches_the_join_does_not_run_into_its_own_exit_block() {
+    let report = check_in("shared_join_fixture.so", "pick");
+    assert!(
+        !matches!(report.outcome, VerifyOutcome::Diverged(_)),
+        "pick: {:?}",
+        report.outcome
+    );
+    assert!(
+        report.denominators.checked_runs > 0,
+        "{:?}",
+        report.denominators
+    );
+}
+
+/// A lookup that tests a value it reassigns between two tests
+/// (`fixtures/reassigned_guard_fixture.c`): `if (x) { d = getdata(x); if (d)
+/// return tocall(d); } return 0;`. Both tests are a jump on the return
+/// register to one block that returns 0, and `getdata` writes that register
+/// between them. Guarded-tail promotion took the first test's outcome for the
+/// second, dropped the test of `d`, and the tree called `tocall` on the
+/// runs where the machine returned 0.
+#[test]
+fn a_test_of_a_reassigned_value_is_not_decided_by_the_test_before_the_write() {
+    let report = check_in("reassigned_guard_fixture.so", "seek_id");
+    assert!(
+        !matches!(report.outcome, VerifyOutcome::Diverged(_)),
+        "seek_id: {:?}",
+        report.outcome
+    );
+    assert!(
+        report.denominators.checked_runs > 0,
+        "{:?}",
+        report.denominators
+    );
+}
+
 /// An `-O0` frame (`fixtures/ground_truth_fixture_o0.c`): the buffer passed
 /// to a call lives in the whole-frame backing, counted from the steady-state
 /// stack pointer, while the frame pointer is the base the scalar slots are

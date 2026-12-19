@@ -3881,7 +3881,7 @@ impl<'a> PreviewBuilder<'a> {
                 if self.address_to_index.contains_key(&address) {
                     return None;
                 }
-                sanitize_c_identifier(&super::super::dynamic_guards::resolve_call_target_address(
+                sanitize_c_identifier(&crate::midend::support::resolve_call_target_address(
                     address,
                     self.type_context,
                 )?)
