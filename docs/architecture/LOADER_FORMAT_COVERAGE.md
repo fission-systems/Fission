@@ -7,6 +7,10 @@ row below links the depth to the loader that owns it. Depth is read from the
 code; "verified" means a test or a real file exercises it. The measured
 support matrix (10,630 real files, before and after) is
 [`docs/validation/loader-support-matrix-2026-12-02.md`](../validation/loader-support-matrix-2026-12-02.md).
+The radare2 plugin parity matrix (status, cost, SLEIGH processor and test
+plan per radare2 `bin` plugin) is
+[`RADARE2_FORMAT_PARITY.md`](RADARE2_FORMAT_PARITY.md); it feeds the proposed
+order below and does not replace it.
 
 ## Inventory
 
@@ -27,7 +31,7 @@ relocations into `RelocationsDb`, **Imp** imports/exports, **Ent** entry point,
 | Raw image (`formats/raw.rs`) | never detected | with CLI `--base` + `--language` | one section | entry only | | | `--entry` | | |
 | Intel HEX (`formats/hex.rs`) | `:` + hex digits | with an explicit language (CLI `--language`); without one, `LoadSpecNotFound` | one per contiguous run | entry only | | | start record (type 03/05) when it lands on a record | | baseline: never loaded, although the 1.0 matrix listed it as best effort. Loaded data is the decoded image (`formats/sparse.rs`) |
 | Motorola S-record (`formats/hex.rs`) | `S0`-`S9` line | as Intel HEX | one per contiguous run | entry only | | | S7/S8/S9 when it lands on a record (Thumb bit kept) | | as Intel HEX |
-| MZ (DOS) (`formats/mz_ne.rs`) | `MZ` without a PE/NE header | **no**: header parsed, then `LoadSpecNotFound` | | | | | | | |
+| MZ (DOS) (`formats/mz_ne.rs`) | `MZ` without a PE/NE header | yes | one `dos_image` section | entry function only | `e_crlc`/`e_lfarlc` words get the load segment added and are recorded (one kind, size 2) | | yes (`e_cs:e_ip`) | | Loads as `x86:LE:16:Real Mode` at load segment 0x1000 (linear image base 0x10000): entry = base + CS*16 + IP; declared file size (`e_cp`/`e_cblp`) bounds the image and must not exceed the file. `e_minalloc`/`e_maxalloc` are not mapped (DOS allocation hints, not file bytes). Added after the baseline; fixture `fixtures/mz/hello_mz.exe` (hand-built from the DOS EXE layout), post-patch bytes match `objdump -D -b binary -m i8086` |
 | NE (Win16/OS2) | `MZ` + `NE` | **no**: segments parsed, then `LoadSpecNotFound` | | | | | | | |
 | Unix a.out (`formats/aout.rs`) | OMAGIC/NMAGIC/ZMAGIC, LE or BE | **no**: header parsed, then `LoadSpecNotFound` | | | | | | | |
 | ELF core dump | `\x7fELF`, `ET_CORE` | yes, as plain ELF | `PT_LOAD` | | | | 0 | | notes (`NT_PRSTATUS`, `NT_FILE`) ignored; by code reading, no test |
@@ -82,7 +86,11 @@ first within a rank.
 6. **MZ (16-bit real mode x86) and a.out.** Parsed already; need a load spec
    per header (`x86:LE:16:Real Mode`; a.out machine id to x86/68k/SPARC) and a
    check that 16-bit segmented lifting produces usable output before it is
-   offered.
+   offered. **MZ done**: loads at load segment 0x1000 as
+   `x86:LE:16:Real Mode`, entry from `e_cs:e_ip`, relocation-table words get
+   the load segment added and recorded; `e_minalloc`/`e_maxalloc` remain
+   unmapped. a.out still needs its machine-id load spec and the same 16-bit
+   check.
 7. **Identify-only, typed refusal.** WebAssembly (no SLEIGH spec, so no lifting
    path), JVM `.class` and Android DEX (JVM and Dalvik specs ship, but their
    constant-pool operations need a loader-provided pool the SLEIGH runtime does
