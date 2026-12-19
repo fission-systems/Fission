@@ -429,7 +429,7 @@ impl<'a> PreviewBuilder<'a> {
         term_idx: usize,
         target_vn: &Varnode,
     ) -> Option<PreHirExpr> {
-        let target_addr = branch_target_address(target_vn)?;
+        let target_addr = self.branch_target_address(target_vn)?;
         if self.address_to_index.contains_key(&target_addr) {
             return None;
         }
@@ -814,12 +814,39 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// A function returning a 64-bit pair on ARM32 defines both r0 and r1 on
+    /// every return path. If some return block returns only the 32-bit r0
+    /// (for example an early `return n < 0 ? 0 : ...` arm), the other paths'
+    /// r1 is scratch, not a high word.
+    fn arm32_function_returns_consistent_pair(&self) -> bool {
+        let mut saw_return = false;
+        for block in &self.pcode.blocks {
+            let Some(term_idx) = self.block_terminator_index(block) else {
+                continue;
+            };
+            if block.ops.get(term_idx).map(|op| op.opcode) != Some(PcodeOpcode::Return) {
+                continue;
+            }
+            saw_return = true;
+            if self
+                .arm32_return_pair_def_after_barrier(block, term_idx)
+                .is_none()
+            {
+                return false;
+            }
+        }
+        saw_return
+    }
+
     fn lower_arm32_return_pair_expr_from_block(
         &mut self,
         block_idx: usize,
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        if !self.arm32_function_returns_consistent_pair() {
+            return Ok(None);
+        }
         let Some(((_low_op_idx, low_vn), (_high_op_idx, high_vn))) =
             self.arm32_return_pair_def_after_barrier(block, term_idx)
         else {
@@ -893,14 +920,78 @@ impl<'a> PreviewBuilder<'a> {
         let ret_vn = self
             .narrow_zero_extended_primary_return_source(block, ret_op_idx, &ret_vn)
             .unwrap_or(ret_vn);
-        self.with_lowering_site(
+        let scratch_wide = self.primary_return_def_is_scratch_wide_pair(&ret_vn);
+        let expr = self.with_lowering_site(
             LoweringSite {
                 block_idx,
                 op_idx: term_idx,
             },
             |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
-        )
-        .map(Some)
+        )?;
+        Ok(Some(if scratch_wide {
+            self.truncate_wide_primary_return_expr(expr, &ret_vn)
+        } else {
+            expr
+        }))
+    }
+
+    /// A register pair write (`R1R0`) at the primary return location is only
+    /// a wide return if every return path defines the full pair. When some
+    /// return path defines just the single-word return slot, a wider write on
+    /// another path is an instruction side effect (for example a jump-table
+    /// `combine` that also writes the high scratch word); the source value
+    /// returned is the low word.
+    fn primary_return_def_is_scratch_wide_pair(&self, ret_vn: &Varnode) -> bool {
+        if self.options.is_64bit {
+            return false;
+        }
+        let slot = self.options.pointer_size;
+        if slot == 0 || ret_vn.size <= slot || ret_vn.size != slot.saturating_mul(2) {
+            return false;
+        }
+        let mut saw_narrow = false;
+        for block in &self.pcode.blocks {
+            let Some(term_idx) = self.block_terminator_index(block) else {
+                continue;
+            };
+            if block.ops.get(term_idx).map(|op| op.opcode) != Some(PcodeOpcode::Return) {
+                continue;
+            }
+            if let Some((_, vn)) = self.last_primary_return_def_after_barrier(block, term_idx)
+                && vn.size <= slot
+            {
+                saw_narrow = true;
+                break;
+            }
+        }
+        saw_narrow
+    }
+
+    /// Project the ABI return-width word out of a wider pair expression.
+    fn truncate_wide_primary_return_expr(&self, expr: PreHirExpr, ret_vn: &Varnode) -> PreHirExpr {
+        let slot_bits = self.options.pointer_size * 8;
+        let slot_ty = NirType::Int {
+            bits: slot_bits,
+            signed: false,
+        };
+        let expr = if self.options.is_big_endian {
+            let wide_ty = NirType::Int {
+                bits: ret_vn.size * 8,
+                signed: false,
+            };
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shr,
+                lhs: Box::new(expr),
+                rhs: Box::new(PreHirExpr::Const(i64::from(slot_bits), wide_ty.clone())),
+                ty: wide_ty,
+            }
+        } else {
+            expr
+        };
+        PreHirExpr::Cast {
+            ty: slot_ty,
+            expr: Box::new(expr),
+        }
     }
 
     fn narrow_zero_extended_primary_return_source(
@@ -1443,7 +1534,7 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Ok(Some(expr));
         }
-        let Some(ret_vn) = self
+        let Some(mut ret_vn) = self
             .register_namer()
             .primary_return_registers()
             .into_iter()
@@ -1451,6 +1542,9 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Ok(None);
         };
+        if let Some(pcode_reg_space) = self.pcode_register_space_id_for_offset(ret_vn.offset) {
+            ret_vn.space_id = pcode_reg_space;
+        }
         self.with_lowering_site(
             LoweringSite {
                 block_idx: pred_pcode_idx,
@@ -1649,15 +1743,20 @@ impl<'a> PreviewBuilder<'a> {
                 }
                 return Ok(Some(expr));
             }
-            let expr = self
-                .with_lowering_site(
-                    LoweringSite {
-                        block_idx: idx,
-                        op_idx: term_idx,
-                    },
-                    |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
-                )
-                .map(Some)?;
+            let scratch_wide = self.primary_return_def_is_scratch_wide_pair(&ret_vn);
+            let expr = self.with_lowering_site(
+                LoweringSite {
+                    block_idx: idx,
+                    op_idx: term_idx,
+                },
+                |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
+            )?;
+            let expr = if scratch_wide {
+                self.truncate_wide_primary_return_expr(expr, &ret_vn)
+            } else {
+                expr
+            };
+            let expr = Some(expr);
             if preview_builder_diag_enabled() {
                 eprintln!(
                     "[DIAG] return recovery: block={} path=local_primary_def op_idx={} source={:?} expr={:?}",
@@ -1779,7 +1878,7 @@ impl<'a> PreviewBuilder<'a> {
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        let Some(ret_vn) = self
+        let Some(mut ret_vn) = self
             .register_namer()
             .primary_return_registers()
             .into_iter()
@@ -1787,6 +1886,9 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Ok(None);
         };
+        if let Some(pcode_reg_space) = self.pcode_register_space_id_for_offset(ret_vn.offset) {
+            ret_vn.space_id = pcode_reg_space;
+        }
         let Some(block_idx) = self.block_position(block) else {
             return Ok(None);
         };
@@ -2040,6 +2142,26 @@ impl<'a> PreviewBuilder<'a> {
         if branch_op.opcode != PcodeOpcode::CBranch || branch_op.inputs.len() < 2 {
             return Ok(None);
         }
+        // This shortcut synthesizes only the selected return value. A branch
+        // or return block that also calls/stores does real work before the
+        // selection; collapsing it to `cond ? a : b` drops that work.
+        let has_effect = |ops: &[PcodeOp]| {
+            ops.iter().any(|op| {
+                matches!(
+                    op.opcode,
+                    PcodeOpcode::Store
+                        | PcodeOpcode::Call
+                        | PcodeOpcode::CallInd
+                        | PcodeOpcode::CallOther
+                        | PcodeOpcode::Branch
+                        | PcodeOpcode::BranchInd
+                        | PcodeOpcode::Return
+                )
+            })
+        };
+        if has_effect(&branch_block.ops[..branch_term_idx]) {
+            return Ok(None);
+        }
         let successors = self
             .successors
             .get(branch_block_idx)
@@ -2078,6 +2200,9 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(None);
         };
         if return_block.ops[return_term_idx].opcode != PcodeOpcode::Return {
+            return Ok(None);
+        }
+        if has_effect(&return_block.ops[..return_term_idx]) {
             return Ok(None);
         }
         if self
@@ -2328,7 +2453,7 @@ impl<'a> PreviewBuilder<'a> {
 
                                 // If the branch target points outside the current p-code slice,
                                 // degrade to explicit unsupported marker instead of aborting render.
-                                if branch_target_address(target_vn).is_some() {
+                                if this.branch_target_address(target_vn).is_some() {
                                     let tail_call_expr = target_expr.as_ref().and_then(|expr| {
                                         this.recover_tail_call_expr_from_target_expr(
                                             idx, block, term_idx, expr,
@@ -2405,7 +2530,7 @@ impl<'a> PreviewBuilder<'a> {
                                         // Keep conditional structure if CFG successors provide a unique
                                         // non-fallthrough edge even when direct target resolution fails.
                                         fallback_target
-                                    } else if branch_target_address(target_vn).is_some() {
+                                    } else if this.branch_target_address(target_vn).is_some() {
                                         // Same policy as Branch: keep rendering by degrading to explicit
                                         // unsupported marker when target resolution is external/unknown.
                                         let evidence = this.build_unsupported_control_evidence(
@@ -2574,6 +2699,22 @@ impl<'a> PreviewBuilder<'a> {
                                     &mut recovered_case_map,
                                     &mut recovered_selector_cardinality,
                                 );
+                            }
+                            // A single resolved successor that is not a table
+                            // dispatch (for example a hardware-loop latch
+                            // branching through a loop-start register) is a
+                            // direct edge in the CFG, not a one-case switch.
+                            if had_successor_targets
+                                && targets.len() == 1
+                                && !super::switch_table::has_jump_table_surface(
+                                    &switch_expr,
+                                    &this.options,
+                                )
+                                && this
+                                    .infer_branchind_target_from_input(idx, op, switch_var)
+                                    .is_some()
+                            {
+                                return Ok(LoweredTerminator::Goto(targets[0]));
                             }
                             let mut recovered_missing_target_selector =
                                 super::switch_table::recover_switch_discriminant(
@@ -3067,12 +3208,17 @@ impl<'a> PreviewBuilder<'a> {
         &mut self,
         vn: &Varnode,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        if self.options.is_64bit
-            && !matches!(
-                self.options.calling_convention,
-                CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64
-            )
-        {
+        // The flag-pattern recognizers and `lower_flag_tested_value` snapshot
+        // rules describe x86 `test`/`cmp` flags. Other ABIs have direct
+        // compare p-code that the ordinary expression lowering already
+        // handles; running this path there bypasses reaching definitions
+        // (for example a predicate-register copy into a branch condition).
+        if !matches!(
+            self.options.calling_convention,
+            CallingConvention::WindowsX64
+                | CallingConvention::SystemVAmd64
+                | CallingConvention::X86_32
+        ) {
             return Ok(None);
         }
 

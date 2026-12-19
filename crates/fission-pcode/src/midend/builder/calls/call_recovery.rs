@@ -2543,7 +2543,7 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         op: &PcodeOp,
     ) -> Option<fission_midend_core::ir::NirCalleeStackFrame> {
-        super::callee_stack_frame_of_call(self.type_context, op)
+        super::callee_stack_frame_of_call(self.type_context, op, self.pcode_space_numbering)
     }
 
     /// How many argument slots the direct callee of call `op` can read: its
@@ -3861,7 +3861,7 @@ impl<'a> PreviewBuilder<'a> {
             PcodeOpcode::Call => {
                 super::super::resolve_lifted_direct_call_target(op, self.options, self.type_context)
                     .or_else(|| {
-                        let address = branch_target_address(op.inputs.first()?)?;
+                        let address = self.branch_target_address(op.inputs.first()?)?;
                         (!self.address_to_index.contains_key(&address))
                             .then(|| format!("sub_{address:x}"))
                     })?
@@ -3877,7 +3877,7 @@ impl<'a> PreviewBuilder<'a> {
             // `jmp f` out of the function is a tail call, named by the same
             // lookup `recover_known_external_tail_call_expr` uses.
             PcodeOpcode::Branch => {
-                let address = branch_target_address(op.inputs.first()?)?;
+                let address = self.branch_target_address(op.inputs.first()?)?;
                 if self.address_to_index.contains_key(&address) {
                     return None;
                 }

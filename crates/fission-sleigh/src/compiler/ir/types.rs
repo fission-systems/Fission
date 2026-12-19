@@ -360,6 +360,12 @@ pub struct CompiledContextCommit {
     pub word_index: u32,
     /// Bit mask of the context bits to commit (Ghidra `ATTR_MASK`).
     pub mask: u32,
+    /// Number of the owning constructor's `context_changes` that precede this
+    /// commit in the SLA context list. Ghidra snapshots the committed value at
+    /// this point (`ParserContext::addCommit`), not after later context ops have
+    /// restored temporary fields.
+    #[serde(default)]
+    pub change_index: u32,
 }
 
 #[derive(

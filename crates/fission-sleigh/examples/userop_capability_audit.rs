@@ -3,7 +3,7 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use fission_core::architecture::BinaryLoadSpec;
-use fission_pcode_ir::BackendIntrinsicCapabilities;
+use fission_pcode_ir::{BackendIntrinsicCapabilities, SemanticBackend};
 use fission_sleigh::runtime::{intrinsic_registry_for_language, try_userop_map_for_load_spec};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -238,7 +238,9 @@ fn main() -> Result<()> {
                 continue;
             }
         };
-        let Some(registry) = intrinsic_registry_for_language(language_id, &capabilities) else {
+        let Some(registry) =
+            intrinsic_registry_for_language(language_id, SemanticBackend::Concrete, &capabilities)
+        else {
             errors += 1;
             item["table_status"] = json!("registry_unavailable");
             item["userop_count"] = json!(userops.len());

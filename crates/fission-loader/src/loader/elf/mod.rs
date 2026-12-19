@@ -19,7 +19,8 @@ mod relocation_patches;
 use relocation_patches::{
     ExternalSlots, apply_u32_relocation_patches, apply_u64_relocation_patches,
     arm_relocation_patches_32, loongarch_relocation_patches_32, loongarch_relocation_patches_64,
-    ppc64_function_descriptor_map_64, riscv_relocation_patches_64, x86_64_relocation_patches_64,
+    ppc64_function_descriptor_map_64, ppc64_linked_function_descriptor_map_64,
+    riscv_relocation_patches_64, x86_64_relocation_patches_64,
 };
 #[cfg(test)]
 use relocation_patches::{
@@ -192,44 +193,76 @@ impl ElfLoader {
     }
 
     pub fn parse(data: DataBuffer, path: String) -> Result<LoadedBinary> {
+        Self::parse_with_language(data, path, None)
+    }
+
+    pub fn parse_with_language(
+        data: DataBuffer,
+        path: String,
+        language: Option<&crate::loader::pipeline::ExplicitLanguage>,
+    ) -> Result<LoadedBinary> {
         // 1. Read Identification (first 16 bytes)
         let ident = ElfIdent::parse(data.as_slice())?;
 
         let is_64 = ident.class == 2;
         let is_little = ident.endian == 1; // 1=Little, 2=Big
+        let endian = if is_little {
+            Endian::Little
+        } else {
+            Endian::Big
+        };
 
         // Now we can move `data`
         if is_64 {
-            Self::parse_64(
-                data,
-                path,
-                if is_little {
-                    Endian::Little
-                } else {
-                    Endian::Big
-                },
-            )
+            Self::parse_64(data, path, endian, language)
         } else {
-            Self::parse_32(
-                data,
-                path,
-                if is_little {
-                    Endian::Little
-                } else {
-                    Endian::Big
-                },
-            )
+            Self::parse_32(data, path, endian, language)
         }
     }
 
-    fn parse_64(mut data: DataBuffer, path: String, endian: Endian) -> Result<LoadedBinary> {
+    fn resolve_load_spec(
+        machine: u16,
+        class: u8,
+        endian: u8,
+        flags: u32,
+        image_base: u64,
+        language: Option<&crate::loader::pipeline::ExplicitLanguage>,
+    ) -> Result<(
+        fission_core::architecture::ArchitectureDescriptor,
+        fission_core::architecture::BinaryLoadSpec,
+    )> {
+        if let Some(explicit) = language {
+            let compiler_spec_id =
+                fission_core::architecture::preferred_compiler_spec_id(&explicit.language_id)
+                    .unwrap_or_else(|| "default".to_string());
+            return Ok((
+                explicit.architecture.clone(),
+                fission_core::architecture::BinaryLoadSpec::new(
+                    "ELF",
+                    image_base,
+                    &explicit.language_id,
+                    compiler_spec_id,
+                    &explicit.source,
+                ),
+            ));
+        }
+        select_elf_load_spec(machine, class, endian, flags, image_base)
+            .map_err(|e| err!(loader, "{}", e))
+    }
+
+    fn parse_64(
+        mut data: DataBuffer,
+        path: String,
+        endian: Endian,
+        language: Option<&crate::loader::pipeline::ExplicitLanguage>,
+    ) -> Result<LoadedBinary> {
         let bytes = data.as_slice();
         let reader = ByteReader::new(bytes, endian);
         // Read Header
         let header = Elf64Header::parse(bytes, &reader)?;
 
         let is_64bit = true;
-        let entry_point = header.entry;
+        let mut entry_point = header.entry;
         let is_relocatable = header.type_ == ET_REL;
 
         let mut sections_info = Vec::new();
@@ -294,17 +327,30 @@ impl ElfLoader {
             } else {
                 ExternalSlots::default()
             };
-            let ppc64_function_descriptors = if is_relocatable && header.machine == EM_PPC64 {
-                ppc64_function_descriptor_map_64(
-                    bytes,
-                    &shdrs,
-                    &section_addresses,
-                    &section_names,
-                    endian,
-                )
+            let ppc64_function_descriptors = if header.machine == EM_PPC64 {
+                if is_relocatable {
+                    ppc64_function_descriptor_map_64(
+                        bytes,
+                        &shdrs,
+                        &section_addresses,
+                        &section_names,
+                        endian,
+                    )
+                } else {
+                    ppc64_linked_function_descriptor_map_64(
+                        bytes,
+                        &shdrs,
+                        &section_addresses,
+                        &section_names,
+                        endian,
+                    )
+                }
             } else {
                 HashMap::new()
             };
+            if let Some(code_address) = ppc64_function_descriptors.get(&entry_point) {
+                entry_point = *code_address;
+            }
 
             for (index, shdr) in shdrs.iter().enumerate() {
                 let virtual_address = section_addresses
@@ -357,6 +403,7 @@ impl ElfLoader {
                         &ppc64_function_descriptors,
                         &external_slots,
                         endian,
+                        header.machine,
                     );
                 }
             }
@@ -498,14 +545,14 @@ impl ElfLoader {
                 .min()
                 .unwrap_or(0);
         }
-        let (architecture, load_spec) = select_elf_load_spec(
+        let (architecture, load_spec) = Self::resolve_load_spec(
             header.machine,
             header.ident.class,
             header.ident.endian,
             header.flags,
             image_base,
-        )
-        .map_err(|e| err!(loader, "{}", e))?;
+            language,
+        )?;
 
         // Entry point fallback
         if entry_point != 0 && !functions_info.iter().any(|f| f.address == entry_point) {
@@ -571,7 +618,12 @@ impl ElfLoader {
             .build()
     }
 
-    fn parse_32(mut data: DataBuffer, path: String, endian: Endian) -> Result<LoadedBinary> {
+    fn parse_32(
+        mut data: DataBuffer,
+        path: String,
+        endian: Endian,
+        language: Option<&crate::loader::pipeline::ExplicitLanguage>,
+    ) -> Result<LoadedBinary> {
         let bytes = data.as_slice();
         let reader = ByteReader::new(bytes, endian);
         // Read Header
@@ -814,14 +866,14 @@ impl ElfLoader {
                 .min()
                 .unwrap_or(0);
         }
-        let (architecture, load_spec) = select_elf_load_spec(
+        let (architecture, load_spec) = Self::resolve_load_spec(
             header.machine,
             header.ident.class,
             header.ident.endian,
             header.flags,
             image_base,
-        )
-        .map_err(|e| err!(loader, "{}", e))?;
+            language,
+        )?;
 
         // Entry point fallback
         if entry_point != 0 && !functions_info.iter().any(|f| f.address == entry_point) {
@@ -908,6 +960,7 @@ impl ElfLoader {
         function_descriptors: &HashMap<u64, u64>,
         external_slots: &ExternalSlots,
         endian: Endian,
+        machine: u16,
     ) {
         // Resolve the symbol string table from the linked section header
         let strtab = if strtab_shndx < shdrs.len() {
@@ -1024,6 +1077,10 @@ impl ElfLoader {
                 }
                 continue;
             }
+            if machine == EM_PPC64 && name == ".TOC." {
+                out_globals.entry(raw_address).or_insert(name);
+                continue;
+            }
 
             if sym_type != STT_FUNC && !(sym_type == STT_NOTYPE && section_is_exec) {
                 continue;
@@ -1035,6 +1092,30 @@ impl ElfLoader {
                 .get(&raw_address)
                 .copied()
                 .unwrap_or(raw_address);
+
+            // ELFv2 PowerPC64 encodes another entry point in `st_other`
+            // (the local entry skipping the TOC-setup prologue). Interior
+            // calls target that offset, so name it as the same function for
+            // call-target resolution.
+            if let Some(descriptor_address) = function_descriptors.get_key_value(&raw_address)
+                && *descriptor_address.1 == address
+                && descriptor_address.0 != &address
+            {
+                out_globals
+                    .entry(*descriptor_address.0)
+                    .or_insert_with(|| name.clone());
+            }
+            if machine == EM_PPC64 && section_is_exec {
+                let local_entry = ppc64_local_entry_offset(sym.st_other);
+                if local_entry > 0
+                    && (sym.st_size == 0 || local_entry < sym.st_size)
+                    && let Some(local_address) = address.checked_add(local_entry)
+                {
+                    out_globals
+                        .entry(local_address)
+                        .or_insert_with(|| name.clone());
+                }
+            }
 
             let function = FunctionInfo {
                 name,
@@ -1808,6 +1889,18 @@ fn symbol_name_32(
     let sym = Elf32Sym::parse(&reader, offset).ok()?;
     let name = extract_cstring(strtab, sym.st_name as usize);
     (!name.is_empty() && !is_elf_mapping_symbol(&name)).then_some(name)
+}
+
+/// Local entry offset encoded in an ELFv2 PowerPC64 symbol's `st_other`:
+/// code 0 is the global entry only, code 1 is offset 1, codes 2..=6 are
+/// `1 << code` bytes, and code 7 is reserved.
+fn ppc64_local_entry_offset(st_other: u8) -> u64 {
+    match (st_other & 0xe0) >> 5 {
+        0 => 0,
+        1 => 1,
+        code @ 2..=6 => 1u64 << code,
+        _ => 0,
+    }
 }
 
 /// The alias record for a function symbol whose address another symbol
@@ -4614,6 +4707,7 @@ mod tests {
             &HashMap::new(),
             &ExternalSlots::default(),
             Endian::Little,
+            EM_X86_64,
         );
         assert!(
             funcs.iter().any(|f| f.is_import && f.name == "printf"),
@@ -4750,5 +4844,250 @@ mod tests {
         assert_eq!(types.len(), 3);
         assert_eq!(types[1].metadata_address, 0x40_0040);
         assert_eq!(types[2].metadata_address, 0x40_0100);
+    }
+
+    #[test]
+    fn parse_symbols_64_maps_ppc64_elfv2_local_entry_and_toc_symbols() {
+        let mut data = vec![0u8; 160];
+        // Symbol 1 (offset 24): func, st_other=0x60 (local entry +8), .text
+        data[24..28].copy_from_slice(&1u32.to_le_bytes());
+        data[28] = (STB_GLOBAL << 4) | STT_FUNC;
+        data[29] = 0x60;
+        data[30..32].copy_from_slice(&1u16.to_le_bytes());
+        data[32..40].copy_from_slice(&0x1000u64.to_le_bytes());
+        data[40..48].copy_from_slice(&0x20u64.to_le_bytes());
+        // Symbol 2 (offset 48): .TOC. in .got
+        data[48..52].copy_from_slice(&6u32.to_le_bytes());
+        data[52] = STT_NOTYPE;
+        data[54..56].copy_from_slice(&3u16.to_le_bytes());
+        data[56..64].copy_from_slice(&0x3000u64.to_le_bytes());
+        let strtab = b"\0func\0.TOC.\0";
+        data[72..72 + strtab.len()].copy_from_slice(strtab);
+        let shdr = |_name: &str, typ: u32, flags: u64, off: u64, size: u64, link: u32, ent: u64| {
+            Elf64Shdr {
+                sh_name: 0,
+                sh_type: typ,
+                sh_flags: flags,
+                sh_addr: 0,
+                sh_offset: off,
+                sh_size: size,
+                sh_link: link,
+                sh_info: 0,
+                sh_addralign: 8,
+                sh_entsize: ent,
+            }
+        };
+        let shdrs = vec![
+            shdr(".symtab", SHT_SYMTAB, 0, 0, 72, 2, 24),
+            shdr(".text", 1, SHF_ALLOC | SHF_EXECINSTR, 0, 0x20, 0, 0),
+            shdr(".strtab", SHT_STRTAB, 0, 72, strtab.len() as u64, 0, 0),
+            shdr(".got", 1, SHF_ALLOC | SHF_WRITE, 0, 0x100, 0, 0),
+        ];
+        let mut funcs = Vec::new();
+        let mut addrs = HashSet::new();
+        let mut imports = HashSet::new();
+        let mut globals = HashMap::new();
+        let mut global_sizes = HashMap::new();
+        ElfLoader::parse_symbols_64(
+            &data,
+            0,
+            72,
+            24,
+            2,
+            &shdrs,
+            &[0, 0x1000, 0, 0x3000],
+            &[
+                ".symtab".into(),
+                ".text".into(),
+                ".strtab".into(),
+                ".got".into(),
+            ],
+            false,
+            false,
+            &mut funcs,
+            &mut addrs,
+            &mut imports,
+            &mut globals,
+            &mut global_sizes,
+            &mut Vec::new(),
+            &HashMap::new(),
+            &ExternalSlots::default(),
+            Endian::Little,
+            EM_PPC64,
+        );
+        assert!(
+            funcs
+                .iter()
+                .any(|f| f.name == "func" && f.address == 0x1000)
+        );
+        assert_eq!(globals.get(&0x1008).map(String::as_str), Some("func"));
+        assert_eq!(globals.get(&0x3000).map(String::as_str), Some(".TOC."));
+    }
+
+    #[test]
+    fn ppc64_elfv2_local_entry_offsets_follow_st_other_encoding() {
+        assert_eq!(ppc64_local_entry_offset(0x00), 0);
+        assert_eq!(ppc64_local_entry_offset(0x20), 1);
+        assert_eq!(ppc64_local_entry_offset(0x40), 4);
+        assert_eq!(ppc64_local_entry_offset(0x60), 8);
+        assert_eq!(ppc64_local_entry_offset(0x80), 16);
+        assert_eq!(ppc64_local_entry_offset(0xa0), 32);
+        assert_eq!(ppc64_local_entry_offset(0xc0), 64);
+        assert_eq!(ppc64_local_entry_offset(0xe0), 0);
+    }
+
+    #[test]
+    fn linked_ppc64_be_opd_entry_maps_to_text() {
+        // Minimal linked big-endian ELFv1 PowerPC64 image: a `.opd` descriptor
+        // at 0x1000_0120 points into executable `.text` at 0x1000_0100.
+        let mut elf = vec![0u8; 0x280];
+        let put16 = |buf: &mut [u8], at: usize, v: u16| {
+            buf[at..at + 2].copy_from_slice(&v.to_be_bytes());
+        };
+        let put32 = |buf: &mut [u8], at: usize, v: u32| {
+            buf[at..at + 4].copy_from_slice(&v.to_be_bytes());
+        };
+        let put64 = |buf: &mut [u8], at: usize, v: u64| {
+            buf[at..at + 8].copy_from_slice(&v.to_be_bytes());
+        };
+        elf[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+        elf[4] = 2; // ELFCLASS64
+        elf[5] = 2; // ELFDATA2MSB
+        elf[6] = 1; // EV_CURRENT
+        put16(&mut elf, 16, 2); // ET_EXEC
+        put16(&mut elf, 18, EM_PPC64);
+        put32(&mut elf, 20, 1);
+        put64(&mut elf, 24, 0x1000_0120); // e_entry names the .opd descriptor
+        put64(&mut elf, 32, 0x40); // e_phoff
+        put64(&mut elf, 40, 0x180); // e_shoff
+        put16(&mut elf, 52, 64); // e_ehsize
+        put16(&mut elf, 54, 56); // e_phentsize
+        put16(&mut elf, 56, 1); // e_phnum
+        put16(&mut elf, 58, 64); // e_shentsize
+        put16(&mut elf, 60, 4); // e_shnum
+        put16(&mut elf, 62, 3); // e_shstrndx
+
+        // One PT_LOAD covering the image at 0x1000_0000.
+        let ph = 0x40;
+        put32(&mut elf, ph, PT_LOAD);
+        put32(&mut elf, ph + 4, PF_R | PF_X);
+        put64(&mut elf, ph + 8, 0);
+        put64(&mut elf, ph + 16, 0x1000_0000);
+        put64(&mut elf, ph + 24, 0x1000_0000);
+        let file_len = elf.len() as u64;
+        put64(&mut elf, ph + 32, file_len);
+        put64(&mut elf, ph + 40, file_len);
+        put64(&mut elf, ph + 48, 0x1000);
+
+        // .text code bytes (any non-empty instruction words).
+        elf[0x100..0x110]
+            .copy_from_slice(&[0x7c, 0x08, 0x02, 0xa6, 0x4e, 0x80, 0x00, 0x20].repeat(2));
+        // .opd: {code, TOC, env} for main.
+        put64(&mut elf, 0x120, 0x1000_0100);
+        put64(&mut elf, 0x128, 0x1000_2000);
+        put64(&mut elf, 0x130, 0);
+        // .shstrtab
+        let shstrtab = b"\0.text\0.opd\0.shstrtab\0";
+        elf[0x140..0x140 + shstrtab.len()].copy_from_slice(shstrtab);
+
+        let write_shdr = |buf: &mut [u8],
+                          index: usize,
+                          name: u32,
+                          sh_type: u32,
+                          flags: u64,
+                          addr: u64,
+                          offset: u64,
+                          size: u64| {
+            let at = 0x180 + index * 64;
+            put32(buf, at, name);
+            put32(buf, at + 4, sh_type);
+            put64(buf, at + 8, flags);
+            put64(buf, at + 16, addr);
+            put64(buf, at + 24, offset);
+            put64(buf, at + 32, size);
+            put32(buf, at + 40, 0);
+            put32(buf, at + 44, 0);
+            put64(buf, at + 48, 1);
+            put64(buf, at + 56, 0);
+        };
+        // Section 0 is the mandatory null header.
+        write_shdr(
+            &mut elf,
+            1,
+            1,
+            1,
+            SHF_ALLOC | SHF_EXECINSTR,
+            0x1000_0100,
+            0x100,
+            16,
+        );
+        write_shdr(&mut elf, 2, 7, 1, SHF_ALLOC, 0x1000_0120, 0x120, 24);
+        write_shdr(
+            &mut elf,
+            3,
+            12,
+            SHT_STRTAB,
+            0,
+            0,
+            0x140,
+            shstrtab.len() as u64,
+        );
+
+        let loaded = ElfLoader::parse(DataBuffer::Heap(elf), "linked-ppc64be.elf".to_string())
+            .expect("parse linked ELFv1 PPC64");
+        assert_eq!(
+            loaded.entry_point, 0x1000_0100,
+            "entry descriptor must map to the .text code address"
+        );
+    }
+
+    #[test]
+    fn parse_with_language_allows_explicit_language_on_unsupported_elf_machine() {
+        // Minimal ELF32 little-endian header with e_machine = 0x00a4 (EM_HEXAGON),
+        // which auto-selection currently rejects, plus one PT_LOAD segment.
+        let mut elf = vec![0u8; 0x100];
+        elf[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+        elf[4] = 1; // ELFCLASS32
+        elf[5] = 1; // ELFDATA2LSB
+        elf[6] = 1; // EV_CURRENT
+        elf[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+        elf[18..20].copy_from_slice(&0x00a4u16.to_le_bytes()); // EM_HEXAGON
+        elf[20..24].copy_from_slice(&1u32.to_le_bytes()); // EV_CURRENT
+        elf[24..28].copy_from_slice(&0x10080u32.to_le_bytes()); // e_entry
+        elf[28..32].copy_from_slice(&52u32.to_le_bytes()); // e_phoff
+        elf[40..42].copy_from_slice(&52u16.to_le_bytes()); // e_ehsize
+        elf[42..44].copy_from_slice(&32u16.to_le_bytes()); // e_phentsize
+        elf[44..46].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+
+        // One PT_LOAD at offset 52 covering 0x10000..0x10100.
+        let ph = 52;
+        elf[ph..ph + 4].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+        elf[ph + 4..ph + 8].copy_from_slice(&0u32.to_le_bytes()); // p_offset
+        elf[ph + 8..ph + 12].copy_from_slice(&0x10000u32.to_le_bytes()); // p_vaddr
+        elf[ph + 12..ph + 16].copy_from_slice(&0x10000u32.to_le_bytes()); // p_paddr
+        elf[ph + 16..ph + 20].copy_from_slice(&0x100u32.to_le_bytes()); // p_filesz
+        elf[ph + 20..ph + 24].copy_from_slice(&0x100u32.to_le_bytes()); // p_memsz
+        elf[ph + 24..ph + 28].copy_from_slice(&5u32.to_le_bytes()); // PF_R | PF_X
+
+        assert!(
+            ElfLoader::parse(DataBuffer::Heap(elf.clone()), "hexagon.elf".to_string()).is_err(),
+            "auto-detection should still reject unpromoted EM_HEXAGON"
+        );
+
+        let explicit = crate::loader::pipeline::ExplicitLanguage {
+            language_id: "Hexagon:LE:32:default".to_string(),
+            architecture: fission_core::architecture::ArchitectureDescriptor::new(
+                "Hexagon", "little", 32, "default", None, "Hexagon",
+            ),
+            source: "cli-language".to_string(),
+        };
+        let loaded = ElfLoader::parse_with_language(
+            DataBuffer::Heap(elf),
+            "hexagon.elf".to_string(),
+            Some(&explicit),
+        )
+        .expect("explicit --language should bypass ELF opinion rejection");
+        assert_eq!(loaded.sleigh_language_id(), Some("Hexagon:LE:32:default"));
+        assert_eq!(loaded.entry_point, 0x10080);
     }
 }

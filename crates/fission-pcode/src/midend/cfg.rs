@@ -608,6 +608,23 @@ fn split_qualifying_addresses(block: &crate::pcode::PcodeBasicBlock) -> HashSet<
 /// (`BSR`/`BSF`/`TZCNT`/`LZCNT`) are left untouched; functions without complex
 /// intra-instruction control flow return `None` with zero allocation.
 pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Option<PcodeFunction> {
+    // A rewritten cross-address target must live in an address space that
+    // matches the function's own numbering. Legacy numbering uses 0 for
+    // code/RAM and 3 for temporaries; Rust-Sleigh uses 3 for RAM.
+    let space_numbering = fission_pcode_ir::space::PcodeSpaceNumbering::detect(pcode);
+    let address_space_id = pcode
+        .blocks
+        .iter()
+        .flat_map(|block| &block.ops)
+        .flat_map(|op| op.output.iter().chain(op.inputs.iter()))
+        .find_map(|vn| {
+            (!vn.is_constant && space_numbering.is_address_space(vn.space_id))
+                .then_some(vn.space_id)
+        })
+        .unwrap_or(match space_numbering {
+            fission_pcode_ir::space::PcodeSpaceNumbering::Legacy => 0,
+            _ => 3,
+        });
     let mut qualifying_per_block: Vec<HashSet<u64>> = Vec::with_capacity(pcode.blocks.len());
     let mut any_qualifying = false;
     for block in &pcode.blocks {
@@ -729,7 +746,7 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
                 && !last_op.inputs.is_empty()
             {
                 last_op.inputs[0] = crate::pcode::Varnode {
-                    space_id: 3,
+                    space_id: address_space_id,
                     offset: target_addr,
                     size: 8,
                     is_constant: false,
