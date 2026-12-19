@@ -1440,6 +1440,8 @@ pub fn resolve_terminal_tail_exit_stmt(
 ) -> Option<PreHirStmt> {
     let mut current: &str = target_label;
     let mut seen: HashSet<&str> = HashSet::default();
+    // Variables assigned by a pure assignment the walk stepped over.
+    let mut skipped_assigns: Vec<&str> = Vec::new();
 
     // Both per-hop questions -- how many gotos target this label, and where is
     // its `Label` statement -- are answered for *every* label by one pass, so
@@ -1487,12 +1489,32 @@ pub fn resolve_terminal_tail_exit_stmt(
                 if terminal_return.is_some() || terminal_goto.is_some() {
                     return None;
                 }
+                // The resolved exit stands in for the whole hop, so a value
+                // the hop assigns is gone from it. Remember what was skipped:
+                // a `return` that reads it needs that assignment.
+                if let PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(name),
+                    ..
+                } = stmt
+                {
+                    skipped_assigns.push(name.as_str());
+                }
                 continue;
             }
 
             match stmt {
                 PreHirStmt::Return(ret, _) => {
                     if terminal_return.is_some() || terminal_goto.is_some() {
+                        return None;
+                    }
+                    // `L: x = -1; return x;` resolved to `return x` hands the
+                    // caller the value `x` has where it jumps from, not the
+                    // value the skipped assignment gives it.
+                    if ret.as_ref().is_some_and(|expr| {
+                        skipped_assigns
+                            .iter()
+                            .any(|name| expr_contains_var(expr, name))
+                    }) {
                         return None;
                     }
                     terminal_return = Some(ret.clone());
@@ -1643,6 +1665,7 @@ pub fn rewrite_guarded_tail_sequence(
         return GuardedTailRewriteResult {
             stmts: stmts.to_vec(),
             exits_to_join: false,
+            exits_on_some_paths: false,
             unresolved_join_refs,
         };
     }
@@ -1657,15 +1680,25 @@ fn rewrite_sequence_budgeted(
 ) -> GuardedTailRewriteResult {
     let mut out = Vec::with_capacity(stmts.len());
     let mut idx = 0usize;
+    // Some path through `out` jumped to the join, and the rest did not.
+    let mut exits_on_some_paths = false;
     while idx < stmts.len() {
         if budget.exhausted {
             break;
         }
+        // A jump to the join was rewritten into running off the end of the
+        // statements that held it. That is the join only if nothing comes
+        // after them; if something does, it would also run on the paths that
+        // jumped. Moving it into the paths that did not jump is a copy per
+        // arm, which is what the ladder budget above exists to stop, so a
+        // sequence that needs it is left as it was and its gotos stay.
+        let something_follows = idx + 1 < stmts.len();
         match &stmts[idx] {
             PreHirStmt::Goto(target) if target == join_label => {
                 return GuardedTailRewriteResult {
                     stmts: out,
                     exits_to_join: true,
+                    exits_on_some_paths: false,
                     unresolved_join_refs: 0,
                 };
             }
@@ -1789,9 +1822,13 @@ fn rewrite_sequence_budgeted(
                         then_body: std::rc::Rc::new(then_result),
                         else_body: std::rc::Rc::new(else_result),
                     });
+                    let some_exit = target_rewritten.exits_on_some_paths
+                        || fallthrough_rewritten.exits_on_some_paths;
                     return GuardedTailRewriteResult {
                         stmts: out,
                         exits_to_join: then_exits && else_exits,
+                        exits_on_some_paths: !(then_exits && else_exits)
+                            && (then_exits || else_exits || some_exit),
                         unresolved_join_refs: target_rewritten.unresolved_join_refs
                             + fallthrough_rewritten.unresolved_join_refs,
                     };
@@ -1811,8 +1848,16 @@ fn rewrite_sequence_budgeted(
                         return GuardedTailRewriteResult {
                             stmts: out,
                             exits_to_join: true,
+                            exits_on_some_paths: false,
                             unresolved_join_refs: rewritten.unresolved_join_refs,
                         };
+                    }
+                    if rewritten.exits_on_some_paths {
+                        if something_follows {
+                            budget.exhausted = true;
+                            break;
+                        }
+                        exits_on_some_paths = true;
                     }
                     idx += 1;
                     continue;
@@ -1850,12 +1895,22 @@ fn rewrite_sequence_budgeted(
                         return GuardedTailRewriteResult {
                             stmts: out,
                             exits_to_join: true,
+                            exits_on_some_paths: false,
                             unresolved_join_refs: then_rewritten.unresolved_join_refs
                                 + else_rewritten.unresolved_join_refs
                                 + rest.unresolved_join_refs,
                         };
                     }
 
+                    let continuing = if then_rewritten.exits_to_join {
+                        &else_rewritten
+                    } else {
+                        &then_rewritten
+                    };
+                    if continuing.exits_on_some_paths && something_follows {
+                        budget.exhausted = true;
+                        break;
+                    }
                     if then_rewritten.exits_to_join {
                         let mut continue_body = else_rewritten.stmts;
                         continue_body.extend(rest.stmts);
@@ -1878,12 +1933,21 @@ fn rewrite_sequence_budgeted(
                     return GuardedTailRewriteResult {
                         stmts: out,
                         exits_to_join: false,
+                        // One arm jumped and the other did not.
+                        exits_on_some_paths: true,
                         unresolved_join_refs: then_rewritten.unresolved_join_refs
                             + else_rewritten.unresolved_join_refs
                             + rest.unresolved_join_refs,
                     };
                 }
 
+                if then_rewritten.exits_on_some_paths || else_rewritten.exits_on_some_paths {
+                    if something_follows {
+                        budget.exhausted = true;
+                        break;
+                    }
+                    exits_on_some_paths = true;
+                }
                 out.push(PreHirStmt::If {
                     origin: *origin,
                     cond: cond.clone(),
@@ -1901,8 +1965,16 @@ fn rewrite_sequence_budgeted(
                     return GuardedTailRewriteResult {
                         stmts: out,
                         exits_to_join: true,
+                        exits_on_some_paths: false,
                         unresolved_join_refs: rewritten.unresolved_join_refs,
                     };
+                }
+                if rewritten.exits_on_some_paths {
+                    if something_follows {
+                        budget.exhausted = true;
+                        break;
+                    }
+                    exits_on_some_paths = true;
                 }
             }
             stmt => out.push(stmt.clone()),
@@ -1917,6 +1989,7 @@ fn rewrite_sequence_budgeted(
     GuardedTailRewriteResult {
         stmts: out,
         exits_to_join: false,
+        exits_on_some_paths,
         unresolved_join_refs,
     }
 }
@@ -4055,6 +4128,7 @@ mod rewrite_sequence_tests {
                     run_structured(arm, truthy, calls);
                 }
                 PreHirStmt::Label(_) => {}
+                PreHirStmt::Block(inner) => run_structured(inner, truthy, calls),
                 other => panic!("rewritten sequence still jumps: {other:?}"),
             }
         }
@@ -4078,6 +4152,119 @@ mod rewrite_sequence_tests {
             );
         }
         rewritten
+    }
+
+    /// Calls a nested program makes, run in source order until it jumps to
+    /// `JOIN` (`true`) or runs off its end (`false`).
+    fn run_nested(stmts: &[PreHirStmt], truthy: &HashSet<String>, calls: &mut Vec<String>) -> bool {
+        for stmt in stmts {
+            match stmt {
+                PreHirStmt::Expr(PreHirExpr::Call { target, .. }, _) => calls.push(target.clone()),
+                PreHirStmt::Goto(target) if target == JOIN => return true,
+                PreHirStmt::If {
+                    cond: PreHirExpr::Var(c),
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    let arm = if truthy.contains(c) {
+                        then_body
+                    } else {
+                        else_body
+                    };
+                    if run_nested(arm, truthy, calls) {
+                        return true;
+                    }
+                }
+                PreHirStmt::Block(inner) => {
+                    if run_nested(inner, truthy, calls) {
+                        return true;
+                    }
+                }
+                other => panic!("unexpected statement in a nested program: {other:?}"),
+            }
+        }
+        false
+    }
+
+    /// The rewrite of a nested program makes the calls the program makes, on
+    /// every combination of its conditions.
+    fn assert_same_nested_program(
+        stmts: &[PreHirStmt],
+        conds: &[&str],
+    ) -> GuardedTailRewriteResult {
+        let rewritten = rewrite_guarded_tail_sequence(stmts, JOIN, &[]);
+        if rewritten.unresolved_join_refs > 0 {
+            // Declined: the sequence comes back as it was, jumps and all.
+            assert_eq!(
+                rewritten.stmts, stmts,
+                "a declined rewrite changed the input"
+            );
+            return rewritten;
+        }
+        for mask in 0u32..(1 << conds.len()) {
+            let truthy: HashSet<String> = conds
+                .iter()
+                .enumerate()
+                .filter(|(bit, _)| mask & (1 << bit) != 0)
+                .map(|(_, c)| c.to_string())
+                .collect();
+            let mut expected = Vec::new();
+            run_nested(stmts, &truthy, &mut expected);
+            let mut got = Vec::new();
+            run_structured(&rewritten.stmts, &truthy, &mut got);
+            assert_eq!(
+                got, expected,
+                "different calls with {truthy:?} true; rewritten to {:?}",
+                rewritten.stmts
+            );
+        }
+        rewritten
+    }
+
+    fn if_then(cond: &str, then_body: Vec<PreHirStmt>) -> PreHirStmt {
+        PreHirStmt::If {
+            origin: Default::default(),
+            cond: PreHirExpr::Var(cond.to_string()),
+            then_body: std::rc::Rc::new(then_body),
+            else_body: std::rc::Rc::new(Vec::new()),
+        }
+    }
+
+    /// A jump to the join from inside an arm skips what follows the arm. The
+    /// rewrite ends the arm where the jump was, so what follows the arm has
+    /// to move into the paths that did not jump: left in place it ran after a
+    /// jump as well.
+    #[test]
+    fn a_join_jump_inside_an_arm_still_skips_what_follows_the_arm() {
+        let stmts = vec![if_then("c2", vec![if_goto("c3", JOIN)]), call("after")];
+        let rewritten = assert_same_nested_program(&stmts, &["c2", "c3"]);
+        assert!(
+            rewritten.unresolved_join_refs > 0,
+            "the jump stays rather than the statement after the arm running on it"
+        );
+    }
+
+    #[test]
+    fn a_join_jump_inside_a_block_still_skips_what_follows_the_block() {
+        let stmts = vec![
+            PreHirStmt::Block(std::rc::Rc::new(vec![if_goto("c1", JOIN)])),
+            call("after"),
+        ];
+        let rewritten = assert_same_nested_program(&stmts, &["c1"]);
+        assert!(rewritten.unresolved_join_refs > 0);
+    }
+
+    /// The same jump with nothing after the arm is the end of the sequence,
+    /// which is the join, and needs no goto.
+    #[test]
+    fn a_join_jump_inside_an_arm_at_the_end_of_the_sequence_is_resolved() {
+        let stmts = vec![
+            call("before"),
+            if_then("c2", vec![if_goto("c3", JOIN), call("inner")]),
+        ];
+        let rewritten = assert_same_nested_program(&stmts, &["c2", "c3"]);
+        assert_eq!(rewritten.unresolved_join_refs, 0);
     }
 
     /// `if (cK) goto LK; aK(); LK:` repeated: each rung's skipped call runs
@@ -4224,6 +4411,81 @@ mod rewrite_sequence_tests {
         assert_eq!(
             classify_alias_ref_sites_indexed(&sites, 1, "L_end"),
             classify_alias_ref_sites(&stmts, 1, "L_end")
+        );
+    }
+}
+
+#[cfg(test)]
+mod terminal_tail_exit_tests {
+    use super::*;
+    use fission_midend_core::ir::NirType;
+
+    fn var(name: &str) -> PreHirExpr {
+        PreHirExpr::Var(name.to_string())
+    }
+
+    fn constant(value: i64) -> PreHirExpr {
+        PreHirExpr::Const(
+            value,
+            NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+        )
+    }
+
+    fn assign(lhs: &str, rhs: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var(lhs.to_string()),
+            rhs,
+        }
+    }
+
+    fn ret(expr: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::Return(Some(expr), Default::default())
+    }
+
+    /// `goto L; ... L: x = -1; return x;` -- the jump reaches `return -1`, not
+    /// `return x` with whatever `x` held where it jumped from.
+    #[test]
+    fn a_tail_that_assigns_what_it_returns_is_not_resolved_to_the_bare_return() {
+        let body = vec![
+            PreHirStmt::Goto("L".to_string()),
+            PreHirStmt::Label("L".to_string()),
+            assign("x", constant(-1)),
+            ret(var("x")),
+        ];
+        assert_eq!(resolve_terminal_tail_exit_stmt(&body, "L"), None);
+    }
+
+    /// The same, one hop further: the assignment sits in a hop the walk
+    /// passes through on the way to the `return`.
+    #[test]
+    fn an_assignment_in_an_earlier_hop_is_still_not_skipped() {
+        let body = vec![
+            PreHirStmt::Goto("L".to_string()),
+            PreHirStmt::Label("L".to_string()),
+            assign("x", constant(-1)),
+            PreHirStmt::Goto("M".to_string()),
+            PreHirStmt::Label("M".to_string()),
+            ret(var("x")),
+        ];
+        assert_eq!(resolve_terminal_tail_exit_stmt(&body, "L"), None);
+    }
+
+    /// An assignment the `return` does not read changes nothing it returns.
+    #[test]
+    fn an_assignment_the_return_does_not_read_is_still_skipped() {
+        let body = vec![
+            PreHirStmt::Goto("L".to_string()),
+            PreHirStmt::Label("L".to_string()),
+            assign("scratch", constant(0)),
+            ret(var("x")),
+        ];
+        assert_eq!(
+            resolve_terminal_tail_exit_stmt(&body, "L"),
+            Some(ret(var("x")))
         );
     }
 }

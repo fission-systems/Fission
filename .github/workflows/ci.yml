@@ -74,6 +74,11 @@ jobs:
           lfs: false
           submodules: false
 
+      - name: Repository layout (ADR 0032)
+        run: |
+          python3 scripts/check/repo_layout.py --self-test
+          python3 scripts/check/repo_layout.py
+
       - name: Classify changed paths
         id: filter
         shell: bash
@@ -116,6 +121,10 @@ jobs:
             base="$(git rev-parse HEAD)"
           fi
           python scripts/ci/check_docs.py --base "$base"
+      # A docs-only change skips the pass-gate job, which runs this for code
+      # changes; run it here too so editing the spec alone is checked.
+      - name: Phase spec anchors (docs-only changes)
+        run: python3 scripts/check/phase_spec_anchors.py
       - uses: ./.github/actions/setup-utils
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
@@ -157,7 +166,7 @@ jobs:
       # The defect-evidence- prefix is what the Sentry defect reporter downloads.
       - name: Preserve a replayable mismatch
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: defect-evidence-replay-witness
           path: replay-witness.json
@@ -217,7 +226,17 @@ jobs:
           set -euo pipefail
           cargo clippy --locked --all-targets \
             -p fission-dynamic -p fission-cli -p fission-util -p fission-core -p fission-decompiler \
+            -p fission-mcp \
             -- -D warnings -A clippy::style -A clippy::complexity
+      - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
+        with:
+          tool: nextest
+      - name: fission-mcp Windows process-tree tests
+        # Job Object timeout coverage is cfg(windows)-only; Linux jobs never run it.
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo nextest run --locked -p fission-mcp
 
   # scripts/ci-only / scripts-only: syntax + owner boundary scripts (no cargo test matrix)
   script-checks:
@@ -247,9 +266,6 @@ jobs:
 
       - name: Verification oracle calibration tests
         run: python3 -m unittest discover -s scripts/test -p 'test_*.py'
-
-      - name: RE-friction loop gate and cluster tests
-        run: python3 -m unittest discover -s scripts/repipe -p 'test_*.py'
 
       - name: Install actionlint
         if: needs.changes.outputs.run_actionlint == 'true'
@@ -291,6 +307,9 @@ jobs:
 
       - name: Resource path literal guard (ADR 0022)
         run: bash scripts/test/check_resource_path_literals.sh
+
+      - name: Phase spec anchors (docs/architecture/PHASES.md)
+        run: python3 scripts/check/phase_spec_anchors.py
 
       # CI-only PRs also exercise this shallow-checkout comparison.
       - name: Collect PR changes for scoped gates
@@ -421,7 +440,8 @@ jobs:
           node crates/fission-wasm/tests/node/smoke.mjs \
             target/wasm32-wasip1/quick-release/fission_wasm.wasm \
             crates/fission-dir/fixtures/ground_truth_fixture.elf \
-            crates/fission-loader/fixtures/go_hello_linux_amd64.elf
+            crates/fission-loader/fixtures/go_hello_linux_amd64.elf \
+            crates/fission-emulator/fixtures/compress_o2_stripped.elf
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         run: sccache --show-stats || true
@@ -509,7 +529,7 @@ jobs:
         run: cargo build --locked --profile quick-release -p fission-cli
       - name: Keep the CLI for this run's jobs
         if: github.event_name != 'push'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fission-cli-linux-x64
           path: target/quick-release/fission_cli

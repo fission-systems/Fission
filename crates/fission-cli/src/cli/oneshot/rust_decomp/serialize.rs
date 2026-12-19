@@ -21,13 +21,17 @@ impl Serialize for StreamingBudgetExhausted {
 pub(crate) struct StreamingRecordJson<'a> {
     pub record: &'a CliRustDecompileRecord,
     pub benchmark: bool,
+    pub no_stats: bool,
     pub debug_decomp: Option<&'a serde_json::Value>,
 }
 
 impl Serialize for StreamingRecordJson<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let entry = self.record;
-        let addr_args = format_args!("0x{:x}", entry.func.address);
+        let response_address = entry.response_address();
+        let canonical_address =
+            (response_address != entry.func.address).then(|| format!("0x{:x}", entry.func.address));
+        let addr_args = format_args!("0x{response_address:x}");
         let mut map = serializer.serialize_map(None)?;
         match &entry.outcome {
             CliRustOutcome::Success {
@@ -37,8 +41,10 @@ impl Serialize for StreamingRecordJson<'_> {
                 fallback_reason,
                 build_stats,
                 hint_stats,
+                knowledge_provenance,
                 decomp_sec,
                 variables,
+                return_type,
                 line_mappings,
                 globals,
                 frame,
@@ -46,6 +52,9 @@ impl Serialize for StreamingRecordJson<'_> {
                 code_language,
             } => {
                 map.serialize_entry("address", &addr_args)?;
+                if let Some(canonical) = canonical_address.as_deref() {
+                    map.serialize_entry("canonical_address", canonical)?;
+                }
                 map.serialize_entry("call_mapping_source", "fission_pcode_call_operation")?;
                 map.serialize_entry("code", code)?;
                 if *code_language != fission_decompiler::OutputLanguage::C {
@@ -70,14 +79,22 @@ impl Serialize for StreamingRecordJson<'_> {
                 map.serialize_entry("line_mapping_source", "fission_statement_origin")?;
                 map.serialize_entry("line_mappings", line_mappings)?;
                 map.serialize_entry("name", &entry.func.name)?;
+                if !knowledge_provenance.is_empty() {
+                    map.serialize_entry("knowledge_provenance", knowledge_provenance)?;
+                }
                 if self.benchmark {
                     map.serialize_entry("postprocess_sec", &0.0f64)?;
                 }
-                if let Some(stats) = build_stats {
-                    map.serialize_entry("preview_build_stats", stats)?;
+                if !self.no_stats {
+                    if let Some(stats) = build_stats {
+                        map.serialize_entry("preview_build_stats", stats)?;
+                    }
+                    if let Some(stats) = hint_stats {
+                        map.serialize_entry("preview_hint_stats", stats)?;
+                    }
                 }
-                if let Some(stats) = hint_stats {
-                    map.serialize_entry("preview_hint_stats", stats)?;
+                if let Some(return_type) = return_type {
+                    map.serialize_entry("return_type", return_type)?;
                 }
                 map.serialize_entry("size", &entry.func.size)?;
                 map.serialize_entry("variables", variables)?;
@@ -88,6 +105,9 @@ impl Serialize for StreamingRecordJson<'_> {
                 decomp_sec,
             } => {
                 map.serialize_entry("address", &addr_args)?;
+                if let Some(canonical) = canonical_address.as_deref() {
+                    map.serialize_entry("canonical_address", canonical)?;
+                }
                 map.serialize_entry("code", fallback_code)?;
                 if let Some(debug_decomp) = self.debug_decomp {
                     map.serialize_entry("debug_decomp", debug_decomp)?;
@@ -114,6 +134,9 @@ impl Serialize for StreamingRecordJson<'_> {
                 decomp_sec,
             } => {
                 map.serialize_entry("address", &addr_args)?;
+                if let Some(canonical) = canonical_address.as_deref() {
+                    map.serialize_entry("canonical_address", canonical)?;
+                }
                 if let Some(debug_decomp) = self.debug_decomp {
                     map.serialize_entry("debug_decomp", debug_decomp)?;
                 }
@@ -140,6 +163,9 @@ impl Serialize for StreamingRecordJson<'_> {
                 assembly_fallback_code,
             } => {
                 map.serialize_entry("address", &addr_args)?;
+                if let Some(canonical) = canonical_address.as_deref() {
+                    map.serialize_entry("canonical_address", canonical)?;
+                }
                 match kind {
                     AbortedRenderKind::AnalysisPanicked => {
                         map.serialize_entry("analysis_status", "panicked")?;
@@ -205,9 +231,16 @@ impl Serialize for StreamingRecordJson<'_> {
     }
 }
 
-pub(crate) fn record_to_json(entry: &CliRustDecompileRecord, benchmark: bool) -> serde_json::Value {
-    let addr_str = format!("0x{:x}", entry.func.address);
-    match &entry.outcome {
+pub(crate) fn record_to_json(
+    entry: &CliRustDecompileRecord,
+    benchmark: bool,
+    no_stats: bool,
+) -> serde_json::Value {
+    let response_address = entry.response_address();
+    let canonical_address =
+        (response_address != entry.func.address).then(|| format!("0x{:x}", entry.func.address));
+    let addr_str = format!("0x{response_address:x}");
+    let mut obj = match &entry.outcome {
         CliRustOutcome::Success {
             code,
             code_prehir,
@@ -215,8 +248,10 @@ pub(crate) fn record_to_json(entry: &CliRustDecompileRecord, benchmark: bool) ->
             fallback_reason,
             build_stats,
             hint_stats,
+            knowledge_provenance,
             decomp_sec,
             variables,
+            return_type,
             line_mappings,
             globals,
             frame,
@@ -241,6 +276,12 @@ pub(crate) fn record_to_json(entry: &CliRustDecompileRecord, benchmark: bool) ->
             });
             // Absent for C, so a default run's JSON is unchanged; present
             // whenever `code` is in another language.
+            if let Some(return_type) = return_type {
+                obj["return_type"] = serde_json::json!(return_type);
+            }
+            if !knowledge_provenance.is_empty() {
+                obj["knowledge_provenance"] = serde_json::json!(knowledge_provenance);
+            }
             if *code_language != fission_decompiler::OutputLanguage::C {
                 obj["code_language"] = serde_json::json!(code_language.as_str());
             }
@@ -249,11 +290,13 @@ pub(crate) fn record_to_json(entry: &CliRustDecompileRecord, benchmark: bool) ->
             if let Some(prehir) = code_prehir {
                 obj["code_prehir"] = serde_json::json!(prehir);
             }
-            if let Some(stats) = build_stats {
-                obj["preview_build_stats"] = serde_json::json!(stats);
-            }
-            if let Some(stats) = hint_stats {
-                obj["preview_hint_stats"] = serde_json::json!(stats);
+            if !no_stats {
+                if let Some(stats) = build_stats {
+                    obj["preview_build_stats"] = serde_json::json!(stats);
+                }
+                if let Some(stats) = hint_stats {
+                    obj["preview_hint_stats"] = serde_json::json!(stats);
+                }
             }
             if benchmark {
                 obj["decomp_sec"] =
@@ -359,7 +402,11 @@ pub(crate) fn record_to_json(entry: &CliRustDecompileRecord, benchmark: bool) ->
             }
             obj
         }
+    };
+    if let Some(canonical) = canonical_address {
+        obj["canonical_address"] = serde_json::json!(canonical);
     }
+    obj
 }
 
 #[cfg(test)]
@@ -393,6 +440,37 @@ pub(crate) fn record_plain_output(entry: &CliRustDecompileRecord) -> String {
                 entry.func.name, entry.func.address, message
             )
         }),
+    }
+}
+
+/// The text-mode output of one row, in `language`.
+pub(crate) fn record_into_plain_output_in(
+    entry: CliRustDecompileRecord,
+    language: fission_decompiler::OutputLanguage,
+) -> String {
+    if language != fission_decompiler::OutputLanguage::Python {
+        return record_into_plain_output(entry);
+    }
+    // Only the printed function is Python; everything else is a comment.
+    let comment = |text: &str| {
+        text.lines()
+            .map(|line| format!("# {}", line.strip_prefix("// ").unwrap_or(line)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    match entry.outcome {
+        CliRustOutcome::Success {
+            mut code,
+            code_prehir,
+            ..
+        } => {
+            if let Some(prehir) = code_prehir {
+                code.push_str("\n\n# ===== PreHIR (pre-structuring) =====\n");
+                code.push_str(&comment(&prehir));
+            }
+            code
+        }
+        _ => comment(&record_into_plain_output(entry)),
     }
 }
 
@@ -445,20 +523,79 @@ mod tests {
     fn assert_streaming_matches_dom(
         record: &CliRustDecompileRecord,
         benchmark: bool,
+        no_stats: bool,
         debug_decomp: Option<&serde_json::Value>,
     ) {
-        let mut expected = record_to_json(record, benchmark);
+        let mut expected = record_to_json(record, benchmark, no_stats);
         if let Some(debug) = debug_decomp {
             expected["debug_decomp"] = debug.clone();
         }
         let streaming = StreamingRecordJson {
             record,
             benchmark,
+            no_stats,
             debug_decomp,
         };
         let encoded = serde_json::to_string_pretty(&streaming).expect("stream serialize");
         let parsed: serde_json::Value = serde_json::from_str(&encoded).expect("valid json");
         assert_eq!(parsed, expected);
+    }
+
+    /// With `--lang python`, everything in a row's text that is not the
+    /// printed function (an error, an assembly fallback, the `--prehir`
+    /// section) is a `#` comment, so the text stays valid Python.
+    #[test]
+    fn python_text_rows_keep_everything_else_in_comments() {
+        use fission_decompiler::OutputLanguage;
+        let record = |outcome| CliRustDecompileRecord {
+            func: sample_func(),
+            requested_address: None,
+            outcome,
+        };
+        let failed = || {
+            record(CliRustOutcome::HardError {
+                error_text: "bad opcode".to_string(),
+                decomp_sec: 0.5,
+            })
+        };
+        assert_eq!(
+            record_into_plain_output_in(failed(), OutputLanguage::Python),
+            "# Error decompiling sample_fn (0x401234): bad opcode"
+        );
+        assert_eq!(
+            record_into_plain_output_in(failed(), OutputLanguage::C),
+            "// Error decompiling sample_fn (0x401234): bad opcode"
+        );
+        let fallback = record(CliRustOutcome::AssemblyFallback {
+            fallback_code: "// asm\nmov eax, 1".to_string(),
+            original_error: "failed".to_string(),
+            decomp_sec: 0.25,
+        });
+        assert_eq!(
+            record_into_plain_output_in(fallback, OutputLanguage::Python),
+            "# asm\n# mov eax, 1"
+        );
+        let with_prehir = record(CliRustOutcome::Success {
+            code: "def f() -> s32:\n    return 0\n".to_string(),
+            code_prehir: Some("return 0;".to_string()),
+            fell_back: false,
+            fallback_reason: None,
+            build_stats: None,
+            hint_stats: None,
+            knowledge_provenance: Vec::new(),
+            decomp_sec: 0.0,
+            variables: Vec::new(),
+            return_type: None,
+            line_mappings: Vec::new(),
+            globals: Vec::new(),
+            frame: Vec::new(),
+            declared_callees: Vec::new(),
+            code_language: OutputLanguage::Python,
+        });
+        assert_eq!(
+            record_into_plain_output_in(with_prehir, OutputLanguage::Python),
+            "def f() -> s32:\n    return 0\n\n\n# ===== PreHIR (pre-structuring) =====\n# return 0;"
+        );
     }
 
     #[test]
@@ -467,6 +604,7 @@ mod tests {
         let cases = vec![
             CliRustDecompileRecord {
                 func: sample_func(),
+                requested_address: None,
                 outcome: CliRustOutcome::Success {
                     code: "int sample_fn(void) { return 0; }".to_string(),
                     code_prehir: Some("return 0;".to_string()),
@@ -474,8 +612,10 @@ mod tests {
                     fallback_reason: None,
                     build_stats: Some(Default::default()),
                     hint_stats: Some(Default::default()),
+                    knowledge_provenance: Vec::new(),
                     decomp_sec: 0.1234567,
                     variables: Vec::new(),
+                    return_type: Some("int".to_string()),
                     line_mappings: Vec::new(),
                     globals: Vec::new(),
                     frame: Vec::new(),
@@ -485,6 +625,7 @@ mod tests {
             },
             CliRustDecompileRecord {
                 func: sample_func(),
+                requested_address: None,
                 outcome: CliRustOutcome::AssemblyFallback {
                     fallback_code: "// asm".to_string(),
                     original_error: "failed".to_string(),
@@ -493,6 +634,7 @@ mod tests {
             },
             CliRustDecompileRecord {
                 func: sample_func(),
+                requested_address: None,
                 outcome: CliRustOutcome::HardError {
                     error_text: "bad opcode".to_string(),
                     decomp_sec: 0.5,
@@ -500,6 +642,7 @@ mod tests {
             },
             CliRustDecompileRecord {
                 func: sample_func(),
+                requested_address: None,
                 outcome: CliRustOutcome::WorkerInternalError {
                     kind: AbortedRenderKind::AnalysisPanicked,
                     message: "panic".to_string(),
@@ -508,6 +651,7 @@ mod tests {
             },
             CliRustDecompileRecord {
                 func: sample_func(),
+                requested_address: None,
                 outcome: CliRustOutcome::WorkerInternalError {
                     kind: AbortedRenderKind::BudgetExhausted(BudgetExhausted {
                         stage: WorkStage::Normalize,
@@ -519,6 +663,7 @@ mod tests {
             },
             CliRustDecompileRecord {
                 func: sample_func(),
+                requested_address: None,
                 outcome: CliRustOutcome::WorkerInternalError {
                     kind: AbortedRenderKind::Infrastructure(InfrastructureFailureKind::TimedOut),
                     message: "timeout".to_string(),
@@ -529,9 +674,75 @@ mod tests {
 
         for record in &cases {
             for benchmark in [false, true] {
-                assert_streaming_matches_dom(record, benchmark, None);
-                assert_streaming_matches_dom(record, benchmark, Some(&debug_val));
+                for no_stats in [false, true] {
+                    assert_streaming_matches_dom(record, benchmark, no_stats, None);
+                    assert_streaming_matches_dom(record, benchmark, no_stats, Some(&debug_val));
+                }
             }
         }
+    }
+
+    #[test]
+    fn requested_address_is_the_row_address_and_canonical_is_added_only_when_distinct() {
+        let outcome = || CliRustOutcome::HardError {
+            error_text: "bad opcode".to_string(),
+            decomp_sec: 0.5,
+        };
+        let mut record = CliRustDecompileRecord {
+            func: sample_func(),
+            requested_address: Some(0x401236),
+            outcome: outcome(),
+        };
+        let json = record_to_json(&record, false, false);
+        assert_eq!(json["address"], "0x401236", "{json}");
+        assert_eq!(json["canonical_address"], "0x401234", "{json}");
+        assert_streaming_matches_dom(&record, false, false, None);
+
+        // An exact entry request keeps the old row shape: no extra address key.
+        record.requested_address = Some(0x401234);
+        let exact = record_to_json(&record, false, false);
+        assert_eq!(exact["address"], "0x401234", "{exact}");
+        assert!(exact.get("canonical_address").is_none(), "{exact}");
+        assert_streaming_matches_dom(&record, false, false, None);
+
+        // Discovery selections (`--all`) have no externally requested address.
+        record.requested_address = None;
+        let discovered = record_to_json(&record, false, false);
+        assert_eq!(discovered["address"], "0x401234", "{discovered}");
+        assert!(
+            discovered.get("canonical_address").is_none(),
+            "{discovered}"
+        );
+        assert_streaming_matches_dom(&record, false, false, None);
+
+        // Every outcome variant carries the requested identity.
+        let success = CliRustDecompileRecord {
+            func: sample_func(),
+            requested_address: Some(0x401236),
+            outcome: CliRustOutcome::Success {
+                code: "int f(void) { return 0; }".to_string(),
+                code_prehir: None,
+                fell_back: false,
+                fallback_reason: None,
+                build_stats: None,
+                hint_stats: None,
+                knowledge_provenance: Vec::new(),
+                decomp_sec: 0.0,
+                variables: Vec::new(),
+                line_mappings: Vec::new(),
+                globals: Vec::new(),
+                frame: Vec::new(),
+                declared_callees: Vec::new(),
+                return_type: None,
+                code_language: fission_decompiler::OutputLanguage::C,
+            },
+        };
+        let success_json = record_to_json(&success, false, false);
+        assert_eq!(success_json["address"], "0x401236", "{success_json}");
+        assert_eq!(
+            success_json["canonical_address"], "0x401234",
+            "{success_json}"
+        );
+        assert_streaming_matches_dom(&success, false, false, None);
     }
 }

@@ -1,7 +1,10 @@
 # The Lean side of Fission's optional proof backend (research, #1348).
 # Nothing in the Rust build depends on this directory.
 name = "fission_formal"
-defaultTargets = ["FissionFormal"]
+defaultTargets = ["FissionFormal", "Tests"]
 
 [[lean_lib]]
 name = "FissionFormal"
+
+[[lean_lib]]
+name = "Tests"

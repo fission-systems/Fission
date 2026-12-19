@@ -4,7 +4,7 @@
 //! `docs/proposals/2026-12-04-snapshot-fuzzing-closed-source-windows.md`.
 //!
 //! The target process is captured once, on a real Windows machine, at the
-//! moment it is about to parse (`tools/winsnap/snapimg.c`, an `FSNP` v1 file).
+//! moment it is about to parse (`crates/fission-fuzz/fixtures/src/snapimg.c`, an `FSNP` v1 file).
 //! Here that image becomes the emulator's memory: every committed page of the
 //! process, with its protection, and the stdcall the parser would have been
 //! entered with. Each execution restores the checkpoint, binds the fuzz input
@@ -42,8 +42,8 @@ use crate::coverage::EdgeObserver;
 use crate::harness::{CrashKind, CrashSignature, ExecStatus, FuzzTarget};
 use crate::winpe::{Export, ImportRef, PAGE as PE_PAGE, PeImage, find_export, parse_forwarder};
 use anyhow::{Context, Result, bail};
+use fission_emulator::ConcolicPathState;
 use fission_emulator::pcode::page_map::{AccessKind, prot};
-use fission_emulator::sym::ConcolicPathState;
 use fission_emulator::{Emulator, HleResult, MachineState, OsEnvironment, RunOutcome, WindowsEnv};
 use fission_loader::loader::LoadedBinary;
 use std::collections::BTreeMap;
@@ -260,7 +260,7 @@ impl SnapImage {
 /// For a snapshot that was not captured from a live process, such as the
 /// test fixture's: [`SnapBuilder::from_pe32`] lays a PE32 file out the way
 /// the Windows loader would at its preferred base. A capture of a process
-/// that has run (`tools/winsnap/snapimg.c`) is what finds bugs behind the
+/// that has run (`crates/fission-fuzz/fixtures/src/snapimg.c`) is what finds bugs behind the
 /// state the application builds; this is for a harness test, or for a DLL
 /// whose entry needs nothing but its own image.
 #[derive(Debug, Clone, Default)]

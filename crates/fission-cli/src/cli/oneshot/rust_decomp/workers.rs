@@ -2452,6 +2452,7 @@ mod tests {
             record_into_function_render_result(
                 CliRustDecompileRecord {
                     func: func.clone(),
+                    requested_address: None,
                     outcome: CliRustOutcome::Success {
                         code: code.to_string(),
                         code_prehir: None,
@@ -2459,8 +2460,10 @@ mod tests {
                         fallback_reason: None,
                         build_stats: None,
                         hint_stats: None,
+                        knowledge_provenance: Vec::new(),
                         decomp_sec: 0.001,
                         variables: Vec::new(),
+                        return_type: None,
                         line_mappings: Vec::new(),
                         globals: Vec::new(),
                         frame: Vec::new(),
@@ -2477,6 +2480,7 @@ mod tests {
             record_into_function_render_result(
                 CliRustDecompileRecord {
                     func: func.clone(),
+                    requested_address: None,
                     outcome: CliRustOutcome::HardError {
                         error_text: err.to_string(),
                         decomp_sec: 0.001,

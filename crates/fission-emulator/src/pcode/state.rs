@@ -26,6 +26,29 @@ pub enum MemoryPage {
 }
 
 impl MemoryPage {
+    fn exact_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Concrete(a), Self::Concrete(b)) => {
+                Arc::ptr_eq(a, b) || a.as_slice() == b.as_slice()
+            }
+            (
+                Self::Symbolic {
+                    concrete: ac,
+                    shadow: ash,
+                },
+                Self::Symbolic {
+                    concrete: bc,
+                    shadow: bsh,
+                },
+            ) => {
+                (Arc::ptr_eq(ac, bc) || ac.as_slice() == bc.as_slice())
+                    && (Arc::ptr_eq(ash, bsh) || ash.as_slice() == bsh.as_slice())
+            }
+            (Self::ArrayTheory { array_id: a }, Self::ArrayTheory { array_id: b }) => a == b,
+            _ => false,
+        }
+    }
+
     pub fn new_concrete(page_size: usize) -> Self {
         Self::Concrete(Arc::new(vec![0; page_size]))
     }
@@ -53,6 +76,22 @@ pub struct AddressSpace {
 }
 
 impl AddressSpace {
+    fn exact_eq(&self, other: &Self) -> bool {
+        if self.name != other.name
+            || self.page_size != other.page_size
+            || self.theory_array_id != other.theory_array_id
+            || self.pages.len() != other.pages.len()
+        {
+            return false;
+        }
+        self.pages.iter().all(|(key, page)| {
+            other
+                .pages
+                .get(key)
+                .is_some_and(|other_page| page.exact_eq(other_page))
+        })
+    }
+
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -253,6 +292,19 @@ const UNIQUE_PAGE: usize = 0x1000;
 pub const UNIQUE_FILE_LIMIT: u64 = 1 << 21;
 
 impl UniqueFile {
+    fn exact_eq(&self, other: &Self) -> bool {
+        self.pages.len() == other.pages.len()
+            && self
+                .pages
+                .iter()
+                .zip(&other.pages)
+                .all(|(a, b)| match (a, b) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => a.as_ref() == b.as_ref(),
+                    _ => false,
+                })
+    }
+
     /// Whether `[addr, addr + len)` lies in the table's range.
     #[inline]
     fn covers(addr: u64, len: usize) -> bool {
@@ -587,6 +639,59 @@ pub struct MachineState {
 /// aarch64 register access was a call, and worse, a value written to one was
 /// not visible in the backing store until the block exited.
 pub const HOST_REG_FILE_SIZE: usize = 0x8000;
+
+impl MachineState {
+    /// Full guest-visible equality of two machine states.
+    ///
+    /// Compares all address-space pages (concrete bytes and per-byte shadows),
+    /// the guest page map, register mirror, unique temporaries, and execution
+    /// flags. Analysis hooks and TLB caches are not part of guest state; a
+    /// non-empty hook list makes the states incomparable (returns `false`).
+    pub fn exact_eq(&self, other: &Self) -> bool {
+        if !self.hooks.is_empty() || !other.hooks.is_empty() {
+            return false;
+        }
+        if self.spaces.len() != other.spaces.len() {
+            return false;
+        }
+        if !self.spaces.iter().all(|(key, space)| {
+            other
+                .spaces
+                .get(key)
+                .is_some_and(|other_space| space.exact_eq(other_space))
+        }) {
+            return false;
+        }
+        let lazy_equal = match (&self.lazy_memory, &other.lazy_memory) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        lazy_equal
+            && self.page_map.mappings() == other.page_map.mappings()
+            && self.page_map.mmap_hint == other.page_map.mmap_hint
+            && self.page_map.brk == other.page_map.brk
+            && self.page_map.brk_base == other.page_map.brk_base
+            && self.page_map.is_64bit == other.page_map.is_64bit
+            && self.spaces_layout.const_space == other.spaces_layout.const_space
+            && self.spaces_layout.unique == other.spaces_layout.unique
+            && self.spaces_layout.register == other.spaces_layout.register
+            && self.spaces_layout.ram == other.spaces_layout.ram
+            && self.spaces_layout.big_endian == other.spaces_layout.big_endian
+            && self.spaces_layout.by_name == other.spaces_layout.by_name
+            && self.enforce_page_faults == other.enforce_page_faults
+            && self.tracing_memory == other.tracing_memory
+            && self.trace_mem_reads == other.trace_mem_reads
+            && self.trace_mem_writes == other.trace_mem_writes
+            && self.trace_shadow_writes == other.trace_shadow_writes
+            && self.reg_cache_hits == other.reg_cache_hits
+            && self.reg_cache_misses == other.reg_cache_misses
+            && self.host_reg_file.as_ref() == other.host_reg_file.as_ref()
+            && self.unique_file.exact_eq(&other.unique_file)
+            && self.register_shadowed == other.register_shadowed
+            && self.unique_shadowed == other.unique_shadowed
+    }
+}
 
 impl fission_solver::solver::MemoryOracle for MachineState {
     fn read_concrete(&self, space_id: u64, addr: u64) -> Option<u8> {
@@ -969,6 +1074,17 @@ impl MachineState {
         }
     }
 
+    /// Store `data` in RAM as the loader or the emulator itself does, not as
+    /// the guest's program does: image and relocation writes, process setup
+    /// (auxv, PEB/TEB, CRT globals, stack guards), lazy GOT binding, the
+    /// emulator's own scratch. Watchpoints and memory observers do not see
+    /// it. A write a stub or syscall makes on the guest's behalf goes through
+    /// `Emulator::hle_write` instead, which they do see.
+    pub fn write_ram_unwatched(&mut self, addr: u64, data: &[u8]) -> Result<()> {
+        let ram = self.spaces_layout.ram;
+        self.write_space(ram, addr, data)
+    }
+
     /// Store `data` in RAM the way a kernel fills a page it is handing out --
     /// a file's bytes behind a new mapping -- which no page protection
     /// applies to: a read-only mapping of a file holds the file. Otherwise a
@@ -1051,6 +1167,19 @@ impl MachineState {
     /// shadow of the bytes it overwrites.
     pub fn write_space(&mut self, space_id: u64, addr: u64, data: &[u8]) -> Result<()> {
         self.write_space_impl(space_id, addr, data, true)
+    }
+
+    /// Write concrete bytes without clearing or changing the per-byte shadow.
+    ///
+    /// Used by concolic replay to install solver-model input values while
+    /// keeping the symbolic variables attached to those bytes.
+    pub fn write_space_preserving_shadow(
+        &mut self,
+        space_id: u64,
+        addr: u64,
+        data: &[u8],
+    ) -> Result<()> {
+        self.write_space_impl(space_id, addr, data, false)
     }
 
     /// Restore the concrete component of a TTD snapshot. Shadow changes are

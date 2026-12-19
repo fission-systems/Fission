@@ -34,9 +34,9 @@ pub(in crate::midend::builder) use self::loop_carried::LoopCarriedDefinitionProo
 pub(in crate::midend::builder) use self::no_consumer::SpaceOpIndex;
 use self::scans::DefinitionReachesReturnProof;
 
-struct SameBlockRegisterJoinProof {
-    binding_name: String,
-    prior_op_idx: usize,
+pub(in crate::midend::builder) struct SameBlockRegisterJoinProof {
+    pub(in crate::midend::builder) binding_name: String,
+    pub(in crate::midend::builder) prior_op_idx: usize,
     /// The guarded write is narrower than the variable it joins; the byte
     /// width it must be zero-extended to so the variable holds a clean value.
     widen_to_bytes: Option<u32>,
@@ -1153,6 +1153,21 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Ok(None);
         }
+        // A merged read lowered before this definition already printed the
+        // name it ships under (`merged_read_name_claim`): that read is a
+        // consumer no rule below can see.
+        let merged_read_claim = self
+            .merged_read_name_claims
+            .get(&MaterializedVarnodeKey::new(output, op))
+            .cloned();
+        // A guarded write takes the name of the value it replaces
+        // (`guarded_write_carried_name`); if that value has no name yet, its
+        // writes claim the one chosen below.
+        let (guarded_carried_name, guarded_unnamed_carriers) =
+            match self.guarded_write_carried_name(self.lowering_block_index(block), op_idx) {
+                Ok(named) => (Some(named), Vec::new()),
+                Err(unnamed) => (None, unnamed),
+            };
         let call_argument_snapshot_required = self
             .output_use_sites_in_block(block, op_idx, output)
             .into_iter()
@@ -1186,10 +1201,14 @@ impl<'a> PreviewBuilder<'a> {
         if self.flag_def_is_stack_pointer_only(op, output) {
             return Ok(None);
         }
-        if !snapshot_required && self.output_used_only_by_single_store(block, op_idx, output) {
+        if !snapshot_required
+            && merged_read_claim.is_none()
+            && self.output_used_only_by_single_store(block, op_idx, output)
+        {
             return Ok(None);
         }
         if !snapshot_required
+            && merged_read_claim.is_none()
             && Self::is_predicate_passthrough_to_terminator(op)
             && self.output_used_only_by_block_terminator(block, op_idx, terminator_index, output)
         {
@@ -1202,6 +1221,7 @@ impl<'a> PreviewBuilder<'a> {
             })
             .or_else(|| self.loop_head_phi_latch_binding_name(block, op_idx, output));
         if loop_carried_lhs_name.is_none()
+            && merged_read_claim.is_none()
             && !snapshot_required
             && self.output_used_only_by_passthrough_chain(block, op_idx, output)
         {
@@ -1301,6 +1321,7 @@ impl<'a> PreviewBuilder<'a> {
             && !block_idx_for_rhs
                 .is_some_and(|block_idx| self.output_exceeds_implied_ref_limit(block_idx, op_idx))
             && loop_carried_lhs_name.is_none()
+            && merged_read_claim.is_none()
             && merge_lhs_name.is_none()
             && call_result_merge_lhs_name.is_none()
             && !self.output_is_read_by_phi(block_idx_for_rhs, op_idx)
@@ -1376,7 +1397,10 @@ impl<'a> PreviewBuilder<'a> {
                     &rhs,
                     suppression_enabled,
                 );
-                if merge_lhs_name.is_none() && direct_successor_merge_lhs_name.is_none() {
+                if merge_lhs_name.is_none()
+                    && direct_successor_merge_lhs_name.is_none()
+                    && merged_read_claim.is_none()
+                {
                     // A provably consumer-free pure temporary op is dead even
                     // when builder-side suppression is disabled (normalize DCE
                     // deletes it); do not let its speculative read lock an ABI
@@ -1441,8 +1465,26 @@ impl<'a> PreviewBuilder<'a> {
         };
         let mut lhs_name_is_proven_loop_carried = false;
         let mut guarded_join_widen_to: Option<u32> = None;
-        let mut lhs_name = if let Some(name) =
-            self.instruction_select_half_binding_name(block, op_idx, output)
+        let mut lhs_name = if let Some(name) = self
+            .materialized_vns
+            .get(&MaterializedVarnodeKey::new(output, op))
+            .filter(|_| {
+                self.early_named_definitions
+                    .contains(&MaterializedVarnodeKey::new(output, op))
+            })
+            .cloned()
+        {
+            // A read past a cmov's guard that arrived before this statement
+            // (a return is lowered ahead of its block) already named this
+            // write, and the default it selects against, as one variable.
+            self.bind_materialized_output_to_existing_name(
+                op,
+                output,
+                &name,
+                preserve_materialization,
+            );
+            name
+        } else if let Some(name) = self.instruction_select_half_binding_name(block, op_idx, output)
         {
             // The guarded half of one instruction's select must write the
             // variable its default half wrote; any other name splits the
@@ -1455,6 +1497,15 @@ impl<'a> PreviewBuilder<'a> {
                 &name,
                 preserve_materialization,
             );
+            name
+        } else if let Some(name) = merged_read_claim.filter(|n| name_claim_is_safe(self, n)) {
+            self.bind_materialized_output_to_existing_name(op, output, &name, true);
+            name
+        } else if let Some((name, widen_to)) =
+            guarded_carried_name.filter(|(n, _)| name_claim_is_safe(self, n))
+        {
+            guarded_join_widen_to = widen_to;
+            self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name
         } else if let Some(name) = loop_carried_lhs_name.filter(|n| name_claim_is_safe(self, n)) {
             self.seed_loop_carried_binding_initializer_from_edge_zero(block, output, &name);
@@ -1666,6 +1717,9 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
         }
+        for &(site, carrier) in &guarded_unnamed_carriers {
+            self.merged_read_name_claim(site, carrier, &lhs_name);
+        }
         let merge_copy = self.call_argument_merge_copy(
             self.lowering_block_index(block),
             op_idx,
@@ -1712,6 +1766,8 @@ mod materialize_tests;
 
 #[cfg(test)]
 mod cmov_default_join_tests;
+#[cfg(test)]
+mod cmov_merge_select_tests;
 #[cfg(test)]
 mod join_web_repair_tests;
 #[cfg(test)]

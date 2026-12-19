@@ -1,8 +1,173 @@
 use crate::core::Emulator;
+use crate::observe::ShadowMode;
 use crate::os::env::HleResult;
 use crate::os::procedure::SimProcedure;
 use crate::os::vfs::VfsOpenAccess;
 use anyhow::Result;
+use fission_solver::SymExpr;
+
+/// Upper bound on bytes scanned when building a symbolic return value for
+/// string/compare HLE calls. Beyond this the call stays concrete rather than
+/// inventing a large expression.
+const SYMBOLIC_STRING_SCAN_LIMIT: u64 = 4096;
+
+fn symbolic_shadow_mode(emu: &Emulator) -> bool {
+    matches!(emu.shadow_mode(), ShadowMode::Symbolic)
+}
+
+fn concrete_guest_byte(emu: &Emulator, addr: u64) -> u8 {
+    emu.state
+        .read_space_readonly(emu.state.ram_space(), addr, 1)
+        .map_or(0, |bytes| bytes[0])
+}
+
+fn resize_symbolic_bv(expr: SymExpr, width: u32) -> SymExpr {
+    let width = width.max(1);
+    let current = expr.get_bit_width();
+    if current == width {
+        expr
+    } else if current < width {
+        SymExpr::Concat(
+            Box::new(SymExpr::new_const(0, width - current)),
+            Box::new(expr),
+        )
+    } else {
+        SymExpr::Extract {
+            expr: Box::new(expr),
+            lsb: 0,
+            size: width,
+        }
+    }
+}
+
+pub(crate) fn write_symbolic_or_concrete_return(
+    emu: &mut Emulator,
+    concrete: u64,
+    symbolic: Option<SymExpr>,
+) -> Result<()> {
+    match symbolic {
+        Some(expr) => emu.write_return_val_symbolic(concrete, expr),
+        None => emu.write_return_val(concrete),
+    }
+}
+
+pub(crate) fn symbolic_compare(
+    emu: &mut Emulator,
+    a: u64,
+    b: u64,
+    limit: Option<u64>,
+    stop_at_nul: bool,
+) -> Option<SymExpr> {
+    if !symbolic_shadow_mode(emu) {
+        return None;
+    }
+    if limit.is_some_and(|n| n > SYMBOLIC_STRING_SCAN_LIMIT) {
+        return None;
+    }
+    let max = limit.unwrap_or(SYMBOLIC_STRING_SCAN_LIMIT);
+    if max == 0 {
+        return None;
+    }
+    let mut pairs = Vec::new();
+    let mut any_symbolic = false;
+    let mut terminated = false;
+    for i in 0..max {
+        let addr_a = a.wrapping_add(i);
+        let addr_b = b.wrapping_add(i);
+        let ba = concrete_guest_byte(emu, addr_a);
+        let bb = concrete_guest_byte(emu, addr_b);
+        let sha = symbolic_shadow_mode(emu)
+            .then(|| emu.state.get_shadow_memory(emu.state.ram_space(), addr_a))
+            .flatten();
+        let shb = symbolic_shadow_mode(emu)
+            .then(|| emu.state.get_shadow_memory(emu.state.ram_space(), addr_b))
+            .flatten();
+        if sha.is_some() || shb.is_some() {
+            any_symbolic = true;
+        }
+        pairs.push((ba, sha, bb, shb));
+        if stop_at_nul && ba == 0 && bb == 0 {
+            terminated = true;
+            break;
+        }
+    }
+    if stop_at_nul && limit.is_none() && !terminated {
+        return None;
+    }
+    if !any_symbolic {
+        return None;
+    }
+    let width = u32::from(emu.arch.pointer_size) * 8;
+    let byte_expr = |concrete: u8, shadow: Option<u32>| -> SymExpr {
+        shadow
+            .and_then(|node| emu.solver.nodes().get(&node).cloned())
+            .map(|expr| resize_symbolic_bv(expr, 8))
+            .unwrap_or_else(|| SymExpr::new_const(u64::from(concrete), 8))
+    };
+    let mut result = SymExpr::new_const(0, width);
+    for (ba, sha, bb, shb) in pairs.into_iter().rev() {
+        let ea = byte_expr(ba, sha);
+        let eb = byte_expr(bb, shb);
+        let equal = SymExpr::new_eq(ea.clone(), eb.clone());
+        let diff = SymExpr::new_sub(resize_symbolic_bv(ea, width), resize_symbolic_bv(eb, width));
+        result = SymExpr::Ite {
+            cond: Box::new(equal),
+            t: Box::new(result),
+            f: Box::new(diff),
+        };
+    }
+    Some(result)
+}
+
+pub(crate) fn symbolic_strlen(emu: &mut Emulator, s: u64) -> Option<SymExpr> {
+    if !symbolic_shadow_mode(emu) {
+        return None;
+    }
+    let ram = emu.state.ram_space();
+    let mut bytes = Vec::new();
+    let mut any_symbolic = false;
+    for i in 0..SYMBOLIC_STRING_SCAN_LIMIT {
+        let addr = s.wrapping_add(i);
+        let byte = concrete_guest_byte(emu, addr);
+        let shadow = emu.state.get_shadow_memory(ram, addr);
+        if byte == 0 {
+            // If the terminator itself is symbolic the string may continue
+            // past this byte; stay concrete instead of guessing a length.
+            if shadow.is_some() {
+                return None;
+            }
+            break;
+        }
+        if shadow.is_some() {
+            any_symbolic = true;
+        }
+        bytes.push((byte, shadow));
+        if i + 1 == SYMBOLIC_STRING_SCAN_LIMIT {
+            return None;
+        }
+    }
+    if !any_symbolic {
+        return None;
+    }
+    let width = u32::from(emu.arch.pointer_size) * 8;
+    let mut alive = SymExpr::new_const(1, 1);
+    let mut length = SymExpr::new_const(0, width);
+    for (byte, shadow) in bytes {
+        let eb = shadow
+            .and_then(|node| emu.solver.nodes().get(&node).cloned())
+            .map(|expr| resize_symbolic_bv(expr, 8))
+            .unwrap_or_else(|| SymExpr::new_const(u64::from(byte), 8));
+        let nonzero = SymExpr::new_neq(eb, SymExpr::new_const(0, 8));
+        alive = SymExpr::new_and(alive, nonzero);
+        let one_if_alive = SymExpr::Ite {
+            cond: Box::new(alive.clone()),
+            t: Box::new(SymExpr::new_const(1, width)),
+            f: Box::new(SymExpr::new_const(0, width)),
+        };
+        length = SymExpr::new_add(length, one_if_alive);
+    }
+    Some(length)
+}
 
 pub struct Malloc;
 impl SimProcedure for Malloc {
@@ -51,7 +216,8 @@ impl SimProcedure for Strlen {
         let s = emu.read_arg(0).unwrap_or(0);
         let n = c_strlen(emu, s, 1 << 20);
         tracing::info!("SimProcedure: strlen(0x{:X}) -> {}", s, n);
-        emu.write_return_val(n)?;
+        let symbolic = symbolic_strlen(emu, s);
+        write_symbolic_or_concrete_return(emu, n, symbolic)?;
         Ok(HleResult::Continue)
     }
 }
@@ -63,7 +229,8 @@ impl SimProcedure for Strcmp {
         let b = emu.read_arg(1).unwrap_or(0);
         let r = c_strcmp(emu, a, b, None);
         tracing::info!("SimProcedure: strcmp(0x{:X}, 0x{:X}) -> {}", a, b, r);
-        emu.write_return_val(r as u64)?;
+        let symbolic = symbolic_compare(emu, a, b, None, true);
+        write_symbolic_or_concrete_return(emu, r as u64, symbolic)?;
         Ok(HleResult::Continue)
     }
 }
@@ -73,8 +240,8 @@ impl SimProcedure for Strncmp {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let a = emu.read_arg(0).unwrap_or(0);
         let b = emu.read_arg(1).unwrap_or(0);
-        let n = emu.read_arg(2).unwrap_or(0) as usize;
-        let r = c_strcmp(emu, a, b, Some(n));
+        let n = emu.read_arg(2).unwrap_or(0);
+        let r = c_strcmp(emu, a, b, Some(n as usize));
         tracing::info!(
             "SimProcedure: strncmp(0x{:X}, 0x{:X}, {}) -> {}",
             a,
@@ -82,7 +249,8 @@ impl SimProcedure for Strncmp {
             n,
             r
         );
-        emu.write_return_val(r as u64)?;
+        let symbolic = symbolic_compare(emu, a, b, Some(n), true);
+        write_symbolic_or_concrete_return(emu, r as u64, symbolic)?;
         Ok(HleResult::Continue)
     }
 }
@@ -104,7 +272,8 @@ impl SimProcedure for Memcmp {
         let n = emu.read_arg(2).unwrap_or(0);
         let r = c_memcmp(emu, a, b, n)?;
         tracing::info!("SimProcedure: memcmp(0x{:X}, 0x{:X}, {}) -> {}", a, b, n, r);
-        emu.write_return_val(r as u64)?;
+        let symbolic = symbolic_compare(emu, a, b, Some(n), false);
+        write_symbolic_or_concrete_return(emu, r as u64, symbolic)?;
         Ok(HleResult::Continue)
     }
 }
@@ -148,22 +317,7 @@ impl SimProcedure for Memcpy {
         if n > 0 {
             let ram = emu.state.ram_space();
             let data = emu.state.read_space(ram, src, n)?;
-            // Snapshot the source shadow before touching the destination:
-            // memmove shares this implementation and its ranges may overlap.
-            let shadow: Vec<_> = (0..n)
-                .filter_map(|i| {
-                    emu.state
-                        .get_shadow_memory(ram, src.wrapping_add(i as u64))
-                        .map(|node| (i, node))
-                })
-                .collect();
-            // A concrete write clears overwritten shadow. Install the copied
-            // nodes afterwards, leaving untainted source bytes untainted.
-            emu.state.write_space(ram, dst, &data)?;
-            for (i, node) in shadow {
-                emu.state
-                    .set_shadow_memory(ram, dst.wrapping_add(i as u64), node);
-            }
+            copy_guest(emu, dst, src, &data)?;
         }
         tracing::info!("SimProcedure: memcpy(0x{:X}, 0x{:X}, {})", dst, src, n);
         emu.write_return_val(dst)?;
@@ -187,8 +341,8 @@ impl SimProcedure for Memset {
         let n = memory_operation_len(emu)?;
         if n > 0 {
             let fill = vec![c; n];
-            emu.state.write_space(emu.state.ram_space(), dst, &fill)?;
-            // Concrete write clears taint via write_space path.
+            // A concrete write clears the taint it overwrites.
+            emu.hle_write(dst, &fill)?;
         }
         tracing::info!("SimProcedure: memset(0x{:X}, {}, {})", dst, c, n);
         emu.write_return_val(dst)?;
@@ -290,7 +444,7 @@ impl SimProcedure for Snprintf {
                 bytes.truncate(size.saturating_sub(1));
             }
             bytes.push(0);
-            let _ = emu.state.write_space(emu.state.ram_space(), buf, &bytes);
+            let _ = emu.hle_write(buf, &bytes);
         }
         tracing::info!(
             "SimProcedure: snprintf(0x{:X}, {}, \"{}\") -> {}",
@@ -376,9 +530,7 @@ impl SimProcedure for Stat {
             return fail(emu, ENOENT);
         }
         let bytes = st.to_bytes(layout, emu.state.spaces_layout.big_endian);
-        let _ = emu
-            .state
-            .write_space(emu.state.ram_space(), statbuf, &bytes);
+        let _ = emu.hle_write(statbuf, &bytes);
         tracing::info!("SimProcedure: stat(\"{}\") -> 0", name);
         emu.write_return_val(0)?;
         Ok(HleResult::Continue)
@@ -670,8 +822,7 @@ impl SimProcedure for Fstat {
             stat.st_blocks = size.div_ceil(512) as i64;
         }
         let bytes = stat.to_bytes(layout, emu.state.spaces_layout.big_endian);
-        let ram = emu.state.ram_space();
-        emu.state.write_space(ram, statbuf, &bytes)?;
+        emu.hle_write(statbuf, &bytes)?;
         tracing::info!("SimProcedure: fstat({fd}, 0x{statbuf:X}) -> 0");
         emu.write_return_val(0)?;
         Ok(HleResult::Continue)
@@ -855,18 +1006,12 @@ fn initialize_hle_runtime_guards(emu: &mut Emulator) -> Result<()> {
     for offset in layout.self_offsets {
         let bytes = super::guest_bytes(emu, thread_pointer, 8);
         emu.state
-            .write_space(ram, thread_pointer + offset, &bytes)?;
+            .write_ram_unwatched(thread_pointer + offset, &bytes)?;
     }
-    emu.state.write_space(
-        ram,
-        thread_pointer + layout.stack_guard_offset,
-        &random[..8],
-    )?;
-    emu.state.write_space(
-        ram,
-        thread_pointer + layout.pointer_guard_offset,
-        &random[8..],
-    )?;
+    emu.state
+        .write_ram_unwatched(thread_pointer + layout.stack_guard_offset, &random[..8])?;
+    emu.state
+        .write_ram_unwatched(thread_pointer + layout.pointer_guard_offset, &random[8..])?;
     emu.set_fs_base(thread_pointer);
     tracing::debug!(
         "Linux HLE runtime guards installed at 0x{thread_pointer:X}; module TLS is not modeled"
@@ -1012,8 +1157,30 @@ fn read_c_bytes(emu: &mut Emulator, s: u64, what: &str) -> Result<Vec<u8>> {
 }
 
 fn write_guest(emu: &mut Emulator, at: u64, bytes: &[u8]) -> Result<()> {
+    emu.hle_write(at, bytes)
+}
+
+/// Store `data`, read from `src`, at `dst`, carrying the source's shadow
+/// with it byte for byte, as a copy the guest made itself would.
+///
+/// The shadow is read before the write: `memmove` ranges may overlap. The
+/// concrete write clears the destination's shadow, then the copied nodes go
+/// in, so untainted source bytes leave untainted destination bytes.
+fn copy_guest(emu: &mut Emulator, dst: u64, src: u64, data: &[u8]) -> Result<()> {
     let ram = emu.state.ram_space();
-    emu.state.write_space(ram, at, bytes)
+    let shadow: Vec<_> = (0..data.len())
+        .filter_map(|i| {
+            emu.state
+                .get_shadow_memory(ram, src.wrapping_add(i as u64))
+                .map(|node| (i, node))
+        })
+        .collect();
+    emu.hle_write(dst, data)?;
+    for (i, node) in shadow {
+        emu.state
+            .set_shadow_memory(ram, dst.wrapping_add(i as u64), node);
+    }
+    Ok(())
 }
 
 /// `char *strcpy(char *dest, const char *src)`: copies `src` through its
@@ -1025,7 +1192,7 @@ impl SimProcedure for Strcpy {
         let src = emu.read_arg(1)?;
         let mut bytes = read_c_bytes(emu, src, "strcpy")?;
         bytes.push(0);
-        write_guest(emu, dest, &bytes)?;
+        copy_guest(emu, dest, src, &bytes)?;
         tracing::info!("SimProcedure: strcpy(0x{:X}, 0x{:X})", dest, src);
         emu.write_return_val(dest)?;
         Ok(HleResult::Continue)
@@ -1042,7 +1209,7 @@ impl SimProcedure for Strcat {
         let tail = dest.wrapping_add(read_c_bytes(emu, dest, "strcat")?.len() as u64);
         let mut bytes = read_c_bytes(emu, src, "strcat")?;
         bytes.push(0);
-        write_guest(emu, tail, &bytes)?;
+        copy_guest(emu, tail, src, &bytes)?;
         tracing::info!("SimProcedure: strcat(0x{:X}, 0x{:X})", dest, src);
         emu.write_return_val(dest)?;
         Ok(HleResult::Continue)
@@ -1405,16 +1572,15 @@ impl SimProcedure for Getline {
         }
 
         line.push(0); // NUL terminator; not part of the returned length.
-        let ram = emu.state.ram_space();
         let buf = emu.heap_alloc(line.len() as u64)?;
-        emu.state.write_space(ram, buf, &line)?;
+        emu.hle_write(buf, &line)?;
         if lineptr != 0 {
             let bytes = super::guest_word(emu, buf);
-            emu.state.write_space(ram, lineptr, &bytes)?;
+            emu.hle_write(lineptr, &bytes)?;
         }
         if nptr != 0 {
             let bytes = super::guest_word(emu, line.len() as u64);
-            emu.state.write_space(ram, nptr, &bytes)?;
+            emu.hle_write(nptr, &bytes)?;
         }
         let read_len = (line.len() - 1) as u64; // excludes the NUL, includes '\n'
         tracing::info!("SimProcedure: getline(...) -> {read_len} bytes into 0x{buf:X}");
@@ -1449,7 +1615,7 @@ mod tests {
         emu.vfs.host_files = HostFiles::Deny;
         let path = emu.heap_alloc(32).expect("guest path");
         emu.state
-            .write_space(emu.state.ram_space(), path, b"missing.txt\0")
+            .write_ram_unwatched(path, b"missing.txt\0")
             .expect("write path");
         emu.write_register_u64("RDI", path).unwrap();
         emu.write_register_u64("RSI", 0).unwrap(); // O_RDONLY
@@ -1462,7 +1628,7 @@ mod tests {
 
     fn tiny_emu() -> Emulator {
         let path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/linux_x64_hello_sys.elf");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux_x64_hello_sys.elf");
         let binary = LoadedBinary::from_file(&path).expect("fixture");
         let mut state = MachineState::new();
         let _ = crate::os::linux::loader::load_elf(&mut state, &binary);
@@ -1487,9 +1653,7 @@ mod tests {
     }
 
     fn put(emu: &mut Emulator, at: u64, bytes: &[u8]) {
-        emu.state
-            .write_space(emu.state.ram_space(), at, bytes)
-            .unwrap();
+        emu.state.write_ram_unwatched(at, bytes).unwrap();
     }
 
     fn get(emu: &mut Emulator, at: u64, len: usize) -> Vec<u8> {
@@ -1799,6 +1963,62 @@ mod tests {
         assert_eq!(get(&mut emu, base, 6), b"abcde\0");
     }
 
+    /// The destination inherits the source's shadow byte for byte, as with
+    /// `memcpy`; untainted source bytes leave untainted destination bytes.
+    #[test]
+    fn strcpy_and_strcat_preserve_source_shadow() {
+        let mut emu = tiny_emu();
+        let base = text_region(&mut emu);
+        let ram = emu.state.ram_space();
+        put(&mut emu, base, b"abc\0");
+        emu.state.set_shadow_memory(ram, base, 7);
+        emu.state.set_shadow_memory(ram, base + 2, 9);
+        let dest = base + 0x100;
+        put(&mut emu, dest, &[0xAA; 16]);
+        emu.state.set_shadow_memory(ram, dest + 1, 5);
+        emu.write_register_u64("RDI", dest).unwrap();
+        emu.write_register_u64("RSI", base).unwrap();
+        Strcpy.run(&mut emu).unwrap();
+        assert_eq!(get(&mut emu, dest, 4), b"abc\0");
+        assert_eq!(emu.state.get_shadow_memory(ram, dest), Some(7));
+        assert_eq!(emu.state.get_shadow_memory(ram, dest + 1), None);
+        assert_eq!(emu.state.get_shadow_memory(ram, dest + 2), Some(9));
+        assert_eq!(emu.state.get_shadow_memory(ram, dest + 3), None);
+
+        // "abc" + "abc": the appended copy lands at dest + 3.
+        Strcat.run(&mut emu).unwrap();
+        assert_eq!(get(&mut emu, dest, 7), b"abcabc\0");
+        assert_eq!(emu.state.get_shadow_memory(ram, dest + 3), Some(7));
+        assert_eq!(emu.state.get_shadow_memory(ram, dest + 4), None);
+        assert_eq!(emu.state.get_shadow_memory(ram, dest + 5), Some(9));
+        assert_eq!(emu.state.get_shadow_memory(ram, dest + 6), None);
+    }
+
+    /// A stub write next to a watch, ending exactly where it starts, is not
+    /// a hit; one byte further is.
+    #[test]
+    fn memcpy_outside_watch_does_not_hit() {
+        let mut emu = tiny_emu();
+        let base = text_region(&mut emu);
+        put(&mut emu, base, &[0x11; 16]);
+        let watched = base + 0x110;
+        emu.set_watchpoint(watched, 8, false, true);
+        emu.write_register_u64("RDI", base + 0x100).unwrap();
+        emu.write_register_u64("RSI", base).unwrap();
+        emu.write_register_u64("RDX", 16).unwrap();
+        Memcpy.run(&mut emu).unwrap();
+        assert!(!emu.watch_pending(), "a copy beside the watch hit it");
+
+        emu.write_register_u64("RDX", 0x11).unwrap();
+        Memcpy.run(&mut emu).unwrap();
+        let hit = emu.last_watch_hit().expect("a copy into the watch hit it");
+        assert_eq!(
+            (hit.address, hit.size, hit.write),
+            (base + 0x100, 0x11, true)
+        );
+        assert_eq!(hit.value, 0x1111_1111_1111_1111);
+    }
+
     #[test]
     fn rindex_finds_last_and_null_when_absent() {
         let mut emu = tiny_emu();
@@ -1882,7 +2102,7 @@ mod tests {
 
     #[test]
     fn errno_cell_address_survives_runtime_state_restore() {
-        use crate::sym::state::GuestRuntimeState;
+        use crate::concolic::GuestRuntimeState;
         let mut emu = tiny_emu();
         let before = GuestRuntimeState::capture(&mut emu).unwrap();
         assert_eq!(before.errno_cell, None);
@@ -1900,7 +2120,7 @@ mod tests {
         let mut emu = tiny_emu();
         let ram = emu.state.ram_space();
         let at = emu.heap_alloc(32).unwrap();
-        emu.state.write_space(ram, at, b"abcd").unwrap();
+        emu.state.write_ram_unwatched(at, b"abcd").unwrap();
         emu.state.set_shadow_memory(ram, at, 7);
         emu.state.set_shadow_memory(ram, at + 2, 9);
         emu.state.set_shadow_memory(ram, at + 9, 11);
@@ -1929,7 +2149,7 @@ mod tests {
         let mut emu = tiny_emu();
         let ram = emu.state.ram_space();
         let at = emu.heap_alloc(32).unwrap();
-        emu.state.write_space(ram, at, b"sentinel").unwrap();
+        emu.state.write_ram_unwatched(at, b"sentinel").unwrap();
         emu.write_register_u64("RDI", at).unwrap();
         emu.write_register_u64("RSI", at).unwrap();
         emu.write_register_u64("RDX", HLE_MEMORY_LIMIT + 1).unwrap();
@@ -1946,7 +2166,7 @@ mod tests {
     }
 
     fn guard_emu() -> Emulator {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/linux_hle_guard.elf");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux_hle_guard.elf");
         let binary = LoadedBinary::from_file(&path).unwrap();
         let mut state = MachineState::new();
         let info = crate::os::linux::loader::load_elf(&mut state, &binary).unwrap();
@@ -2012,7 +2232,7 @@ mod tests {
         let big = emu.read_register_u64("RAX").unwrap();
         assert_ne!(big, 0);
         emu.state
-            .write_space(ram, big + (1 << 32) - 8, b"the end.")
+            .write_ram_unwatched(big + (1 << 32) - 8, b"the end.")
             .expect("its last bytes are writable");
     }
 
@@ -2022,8 +2242,7 @@ mod tests {
     fn write_to_an_open_file_stores_the_bytes() {
         let mut emu = tiny_emu();
         let buf = emu.heap_alloc(16).expect("guest buffer");
-        let ram = emu.state.ram_space();
-        emu.state.write_space(ram, buf, b"payload").unwrap();
+        emu.state.write_ram_unwatched(buf, b"payload").unwrap();
         let fd = emu.vfs.open("out.txt", Vec::new());
         emu.write_register_u64("RDI", fd).unwrap();
         emu.write_register_u64("RSI", buf).unwrap();
@@ -2048,7 +2267,9 @@ mod tests {
         let path = emu.heap_alloc(32).expect("path");
         let buf = emu.heap_alloc(256).expect("stat buffer");
         let ram = emu.state.ram_space();
-        emu.state.write_space(ram, path, b"/etc/passwd\0").unwrap();
+        emu.state
+            .write_ram_unwatched(path, b"/etc/passwd\0")
+            .unwrap();
         emu.vfs.seed_path("/etc/passwd", b"root:x:0:0".to_vec());
         emu.write_register_u64("RDI", 1).unwrap(); // _STAT_VER
         emu.write_register_u64("RSI", path).unwrap();
@@ -2104,7 +2325,7 @@ mod tests {
         let random: Vec<u8> = (0..16u8)
             .map(|i| 0xd3u8.wrapping_sub(i.wrapping_mul(7)))
             .collect();
-        emu.state.write_space(ram, address, &random).unwrap();
+        emu.state.write_ram_unwatched(address, &random).unwrap();
         initialize_hle_runtime_guards(&mut emu).unwrap();
         let base = emu.fs_base;
         assert_ne!(base, 0);
@@ -2117,7 +2338,9 @@ mod tests {
         assert_eq!(&data[0x29..0x30], &random[1..8]);
         assert_eq!(&data[0x30..0x38], &random[8..]);
         // Repeated entry retains both pointer identity and guest modifications.
-        emu.state.write_space(ram, base + 0x28, &[0x7b; 8]).unwrap();
+        emu.state
+            .write_ram_unwatched(base + 0x28, &[0x7b; 8])
+            .unwrap();
         let cursor = emu.heap_cursor;
         initialize_hle_runtime_guards(&mut emu).unwrap();
         assert_eq!(emu.fs_base, base);
@@ -2163,8 +2386,7 @@ mod tests {
         let info = emu.image_info.as_ref().unwrap();
         let addr = info.auxv;
         let len = info.auxv_len as usize;
-        let ram = emu.state.ram_space();
-        emu.state.write_space(ram, addr, &vec![0; len]).unwrap();
+        emu.state.write_ram_unwatched(addr, &vec![0; len]).unwrap();
         let cursor = emu.heap_cursor;
         assert!(initialize_hle_runtime_guards(&mut emu).is_err());
         assert_eq!(emu.heap_cursor, cursor);
@@ -2195,9 +2417,7 @@ mod tests {
         emu.state
             .page_map
             .map_region(s_addr, 0x1000, crate::pcode::page_map::prot::RW, true);
-        emu.state
-            .write_space(emu.state.ram_space(), s_addr, b"world\0")
-            .unwrap();
+        emu.state.write_ram_unwatched(s_addr, b"world\0").unwrap();
         // SysV: arg0=fmt (unused here), arg1=string, arg2=int
         // format_printf starts at first_arg=1 for values after fmt.
         // We set RSI=s_addr (arg1), RDX=42 (arg2) via write_register / read_arg path.
@@ -2282,7 +2502,7 @@ mod tests {
         let tid_slot_bytes = [0xA5, 0x5A, 0xC3, 0x3C, 0x11, 0x22, 0x33, 0x44];
         let ram = emu.state.ram_space();
         emu.state
-            .write_space(ram, tid_slot, &tid_slot_bytes)
+            .write_ram_unwatched(tid_slot, &tid_slot_bytes)
             .unwrap();
         emu.write_register_u64("RDI", tid_slot).unwrap();
         crate::os::linux::syscall::SysSetTidAddress
@@ -2306,9 +2526,7 @@ mod tests {
         emu.state
             .page_map
             .map_region(base, 0x2000, crate::pcode::page_map::prot::RW, true);
-        emu.state
-            .write_space(emu.state.ram_space(), base, b"abc\0xyz\0")
-            .unwrap();
+        emu.state.write_ram_unwatched(base, b"abc\0xyz\0").unwrap();
         // strcmp("abc","abc") == 0
         emu.write_register_u64("RDI", base).unwrap();
         emu.write_register_u64("RSI", base).unwrap();
@@ -2323,9 +2541,7 @@ mod tests {
         // snprintf(buf, 16, "n=%d", 7)
         let buf = base + 0x100;
         let fmt = base + 0x200;
-        emu.state
-            .write_space(emu.state.ram_space(), fmt, b"n=%d\0")
-            .unwrap();
+        emu.state.write_ram_unwatched(fmt, b"n=%d\0").unwrap();
         emu.write_register_u64("RDI", buf).unwrap();
         emu.write_register_u64("RSI", 16).unwrap();
         emu.write_register_u64("RDX", fmt).unwrap();
@@ -2360,11 +2576,10 @@ mod tests {
         // read come back negative (an invalid fd), which `Getline` itself
         // then rejects -- turning a wrong offset into a visible failure.
         emu.state
-            .write_space(emu.state.ram_space(), stream, &[0xFFu8; 0x200])
+            .write_ram_unwatched(stream, &[0xFFu8; 0x200])
             .unwrap();
         emu.state
-            .write_space(
-                emu.state.ram_space(),
+            .write_ram_unwatched(
                 stream + REAL_MUSL_FILE_FD_OFFSET,
                 &0i32.to_le_bytes(), // fd 0 == stdin
             )
@@ -2475,9 +2690,7 @@ mod tests {
         emu.host_stdin = true;
         emu.set_host_stdin_reader(Box::new(Broken));
         let buf = emu.heap_alloc(8).unwrap();
-        emu.state
-            .write_space(emu.state.ram_space(), buf, b"UNTOUCHD")
-            .unwrap();
+        emu.state.write_ram_unwatched(buf, b"UNTOUCHD").unwrap();
 
         assert_eq!(libc_read(&mut emu, 0, buf, 8), -1);
         assert_eq!(
@@ -2486,5 +2699,79 @@ mod tests {
         );
         assert!(emu.stdin_buffer.is_none());
         assert_eq!(emu.symbolic_stdin_bytes, 0);
+    }
+
+    #[test]
+    fn symbolic_strcmp_strlen_and_strcpy_carry_shadow_and_models() {
+        let mut emu = tiny_emu();
+        let base = text_region(&mut emu);
+        put(&mut emu, base, b"abc\0");
+        put(&mut emu, base + 0x20, b"axc\0");
+        emu.set_shadow_mode(ShadowMode::Symbolic);
+        assert_eq!(emu.symbolize_range(base, 3, "stdin"), 3);
+        let return_reg = emu.arch.cc.return_reg();
+        let (reg_space, reg_off, _) = emu.register_location(return_reg).unwrap();
+
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", base + 0x20).unwrap();
+        Strcmp.run(&mut emu).unwrap();
+        let ret_node = emu
+            .state
+            .get_shadow_memory(reg_space, reg_off)
+            .expect("strcmp return must be symbolic");
+        let ret_expr = emu.solver.nodes().get(&ret_node).unwrap().clone();
+        let width = u32::from(emu.arch.pointer_size) * 8;
+        emu.solver.clear_assertions();
+        emu.solver
+            .try_assert(SymExpr::new_eq(ret_expr, SymExpr::new_const(0, width)))
+            .unwrap();
+        assert!(matches!(
+            emu.solver.check_sat_with_oracle(None, &[]),
+            Ok(fission_solver::SatResult::Sat)
+        ));
+        let second_var = emu
+            .state
+            .get_shadow_memory(emu.state.ram_space(), base + 1)
+            .expect("second stdin byte");
+        assert_eq!(
+            emu.solver.get_value(second_var),
+            Some(u64::from(b'x')),
+            "equality forces the differing byte to 'x'"
+        );
+
+        // strlen over a two-byte symbolic string.
+        put(&mut emu, base + 0x40, b"AB\0");
+        assert_eq!(emu.symbolize_range(base + 0x40, 2, "stdin"), 2);
+        emu.write_register_u64("RDI", base + 0x40).unwrap();
+        Strlen.run(&mut emu).unwrap();
+        let len_node = emu
+            .state
+            .get_shadow_memory(reg_space, reg_off)
+            .expect("strlen return must be symbolic");
+        let len_expr = emu.solver.nodes().get(&len_node).unwrap().clone();
+        emu.solver.clear_assertions();
+        emu.solver
+            .try_assert(SymExpr::new_eq(len_expr, SymExpr::new_const(1, width)))
+            .unwrap();
+        assert!(matches!(
+            emu.solver.check_sat_with_oracle(None, &[]),
+            Ok(fission_solver::SatResult::Sat)
+        ));
+
+        // strcpy copies per-byte shadow with the data.
+        let dest = base + 0x80;
+        emu.write_register_u64("RDI", dest).unwrap();
+        emu.write_register_u64("RSI", base + 0x40).unwrap();
+        Strcpy.run(&mut emu).unwrap();
+        let ram = emu.state.ram_space();
+        assert_eq!(
+            emu.state.get_shadow_memory(ram, dest),
+            Some(
+                emu.state
+                    .get_shadow_memory(ram, base + 0x40)
+                    .expect("source shadow")
+            )
+        );
+        assert!(emu.state.get_shadow_memory(ram, dest).is_some());
     }
 }

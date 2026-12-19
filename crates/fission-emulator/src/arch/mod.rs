@@ -747,6 +747,73 @@ impl ArchInfo {
         }
     }
 
+    /// JVM bytecode (`JVM.slaspec`, big-endian 4-byte words).
+    ///
+    /// The operand stack is `ram` addressed through `SP`, the locals are the
+    /// `localVariableArray` space and the parameters the `parameterSpace`
+    /// (ADR 0031). `cat2_return_value` is the 8-byte result register; an
+    /// `int` result is its low word. `f2i`/`d2i`/`f2l`/`d2l` saturate and map
+    /// NaN to zero (JVMS 6.5). The NaN a float operation produces is not
+    /// checked against JVMS 4.2.3 here, so it fails closed.
+    pub fn jvm() -> Self {
+        Self {
+            name: "JVM:BE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateSigned,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &["cat2_return_value", "return_value", "SP", "return_address"],
+            cc: Box::new(JvmCc),
+        }
+    }
+
+    /// The `Dalvik.ldefs` language ids, each with its own static name (a
+    /// snapshot of one is refused by another).
+    const DALVIK_IDS: &'static [&'static str] = &[
+        "Dalvik:LE:32:default",
+        "Dalvik:LE:32:DEX_Base",
+        "Dalvik:LE:32:DEX_KitKat",
+        "Dalvik:LE:32:ODEX_KitKat",
+        "Dalvik:LE:32:DEX_Lollipop",
+        "Dalvik:LE:32:Marshmallow",
+        "Dalvik:LE:32:DEX_Nougat",
+        "Dalvik:LE:32:DEX_Oreo",
+        "Dalvik:LE:32:DEX_Pie",
+        "Dalvik:LE:32:DEX_Android10",
+        "Dalvik:LE:32:DEX_Android11",
+        "Dalvik:LE:32:DEX_Android12",
+        "Dalvik:LE:32:DEX_Android13",
+    ];
+
+    /// The static name of a `Dalvik.ldefs` language id, `None` for any other.
+    pub fn dalvik_language_id(id: &str) -> Option<&'static str> {
+        Self::DALVIK_IDS.iter().copied().find(|known| *known == id)
+    }
+
+    /// Dalvik bytecode (`Dalvik_Base.sinc`): the frame registers `v0..` are
+    /// register-space words from `0x1000`, the result is `resultregw`
+    /// (`resultreg` is its low word), and a method returns through the address
+    /// at `sp`. `name` is one of [`Self::DALVIK_IDS`].
+    pub fn dalvik(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateSigned,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "sp",
+            gp_regs: &["resultregw", "resultreg", "sp", "fp"],
+            cc: Box::new(DalvikCc),
+        }
+    }
+
     /// WDC 65816 16-bit little-endian
     pub fn w65816() -> Self {
         Self {
@@ -3823,6 +3890,10 @@ impl ArchInfo {
             s if s.starts_with("lm32:BE:32") => ArchInfo::lm32(true),
             s if s.starts_with("lm32:LE:32") => ArchInfo::lm32(false),
             s if s.starts_with("EVM:BE:32") => ArchInfo::evm(),
+            "JVM:BE:32:default" => ArchInfo::jvm(),
+            s if ArchInfo::dalvik_language_id(s).is_some() => {
+                ArchInfo::dalvik(ArchInfo::dalvik_language_id(s).expect("checked"))
+            }
             s if s.starts_with("65816:LE:16") => ArchInfo::w65816(),
             s if s.starts_with("HD6301:BE:16") => ArchInfo::m6800("HD6301:BE:16:default"),
             s if s.starts_with("MC6800:BE:16") => ArchInfo::m6800("MC6800:BE:16:default"),

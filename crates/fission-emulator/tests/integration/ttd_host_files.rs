@@ -36,7 +36,7 @@ impl Drop for Scratch {
 /// the host file at `host`, with the step-0 snapshot the debug backend takes.
 fn build(host: &Path) -> Emulator {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dyn_open_read_close.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dyn_open_read_close.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let image = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
