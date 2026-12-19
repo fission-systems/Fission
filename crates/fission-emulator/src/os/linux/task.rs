@@ -906,11 +906,24 @@ impl LinuxTaskScheduler {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TlsTarget {
+    /// x86-64: the CLONE_SETTLS argument is the new FS base.
+    FsOffset,
+    /// AArch64: the CLONE_SETTLS argument is the new TPIDR_EL0 value.
+    Aarch64Tpidr,
+    /// x86-32: the CLONE_SETTLS argument is a `struct user_desc *` whose
+    /// `base_addr` becomes the GS/thread-pointer base.
+    X86UserDescGs,
+    /// ARM32: the CLONE_SETTLS argument is the raw thread-pointer value.
+    GenericBase,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct CloneLayout {
     child_tid_arg: usize,
     tls_arg: usize,
-    aarch64_tls: bool,
+    tls: TlsTarget,
 }
 
 impl CloneLayout {
@@ -919,13 +932,25 @@ impl CloneLayout {
             Some(Self {
                 child_tid_arg: 3,
                 tls_arg: 4,
-                aarch64_tls: false,
+                tls: TlsTarget::FsOffset,
             })
         } else if emu.arch.name.starts_with("AARCH64") {
             Some(Self {
                 child_tid_arg: 4,
                 tls_arg: 3,
-                aarch64_tls: true,
+                tls: TlsTarget::Aarch64Tpidr,
+            })
+        } else if emu.arch.name.starts_with("x86:LE:32") {
+            Some(Self {
+                child_tid_arg: 4,
+                tls_arg: 3,
+                tls: TlsTarget::X86UserDescGs,
+            })
+        } else if emu.arch.name.starts_with("ARM") {
+            Some(Self {
+                child_tid_arg: 4,
+                tls_arg: 3,
+                tls: TlsTarget::GenericBase,
             })
         } else {
             None
@@ -933,10 +958,11 @@ impl CloneLayout {
     }
 
     fn can_set_tls(self, emu: &Emulator) -> bool {
-        let name = if self.aarch64_tls {
-            "TPIDR_EL0"
-        } else {
-            "FS_OFFSET"
+        let name = match self.tls {
+            TlsTarget::FsOffset => "FS_OFFSET",
+            TlsTarget::Aarch64Tpidr => "TPIDR_EL0",
+            TlsTarget::X86UserDescGs => "GS_OFFSET",
+            TlsTarget::GenericBase => return true,
         };
         emu.register_map
             .keys()
@@ -944,13 +970,31 @@ impl CloneLayout {
     }
 
     fn set_tls(self, context: &mut ThreadContext, emu: &Emulator, value: u64) -> bool {
-        let name = if self.aarch64_tls {
-            "TPIDR_EL0"
-        } else {
-            context.fs_base = value;
-            "FS_OFFSET"
-        };
-        set_context_register(emu, &mut context.registers, name, value)
+        match self.tls {
+            TlsTarget::FsOffset => {
+                context.fs_base = value;
+                set_context_register(emu, &mut context.registers, "FS_OFFSET", value)
+            }
+            TlsTarget::Aarch64Tpidr => {
+                set_context_register(emu, &mut context.registers, "TPIDR_EL0", value)
+            }
+            TlsTarget::X86UserDescGs => {
+                // `struct user_desc` is 16 bytes; base_addr is the second word.
+                let Ok(raw) = emu
+                    .state
+                    .read_space_readonly(emu.state.ram_space(), value, 16)
+                else {
+                    return false;
+                };
+                let base = crate::os::linux::guest_load(emu, &raw[4..8]) & 0xffff_ffff;
+                context.gs_base = base;
+                set_context_register(emu, &mut context.registers, "GS_OFFSET", base)
+            }
+            TlsTarget::GenericBase => {
+                context.fs_base = value;
+                true
+            }
+        }
     }
 }
 
