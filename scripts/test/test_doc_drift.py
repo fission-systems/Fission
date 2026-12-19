@@ -29,7 +29,7 @@ cargo install demo
 
 ## Docs
 
-See [the guide](docs/guide.md) and [the license](LICENSE).
+See [the guide](docs/guide.md), [its section](docs/guide.md#usage) and [the license](LICENSE).
 """
 
 
@@ -49,7 +49,7 @@ def build_tree(root: Path) -> None:
         "| Crate | Role |\n|---|---|\n"
         "| [`crates/alpha`](../crates/alpha) | first |\n"
         "| `crates/beta` | second |\n"
-        "| `xtask` | tasks |\n",
+        "| [`xtask/`](../xtask) | tasks |\n",
     )
     write(root, "docs/adr/0000-template.md", "# template\n")
     write(root, "docs/adr/0001-first.md", "# one\n")
@@ -196,6 +196,77 @@ class DocDriftTests(unittest.TestCase):
             for name in ("README.ko.md", "README.ja.md", "README.zh-CN.md"):
                 other = root / name
                 other.write_text(other.read_text().replace("cargo install demo", "echo '[x](docs/none.md)'"), encoding="utf-8")
+
+        self.assertEqual(self.only(plant, "readme-parity"), [])
+
+    def test_parent_row_cannot_hide_behind_its_child_path(self):
+        def plant(root: Path) -> None:
+            write(root, "Cargo.toml", '[workspace]\nmembers = ["crates/alpha", "crates/alpha/specs", "xtask"]\n')
+            write(root, "crates/alpha/specs/Cargo.toml", "[package]\nname = \"s\"\n")
+            path = root / "docs/PROJECT_MAP.md"
+            text = path.read_text().replace("| [`crates/alpha`](../crates/alpha) | first |\n", "")
+            path.write_text(text + "| `crates/alpha/specs` | specs |\n", encoding="utf-8")
+
+        found = self.only(plant, "project-map")
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("`crates/alpha`", found[0])
+
+    def test_prose_mention_is_not_a_row(self):
+        def plant(root: Path) -> None:
+            path = root / "docs/PROJECT_MAP.md"
+            text = path.read_text().replace("| `crates/beta` | second |\n", "")
+            path.write_text(text + "\nSee also crates/beta.\n", encoding="utf-8")
+
+        found = self.only(plant, "project-map")
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("crates/beta", found[0])
+
+    def test_adr_link_written_with_dot_slash_is_still_indexed(self):
+        def plant(root: Path) -> None:
+            path = root / "docs/adr/README.md"
+            path.write_text(path.read_text().replace("](0001-first.md)", "](./0001-first.md)"), encoding="utf-8")
+
+        self.assertEqual(self.only(plant, "adr-index"), [])
+
+    def test_adr_prose_link_does_not_break_order_or_count_as_a_row(self):
+        def plant(root: Path) -> None:
+            path = root / "docs/adr/README.md"
+            path.write_text(path.read_text() + "\nThe first decision is [ADR 1](0001-first.md).\n", encoding="utf-8")
+
+        self.assertEqual(self.only(plant, "adr-index"), [])
+
+        def plant_unindexed(root: Path) -> None:
+            write(root, "docs/adr/0003-third.md", "# three\n")
+            path = root / "docs/adr/README.md"
+            path.write_text(path.read_text() + "\nSee [the third](0003-third.md).\n", encoding="utf-8")
+
+        found = self.only(plant_unindexed, "adr-index")
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("0003-third.md is not in the table", found[0])
+
+    def test_translation_loses_a_section_link(self):
+        def plant(root: Path) -> None:
+            path = root / "README.ja.md"
+            path.write_text(path.read_text().replace("[its section](docs/guide.md#usage)", "its section"), encoding="utf-8")
+
+        found = self.only(plant, "readme-parity")
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("docs/guide.md#usage", found[0])
+
+    def test_translation_changes_a_section_anchor(self):
+        def plant(root: Path) -> None:
+            path = root / "README.ko.md"
+            path.write_text(path.read_text().replace("guide.md#usage", "guide.md#other"), encoding="utf-8")
+
+        found = self.only(plant, "readme-parity")
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("missing docs/guide.md#usage", found[0])
+        self.assertIn("extra docs/guide.md#other", found[0])
+
+    def test_link_to_another_edition_with_a_fragment_is_ignored(self):
+        def plant(root: Path) -> None:
+            path = root / "README.zh-CN.md"
+            path.write_text(path.read_text() + "[x](README.ko.md#install)\n", encoding="utf-8")
 
         self.assertEqual(self.only(plant, "readme-parity"), [])
 

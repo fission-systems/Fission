@@ -7,16 +7,18 @@
 
 Checks (each reads files only; no build, no network):
 
-  project-map     every `[workspace] members` path of the root Cargo.toml appears in
-                  docs/PROJECT_MAP.md, and every `crates/<name>` that opens a row of
-                  its tables is a directory that exists.
-  adr-index       every docs/adr/NNNN-*.md (except the 0000 template) is linked from
-                  docs/adr/README.md, every link there resolves, and the table lists
-                  the numbers in increasing order.
+  project-map     every `[workspace] members` path of the root Cargo.toml opens a row of
+                  a table in docs/PROJECT_MAP.md (a child path such as
+                  `crates/fission-sleigh/specs` does not stand in for its parent), and every
+                  `crates/<name>` that opens a row is a directory that exists.
+  adr-index       every docs/adr/NNNN-*.md (except the 0000 template) is linked from a
+                  table row of docs/adr/README.md (`./` and `..` in the target are
+                  folded), every link there resolves, and the table rows list the
+                  numbers in increasing order; links in prose count for neither.
   readme-parity   README.ko.md, README.ja.md and README.zh-CN.md keep the shape of
                   README.md: the same number of `##` / `###` headings, the same
-                  number of fenced code blocks, and the same relative link targets
-                  (the links between the language editions themselves are ignored).
+                  number of fenced code blocks, and the same relative link targets, `#section`
+                  included (links between the language editions are ignored).
                   Prose is not compared, so a translation can lag in wording; what
                   it cannot do unnoticed is lose or gain a section, an install
                   command or a link.
@@ -27,6 +29,7 @@ A finding names the file and the thing to change. The fix is always in the docum
 from __future__ import annotations
 
 import argparse
+import posixpath
 import re
 import sys
 import tomllib
@@ -48,7 +51,7 @@ FENCE = re.compile(r"(?ms)^[ \t]*(```|~~~).*?^[ \t]*\1[ \t]*$")
 LINK = re.compile(r"\]\(<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\)")
 EXTERNAL = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|#|//)", re.I)
 ADR_FILE = re.compile(r"^(\d{4})-.+\.md$")
-MAP_ROW_CRATE = re.compile(r"(?m)^\|\s*\[?`?(crates/[A-Za-z0-9_./-]+?)`?\]?\s*[(|]")
+MAP_ROW_PATH = re.compile(r"(?m)^\|\s*\[?`([^`\n]+)`")
 
 
 def strip_code(text: str) -> str:
@@ -74,45 +77,58 @@ def mentions_path(text: str, path: str) -> bool:
     return re.search(rf"(?<![\w./-]){re.escape(path)}(?![\w-])", text) is not None
 
 
-def relative_targets(text: str) -> list[str]:
-    """Link targets of `text` that stay in the repository, without `#fragment`."""
-    return [
-        target.split("#", 1)[0]
-        for target in LINK.findall(strip_code(text))
-        if not EXTERNAL.match(target)
-    ]
+def relative_targets(text: str, keep_fragment: bool = False) -> list[str]:
+    """Link targets of `text` that stay in the repository, with or without `#fragment`."""
+    targets = (t for t in LINK.findall(strip_code(text)) if not EXTERNAL.match(t))
+    return [t if keep_fragment else t.split("#", 1)[0] for t in targets]
 
 
 # --- project-map -------------------------------------------------------------
 
 
-def undescribed_members(root: Path, text: str) -> list[str]:
+def map_row_paths(text: str) -> list[str]:
+    """The path that opens each table row (its first backticked text), without a trailing `/`."""
+    return [m.group(1).rstrip("/") for m in MAP_ROW_PATH.finditer(text)]
+
+
+def undescribed_members(root: Path, rows: list[str]) -> list[str]:
     return [
-        f"{PROJECT_MAP}: workspace member `{member}` is not described; "
+        f"{PROJECT_MAP}: workspace member `{member}` has no row; "
         "add a row to the crate table"
         for member in workspace_members(root)
-        if not mentions_path(text, member)
+        if member not in rows
     ]
 
 
-def rows_without_directory(root: Path, text: str) -> list[str]:
-    paths = (m.group(1).rstrip("/") for m in MAP_ROW_CRATE.finditer(text))
+def rows_without_directory(root: Path, rows: list[str]) -> list[str]:
     return [
         f"{PROJECT_MAP}: row names `{path}`, which is not a directory; "
         "remove or correct the row"
-        for path in paths
-        if not (root / path).is_dir()
+        for path in rows
+        if path.startswith("crates/") and not (root / path).is_dir()
     ]
 
 
 def check_project_map(root: Path) -> list[str]:
     if not (root / PROJECT_MAP).is_file():
         return missing(PROJECT_MAP)
-    text = read(root, PROJECT_MAP)
-    return undescribed_members(root, text) + rows_without_directory(root, text)
+    rows = map_row_paths(read(root, PROJECT_MAP))
+    return undescribed_members(root, rows) + rows_without_directory(root, rows)
 
 
 # --- adr-index ---------------------------------------------------------------
+
+
+def adr_path(target: str) -> str:
+    """A link target in docs/adr/README.md as a repository-relative path (`./` and `..` folded)."""
+    return posixpath.normpath(posixpath.join(ADR_DIR.as_posix(), target.split("#", 1)[0]))
+
+
+def adr_row_paths(index: str) -> list[str]:
+    """The ADR file each table row of the index links to (the row's first local link)."""
+    rows = (line for line in index.split("\n") if line.startswith("|"))
+    firsts = (relative_targets(row)[:1] for row in rows)
+    return [adr_path(first[0]) for first in firsts if first]
 
 
 def adr_files(root: Path) -> list[str]:
@@ -123,25 +139,25 @@ def adr_files(root: Path) -> list[str]:
     )
 
 
-def unindexed_adrs(on_disk: list[str], linked: list[str]) -> list[str]:
+def unindexed_adrs(on_disk: list[str], row_paths: list[str]) -> list[str]:
     return [
         f"{ADR_INDEX}: {name} is not in the table; add a row"
         for name in on_disk
-        if name not in linked
+        if f"{ADR_DIR}/{name}" not in row_paths
     ]
 
 
-def dead_adr_links(root: Path, linked: list[str]) -> list[str]:
+def dead_adr_links(root: Path, links: list[str]) -> list[str]:
     return [
-        f"{ADR_INDEX}: links {target}, which does not exist"
-        for target in sorted(set(linked))
-        if target.endswith(".md") and not (root / ADR_DIR / target).is_file()
+        f"{ADR_INDEX}: links {path}, which does not exist"
+        for path in sorted(set(links))
+        if path.endswith(".md") and not (root / path).is_file()
     ]
 
 
-def unordered_adr_rows(linked: list[str]) -> list[str]:
-    matches = (ADR_FILE.match(t) for t in linked if t != "0000-template.md")
-    numbers = [int(m.group(1)) for m in matches if m]
+def unordered_adr_rows(row_paths: list[str]) -> list[str]:
+    matches = (ADR_FILE.match(posixpath.basename(p)) for p in row_paths)
+    numbers = [int(m.group(1)) for m in matches if m and m.group(1) != "0000"]
     if numbers == sorted(numbers):
         return []
     return [f"{ADR_INDEX}: table rows are not in increasing ADR number order"]
@@ -161,12 +177,14 @@ def duplicate_adr_numbers(on_disk: list[str]) -> list[str]:
 def check_adr_index(root: Path) -> list[str]:
     if not (root / ADR_INDEX).is_file():
         return missing(ADR_INDEX)
-    linked = relative_targets(read(root, ADR_INDEX))
+    index = read(root, ADR_INDEX)
+    row_paths = adr_row_paths(index)
+    links = [adr_path(t) for t in relative_targets(index)]
     on_disk = adr_files(root)
     return (
-        unindexed_adrs(on_disk, linked)
-        + dead_adr_links(root, linked)
-        + unordered_adr_rows(linked)
+        unindexed_adrs(on_disk, row_paths)
+        + dead_adr_links(root, links)
+        + unordered_adr_rows(row_paths)
         + duplicate_adr_numbers(on_disk)
     )
 
@@ -179,11 +197,12 @@ Shape = dict[str, "int | set[str]"]
 def readme_shape(text: str) -> Shape:
     body = strip_code(text)
     editions = {README_BASE.name, *(p.name for p in README_TRANSLATIONS)}
+    links = relative_targets(text, keep_fragment=True)
     return {
         "`##` headings": len(re.findall(r"(?m)^## ", body)),
         "`###` headings": len(re.findall(r"(?m)^### ", body)),
         "fenced code blocks": len(FENCE.findall(text)),
-        "relative links": {t for t in relative_targets(text) if Path(t).name not in editions},
+        "relative links": {t for t in links if Path(t.split("#", 1)[0]).name not in editions},
     }
 
 
