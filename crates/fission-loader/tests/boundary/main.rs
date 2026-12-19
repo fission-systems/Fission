@@ -19,4 +19,5 @@ mod nes_malformed_headers;
 mod nro_malformed_headers;
 mod nso_malformed_headers;
 mod pe_te_malformed_headers;
+mod pebble_malformed_headers;
 mod psxexe_malformed_headers;

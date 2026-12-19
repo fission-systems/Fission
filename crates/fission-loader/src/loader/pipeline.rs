@@ -1,8 +1,8 @@
 use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
     formats::{
-        aout, cgc, dex, dol, gb, gba, hex, java_class, mclf, mz_ne, nes, nro, nso, omf, psxexe, te,
-        uf2, wasm,
+        aout, cgc, dex, dol, gb, gba, hex, java_class, mclf, mz_ne, nes, nro, nso, omf, pebble,
+        psxexe, te, uf2, wasm,
     },
     macho, pe,
 };
@@ -39,6 +39,7 @@ pub enum DetectedFormat {
     GameBoy,
     Nso,
     Nes,
+    Pebble,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,6 +195,7 @@ impl LoaderPipeline {
             DetectedFormat::GameBoy => gb::GameBoyLoader::parse(data, path),
             DetectedFormat::Nso => nso::NsoLoader::parse(data, path),
             DetectedFormat::Nes => nes::NesLoader::parse(data, path),
+            DetectedFormat::Pebble => pebble::PebbleLoader::parse(data, path),
         }
     }
 
@@ -285,6 +287,9 @@ impl LoaderPipeline {
         }
         if nes::NesLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Nes));
+        }
+        if pebble::PebbleLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Pebble));
         }
         if let Some(container) = containers::detect_container(bytes)? {
             return Ok(LoaderRoute::Container(container));

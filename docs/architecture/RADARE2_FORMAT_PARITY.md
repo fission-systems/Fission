@@ -194,12 +194,12 @@ Reviewed and deliberately outside the loader matrix:
 
 - **Loaded today** covers radare2's mainstream set: ELF, Mach-O/fat, PE/PE+,
   COFF, TE, OMF-86, MZ (DOS), PSX EXE, DOL, NRO, NSO, CGC, MCLF, GBA, Game
-  Boy, NES, DEX, Java class, WebAssembly and UF2, plus container formats
-  beyond radare2's loader list (ZIP, gzip, XZ, 7z, CAB, CFB, ar, UPX).
+  Boy, NES, Pebble app, DEX, Java class, WebAssembly and UF2, plus container
+  formats beyond radare2's loader list (ZIP, gzip, XZ, 7z, CAB, CFB, ar, UPX).
 - **Cheapest parity wins** are formats whose ISA is already in the manifest
-  and whose layout is a header plus a handful of regions: `pebble`, `ftab`,
-  `bios`, `avr`, the remaining console ROMs, and a load spec for the
-  already-parsed `a.out` header. Each is an `S` loader plus the shared
+  and whose layout is a header plus a handful of regions: `ftab`, `bios`,
+  `avr`, the remaining console ROMs, and a load spec for the already-parsed
+  `a.out` header. Each is an `S` loader plus the shared
   fixture/oracle/mutation harness.
 - **Medium work** is mostly symbols/relocations or a second image:
   `xcoff64`, `p9`, `qnx`, `hunk`, `rel`, `nds`/`3ds`, `bootimg`, `mdmp`,

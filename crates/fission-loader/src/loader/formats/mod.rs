@@ -12,6 +12,7 @@ pub mod nes;
 pub mod nro;
 pub mod nso;
 pub mod omf;
+pub mod pebble;
 pub mod psxexe;
 pub mod raw;
 pub(crate) mod sparse;
