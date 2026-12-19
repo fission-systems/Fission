@@ -3,6 +3,7 @@
 //! Defaults match pre-refactor literals in `fission-loader` identity scoring/policy.
 //! Confidence tiers are applied in the loader; this module holds numeric policy only.
 
+/// Numeric thresholds used to map identity scores to confidence tiers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IdentityEvidenceThresholds {
     /// Scores `<= score_low_max` map to Low confidence.
@@ -16,6 +17,7 @@ pub struct IdentityEvidenceThresholds {
 }
 
 impl IdentityEvidenceThresholds {
+    /// Default identity evidence thresholds.
     pub const DEFAULT: Self = Self {
         score_low_max: 3,
         score_medium_max: 5,
@@ -24,12 +26,17 @@ impl IdentityEvidenceThresholds {
     };
 }
 
+/// Version string for the packed score policy.
 pub const PACKED_SCORE_POLICY_VERSION: &str = "packed-layout-heuristic/v2";
 
+/// Numeric policy values used to score packed-binary evidence.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PackedScorePolicy {
+    /// Policy version identifier.
     pub policy_version: &'static str,
+    /// Minimum entropy coverage required for absence of a packed signal.
     pub min_entropy_coverage_for_absence: f32,
+    /// Entropy weight applied per section.
     pub entropy_weight_per_section: f32,
     pub entropy_section_cap: usize,
     pub packer_present_bump: f32,
