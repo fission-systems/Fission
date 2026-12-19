@@ -19,7 +19,8 @@ use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
 use fission_midend_structuring::collapse_driver::structure_by_match_fold;
 use fission_midend_structuring::fcs::chart::{Config, Family, Mode};
 use fission_midend_structuring::fcs::host::{
-    CaptureOrder, HostConfig, HostDecline, HostOutcome, structure_by_fcs_detailed,
+    CaptureOrder, HostConfig, HostDecline, HostOutcome, preview_by_fcs, structure_by_fcs,
+    structure_by_fcs_detailed,
 };
 
 fn register(offset: u64) -> Varnode {
@@ -539,4 +540,39 @@ fn prepared_any<'a>(
     let mut builder = PreviewBuilder::new(pcode, options, None);
     run_prelude(&mut builder);
     builder
+}
+
+/// The research hook's preview: it returns the body a committing run emits,
+/// in both SSA variants, and leaves the baseline's output on the same builder
+/// unchanged (it runs on a fork that is thrown away).
+#[test]
+fn the_research_preview_matches_the_commit_and_leaves_the_host_alone() {
+    let pcode = diamond(PARAM_REG);
+    let options = test_options();
+    let context = declining_context();
+    for plan_accepted in [true, false] {
+        let ctx = (!plan_accepted).then_some(&context);
+        let want = baseline(&mut prepared(&pcode, &options, ctx, plan_accepted));
+
+        let mut previewed = prepared(&pcode, &options, ctx, plan_accepted);
+        let preview = preview_by_fcs(&mut previewed, &HostConfig::default())
+            .unwrap()
+            .expect("the diamond is admitted");
+        assert_eq!(
+            baseline(&mut previewed),
+            want,
+            "a preview changed the host (plan_accepted={plan_accepted})"
+        );
+
+        let mut committed = prepared(&pcode, &options, ctx, plan_accepted);
+        let body = structure_by_fcs(&mut committed, &HostConfig::default())
+            .unwrap()
+            .expect("the diamond is admitted");
+        assert_eq!(
+            format!("{preview:?}"),
+            format!("{body:?}"),
+            "preview and commit disagree (plan_accepted={plan_accepted})"
+        );
+        assert_body_matches_pcode(&pcode, &body);
+    }
 }

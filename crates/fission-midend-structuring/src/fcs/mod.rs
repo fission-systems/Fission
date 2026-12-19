@@ -1,8 +1,9 @@
 //! Frontier-Constrained Structuring (FCS), P0-B draft.
 //!
-//! An experiment, not a driver: nothing here is registered in
-//! `try_alternative_structurings`, and nothing here runs on a production path
-//! (owner decision, 2026-12-19). The specification is
+//! An experiment, not a default driver: nothing here runs unless
+//! `FISSION_FCS=1` is set, and then only as one more candidate in
+//! `try_alternative_structurings` (owner decision, 2026-12-19: standalone;
+//! 2026-12-19, later: an opt-in, default-off hook so `verify` can judge it). The specification is
 //! `docs/proposals/2026-12-19-fcs-p0a-formal-spec.md`; section numbers in the
 //! module docs refer to it. No quality, speed or novelty claim is made.
 //!

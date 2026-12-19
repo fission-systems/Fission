@@ -1,7 +1,10 @@
 //! The standalone adapter: FCS over a real [`StructuringHost`] (RFC §1, §2, §7).
 //!
-//! Nothing here is registered anywhere. A caller that wants to try FCS on a
-//! function calls [`structure_by_fcs`] (or [`structure_by_fcs_detailed`]) and
+//! Off by default. The only registration is an opt-in research hook
+//! ([`fcs_driver_enabled`], `FISSION_FCS=1`) that lets `try_alternative_structurings`
+//! offer FCS as one more candidate, so that `fission_cli verify` can judge its
+//! output; it is not part of any default run. A caller that wants to try FCS on
+//! a function calls [`structure_by_fcs`] (or [`structure_by_fcs_detailed`]) and
 //! decides what to do with the body; a decline leaves the host exactly as a
 //! caller that never asked would find it (RFC §1.2, T-12):
 //!
@@ -143,6 +146,39 @@ pub fn structure_by_fcs(
     config: &HostConfig,
 ) -> Result<Option<Vec<PreHirStmt>>, MlilPreviewError> {
     Ok(match structure_by_fcs_detailed(host, config)? {
+        HostOutcome::Emitted { body, .. } => Some(body),
+        _ => None,
+    })
+}
+
+/// Research switch: offer FCS as a candidate in `try_alternative_structurings`.
+///
+/// `FISSION_FCS=1` (or `true`/`on`/`yes`). Anything else, or no variable, is
+/// off, and off is the default: no production run reaches FCS. To make the
+/// output of FCS reach `fission_cli verify` regardless of the quality
+/// comparison, combine it with the existing research controls
+/// (`FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1`,
+/// `FISSION_EXPERIMENTAL_STRUCTURING_FORCE=FCS`); a function FCS declines keeps
+/// the established structuring, so such a run says nothing about it.
+pub fn fcs_driver_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| enabled_from(std::env::var("FISSION_FCS").ok().as_deref()))
+}
+
+fn enabled_from(value: Option<&str>) -> bool {
+    matches!(value, Some("1" | "true" | "on" | "yes"))
+}
+
+/// What FCS would emit, priced on a fork that is thrown away.
+///
+/// Like `lower_observed` callers elsewhere, the body may be inspected but not
+/// emitted: its bindings do not exist on the host that does the real lowering.
+/// A winner is committed by [`structure_by_fcs`], which reproduces it.
+pub fn preview_by_fcs<H: StructuringHost>(
+    host: &mut H,
+    config: &HostConfig,
+) -> Result<Option<Vec<PreHirStmt>>, MlilPreviewError> {
+    Ok(match run_attempt(host, config, false)? {
         HostOutcome::Emitted { body, .. } => Some(body),
         _ => None,
     })
@@ -342,6 +378,16 @@ pub fn structure_by_fcs_detailed<H: StructuringHost>(
     host: &mut H,
     config: &HostConfig,
 ) -> Result<HostOutcome, MlilPreviewError> {
+    run_attempt(host, config, true)
+}
+
+/// The attempt itself. `commit` picks the fork that keeps its host state on
+/// success (`lower_isolated`) or the one that never does (`lower_observed`).
+fn run_attempt<H: StructuringHost>(
+    host: &mut H,
+    config: &HostConfig,
+    commit: bool,
+) -> Result<HostOutcome, MlilPreviewError> {
     if let Err(d) = static_admission(host) {
         return Ok(HostOutcome::Declined(d));
     }
@@ -358,17 +404,38 @@ pub fn structure_by_fcs_detailed<H: StructuringHost>(
     // only if the checker accepts.
     let blocks = capture_order(&cfg, config.order);
     let mut failed = None;
-    let body = host.lower_isolated(|h| match attempt(h, &cfg, &plan, &blocks) {
+    let lower = |h: &mut H| match attempt(h, &cfg, &plan, &blocks) {
         Attempt::Body(body) => Ok(Some(body)),
         other => {
             failed = Some(other);
             Ok(None)
         }
-    })?;
+    };
+    let body = if commit {
+        host.lower_isolated(lower)?
+    } else {
+        host.lower_observed(lower)?
+    };
     Ok(match (body, failed) {
         (Some(body), _) => HostOutcome::Emitted { plan, body },
         (None, Some(Attempt::Rejected(error))) => HostOutcome::Rejected { plan, error },
         (None, Some(Attempt::Declined(d))) => HostOutcome::Declined(d),
         (None, _) => HostOutcome::Declined(HostDecline::LoweringFailed),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::enabled_from;
+
+    #[test]
+    fn the_research_switch_is_off_unless_asked_for() {
+        assert!(!enabled_from(None));
+        for off in ["", "0", "false", "off", "no", "FCS", "2"] {
+            assert!(!enabled_from(Some(off)), "{off:?}");
+        }
+        for on in ["1", "true", "on", "yes"] {
+            assert!(enabled_from(Some(on)), "{on:?}");
+        }
+    }
 }
