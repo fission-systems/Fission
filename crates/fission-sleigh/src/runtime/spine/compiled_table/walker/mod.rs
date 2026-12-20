@@ -13,6 +13,7 @@ struct OperandExtent {
 pub(super) struct FrameBuffers {
     handles: Vec<Option<RuntimeHandle>>,
     operand_extents: Vec<Option<OperandExtent>>,
+    context_commit_values: Vec<u32>,
 }
 
 /// Scratch for one root bind, taken from the thread's pool once per bind and

@@ -2,6 +2,7 @@
 //! module (ADR 0029). Every test goes through the public API only; the
 //! crate keeps no inline `#[cfg(test)]` in `src/`.
 //!
+//! - `host_file_log`: the first-observation memo of host file answers;
 //! - `container`: the `.fisstrace` container and the manifest section;
 //! - `launch_manifest`: comparing two launches of one guest;
 //! - `recorder`: `TTDRecorder` recording, amending and seeking;
@@ -10,6 +11,7 @@
 //! - `types`: `RegisterState` and the per-ISA register names.
 
 mod container;
+mod host_file_log;
 mod launch_manifest;
 mod recorder;
 mod snapshot;
