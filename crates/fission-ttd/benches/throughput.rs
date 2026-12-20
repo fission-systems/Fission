@@ -3,11 +3,11 @@
 //!
 //! Run with: `cargo bench --profile quick-release -p fission-ttd --bench throughput`
 
+use fission_ttd::trace::{Trace, TraceView, TraceWriter};
 use fission_ttd::{
     ExecutionSnapshot, MemoryDelta, RegisterState, ShadowDelta, TTDRecorder, aarch64_register_name,
     x86_64_register_name, x86_register_name,
 };
-use fission_ttd::trace::{Trace, TraceView, TraceWriter};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};

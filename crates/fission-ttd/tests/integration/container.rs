@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use fission_ttd::trace::{
-    DecodeError, DynlinkManifest, FORMAT_VERSION, HostFileIdentity, LaunchManifest, LibraryIdentity,
-    TAG_MANIFEST, Trace, TraceError, TraceView, TraceWriter, write_atomic,
+    DecodeError, DynlinkManifest, FORMAT_VERSION, HostFileIdentity, LaunchManifest,
+    LibraryIdentity, TAG_MANIFEST, Trace, TraceError, TraceView, TraceWriter, write_atomic,
 };
 
 fn manifest() -> LaunchManifest {
