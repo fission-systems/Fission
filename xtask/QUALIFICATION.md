@@ -2,6 +2,7 @@
 
 These commands are read-only inspection tools for developers and agents. They
 do not execute workloads, change worktrees, remove caches, or publish releases.
+They are written in Rust (standard library only).
 
 | Command | Result |
 | --- | --- |

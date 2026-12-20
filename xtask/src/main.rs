@@ -27,10 +27,12 @@
 //! and the two programs' behavior is compared (see `semantic_fuzz`, ADR 0026).
 
 mod agent_evidence;
+mod args;
 mod bench;
 mod cleanup;
 mod delivery;
 mod developer;
+mod evidence;
 mod formal;
 mod json;
 mod lifecycle;
@@ -42,7 +44,9 @@ mod scaffold;
 mod semantic_fuzz;
 mod sha256;
 mod sleigh_patches;
+mod toml;
 mod workspace;
+mod xml;
 
 use std::process::ExitCode;
 use xtask::workflow;
