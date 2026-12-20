@@ -23,11 +23,26 @@ const MAX_ADD_JMP_PROBES: usize = 64;
 const HOP_DECODE_BYTES: usize = 64;
 const RAM_SPACE_ID: u64 = 3;
 
+/// Summary of the lifted delta-transform chain feeding a verified
+/// `add target_reg, delta_reg; jmp target_reg` direct-threaded dispatch site.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VmThreadedDeltaInfo {
+    /// True when the delta register is sign-extended from 32 bits (`movslq`).
+    pub sign_extended_32: bool,
+    /// True when a rolling-key stack/memory slot is updated via `xor`/`add`/`sub`
+    /// with the delta value before the jump.
+    pub updates_key_slot: bool,
+    /// Ordered pure transform opcodes observed feeding `delta_reg` before `add`.
+    pub transform_ops: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VmThreadedDispatchSite {
     pub site: u64,
     pub target_reg: String,
     pub delta_reg: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_info: Option<VmThreadedDeltaInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +182,145 @@ fn scan_dispatch_shapes(bytes: &[u8], base_va: u64) -> (VmDispatchShapeCounts, V
     (counts, samples, add_jmp_candidates)
 }
 
+fn is_same_reg_slot(vn: &crate::Varnode, delta_key: (u64, u64)) -> bool {
+    !vn.is_constant
+        && vn.space_id == delta_key.0
+        && vn.offset >= delta_key.1
+        && vn.offset.saturating_add(u64::from(vn.size)) <= delta_key.1.saturating_add(8)
+}
+
+/// Inspect up to `0x38` bytes preceding a verified `add target, delta; jmp target`
+/// site using Rust-Sleigh p-code lifting to report the delta transform chain
+/// (sign-extension, pure arithmetic/bitwise/shift ops, and rolling-key update).
+/// Scans from aligned sub-windows starting before `add_va` so junk bytes do not
+/// prevent finding a clean p-code chain.
+fn extract_threaded_delta_info(
+    binary: &LoadedBinary,
+    add_va: u64,
+    delta_key: (u64, u64),
+) -> Option<VmThreadedDeltaInfo> {
+    let mut best: Option<VmThreadedDeltaInfo> = None;
+    for back in [0x38u64, 0x2c, 0x20, 0x18, 0x14, 0x10] {
+        let Some(start) = add_va.checked_sub(back) else {
+            continue;
+        };
+        if !super::is_executable_addr(binary, start) {
+            continue;
+        }
+        let window_len = (back + 8) as usize;
+        let Ok(pcode) = crate::decode_rust_sleigh_pcode(
+            binary,
+            "vm_delta_probe",
+            start,
+            window_len,
+            256,
+            false,
+            false,
+        ) else {
+            continue;
+        };
+        let mut transform_ops = Vec::new();
+        let mut sign_extended_32 = false;
+        let mut updates_key_slot = false;
+        // Unique temporaries derived from `delta_key` (e.g. `xor [rsp], r10d`
+        // computes `tmp = load([rsp]) ^ r10d; store([rsp], tmp)`).
+        let mut store_tainted = std::collections::BTreeSet::new();
+        let mut saw_add_va = false;
+
+        for block in &pcode.blocks {
+            for op in &block.ops {
+                if op.address >= add_va {
+                    saw_add_va = true;
+                    break;
+                }
+                let out_is_delta = op
+                    .output
+                    .as_ref()
+                    .is_some_and(|out| is_same_reg_slot(out, delta_key));
+                let in_uses_delta = op.inputs.iter().any(|v| is_same_reg_slot(v, delta_key));
+                let in_uses_tainted = op
+                    .inputs
+                    .iter()
+                    .any(|v| !v.is_constant && store_tainted.contains(&(v.space_id, v.offset)));
+
+                if out_is_delta {
+                    match op.opcode {
+                        PcodeOpcode::IntSExt if op.inputs.first().is_some_and(|v| v.size == 4) => {
+                            sign_extended_32 = true;
+                            transform_ops.push("sext4".to_string());
+                        }
+                        PcodeOpcode::IntXor => transform_ops.push("xor".to_string()),
+                        PcodeOpcode::IntAdd => transform_ops.push("add".to_string()),
+                        PcodeOpcode::IntSub => transform_ops.push("sub".to_string()),
+                        PcodeOpcode::IntNegate => transform_ops.push("not".to_string()),
+                        PcodeOpcode::Int2Comp => transform_ops.push("neg".to_string()),
+                        PcodeOpcode::IntLeft => transform_ops.push("shl".to_string()),
+                        PcodeOpcode::IntRight => transform_ops.push("shr".to_string()),
+                        PcodeOpcode::IntOr => transform_ops.push("or".to_string()),
+                        PcodeOpcode::IntAnd => transform_ops.push("and".to_string()),
+                        _ => {}
+                    }
+                    continue;
+                }
+                if op.opcode == PcodeOpcode::Store && op.inputs.len() >= 3 {
+                    let val = &op.inputs[2];
+                    if is_same_reg_slot(val, delta_key)
+                        || (!val.is_constant && store_tainted.contains(&(val.space_id, val.offset)))
+                    {
+                        updates_key_slot = true;
+                    }
+                    continue;
+                }
+                if let Some(out) = &op.output {
+                    if out.space_id == 2 && (in_uses_delta || in_uses_tainted) {
+                        if matches!(
+                            op.opcode,
+                            PcodeOpcode::Copy
+                                | PcodeOpcode::Cast
+                                | PcodeOpcode::IntZExt
+                                | PcodeOpcode::SubPiece
+                                | PcodeOpcode::IntXor
+                                | PcodeOpcode::IntAdd
+                                | PcodeOpcode::IntSub
+                        ) {
+                            store_tainted.insert((out.space_id, out.offset));
+                        }
+                    } else if out.space_id == delta_key.0
+                        && matches!(
+                            op.opcode,
+                            PcodeOpcode::IntXor | PcodeOpcode::IntAdd | PcodeOpcode::IntSub
+                        )
+                        && in_uses_delta
+                    {
+                        updates_key_slot = true;
+                    }
+                }
+            }
+            if saw_add_va {
+                break;
+            }
+        }
+        if saw_add_va && (!transform_ops.is_empty() || sign_extended_32 || updates_key_slot) {
+            let score = transform_ops.len()
+                + usize::from(sign_extended_32) * 4
+                + usize::from(updates_key_slot) * 2;
+            let best_score = best.as_ref().map_or(0, |b| {
+                b.transform_ops.len()
+                    + usize::from(b.sign_extended_32) * 4
+                    + usize::from(b.updates_key_slot) * 2
+            });
+            if score > best_score {
+                best = Some(VmThreadedDeltaInfo {
+                    sign_extended_32,
+                    updates_key_slot,
+                    transform_ops,
+                });
+            }
+        }
+    }
+    best
+}
+
 fn verify_add_jmp_site(
     binary: &LoadedBinary,
     reg_names: &std::collections::HashMap<(u64, u64), String>,
@@ -198,10 +352,12 @@ fn verify_add_jmp_site(
                     if t_k == add_dst {
                         let target_reg = reg_names.get(&add_dst)?.clone();
                         let delta_reg = reg_names.get(&add_delta)?.clone();
+                        let delta_info = extract_threaded_delta_info(binary, add_va, add_delta);
                         return Some(VmThreadedDispatchSite {
                             site: add_va.wrapping_add(3),
                             target_reg,
                             delta_reg,
+                            delta_info,
                         });
                     }
                     return None;

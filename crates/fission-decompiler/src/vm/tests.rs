@@ -2505,3 +2505,382 @@ fn vm_entry_records_pushed_register_origins_for_block0_lowering() {
     assert_eq!(copy_op.inputs[0].space_id, rdx_slot.space_id);
     assert_eq!(copy_op.inputs[0].offset, rdx_slot.offset);
 }
+
+#[test]
+fn flags_lowering_covers_pf_af_and_shift_cf_of_and_inserts_condbranch_trampoline() {
+    let entry = VmEntryState {
+        entry_stub: 0x1000,
+        vip_start: 0x2000,
+        key_start: 0x2000,
+        table_base: None,
+        fetch_tail: None,
+        blocks_traced: 1,
+        ops_inspected: 0,
+        entry_registers: vec![],
+    };
+    let lhs = StackSym::EntryVreg { offset: 0, size: 8 };
+    let rhs = StackSym::EntryVreg { offset: 8, size: 8 };
+    let add_res = StackSym::Bin {
+        op: StackBinOp::Add,
+        width: 8,
+        lhs: Box::new(lhs.clone()),
+        rhs: Box::new(rhs.clone()),
+    };
+    let shl_res = StackSym::Bin {
+        op: StackBinOp::Shl,
+        width: 8,
+        lhs: Box::new(lhs.clone()),
+        rhs: Box::new(StackSym::Const { value: 1 }),
+    };
+    let cfg = VmLiftedCfg {
+        entry,
+        blocks: vec![
+            VmLiftedBlock {
+                start_vip: 0x2000,
+                key_start: 0x2000,
+                instruction_count: 2,
+                vsp_delta: 0,
+                entry_vsp_offset: Some(0),
+                vreg_writes: vec![
+                    VmVregEffect {
+                        offset: 0x10,
+                        size: 8,
+                        value: StackSym::FlagsOf {
+                            op: StackBinOp::Add,
+                            width: 8,
+                            result: Box::new(add_res.clone()),
+                            lhs: Box::new(lhs.clone()),
+                            rhs: Box::new(rhs.clone()),
+                        },
+                    },
+                    VmVregEffect {
+                        offset: 0x18,
+                        size: 8,
+                        value: StackSym::FlagsOf {
+                            op: StackBinOp::Shl,
+                            width: 8,
+                            result: Box::new(shl_res),
+                            lhs: Box::new(lhs),
+                            rhs: Box::new(StackSym::Const { value: 1 }),
+                        },
+                    },
+                ],
+                exit_writes: vec![],
+                mem_writes: vec![],
+                calls: vec![],
+                // Neither 0x2200 nor 0x2300 equals blocks[1] (0x2100), so a
+                // trampoline must be inserted directly after block 0.
+                terminator: VmBlockTerminator::CondBranch {
+                    cond: StackSym::Bin {
+                        op: StackBinOp::And,
+                        width: 8,
+                        lhs: Box::new(StackSym::FlagsOf {
+                            op: StackBinOp::Add,
+                            width: 8,
+                            result: Box::new(add_res),
+                            lhs: Box::new(StackSym::EntryVreg { offset: 0, size: 8 }),
+                            rhs: Box::new(rhs),
+                        }),
+                        rhs: Box::new(StackSym::Const { value: 0x04 }),
+                    },
+                    when_zero: 0x2200,
+                    when_nonzero: 0x2300,
+                },
+                successors: vec![0x2200, 0x2300],
+            },
+            VmLiftedBlock {
+                start_vip: 0x2100,
+                key_start: 0x2100,
+                instruction_count: 1,
+                vsp_delta: 0,
+                entry_vsp_offset: None,
+                vreg_writes: vec![],
+                exit_writes: vec![],
+                mem_writes: vec![],
+                calls: vec![],
+                terminator: VmBlockTerminator::Exit,
+                successors: vec![],
+            },
+            VmLiftedBlock {
+                start_vip: 0x2200,
+                key_start: 0x2200,
+                instruction_count: 1,
+                vsp_delta: 0,
+                entry_vsp_offset: None,
+                vreg_writes: vec![],
+                exit_writes: vec![],
+                mem_writes: vec![],
+                calls: vec![],
+                terminator: VmBlockTerminator::Exit,
+                successors: vec![],
+            },
+            VmLiftedBlock {
+                start_vip: 0x2300,
+                key_start: 0x2300,
+                instruction_count: 1,
+                vsp_delta: 0,
+                entry_vsp_offset: None,
+                vreg_writes: vec![],
+                exit_writes: vec![],
+                mem_writes: vec![],
+                calls: vec![],
+                terminator: VmBlockTerminator::Exit,
+                successors: vec![],
+            },
+        ],
+        limitations: vec![],
+    };
+    let pcode = lower_lifted_cfg_to_pcode(&cfg).expect("lower flags and trampoline");
+    // Original 4 blocks + 1 inserted trampoline at index 1.
+    assert_eq!(pcode.blocks.len(), 5);
+    assert_eq!(pcode.blocks[0].successors, vec![3, 1]);
+    assert_eq!(pcode.blocks[1].ops.len(), 1);
+    assert_eq!(pcode.blocks[1].ops[0].opcode, PcodeOpcode::Branch);
+    assert_eq!(pcode.blocks[1].ops[0].inputs[0].offset, 0x2300);
+    assert_eq!(pcode.blocks[1].successors, vec![4]);
+    let b0_ops: Vec<PcodeOpcode> = pcode.blocks[0]
+        .ops
+        .iter()
+        .map(|o| o.opcode.clone())
+        .collect();
+    assert!(
+        b0_ops.contains(&PcodeOpcode::PopCount),
+        "missing PF PopCount"
+    );
+    assert!(
+        b0_ops.contains(&PcodeOpcode::BoolAnd),
+        "missing shift CF/OF BoolAnd"
+    );
+    assert!(
+        b0_ops.contains(&PcodeOpcode::BoolXor),
+        "missing shift OF BoolXor"
+    );
+    assert!(
+        pcode.blocks[0]
+            .ops
+            .iter()
+            .any(|o| o.opcode == PcodeOpcode::IntAnd
+                && o.inputs
+                    .get(1)
+                    .is_some_and(|v| v.is_constant && v.constant_val == 0x10)),
+        "missing AF 0x10 mask"
+    );
+}
+
+#[test]
+fn loop_header_fixed_point_keeps_invariant_vreg_and_drops_mutated_vreg() {
+    const BASE_VA: u64 = 0x10000;
+    const ENTRY_VA: u64 = 0x10800;
+    const TAIL_VA: u64 = 0x12000;
+    const PREHEADER_VA: u64 = 0x13000;
+    const HEADER_VA: u64 = 0x13100;
+    const EXIT_VA: u64 = 0x13200;
+
+    let tail_code = [
+        0x8A, 0x06, 0x48, 0x8D, 0x76, 0x01, 0x48, 0x0F, 0xB6, 0xC0, 0x49, 0x8B, 0x14, 0xC4, 0xFF,
+        0xE2,
+    ];
+    let h_push4_8 = 0x10100;
+    let mut push4_8 = vec![
+        0x8B, 0x06, 0x48, 0x83, 0xC6, 0x04, 0x48, 0x83, 0xED, 0x08, 0x48, 0x89, 0x45, 0x00,
+    ];
+    emit_jmp_rel32(&mut push4_8, h_push4_8, TAIL_VA);
+    let h_lreg8 = 0x10200;
+    let mut lreg8 = vec![
+        0x0F, 0xB6, 0x06, 0x48, 0xFF, 0xC6, 0x48, 0x8B, 0x14, 0x38, 0x48, 0x83, 0xED, 0x08, 0x48,
+        0x89, 0x55, 0x00,
+    ];
+    emit_jmp_rel32(&mut lreg8, h_lreg8, TAIL_VA);
+    let h_sreg8 = 0x10300;
+    let mut sreg8 = vec![
+        0x0F, 0xB6, 0x06, 0x48, 0xFF, 0xC6, 0x48, 0x8B, 0x55, 0x00, 0x48, 0x83, 0xC5, 0x08, 0x48,
+        0x89, 0x14, 0x38,
+    ];
+    emit_jmp_rel32(&mut sreg8, h_sreg8, TAIL_VA);
+    let h_and8 = 0x10400;
+    let mut and8 = vec![
+        0x48, 0x8B, 0x45, 0x00, 0x48, 0x21, 0x45, 0x08, 0x48, 0x83, 0xC5, 0x08,
+    ];
+    emit_jmp_rel32(&mut and8, h_and8, TAIL_VA);
+    let h_add8 = 0x10500;
+    let mut add8 = vec![
+        0x48, 0x8B, 0x45, 0x00, 0x48, 0x01, 0x45, 0x08, 0x48, 0x83, 0xC5, 0x08,
+    ];
+    emit_jmp_rel32(&mut add8, h_add8, TAIL_VA);
+    let h_push_vsp = 0x10600;
+    let mut push_vsp = vec![
+        0x48, 0x89, 0xE8, 0x48, 0x83, 0xED, 0x08, 0x48, 0x89, 0x45, 0x00,
+    ];
+    emit_jmp_rel32(&mut push_vsp, h_push_vsp, TAIL_VA);
+    let h_read8 = 0x10700;
+    let mut read8 = vec![
+        0x48, 0x8B, 0x45, 0x00, 0x48, 0x8B, 0x00, 0x48, 0x89, 0x45, 0x00,
+    ];
+    emit_jmp_rel32(&mut read8, h_read8, TAIL_VA);
+    let h_jump = 0x10900;
+    let mut jump = vec![0x48, 0x8B, 0x75, 0x00, 0x48, 0x83, 0xC5, 0x08];
+    emit_jmp_rel32(&mut jump, h_jump, TAIL_VA);
+    let h_exit = 0x10A00;
+    let exit_code = vec![0x48, 0x89, 0xEC, 0x58, 0xC3];
+
+    let mut entry_code = vec![0x48, 0xBE];
+    entry_code.extend_from_slice(&PREHEADER_VA.to_le_bytes());
+    emit_jmp_rel32(&mut entry_code, ENTRY_VA, TAIL_VA);
+
+    // Preheader: vreg[0x00] = 0x77 (invariant), vreg[0x08] = 1 (mutated), Jump HEADER_VA.
+    let mut bc_pre = vec![1];
+    bc_pre.extend_from_slice(&0x77u32.to_le_bytes());
+    bc_pre.extend_from_slice(&[3, 0x00, 1]);
+    bc_pre.extend_from_slice(&1u32.to_le_bytes());
+    bc_pre.extend_from_slice(&[3, 0x08, 1]);
+    bc_pre.extend_from_slice(&(HEADER_VA as u32).to_le_bytes());
+    bc_pre.push(8);
+
+    // Header (self-loop): vreg[0x08] = 2 (differs from preheader 1!),
+    // CondBranch on (vreg[0x10] & 8) -> {HEADER_VA, EXIT_VA}.
+    let mut bc_hdr = vec![1];
+    bc_hdr.extend_from_slice(&2u32.to_le_bytes());
+    bc_hdr.extend_from_slice(&[3, 0x08, 1]);
+    bc_hdr.extend_from_slice(&(EXIT_VA as u32).to_le_bytes());
+    bc_hdr.push(1);
+    bc_hdr.extend_from_slice(&(HEADER_VA as u32).to_le_bytes());
+    bc_hdr.push(6); // PushVsp8
+    bc_hdr.extend_from_slice(&[2, 0x10, 1]);
+    bc_hdr.extend_from_slice(&8u32.to_le_bytes());
+    bc_hdr.extend_from_slice(&[4, 5, 7, 8]);
+
+    // Exit: LoadReg8(0x00) -> must keep 0x77!
+    let bc_exit = vec![2, 0x00, 9];
+
+    let mut entries = vec![h_exit; 10];
+    entries[1] = h_push4_8;
+    entries[2] = h_lreg8;
+    entries[3] = h_sreg8;
+    entries[4] = h_and8;
+    entries[5] = h_add8;
+    entries[6] = h_push_vsp;
+    entries[7] = h_read8;
+    entries[8] = h_jump;
+    entries[9] = h_exit;
+
+    let binary = build_register_vm_binary(
+        &[
+            (h_push4_8, push4_8),
+            (h_lreg8, lreg8),
+            (h_sreg8, sreg8),
+            (h_and8, and8),
+            (h_add8, add8),
+            (h_push_vsp, push_vsp),
+            (h_read8, read8),
+            (h_jump, jump),
+            (h_exit, exit_code),
+            (ENTRY_VA, entry_code),
+            (PREHEADER_VA, bc_pre),
+            (HEADER_VA, bc_hdr),
+            (EXIT_VA, bc_exit),
+        ],
+        TAIL_VA,
+        &tail_code,
+    );
+    let layout = VmHandlerLayout {
+        dispatcher_site: TAIL_VA + 10,
+        handler_table: BASE_VA + 0x3800,
+        handler_entries: entries,
+        pointer_size: 8,
+    };
+    let analysis = analyze_register_vm_handlers(&binary, &layout, &VmRegisterLayout::default(), 16)
+        .expect("analysis");
+    let fetch = extract_opcode_fetch(&binary, &analysis).expect("fetch");
+    let entry = extract_vm_entry(&binary, &analysis, ENTRY_VA).expect("entry");
+    let cfg = trace_register_vm_cfg(&binary, &analysis, &fetch, &entry, 16, 64);
+    assert_eq!(cfg.blocks.len(), 3);
+    // Invariant vreg[0x00] = 0x77 survives preheader + self-loop meet into exit block!
+    let rax = cfg.blocks[2]
+        .exit_writes
+        .iter()
+        .find(|w| w.register == "RAX")
+        .expect("RAX exit write");
+    assert_eq!(rax.value, StackSym::Const { value: 0x77 });
+    // Mutated vreg[0x08] is overwritten in header to 2 (not 1 from preheader).
+    let v8 = cfg.blocks[1]
+        .vreg_writes
+        .iter()
+        .find(|w| w.offset == 0x08)
+        .expect("vreg 0x08 write");
+    assert_eq!(v8.value, StackSym::Const { value: 2 });
+}
+
+#[test]
+fn threaded_dispatch_extracts_delta_transform_chain_before_add_jmp() {
+    const BASE_VA: u64 = 0x10000;
+    let mut data = vec![0x90u8; 0x14000];
+    let mut entry = Vec::new();
+    emit_jmp_rel32(&mut entry, BASE_VA, BASE_VA + 0x2000);
+    data[..entry.len()].copy_from_slice(&entry);
+
+    // VMP 3.7.2-style delta chain:
+    //   xor r10d, edi; neg r10d; add r10d, 0x12345678; xor [rsp], r10d; movslq r10, r10d; add rsi, r10; jmp rsi
+    let chain = [
+        0x41, 0x31, 0xFA, // xor r10d, edi
+        0x41, 0xF7, 0xDA, // neg r10d
+        0x41, 0x81, 0xC2, 0x78, 0x56, 0x34, 0x12, // add r10d, 0x12345678
+        0x44, 0x31, 0x14, 0x24, // xor [rsp], r10d
+        0x4D, 0x63, 0xD2, // movslq r10, r10d
+        0x49, 0x03, 0xF2, // add rsi, r10
+        0xFF, 0xE6, // jmp rsi
+    ];
+    data[0x2020..0x2020 + chain.len()].copy_from_slice(&chain);
+
+    let architecture = ArchitectureDescriptor {
+        processor: "x86".to_string(),
+        endian: "little".to_string(),
+        bitness: 64,
+        variant: "default".to_string(),
+        abi: None,
+        raw_machine: "x86-64".to_string(),
+    };
+    let mut binary =
+        LoadedBinaryBuilder::new("synthetic-vmp3-delta".to_string(), DataBuffer::Heap(data))
+            .format("PE64")
+            .is_64bit(true)
+            .image_base(BASE_VA)
+            .entry_point(BASE_VA)
+            .architecture(architecture)
+            .arch_spec("x86:LE:64:default")
+            .add_sections([
+                section(".text", BASE_VA, 0, 0x1000, true, false),
+                section(".G+P", BASE_VA + 0x2000, 0x2000, 0x12000, true, false),
+            ])
+            .build()
+            .expect("build vmp3 delta image");
+    binary.vm_protection = Some(VmRecognitionReport {
+        schema_version: 1,
+        verdict: VmRecognitionVerdict::Suspected,
+        family: None,
+        signals: vec![],
+        virtualized_ranges: vec![],
+        virtualized_entry_point: None,
+        virtualized_functions: vec![],
+        handler_patterns: vec![],
+        limitations: vec![],
+    });
+    let report = discover_threaded_dispatch(&binary, 4).expect("threaded report");
+    assert_eq!(report.add_jmp_count, 1);
+    let site = &report.add_jmp_sites[0];
+    assert_eq!(site.target_reg, "RSI");
+    assert_eq!(site.delta_reg, "R10");
+    let delta = site.delta_info.as_ref().expect("delta_info");
+    assert!(delta.sign_extended_32, "expected movslq sext4: {delta:?}");
+    assert!(
+        delta.updates_key_slot,
+        "expected rolling-key update: {delta:?}"
+    );
+    assert!(
+        delta.transform_ops.contains(&"xor".to_string())
+            && delta.transform_ops.contains(&"neg".to_string())
+            && delta.transform_ops.contains(&"add".to_string())
+            && delta.transform_ops.contains(&"sext4".to_string()),
+        "unexpected transform ops: {:?}",
+        delta.transform_ops
+    );
+}

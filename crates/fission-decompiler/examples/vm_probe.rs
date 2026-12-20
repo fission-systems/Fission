@@ -239,7 +239,21 @@ fn main() {
                 .add_jmp_sites
                 .iter()
                 .take(4)
-                .map(|s| format!("{:#x}:({}+={})", s.site, s.target_reg, s.delta_reg))
+                .map(|s| {
+                    let delta = s
+                        .delta_info
+                        .as_ref()
+                        .map(|d| {
+                            format!(
+                                "[sext4={} key={} ops={}]",
+                                d.sign_extended_32,
+                                d.updates_key_slot,
+                                d.transform_ops.len()
+                            )
+                        })
+                        .unwrap_or_default();
+                    format!("{:#x}:({}+={}){delta}", s.site, s.target_reg, s.delta_reg)
+                })
                 .collect();
             println!(
                 "  threaded: sec={:?} reached={} hops={} jmp_reg={} jmp_mem={} sib8={} total={} add_jmp={} rel_threaded={} sample_pairs={:?}",

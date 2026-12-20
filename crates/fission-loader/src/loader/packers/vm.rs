@@ -268,8 +268,10 @@ struct SectionHandlerScan {
 /// instruction's displacement/immediate or random encrypted data.
 fn is_plausible_table_dispatch(bytes: &[u8], i: usize, mod_bits: u8, is_64bit: bool) -> bool {
     // `cmpb/addb/xorb r8, imm8` (`80 FF <imm8>`) can mimic `FF 24/64/A4` even
-    // at `mod=0` (e.g. `40 80 FF 24`).
-    if i >= 1 && bytes[i - 1] == 0x80 {
+    // at `mod=0` (e.g. `40 80 FF 24`), and sign-extended negative disp32 tails
+    // (`... FF FF FF 24 xx`) can mimic `FF 24` inside another instruction.
+    if (i >= 1 && bytes[i - 1] == 0x80) || (i >= 2 && bytes[i - 1] == 0xFF && bytes[i - 2] == 0xFF)
+    {
         return false;
     }
     if mod_bits == 0 {
@@ -928,10 +930,13 @@ mod tests {
         bytes[0x28..0x2D].copy_from_slice(&[0x40, 0x80, 0xFF, 0x24, 0xF8]);
         // `ff 64 dd a5 98 5f 37` -> followed by `#UD` opcode `0x37` within 4 bytes
         bytes[0x30..0x37].copy_from_slice(&[0xFF, 0x64, 0xDD, 0xA5, 0x98, 0x5F, 0x37]);
+        // `66 81 a4 7c 1f ff ff ff 24 c1` -> negative disp32 tail `FF FF FF 24`
+        bytes[0x40..0x4A]
+            .copy_from_slice(&[0x66, 0x81, 0xA4, 0x7C, 0x1F, 0xFF, 0xFF, 0xFF, 0x24, 0xC1]);
         let scan = scan_x86_handler_sites(&bytes, 0x1000, true);
         assert_eq!(scan.table_dispatches, 0);
 
-        // Real `mod=0` `jmp [r12 + rax*8]` must still be accepted.
+        // Real `mod=0` `jmp [r12 + rax*8]` (even after a single `0xFF` disp8) must still pass.
         bytes[0x50..0x54].copy_from_slice(&[0x41, 0xFF, 0x24, 0xC4]);
         let scan2 = scan_x86_handler_sites(&bytes, 0x1000, true);
         assert_eq!(scan2.table_dispatches, 1);

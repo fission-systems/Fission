@@ -203,22 +203,25 @@ Modules:
 - `threaded.rs`: bounded read-only direct-threaded dispatch discovery
   (`discover_threaded_dispatch`) that follows direct `call`/`jmp` hops from
   the entry point via Rust-Sleigh lifting, summarizes `FF /4` jump-shape
-  counts (`jmp_reg`, `jmp_mem_disp`, `jmp_sib_scale8`), and verifies
+  counts (`jmp_reg`, `jmp_mem_disp`, `jmp_sib_scale8`), verifies
   `add target_reg, delta_reg; jmp target_reg` relative-dispatch sites
-  (`VmThreadedDispatchSite`, `add_jmp_count`, `has_relative_threaded_dispatch`)
-  through Rust-Sleigh p-code lifting.
+  (`VmThreadedDispatchSite`, `add_jmp_count`, `has_relative_threaded_dispatch`),
+  and lifts preceding windows to extract `VmThreadedDeltaInfo`
+  (`sign_extended_32`, `updates_key_slot`, `transform_ops`).
 - `lift.rs`: byte-addressed symbolic VM stack/scratchpad lifter
   (`trace_register_vm_cfg`, `lower_lifted_cfg_to_pcode`) with partial-slot
   preservation, half-width slot composition, branchless stack-select recovery
   (`Select` distribution across constant ops), `FlagsOf` def-use propagation
-  (`ZF`/`SF` exact from result/width, `CF`/`OF` exact for `Add`/`Sub`/`And`/
-  `Or`/`Xor`), `entry_vsp_offset` propagation across agreeing forward
-  predecessors (so `entry_registers` map past block 0), `VmVregEffect` and
-  `VmExitRegEffect` tracking, live-in `REGISTER_SPACE_ID` input slots (kept
-  above native register offsets), and real `StackSym` -> `PcodeFunction`
+  (`ZF`/`SF`/`PF` from result/width, `CF`/`AF`/`OF` for `Add`/`Sub`, shift
+  `CF`/`OF` for `Shl`/`Shr`/`Sar`), bounded fixed-point loop-header and
+  `entry_vsp_offset` propagation across predecessors (so `entry_registers`
+  and loop-invariant `vregs` survive past block 0 and loops), `VmVregEffect`
+  and `VmExitRegEffect` tracking, live-in `REGISTER_SPACE_ID` input slots
+  (kept above native register offsets), and real `StackSym` -> `PcodeFunction`
   lowering (arithmetic/bitwise ops, `ZExt`/`SExt`/`SubPiece`, `Load`/`Store`,
   `Call`/`CallInd`, branchless `Select` mux, single-`CBranch` `CondBranch`
-  aligned with Fission's `blocks[bi + 1]` fallthrough edge, and
+  aligned with Fission's `blocks[bi + 1]` fallthrough edge plus synthetic
+  trampoline insertion when neither arm equals `blocks[bi + 1]`, and
   `DynamicJump` -> `BranchInd`) ready for `render_vm_nir`.
 
 ### Real-sample baseline (local, not committed)
@@ -250,10 +253,10 @@ the repository and never executed natively:
   overwritten dead pops and excluding `RIP`. `FlagsOf` propagates the real
   `TF` bit test (`EntryStack[24] & 0x100`) into `0x140007c17`'s `CondBranch`.
   `lower_lifted_cfg_to_pcode` emits a validated 3-block `PcodeFunction`
-  (**150 ops** total) with forward cross-block VM stack and virtual-register
-  propagation (`trace_register_vm_cfg` two-pass meet, skipping loop headers),
-  and `render_vm_nir` recovers a structured `if/else` with distinct mapped
-  `RAX` return expressions instead of collapsing to `return 0;`.
+  (**157 ops** total) with forward cross-block VM stack, virtual-register,
+  and loop-header fixed-point propagation, and `render_vm_nir` recovers a
+  structured `if/else` with distinct mapped `RAX` return expressions instead
+  of collapsing to `return 0;`.
 
   `extract_vm_entry` recovers all **17 entry-stack register slots** (matching
   `vm_exit`'s 16 live slots plus dead `RCX:+0x60` byte-for-byte, including
@@ -272,18 +275,20 @@ the repository and never executed natively:
     `HandlerTableDispatch` false positive eliminated (`signals=[HandlerDispatchPattern]`,
     `layout: no table-dispatch site`), `reached=true`, `hops=1`,
     `jmp_reg=1499`, `jmp_mem=1473`, `sib8=3`, **`add_jmp=64`,
-    `rel_threaded=true`** (`total=2975`).
+    `rel_threaded=true`** (`total=2975`), with delta chains extracted
+    (e.g. `0x1400081b7:(RSI+=R10)[sext4=true key=true ops=6]`,
+    `0x14000955c:(RBP+=R8)[sext4=true key=true ops=2]`,
+    `0x14000b52c:(RBP+=R11)[sext4=true key=true ops=1]`).
   - `VMProtect/3_12_0/full/00-hello_world-A.exe`: `Suspected` (`.PGM`),
     `reached=true`, `hops=1`, `jmp_reg=3216`, `jmp_mem=4874`, `sib8=14`,
-    **`add_jmp=63`, `rel_threaded=true`** (`total=8104`). One residual
-    `HandlerTableDispatch` false positive remains at `0x1401d99fa` (inside the
-    negative disp32 `ff ff ff 24 c1` of `andw $0xc124, -0xe1(%rsp,%rdi,2)`).
+    **`add_jmp=63`, `rel_threaded=true`** (`total=8104`). The negative-disp32
+    match `0x1401d99fa` is eliminated; a different residual `mod=2` byte
+    match (`0x1401b42e0`) remains in the 2.5 MB mutated section.
   - `not-packed/vmptest1.vmp.exe`: also confirms **`add_jmp=5`,
     `rel_threaded=true`** (`RDX+=R13`).
 
-Limits: loop-header propagation, `AF`/`PF`/shift `CF`/`OF` flags,
-shared-arm trampolines when neither `CondBranch` arm equals `blocks[bi + 1]`,
-residual negative-disp32 `mod=0` `HandlerTableDispatch` byte matches (e.g.
-VMP 3.12 `0x1401d99fa`), and opcode/delta decryption for direct-threaded VMs
-remain future work. VMProtect 3.7.2/3.12 and Themida still do not yield
-handler tables.
+Limits: concrete rolling-key bytecode decoding for direct-threaded VMs
+(beyond structural delta-chain extraction) and residual `mod=2` random-byte
+`HandlerTableDispatch` hits inside large mutated sections (e.g. VMP 3.12
+`0x1401b42e0`) remain future work. VMProtect 3.7.2/3.12 and Themida still do
+not yield handler tables.

@@ -423,15 +423,15 @@ fn sym_bin(op: StackBinOp, width: u8, a: StackSym, b: StackSym) -> StackSym {
 
 fn eval_flags_const(op: StackBinOp, width: u8, result: u64, lhs: u64, rhs: u64) -> u64 {
     let mask = wmask(width);
+    let bits = u32::from(width.clamp(1, 8)) * 8;
     let r = result & mask;
     let a = lhs & mask;
     let b = rhs & mask;
-    let sign_bit = if width == 0 {
-        0
-    } else {
-        1u64 << (u32::from(width.min(8)) * 8 - 1)
-    };
+    let sign_bit = if width == 0 { 0 } else { 1u64 << (bits - 1) };
     let mut flags = 0u64;
+    if (r as u8).count_ones() % 2 == 0 {
+        flags |= 0x04; // PF (even parity of low byte)
+    }
     if r == 0 {
         flags |= 0x40; // ZF
     }
@@ -443,6 +443,9 @@ fn eval_flags_const(op: StackBinOp, width: u8, result: u64, lhs: u64, rhs: u64) 
             if r < a {
                 flags |= 0x01; // CF
             }
+            if ((a ^ b ^ r) & 0x10) != 0 {
+                flags |= 0x10; // AF
+            }
             if sign_bit != 0 && ((a ^ r) & (b ^ r) & sign_bit) != 0 {
                 flags |= 0x0800; // OF
             }
@@ -451,12 +454,48 @@ fn eval_flags_const(op: StackBinOp, width: u8, result: u64, lhs: u64, rhs: u64) 
             if a < b {
                 flags |= 0x01; // CF
             }
+            if ((a ^ b ^ r) & 0x10) != 0 {
+                flags |= 0x10; // AF
+            }
             if sign_bit != 0 && ((a ^ b) & (a ^ r) & sign_bit) != 0 {
                 flags |= 0x0800; // OF
             }
         }
         StackBinOp::And | StackBinOp::Or | StackBinOp::Xor => {
             // CF and OF cleared by bitwise logical operations.
+        }
+        StackBinOp::Shl => {
+            let cnt = (rhs & if width >= 8 { 63 } else { 31 }) as u32;
+            if cnt > 0 && cnt <= bits {
+                let cf = (a >> (bits - cnt)) & 1;
+                if cf != 0 {
+                    flags |= 0x01;
+                }
+                if cnt == 1 && (((r & sign_bit) != 0) ^ (cf != 0)) {
+                    flags |= 0x0800;
+                }
+            }
+        }
+        StackBinOp::Shr => {
+            let cnt = (rhs & if width >= 8 { 63 } else { 31 }) as u32;
+            if cnt > 0 && cnt <= bits {
+                if ((a >> (cnt - 1)) & 1) != 0 {
+                    flags |= 0x01;
+                }
+                if cnt == 1 && (a & sign_bit) != 0 {
+                    flags |= 0x0800;
+                }
+            }
+        }
+        StackBinOp::Sar => {
+            let cnt = (rhs & if width >= 8 { 63 } else { 31 }) as u32;
+            if cnt > 0 {
+                let bit_idx = (cnt - 1).min(bits - 1);
+                if ((a >> bit_idx) & 1) != 0 {
+                    flags |= 0x01;
+                }
+            }
+            // OF is cleared when shift count is 1.
         }
         _ => {}
     }
@@ -1379,142 +1418,170 @@ pub fn trace_register_vm_cfg(
         });
     }
 
-    // Build predecessor lists and detect back-edges using BFS discovery rank.
+    // Build full predecessor lists (forward + back-edge) using BFS discovery rank.
     let rank_by_vip: BTreeMap<u64, usize> = raw_blocks
         .iter()
         .enumerate()
         .map(|(i, b)| (b.vip_start, i))
         .collect();
-    let mut pred_ranks: Vec<Vec<usize>> = vec![Vec::new(); raw_blocks.len()];
+    let mut all_preds: Vec<Vec<usize>> = vec![Vec::new(); raw_blocks.len()];
+    let mut fwd_preds: Vec<Vec<usize>> = vec![Vec::new(); raw_blocks.len()];
     let mut is_loop_header: Vec<bool> = vec![false; raw_blocks.len()];
     for (bi, raw) in raw_blocks.iter().enumerate() {
         for &succ in &raw.successors {
             if let Some(&si) = rank_by_vip.get(&succ) {
+                all_preds[si].push(bi);
                 if bi >= si {
                     is_loop_header[si] = true;
                 } else {
-                    pred_ranks[si].push(bi);
+                    fwd_preds[si].push(bi);
                 }
             }
         }
     }
 
-    // Pass 2: lift each block in discovery order, seeding from the meet of
-    // its forward predecessors' outgoing `(vregs, rebased stack)` states.
+    // Pass 2: bounded fixed-point propagation over `(vregs, rebased stack, vsp_offset)`.
+    // Loop headers start from forward predecessors on round 0, then narrow by
+    // intersecting with back-edge exit states until convergence (up to 4 rounds).
+    const MAX_PROP_ROUNDS: usize = 4;
     let mut exit_states: Vec<Option<BlockState>> = vec![None; raw_blocks.len()];
     let mut exit_vsp_offsets: Vec<Option<i64>> = vec![None; raw_blocks.len()];
-    let mut blocks = Vec::with_capacity(raw_blocks.len());
+    let mut has_loop_header = false;
+    let mut blocks: Vec<VmLiftedBlock> = Vec::with_capacity(raw_blocks.len());
 
-    for (bi, raw) in raw_blocks.into_iter().enumerate() {
-        let entry_vsp_offset = if bi == 0 {
-            Some(0)
-        } else if !is_loop_header[bi] && !pred_ranks[bi].is_empty() {
-            let offs: Vec<Option<i64>> = pred_ranks[bi]
-                .iter()
-                .map(|&pi| exit_vsp_offsets[pi])
-                .collect();
-            match offs.first().copied().flatten() {
-                Some(first) if offs.iter().all(|o| *o == Some(first)) => Some(first),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        let mut machine = if !is_loop_header[bi] && !pred_ranks[bi].is_empty() {
-            let incoming: Vec<BlockState> = pred_ranks[bi]
-                .iter()
-                .filter_map(|&pi| exit_states[pi].clone())
-                .collect();
-            if incoming.len() == pred_ranks[bi].len() {
-                StackMachine::from_state(&meet_block_states(&incoming))
+    for round in 0..MAX_PROP_ROUNDS {
+        let mut changed = false;
+        blocks.clear();
+        for (bi, raw) in raw_blocks.iter().enumerate() {
+            let preds = if !is_loop_header[bi] {
+                &fwd_preds[bi]
+            } else if round == 0 {
+                has_loop_header = true;
+                &fwd_preds[bi]
+            } else {
+                &all_preds[bi]
+            };
+            let entry_vsp_offset = if bi == 0 {
+                Some(0)
+            } else if !preds.is_empty() {
+                let offs: Vec<Option<i64>> = preds.iter().map(|&pi| exit_vsp_offsets[pi]).collect();
+                match offs.first().copied().flatten() {
+                    Some(first) if offs.iter().all(|o| *o == Some(first)) => Some(first),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let mut machine = if !preds.is_empty() {
+                let incoming: Vec<BlockState> = preds
+                    .iter()
+                    .filter_map(|&pi| exit_states[pi].clone())
+                    .collect();
+                if incoming.len() == preds.len() {
+                    StackMachine::from_state(&meet_block_states(&incoming))
+                } else {
+                    StackMachine::new()
+                }
             } else {
                 StackMachine::new()
-            }
-        } else {
-            StackMachine::new()
-        };
+            };
 
-        let mut terminator = VmBlockTerminator::Truncated {
-            reason: raw.stream.stop_reason.clone(),
-        };
-        let mut successors = raw.successors;
-        let mut exit_writes = Vec::new();
+            let mut terminator = VmBlockTerminator::Truncated {
+                reason: raw.stream.stop_reason.clone(),
+            };
+            let mut successors = raw.successors.clone();
+            let mut exit_writes = Vec::new();
 
-        for ins in &raw.stream.instructions {
-            match ins.op {
-                VmRegisterHandlerOp::Exit => {
-                    if let Some(handler) = by_addr.get(&ins.handler) {
-                        for slot in &handler.exit_registers {
-                            let value = machine.read_stack(
-                                machine.vsp.saturating_add(slot.stack_offset),
-                                slot.size,
-                            );
-                            exit_writes.push(VmExitRegEffect {
-                                register: slot.register.clone(),
-                                space_id: slot.space_id,
-                                offset: slot.offset,
-                                size: slot.size,
-                                value,
-                            });
+            for ins in &raw.stream.instructions {
+                match ins.op {
+                    VmRegisterHandlerOp::Exit => {
+                        if let Some(handler) = by_addr.get(&ins.handler) {
+                            for slot in &handler.exit_registers {
+                                let value = machine.read_stack(
+                                    machine.vsp.saturating_add(slot.stack_offset),
+                                    slot.size,
+                                );
+                                exit_writes.push(VmExitRegEffect {
+                                    register: slot.register.clone(),
+                                    space_id: slot.space_id,
+                                    offset: slot.offset,
+                                    size: slot.size,
+                                    value,
+                                });
+                            }
                         }
+                        terminator = VmBlockTerminator::Exit;
+                        break;
                     }
-                    terminator = VmBlockTerminator::Exit;
-                    break;
+                    VmRegisterHandlerOp::Jump => {
+                        let jsem = by_addr.get(&ins.handler).and_then(|h| h.jump_semantics);
+                        let width = jsem.map_or(8, |s| s.target_width);
+                        let target_expr = machine.pop(width);
+                        let (term, succs) = resolve_jump_terminator(binary, target_expr, jsem);
+                        terminator = term;
+                        successors = succs;
+                        break;
+                    }
+                    _ => machine.step(ins),
                 }
-                VmRegisterHandlerOp::Jump => {
-                    let jsem = by_addr.get(&ins.handler).and_then(|h| h.jump_semantics);
-                    let width = jsem.map_or(8, |s| s.target_width);
-                    let target_expr = machine.pop(width);
-                    let (term, succs) = resolve_jump_terminator(binary, target_expr, jsem);
-                    terminator = term;
-                    successors = succs;
-                    break;
-                }
-                _ => machine.step(ins),
             }
+
+            if !matches!(
+                terminator,
+                VmBlockTerminator::Exit | VmBlockTerminator::Truncated { .. }
+            ) {
+                let next_state = Some(rebase_exit_state(&machine));
+                let next_vsp = entry_vsp_offset.map(|base| base.saturating_add(machine.vsp));
+                if next_state.as_ref().map(|s| (&s.stack, &s.vregs))
+                    != exit_states[bi].as_ref().map(|s| (&s.stack, &s.vregs))
+                    || next_vsp != exit_vsp_offsets[bi]
+                {
+                    changed = true;
+                }
+                exit_states[bi] = next_state;
+                exit_vsp_offsets[bi] = next_vsp;
+            }
+
+            let vreg_writes = machine
+                .vregs
+                .into_iter()
+                .filter(|(offset, (size, val))| {
+                    !matches!(val, StackSym::Flags | StackSym::FlagsOf { .. })
+                        && !matches!(
+                            val,
+                            StackSym::EntryVreg {
+                                offset: src_off,
+                                size: src_sz,
+                            } if src_off == offset && src_sz == size
+                        )
+                })
+                .map(|(offset, (size, value))| VmVregEffect {
+                    offset,
+                    size,
+                    value,
+                })
+                .collect();
+
+            blocks.push(VmLiftedBlock {
+                start_vip: raw.vip_start,
+                key_start: raw.key_start,
+                instruction_count: raw.stream.instructions.len(),
+                vsp_delta: machine.vsp,
+                entry_vsp_offset,
+                vreg_writes,
+                exit_writes,
+                mem_writes: machine.mem_writes,
+                calls: machine.calls,
+                terminator,
+                successors,
+            });
         }
-
-        if !matches!(
-            terminator,
-            VmBlockTerminator::Exit | VmBlockTerminator::Truncated { .. }
-        ) {
-            exit_states[bi] = Some(rebase_exit_state(&machine));
-            exit_vsp_offsets[bi] = entry_vsp_offset.map(|base| base.saturating_add(machine.vsp));
+        if !has_loop_header || !changed {
+            break;
         }
-
-        let vreg_writes = machine
-            .vregs
-            .into_iter()
-            .filter(|(offset, (size, val))| {
-                !matches!(val, StackSym::Flags | StackSym::FlagsOf { .. })
-                    && !matches!(
-                        val,
-                        StackSym::EntryVreg {
-                            offset: src_off,
-                            size: src_sz,
-                        } if src_off == offset && src_sz == size
-                    )
-            })
-            .map(|(offset, (size, value))| VmVregEffect {
-                offset,
-                size,
-                value,
-            })
-            .collect();
-
-        blocks.push(VmLiftedBlock {
-            start_vip: raw.vip_start,
-            key_start: raw.key_start,
-            instruction_count: raw.stream.instructions.len(),
-            vsp_delta: machine.vsp,
-            entry_vsp_offset,
-            vreg_writes,
-            exit_writes,
-            mem_writes: machine.mem_writes,
-            calls: machine.calls,
-            terminator,
-            successors,
-        });
+    }
+    if has_loop_header {
+        limitations.retain(|msg| !msg.contains("loop headers are not seeded"));
     }
 
     VmLiftedCfg {
@@ -1647,6 +1714,56 @@ impl CfgPcodeLowerer<'_> {
         make_vn(REGISTER_SPACE_ID, FLAGS_SLOT_OFF, 8)
     }
 
+    fn emit_parity_flag(&mut self, r: &Varnode) -> Varnode {
+        // PF (bit 2, 0x04): even parity of the low byte of `r`.
+        let low = self.alloc_temp(1);
+        self.emit(
+            PcodeOpcode::SubPiece,
+            vec![r.clone(), Varnode::constant(0, 4)],
+            Some(low.clone()),
+        );
+        let pcount = self.alloc_temp(1);
+        self.emit(PcodeOpcode::PopCount, vec![low], Some(pcount.clone()));
+        let odd = self.alloc_temp(1);
+        self.emit(
+            PcodeOpcode::IntAnd,
+            vec![pcount, Varnode::constant(1, 1)],
+            Some(odd.clone()),
+        );
+        let even = self.alloc_temp(1);
+        self.emit(
+            PcodeOpcode::IntEqual,
+            vec![odd, Varnode::constant(0, 1)],
+            Some(even.clone()),
+        );
+        even
+    }
+
+    fn emit_aux_flag(&mut self, a: &Varnode, b: &Varnode, r: &Varnode, w: u32) -> Varnode {
+        // AF (bit 4, 0x10): `((a ^ b ^ r) & 0x10) != 0`.
+        let ab = self.alloc_temp(w);
+        self.emit(
+            PcodeOpcode::IntXor,
+            vec![a.clone(), b.clone()],
+            Some(ab.clone()),
+        );
+        let abr = self.alloc_temp(w);
+        self.emit(PcodeOpcode::IntXor, vec![ab, r.clone()], Some(abr.clone()));
+        let masked = self.alloc_temp(w);
+        self.emit(
+            PcodeOpcode::IntAnd,
+            vec![abr, Varnode::constant(0x10, w)],
+            Some(masked.clone()),
+        );
+        let af = self.alloc_temp(1);
+        self.emit(
+            PcodeOpcode::IntNotEqual,
+            vec![masked, Varnode::constant(0, w)],
+            Some(af.clone()),
+        );
+        af
+    }
+
     fn lower_flags_of(
         &mut self,
         op: StackBinOp,
@@ -1657,6 +1774,7 @@ impl CfgPcodeLowerer<'_> {
         depth: usize,
     ) -> Varnode {
         let w = u32::from(width.max(1));
+        let bits = w * 8;
         let r = self.lower_sym(result, w, depth);
         let r = self.coerce_size(r, w);
         let zf = self.alloc_temp(1);
@@ -1689,12 +1807,24 @@ impl CfgPcodeLowerer<'_> {
             Some(sf_bit.clone()),
         );
 
-        let mut flags = self.alloc_temp(8);
+        let pf = self.emit_parity_flag(&r);
+        let pf_q = self.alloc_temp(8);
+        self.emit(PcodeOpcode::IntZExt, vec![pf], Some(pf_q.clone()));
+        let pf_bit = self.alloc_temp(8);
+        self.emit(
+            PcodeOpcode::IntLeft,
+            vec![pf_q, Varnode::constant(2, 4)],
+            Some(pf_bit.clone()),
+        );
+
+        let zf_sf = self.alloc_temp(8);
         self.emit(
             PcodeOpcode::IntOr,
             vec![zf_bit, sf_bit],
-            Some(flags.clone()),
+            Some(zf_sf.clone()),
         );
+        let mut flags = self.alloc_temp(8);
+        self.emit(PcodeOpcode::IntOr, vec![zf_sf, pf_bit], Some(flags.clone()));
 
         if matches!(op, StackBinOp::Add | StackBinOp::Sub) {
             let a = self.lower_sym(lhs, w, depth);
@@ -1713,6 +1843,23 @@ impl CfgPcodeLowerer<'_> {
             let with_cf = self.alloc_temp(8);
             self.emit(PcodeOpcode::IntOr, vec![flags, cf_q], Some(with_cf.clone()));
             flags = with_cf;
+
+            let af = self.emit_aux_flag(&a, &b, &r, w);
+            let af_q = self.alloc_temp(8);
+            self.emit(PcodeOpcode::IntZExt, vec![af], Some(af_q.clone()));
+            let af_bit = self.alloc_temp(8);
+            self.emit(
+                PcodeOpcode::IntLeft,
+                vec![af_q, Varnode::constant(4, 4)],
+                Some(af_bit.clone()),
+            );
+            let with_af = self.alloc_temp(8);
+            self.emit(
+                PcodeOpcode::IntOr,
+                vec![flags, af_bit],
+                Some(with_af.clone()),
+            );
+            flags = with_af;
 
             // OF: Add => ((a^r)&(b^r)) <s 0; Sub => ((a^b)&(a^r)) <s 0.
             let x1 = self.alloc_temp(w);
@@ -1747,6 +1894,117 @@ impl CfgPcodeLowerer<'_> {
                 Some(with_of.clone()),
             );
             flags = with_of;
+        } else if matches!(op, StackBinOp::Shl | StackBinOp::Shr | StackBinOp::Sar) {
+            let a = self.lower_sym(lhs, w, depth);
+            let a = self.coerce_size(a, w);
+            let b = self.lower_sym(rhs, w, depth);
+            let b = self.coerce_size(b, w);
+            let cnt_mask = if w >= 8 { 63 } else { 31 };
+            let cnt = self.alloc_temp(w);
+            self.emit(
+                PcodeOpcode::IntAnd,
+                vec![b, Varnode::constant(cnt_mask, w)],
+                Some(cnt.clone()),
+            );
+            let cnt_nz = self.alloc_temp(1);
+            self.emit(
+                PcodeOpcode::IntNotEqual,
+                vec![cnt.clone(), Varnode::constant(0, w)],
+                Some(cnt_nz.clone()),
+            );
+            let shift_amt = self.alloc_temp(w);
+            if op == StackBinOp::Shl {
+                self.emit(
+                    PcodeOpcode::IntSub,
+                    vec![Varnode::constant(i64::from(bits), w), cnt.clone()],
+                    Some(shift_amt.clone()),
+                );
+            } else {
+                self.emit(
+                    PcodeOpcode::IntSub,
+                    vec![cnt.clone(), Varnode::constant(1, w)],
+                    Some(shift_amt.clone()),
+                );
+            }
+            let shifted = self.alloc_temp(w);
+            let shift_op = if op == StackBinOp::Sar {
+                PcodeOpcode::IntSRight
+            } else {
+                PcodeOpcode::IntRight
+            };
+            self.emit(shift_op, vec![a.clone(), shift_amt], Some(shifted.clone()));
+            let bit = self.alloc_temp(w);
+            self.emit(
+                PcodeOpcode::IntAnd,
+                vec![shifted, Varnode::constant(1, w)],
+                Some(bit.clone()),
+            );
+            let bit_nz = self.alloc_temp(1);
+            self.emit(
+                PcodeOpcode::IntNotEqual,
+                vec![bit, Varnode::constant(0, w)],
+                Some(bit_nz.clone()),
+            );
+            let cf = self.alloc_temp(1);
+            self.emit(
+                PcodeOpcode::BoolAnd,
+                vec![cnt_nz, bit_nz.clone()],
+                Some(cf.clone()),
+            );
+            let cf_q = self.alloc_temp(8);
+            self.emit(PcodeOpcode::IntZExt, vec![cf], Some(cf_q.clone()));
+            let with_cf = self.alloc_temp(8);
+            self.emit(PcodeOpcode::IntOr, vec![flags, cf_q], Some(with_cf.clone()));
+            flags = with_cf;
+
+            if matches!(op, StackBinOp::Shl | StackBinOp::Shr) {
+                let cnt_is_1 = self.alloc_temp(1);
+                self.emit(
+                    PcodeOpcode::IntEqual,
+                    vec![cnt, Varnode::constant(1, w)],
+                    Some(cnt_is_1.clone()),
+                );
+                let of_raw = if op == StackBinOp::Shl {
+                    let msb_r = self.alloc_temp(1);
+                    self.emit(
+                        PcodeOpcode::IntSLess,
+                        vec![r, Varnode::constant(0, w)],
+                        Some(msb_r.clone()),
+                    );
+                    let x = self.alloc_temp(1);
+                    self.emit(PcodeOpcode::BoolXor, vec![msb_r, bit_nz], Some(x.clone()));
+                    x
+                } else {
+                    let msb_a = self.alloc_temp(1);
+                    self.emit(
+                        PcodeOpcode::IntSLess,
+                        vec![a, Varnode::constant(0, w)],
+                        Some(msb_a.clone()),
+                    );
+                    msb_a
+                };
+                let of = self.alloc_temp(1);
+                self.emit(
+                    PcodeOpcode::BoolAnd,
+                    vec![cnt_is_1, of_raw],
+                    Some(of.clone()),
+                );
+                let of_q = self.alloc_temp(8);
+                self.emit(PcodeOpcode::IntZExt, vec![of], Some(of_q.clone()));
+                let of_bit = self.alloc_temp(8);
+                self.emit(
+                    PcodeOpcode::IntLeft,
+                    vec![of_q, Varnode::constant(11, 4)],
+                    Some(of_bit.clone()),
+                );
+                let with_of = self.alloc_temp(8);
+                self.emit(
+                    PcodeOpcode::IntOr,
+                    vec![flags, of_bit],
+                    Some(with_of.clone()),
+                );
+                flags = with_of;
+            }
         }
         flags
     }
@@ -1840,6 +2098,56 @@ impl CfgPcodeLowerer<'_> {
                         }
                         _ => None,
                     };
+                    if let Some((
+                        StackSym::FlagsOf {
+                            width: fw, result, ..
+                        },
+                        0x04,
+                    )) = pair
+                    {
+                        let fw_u32 = u32::from((*fw).max(1));
+                        let raw_r = self.lower_sym(result, fw_u32, depth + 1);
+                        let r = self.coerce_size(raw_r, fw_u32);
+                        let pf = self.emit_parity_flag(&r);
+                        let pf_w = self.alloc_temp(w);
+                        self.emit(PcodeOpcode::IntZExt, vec![pf], Some(pf_w.clone()));
+                        let out = self.alloc_temp(w);
+                        self.emit(
+                            PcodeOpcode::IntLeft,
+                            vec![pf_w, Varnode::constant(2, 4)],
+                            Some(out.clone()),
+                        );
+                        return out;
+                    }
+                    if let Some((
+                        StackSym::FlagsOf {
+                            op: StackBinOp::Add | StackBinOp::Sub,
+                            width: fw,
+                            result,
+                            lhs: fl,
+                            rhs: fr,
+                        },
+                        0x10,
+                    )) = pair
+                    {
+                        let fw_u32 = u32::from((*fw).max(1));
+                        let raw_r = self.lower_sym(result, fw_u32, depth + 1);
+                        let r = self.coerce_size(raw_r, fw_u32);
+                        let raw_a = self.lower_sym(fl, fw_u32, depth + 1);
+                        let a = self.coerce_size(raw_a, fw_u32);
+                        let raw_b = self.lower_sym(fr, fw_u32, depth + 1);
+                        let b = self.coerce_size(raw_b, fw_u32);
+                        let af = self.emit_aux_flag(&a, &b, &r, fw_u32);
+                        let af_w = self.alloc_temp(w);
+                        self.emit(PcodeOpcode::IntZExt, vec![af], Some(af_w.clone()));
+                        let out = self.alloc_temp(w);
+                        self.emit(
+                            PcodeOpcode::IntLeft,
+                            vec![af_w, Varnode::constant(4, 4)],
+                            Some(out.clone()),
+                        );
+                        return out;
+                    }
                     if let Some((
                         StackSym::FlagsOf {
                             width: fw, result, ..
@@ -1986,12 +2294,6 @@ pub fn lower_lifted_cfg_to_pcode(cfg: &VmLiftedCfg) -> Result<PcodeFunction, Str
     if cfg.blocks.is_empty() {
         return Err("cannot lower an empty lifted VM CFG".to_string());
     }
-    let idx_by_vip: BTreeMap<u64, u32> = cfg
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(i, b)| (b.start_vip, i as u32))
-        .collect();
     let entry_regs: BTreeMap<i64, (u64, u64, u32)> = cfg
         .entry
         .entry_registers
@@ -2003,9 +2305,16 @@ pub fn lower_lifted_cfg_to_pcode(cfg: &VmLiftedCfg) -> Result<PcodeFunction, Str
             )
         })
         .collect();
-    let mut blocks = Vec::with_capacity(cfg.blocks.len());
+    let mut staged: Vec<(PcodeBasicBlock, Vec<u64>)> = Vec::with_capacity(cfg.blocks.len());
     let mut seq = 0u32;
     let mut next_temp = TEMP_SLOT_BASE;
+    let mut next_trampoline_va = cfg
+        .blocks
+        .iter()
+        .map(|b| b.start_vip)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(0x10_0000);
 
     for (bi, block) in cfg.blocks.iter().enumerate() {
         let mut lowerer = CfgPcodeLowerer::new(
@@ -2053,7 +2362,8 @@ pub fn lower_lifted_cfg_to_pcode(cfg: &VmLiftedCfg) -> Result<PcodeFunction, Str
             }
         }
 
-        let mut succ_indices = Vec::new();
+        let mut succ_addrs = Vec::new();
+        let mut trampoline: Option<(PcodeBasicBlock, Vec<u64>)> = None;
         match &block.terminator {
             VmBlockTerminator::Exit => {
                 for effect in &block.exit_writes {
@@ -2066,9 +2376,7 @@ pub fn lower_lifted_cfg_to_pcode(cfg: &VmLiftedCfg) -> Result<PcodeFunction, Str
                 lowerer.emit(PcodeOpcode::Return, vec![Varnode::constant(0, 8)], None);
             }
             VmBlockTerminator::Jump { target } => {
-                if let Some(&idx) = idx_by_vip.get(target) {
-                    succ_indices.push(idx);
-                }
+                succ_addrs.push(*target);
                 lowerer.emit(
                     PcodeOpcode::Branch,
                     vec![Varnode::constant(*target as i64, 8)],
@@ -2084,13 +2392,15 @@ pub fn lower_lifted_cfg_to_pcode(cfg: &VmLiftedCfg) -> Result<PcodeFunction, Str
                 let next_vip = cfg.blocks.get(bi + 1).map(|b| b.start_vip);
                 // Fission's CFG builder matches a `CBranch`'s taken target by
                 // address and treats `blocks[bi + 1]` as its fallthrough edge.
-                // Pick the taken arm that is NOT `blocks[bi + 1]` so both arms
-                // stay distinct and reachable.
+                // When neither arm is `blocks[bi + 1]`, insert a trampoline
+                // block right after `bi` that unconditionally branches to
+                // `when_nonzero`.
                 let (taken_vip, fall_vip, negate) = if next_vip == Some(*when_zero) {
                     (*when_nonzero, *when_zero, true)
                 } else {
                     (*when_zero, *when_nonzero, false)
                 };
+                let needs_trampoline = next_vip != Some(fall_vip) && fall_vip != taken_vip;
                 let cmp_op = if negate {
                     PcodeOpcode::IntNotEqual
                 } else {
@@ -2102,19 +2412,37 @@ pub fn lower_lifted_cfg_to_pcode(cfg: &VmLiftedCfg) -> Result<PcodeFunction, Str
                     vec![cond_vn.clone(), Varnode::constant(0, cond_vn.size)],
                     Some(pred.clone()),
                 );
-                if let Some(&idx) = idx_by_vip.get(&taken_vip) {
-                    succ_indices.push(idx);
-                }
-                if let Some(&idx) = idx_by_vip.get(&fall_vip)
-                    && !succ_indices.contains(&idx)
-                {
-                    succ_indices.push(idx);
-                }
+                succ_addrs.push(taken_vip);
                 lowerer.emit(
                     PcodeOpcode::CBranch,
                     vec![Varnode::constant(taken_vip as i64, 8), pred],
                     None,
                 );
+                if needs_trampoline {
+                    let tramp_va = next_trampoline_va;
+                    next_trampoline_va = next_trampoline_va.saturating_add(0x10);
+                    succ_addrs.push(tramp_va);
+                    let tramp_op = PcodeOp {
+                        seq_num: lowerer.seq,
+                        opcode: PcodeOpcode::Branch,
+                        address: tramp_va,
+                        output: None,
+                        inputs: vec![Varnode::constant(fall_vip as i64, 8)],
+                        asm_mnemonic: None,
+                    };
+                    lowerer.seq = lowerer.seq.saturating_add(1);
+                    trampoline = Some((
+                        PcodeBasicBlock {
+                            index: 0,
+                            start_address: tramp_va,
+                            successors: Vec::new(),
+                            ops: vec![tramp_op],
+                        },
+                        vec![fall_vip],
+                    ));
+                } else if fall_vip != taken_vip {
+                    succ_addrs.push(fall_vip);
+                }
             }
             VmBlockTerminator::DynamicJump { target_expr } => {
                 let target_vn = lowerer.lower_sym(target_expr, 8, 0);
@@ -2128,12 +2456,36 @@ pub fn lower_lifted_cfg_to_pcode(cfg: &VmLiftedCfg) -> Result<PcodeFunction, Str
 
         seq = lowerer.seq;
         next_temp = lowerer.next_temp;
-        blocks.push(PcodeBasicBlock {
-            index: bi as u32,
-            start_address: block.start_vip,
-            successors: succ_indices,
-            ops: lowerer.ops,
-        });
+        staged.push((
+            PcodeBasicBlock {
+                index: 0,
+                start_address: block.start_vip,
+                successors: Vec::new(),
+                ops: lowerer.ops,
+            },
+            succ_addrs,
+        ));
+        if let Some(tramp) = trampoline {
+            staged.push(tramp);
+        }
+    }
+
+    let idx_by_addr: BTreeMap<u64, u32> = staged
+        .iter()
+        .enumerate()
+        .map(|(i, (b, _))| (b.start_address, i as u32))
+        .collect();
+    let mut blocks = Vec::with_capacity(staged.len());
+    for (i, (mut block, succ_addrs)) in staged.into_iter().enumerate() {
+        block.index = i as u32;
+        for addr in succ_addrs {
+            if let Some(&idx) = idx_by_addr.get(&addr)
+                && !block.successors.contains(&idx)
+            {
+                block.successors.push(idx);
+            }
+        }
+        blocks.push(block);
     }
 
     let function = PcodeFunction { blocks };
