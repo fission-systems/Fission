@@ -16,6 +16,7 @@ classifiers rather than duplicating their rules.
 | `cargo xtask preflight --plan --full` | Preview a full-workspace run. |
 | `cargo xtask preflight --plan --worktree --json` | Packages and checks for work in progress: staged, unstaged and untracked changes count too (`packages`, `omitted`). Run the affected tests with `preflight --worktree --only nextest,doctests`. |
 | `cargo xtask release check --tag vX.Y.Z` | Check the requested tag against the CLI source version using the existing release-identity script. |
+| `cargo xtask release status --tag vX.Y.Z [--json]` | Read the Release PR, the L0/L1 runs and the tag through `gh api`, and print the stage with the next maintainer command. Read-only: it never dispatches, tags, merges or publishes. Exits 1 when the next step is a stop. |
 
 Doctor checks local command availability, not complete toolchain compatibility,
 authentication, credentials or network access. Tools that are optional for
@@ -33,6 +34,32 @@ of the committed selection.
 
 Release check validates source identity only; it does not verify a built
 artifact, create a Git tag, publish, package or dispatch a workflow.
+
+## Scaffolding
+
+| Command | Purpose |
+| --- | --- |
+| `cargo xtask new crate fission-NAME --description TEXT` | Write a crate that follows ADR 0029 and register it in the root `Cargo.toml`, `docs/PROJECT_MAP.md`, `Cargo.lock` (offline) and `docs/WORKSPACE_CATALOG.md`; then run the crate-layout and doc-drift checks on it. |
+| `cargo xtask new adr SLUG` | Take the next ADR number, fill `docs/adr/0000-template.md` and add the row to `docs/adr/README.md`. |
+| `cargo xtask new proposal SLUG [--decompiler]` | Write `docs/proposals/<date>-<slug>.md` (the ADR 0006 template with `--decompiler`). |
+| `cargo xtask install-hooks` | Install a `pre-push` hook running `scripts/check/doc_drift.py` and `preflight --fast`; `--uninstall` removes it. |
+
+These write files, so they are not recordable. Nothing is overwritten and a bad
+request writes nothing. The hook never replaces one it did not write without
+`--force`; `git push --no-verify` or `FISSION_SKIP_HOOKS=1` skips it. The text
+editing is `xtask/scaffold.py`, standard library only, with a self-test that
+`cargo nextest run -p xtask` runs.
+
+## SLEIGH spec patches
+
+| Command | Purpose |
+| --- | --- |
+| `cargo xtask sleigh-patches list` | The ordered patch series (`scripts/sleigh/patches.toml`). |
+| `cargo xtask sleigh-patches replay` | Apply the series to the pristine upstream snapshot in git history and require the checked-in `crates/fission-sleigh/specs/languages/` back, each patch a no-op on a second run. Needs the full history and a SLEIGH compiler (`cargo build --profile quick-release -p fission-slacomp`). CI runs it. |
+| `cargo xtask sleigh-patches apply [--languages DIR] [--only ID...]` | Run the series in place, in order, on a languages tree: the step when upgrading Ghidra. Digests are not touched (`crates/fission-sleigh/specs/README.md`, "Changing a spec"). |
+
+The runner is `scripts/sleigh/patch_series.py`, standard library only, with a self-test
+that `cargo nextest run -p xtask` runs.
 
 ## Existing operational commands
 
