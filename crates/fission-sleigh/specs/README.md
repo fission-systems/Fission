@@ -170,6 +170,21 @@ host `log` of macOS, which rounds `ln(5/13)` one ulp differently, an exact entro
 `.sla` files), except for the following. Re-apply them when upgrading;
 each is recorded in `MANIFEST.sha256.json` (`source_path`).
 
+The re-apply scripts form one ordered series, `scripts/sleigh/patches.toml`, run by
+`cargo xtask sleigh-patches` (`scripts/sleigh/patch_series.py`). `apply` runs it in place on
+a languages tree: on a fresh upstream tree when upgrading, then recompile and update the
+digests as above. `replay` is the check: it applies the series to the pristine upstream
+snapshot in git history (the parent of the first script's commit, named in `patches.toml`)
+and requires the checked-in `languages/` back byte for byte, with every script a no-op on a
+second run right after the first (a later patch may rewrite what an earlier one matched, so
+the scripts are idempotent at their place in the series, not on the final tree). CI runs it
+(`SLEIGH patch series replay`) for any change under `specs/` or `scripts/sleigh/`. A new
+deviation adds its `apply_*.py` at the end of `patches.toml`; an edit made by hand to a spec
+file without a script fails `replay`. Two companion scripts record edits that belong to a
+deviation below but have no constructor text of their own: `apply_aarch64_fpmuladd_pcodeops.py`
+(the `NEON_fpmuladd`/`NEON_fpmulsub` `define pcodeop`s) and `apply_x86_x87_cspec_facts.py`
+(the `x86/*.cspec` additions).
+
 - `ARM/{ARMt,ARMtTHUMB,ARMt_v6,ARMt_v45,ARMCortex,ARM_v45}.pspec`: `ISAModeSwitch` and
   `TB` are marked `hidden="true"`, so decoder-only interworking state never surfaces as
   decompiled assignments.
@@ -276,7 +291,8 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   single-rounding IEEE-754 `mul_add` per lane. The vector rewrite also replaces upstream's
   wrong 32-bit lane widths on `.4H`/`.8H` `FMLA`/`FMLS` with `2:1` half-precision lanes and
   fixes vector `.2D` `FMLS` reading `Rd` instead of `Rm` as the second factor. Re-apply with
-  `scripts/sleigh/apply_aarch64_fpmuladd_fused.py`.
+  `scripts/sleigh/apply_aarch64_fpmuladd_fused.py` (the two `define pcodeop`s in
+  `AARCH64instructions.sinc` come from `apply_aarch64_fpmuladd_pcodeops.py`).
 - `AARCH64/AARCH64neon.sinc` and `AARCH64/AARCH64instructions.sinc` (and the three
   `AARCH64*` digests in `compiled.sha256`): vector/FP fixes from the Apple M4 native
   differential — `BIF`/`BIT`/`BSL` 64-bit (`.8B`) forms zero bits 127:64 (`zext_zd`) (#1793);
@@ -377,7 +393,8 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   element (Fission's own, not a Ghidra element) with the x87 state the calling convention
   fixes: an empty stack with TOP 0 on entry, and after a call an empty stack or one or two
   return values (ST0, or ST0 and ST1). The decompiler proves the stack-fault checks above
-  from it (`KnownBitsAnalysis` in `fission-pcode-ir`).
+  from it (`KnownBitsAnalysis` in `fission-pcode-ir`). Re-apply with
+  `scripts/sleigh/apply_x86_x87_cspec_facts.py`.
 - `x86/ia.sinc` (and the compiled `x86.sla`, `x86-64.sla`): `0x90` is a NOP, and `F3 90`
   PAUSE, only when REX.B is 0; with REX.B it is `xchg r8d, eax` (`90+rd`), and REX.W/R/X
   alone no longer turn it into a 32-bit `xchg eax, eax` that clears RAX[63:32] (#1059). A
