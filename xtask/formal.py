@@ -1,6 +1,7 @@
 """Run optional Fission verification. Paths are relative to the caller."""
 
 import argparse
+import csv
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,8 @@ FORMAL = ROOT / "formal"
 sys.path.insert(0, str(FORMAL / "registry"))
 
 try:
+    if sys.version_info < (3, 10):
+        raise ImportError("formal requires Python 3.10 or newer")
     import catalog
     import check
     import evidence
@@ -177,13 +180,18 @@ def run_scalar(out, seed, timeout):
     return record
 
 
+class Incomplete(Exception):
+    """A mandatory verification population was empty."""
+
+
 def replay(timeout):
     lake = os.environ.get("FISSION_LAKE", "lake")
     modules = []
     for family in ("Foundation", "Solver"):
         directory = FORMAL / "FissionFormal" / family
         sources = sorted(directory.glob("*.lean"))
-        catalog.require(sources, f"empty {family} replay")
+        if not sources:
+            raise Incomplete(f"empty {family} replay")
         for path in sources:
             name = ".".join(path.relative_to(FORMAL).with_suffix("").parts)
             evidence.capture([lake, "env", "leanchecker", name], timeout, FORMAL)
@@ -196,7 +204,9 @@ def audit_tests(timeout):
     for suite in ("registry", "conformance"):
         code = ["-m", "unittest", "discover", "-s", str(FORMAL / suite)]
         out = evidence.capture([sys.executable, *code], timeout)
-        if "Ran 0 tests" in out or not out.endswith("OK"):
+        if "Ran 0 tests" in out:
+            raise Incomplete(f"empty {suite} self-tests")
+        if not out.endswith("OK"):
             raise ValueError(f"incomplete {suite} self-tests")
         suites.append(suite)
     return suites
@@ -332,8 +342,12 @@ def failure(error):
     return dict(status="tool_error", reason=reason), 2
 
 
+def initial_command(argv):
+    return argv[0] if argv and argv[0] in OPERATIONS else None
+
+
 def main(argv):
-    command = argv[0] if argv and argv[0] in OPERATIONS else None
+    command = initial_command(argv)
     try:
         args = parse(argv)
         command = args.command
@@ -346,7 +360,9 @@ def main(argv):
         record, code = failure(error)
     except (ImportError, FileNotFoundError, PermissionError) as error:
         record, code = dict(status="tool_error", reason=str(error)), 2
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+    except Incomplete as error:
+        record, code = dict(status="incomplete", reason=str(error)), 4
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, csv.Error) as error:
         record, code = dict(status="invalid", reason=str(error)), 2
     emit(record, command, "--json" in argv)
     return code

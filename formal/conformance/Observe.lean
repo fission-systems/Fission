@@ -25,6 +25,12 @@ private def leaf (w : Nat) (s : String) : IO Node := do
   if s == "x" || s == "y" then return ⟨true, some w, none⟩
   return ⟨true, some w, some (w, ← payload s)⟩
 
+private def operand (i j : Nat) (a b : String) : Option String :=
+  if i == 0 then some a else if i == j then some b else none
+
+#guard operand 2 1 "x" "y" == none
+#guard operand 1 0 "x" "x" == none
+
 private def localResult (op : Op) (wa wb : Nat) (a b : String) : IO String := do
   let x ← leaf wa a
   let y ← leaf wb b
@@ -33,7 +39,7 @@ private def localResult (op : Op) (wa wb : Nat) (a b : String) : IO String := do
   let some (rule, recipe) := localRewrite d op 0 j | return "- miss 0 0"
   match recipe with
   | .existing i =>
-    let name := if i == 0 then a else b
+    let some name := operand i j a b | throw (IO.userError "node outside operand pair")
     let some w := pureWidth d i | throw (IO.userError "invalid existing node")
     return s!"{ruleName rule} {name} {w} 0"
   | .const w k => return s!"{ruleName rule} const {w} {k.toNat}"
