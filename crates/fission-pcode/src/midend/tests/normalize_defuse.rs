@@ -1441,7 +1441,7 @@ fn multiequal_all_same_canonical_input_renders_cleanly() {
                     address: 0x6000,
                     output: None,
                     inputs: vec![Varnode {
-                        space_id: 1,
+                        space_id: 0,
                         offset: 0x6010,
                         size: 4,
                         is_constant: false,

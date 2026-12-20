@@ -36,7 +36,218 @@ Where `release.lean-lang.org` is unreachable, download
 `leanprover/lean4`, unpack it, and register it with
 `elan toolchain link leanprover/lean4:v4.36.0 <unpacked dir>`.
 
-## Tests
+## FVI-02 — Fixed-width words
+
+The default `lake build` also builds the `Tests` root. It imports
+[`FissionFormal.Foundation.BitVector`](FissionFormal/Foundation/BitVector.lean)
+through [boundary tests](Tests/Foundation.lean) and audits the transitive
+axiom dependencies of theorems under `Fission.Foundation` against the
+strict profile (`propext`, `Quot.sound`, `Classical.choice`). This includes
+generated theorem declarations. Counts are diagnostics only. Run
+`lake env leanchecker FissionFormal.Foundation.BitVector` after building
+for Lean's own kernel recheck. This check shares Lean's kernel with the
+build. The independent comparator replay below covers P-code challenges.
+
+Use `BitVec w` directly for mathematical words. Widths count bits. Use
+`wordWidth` and `decode` at the 1–64 bit scalar simplifier boundary.
+`masked` models the low bits of a `u64`, including the all-ones mask at 64.
+`wrap_arithmetic` connects host wrapping and truncation to modular
+arithmetic for every pair of payloads. Shifts take unsigned counts,
+rotations reduce counts modulo width, and signed values use two's complement.
+
+| Value contract | Division by zero | Remainder at zero | Signed minimum / −1 |
+| --- | --- | --- | --- |
+| `Evaluator` | 0 | 0 | minimum |
+| `SMT` | all ones, except signed negative dividend gives 1 | dividend, including signed modulus | minimum |
+
+`Evaluator` models only the equal-width integer value policy of
+[`eval.rs`](../crates/fission-emulator/src/pcode/eval.rs) for byte-sized
+varnodes up to eight bytes. The mathematical tests also exercise one bit.
+Warnings, effects, Rust refinement and instruction lifting remain outside
+these theorems. `SMT` distinguishes signed remainder from signed modulus.
+The existing challenge import root and `Fission.PCode` stay unchanged.
+
+## FVI-03 — First solver matches
+
+See the [rule map](SOLVER_REWRITES.md) for stable IDs, Rust locations,
+guards, proof scope and remaining obligations. The default build checks
+[`localRewrite_sound`](FissionFormal/Solver/Rewrite.lean), audits
+`Fission.Solver` under the same axiom profile and runs the
+[matcher examples](Tests/Solver.lean). The theorem covers ten local
+add, subtract and XOR cases.
+
+## FVI-04 — Structural word simplification
+
+[`structural_sound`](FissionFormal/Solver/Soundness.lean) proves value
+preservation for the recursive scalar tree model with analyses disabled.
+[`pass_valid`](FissionFormal/Solver/Validity.lean) proves that every valid
+input stays in the supported fragment. The default build runs the
+[structural and boundary tests](Tests/Structural.lean).
+
+The general theorem `pass_sound` requires every supplied analysis fact to
+contain the concrete result. See the [evidence map](SOLVER_REWRITES.md#fvi-04-evidence-by-rule-family)
+for per-rule theorems, the abstract cache, the measured comparison and
+open work on production analysis, DAG traversal and Rust conformance.
+
+## FVI-05 — Scalar Rust–Lean conformance
+
+From the repository root run
+`python3 formal/conformance/run.py --output target/fvi-504 --seed 504`.
+Use a new evidence directory. The [runner guide](conformance/README.md)
+describes the 23 rule IDs, separate budget controls, negative tests,
+versioned JSON Lines and limits of this finite comparison.
+
+## FVI-06 — Solver verification registry
+
+Run `python3 formal/registry/check.py` from the repository root for the
+model audit. Add `--evidence target/fvi-504 --json` to replay FVI-05
+observations and emit per-ID levels and missing obligations. See the
+[registry guide](registry/README.md) for freshness, comparison against a
+base report, review policy and limits of conditional claims.
+
+## FVI-08 — Observational CI
+
+[Formal verification](../.github/workflows/formal.yml) runs on hosted Linux.
+The job fails on errors and retains available evidence for 14 days. It is
+not yet required by branch protection or by the release publish job.
+
+* Pull requests and merge groups check the event's candidate SHA against
+  its base SHA. The [xtask interface](../xtask/FORMAL.md) builds the
+  theorem roots, audits axioms and the registry, and runs all scalar vectors
+  for any impacted rule or unknown diff. An empty selection still runs the
+  proofs and compares registry coverage. Missing base evidence forces full
+  conformance and a failed observation. Inspect `check.json` for selection
+  and `report.json` for coverage, remaining obligations and trust assumptions.
+* At 04:17 UTC the nightly run adds all vectors, Lean kernel rechecking,
+  sandboxed comparator controls, the unfiltered optimizer corpus and a
+  separate 24-statement sample under all three replay profiles. Inspect
+  `kernels.json` for case outcomes, ordered inventory hash, sample IDs and
+  kernel identities, and the logs and `timing.tsv` for latency and exits.
+  The Actions manual trigger accepts `candidate` (against `origin/main`)
+  or `nightly`.
+* Release preparation changes hashed workspace versions. The trusted bump
+  script carries forward only the scalar source digest of an already current
+  review across its version edits. A stale input stays stale. The tag gate
+  rejects any other change to the review file. Every release observation
+  still reruns the audit and the scalar comparison on the new revision.
+* Release tags use the SHA and tag from the release gates. A second clean
+  checkout repeats scalar conformance and model reporting. Both the report
+  and observations must match byte for byte. The job checks the package
+  identity and checksums, then binds the two verification reports and the
+  package metadata in `manifest.sha256`. This is unsigned run evidence.
+  It does not establish reproducibility of the packaged binaries.
+
+Only the Lean archive is cached. Verify its pinned digest on every run,
+bypass the cache for release, and rebuild proofs from source. To rehearse
+on a clean Linux checkout with the pinned Lean on PATH, Rust, Python 3.12
+and jq, set `FISSION_LAKE` to the absolute Lake path and run
+
+```bash
+export SHA=$(git rev-parse HEAD) BASE=origin/main SUITE=candidate
+export RUNNER_TEMP=$(mktemp -d) LEAN_NUM_THREADS=1
+bash scripts/ci/formal.sh
+python3 -m unittest discover -s scripts/ci -p test_formal_ci.py
+```
+
+Use disposable checkouts and fresh output directories. Full comparator
+runs also need working bubblewrap namespaces and a regular `sh` executable
+as prepared by the workflow. Run the driver with `SUITE=nightly` and then
+with the `kernels` argument for those tests.
+
+Keep enforcement pending until maintainers review timings and failures on
+both candidate events, compare cold and warm reports at the same SHA,
+exercise a missing base and a broken proof, and review nightly and release
+evidence. Promotion requires the same check on PRs and the merge queue,
+a publish dependency on `formal-observation` and release provenance binding
+the verified manifest. Production packages have no Lean dependency.
+
+## FVI-09 — Known Bits soundness
+
+[`Bits.infer_sound`](FissionFormal/Solver/KnownBits.lean) proves that the
+inferred masks contain the evaluation of every typed expression in every
+environment. A witness also proves that the zero and one masks are disjoint.
+The proof covers possible carry and borrow sets, low zeros of products,
+constant and symbolic shifts, mixed widths, slices, concatenation and Ite.
+A comparison node itself gets unknown bits. Its fold uses the operands'
+[proved signed and unsigned bounds](FissionFormal/Solver/Masks.lean).
+
+`Bits.analysis_sound` discharges the Known Bits premise of `pass_sound`
+with Range disabled. In particular, `Bits.pass_known_sound` states
+
+```lean
+(pass Bits.analysis e).eval ρ = e.eval ρ
+```
+
+The [transfer map](SOLVER_REWRITES.md#fvi-09-known-bits-producers)
+records the F2 scope. Rust represents 1–512 bits in eight limbs and
+publishes scalar bounds through 64 bits. The proofs use mathematical
+bitvectors. They assume faithful projection of limbs and typed operands.
+This Known Bits theorem excludes the Rust code, mutable DAG cache,
+Range and combined reduction. `dag.facts` and `dag.opaque` stay open.
+
+Run `cargo xtask formal prove --replay` and
+`cargo test --locked -p fission-solver --lib known_bits` from the repository
+root. The Rust test enumerates all 120 legal masks of widths 1–4 and
+115,600 pairs of represented inputs across those widths. It checks six
+binary operations against integer results, rejects conflicting masks and
+checks same-width intersections exactly. These are separate implementation
+tests. The existing paired scalar suite still covers 23 rewrite IDs.
+
+## FVI-10 — Range analysis soundness
+
+[`Product.infer_sound`](FissionFormal/Solver/RangeAnalysis.lean) proves
+that the range and masks inferred for a typed word tree contain its value
+in every environment. `Product.pass_range_sound` gives
+
+```lean
+(pass (Product.analysis combined) e).eval ρ = e.eval ρ
+```
+
+Use `false` for Range alone and `true` for one round of combined
+refinement per node. [`Product.reduce_exact`](FissionFormal/Solver/Reduction.lean)
+proves that joint membership is unchanged, including when a disconnected
+intersection forces a fallback. Each component can only narrow.
+
+The [scope and transfer map](SOLVER_REWRITES.md#fvi-10-range-producers)
+cover scalar 1–64 bit trees. The model uses unbounded integer endpoints,
+a gap scan and a division test for constant bit blocks. It recomputes
+facts on typed trees. Equivalence to Rust's fixed buffers, host arithmetic,
+period search, optional facts, timing of folding versus refinement, and
+mutable DAG cache remains open. The new entries are F2.
+
+Run `cargo xtask formal prove --replay` and
+`cargo test --locked -p fission-solver --lib range`. The Rust reduction
+test checks every disjoint mask pair against empty and every ordered
+endpoint pair at widths 1–4. It checks both projections for widening and
+compares membership in their intersection before and after refinement.
+This separate test supplies no paired F3 evidence.
+
+## FVI-11 — Modular equation solving
+
+[`Equation.rewrite_iff`](FissionFormal/Solver/Equations.lean) relates
+the emitted assertion to the input equality for every environment and
+pivot index. The proof combines affine normalization, projection modulo
+a power of two, six inverse iterations and pivot isolation. For example,
+`4*x = 12` at width 8 constrains only the low six bits of x. The four
+solutions are 3, 67, 131 and 195. [`reconstruct`](FissionFormal/Solver/EquationWord.lean)
+proves the general high-bit completion property.
+
+[`Equation.query_iff`](FissionFormal/Solver/EquationScope.lean) proves
+both directions for persistent and temporary lists of typed equalities.
+Every satisfying environment of the emitted assertions already satisfies
+the original equations because the model retains defining equalities.
+`next_query_iff` allows a fresh environment after any earlier query.
+The [scope map](SOLVER_REWRITES.md#fvi-11-modular-equations) lists the
+production obligations outside this F2 result.
+
+Run `cargo xtask formal prove --replay` and
+`cargo test --locked -p fission-solver equation`. The Rust suite includes
+direct enumeration of all 1,364 coefficient and RHS pairs at widths 1–5,
+system enumeration with solving enabled and disabled, cyclic definitions,
+model checks and assumption rollback. Expected contradictions require
+`Unsat` explicitly. These implementation tests provide separate evidence.
+
+## Rust integration tests
 
 The Lean-backed tests are `#[ignore]`d so that a machine without Lean is
 unaffected. Run them explicitly; `FISSION_LAKE` selects a `lake` other than
@@ -47,8 +258,13 @@ cargo test -p fission-dir --lib formal:: -- --include-ignored --nocapture
 ```
 
 `optimizer_rewrites_through_the_checker` checks every rewrite of the corpus
-(1,642, about thirty minutes on four cores); `FISSION_FORMAL_LIMIT=50` checks
-an even sample instead.
+(1,649 stated cases). The [CI baseline](../scripts/ci/formal_evidence.py)
+expects 1,637 strict acceptances, eight evaluator refutations and four
+forbidden-axiom refusals. The latter twelve remain unproved. Another 312
+skipped inputs are counted separately. Review statement order, witnesses
+and outcomes before updating the baseline. These are individual challenges,
+independent of the general solver theorems. For a local sample use
+`FISSION_FORMAL_LIMIT=50`.
 `FISSION_FORMAL_ONLY='IntAnd<1>'` restricts it to one opcode and operand size.
 
 ### Independent replay (#1349)

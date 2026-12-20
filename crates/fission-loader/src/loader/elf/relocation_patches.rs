@@ -88,6 +88,58 @@ pub(super) fn ppc64_function_descriptor_map_64(
     descriptors
 }
 
+/// Function-descriptor table of a linked (ET_EXEC/ET_DYN) 64-bit big-endian
+/// PowerPC ELFv1 image. `.opd` holds resolved {code, TOC, environment}
+/// descriptor slots instead of toolchain relocations, so each slot whose first
+/// word points into an executable section maps its own address to that code
+/// entry. Symbols and `e_entry` name the descriptor, not the function.
+pub(super) fn ppc64_linked_function_descriptor_map_64(
+    full_data: &[u8],
+    shdrs: &[Elf64Shdr],
+    section_addresses: &[u64],
+    section_names: &[String],
+    endian: Endian,
+) -> HashMap<u64, u64> {
+    let mut descriptors = HashMap::new();
+    let executable_ranges: Vec<(u64, u64)> = shdrs
+        .iter()
+        .enumerate()
+        .filter(|(_, shdr)| (shdr.sh_flags & SHF_EXECINSTR) != 0 && shdr.sh_size != 0)
+        .filter_map(|(index, shdr)| {
+            let base = section_addresses.get(index).copied()?;
+            Some((base, base.saturating_add(shdr.sh_size)))
+        })
+        .collect();
+    if executable_ranges.is_empty() {
+        return descriptors;
+    }
+    for (index, shdr) in shdrs.iter().enumerate() {
+        if section_names.get(index).map(String::as_str) != Some(".opd") {
+            continue;
+        }
+        let Some(opd_base) = section_addresses.get(index).copied() else {
+            continue;
+        };
+        let Some(opd) = section_bytes(full_data, shdr.sh_offset, shdr.sh_size) else {
+            continue;
+        };
+        let reader = ByteReader::new(opd, endian);
+        let mut offset = 0usize;
+        while offset.saturating_add(8) <= opd.len() {
+            if let Ok(code_address) = reader.u64(offset)
+                && code_address != 0
+                && executable_ranges
+                    .iter()
+                    .any(|&(start, end)| code_address >= start && code_address < end)
+            {
+                descriptors.insert(opd_base.saturating_add(offset as u64), code_address);
+            }
+            offset += 8;
+        }
+    }
+    descriptors
+}
+
 pub(super) fn riscv_relocation_patches_64(
     full_data: &[u8],
     shdrs: &[Elf64Shdr],

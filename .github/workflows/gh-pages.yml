@@ -11,6 +11,11 @@ on:
       - 'CONTRIBUTING.md'
   workflow_dispatch:
 
+# A deploy in flight finishes; only the newest waiting one runs after it.
+concurrency:
+  group: gh-pages
+  cancel-in-progress: false
+
 permissions:
   contents: read
 

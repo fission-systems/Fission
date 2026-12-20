@@ -291,6 +291,25 @@ pub fn sese_structure_region(
             child_map.insert(child.entry, (body, effective_exit, proof));
         }
     }
+    // Drop any children whose owned member sets overlap each other: when an
+    // earlier child's collapse spills over its tree boundary into a sibling,
+    // the prebuilt sibling answers no longer compose, so let this region
+    // restructure the overlapped blocks itself.
+    let starts: Vec<usize> = child_map.keys().copied().collect();
+    let mut overlap_remove = HashSet::default();
+    for i in 0..starts.len() {
+        for j in (i + 1)..starts.len() {
+            let a = &child_map[&starts[i]].2;
+            let b = &child_map[&starts[j]].2;
+            if a.members.iter().any(|m| b.members.contains(m)) {
+                overlap_remove.insert(starts[i]);
+                overlap_remove.insert(starts[j]);
+            }
+        }
+    }
+    for start in overlap_remove {
+        child_map.remove(&start);
+    }
     prune_children_overlapping_non_contiguous_owner(&mut child_map);
 
     match build_sese_region_body(host, region.entry, region.exit, child_map) {

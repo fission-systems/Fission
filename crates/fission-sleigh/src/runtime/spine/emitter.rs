@@ -8,15 +8,19 @@ pub struct RuntimePcodeEmitter {
     address: u64,
     seq: u32,
     next_tmp: u64,
+    unique_offset: u64,
+    unique_space_index: Option<u64>,
     ops: Vec<PcodeOp>,
 }
 
 impl RuntimePcodeEmitter {
-    pub fn new(address: u64, unique_seed: u64) -> Self {
+    pub fn new(address: u64, unique_base: u64) -> Self {
         Self {
             address,
             seq: 0,
-            next_tmp: unique_seed,
+            next_tmp: unique_base,
+            unique_offset: 0,
+            unique_space_index: None,
             ops: Vec::new(),
         }
     }
@@ -32,25 +36,38 @@ impl RuntimePcodeEmitter {
         &mut self,
         pcode_address: u64,
         unique_next_tmp: u64,
+        unique_offset: u64,
         body: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let saved_addr = self.address;
         let saved_tmp = self.next_tmp;
+        let saved_unique = self.unique_offset;
         self.address = pcode_address;
         self.next_tmp = unique_next_tmp;
+        self.unique_offset = unique_offset;
         let out = body(self);
         self.address = saved_addr;
         self.next_tmp = saved_tmp;
+        self.unique_offset = saved_unique;
         out
     }
 
-    pub fn emit_context(&self) -> (u64, u64) {
-        (self.address, self.next_tmp)
+    pub fn emit_context(&self) -> (u64, u64, u64) {
+        (self.address, self.next_tmp, self.unique_offset)
     }
 
-    pub fn set_emit_context(&mut self, pcode_address: u64, next_tmp: u64) {
+    pub fn set_emit_context(&mut self, pcode_address: u64, next_tmp: u64, unique_offset: u64) {
         self.address = pcode_address;
         self.next_tmp = next_tmp;
+        self.unique_offset = unique_offset;
+    }
+
+    pub fn set_unique_offset(&mut self, unique_offset: u64) {
+        self.unique_offset = unique_offset;
+    }
+
+    pub fn set_unique_space_index(&mut self, unique_space_index: u64) {
+        self.unique_space_index = Some(unique_space_index);
     }
 
     pub fn finish(self) -> Vec<PcodeOp> {
@@ -83,6 +100,23 @@ impl RuntimePcodeEmitter {
         inputs: Vec<Varnode>,
         mnemonic: &str,
     ) -> Result<()> {
+        let normalize = |mut varnode: Varnode| -> Result<Varnode> {
+            if !varnode.is_constant
+                && varnode.space_id != 0
+                && self.unique_space_index == Some(varnode.space_id)
+            {
+                varnode.offset = varnode
+                    .offset
+                    .checked_add(self.unique_offset)
+                    .ok_or_else(|| anyhow!("unique varnode offset overflowed"))?;
+            }
+            Ok(varnode)
+        };
+        let output = output.map(&normalize).transpose()?;
+        let inputs = inputs
+            .into_iter()
+            .map(&normalize)
+            .collect::<Result<Vec<_>>>()?;
         let next_seq = self
             .seq
             .checked_add(1)
