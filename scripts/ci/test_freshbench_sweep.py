@@ -234,6 +234,21 @@ class CorpusIdTests(unittest.TestCase):
     def test_the_id_hashes_the_lines_in_order(self):
         self.assertEqual(freshbench_sweep.corpus_id(["a\n", "b\n"]), hashlib.sha256(b"a\nb\n").hexdigest())
 
+    def test_the_id_is_the_one_the_pinned_freshbench_computed_for_a_real_piece(self):
+        # The other tests check the line against this module's own reading of
+        # freshbench; these ids were written by freshbench itself.
+        golden = json.loads((Path(__file__).parent / "testdata" / "freshbench_sweep" / "corpus_ids.json").read_text())
+        for piece in golden["pieces"]:
+            build = piece["build"]
+            targets = {}
+            for b in piece["binaries"]:
+                targets.setdefault(b["project"], {"binaries": {}})["binaries"][b["binary"]] = prepared(
+                    *[(name, address, thumb) for address, name, thumb in b["functions"]], stripped=b["stripped_sha256"])
+            lines = [freshbench_sweep.corpus_line(build, project, binary, targets[project]["binaries"][binary])
+                     for project, binary, _ in freshbench_sweep.selected(build, targets, None)]
+            with self.subTest(piece=piece["artifact"], build=build):
+                self.assertEqual(freshbench_sweep.corpus_id(lines), piece["corpus_id"])
+
 
 class StageAndMergeTests(unittest.TestCase):
     def corpus(self, tmp):
