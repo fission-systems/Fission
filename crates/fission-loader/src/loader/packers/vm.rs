@@ -264,9 +264,207 @@ struct SectionHandlerScan {
     density_per_kib: u64,
 }
 
+fn is_x86_64_ud_opcode(byte: u8) -> bool {
+    matches!(
+        byte,
+        0x06 | 0x07
+            | 0x16
+            | 0x17
+            | 0x1E
+            | 0x1F
+            | 0x27
+            | 0x2F
+            | 0x37
+            | 0x3F
+            | 0x60
+            | 0x61
+            | 0x62
+            | 0x82
+            | 0x9A
+            | 0xCE
+            | 0xD4
+            | 0xD5
+            | 0xD6
+            | 0xEA
+    )
+}
+
+/// Minimal pure-Rust x86/x86-64 instruction length decoder used solely to check
+/// whether an `FF /4` SIB*8 byte sequence is strictly absorbed inside the
+/// displacement/immediate payload of a preceding instruction.
+/// Returns `(opcode_pos, end_pos, is_strong_mem_disp32)`.
+fn decode_x86_mem_insn(bytes: &[u8], pos: usize, is_64bit: bool) -> Option<(usize, usize, bool)> {
+    let mut p = pos;
+    let mut opsize16 = false;
+    while p < bytes.len()
+        && matches!(
+            bytes[p],
+            0x26 | 0x2E | 0x36 | 0x3E | 0x64 | 0x65 | 0x66 | 0x67 | 0xF0 | 0xF2 | 0xF3
+        )
+    {
+        if bytes[p] == 0x66 {
+            opsize16 = true;
+        }
+        p += 1;
+        if p - pos > 4 {
+            return None;
+        }
+    }
+    let mut rex_w = false;
+    if is_64bit && p < bytes.len() && (0x40..=0x4F).contains(&bytes[p]) {
+        rex_w = (bytes[p] & 8) != 0;
+        p += 1;
+    }
+    if p >= bytes.len() {
+        return None;
+    }
+    let op = bytes[p];
+    if is_64bit && is_x86_64_ud_opcode(op) {
+        return None;
+    }
+    let opcode_pos = p;
+    p += 1;
+    let mut imm_len = 0usize;
+    match op {
+        0x0F => {
+            let op2 = *bytes.get(p)?;
+            p += 1;
+            if !matches!(
+                op2,
+                0xB6 | 0xB7 | 0xBE | 0xBF | 0xAF | 0xA3 | 0xAB | 0xB3 | 0xBB | 0x40..=0x4F
+            ) {
+                if (0x80..=0x8F).contains(&op2) {
+                    let end = p + 4;
+                    return (end <= bytes.len()).then_some((opcode_pos, end, false));
+                }
+                return None;
+            }
+        }
+        0x00..=0x03
+        | 0x08..=0x0B
+        | 0x10..=0x13
+        | 0x18..=0x1B
+        | 0x20..=0x23
+        | 0x28..=0x2B
+        | 0x30..=0x33
+        | 0x38..=0x3B
+        | 0x63
+        | 0x84..=0x8B
+        | 0x8D..=0x8F
+        | 0xD0..=0xD3
+        | 0xF6
+        | 0xF7
+        | 0xFE
+        | 0xFF => {}
+        0x80 | 0x82 | 0x83 | 0xC0 | 0xC1 | 0xC6 | 0x6B => {
+            imm_len = 1;
+        }
+        0x81 | 0xC7 | 0x69 => {
+            imm_len = if opsize16 && !rex_w { 2 } else { 4 };
+        }
+        0xE8 | 0xE9 => {
+            let end = p + 4;
+            return (end <= bytes.len()).then_some((opcode_pos, end, false));
+        }
+        0xEB | 0x70..=0x7F => {
+            let end = p + 1;
+            return (end <= bytes.len()).then_some((opcode_pos, end, false));
+        }
+        0x50..=0x5F
+        | 0x90
+        | 0x98
+        | 0x99
+        | 0x9C
+        | 0x9D
+        | 0xC3
+        | 0xC9
+        | 0xCC
+        | 0xF5
+        | 0xF8
+        | 0xF9
+        | 0xFC
+        | 0xFD => return Some((opcode_pos, p, false)),
+        0xB8..=0xBF => {
+            let isz = if rex_w {
+                8
+            } else if opsize16 {
+                2
+            } else {
+                4
+            };
+            let end = p + isz;
+            return (end <= bytes.len()).then_some((opcode_pos, end, false));
+        }
+        _ => return None,
+    }
+    let modrm = *bytes.get(p)?;
+    p += 1;
+    let mod_bits = modrm >> 6;
+    let reg = (modrm >> 3) & 7;
+    let rm = modrm & 7;
+    if op == 0xF6 && reg <= 1 {
+        imm_len = 1;
+    } else if op == 0xF7 && reg <= 1 {
+        imm_len = if opsize16 && !rex_w { 2 } else { 4 };
+    }
+    let mut is_strong_mem = false;
+    if mod_bits != 3 {
+        if rm == 4 {
+            let sib = *bytes.get(p)?;
+            p += 1;
+            let base = sib & 7;
+            if mod_bits == 0 && base == 5 {
+                p += 4;
+                is_strong_mem = true;
+            } else if mod_bits == 1 {
+                p += 1;
+            } else if mod_bits == 2 {
+                p += 4;
+                is_strong_mem = true;
+            }
+        } else if mod_bits == 0 && rm == 5 {
+            p += 4;
+            is_strong_mem = true;
+        } else if mod_bits == 1 {
+            p += 1;
+        } else if mod_bits == 2 {
+            p += 4;
+            is_strong_mem = true;
+        }
+    }
+    let end = p + imm_len;
+    (end <= bytes.len()).then_some((opcode_pos, end, is_strong_mem))
+}
+
+/// Returns `true` when `bytes[i]` falls strictly inside the displacement or
+/// immediate payload of a preceding multi-byte instruction whose end chains
+/// cleanly into two consecutive decodable instructions.
+fn is_absorbed_by_preceding_insn(bytes: &[u8], i: usize, is_64bit: bool) -> bool {
+    let max_back = i.min(14);
+    for back in (1..=max_back).rev() {
+        let start = i - back;
+        let Some((op_pos, end, is_strong)) = decode_x86_mem_insn(bytes, start, is_64bit) else {
+            continue;
+        };
+        if !(op_pos < i && i < end) {
+            continue;
+        }
+        let Some((_, end1, _)) = decode_x86_mem_insn(bytes, end, is_64bit) else {
+            continue;
+        };
+        if decode_x86_mem_insn(bytes, end1, is_64bit).is_none() {
+            continue;
+        }
+        if is_strong || (end - start >= 4 && back >= 2) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Reject `FF /4` SIB*8 candidates that are obviously embedded inside another
-/// instruction's displacement/immediate bytes (e.g. `cmp r8, imm8` `80 FF 24`,
-/// negative disp32 tails `... FE/FF FF 24`, or `rel32` jumps) or followed by
+/// instruction's displacement/immediate bytes (via structural preceding-
+/// instruction absorption and incomplete-prefix checks) or followed by
 /// 64-bit `#UD` legacy opcodes.
 fn is_plausible_table_dispatch(bytes: &[u8], i: usize, mod_bits: u8, is_64bit: bool) -> bool {
     if i >= 1
@@ -275,6 +473,9 @@ fn is_plausible_table_dispatch(bytes: &[u8], i: usize, mod_bits: u8, is_64bit: b
             0x80 | 0xFE | 0xFF | 0xE8 | 0xE9 | 0xEB | 0x81 | 0x83 | 0xC1
         )
     {
+        return false;
+    }
+    if is_absorbed_by_preceding_insn(bytes, i, is_64bit) {
         return false;
     }
     if mod_bits == 0 {
@@ -297,28 +498,7 @@ fn is_plausible_table_dispatch(bytes: &[u8], i: usize, mod_bits: u8, is_64bit: b
         let after = i + 3 + disp_len;
         let check_end = (after + 4).min(bytes.len());
         for &next in &bytes[after..check_end] {
-            if matches!(
-                next,
-                0x06 | 0x07
-                    | 0x16
-                    | 0x17
-                    | 0x1E
-                    | 0x1F
-                    | 0x27
-                    | 0x2F
-                    | 0x37
-                    | 0x3F
-                    | 0x60
-                    | 0x61
-                    | 0x62
-                    | 0x82
-                    | 0x9A
-                    | 0xCE
-                    | 0xD4
-                    | 0xD5
-                    | 0xD6
-                    | 0xEA
-            ) {
+            if is_x86_64_ud_opcode(next) {
                 return false;
             }
         }
@@ -942,13 +1122,27 @@ mod tests {
         bytes[0x4C..0x51].copy_from_slice(&[0x00, 0xFE, 0xFF, 0x24, 0xFE]);
         // `ff 24 c5 ff ff ff ff` -> negative absolute disp32 in `jmp [rax*8 + disp32]`
         bytes[0x60..0x67].copy_from_slice(&[0xFF, 0x24, 0xC5, 0xFF, 0xFF, 0xFF, 0xFF]);
+        // `movq $0x30acf3a4, -0xb931c(%rsp,%rsi,4); mov %rbp, -0x5c98e(%rbx,%rsi,2); ror %cl,%eax`
+        // whose `disp32` high byte + `imm` low byte mimic `FF A4` (mod=2, rm=4)
+        bytes[0x70..0x86].copy_from_slice(&[
+            0x48, 0xC7, 0x84, 0xB4, 0xE4, 0x6C, 0xF4, 0xFF, 0xA4, 0xF3, 0xAC, 0x30, 0x48, 0x89,
+            0xAC, 0x73, 0x72, 0x36, 0xFA, 0xFF, 0xD3, 0xC8,
+        ]);
+        // `adcw $0xf9a4, -0x73c(%rsp,%rax,8); bswap %edx; nop`
+        bytes[0x90..0x9E].copy_from_slice(&[
+            0x66, 0x81, 0x94, 0xC4, 0xC4, 0xF8, 0xFF, 0xFF, 0xA4, 0xF9, 0x0F, 0xCA, 0x90, 0x90,
+        ]);
         let scan = scan_x86_handler_sites(&bytes, 0x1000, true);
         assert_eq!(scan.table_dispatches, 0);
 
-        // Real `mod=0` `jmp [r12 + rax*8]` must still pass.
-        bytes[0x70..0x74].copy_from_slice(&[0x41, 0xFF, 0x24, 0xC4]);
+        // Real `mod=0`, `mod=1`, and `mod=2` SIB*8 dispatches must still pass.
+        bytes[0xB0..0xB4].copy_from_slice(&[0x41, 0xFF, 0x24, 0xC4]); // jmp [r12 + rax*8]
+        bytes[0xC0..0xC8].copy_from_slice(&[0x48, 0x8B, 0x19, 0xFF, 0x64, 0xFB, 0x10, 0xC3]); // mov rbx,[rcx]; jmp [rbx+rdi*8+0x10]; ret
+        bytes[0xD0..0xDD].copy_from_slice(&[
+            0x48, 0x83, 0xEC, 0x08, 0xFF, 0xA4, 0xF5, 0x00, 0x01, 0x00, 0x00, 0xC3, 0x90,
+        ]); // sub rsp,8; jmp [rbp+rsi*8+0x100]; ret
         let scan2 = scan_x86_handler_sites(&bytes, 0x1000, true);
-        assert_eq!(scan2.table_dispatches, 1);
+        assert_eq!(scan2.table_dispatches, 3);
     }
 
     #[test]

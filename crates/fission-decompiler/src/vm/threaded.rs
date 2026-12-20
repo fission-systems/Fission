@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{PcodeOp, PcodeOpcode, Varnode};
 use fission_loader::loader::LoadedBinary;
 
-use super::bytecode::{TransformOp, VmExpr};
+use super::bytecode::{TransformOp, VmEntryRegSlot, VmExpr};
 use super::reg_handler::RegMapIndex;
 use fission_loader::loader::packers::VmRecognitionVerdict;
 
@@ -744,6 +744,646 @@ pub fn extract_threaded_delta_program(
         }
     }
     best.map(|(_, p)| p)
+}
+
+/// Concrete initial state recovered from a direct-threaded VM entry stub
+/// (`vip_start`, `key_start`, `handler_start`) together with saved native
+/// guest register slots pushed before entering the dispatcher.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VmThreadedEntryState {
+    pub entry_stub: u64,
+    pub vip_start: u64,
+    pub key_start: u64,
+    pub handler_start: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vip_reg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_reg: Option<String>,
+    pub handler_reg: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_registers: Vec<VmEntryRegSlot>,
+    pub hops: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limitations: Vec<String>,
+}
+
+/// Structural effect summary for one direct-threaded VM handler block traced
+/// up to its delta-dispatch `add target, delta; jmp target` or `ret`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VmThreadedHandlerSummary {
+    pub entry: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_site: Option<u64>,
+    pub blocks_traced: usize,
+    pub ops_inspected: usize,
+    pub mem_loads: usize,
+    pub mem_stores: usize,
+    pub native_stack_ops: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alu_ops: Vec<String>,
+    pub reaches_delta_dispatch: bool,
+    pub is_vm_exit: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EVal {
+    Const(u64),
+    Stack(i64),
+    Saved {
+        name: String,
+        space_id: u64,
+        offset: u64,
+        size: u8,
+    },
+    Unknown,
+}
+
+fn read_le_u64(binary: &LoadedBinary, addr: u64, size: u32) -> Option<u64> {
+    let sz = size.clamp(1, 8) as usize;
+    let bytes = binary.get_bytes(addr, sz)?;
+    let mut buf = [0u8; 8];
+    buf[..sz].copy_from_slice(&bytes[..sz]);
+    Some(u64::from_le_bytes(buf))
+}
+
+fn is_readable_addr(binary: &LoadedBinary, addr: u64) -> bool {
+    binary.get_bytes(addr, 1).is_some()
+}
+
+struct ThreadedEntryEval<'a> {
+    binary: &'a LoadedBinary,
+    index: &'a RegMapIndex,
+    regs: HashMap<(u64, u64), EVal>,
+    stack: BTreeMap<i64, EVal>,
+    rsp_key: (u64, u64),
+}
+
+impl<'a> ThreadedEntryEval<'a> {
+    fn new(binary: &'a LoadedBinary, index: &'a RegMapIndex) -> Option<Self> {
+        let rsp_key = index.key("RSP")?;
+        let rip_key = index.key("RIP");
+        let mut regs = HashMap::new();
+        for (&(sp, off), name) in &index.parent_names {
+            if (sp, off) == rsp_key {
+                regs.insert((sp, off), EVal::Stack(0));
+            } else if Some((sp, off)) == rip_key {
+                continue;
+            } else {
+                regs.insert(
+                    (sp, off),
+                    EVal::Saved {
+                        name: name.clone(),
+                        space_id: sp,
+                        offset: off,
+                        size: 8,
+                    },
+                );
+            }
+        }
+        Some(Self {
+            binary,
+            index,
+            regs,
+            stack: BTreeMap::new(),
+            rsp_key,
+        })
+    }
+
+    fn read(&self, vn: &Varnode) -> EVal {
+        if vn.is_constant {
+            return EVal::Const((vn.constant_val as u64) & dmask(vn.size as u8));
+        }
+        if let Some((parent, rel)) = self.index.lookup_parent(vn.space_id, vn.offset, vn.size) {
+            let base = self
+                .regs
+                .get(&(parent.space, parent.base_offset))
+                .cloned()
+                .unwrap_or(EVal::Unknown);
+            return match base {
+                EVal::Const(v) => {
+                    let sh = (rel as u32) * 8;
+                    EVal::Const(v.wrapping_shr(sh) & dmask(vn.size as u8))
+                }
+                other if rel == 0 && vn.size == parent.parent_size => other,
+                _ => EVal::Unknown,
+            };
+        }
+        self.regs
+            .get(&(vn.space_id, vn.offset))
+            .cloned()
+            .unwrap_or(EVal::Unknown)
+    }
+
+    fn write(&mut self, vn: &Varnode, val: EVal) {
+        if vn.is_constant {
+            return;
+        }
+        if let Some((parent, rel)) = self.index.lookup_parent(vn.space_id, vn.offset, vn.size) {
+            let pkey = (parent.space, parent.base_offset);
+            if rel == 0
+                && (vn.size == parent.parent_size || (vn.size == 4 && parent.parent_size == 8))
+            {
+                let v = match val {
+                    EVal::Const(c) if vn.size == 4 => EVal::Const(c & 0xFFFF_FFFF),
+                    other => other,
+                };
+                self.regs.insert(pkey, v);
+            } else {
+                self.regs.insert(pkey, EVal::Unknown);
+            }
+            return;
+        }
+        self.regs.insert((vn.space_id, vn.offset), val);
+    }
+
+    fn step(&mut self, op: &PcodeOp) {
+        let w = op.output.as_ref().map_or(8, |o| o.size) as u8;
+        match op.opcode {
+            PcodeOpcode::Copy | PcodeOpcode::Cast => {
+                if let (Some(out), Some(src)) = (&op.output, op.inputs.first()) {
+                    let v = self.read(src);
+                    self.write(out, v);
+                }
+            }
+            PcodeOpcode::IntZExt => {
+                if let (Some(out), Some(src)) = (&op.output, op.inputs.first()) {
+                    let v = match self.read(src) {
+                        EVal::Const(c) => EVal::Const(c & dmask(src.size as u8)),
+                        _ => EVal::Unknown,
+                    };
+                    self.write(out, v);
+                }
+            }
+            PcodeOpcode::IntSExt => {
+                if let (Some(out), Some(src)) = (&op.output, op.inputs.first()) {
+                    let v = match self.read(src) {
+                        EVal::Const(c) => EVal::Const(dsext(c, src.size as u8)),
+                        _ => EVal::Unknown,
+                    };
+                    self.write(out, v);
+                }
+            }
+            PcodeOpcode::IntNegate => {
+                if let (Some(out), Some(src)) = (&op.output, op.inputs.first()) {
+                    let v = match self.read(src) {
+                        EVal::Const(c) => EVal::Const((!c) & dmask(w)),
+                        _ => EVal::Unknown,
+                    };
+                    self.write(out, v);
+                }
+            }
+            PcodeOpcode::Int2Comp => {
+                if let (Some(out), Some(src)) = (&op.output, op.inputs.first()) {
+                    let v = match self.read(src) {
+                        EVal::Const(c) => EVal::Const(c.wrapping_neg() & dmask(w)),
+                        _ => EVal::Unknown,
+                    };
+                    self.write(out, v);
+                }
+            }
+            PcodeOpcode::SubPiece => {
+                if let (Some(out), Some(src), Some(off_vn)) =
+                    (&op.output, op.inputs.first(), op.inputs.get(1))
+                    && off_vn.is_constant
+                {
+                    let v = match self.read(src) {
+                        EVal::Const(c) => {
+                            let sh = (off_vn.constant_val as u32) * 8;
+                            EVal::Const(c.wrapping_shr(sh) & dmask(w))
+                        }
+                        _ => EVal::Unknown,
+                    };
+                    self.write(out, v);
+                }
+            }
+            PcodeOpcode::IntAdd
+            | PcodeOpcode::IntSub
+            | PcodeOpcode::IntXor
+            | PcodeOpcode::IntAnd
+            | PcodeOpcode::IntOr
+            | PcodeOpcode::IntMult
+            | PcodeOpcode::IntLeft
+            | PcodeOpcode::IntRight
+            | PcodeOpcode::IntSRight => {
+                if let Some(out) = &op.output
+                    && op.inputs.len() >= 2
+                {
+                    let a = self.read(&op.inputs[0]);
+                    let b = self.read(&op.inputs[1]);
+                    let res = match (&a, &b, op.opcode) {
+                        (EVal::Stack(off), EVal::Const(c), PcodeOpcode::IntAdd) => {
+                            EVal::Stack(off.wrapping_add(*c as i64))
+                        }
+                        (EVal::Const(c), EVal::Stack(off), PcodeOpcode::IntAdd) => {
+                            EVal::Stack(off.wrapping_add(*c as i64))
+                        }
+                        (EVal::Stack(off), EVal::Const(c), PcodeOpcode::IntSub) => {
+                            EVal::Stack(off.wrapping_sub(*c as i64))
+                        }
+                        (EVal::Const(x), EVal::Const(y), kind) => {
+                            let m = dmask(w);
+                            let x = x & m;
+                            let y = y & m;
+                            let sm = if w >= 8 { 63 } else { 31 };
+                            let r = match kind {
+                                PcodeOpcode::IntAdd => x.wrapping_add(y),
+                                PcodeOpcode::IntSub => x.wrapping_sub(y),
+                                PcodeOpcode::IntXor => x ^ y,
+                                PcodeOpcode::IntAnd => x & y,
+                                PcodeOpcode::IntOr => x | y,
+                                PcodeOpcode::IntMult => x.wrapping_mul(y),
+                                PcodeOpcode::IntLeft => x.wrapping_shl((y & sm) as u32),
+                                PcodeOpcode::IntRight => x.wrapping_shr((y & sm) as u32),
+                                PcodeOpcode::IntSRight => {
+                                    (dsext(x, w) as i64).wrapping_shr((y & sm) as u32) as u64
+                                }
+                                _ => unreachable!(),
+                            };
+                            EVal::Const(r & m)
+                        }
+                        _ => EVal::Unknown,
+                    };
+                    self.write(out, res);
+                }
+            }
+            PcodeOpcode::Load => {
+                if let Some(out) = &op.output
+                    && op.inputs.len() >= 2
+                {
+                    let val = match self.read(&op.inputs[1]) {
+                        EVal::Stack(off) => self.stack.get(&off).cloned().unwrap_or(EVal::Unknown),
+                        EVal::Const(addr) => read_le_u64(self.binary, addr, out.size)
+                            .map_or(EVal::Unknown, EVal::Const),
+                        _ => EVal::Unknown,
+                    };
+                    self.write(out, val);
+                }
+            }
+            PcodeOpcode::Store => {
+                if op.inputs.len() >= 3 {
+                    let addr = self.read(&op.inputs[1]);
+                    let val = self.read(&op.inputs[2]);
+                    if let EVal::Stack(off) = addr {
+                        self.stack.insert(off, val);
+                    }
+                }
+            }
+            _ => {
+                if let Some(out) = &op.output {
+                    self.write(out, EVal::Unknown);
+                }
+            }
+        }
+    }
+
+    fn concrete_reg(&self, reg_name: &str) -> Option<u64> {
+        let key = self.index.key(reg_name)?;
+        match self.regs.get(&key) {
+            Some(EVal::Const(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    fn saved_entry_slots(&self) -> Vec<VmEntryRegSlot> {
+        let rsp_off = match self.regs.get(&self.rsp_key) {
+            Some(EVal::Stack(o)) => *o,
+            _ => return Vec::new(),
+        };
+        let mut slots = Vec::new();
+        for (&slot_off, val) in &self.stack {
+            if let EVal::Saved {
+                name,
+                space_id,
+                offset,
+                size,
+            } = val
+            {
+                slots.push(VmEntryRegSlot {
+                    register: name.clone(),
+                    space_id: *space_id,
+                    offset: *offset,
+                    size: *size,
+                    stack_offset: slot_off.wrapping_sub(rsp_off),
+                });
+            }
+        }
+        slots
+    }
+}
+
+/// Evaluate a direct-threaded VM entry stub concretely via Rust-Sleigh lifting
+/// to recover `(vip_start, key_start, handler_start)` plus saved native guest
+/// registers. Returns `None` honestly when the stub hits unresolvable indirect
+/// targets, opaque state, or mutated control flow before reaching a concrete
+/// executable `handler_start` and mapped `vip_start`.
+pub fn extract_threaded_vm_entry(
+    binary: &LoadedBinary,
+    entry_va: u64,
+    program: &VmThreadedDeltaProgram,
+) -> Option<VmThreadedEntryState> {
+    if !super::is_executable_addr(binary, entry_va) {
+        return None;
+    }
+    let load_spec = binary.load_spec()?;
+    let reg_map = fission_sleigh::runtime::try_register_map_for_load_spec(load_spec)
+        .ok()
+        .flatten()?;
+    let index = RegMapIndex::from_map(&reg_map);
+    let mut eval = ThreadedEntryEval::new(binary, &index)?;
+
+    let mut cur = entry_va;
+    let mut visited = BTreeSet::new();
+    let mut ops_seen = 0usize;
+    const MAX_HOPS: usize = 32;
+    const MAX_OPS: usize = 512;
+
+    for hops in 0..MAX_HOPS {
+        if !super::is_executable_addr(binary, cur) || !visited.insert(cur) {
+            return None;
+        }
+        let pcode = crate::decode_rust_sleigh_pcode(
+            binary,
+            "vm_threaded_entry",
+            cur,
+            0x80,
+            64,
+            false,
+            false,
+        )
+        .ok()?;
+        let mut next_target = None;
+        for block in &pcode.blocks {
+            for op in &block.ops {
+                ops_seen += 1;
+                if ops_seen > MAX_OPS {
+                    return None;
+                }
+                match op.opcode {
+                    PcodeOpcode::Call | PcodeOpcode::Branch => {
+                        let target = op.inputs.first()?;
+                        let tgt_va = if target.space_id == RAM_SPACE_ID || target.is_constant {
+                            target.offset
+                        } else {
+                            return None;
+                        };
+                        if tgt_va == op.address {
+                            continue;
+                        }
+                        if op.opcode == PcodeOpcode::Call {
+                            if let Some(rsp) = eval.regs.get(&eval.rsp_key).cloned()
+                                && let EVal::Stack(off) = rsp
+                            {
+                                let new_off = off.wrapping_sub(8);
+                                eval.regs.insert(eval.rsp_key, EVal::Stack(new_off));
+                                eval.stack
+                                    .insert(new_off, EVal::Const(op.address.wrapping_add(5)));
+                            }
+                        }
+                        next_target = Some(tgt_va);
+                        break;
+                    }
+                    PcodeOpcode::BranchInd => {
+                        let handler_start = op
+                            .inputs
+                            .first()
+                            .and_then(|t| match eval.read(t) {
+                                EVal::Const(v) => Some(v),
+                                _ => None,
+                            })
+                            .or_else(|| eval.concrete_reg(&program.handler_reg))?;
+                        if !super::is_executable_addr(binary, handler_start) {
+                            return None;
+                        }
+                        let mut limitations = Vec::new();
+                        let vip_start = program
+                            .vip_reg
+                            .as_deref()
+                            .and_then(|r| eval.concrete_reg(r))
+                            .filter(|&a| is_readable_addr(binary, a))?;
+                        let key_start = match program
+                            .key_reg
+                            .as_deref()
+                            .and_then(|r| eval.concrete_reg(r))
+                        {
+                            Some(k) => k,
+                            None => {
+                                limitations.push(
+                                    "key_reg was not concretely initialized at entry; defaulted key_start to vip_start".to_string(),
+                                );
+                                vip_start
+                            }
+                        };
+                        return Some(VmThreadedEntryState {
+                            entry_stub: entry_va,
+                            vip_start,
+                            key_start,
+                            handler_start,
+                            vip_reg: program.vip_reg.clone(),
+                            key_reg: program.key_reg.clone(),
+                            handler_reg: program.handler_reg.clone(),
+                            entry_registers: eval.saved_entry_slots(),
+                            hops,
+                            limitations,
+                        });
+                    }
+                    PcodeOpcode::CBranch | PcodeOpcode::CallInd | PcodeOpcode::Return => {
+                        return None;
+                    }
+                    _ => eval.step(op),
+                }
+            }
+            if next_target.is_some() {
+                break;
+            }
+        }
+        cur = next_target?;
+    }
+    None
+}
+
+/// Trace one direct-threaded VM handler block starting at `handler_va` through
+/// direct `Branch` hops until it reaches either an indirect dispatch jump
+/// (marking `reaches_delta_dispatch` when preceded by `add handler_reg, delta_reg`)
+/// or a `Return` (`is_vm_exit = true`).
+pub fn trace_threaded_handler_block(
+    binary: &LoadedBinary,
+    handler_va: u64,
+    program: &VmThreadedDeltaProgram,
+    max_ops: usize,
+) -> Option<VmThreadedHandlerSummary> {
+    if !super::is_executable_addr(binary, handler_va) {
+        return None;
+    }
+    let load_spec = binary.load_spec()?;
+    let reg_map = fission_sleigh::runtime::try_register_map_for_load_spec(load_spec)
+        .ok()
+        .flatten()?;
+    let index = RegMapIndex::from_map(&reg_map);
+    let rsp_key = index.key("RSP");
+    let handler_key = index.key(&program.handler_reg);
+    let delta_key = index.key(&program.delta_reg);
+
+    let max_ops = max_ops.clamp(16, 1024);
+    let mut cur = handler_va;
+    let mut visited = BTreeSet::new();
+    let mut blocks_traced = 0usize;
+    let mut ops_inspected = 0usize;
+    let mut mem_loads = 0usize;
+    let mut mem_stores = 0usize;
+    let mut native_stack_ops = 0usize;
+    let mut alu_ops = Vec::new();
+    let mut alu_seen = BTreeSet::new();
+    let mut last_delta_add_dst: Option<(u64, u64)> = None;
+    let mut exit_site = None;
+    let mut reaches_delta_dispatch = false;
+    let mut is_vm_exit = false;
+
+    for _ in 0..8 {
+        if !super::is_executable_addr(binary, cur) || !visited.insert(cur) {
+            break;
+        }
+        let pcode = crate::decode_rust_sleigh_pcode(
+            binary,
+            "vm_threaded_handler",
+            cur,
+            0xC0,
+            128,
+            false,
+            false,
+        )
+        .ok()?;
+        blocks_traced += 1;
+        let mut next_hop = None;
+        let mut done = false;
+        for block in &pcode.blocks {
+            for op in &block.ops {
+                ops_inspected += 1;
+                if ops_inspected > max_ops {
+                    done = true;
+                    break;
+                }
+                let touches_rsp = rsp_key.is_some_and(|rk| {
+                    op.output
+                        .as_ref()
+                        .is_some_and(|o| (o.space_id, o.offset) == rk)
+                        || op.inputs.iter().any(|v| (v.space_id, v.offset) == rk)
+                });
+                match op.opcode {
+                    PcodeOpcode::Load => {
+                        mem_loads += 1;
+                        if touches_rsp {
+                            native_stack_ops += 1;
+                        }
+                    }
+                    PcodeOpcode::Store => {
+                        mem_stores += 1;
+                        if touches_rsp {
+                            native_stack_ops += 1;
+                        }
+                    }
+                    PcodeOpcode::IntAdd => {
+                        if let (Some(out), Some(hk), Some(dk)) =
+                            (&op.output, handler_key, delta_key)
+                            && op.inputs.len() >= 2
+                        {
+                            let ok = (out.space_id, out.offset);
+                            let a = (op.inputs[0].space_id, op.inputs[0].offset);
+                            let b = (op.inputs[1].space_id, op.inputs[1].offset);
+                            if ok == hk && ((a == hk && b == dk) || (b == hk && a == dk)) {
+                                last_delta_add_dst = Some(ok);
+                            }
+                        }
+                        if touches_rsp {
+                            native_stack_ops += 1;
+                        } else if alu_seen.insert("add") {
+                            alu_ops.push("add".to_string());
+                        }
+                    }
+                    PcodeOpcode::IntSub => {
+                        if touches_rsp {
+                            native_stack_ops += 1;
+                        } else if alu_seen.insert("sub") {
+                            alu_ops.push("sub".to_string());
+                        }
+                    }
+                    PcodeOpcode::IntXor if alu_seen.insert("xor") => {
+                        alu_ops.push("xor".to_string())
+                    }
+                    PcodeOpcode::IntAnd if alu_seen.insert("and") => {
+                        alu_ops.push("and".to_string())
+                    }
+                    PcodeOpcode::IntOr if alu_seen.insert("or") => alu_ops.push("or".to_string()),
+                    PcodeOpcode::IntNegate if alu_seen.insert("not") => {
+                        alu_ops.push("not".to_string())
+                    }
+                    PcodeOpcode::Int2Comp if alu_seen.insert("neg") => {
+                        alu_ops.push("neg".to_string())
+                    }
+                    PcodeOpcode::IntLeft if alu_seen.insert("shl") => {
+                        alu_ops.push("shl".to_string())
+                    }
+                    PcodeOpcode::IntRight if alu_seen.insert("shr") => {
+                        alu_ops.push("shr".to_string())
+                    }
+                    PcodeOpcode::IntSRight if alu_seen.insert("sar") => {
+                        alu_ops.push("sar".to_string())
+                    }
+                    PcodeOpcode::IntMult if alu_seen.insert("mul") => {
+                        alu_ops.push("mul".to_string())
+                    }
+                    PcodeOpcode::Branch => {
+                        if let Some(target) = op.inputs.first()
+                            && (target.space_id == RAM_SPACE_ID || target.is_constant)
+                            && target.offset != op.address
+                        {
+                            next_hop = Some(target.offset);
+                            break;
+                        }
+                    }
+                    PcodeOpcode::BranchInd => {
+                        exit_site = Some(op.address);
+                        if let Some(target) = op.inputs.first()
+                            && last_delta_add_dst == Some((target.space_id, target.offset))
+                        {
+                            reaches_delta_dispatch = true;
+                        }
+                        done = true;
+                        break;
+                    }
+                    PcodeOpcode::Return => {
+                        exit_site = Some(op.address);
+                        is_vm_exit = true;
+                        done = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if done || next_hop.is_some() {
+                break;
+            }
+        }
+        if done {
+            break;
+        }
+        match next_hop {
+            Some(tgt) => cur = tgt,
+            None => break,
+        }
+    }
+
+    Some(VmThreadedHandlerSummary {
+        entry: handler_va,
+        exit_site,
+        blocks_traced,
+        ops_inspected,
+        mem_loads,
+        mem_stores,
+        native_stack_ops,
+        alu_ops,
+        reaches_delta_dispatch,
+        is_vm_exit,
+    })
 }
 
 /// Decode a concrete sequence of direct-threaded relative handler transitions

@@ -2945,4 +2945,81 @@ fn threaded_dispatch_extracts_delta_transform_chain_before_add_jmp() {
     assert_eq!(decoded.steps[0].next_handler, h1);
     assert_eq!(decoded.steps[1].next_handler, h2);
     assert_eq!(decoded.steps[2].next_handler, 0x0040_0000);
+
+    // Build a realistic direct-threaded VM entry stub:
+    //   push r15; lea r9, [rip+disp_vip]; mov rdi, r9; lea rsi, [rip+disp_h0]; jmp rsi
+    // and verify extract_threaded_vm_entry -> decode_threaded_delta_stream ->
+    // trace_threaded_handler_block end-to-end.
+    let entry_stub_va = BASE_VA + 0x2200;
+    let mut stub = Vec::new();
+    stub.extend_from_slice(&[0x41, 0x57]); // push r15
+    // lea r9, [rip + disp_vip] (7 bytes; next RIP = entry_stub_va + 9)
+    let disp_vip = (vip_va as i64 - (entry_stub_va as i64 + 9)) as i32;
+    stub.extend_from_slice(&[0x4C, 0x8D, 0x0D]);
+    stub.extend_from_slice(&disp_vip.to_le_bytes());
+    // mov rdi, 0x11223344 (mov edi, imm32 = 5 bytes)
+    stub.push(0xBF);
+    stub.extend_from_slice(&(k0 as u32).to_le_bytes());
+    // lea rsi, [rip + disp_h0] (7 bytes; next RIP = entry_stub_va + 21)
+    let disp_h0 = (0x12020i64 - (entry_stub_va as i64 + 21)) as i32;
+    stub.extend_from_slice(&[0x48, 0x8D, 0x35]);
+    stub.extend_from_slice(&disp_h0.to_le_bytes());
+    stub.extend_from_slice(&[0xFF, 0xE6]); // jmp rsi
+    // Negative-control entry stub with a conditional branch before jmp rsi.
+    let bad_stub_va = BASE_VA + 0x2240;
+    let mut data3 = binary2.data.as_slice().to_vec();
+    data3[0x2200..0x2200 + stub.len()].copy_from_slice(&stub);
+    data3[0x2240..0x2244].copy_from_slice(&[0x74, 0x02, 0xFF, 0xE6]); // je +2; jmp rsi
+    let binary3 =
+        LoadedBinaryBuilder::new("synthetic-vmp3-full".to_string(), DataBuffer::Heap(data3))
+            .format("PE64")
+            .is_64bit(true)
+            .image_base(BASE_VA)
+            .entry_point(BASE_VA)
+            .architecture(ArchitectureDescriptor {
+                processor: "x86".to_string(),
+                endian: "little".to_string(),
+                bitness: 64,
+                variant: "default".to_string(),
+                abi: None,
+                raw_machine: "x86-64".to_string(),
+            })
+            .arch_spec("x86:LE:64:default")
+            .add_sections([
+                section(".text", BASE_VA, 0, 0x1000, true, false),
+                section(".G+P", BASE_VA + 0x2000, 0x2000, 0x12000, true, false),
+            ])
+            .build()
+            .expect("build full threaded VM image");
+
+    let t_entry = extract_threaded_vm_entry(&binary3, entry_stub_va, &prog)
+        .expect("extract threaded vm entry");
+    assert_eq!(t_entry.vip_start, vip_va);
+    assert_eq!(t_entry.key_start, k0);
+    assert_eq!(t_entry.handler_start, 0x12020);
+    assert!(
+        t_entry
+            .entry_registers
+            .iter()
+            .any(|s| s.register == "R15" && s.stack_offset == 0),
+        "expected pushed R15 slot at [RSP+0]: {:?}",
+        t_entry.entry_registers
+    );
+    assert!(
+        extract_threaded_vm_entry(&binary3, bad_stub_va, &prog).is_none(),
+        "conditional entry stub must return None honestly"
+    );
+
+    let summary = trace_threaded_handler_block(&binary3, t_entry.handler_start, &prog, 128)
+        .expect("threaded handler summary");
+    assert!(summary.reaches_delta_dispatch);
+    assert!(!summary.is_vm_exit);
+    assert!(summary.native_stack_ops >= 2);
+    assert!(
+        summary.alu_ops.contains(&"xor".to_string())
+            && summary.alu_ops.contains(&"neg".to_string())
+            && summary.alu_ops.contains(&"add".to_string()),
+        "unexpected handler alu_ops: {:?}",
+        summary.alu_ops
+    );
 }

@@ -1,8 +1,9 @@
 use fission_decompiler::vm::{
     VmDevirtConfig, VmRegisterLayout, analyze_register_vm_handlers, analyze_vm_handlers,
-    decode_register_vm_bytecode, discover_handler_layout, discover_threaded_dispatch,
-    extract_opcode_fetch, extract_threaded_delta_program, extract_vm_entry,
-    lower_lifted_cfg_to_pcode, render_vm_nir, trace_register_vm_cfg,
+    decode_register_vm_bytecode, decode_threaded_delta_stream, discover_handler_layout,
+    discover_threaded_dispatch, extract_opcode_fetch, extract_threaded_delta_program,
+    extract_threaded_vm_entry, extract_vm_entry, lower_lifted_cfg_to_pcode, render_vm_nir,
+    trace_register_vm_cfg, trace_threaded_handler_block,
 };
 use fission_loader::loader::LoadedBinary;
 
@@ -275,6 +276,14 @@ fn main() {
                     )
                 })
                 .collect();
+            let first_prog = threaded.add_jmp_sites.iter().find_map(|s| {
+                extract_threaded_delta_program(
+                    &binary,
+                    s.site.saturating_sub(3),
+                    &s.target_reg,
+                    &s.delta_reg,
+                )
+            });
             println!(
                 "  threaded: sec={:?} reached={} hops={} jmp_reg={} jmp_mem={} sib8={} total={} add_jmp={} rel_threaded={} sample_pairs={:?}",
                 threaded.dispatch_section,
@@ -288,6 +297,53 @@ fn main() {
                 threaded.has_relative_threaded_dispatch,
                 pairs,
             );
+            if let Some(prog) = first_prog.as_ref() {
+                if let Some(h) = trace_threaded_handler_block(
+                    &binary,
+                    prog.dispatch_site.saturating_sub(0x40),
+                    prog,
+                    128,
+                ) {
+                    println!(
+                        "  threaded_handler: entry={:#x} exit={:?} blocks={} ops={} loads={} stores={} stack={} dispatch={} vm_exit={} alu={:?}",
+                        h.entry,
+                        h.exit_site.map(|v| format!("{v:#x}")),
+                        h.blocks_traced,
+                        h.ops_inspected,
+                        h.mem_loads,
+                        h.mem_stores,
+                        h.native_stack_ops,
+                        h.reaches_delta_dispatch,
+                        h.is_vm_exit,
+                        h.alu_ops,
+                    );
+                }
+                let entry_va = entry_arg.unwrap_or(binary.entry_point);
+                match extract_threaded_vm_entry(&binary, entry_va, prog) {
+                    Some(t_entry) => {
+                        let stream = decode_threaded_delta_stream(
+                            &binary,
+                            prog,
+                            t_entry.vip_start,
+                            t_entry.key_start,
+                            t_entry.handler_start,
+                            64,
+                        );
+                        println!(
+                            "  threaded_entry: stub={:#x} vip={:#x} key={:#x} handler={:#x} saved={} hops={} decoded={} stop={}",
+                            t_entry.entry_stub,
+                            t_entry.vip_start,
+                            t_entry.key_start,
+                            t_entry.handler_start,
+                            t_entry.entry_registers.len(),
+                            t_entry.hops,
+                            stream.steps.len(),
+                            stream.stop_reason,
+                        );
+                    }
+                    None => println!("  threaded_entry: unresolved from {entry_va:#x}"),
+                }
+            }
         }
         match analyze_vm_handlers(&binary, &config) {
             Ok(Some(analysis)) => println!(

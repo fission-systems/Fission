@@ -159,7 +159,7 @@ Signals:
 |---|---|
 | `protector_section_name` | a section named `VMP0`/`VMP1` (VMProtect), `.themida` (Themida), `.winlicen`/`.winlice` (WinLicense), or the `.rtcod` (exec) + `.rtdat` pair (CodeVirtualizer) |
 | `handler_dispatch_pattern` | at least 6 `FF /4` indirect-jump sites in an x86 executable section with a dense handler-stub cluster (>= 8 sites/KiB within 4 KiB), or a large-spread cluster in a >= 64 KiB non-standard-named section (>= 256 sites with a table dispatch, or >= 512 direct-threaded sites without a SIB*8 table) |
-| `handler_table_dispatch` | an indexed jump-table dispatch (`FF /4` with SIB index and scale 8; `mod=1/2` candidates reject obvious mid-instruction `0xFF` bytes and trailing 64-bit `#UD` bytes); in an unrecognized section it needs one of the handler clusters above |
+| `handler_table_dispatch` | an indexed jump-table dispatch (`FF /4` with SIB index and scale 8; candidates reject incomplete-opcode prefixes, negative absolute `disp32`, trailing 64-bit `#UD` bytes, and bytes structurally absorbed inside the displacement/immediate payload of a preceding instruction that chains into two valid decoded instructions); in an unrecognized section it needs one of the handler clusters above |
 | `entry_in_virtualized_range` | the image entry point lies in a recognized protector section |
 
 Verdict: a recognized protector section name makes the image `protected` with
@@ -207,13 +207,17 @@ Modules:
   `add target_reg, delta_reg; jmp target_reg` relative-dispatch sites
   (`VmThreadedDispatchSite`, `add_jmp_count`, `has_relative_threaded_dispatch`),
   lifts preceding windows to extract `VmThreadedDeltaInfo`
-  (`sign_extended_32`, `updates_key_slot`, `transform_ops`), and compiles a
+  (`sign_extended_32`, `updates_key_slot`, `transform_ops`), compiles a
   runnable rolling-key delta decoder (`VmThreadedDeltaProgram`,
   `extract_threaded_delta_program`, `decode_threaded_delta_stream`) that
   tracks native-stack 4-byte slot merges, exact 1-bit `rol`/`ror` carry bits
   (`IntSLess`/`IntNotEqual`/`IntEqual`), cross-instruction branch resets, and
   `vip` step updates while rejecting identity-only windows and stopping cleanly
-  on unmapped `vip`, eval error, non-executable target, or step cap.
+  on unmapped `vip`, eval error, non-executable target, or step cap, and
+  provides concrete direct-threaded entry-tuple recovery
+  (`VmThreadedEntryState`, `extract_threaded_vm_entry`) plus single-handler
+  structural tracing (`VmThreadedHandlerSummary`,
+  `trace_threaded_handler_block`).
 - `lift.rs`: byte-addressed symbolic VM stack/scratchpad lifter
   (`trace_register_vm_cfg`, `lower_lifted_cfg_to_pcode`) with partial-slot
   preservation, half-width slot composition, branchless stack-select recovery
@@ -288,19 +292,28 @@ the repository and never executed natively:
     exactly; `0x14000955c:(RBP+=R8)` recovers `ror $3; neg; bswap` + `key=Some("R9") upd=Some(Xor)`;
     `0x14000b52c:(RBP+=R11)` recovers `inc; neg; inc; neg` + `key=Some("R9") upd=Some(Xor)`).
   - `VMProtect/3_12_0/full/00-hello_world-A.exe`: `Suspected` (`.PGM`),
-    `reached=true`, `hops=1`, `jmp_reg=3216`, `jmp_mem=4874`, `sib8=14`,
-    **`add_jmp=63`, `rel_threaded=true`** (`total=8104`). Negative-disp32 and
-    `0xFF`-prefixed mid-instruction matches (`0x1401d99fa`, `0x1401b42e0`) are
-    eliminated; a different residual `mod=2` mid-instruction byte match
-    (`0x14016c6da`, tail of `movq $0x30acf3a4, -0xb931c(%rsp,%rsi,4)`) remains
-    in the 2.5 MB mutated section.
-  - `not-packed/vmptest1.vmp.exe`: also confirms **`add_jmp=5`,
-    `rel_threaded=true`** (`RDX+=R13`).
+    all **14 / 14** raw SIB*8 false positives eliminated by the structural
+    preceding-instruction absorption check (`signals=[HandlerDispatchPattern]`,
+    `layout: no table-dispatch site`), `reached=true`, `hops=1`,
+    `jmp_reg=3216`, `jmp_mem=4874`, `sib8=14`, **`add_jmp=63`,
+    `rel_threaded=true`** (`total=8104`).
+  - `VMProtect/3_12_0/selected/07-recursion-A.exe`: `Suspected` (`.g'@`),
+    all **24 / 24** raw SIB*8 false positives eliminated
+    (`signals=[HandlerDispatchPattern]`, `layout: no table-dispatch site`),
+    `add_jmp=64`, `rel_threaded=true` (`total=8359`).
+  - `VMProtect/3_12_0/full/04-if_else-A.exe`: `Suspected` (`.0VK`, 29 raw
+    SIB*8 sites; 1 residual `mod=2` match at `0x14029f86b`), `add_jmp=64`,
+    `rel_threaded=true` (`total=8547`).
+  - `CodeVirtualizer/4_0_1/dolphin/04-if_else-A.exe`: `Protected`
+    (`CodeVirtualizer`, `.rtcod`, 1 residual `mod=1` match at `0x140133d27`),
+    `add_jmp=0`, `rel_threaded=false` (`total=867`).
+  - `not-packed/vmptest1.vmp.exe`: unchanged (`256` entries, `3` blocks,
+    `157 ops`, `add_jmp=5`, `rel_threaded=true`).
 
-Limits: end-to-end concrete execution of `decode_threaded_delta_stream` on real
-VMP 3.x binaries still requires resolving each VM entry stub's initial
-`(vip_start, key_start, handler_start)` tuple (and per-handler semantic lifting
-for direct-threaded handlers), and residual `mod=2` mid-instruction
-`HandlerTableDispatch` hits inside large mutated sections (e.g. VMP 3.12
-`0x14016c6da`) remain future work. VMProtect 3.7.2/3.12 and Themida still do
-not yield handler tables.
+Limits: on real VMP 3.7.2/3.12.0 binaries, `extract_threaded_vm_entry`
+honestly reports `unresolved from 0x140001000` because their entry points enter
+mutated thunk chains (opaque conditional branches and stack-slot rewrites)
+before reaching the direct-threaded dispatcher; full per-handler semantic
+lifting for direct-threaded VMs and the remaining rare `mod=1/2` sites in
+other mutated sections (`0x14029f86b`, `0x140133d27`) remain future work.
+VMProtect 3.7.2/3.12 and Themida still do not yield handler tables.
