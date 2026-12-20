@@ -403,13 +403,19 @@ fn schema_at(commit: &str, path: &str) -> Result<Json, Error> {
 }
 
 /// Top-level keywords present on one side only, or with a different value.
+/// The value as `json.dumps(sort_keys=True)` writes it, so `-0.0` and `0.0`
+/// (or `1` and `1.0`) stay different.
+fn serialized(value: &Json) -> String {
+    value.clone().sorted().render_ascii()
+}
+
 fn changed_keywords(before: &Json, after: &Json) -> Vec<String> {
-    let side = |schema: &Json| -> BTreeMap<String, Json> {
+    let side = |schema: &Json| -> BTreeMap<String, String> {
         schema
             .as_object()
             .unwrap_or_default()
             .iter()
-            .map(|(k, v)| (k.clone(), v.clone().sorted()))
+            .map(|(k, v)| (k.clone(), serialized(v)))
             .collect()
     };
     let (a, b) = (side(before), side(after));
@@ -439,7 +445,7 @@ fn schema_change(
         }
         _ => {
             let (before, after) = (schema_at(base, path)?, schema_at(head, path)?);
-            if before.clone().sorted() == after.clone().sorted() {
+            if serialized(&before) == serialized(&after) {
                 return Ok(None);
             }
             Ok(Some(row.field("category", "changed").field(
@@ -1100,6 +1106,15 @@ mod tests {
             ["a", "b", "c"]
         );
         assert!(changed(r#"{"a":{"x":1,"y":2}}"#, r#"{"a":{"y":2,"x":1}}"#).is_empty());
+        // `json.dumps` tells these apart, so a compatibility reviewer sees them.
+        for (before, after) in [("-0.0", "0.0"), ("1", "1.0")] {
+            let (a, b) = (
+                format!(r#"{{"default":{before}}}"#),
+                format!(r#"{{"default":{after}}}"#),
+            );
+            assert_eq!(changed(&a, &b), ["default"], "{before} -> {after}");
+            assert_ne!(serialized(&parse(&a)), serialized(&parse(&b)));
+        }
     }
 
     #[test]

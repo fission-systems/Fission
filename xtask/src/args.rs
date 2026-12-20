@@ -60,7 +60,8 @@ fn option_name(arg: &str) -> (&str, Option<String>) {
 }
 
 /// Parses `args`; `valued` take a value, `switches` do not. Repeats and
-/// unknown options are errors.
+/// unknown options are errors. A lone `--` ends the options (argparse's
+/// separator): every later word is positional.
 pub fn split_args(args: &[String], valued: &[Flag], switches: &[Flag]) -> Result<Args, Usage> {
     let mut parsed = Args {
         options: BTreeMap::new(),
@@ -69,6 +70,10 @@ pub fn split_args(args: &[String], valued: &[Flag], switches: &[Flag]) -> Result
     };
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
+        if arg == "--" {
+            parsed.positional.extend(iter.by_ref().cloned());
+            break;
+        }
         match classify(arg, valued, switches) {
             Word::Switch(flag) => parsed.switches.push(flag.0),
             Word::Valued(flag, inline) => {
@@ -131,6 +136,19 @@ mod tests {
         let found = [parsed.option(TARGET), parsed.option(OUT)];
         assert_eq!(found, [Some("t"), Some("o")]);
         assert_eq!(parsed.positional, ["word"]);
+    }
+
+    #[test]
+    fn a_double_dash_ends_the_options() {
+        let parsed = parse(
+            &["--out", "o", "--", "--report.json", "--", "x"],
+            &[OUT],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(parsed.option(OUT), Some("o"));
+        assert_eq!(parsed.positional, ["--report.json", "--", "x"]);
+        assert!(parse(&["--report.json"], &[OUT], &[]).is_err());
     }
 
     #[test]

@@ -491,9 +491,13 @@ fn valid_standalone(value: &str) -> bool {
 fn open_element(parent: &Scope, name: String, raw: Vec<(String, String)>) -> Result<Open, String> {
     let scope = bind(parent, &raw)?;
     let tag = expand(&name, &scope, true)?;
-    let mut attributes = Vec::new();
+    let mut attributes: Vec<(String, String)> = Vec::new();
     for (key, value) in raw.into_iter().filter(|(key, _)| !is_declaration(key)) {
-        attributes.push((expand(&key, &scope, false)?, value));
+        let key = expand(&key, &scope, false)?;
+        if attributes.iter().any(|(seen, _)| *seen == key) {
+            return Err("duplicate attribute".into());
+        }
+        attributes.push((key, value));
     }
     let element = Element {
         tag,
@@ -740,6 +744,9 @@ mod tests {
         ];
         assert_eq!(seen, ["{v}c", "{u}d"]);
         assert!(parse("<a><b xmlns:p='u'/><p:c/></a>").is_err());
+        // Two prefixes for one namespace make the same attribute twice.
+        assert!(parse("<a xmlns:p='u' xmlns:q='u' p:k='1' q:k='2'/>").is_err());
+        assert!(parse("<a xmlns:p='u' xmlns:q='v' p:k='1' q:k='2'/>").is_ok());
         assert_eq!(parse("<x:a xmlns:x='u'/>").unwrap().tag, "{u}a");
     }
 

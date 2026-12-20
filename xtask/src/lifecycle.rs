@@ -686,6 +686,7 @@ mod tests {
         assert!(TOOLS.iter().all(|t| !t.install.is_empty()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_probe_reads_the_first_line_and_kills_a_command_that_hangs() {
         let try_script = |script: &'static str, timeout: Duration| {
@@ -886,18 +887,11 @@ mod tests {
                 .ends_with("llvm-profdata.exe")
         );
         let unix = plan_in(&root, "x86_64-unknown-linux-gnu", "out2", 1).unwrap();
-        assert!(
-            field(&unix, &["baseline", "binary"])
-                .as_str()
-                .unwrap()
-                .ends_with("release/fission_cli")
-        );
-        assert!(
-            field(&unix, &["llvm_profdata"])
-                .as_str()
-                .unwrap()
-                .ends_with("bin/llvm-profdata")
-        );
+        let ends = |keys: &[&str], tail: &str| {
+            Path::new(field(&unix, keys).as_str().unwrap()).ends_with(tail)
+        };
+        assert!(ends(&["baseline", "binary"], "release/fission_cli"));
+        assert!(ends(&["llvm_profdata"], "bin/llvm-profdata"));
         assert_eq!(field(&unix, &["llvm_profdata_present"]), &Json::Bool(false));
         let merge = field(&unix, &["merge", "argv"]).as_array().unwrap();
         assert_eq!(merge[1].as_str(), Some("merge"));
@@ -916,10 +910,11 @@ mod tests {
             "v1",
             Some(Path::new("/old.md")),
         );
+        let old = absolute(Path::new("/old.md")).display().to_string();
         assert!(
             previous
                 .windows(2)
-                .any(|w| w[0] == "--previous-notes" && w[1] == "/old.md")
+                .any(|w| w[0] == "--previous-notes" && w[1] == old)
         );
         let check = release_notes_args(
             "check",
