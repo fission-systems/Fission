@@ -165,6 +165,33 @@ pub enum HostOutcome {
     },
 }
 
+impl HostOutcome {
+    /// The reason an attempt produced no body, as a short stable word (no
+    /// block indices or counts, so a log of many functions can be tallied).
+    pub fn reason(&self) -> &'static str {
+        match self {
+            HostOutcome::Declined(d) => match d {
+                HostDecline::Admission(a) => match a {
+                    Decline::Cyclic => "cyclic",
+                    Decline::TooLargeForMode { .. } | Decline::TooManyBlocks => "too-many-blocks",
+                    _ => "admission-other",
+                },
+                HostDecline::UnsupportedTerminator(_) => "unsupported-terminator",
+                HostDecline::VirtualOrIrreducible => "virtual-or-irreducible",
+                HostDecline::OutOfBandEntry => "out-of-band-entry",
+                HostDecline::ReturnJoinCarriesValue(_) => "return-join-carries-value",
+                HostDecline::UnresolvedTarget(_) => "unresolved-target",
+                HostDecline::SuccessorMismatch => "successor-mismatch",
+                HostDecline::LoweringFailed => "lowering-failed",
+                HostDecline::TableDrift => "table-drift",
+            },
+            HostOutcome::Inconclusive { .. } => "budget",
+            HostOutcome::Rejected { .. } => "checker-rejected",
+            HostOutcome::Emitted { .. } => "emitted",
+        }
+    }
+}
+
 /// FCS as a standalone structurer: `Ok(None)` is a decline of any kind.
 pub fn structure_by_fcs(
     host: &mut impl StructuringHost,
@@ -205,7 +232,12 @@ pub fn preview_by_fcs<H: StructuringHost>(
 ) -> Result<Option<Vec<PreHirStmt>>, MlilPreviewError> {
     Ok(match run_attempt(host, config, false)? {
         HostOutcome::Emitted { body, .. } => Some(body),
-        _ => None,
+        other => {
+            if std::env::var_os("FISSION_PREVIEW_DIAG").is_some() {
+                eprintln!("[DIAG] FCS declined: {}", other.reason());
+            }
+            None
+        }
     })
 }
 
@@ -483,7 +515,38 @@ fn run_attempt<H: StructuringHost>(
 
 #[cfg(test)]
 mod tests {
-    use super::enabled_from;
+    use super::{Decline, HostDecline, HostOutcome, enabled_from};
+
+    #[test]
+    fn a_decline_reason_is_a_stable_word_without_indices() {
+        // Logs of many functions are tallied by this word, so it must not carry
+        // a block index or a count, and distinct causes must stay distinct.
+        let declines = [
+            HostDecline::Admission(Decline::Cyclic),
+            HostDecline::Admission(Decline::TooManyBlocks),
+            HostDecline::Admission(Decline::Unreachable),
+            HostDecline::UnsupportedTerminator(7),
+            HostDecline::VirtualOrIrreducible,
+            HostDecline::OutOfBandEntry,
+            HostDecline::ReturnJoinCarriesValue(9),
+            HostDecline::UnresolvedTarget(3),
+            HostDecline::SuccessorMismatch,
+            HostDecline::LoweringFailed,
+            HostDecline::TableDrift,
+        ];
+        let words: Vec<&str> = declines
+            .into_iter()
+            .map(|d| HostOutcome::Declined(d).reason())
+            .collect();
+        assert!(words.iter().all(|w| !w.chars().any(|c| c.is_ascii_digit())));
+        let unique: std::collections::HashSet<_> = words.iter().collect();
+        assert_eq!(unique.len(), words.len(), "{words:?}");
+        assert_eq!(
+            HostOutcome::Declined(HostDecline::UnsupportedTerminator(1)).reason(),
+            HostOutcome::Declined(HostDecline::UnsupportedTerminator(2)).reason()
+        );
+        assert_eq!(HostOutcome::Inconclusive { work: 5 }.reason(), "budget");
+    }
 
     #[test]
     fn the_research_switch_is_off_unless_asked_for() {
