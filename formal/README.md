@@ -222,6 +222,31 @@ endpoint pair at widths 1–4. It checks both projections for widening and
 compares membership in their intersection before and after refinement.
 This separate test supplies no paired F3 evidence.
 
+## FVI-11 — Modular equation solving
+
+[`Equation.rewrite_iff`](FissionFormal/Solver/Equations.lean) relates
+the emitted assertion to the input equality for every environment and
+pivot index. The proof combines affine normalization, projection modulo
+a power of two, six inverse iterations and pivot isolation. For example,
+`4*x = 12` at width 8 constrains only the low six bits of x. The four
+solutions are 3, 67, 131 and 195. [`reconstruct`](FissionFormal/Solver/EquationWord.lean)
+proves the general high-bit completion property.
+
+[`Equation.query_iff`](FissionFormal/Solver/EquationScope.lean) proves
+both directions for persistent and temporary lists of typed equalities.
+Every satisfying environment of the emitted assertions already satisfies
+the original equations because the model retains defining equalities.
+`next_query_iff` allows a fresh environment after any earlier query.
+The [scope map](SOLVER_REWRITES.md#fvi-11-modular-equations) lists the
+production obligations outside this F2 result.
+
+Run `cargo xtask formal prove --replay` and
+`cargo test --locked -p fission-solver equation`. The Rust suite includes
+direct enumeration of all 1,364 coefficient and RHS pairs at widths 1–5,
+system enumeration with solving enabled and disabled, cyclic definitions,
+model checks and assumption rollback. Expected contradictions require
+`Unsat` explicitly. These implementation tests provide separate evidence.
+
 ## Rust integration tests
 
 The Lean-backed tests are `#[ignore]`d so that a machine without Lean is
