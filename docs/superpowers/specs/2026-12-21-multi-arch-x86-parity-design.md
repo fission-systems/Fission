@@ -148,9 +148,12 @@ cross-built fixtures.
    `TargetProfile` PE labels; `crc32` userop name match keyed on x86;
    Windows TEB/thread pointer for ARM/ARM64 PE; latent unkeyed
    `unique_x86_register_name` calls and `#[default] WindowsX64`.
-6. CI lint: extend `scripts/audit/arch_isolation_scan.py` beyond
-   normalize/structuring to builder, emulator and fission-dir, run it in CI,
-   and fail on new x86 register-name lists or x86-only gates in shared code.
+6. CI lint: a ratchet check over builder, normalize, structuring,
+   presentation, decompiler, fission-dir and the emulator's shared Linux code
+   that fails on a new x86 register-name string literal outside the owner
+   files (register model, CC tables, emulator arch/ and os/windows/), with a
+   baseline each fix shrinks. (`scripts/audit/arch_isolation_scan.py` stays
+   advisory: it skips string literals, which is where these lists live.)
 
 ### Phase 2: set A to x86 level
 
