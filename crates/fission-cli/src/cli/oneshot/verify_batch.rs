@@ -27,19 +27,25 @@ const DEFAULT_VERIFY_JOBS: usize = 4;
 /// One function's finished row, or the error that stopped it.
 type Row = Result<serde_json::Map<String, serde_json::Value>>;
 
+/// What every function of the batch is verified against.
+#[derive(Clone, Copy)]
+pub(super) struct Context<'a> {
+    pub(super) args: &'a VerifyArgs,
+    pub(super) binary: &'a LoadedBinary,
+    pub(super) facts: &'a FactStore,
+}
+
 /// Verify `functions`, printing a row per function when `batch` or `--json`,
 /// and add what the summary counts to `totals`.
 pub(super) fn run(
-    args: &VerifyArgs,
-    binary: &LoadedBinary,
-    facts: &FactStore,
+    ctx: Context<'_>,
     functions: &[FunctionInfo],
     batch: bool,
     totals: &mut VerifyTotals,
 ) -> Result<()> {
-    match jobs(args, functions.len()) {
-        1 => sequential(args, binary, facts, functions, batch, totals),
-        jobs => parallel(args, binary, facts, functions, jobs, totals),
+    match jobs(ctx.args, functions.len()) {
+        1 => sequential(ctx, functions, batch, totals),
+        jobs => parallel(ctx, functions, jobs, totals),
     }
 }
 
@@ -70,13 +76,16 @@ pub(super) fn jobs(args: &VerifyArgs, functions: usize) -> usize {
 }
 
 fn sequential(
-    args: &VerifyArgs,
-    binary: &LoadedBinary,
-    facts: &FactStore,
+    ctx: Context<'_>,
     functions: &[FunctionInfo],
     batch: bool,
     totals: &mut VerifyTotals,
 ) -> Result<()> {
+    let Context {
+        args,
+        binary,
+        facts,
+    } = ctx;
     let mut harness = verify_harness(args, || {
         load::load_execution_image(&args.binary, &args.load)
     });
@@ -177,13 +186,12 @@ impl Drop for HaltOnPanic<'_, '_> {
 
 /// One worker: claim functions until none are left, verifying each with an
 /// emulator of its own.
-fn work(
-    args: &VerifyArgs,
-    binary: &LoadedBinary,
-    facts: &FactStore,
-    queue: &Queue<'_>,
-    rows: &mpsc::Sender<(usize, Row)>,
-) -> VerifyTotals {
+fn work(ctx: Context<'_>, queue: &Queue<'_>, rows: &mpsc::Sender<(usize, Row)>) -> VerifyTotals {
+    let Context {
+        args,
+        binary,
+        facts,
+    } = ctx;
     let mut harness = verify_harness(args, || {
         load::load_execution_image(&args.binary, &args.load)
     });
@@ -229,9 +237,7 @@ impl InOrder {
 }
 
 fn parallel(
-    args: &VerifyArgs,
-    binary: &LoadedBinary,
-    facts: &FactStore,
+    ctx: Context<'_>,
     functions: &[FunctionInfo],
     jobs: usize,
     totals: &mut VerifyTotals,
@@ -244,7 +250,7 @@ fn parallel(
             .map(|_| {
                 let sender = sender.clone();
                 let queue = &queue;
-                scope.spawn(move || work(args, binary, facts, queue, &sender))
+                scope.spawn(move || work(ctx, queue, &sender))
             })
             .collect();
         drop(sender);

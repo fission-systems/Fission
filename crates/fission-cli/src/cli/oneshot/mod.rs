@@ -344,7 +344,12 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
     let facts = rust_decomp::shared_fact_store(&binary, batch || functions.len() > 1, false);
 
     let mut totals = VerifyTotals::default();
-    verify_batch::run(&args, &binary, &facts, &functions, batch, &mut totals)?;
+    let ctx = verify_batch::Context {
+        args: &args,
+        binary: &binary,
+        facts: &facts,
+    };
+    verify_batch::run(ctx, &functions, batch, &mut totals)?;
     let VerifyTotals {
         counts,
         reasons,
