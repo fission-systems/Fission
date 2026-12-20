@@ -116,7 +116,7 @@ fn drop_unused_call_receivers_in_stmts(
     protected: &HashSet<String>,
     read_anywhere: &HashSet<String>,
     goto_after: bool,
-) -> (usize, crate::analysis::liveness::LivenessTransfer) {
+) -> (usize, crate::analysis::liveness::LivenessTransfer, bool) {
     use crate::analysis::liveness::{LivenessTransfer, stmts_may_fall_through};
 
     let mut live = live_after.clone();
@@ -124,12 +124,16 @@ fn drop_unused_call_receivers_in_stmts(
     let mut reverse_transfers = Vec::with_capacity(stmts.len());
     // A `goto` among the statements after `index` (here or in an enclosing list).
     let mut goto_follows = goto_after;
+    // Whether any statement of this list holds a `goto`; the walk below
+    // already visits nested lists, so they report it instead of a re-scan.
+    let mut has_goto = false;
     for index in (0..stmts.len()).rev() {
         let mut precomputed_transfer: Option<LivenessTransfer> = None;
+        let mut stmt_goto: Option<bool> = None;
         match &mut stmts[index] {
             PreHirStmt::Block(body) => {
                 let body_live_after = live_out_for_stmt_list(body, &live);
-                let (d, t) = drop_unused_call_receivers_in_stmts(
+                let (d, t, g) = drop_unused_call_receivers_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     &body_live_after,
                     protected,
@@ -137,6 +141,7 @@ fn drop_unused_call_receivers_in_stmts(
                     goto_follows,
                 );
                 dropped += d;
+                stmt_goto = Some(g);
                 precomputed_transfer = Some(t);
             }
             PreHirStmt::If {
@@ -147,14 +152,14 @@ fn drop_unused_call_receivers_in_stmts(
             } => {
                 let then_live_after = live_out_for_stmt_list(then_body, &live);
                 let else_live_after = live_out_for_stmt_list(else_body, &live);
-                let (d_then, then_t) = drop_unused_call_receivers_in_stmts(
+                let (d_then, then_t, g_then) = drop_unused_call_receivers_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                     &then_live_after,
                     protected,
                     read_anywhere,
                     goto_follows,
                 );
-                let (d_else, else_t) = drop_unused_call_receivers_in_stmts(
+                let (d_else, else_t, g_else) = drop_unused_call_receivers_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                     &else_live_after,
                     protected,
@@ -162,6 +167,7 @@ fn drop_unused_call_receivers_in_stmts(
                     goto_follows,
                 );
                 dropped += d_then + d_else;
+                stmt_goto = Some(g_then || g_else);
                 precomputed_transfer = Some(LivenessTransfer::for_if_parts(cond, then_t, else_t));
             }
             PreHirStmt::Switch {
@@ -171,9 +177,10 @@ fn drop_unused_call_receivers_in_stmts(
                 ..
             } => {
                 let mut arms = Vec::with_capacity(cases.len() + 1);
+                let mut any_goto = false;
                 for case in cases {
                     let case_live_after = live_out_for_stmt_list(&case.body, &live);
-                    let (d_case, t_case) = drop_unused_call_receivers_in_stmts(
+                    let (d_case, t_case, g_case) = drop_unused_call_receivers_in_stmts(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                         &case_live_after,
                         protected,
@@ -181,10 +188,11 @@ fn drop_unused_call_receivers_in_stmts(
                         goto_follows,
                     );
                     dropped += d_case;
+                    any_goto |= g_case;
                     arms.push(t_case);
                 }
                 let default_live_after = live_out_for_stmt_list(default, &live);
-                let (d_def, t_def) = drop_unused_call_receivers_in_stmts(
+                let (d_def, t_def, g_def) = drop_unused_call_receivers_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                     &default_live_after,
                     protected,
@@ -192,6 +200,7 @@ fn drop_unused_call_receivers_in_stmts(
                     goto_follows,
                 );
                 dropped += d_def;
+                stmt_goto = Some(any_goto || g_def);
                 arms.push(t_def);
                 precomputed_transfer = Some(LivenessTransfer::for_switch_parts(expr, arms));
             }
@@ -224,10 +233,12 @@ fn drop_unused_call_receivers_in_stmts(
             precomputed_transfer.unwrap_or_else(|| LivenessTransfer::for_stmt(&stmts[index]));
         transfer.apply_live_in(&mut live);
         reverse_transfers.push(transfer);
-        goto_follows |= stmt_has_goto(&stmts[index]);
+        let this_goto = stmt_goto.unwrap_or_else(|| stmt_has_goto(&stmts[index]));
+        has_goto |= this_goto;
+        goto_follows |= this_goto;
     }
     let summary = LivenessTransfer::compose_all(reverse_transfers.into_iter().rev());
-    (dropped, summary)
+    (dropped, summary, has_goto)
 }
 
 fn live_out_for_stmt_list(stmts: &[PreHirStmt], live_after: &HashSet<String>) -> HashSet<String> {
