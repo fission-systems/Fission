@@ -1192,17 +1192,54 @@ impl Emulator {
         out
     }
 
-    /// Where a syscall's result goes.
+    /// Where a syscall's result goes, encoding errors according to the guest
+    /// ABI's [`crate::os::linux::syscall_conv::SyscallErrorConvention`].
     pub fn set_syscall_return(&mut self, value: u64) -> Result<()> {
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch).ok_or_else(
-            || {
-                anyhow::anyhow!(
-                    "no Linux syscall ABI registered for architecture `{}`",
-                    self.arch.name
-                )
-            },
-        )?;
-        self.write_register_u64(abi.result, value)
+        use crate::os::linux::syscall_conv::{SyscallAbi, SyscallErrorConvention};
+        let abi = SyscallAbi::try_for_arch(&self.arch).ok_or_else(|| {
+            anyhow::anyhow!(
+                "no Linux syscall ABI registered for architecture `{}`",
+                self.arch.name
+            )
+        })?;
+        match abi.error_convention {
+            SyscallErrorConvention::NegativeErrno => self.write_register_u64(abi.result, value),
+            SyscallErrorConvention::MipsA3Flag => {
+                if let Some(errno) =
+                    crate::os::linux::decode_linux_syscall_errno(value, self.arch.pointer_size)
+                {
+                    self.write_register_u64("a3", 1)?;
+                    self.write_register_u64(abi.result, errno as u64)
+                } else {
+                    self.write_register_u64("a3", 0)?;
+                    self.write_register_u64(abi.result, value)
+                }
+            }
+            SyscallErrorConvention::PowerPcCr0So => {
+                let cr0 = self.read_register_u64("cr0").unwrap_or(0);
+                if let Some(errno) =
+                    crate::os::linux::decode_linux_syscall_errno(value, self.arch.pointer_size)
+                {
+                    // `ppc_common.sinc`: setCrBit(cr0, 3, 1) sets bit 0 (0x01).
+                    self.write_register_u64("cr0", cr0 | 0x01)?;
+                    self.write_register_u64(abi.result, errno as u64)
+                } else {
+                    self.write_register_u64("cr0", cr0 & !0x01)?;
+                    self.write_register_u64(abi.result, value)
+                }
+            }
+            SyscallErrorConvention::SparcCarryFlag => {
+                if let Some(errno) =
+                    crate::os::linux::decode_linux_syscall_errno(value, self.arch.pointer_size)
+                {
+                    self.write_register_u64("i_cf", 1)?;
+                    self.write_register_u64(abi.result, errno as u64)
+                } else {
+                    self.write_register_u64("i_cf", 0)?;
+                    self.write_register_u64(abi.result, value)
+                }
+            }
+        }
     }
 
     /// Set the FS segment base, in both places that can be asked for it.
@@ -2464,6 +2501,28 @@ impl Emulator {
         }
     }
 
+    /// Decode whether the guest's current syscall return state represents an
+    /// error under its ABI's [`crate::os::linux::syscall_conv::SyscallErrorConvention`].
+    pub(crate) fn read_syscall_errno(&mut self) -> Option<i64> {
+        use crate::os::linux::syscall_conv::{SyscallAbi, SyscallErrorConvention};
+        let abi = SyscallAbi::try_for_arch(&self.arch)?;
+        let ret = self.read_register_u64(abi.result).ok()?;
+        match abi.error_convention {
+            SyscallErrorConvention::NegativeErrno => {
+                crate::os::linux::decode_linux_syscall_errno(ret, self.arch.pointer_size)
+            }
+            SyscallErrorConvention::MipsA3Flag => {
+                (self.read_register_u64("a3").unwrap_or(0) != 0).then_some(ret as i64)
+            }
+            SyscallErrorConvention::PowerPcCr0So => {
+                (self.read_register_u64("cr0").unwrap_or(0) & 0x01 != 0).then_some(ret as i64)
+            }
+            SyscallErrorConvention::SparcCarryFlag => {
+                (self.read_register_u64("i_cf").unwrap_or(0) != 0).then_some(ret as i64)
+            }
+        }
+    }
+
     pub(crate) fn flush_resumed_blocked_syscall(&mut self) {
         let task_id = self.current_tid;
         let Some(event_id) = self.blocked_syscall_events.remove(&task_id) else {
@@ -2476,9 +2535,7 @@ impl Emulator {
             return;
         };
         let ret = self.read_register_u64(abi.result).ok();
-        let errno = ret.and_then(|value| {
-            crate::os::linux::decode_linux_syscall_errno(value, self.arch.pointer_size)
-        });
+        let errno = self.read_syscall_errno();
         let outcome = match errno {
             Some(err) => crate::observe::CallOutcome::error(
                 ret,

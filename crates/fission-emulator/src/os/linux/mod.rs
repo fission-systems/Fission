@@ -688,9 +688,7 @@ impl OsEnvironment for LinuxEnv {
                         }
                         _ if emu.current_tid == task_id => {
                             let ret = emu.read_register_u64(abi.result).ok();
-                            let outcome = match ret
-                                .and_then(|r| decode_linux_syscall_errno(r, emu.arch.pointer_size))
-                            {
+                            let outcome = match emu.read_syscall_errno() {
                                 Some(errno) => {
                                     crate::observe::CallOutcome::error(ret, Some(errno), None)
                                 }
@@ -708,9 +706,7 @@ impl OsEnvironment for LinuxEnv {
                     },
                     Ok(HleResult::Continue | HleResult::JumpTo(_)) => {
                         let ret = emu.read_register_u64(abi.result).ok();
-                        let outcome = match ret
-                            .and_then(|r| decode_linux_syscall_errno(r, emu.arch.pointer_size))
-                        {
+                        let outcome = match emu.read_syscall_errno() {
                             Some(38) => crate::observe::CallOutcome::unsupported(
                                 ret,
                                 Some(38),

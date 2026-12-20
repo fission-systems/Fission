@@ -68,13 +68,15 @@ const STT_FUNC: u8 = 2;
 const STB_LOCAL: u8 = 0;
 const STB_GLOBAL: u8 = 1;
 const STB_WEAK: u8 = 2;
+const EM_MIPS: u16 = 8;
+const EM_PPC: u16 = 20;
 const EM_PPC64: u16 = 21;
+const EM_S390: u16 = 22;
 const EM_ARM: u16 = 40;
 const EM_RISCV: u16 = 243;
 const EM_LOONGARCH: u16 = 258;
 const EM_386: u16 = 3;
 const EM_X86_64: u16 = 62;
-const EM_PPC: u16 = 20;
 const EM_AARCH64: u16 = 183;
 const R_X86_64_64: u32 = 1;
 const R_X86_64_PC32: u32 = 2;
@@ -471,8 +473,13 @@ impl ElfLoader {
                 header.machine,
                 &mut iat_symbols,
             );
-            let plt_stubs =
-                resolve_elf_plt_stub_imports(bytes, &sections_info, header.machine, &iat_symbols);
+            let plt_stubs = resolve_elf_plt_stub_imports(
+                bytes,
+                &sections_info,
+                header.machine,
+                endian,
+                &iat_symbols,
+            );
             functions_info.extend(link_plt_stubs_to_local_definitions(
                 plt_stubs,
                 &functions_info,
@@ -824,8 +831,13 @@ impl ElfLoader {
                 header.machine,
                 &mut iat_symbols,
             );
-            let plt_stubs =
-                resolve_elf_plt_stub_imports(bytes, &sections_info, header.machine, &iat_symbols);
+            let plt_stubs = resolve_elf_plt_stub_imports(
+                bytes,
+                &sections_info,
+                header.machine,
+                endian,
+                &iat_symbols,
+            );
             functions_info.extend(link_plt_stubs_to_local_definitions(
                 plt_stubs,
                 &functions_info,
@@ -1636,12 +1648,13 @@ fn decode_plt_stub_got_slot(stub_addr: u64, stub_bytes: &[u8], rip_relative: boo
 /// `close`, `pause` all called through `.plt.sec` stubs, none resolved to a
 /// name; every one of the 106 dynamic imports fell back to `sub_<addr>`.
 ///
-/// Decoded for x86, x86-64, AArch64, ARM, RISC-V and LoongArch (`plt.rs`); other machines'
+/// Decoded for x86, x86-64, AArch64, ARM/Thumb-2, RISC-V, LoongArch, MIPS and s390x (`plt.rs`); other machines'
 /// PLT encodings are not decoded and keep their unnamed stubs.
 fn resolve_elf_plt_stub_imports(
     full_data: &[u8],
     sections: &[SectionInfo],
     machine: u16,
+    endian: Endian,
     iat_symbols: &HashMap<u64, String>,
 ) -> Vec<FunctionInfo> {
     let mut out = Vec::new();
@@ -1658,7 +1671,13 @@ fn resolve_elf_plt_stub_imports(
         let Some(section_bytes) = full_data.get(start..end) else {
             continue;
         };
-        for entry in plt::decode_entries(machine, section.virtual_address, section_bytes, got_plt) {
+        for entry in plt::decode_entries(
+            machine,
+            section.virtual_address,
+            section_bytes,
+            got_plt,
+            endian,
+        ) {
             let Some(name) = iat_symbols.get(&entry.got_slot) else {
                 continue;
             };

@@ -5,5 +5,6 @@
     <description>IBM z/Architecture (s390x) 64-bit</description>
     <compiler name="default" spec="s390x.cspec" id="default"/>
     <external_name tool="gnu" name="s390:64-bit"/>
+    <external_name tool="DWARF.register.mapping.file" name="s390x.dwarf"/>
   </language>
 </language_definitions>
