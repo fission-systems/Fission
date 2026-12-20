@@ -209,28 +209,34 @@ def plan(entries: list[dict], costs: dict, shards: int, build: str | None = None
     if build:
         return [{"id": build, "arch": arch_of(entries, build), "estimate_s": 0.0,
                  "pieces": [{"build": build, "part": 1, "parts": 1}]}]
-    names = builds(entries)
     by_arch: dict[str, list[dict]] = {}
-    for piece in pieces(names, costs, shards):
+    for piece in pieces(builds(entries), costs, shards):
         by_arch.setdefault(arch_of(entries, piece["build"]), []).append(piece)
-    count = {a: 1 for a in by_arch}
-    work = {a: sum(p["estimate_s"] for p in ps) for a, ps in by_arch.items()}
-    while sum(count.values()) < shards:
-        open_archs = [a for a in by_arch if count[a] < len(by_arch[a])]
-        if not open_archs:
-            break
-        worst = max(open_archs, key=lambda a: (work[a] / count[a], a))
-        count[worst] += 1
-    out = []
-    for arch in sorted(by_arch):
-        for i, group in enumerate(pack(by_arch[arch], count[arch]), 1):
-            if not group:
-                continue
-            out.append({"id": f"{arch}-{i:02d}", "arch": arch,
-                        "estimate_s": round(SETUP_S + sum(p["estimate_s"] for p in group), 1),
-                        "pieces": [{k: p[k] for k in ("build", "part", "parts")} for p in group]})
+    count = shard_counts(by_arch, shards)
+    out = [_shard(arch, i, group)
+           for arch in sorted(by_arch)
+           for i, group in enumerate(pack(by_arch[arch], count[arch]), 1) if group]
     out.sort(key=lambda s: (-s["estimate_s"], s["id"]))
     return out
+
+
+def shard_counts(by_arch: dict[str, list[dict]], shards: int) -> dict[str, int]:
+    """Shards per architecture: one each, then one at a time to the one whose
+    shards would run longest, while it has more pieces than shards."""
+    count = {a: 1 for a in by_arch}
+    work = {a: sum(p["estimate_s"] for p in ps) for a, ps in by_arch.items()}
+    open_archs = [a for a in by_arch if count[a] < len(by_arch[a])]
+    while open_archs and sum(count.values()) < shards:
+        worst = max(open_archs, key=lambda a: (work[a] / count[a], a))
+        count[worst] += 1
+        open_archs = [a for a in by_arch if count[a] < len(by_arch[a])]
+    return count
+
+
+def _shard(arch: str, i: int, group: list[dict]) -> dict:
+    return {"id": f"{arch}-{i:02d}", "arch": arch,
+            "estimate_s": round(SETUP_S + sum(p["estimate_s"] for p in group), 1),
+            "pieces": [{k: p[k] for k in ("build", "part", "parts")} for p in group]}
 
 
 def binary_cost(cost: dict, project: str, binary: str, functions: int) -> float:
@@ -264,31 +270,28 @@ def costs_from_runs(runs: list[Path], heavy_s: float = None) -> dict:
     heavy_s = HEAVY_S if heavy_s is None else heavy_s
     wall: dict[str, dict[tuple[str, str], tuple[float, int]]] = {}
     score: dict[str, float] = {}
-    for run in runs:
-        for meta_path in sorted(run.glob("*/meta.json")):
-            build = meta_path.parent.name
-            meta = json.loads(meta_path.read_text())
-            # A merged run has one session per shard: their scoring adds up.
-            score[build] = max(score.get(build, 0.0), sum(s["score_wall_s"] for s in meta["sessions"]))
-            for line in (meta_path.parent / "timing.jsonl").read_text().splitlines():
-                if not line.strip():
-                    continue
-                t = json.loads(line)
-                key = (t["project"], t["binary"])
-                old = wall.setdefault(build, {}).get(key, (0.0, 0))
-                wall[build][key] = (max(old[0], t["wall_s"]), t["functions"])
-    out = {}
-    for build, bins in sorted(wall.items()):
-        light = [(w, f) for w, f in bins.values() if w < heavy_s]
-        out[build] = {
-            "binary_s": round(sum(w for w, _ in bins.values()), 1),
-            "binaries": len(bins),
-            "max_s": round(max(w for w, _ in bins.values()), 1),
-            "score_s": round(score[build], 1),
-            "per_function_s": round(sum(w for w, _ in light) / max(1, sum(f for _, f in light)), 4),
-            "heavy": {f"{p}/{b}": round(w, 1) for (p, b), (w, _) in sorted(bins.items()) if w >= heavy_s},
-        }
-    return out
+    for meta_path in (m for run in runs for m in sorted(run.glob("*/meta.json"))):
+        build = meta_path.parent.name
+        meta = json.loads(meta_path.read_text())
+        # A merged run has one session per shard: their scoring adds up.
+        score[build] = max(score.get(build, 0.0), sum(s["score_wall_s"] for s in meta["sessions"]))
+        bins = wall.setdefault(build, {})
+        for t in map(json.loads, _jsonl(meta_path.parent / "timing.jsonl")):
+            key = (t["project"], t["binary"])
+            bins[key] = (max(bins.get(key, (0.0, 0))[0], t["wall_s"]), t["functions"])
+    return {build: _build_costs(bins, score[build], heavy_s) for build, bins in sorted(wall.items())}
+
+
+def _build_costs(bins: dict[tuple[str, str], tuple[float, int]], score_s: float, heavy_s: float) -> dict:
+    light = [(w, f) for w, f in bins.values() if w < heavy_s]
+    return {
+        "binary_s": round(sum(w for w, _ in bins.values()), 1),
+        "binaries": len(bins),
+        "max_s": round(max(w for w, _ in bins.values()), 1),
+        "score_s": round(score_s, 1),
+        "per_function_s": round(sum(w for w, _ in light) / max(1, sum(f for _, f in light)), 4),
+        "heavy": {f"{p}/{b}": round(w, 1) for (p, b), (w, _) in sorted(bins.items()) if w >= heavy_s},
+    }
 
 
 # --- one shard's corpus view ------------------------------------------------
@@ -396,34 +399,51 @@ def _jsonl(path: Path) -> list[str]:
     return [line for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
 
 
-def merge_build(shards: list[tuple[dict, Path]]) -> tuple[dict | None, str]:
-    """(merged run, "") for one build's shards, or (None, why not)."""
+def _plan_problem(shards: list[tuple[dict, Path]]) -> str:
+    """Why one build's shards are not the parts of one plan, or ""."""
     first = shards[0][0]
     parts = first["parts"]
-    for s, _ in shards:
-        if (s["parts"], s["only"], s["build_corpus_id"]) != (parts, first["only"], first["build_corpus_id"]):
-            return None, "its shards were planned differently"
+    planned = (parts, first["only"], first["build_corpus_id"])
+    if any((s["parts"], s["only"], s["build_corpus_id"]) != planned for s, _ in shards):
+        return "its shards were planned differently"
     have = sorted(s["part"] for s, _ in shards)
+    missing = sorted(set(range(1, parts + 1)) - set(have))
+    if missing:
+        return f"shard(s) {', '.join(map(str, missing))} of {parts} missing"
     if have != list(range(1, parts + 1)):
-        missing = sorted(set(range(1, parts + 1)) - set(have))
-        return None, (f"shard(s) {', '.join(map(str, missing))} of {parts} missing" if missing
-                      else f"a shard reported twice ({have})")
+        return f"a shard reported twice ({have})"
+    return ""
+
+
+def _part_problem(shard: dict, d: Path) -> str:
+    """Why one piece's run is not the run of what it staged, or ""."""
+    where = f"shard {shard['part']} of {shard['parts']}"
+    if not (d / "meta.json").exists() or not (d / "rows.jsonl").exists():
+        return f"{where} has no results"
+    if json.loads((d / "meta.json").read_text())["corpus_id"] != corpus_id(
+            [text for _, _, text in shard["corpus_lines"]]):
+        return (f"{where}: sweep run's function set is not the staged one "
+                "(corpus_line no longer matches freshbench's corpus_id)")
+    return ""
+
+
+def merge_build(shards: list[tuple[dict, Path]]) -> tuple[dict | None, str]:
+    """(merged run, "") for one build's shards, or (None, why not)."""
+    why = _plan_problem(shards)
+    if why:
+        return None, why
+    first = shards[0][0]
     shards = sorted(shards, key=lambda sd: sd[0]["part"])
-    metas, lines, rows, timing = [], [], [], []
-    for s, d in shards:
-        if not (d / "meta.json").exists() or not (d / "rows.jsonl").exists():
-            return None, f"shard {s['part']} of {parts} has no results"
-        meta = json.loads((d / "meta.json").read_text())
-        if meta["corpus_id"] != corpus_id([text for _, _, text in s["corpus_lines"]]):
-            return None, (f"shard {s['part']} of {parts}: sweep run's function set is not the staged one "
-                          "(corpus_line no longer matches freshbench's corpus_id)")
-        metas.append(meta)
-        lines += s["corpus_lines"]
-        rows += _jsonl(d / "rows.jsonl")
-        timing += _jsonl(d / "timing.jsonl")
-    for field in SAME_META:
-        if any(m.get(field) != metas[0].get(field) for m in metas):
-            return None, f"its shards differ in {field}"
+    why = next((w for w in (_part_problem(s, d) for s, d in shards) if w), "")
+    if why:
+        return None, why
+    metas = [json.loads((d / "meta.json").read_text()) for _, d in shards]
+    lines = [line for s, _ in shards for line in s["corpus_lines"]]
+    rows = [line for _, d in shards for line in _jsonl(d / "rows.jsonl")]
+    timing = [line for _, d in shards for line in _jsonl(d / "timing.jsonl")]
+    differing = next((f for f in SAME_META if any(m.get(f) != metas[0].get(f) for m in metas)), None)
+    if differing:
+        return None, f"its shards differ in {differing}"
     lines.sort(key=lambda entry: (entry[0], entry[1]))
     if corpus_id([text for _, _, text in lines]) != first["build_corpus_id"]:
         return None, "its shards do not add up to the build's function set"
@@ -583,22 +603,35 @@ def restore_score_cache(runs: list[int], builds_wanted: list[str], dest: Path, d
     for run in runs:
         if all(b in got for b in builds_wanted):
             break
-        with tempfile.TemporaryDirectory() as tmp:
-            if download(run, score_cache_name(), Path(tmp)):
-                for f in sorted(Path(tmp).glob("*.jsonl")):
-                    if f.stem in builds_wanted and f.stem not in got:
-                        shutil.copy2(f, dest / f.name)
-                        got[f.stem] = run
-    for build in builds_wanted:
-        if build in got:
-            continue
-        for run in runs:
-            with tempfile.TemporaryDirectory() as tmp:
-                if download(run, score_cache_name(build), Path(tmp)) and (Path(tmp) / "score-cache.jsonl").exists():
-                    shutil.copy2(Path(tmp) / "score-cache.jsonl", dest / f"{build}.jsonl")
-                    got[build] = run
-                    break
+        for build in _restore_combined(run, [b for b in builds_wanted if b not in got], dest, download):
+            got[build] = run
+    for build in (b for b in builds_wanted if b not in got):
+        run = next((r for r in runs if _restore_legacy(r, build, dest, download)), None)
+        if run is not None:
+            got[build] = run
     return got
+
+
+def _restore_combined(run: int, builds_wanted: list[str], dest: Path, download) -> list[str]:
+    """The builds of `builds_wanted` that `run`'s one-artifact cache held,
+    copied into `dest`."""
+    with tempfile.TemporaryDirectory() as tmp:
+        if not download(run, score_cache_name(), Path(tmp)):
+            return []
+        found = [f for f in sorted(Path(tmp).glob("*.jsonl")) if f.stem in builds_wanted]
+        for f in found:
+            shutil.copy2(f, dest / f.name)
+        return [f.stem for f in found]
+
+
+def _restore_legacy(run: int, build: str, dest: Path, download) -> bool:
+    """Whether `run` had `build`'s per-build cache, copied into `dest`."""
+    with tempfile.TemporaryDirectory() as tmp:
+        cache = Path(tmp) / "score-cache.jsonl"
+        if not (download(run, score_cache_name(build), Path(tmp)) and cache.exists()):
+            return False
+        shutil.copy2(cache, dest / f"{build}.jsonl")
+        return True
 
 
 def merge_score_caches(parts_dir: Path, base: Path | None, out: Path) -> dict[str, int]:
@@ -613,13 +646,8 @@ def merge_score_caches(parts_dir: Path, base: Path | None, out: Path) -> dict[st
     counts = {}
     for build in sorted(names):
         sources = ([base / f"{build}.jsonl"] if base else []) + sorted(parts_dir.rglob(f"{build}.jsonl"))
-        seen: set[str] = set()
-        kept: list[str] = []
-        for src in sources:
-            for line in _jsonl(src):
-                if line not in seen:
-                    seen.add(line)
-                    kept.append(line)
+        # First occurrence kept, in order: a dict keeps insertion order.
+        kept = list(dict.fromkeys(line for src in sources for line in _jsonl(src)))
         (out / f"{build}.jsonl").write_text("".join(line + "\n" for line in kept))
         counts[build] = len(kept)
     return counts
@@ -675,64 +703,79 @@ def report(args) -> int:
     reports = {name: run_json(args.freshbench, "sweep", "report", str(path)) for name, path in runs.items()}
     missing = [b for b in expected if b not in runs]
     args.out.mkdir(parents=True, exist_ok=True)
-    text = "### FreshBench M1 sweep\n\n" + table(reports)
-    if missing:
-        text += f"\n**Missing builds:** {', '.join(missing)}\n"
-        for build in missing:
-            if build in problems:
-                text += f"- {build}: {problems[build]}\n"
-    diffs = {}
-    if args.baseline and args.baseline.is_dir():
-        for name, path in runs.items():
-            base = args.baseline / name
-            if (base / "meta.json").exists():
-                try:
-                    diffs[name] = run_json(args.freshbench, "sweep", "diff", str(base), str(path))
-                except subprocess.CalledProcessError as err:
-                    # Different scorer: no comparison, said so instead.
-                    diffs[name] = {"error": (err.stderr or "").strip()[:500]}
-        changed = {n: d for n, d in diffs.items() if "error" not in d}
-        if changed:
-            text += ("\n### Against the last passing main sweep\n\n"
-                     "| build | changed outputs | perfect gained | perfect lost | distance delta |\n"
-                     "|---|---:|---:|---:|---:|\n")
-            for name, d in sorted(changed.items()):
-                text += (f"| {name} | {d['changed_outputs']} | {d['perfect_gained']} | {d['perfect_lost']} | "
-                         f"{d['distance_delta']:+g} |\n")
-        refused = sorted(n for n, d in diffs.items() if "error" in d)
-        if refused:
-            text += f"\nNot compared (different scorer or function set): {', '.join(refused)}\n"
-        lost = {n: d["lost_output"] for n, d in changed.items() if d["lost_output"]}
-        if lost:
-            text += "\n**Rows that had output on the baseline and lost it:** " + ", ".join(
-                f"{n} ({count})" for n, count in sorted(lost.items())) + "\n"
-    else:
-        text += "\nNo baseline sweep to compare with.\n"
-    lost_total = sum(d.get("lost_output", 0) for d in diffs.values() if "error" not in d)
-    lost_builds = sorted(n for n, d in diffs.items() if "error" not in d and d.get("lost_output"))
-    baseline_commit = ""
-    for name in lost_builds:
-        meta = args.baseline / name / "meta.json"
-        if meta.exists():
-            baseline_commit = json.loads(meta.read_text()).get("git", {}).get("commit", "")
-            break
-    if os.environ.get("GITHUB_OUTPUT"):
-        # For the nightly's bisect: which build lost rows, and since when.
-        with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-            out.write(f"lost={lost_total}\nlost_build={lost_builds[0] if lost_builds else ''}\n"
-                      f"baseline_commit={baseline_commit}\n")
+    has_baseline = bool(args.baseline and args.baseline.is_dir())
+    diffs = _diffs(args.freshbench, args.baseline, runs) if has_baseline else {}
+    text = ("### FreshBench M1 sweep\n\n" + table(reports) + _missing_text(missing, problems)
+            + (_diff_text(diffs) if has_baseline else "\nNo baseline sweep to compare with.\n"))
+    compared = {n: d for n, d in diffs.items() if "error" not in d}
+    lost_total = sum(d.get("lost_output", 0) for d in compared.values())
+    lost_builds = sorted(n for n, d in compared.items() if d.get("lost_output"))
+    # For the nightly's bisect: which build lost rows, and since when.
+    _append(os.environ.get("GITHUB_OUTPUT"), f"lost={lost_total}\nlost_build={lost_builds[0] if lost_builds else ''}\n"
+            f"baseline_commit={_baseline_commit(args.baseline, lost_builds)}\n")
     (args.out / "summary.json").write_text(json.dumps({"reports": reports, "diffs": diffs, "missing": missing,
                                                        "incomplete": problems, "lost_output": lost_total},
                                                       indent=2) + "\n")
     (args.out / "summary.md").write_text(text)
     print(text)
-    if os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
-            out.write(text)
+    _append(os.environ.get("GITHUB_STEP_SUMMARY"), text)
     # Blocking: a missing or incomplete build, or a row that had output on the
     # last passing main sweep and has none now. Score deltas are reported,
     # never blocking.
     return 1 if missing or lost_total else 0
+
+
+def _append(path: str | None, text: str) -> None:
+    if path:
+        with open(path, "a") as out:
+            out.write(text)
+
+
+def _missing_text(missing: list[str], problems: dict[str, str]) -> str:
+    if not missing:
+        return ""
+    return (f"\n**Missing builds:** {', '.join(missing)}\n"
+            + "".join(f"- {b}: {problems[b]}\n" for b in missing if b in problems))
+
+
+def _diffs(freshbench: Path, baseline: Path, runs: dict[str, Path]) -> dict[str, dict]:
+    """`sweep diff` of each build against the baseline's, where it has one."""
+    diffs = {}
+    for name, path in runs.items():
+        if not (baseline / name / "meta.json").exists():
+            continue
+        try:
+            diffs[name] = run_json(freshbench, "sweep", "diff", str(baseline / name), str(path))
+        except subprocess.CalledProcessError as err:
+            # Different scorer: no comparison, said so instead.
+            diffs[name] = {"error": (err.stderr or "").strip()[:500]}
+    return diffs
+
+
+def _diff_text(diffs: dict[str, dict]) -> str:
+    changed = {n: d for n, d in sorted(diffs.items()) if "error" not in d}
+    text = ""
+    if changed:
+        text += ("\n### Against the last passing main sweep\n\n"
+                 "| build | changed outputs | perfect gained | perfect lost | distance delta |\n"
+                 "|---|---:|---:|---:|---:|\n")
+        text += "".join(f"| {n} | {d['changed_outputs']} | {d['perfect_gained']} | {d['perfect_lost']} | "
+                        f"{d['distance_delta']:+g} |\n" for n, d in changed.items())
+    refused = sorted(n for n, d in diffs.items() if "error" in d)
+    if refused:
+        text += f"\nNot compared (different scorer or function set): {', '.join(refused)}\n"
+    lost = {n: d["lost_output"] for n, d in changed.items() if d["lost_output"]}
+    if lost:
+        text += "\n**Rows that had output on the baseline and lost it:** " + ", ".join(
+            f"{n} ({count})" for n, count in sorted(lost.items())) + "\n"
+    return text
+
+
+def _baseline_commit(baseline: Path | None, lost_builds: list[str]) -> str:
+    """The commit the baseline sweep measured, read from a build that lost rows."""
+    metas = (baseline / name / "meta.json" for name in lost_builds) if baseline else ()
+    meta = next((m for m in metas if m.exists()), None)
+    return json.loads(meta.read_text()).get("git", {}).get("commit", "") if meta else ""
 
 
 def fetch_or_annotate(files: list[dict], data: Path) -> None:
@@ -759,7 +802,7 @@ def _json_documents(text: str) -> list[dict]:
     return docs
 
 
-def main() -> int:
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--data", type=Path, default=Path(os.environ.get("RUNNER_TEMP", ".")) / "freshbench-store",
                         help="where corpus files are downloaded and checked (<data>/m1/...)")
@@ -810,61 +853,92 @@ def main() -> int:
     rep.add_argument("--parts", type=Path, help="shard runs to merge into --input first")
     rep.add_argument("--baseline", type=Path)
     rep.add_argument("--out", type=Path, required=True)
-    args = parser.parse_args()
+    return parser
 
-    if args.command == "plan":
-        print(json.dumps(plan(corpus.manifest(args.data), load_costs(), args.shards, args.build)))
-        return 0
-    if args.command == "archs":
-        print(json.dumps(archs(corpus.manifest(args.data), args.build)))
-        return 0
-    if args.command == "fetch-sources":
-        files = source_files(corpus.manifest(args.data), args.arch, args.build, args.only)
-        if not files:
-            raise SystemExit(f"no sources for {args.arch} (build {args.build!r}, only {args.only!r})")
-        fetch_or_annotate(files, args.data)
-        print(f"{args.arch}: {len(files)} source files, {sum(f['size'] for f in files) / 1e6:.0f} MB", flush=True)
-        return 0
-    if args.command == "run-shard":
-        failed = run_shard(corpus.manifest(args.data), json.loads(args.pieces), args.data, args.view, args.out,
-                           args.freshbench, args.cli, args.repo, args.score_base, args.only)
-        if failed:
-            raise SystemExit(f"pieces failed: {', '.join(failed)}")
-        return 0
-    if args.command == "merge":
-        problems = merge(args.parts, args.out)
-        for build, why in problems.items():
-            print(f"{build}: not merged: {why}", file=sys.stderr)
-        return 1 if problems else 0
-    if args.command == "restore-score-cache":
-        runs = score_cache_runs([r for b in args.branch for r in _gh_runs(args.repository, b)], args.branch,
-                                args.exclude)
-        wanted = args.build or builds(corpus.manifest(args.data))
-        got = restore_score_cache(runs, wanted, args.dest,
-                                  lambda run, name, dest: _gh_download(args.repository, run, name, dest))
-        for build in wanted:
-            print(f"Score cache of {build}: " + (f"restored from run {got[build]}." if build in got
-                  else f"none on {', '.join(args.branch)}; every row is scored."))
-        return 0
-    if args.command == "merge-score-caches":
-        counts = merge_score_caches(args.parts, args.base, args.out)
-        print(f"Score caches: {len(counts)} builds, {sum(counts.values())} scores.")
-        return 0
-    if args.command == "score-cache-runs":
-        runs = [r for doc in _json_documents(sys.stdin.read()) for r in doc["workflow_runs"]]
-        for run in score_cache_runs(runs, args.branch, args.exclude):
-            print(run)
-        return 0
-    if args.command == "smoke":
-        problems = smoke(run_json(args.freshbench, "sweep", "report", str(args.run)))
-        if problems:
-            raise SystemExit("smoke run did not exercise every sweep stage: " + "; ".join(problems))
-        print("smoke: every stage produced data")
-        return 0
-    if args.command == "costs":
-        print(json.dumps({"note": args.note, "builds": costs_from_runs(args.runs)}, indent=1, sort_keys=True))
-        return 0
-    return report(args)
+
+def _cmd_plan(args) -> int:
+    print(json.dumps(plan(corpus.manifest(args.data), load_costs(), args.shards, args.build)))
+    return 0
+
+
+def _cmd_archs(args) -> int:
+    print(json.dumps(archs(corpus.manifest(args.data), args.build)))
+    return 0
+
+
+def _cmd_fetch_sources(args) -> int:
+    files = source_files(corpus.manifest(args.data), args.arch, args.build, args.only)
+    if not files:
+        raise SystemExit(f"no sources for {args.arch} (build {args.build!r}, only {args.only!r})")
+    fetch_or_annotate(files, args.data)
+    print(f"{args.arch}: {len(files)} source files, {sum(f['size'] for f in files) / 1e6:.0f} MB", flush=True)
+    return 0
+
+
+def _cmd_run_shard(args) -> int:
+    failed = run_shard(corpus.manifest(args.data), json.loads(args.pieces), args.data, args.view, args.out,
+                       args.freshbench, args.cli, args.repo, args.score_base, args.only)
+    if failed:
+        raise SystemExit(f"pieces failed: {', '.join(failed)}")
+    return 0
+
+
+def _cmd_merge(args) -> int:
+    problems = merge(args.parts, args.out)
+    for build, why in problems.items():
+        print(f"{build}: not merged: {why}", file=sys.stderr)
+    return 1 if problems else 0
+
+
+def _cmd_restore_score_cache(args) -> int:
+    runs = score_cache_runs([r for b in args.branch for r in _gh_runs(args.repository, b)], args.branch,
+                            args.exclude)
+    wanted = args.build or builds(corpus.manifest(args.data))
+    got = restore_score_cache(runs, wanted, args.dest,
+                              lambda run, name, dest: _gh_download(args.repository, run, name, dest))
+    for build in wanted:
+        print(f"Score cache of {build}: " + (f"restored from run {got[build]}." if build in got
+              else f"none on {', '.join(args.branch)}; every row is scored."))
+    return 0
+
+
+def _cmd_merge_score_caches(args) -> int:
+    counts = merge_score_caches(args.parts, args.base, args.out)
+    print(f"Score caches: {len(counts)} builds, {sum(counts.values())} scores.")
+    return 0
+
+
+def _cmd_score_cache_runs(args) -> int:
+    runs = [r for doc in _json_documents(sys.stdin.read()) for r in doc["workflow_runs"]]
+    for run in score_cache_runs(runs, args.branch, args.exclude):
+        print(run)
+    return 0
+
+
+def _cmd_smoke(args) -> int:
+    problems = smoke(run_json(args.freshbench, "sweep", "report", str(args.run)))
+    if problems:
+        raise SystemExit("smoke run did not exercise every sweep stage: " + "; ".join(problems))
+    print("smoke: every stage produced data")
+    return 0
+
+
+def _cmd_costs(args) -> int:
+    print(json.dumps({"note": args.note, "builds": costs_from_runs(args.runs)}, indent=1, sort_keys=True))
+    return 0
+
+
+COMMANDS = {
+    "plan": _cmd_plan, "archs": _cmd_archs, "fetch-sources": _cmd_fetch_sources, "run-shard": _cmd_run_shard,
+    "merge": _cmd_merge, "restore-score-cache": _cmd_restore_score_cache,
+    "merge-score-caches": _cmd_merge_score_caches, "score-cache-runs": _cmd_score_cache_runs,
+    "smoke": _cmd_smoke, "costs": _cmd_costs, "report": report,
+}
+
+
+def main() -> int:
+    args = _parser().parse_args()
+    return COMMANDS[args.command](args)
 
 
 if __name__ == "__main__":
