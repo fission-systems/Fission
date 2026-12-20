@@ -1,6 +1,7 @@
 """Contract tests for cargo xtask formal. No Lean installation required."""
 
 import contextlib
+import csv
 import io
 import json
 import os
@@ -50,6 +51,22 @@ class Interface(unittest.TestCase):
             with patch("formal.check.check", side_effect=error):
                 code, text = self.invoke("prove", "--replay", "--json")
                 self.assertEqual((code, json.loads(text)["status"]), expected)
+
+    def test_bad_csv_is_invalid_input(self):
+        with patch("formal.check.check", side_effect=csv.Error("field too large")):
+            code, text = self.invoke("audit", "--json")
+            self.assertEqual((code, json.loads(text)["status"]), (2, "invalid"))
+
+    def test_empty_suite_is_incomplete(self):
+        record = dict(status="passed", metrics=dict(registered=1, proven=1))
+        with patch("formal.check.check", return_value=(record, 0)), patch(
+                "formal.evidence.capture", return_value="Ran 0 tests in 0s\nOK"):
+            code, text = self.invoke("audit", "--json")
+            self.assertEqual((code, json.loads(text)["status"]), (4, "incomplete"))
+        with patch("formal.check.check", return_value=(record, 0)), patch(
+                "formal.Path.glob", return_value=[]):
+            code, text = self.invoke("prove", "--replay", "--json")
+            self.assertEqual((code, json.loads(text)["status"]), (4, "incomplete"))
 
     def test_no_empty_success_or_stale_promotion(self):
         for count, state in ((0, "passed"), (1, "stale")):

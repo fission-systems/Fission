@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 from catalog import HERE, PREFIX, fingerprint, load, ordered, read, require, scalar
-from evidence import conformance, inputs, inspect, review
+from evidence import conformance, inputs, inspect, retry, review
 
 LOCK = HERE / "review.json"
 CRITERIA = ("registered", "specified", "proven", "conformance_tested",
@@ -95,9 +95,34 @@ def level_changes(old, results):
 
 
 def check_rerun(previous, history, attempt):
-    if previous["status"] not in ("passed", "not_run"):
-        require(history.get(fingerprint(previous)) == previous, "deleted failure")
-        require(attempt["status"] != "not_run", "missing rerun after failure")
+    if previous["status"] in ("passed", "not_run"):
+        require(not (history and previous.get("stale")), "stale pass cannot retire a failure")
+        return
+    key = fingerprint(previous)
+    require(history.get(key) == previous, "deleted failure")
+    require(attempt["status"] != "not_run", "missing rerun after failure")
+    require(attempt.get("rerun_of") == key, "use --retry-output for a fresh rerun")
+    require(not attempt["stale"], "stale rerun")
+    check_population(previous["report"], attempt["report"])
+
+
+def check_population(previous, current):
+    for key in ("seed", "wire_sha256", "semantics_version"):
+        if key in previous:
+            require(current.get(key) == previous[key], f"rerun changed {key}")
+
+
+def current_attempt(args, targets, meta, lean):
+    base = read(args.base) if args.base else None
+    rerun = None
+    if getattr(args, "retry_output", None):
+        require(base is not None, "retry requires a trusted base")
+        validate_base(base)
+        rerun = retry(args, base["conformance"])
+    attempt = conformance(args, targets, meta, lean)
+    if rerun:
+        attempt["rerun_of"] = rerun
+    return base, attempt
 
 
 def compare_base(base, results, attempt):
@@ -140,10 +165,10 @@ def check(args):
     if args.candidate:
         return write_candidate(args, meta, current)
     expected = read(LOCK)
-    attempt = conformance(args, targets, meta, lean)
+    base, attempt = current_attempt(args, targets, meta, lean)
     results = classify(targets, expected, current, attempt)
     metrics, missing = coverage(results)
-    delta, history = compare_base(read(args.base) if args.base else None, results, attempt)
+    delta, history = compare_base(base, results, attempt)
     require(meta == inputs(args.timeout) and expected == read(LOCK), "inputs changed during audit")
     status = audit_status(attempt, results, delta)
     report = dict(schema_version=1, status=status, **meta, lean=lean,
@@ -158,13 +183,15 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="emit the full report")
     parser.add_argument("--timeout", type=int, default=300, help="seconds per subprocess")
-    parser.add_argument("--evidence", type=Path, help="FVI-05 output directory")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--retry-output", type=Path, help="rerun a failed base into a new directory")
+    mode.add_argument("--evidence", type=Path, help="FVI-05 output directory")
     parser.add_argument("--base", type=Path, help="prior full registry report")
     parser.add_argument("--candidate", type=Path, help="write review proposal only (exit 1)")
     args = parser.parse_args()
     if args.timeout <= 0:
         parser.error("use a positive timeout")
-    if args.candidate and any((args.evidence, args.base)):
+    if args.candidate and any((args.evidence, args.base, args.retry_output)):
         parser.error("use a positive timeout and generate review candidates separately")
     return args
 

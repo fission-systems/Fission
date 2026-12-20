@@ -125,6 +125,11 @@ not yet required by branch protection or by the release publish job.
   kernel identities, and the logs and `timing.tsv` for latency and exits.
   The Actions manual trigger accepts `candidate` (against `origin/main`)
   or `nightly`.
+* Release preparation changes hashed workspace versions. The trusted bump
+  script carries forward only the scalar source digest of an already current
+  review across its version edits. A stale input stays stale. The tag gate
+  rejects any other change to the review file. Every release observation
+  still reruns the audit and the scalar comparison on the new revision.
 * Release tags use the SHA and tag from the release gates. A second clean
   checkout repeats scalar conformance and model reporting. Both the report
   and observations must match byte for byte. The job checks the package

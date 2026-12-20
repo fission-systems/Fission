@@ -362,7 +362,11 @@ fn classify_keeps_the_outcomes_apart() {
         reason(classify(Some(1), "error: nanoda exited with 1\n")),
         Rejection::KernelRejected("nanoda".into())
     );
-    assert!(matches!(classify(None, ""), Verdict::Rejected { .. }));
+    for exit in [None, Some(2), Some(126), Some(139)] {
+        for output in ["", "error: build failed", "Illegal axiom detected: 'x'"] {
+            assert!(matches!(classify(exit, output), Verdict::CheckerError(_)));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
