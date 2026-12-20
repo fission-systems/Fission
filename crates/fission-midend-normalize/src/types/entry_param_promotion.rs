@@ -737,7 +737,10 @@ fn stmt_has_complex_var_use(stmt: &PreHirStmt, target: &str) -> bool {
 struct IndependentFloatParamGroup {
     end: u64,
     bits: u32,
-    names: BTreeSet<String>,
+    /// Smallest bank position of any member; orders the formals.
+    bank_index: usize,
+    /// Every aliased register read, with its own scalar width.
+    names: BTreeSet<(String, u32)>,
 }
 
 /// Promote entry reads of scalar float registers in an independent-bank ABI.
@@ -748,6 +751,15 @@ struct IndependentFloatParamGroup {
 /// and append them after any already-recovered formals. Overlapping scalar
 /// aliases of one register (for example ARM `s0`/`d0` or AArch64 `s0`/`d0`)
 /// collapse into one group.
+///
+/// Groups are found by byte-range overlap, but formals are ordered by each
+/// group's bank position: a big-endian register file lays the bank out at
+/// decreasing addresses, so ascending offset would reverse the arguments.
+///
+/// Aliases share bytes, not values: `s0` is the low 32 bits of `d0`, not the
+/// double converted to float. The formal takes the group's widest width and
+/// only reads of that width are renamed to it; a narrower alias read stays a
+/// register read rather than being rewritten to a value of the wrong type.
 fn promote_independent_float_param_registers(func: &mut PreHirFunction) -> usize {
     if func.float_param_offsets.is_empty() || func.float_shares_int_slots {
         return 0;
@@ -788,7 +800,12 @@ fn promote_independent_float_param_registers(func: &mut PreHirFunction) -> usize
         if !scalar_width_matches {
             continue;
         }
-        carriers.push((carrier.offset, carrier.bits, name.to_string()));
+        carriers.push((
+            carrier.offset,
+            carrier.bits,
+            carrier.bank_index,
+            name.to_string(),
+        ));
     }
     if carriers.is_empty() {
         return 0;
@@ -797,10 +814,10 @@ fn promote_independent_float_param_registers(func: &mut PreHirFunction) -> usize
         lhs.0
             .cmp(&rhs.0)
             .then_with(|| rhs.1.cmp(&lhs.1))
-            .then_with(|| lhs.2.cmp(&rhs.2))
+            .then_with(|| lhs.3.cmp(&rhs.3))
     });
     let mut groups: Vec<IndependentFloatParamGroup> = Vec::new();
-    for (offset, bits, name) in carriers {
+    for (offset, bits, bank_index, name) in carriers {
         let Some(end) = offset.checked_add(u64::from(bits / 8)) else {
             continue;
         };
@@ -809,13 +826,20 @@ fn promote_independent_float_param_registers(func: &mut PreHirFunction) -> usize
         {
             last.end = last.end.max(end);
             last.bits = last.bits.max(bits);
-            last.names.insert(name);
+            last.bank_index = last.bank_index.min(bank_index);
+            last.names.insert((name, bits));
             continue;
         }
         let mut names = BTreeSet::new();
-        names.insert(name);
-        groups.push(IndependentFloatParamGroup { end, bits, names });
+        names.insert((name, bits));
+        groups.push(IndependentFloatParamGroup {
+            end,
+            bits,
+            bank_index,
+            names,
+        });
     }
+    groups.sort_by_key(|group| group.bank_index);
 
     let mut slot = next_formal_param_slot(func);
     let mut renames = Vec::new();
@@ -829,7 +853,10 @@ fn promote_independent_float_param_registers(func: &mut PreHirFunction) -> usize
         }
         let param_name = format!("param_{}", slot + 1);
         ensure_param_binding(func, slot, NirType::Float { bits: group.bits });
-        for name in group.names {
+        for (name, bits) in group.names {
+            if bits != group.bits {
+                continue;
+            }
             remove_local_binding(func, &name);
             renames.push((name, param_name.clone()));
         }
@@ -1605,7 +1632,7 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_scalar_aliases_are_one_float_formal() {
+    fn overlapping_scalar_aliases_are_one_float_formal_of_the_widest_width() {
         let mut func = PreHirFunction {
             name: "aliases".to_string(),
             locals: vec![
@@ -1635,12 +1662,79 @@ mod tests {
         assert_eq!(func.params.len(), 1);
         assert_eq!(func.params[0].name, "param_1");
         assert_eq!(func.params[0].ty, NirType::Float { bits: 64 });
-        for stmt in &func.body[..2] {
-            assert!(matches!(
-                stmt,
-                PreHirStmt::Assign { rhs: PreHirExpr::Var(name), .. } if name == "param_1"
-            ));
-        }
+        assert!(matches!(
+            &func.body[0],
+            PreHirStmt::Assign { rhs: PreHirExpr::Var(name), .. } if name == "param_1"
+        ));
+        // `s0` is the low 32 bits of `d0`, not the double's value: it must not
+        // be rewritten to the double formal.
+        assert!(matches!(
+            &func.body[1],
+            PreHirStmt::Assign { rhs: PreHirExpr::Var(name), .. } if name == "s0"
+        ));
+        assert!(func.locals.iter().any(|binding| binding.name == "s0"));
+    }
+
+    fn big_endian_arm_float_param_offsets() -> Vec<u64> {
+        (0..16).map(|index| 0x37c - 4 * index).collect()
+    }
+
+    #[test]
+    fn big_endian_arm_float_formals_follow_bank_order_not_address_order() {
+        let mut func = PreHirFunction {
+            name: "be_singles".to_string(),
+            // Listed out of order on purpose.
+            locals: vec![float_binding("s1", 32), float_binding("s0", 32)],
+            body: vec![
+                store_from("s1"),
+                store_from("s0"),
+                PreHirStmt::Return(None, Default::default()),
+            ],
+            calling_convention: CallingConvention::Arm32,
+            is_64bit: false,
+            int_param_offsets: vec![0x20, 0x24, 0x28, 0x2c],
+            float_param_offsets: big_endian_arm_float_param_offsets(),
+            float_shares_int_slots: false,
+            ..Default::default()
+        };
+
+        assert!(apply_entry_param_promotion_pass(&mut func));
+        assert_eq!(func.params.len(), 2);
+        // s0 is the first float argument even though it has the higher address.
+        assert!(matches!(
+            &func.body[0],
+            PreHirStmt::Assign { rhs: PreHirExpr::Var(name), .. } if name == "param_2"
+        ));
+        assert!(matches!(
+            &func.body[1],
+            PreHirStmt::Assign { rhs: PreHirExpr::Var(name), .. } if name == "param_1"
+        ));
+    }
+
+    #[test]
+    fn big_endian_arm_double_read_promotes_to_double_formal() {
+        let mut func = PreHirFunction {
+            name: "be_double".to_string(),
+            locals: vec![float_binding("d0", 64)],
+            body: vec![
+                store_from("d0"),
+                PreHirStmt::Return(None, Default::default()),
+            ],
+            calling_convention: CallingConvention::Arm32,
+            is_64bit: false,
+            int_param_offsets: vec![0x20, 0x24, 0x28, 0x2c],
+            float_param_offsets: big_endian_arm_float_param_offsets(),
+            float_shares_int_slots: false,
+            ..Default::default()
+        };
+
+        assert!(apply_entry_param_promotion_pass(&mut func));
+        assert_eq!(func.params.len(), 1);
+        assert_eq!(func.params[0].ty, NirType::Float { bits: 64 });
+        assert!(matches!(
+            &func.body[0],
+            PreHirStmt::Assign { rhs: PreHirExpr::Var(name), .. } if name == "param_1"
+        ));
     }
 
     #[test]

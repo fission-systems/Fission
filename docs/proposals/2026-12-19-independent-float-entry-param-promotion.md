@@ -66,9 +66,12 @@ An unassigned scalar float hardware register that is read in the function body
 and whose binding's scalar width matches a declared ABI float parameter carrier
 is an entry parameter. In an independent-bank ABI, the float carrier bank is
 separate from the integer slot list; its used carrier groups are ordered by
-register-space offset and assigned the next formal parameter indices after the
+bank position (not address: a big-endian register file is laid out at
+decreasing addresses) and assigned the next formal parameter indices after the
 existing formals. Overlapping register aliases (s0/d0, or qN/dN/sN) of the same
-low-address bytes are one parameter group. Aggregate/vector-width register
+bytes are one parameter group. Aliases share bytes, not values, so the formal
+takes the group's widest width and only reads of that width are renamed to it;
+a narrower alias read (`s0` beside `d0`) stays a register read. Aggregate/vector-width register
 saves are not claimed as scalar formals, and an integer-typed candidate is
 promoted only when its uses are direct copies/stores/call arguments rather than
 typed expressions.
@@ -90,7 +93,8 @@ Comparable coverage:
 - Similar shape 2: AArch64 AAPCS64 scalar `s0`/`d0` from an independent q-register bank.
 - Synthetic invariant test: unassigned `d0` read in body promotes to a `double`
   formal; an assigned `d0` does not; overlapping `s0`/`d0` aliases collapse to
-  one formal; mixed integer + float registers keep integer parameter numbering
+  one formal of the wider width and `s0` is left unrenamed; big-endian ARM
+  formals follow bank order and `d0` resolves to its low-address pair; mixed integer + float registers keep integer parameter numbering
   stable.
 
 ## 4. Risk And Ownership Check
