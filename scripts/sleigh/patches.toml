@@ -177,6 +177,11 @@ form = "in-out"
 args = ["x86/ia.sinc"]
 
 [[patch]]
+id = "x86_x87_mmx_alias"
+form = "in-place"
+args = ["x86/ia.sinc"]
+
+[[patch]]
 id = "x86_x87_cspec_facts"
 form = "in-place"
 args = ["x86"]
