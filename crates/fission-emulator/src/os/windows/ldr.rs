@@ -75,6 +75,48 @@ const DLLS: [DllSpec; 3] = [
     },
 ];
 
+/// Return the mapped PE image base for a DLL installed by [`install`], or
+/// `None` if the module is not mapped in guest memory.
+///
+/// Matches Windows loader lookup conventions: strips directory prefixes,
+/// compares ASCII case-insensitively, and accepts names without `.dll`.
+pub(super) fn module_base(name: &str, is_64bit: bool) -> Option<u64> {
+    let base = name.rsplit(['\\', '/']).next().unwrap_or(name).trim();
+    if base.is_empty() {
+        return None;
+    }
+    let normalized = base
+        .strip_suffix(".dll")
+        .or_else(|| base.strip_suffix(".DLL"))
+        .unwrap_or(base);
+    // Also support mixed-case `.Dll` suffixes without allocating.
+    let stem = if normalized.len() == base.len()
+        && base.len() > 4
+        && base[base.len() - 4..].eq_ignore_ascii_case(".dll")
+    {
+        &base[..base.len() - 4]
+    } else {
+        normalized
+    };
+    DLLS.iter()
+        .find(|spec| {
+            let spec_stem = spec
+                .name
+                .strip_suffix(".dll")
+                .or_else(|| spec.name.strip_suffix(".DLL"))
+                .unwrap_or(spec.name);
+            stem.eq_ignore_ascii_case(spec_stem)
+        })
+        .map(|spec| if is_64bit { spec.base_64 } else { spec.base_32 })
+}
+
+/// Return the mapped module base that contains `address`, if any.
+pub(super) fn module_containing(address: u64, is_64bit: bool) -> Option<u64> {
+    DLLS.iter()
+        .map(|spec| if is_64bit { spec.base_64 } else { spec.base_32 })
+        .find(|&base| address >= base && address < base.saturating_add(IMAGE_SPAN))
+}
+
 /// The Win32 half of what `hle.rs` models, plus the calls that anti-analysis
 /// and loader code look up by name.
 const KERNEL32_EXPORTS: &[&str] = &[
@@ -757,5 +799,26 @@ mod tests {
             }
             previous = Some(name);
         }
+    }
+
+    #[test]
+    fn module_base_resolves_mapped_dlls_case_insensitively_and_rejects_unknown() {
+        assert_eq!(module_base("kernel32.dll", true), Some(KERNEL32_64));
+        assert_eq!(module_base("KERNEL32", true), Some(KERNEL32_64));
+        assert_eq!(
+            module_base("C:\\Windows\\System32\\NtDll.Dll", true),
+            Some(NTDLL_64)
+        );
+        assert_eq!(
+            module_base("c:/windows/syswow64/kernelbase.dll", false),
+            Some(KERNELBASE_32)
+        );
+        assert_eq!(module_base("user32.dll", true), None);
+        assert_eq!(module_base("", true), None);
+        assert_eq!(
+            module_containing(KERNEL32_64 + 0x3c, true),
+            Some(KERNEL32_64)
+        );
+        assert_eq!(module_containing(0x1000_0000, true), None);
     }
 }
