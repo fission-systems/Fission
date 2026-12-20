@@ -148,7 +148,7 @@ class RepositoryTests(unittest.TestCase):
                 ".github/workflows/a.yml": workflow(top=CONC),
             }
         )
-        self.assertEqual(self.run_checks(root), {"dependabot": [], "workflow-concurrency": []})
+        self.assertEqual(self.run_checks(root), {"dependabot": [], "workflow-concurrency": [], "no-scratch": []})
 
 
 def self_config():
@@ -157,6 +157,21 @@ def self_config():
         "  - package-ecosystem: cargo\n    directory: /\n"
         "  - package-ecosystem: github-actions\n    directory: /\n"
     )
+
+
+class NoScratchTests(unittest.TestCase):
+    def test_a_tracked_scratch_directory_is_named_once(self):
+        found = ch.check_no_scratch(None, ["scripts/scratch/a.py", "scripts/scratch/b.sh", "src/lib.rs"])
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0].startswith("scripts/scratch/"))
+
+    def test_nested_and_root_scratch_directories_are_found(self):
+        found = ch.check_no_scratch(None, ["scratch/x", "a/scratch/b/c.py"])
+        self.assertEqual([f.split("/:")[0] for f in found], ["a/scratch", "scratch"])
+
+    def test_files_and_longer_names_are_not_scratch_directories(self):
+        tracked = ["crates/x/src/cleanup/scratch_liveness.rs", "scratchpad/a.md", "docs/scratch", "a/scratchy/b"]
+        self.assertEqual(ch.check_no_scratch(None, tracked), [])
 
 
 class RealTreeTests(unittest.TestCase):

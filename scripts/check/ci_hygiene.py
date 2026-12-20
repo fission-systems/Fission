@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CI and dependency hygiene that nothing else enforces.
 
-Two checks, standard library only (the files are read as text, not parsed as YAML):
+Three checks, standard library only (the files are read as text, not parsed as YAML):
 
 workflow-concurrency
     Every workflow a person or an event can start (anything but a `workflow_call`-only
@@ -18,6 +18,12 @@ dependabot
     manifest nobody updates is where the stale pin and the unpatched CVE live. Not checked:
     `flake.lock` (the Nix ecosystem is not configured), and Cargo workspaces without a
     tracked lockfile (the cargo-fuzz harnesses), for which dependabot has nothing to bump.
+
+no-scratch
+    No tracked directory is named `scratch`. `scripts/scratch/` once held ten one-off
+    patch scripts for paths that no longer exist and a debugger script with a developer's
+    home directory in it; scratch work belongs in the gitignored `/scratch/` or in a
+    session's own scratchpad, not in the tree. A file such as `scratch_liveness.rs` is fine.
 
 Usage:  scripts/check/ci_hygiene.py [--check NAME ...] [--root DIR]
 Exit:   1 if anything was found.
@@ -203,7 +209,22 @@ def check_dependabot(root, tracked):
     return problems
 
 
-CHECKS = {"workflow-concurrency": check_workflow_concurrency, "dependabot": check_dependabot}
+def check_no_scratch(_root, tracked):
+    dirs = {rel for path in tracked for rel in scratch_dirs(path)}
+    return [f"{d}/: a tracked scratch directory; delete it, or promote what is worth keeping" for d in sorted(dirs)]
+
+
+def scratch_dirs(path):
+    """The `scratch` directories a tracked path sits under."""
+    parts = path.split("/")[:-1]
+    return ["/".join(parts[: i + 1]) for i, part in enumerate(parts) if part == "scratch"]
+
+
+CHECKS = {
+    "workflow-concurrency": check_workflow_concurrency,
+    "dependabot": check_dependabot,
+    "no-scratch": check_no_scratch,
+}
 
 
 def tracked_files(root):
