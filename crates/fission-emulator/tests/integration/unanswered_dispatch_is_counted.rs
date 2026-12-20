@@ -10,6 +10,7 @@
 
 use fission_emulator::core::Emulator;
 use fission_emulator::os::{BareMetalEnv, HleResult, OsEnvironment};
+use fission_emulator::{UnansweredUserop, UnansweredUseropCause, UnansweredUseropPolicy};
 use fission_loader::loader::LoadedBinary;
 
 use crate::userop_dispatch::x64_machine;
@@ -70,6 +71,9 @@ fn a_userop_handler_that_fails_is_counted() {
     let mut emu = x64_machine(&RDTSC, 1);
     let env: Box<dyn OsEnvironment> = Box::new(FailingEnv);
     emu.os = env.into();
+    // Counting is what is under test, so run past the miss: the default
+    // (`Fail`) stops at it, see `a_failing_userop_handler_stops_the_run_by_default`.
+    emu.set_unanswered_userop_policy(UnansweredUseropPolicy::ContinueAsZero);
     emu.run().expect("run the rdtsc");
     assert_eq!(emu.inst_count, 1, "the rdtsc retired");
     assert_eq!(
@@ -93,4 +97,22 @@ fn a_syscall_handler_that_fails_is_counted() {
         "{:?}",
         emu.metrics.hle_misses
     );
+}
+
+#[test]
+fn a_failing_userop_handler_stops_the_run_by_default() {
+    let mut emu = x64_machine(&RDTSC, 1);
+    let env: Box<dyn OsEnvironment> = Box::new(FailingEnv);
+    emu.os = env.into();
+    let err = emu
+        .run()
+        .expect_err("a handler that failed answered nothing, so the run stops");
+    let typed = err
+        .downcast_ref::<UnansweredUserop>()
+        .unwrap_or_else(|| panic!("typed error, got {err:#}"));
+    assert_eq!(typed.name, "rdtsc");
+    assert!(matches!(
+        typed.cause,
+        UnansweredUseropCause::HandlerFailed(_)
+    ));
 }

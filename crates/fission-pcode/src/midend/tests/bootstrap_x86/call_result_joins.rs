@@ -256,7 +256,8 @@ fn call_result_join_with_dominating_write(reset_after_second: bool) -> String {
     let guard_cond = uniq(0x210, 1);
     let ret_target = uniq(0x300, 8);
     let ram = |address: u64| Varnode {
-        space_id: 1,
+        // Legacy numbering: space 0 is an address (not register space 1).
+        space_id: 0,
         offset: address,
         size: 8,
         is_constant: false,
@@ -547,7 +548,8 @@ fn dead_register_pieces_before_a_full_redefinition(call_before_loop: bool) -> St
     let pf = reg(0x202, 1);
     let ret_target = uniq(0x300, 8);
     let ram = |address: u64| Varnode {
-        space_id: 1,
+        // Legacy numbering: space 0 is an address (not register space 1).
+        space_id: 0,
         offset: address,
         size: 8,
         is_constant: false,

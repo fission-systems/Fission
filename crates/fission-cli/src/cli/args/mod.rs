@@ -1813,7 +1813,7 @@ struct TypesArgs {
     binary: PathBuf,
 
     /// Only types from this analysis (`cpp_rtti`, `dwarf`, `pdb`, `go`,
-    /// `rust_vtable`, `objc`, `swift`, `pe_header`, `elf_header`, `te_header`)
+    /// `rust_vtable`, `objc`, `swift`, `pe_header`, `elf_header`, `te_header`, `mz_header`)
     #[arg(long, value_name = "SOURCE")]
     source: Option<String>,
 

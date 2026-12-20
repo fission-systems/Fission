@@ -1634,7 +1634,7 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         ptr: &Varnode,
         use_site: Option<LoweringSite>,
-        visiting: &mut HashSet<VarnodeKey>,
+        visiting: &mut HashSet<(VarnodeKey, Option<LoweringSite>)>,
     ) -> Option<(StackBase, i64)> {
         if is_register_space_id(ptr.space_id) {
             // The whitelist below names the registers an ABI *guarantees* are
@@ -1661,12 +1661,12 @@ impl<'a> PreviewBuilder<'a> {
                 },
                 CallingConvention::LoongArch32 => match ptr.offset {
                     0x10c => Some((StackBase::Rsp, 0)),
-                    0x158 => Some((StackBase::Rbp, 0)),
+                    0x158 if self.frame_pointer_holds_frame => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::LoongArch64 => match ptr.offset {
                     0x118 => Some((StackBase::Rsp, 0)),
-                    0x1b0 => Some((StackBase::Rbp, 0)),
+                    0x1b0 if self.frame_pointer_holds_frame => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::Mips32 => match ptr.offset {
@@ -1760,7 +1760,11 @@ impl<'a> PreviewBuilder<'a> {
             };
         }
 
-        let key = VarnodeKey::from(ptr);
+        // Unique-space temporaries are reused by later instructions, and an
+        // arithmetic update can both read and write the same unique slot.
+        // Key the cycle guard by the use site as well as the varnode so the
+        // previous definition of the slot is still reachable.
+        let key = (VarnodeKey::from(ptr), use_site);
         if !visiting.insert(key.clone()) {
             return None;
         }
@@ -1786,7 +1790,7 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         op: &PcodeOp,
         op_site: Option<LoweringSite>,
-        visiting: &mut HashSet<VarnodeKey>,
+        visiting: &mut HashSet<(VarnodeKey, Option<LoweringSite>)>,
     ) -> Option<(StackBase, i64)> {
         match op.opcode {
             PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
