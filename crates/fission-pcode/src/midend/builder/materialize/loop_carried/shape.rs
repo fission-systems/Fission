@@ -44,6 +44,17 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(cached) = self.loop_carried_proof_cache.borrow().get(&cache_key) {
             return *cached;
         }
+        // A guarded same-block write (predicated instruction / cmov body) is
+        // conditional: it is not an unconditional loop-carried update of the
+        // register, and treating it as one captures a stale restore value.
+        if self
+            .pcode
+            .blocks
+            .get(block_idx)
+            .is_some_and(|block| self.op_is_inside_same_block_forward_cmov_body(block, op_idx))
+        {
+            return None;
+        }
         let result = self
             .loop_bodies
             .iter()
@@ -82,8 +93,12 @@ impl<'a> PreviewBuilder<'a> {
         if definition_block
             .ops
             .iter()
+            .enumerate()
             .skip(definition_op_idx + 1)
-            .any(|op| Self::op_kills_varnode_definition(op, output_key))
+            .any(|(idx, op)| {
+                !self.op_is_inside_same_block_forward_cmov_body(definition_block, idx)
+                    && Self::op_kills_varnode_definition(op, output_key)
+            })
         {
             return false;
         }
@@ -107,11 +122,10 @@ impl<'a> PreviewBuilder<'a> {
             let Some(block) = self.pcode.blocks.get(block_idx) else {
                 continue;
             };
-            if block
-                .ops
-                .iter()
-                .any(|op| Self::op_kills_varnode_definition(op, output_key))
-            {
+            if block.ops.iter().enumerate().any(|(idx, op)| {
+                !self.op_is_inside_same_block_forward_cmov_body(block, idx)
+                    && Self::op_kills_varnode_definition(op, output_key)
+            }) {
                 continue;
             }
             queue.extend(
@@ -145,6 +159,9 @@ impl<'a> PreviewBuilder<'a> {
             for (op_idx, op) in block.ops.iter().enumerate() {
                 if block_idx == definition_block_idx && op_idx == definition_op_idx {
                     return observed_read || Self::op_reads_varnode_key(op, output_key);
+                }
+                if self.op_is_inside_same_block_forward_cmov_body(block, op_idx) {
+                    continue;
                 }
                 observed_read |= Self::op_reads_varnode_key(op, output_key);
                 if Self::op_kills_varnode_definition(op, output_key) {

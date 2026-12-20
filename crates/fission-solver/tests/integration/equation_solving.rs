@@ -1,5 +1,6 @@
 //! Word-level modular linear equation solving in the public solver API.
 
+use fission_solver::equations::{solve_linear_equation, EquationOutcome};
 use fission_solver::{ModelValue, SatResult, Solver, SymExpr};
 
 fn b(expr: SymExpr) -> Box<SymExpr> {
@@ -8,6 +9,14 @@ fn b(expr: SymExpr) -> Box<SymExpr> {
 
 fn c(value: u64, width: u32) -> SymExpr {
     SymExpr::new_const(value, width)
+}
+
+fn expected_result(sat: bool) -> SatResult {
+    if sat {
+        SatResult::Sat
+    } else {
+        SatResult::Unsat
+    }
 }
 
 fn assert_satisfies(solver: &mut Solver, assertions: &[SymExpr]) {
@@ -258,8 +267,8 @@ fn single_variable_equations_match_concrete_solvability_for_small_widths() {
                     solver.assert(equation.clone());
                     let result = solver.check_sat().unwrap();
                     assert_eq!(
-                        result == SatResult::Sat,
-                        expected_sat,
+                        result,
+                        expected_result(expected_sat),
                         "width={width} coeff={coefficient} rhs={rhs} enabled={enabled}"
                     );
                     if expected_sat {
@@ -367,8 +376,8 @@ fn small_solution_sets_match_concrete_enumeration_with_equation_solving_on_off()
                         solver.assert(pin.clone());
                     }
                     assert_eq!(
-                        solver.check_sat().unwrap() == SatResult::Sat,
-                        expected,
+                        solver.check_sat().unwrap(),
+                        expected_result(expected),
                         "x={xv} y={yv} enabled={enabled} system={system:?}"
                     );
                     if expected && enabled {
@@ -376,6 +385,53 @@ fn small_solution_sets_match_concrete_enumeration_with_equation_solving_on_off()
                     }
                 }
             }
+        }
+    }
+}
+
+fn check_solution_class(x: &SymExpr, width: u32, a: u64, rhs: u64) {
+    let equation = SymExpr::Eq(
+        b(SymExpr::Mul(b(c(a, width)), b(x.clone()))),
+        b(c(rhs, width)),
+    );
+    let result = solve_linear_equation(&equation);
+    let limit = 1u64 << width;
+    let solutions: Vec<_> = (0..limit).filter(|v| a * v % limit == rhs).collect();
+    if solutions.is_empty() || solutions.len() == limit as usize {
+        assert_eq!(result, EquationOutcome::Trivial(!solutions.is_empty()));
+        return;
+    }
+    let EquationOutcome::Solved(solution) = result else {
+        panic!("expected a proper solution class for {equation:?}, got {result:?}");
+    };
+    let n = solution.normalized_width;
+    assert!((1..=width).contains(&n));
+    assert_eq!(solution.substitution().is_some(), n == width);
+    let lhs = if n == width {
+        x.clone()
+    } else {
+        SymExpr::Extract {
+            expr: b(x.clone()),
+            lsb: 0,
+            size: n,
+        }
+    };
+    assert_eq!(solution.lhs, lhs);
+    assert_eq!(solution.rhs, c(solutions[0], n));
+    // The constructor masks to n bits. A narrower class could otherwise
+    // omit representatives below the first concrete solution in this test.
+    assert!(solutions[0] < (1u64 << n), "{equation:?}");
+    let class: Vec<_> = (solutions[0]..limit).step_by(1usize << n).collect();
+    assert_eq!(class, solutions, "{equation:?}");
+}
+
+#[test]
+fn every_small_solution_class_matches_direct_enumeration() {
+    for width in 1..=5 {
+        let x = SymExpr::new_var("eq_class", width);
+        let limit = 1u64 << width;
+        for (a, rhs) in (0..limit).flat_map(|a| (0..limit).map(move |rhs| (a, rhs))) {
+            check_solution_class(&x, width, a, rhs);
         }
     }
 }

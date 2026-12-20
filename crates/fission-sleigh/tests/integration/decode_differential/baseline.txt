@@ -124,9 +124,6 @@ x86_64 rejects vsubsd c50f5c1db7e8f73a03bc83aaaf3299 AVX-512 (EVEX), AMD XOP, or
 # i386 rejects: AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode; extension gap or candidate spec bug, not triaged per encoding
 i386 rejects vpshld 8f89a8967c2629fef9857b9d6e34b8 AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode
 
-# i386 rejects: 3DNow! is not in the spec. Extension gap
-i386 rejects pf* 0f0f3a9098c565b2a5267954e7e777 3DNow! is not in the spec. Extension gap
-
 # i386 rejects: SYSCALL in 32-bit mode (AMD only; #UD on Intel); the spec rejects it
 i386 rejects syscall 0f05d6e482342b744579ab74ec7658 SYSCALL in 32-bit mode is AMD only (#UD on Intel)
 

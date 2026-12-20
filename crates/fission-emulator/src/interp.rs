@@ -34,6 +34,8 @@ pub enum InterpExit {
     Branch(u64),
     /// The block ran off its end.
     FallThrough(u64),
+    /// Stopped just before a `CALL` op at a deferred prefix call site.
+    PrefixCall(u64),
     /// The guest asked to stop (`exit` HLE, halt).
     Halt,
 }
@@ -71,6 +73,12 @@ pub struct PreparedBlock {
     /// changes nothing but the instruction count, so only a budget or an
     /// outside event ends it. See `Emulator::skip_self_loop`.
     pub(crate) self_loop: bool,
+    /// Flowing SLEIGH context after each instruction, parallel to `insns`.
+    /// Empty for blocks built directly by tests or public helpers that do not
+    /// come from the emulator's decoder.
+    flowing_after: Vec<Option<fission_sleigh::runtime::PackedContextOverride>>,
+    /// Effective decode context at `entry_pc` when this block was decoded.
+    entry_context: Option<fission_sleigh::runtime::PackedContextOverride>,
 }
 
 /// Where a compact op's operand lives, resolved when the block is cached.
@@ -469,8 +477,25 @@ impl Threaded {
 
 impl PreparedBlock {
     pub fn new(insns: Vec<GuestInsn>, register: u64, unique: u64) -> Result<Self> {
+        Self::new_with_flow(insns, Vec::new(), None, register, unique)
+    }
+
+    pub fn new_with_flow(
+        insns: Vec<GuestInsn>,
+        flowing_after: Vec<Option<fission_sleigh::runtime::PackedContextOverride>>,
+        entry_context: Option<fission_sleigh::runtime::PackedContextOverride>,
+        register: u64,
+        unique: u64,
+    ) -> Result<Self> {
         if insns.is_empty() {
             bail!("interpreter: empty translation block");
+        }
+        if !flowing_after.is_empty() && flowing_after.len() != insns.len() {
+            bail!(
+                "interpreter: flowing-context vector length {} does not match {} instructions",
+                flowing_after.len(),
+                insns.len()
+            );
         }
         let entry_pc = insns[0].pc;
         let instruction_fallthroughs = insns
@@ -559,7 +584,27 @@ impl PreparedBlock {
             compact,
             threaded,
             self_loop,
+            flowing_after,
+            entry_context,
         })
+    }
+
+    /// The flowing context recorded at block entry for context-sensitive cache
+    /// reuse, if this block came from the emulator's decoder.
+    pub fn entry_context(&self) -> Option<fission_sleigh::runtime::PackedContextOverride> {
+        self.entry_context
+    }
+
+    /// The flowing context after the instruction at `pc`. The outer `None`
+    /// means this block carries no flow metadata (for example a block built
+    /// directly in a test); `Some(None)` means the instruction left no
+    /// flowing bits.
+    pub fn flowing_after_pc(
+        &self,
+        pc: u64,
+    ) -> Option<Option<fission_sleigh::runtime::PackedContextOverride>> {
+        let index = self.insns.iter().position(|insn| insn.pc == pc)?;
+        self.flowing_after.get(index).copied()
     }
 }
 
@@ -978,14 +1023,23 @@ impl Emulator {
             // output over the varnode holding its own address (`RAX = *RAX`);
             // the loaded value has to be read after.
             let pending_mem = if self.observe.mem {
+                // Only RAM is guest memory. A LOAD/STORE can name another
+                // space (SPARC's register-window stores use the register
+                // space); reporting those would look like RAM writes at the
+                // register-space offset.
+                let ram = self.state.ram_space();
+                let is_ram = op
+                    .inputs
+                    .first()
+                    .is_some_and(|space| space.is_constant && space.constant_val as u64 == ram);
                 match op.opcode {
-                    PcodeOpcode::Load => Some((
+                    PcodeOpcode::Load if is_ram => Some((
                         self.varnode_value(&op.inputs[1]),
                         op.output.as_ref().map_or(0, |o| o.size),
                         false,
                         0,
                     )),
-                    PcodeOpcode::Store => Some((
+                    PcodeOpcode::Store if is_ram => Some((
                         self.varnode_value(&op.inputs[1]),
                         op.inputs[2].size,
                         true,
@@ -1199,6 +1253,9 @@ impl Emulator {
                     }
                     if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
                         let site = self.current_instruction_pc();
+                        if self.prefix_call_sites.contains(&site) {
+                            return Ok(InterpExit::PrefixCall(site));
+                        }
                         let return_address = self.current_instruction_fallthrough();
                         self.note_call(site, return_address, addr);
                     } else {
@@ -1455,8 +1512,58 @@ impl Emulator {
             }
             return Ok(());
         }
+        if matches!(
+            userop_name.as_str(),
+            "_fxsave" | "_fxsave64" | "_fxrstor" | "_fxrstor64"
+        ) {
+            anyhow::ensure!(
+                input_vals.len() == 1 && output_size == 0,
+                "invalid FX state userop"
+            );
+            return self.fx_state_userop(
+                input_vals[0],
+                userop_name.starts_with("_fxrstor"),
+                userop_name.ends_with("64"),
+            );
+        }
         self.callother_result = 0;
         self.pending_unanswered_userop = None;
+        // Pure arithmetic userops declared by the Hexagon SLEIGH spec.
+        if matches!(userop_name.as_str(), "min" | "minu") && input_vals.len() >= 2 {
+            let width = if output_size >= 8 {
+                8
+            } else if output_size == 0 {
+                4
+            } else {
+                output_size
+            };
+            let mask = if width >= 8 {
+                u64::MAX
+            } else {
+                (1u64 << (width * 8)) - 1
+            };
+            let a = input_vals[0];
+            let b = input_vals[1];
+            self.callother_result = if userop_name == "minu" {
+                a.min(b) & mask
+            } else {
+                let bits = width * 8;
+                let a = if bits >= 64 {
+                    a as i64
+                } else {
+                    let shift = 64 - bits;
+                    ((a << shift) as i64) >> shift
+                };
+                let b = if bits >= 64 {
+                    b as i64
+                } else {
+                    let shift = 64 - bits;
+                    ((b << shift) as i64) >> shift
+                };
+                (a.min(b) as u64) & mask
+            };
+            return Ok(());
+        }
         let os = std::sync::Arc::clone(&self.os);
         let result = if crate::os::env::is_syscall_userop(&userop_name) {
             os.dispatch_hle(self, "syscall").unwrap_or_else(|e| {
@@ -5066,5 +5173,29 @@ mod tests {
         let threaded = run(true);
         assert_eq!(threaded, (vec![5, 0, 0, 0], vec![5, 0, 0, 0], None));
         assert_eq!(threaded, run(false));
+    }
+
+    #[test]
+    fn hexagon_min_userop_returns_signed_smaller_operand() {
+        let mut emu = test_emulator();
+        emu.userop_map.insert(0x70, "min".to_string());
+        let reg = emu.state.register_space();
+        let out = space_varnode(reg, 0x300, 4);
+        let insns = [GuestInsn {
+            pc: 0x1000,
+            len: 4,
+            ops: vec![op_with(
+                PcodeOpcode::CallOther,
+                Some(out),
+                vec![constant(0x70, 4), constant(0xffff_fffb, 4), constant(3, 4)],
+            )],
+        }];
+        emu.interpret_translation_block(&insns)
+            .expect("min userop runs");
+        assert_eq!(
+            emu.state.read_space(reg, 0x300, 4).unwrap(),
+            vec![0xfb, 0xff, 0xff, 0xff],
+            "min(-5, 3) must be -5"
+        );
     }
 }
