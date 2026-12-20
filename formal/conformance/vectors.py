@@ -53,7 +53,7 @@ class Case:
 
     def expected(self):
         if self.family == "circuit":
-            return self.rule, self.shape, *circuits.reference(self.op, self.wa, self.wb, self.a, self.b)
+            return self.rule, self.shape, *circuits.reference(self)
         if self.shape == "miss":
             return "-", "miss", 0, 0
         w = 1 if self.op in COMPARE else self.wa

@@ -27,9 +27,17 @@ def inputs(seed):
     for op, (masks, variants) in sizes.items():
         for mask, variant in product(range(masks), range(variants)):
             yield op, 1, 1, mask, variant
+    yield from exhaustive_words()
+    yield from sampled_words(seed)
+
+
+def exhaustive_words():
     for u, v in product(range(1, 4), repeat=2):
         for x, y in product(range(1 << u), range(1 << v)):
             yield from words(u, v, x, y)
+
+
+def sampled_words(seed):
     rng = Random(seed)
     for u, v in ((4, 8), (8, 4), (8, 8)):
         for x, y in [(0, 0), ((1 << u) - 1, (1 << v) - 1)] + [
@@ -48,7 +56,7 @@ def signed(token, x, y):
 
 
 def folded_and(left, right):
-    if not left or not right or left == right ^ 1:
+    if 0 in (left, right) or left == (right ^ 1):
         return 0
     if left == 1:
         return right
@@ -57,18 +65,24 @@ def folded_and(left, right):
     return 6  # the next fresh node after two inputs
 
 
-def reference(op, u, v, a, b):
+def reference(case):
     """Return output width and packed value without inspecting backend results."""
-    x, y, c, d, e = ((a >> i) & 1 for i in range(5))
-    if op == "and":
-        left, right = divmod(b, 6)
-        value = signed(left, x, y) & signed(right, x, y)
-        return 4, 2 * folded_and(left, right) + value
+    op, a, b = case.op, case.a, case.b
+    u, v = case.wa, case.wb
     if op == "ripple":
         n = max(u, v)
         return n, (a + b % (1 << v) + (b >> v)) % (1 << n)
     if op == "equal":
         return 1, int(a == b)
+    return gate_reference(op, a, b)
+
+
+def gate_reference(op, a, b):
+    x, y, c, d, e = ((a >> i) & 1 for i in range(5))
+    if op == "and":
+        left, right = divmod(b, 6)
+        value = signed(left, x, y) & signed(right, x, y)
+        return 4, 2 * folded_and(left, right) + value
     if op == "blast":
         return 2, (x & y) + 2 * (x ^ y)
     if op == "adder":

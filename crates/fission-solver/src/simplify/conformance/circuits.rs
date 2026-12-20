@@ -6,6 +6,19 @@ use crate::sat::{
     solve_pure_bv_certified, verify_drat_rup_proof, CertifiedVerdict, ProofCheckError, SatSolver,
 };
 
+/// Little-endian values assigned to input wires (and, for clause checks,
+/// candidate values of the Tseitin variables).
+#[derive(Clone, Copy)]
+struct Assignment(u32);
+
+/// The two payloads in a Boolean fixture have distinct roles. Only the
+/// assignment supplies wire values. The selector chooses a circuit or trace.
+struct Fixture<'a> {
+    op: &'a str,
+    assignment: Assignment,
+    selector: u32,
+}
+
 fn bit(mask: u32, i: usize) -> bool {
     mask & (1 << i) != 0
 }
@@ -14,7 +27,7 @@ fn edge(token: u32) -> AigLit {
     AigLit::new(token / 2, bit(token, 0))
 }
 
-fn pin(cnf: &mut CnfBuilder, inputs: &[AigLit], mask: u32) {
+fn pin(cnf: &mut CnfBuilder, inputs: &[AigLit], Assignment(mask): Assignment) {
     for (i, lit) in inputs.iter().enumerate() {
         cnf.assert_lit(if bit(mask, i) { *lit } else { lit.not() });
     }
@@ -61,39 +74,39 @@ fn words(op: &str, [u, v, a, b]: [u32; 4]) -> (u32, u32) {
     let x = aig.add_var(1, u);
     let y = aig.add_var(2, v);
     let mut cnf = CnfBuilder::new();
-    pin(&mut cnf, &x, a);
-    pin(&mut cnf, &y, b);
+    pin(&mut cnf, &x, Assignment(a));
+    pin(&mut cnf, &y, Assignment(b));
     let bits = if op == "equal" {
         vec![aig.add_eq(&x, &y)]
     } else {
         let carry = aig.add_var(3, 1);
-        pin(&mut cnf, &carry, b >> v);
+        pin(&mut cnf, &carry, Assignment(b >> v));
         aig.add_ripple_carry_adder(&x, &y, carry[0])
     };
     (bits.len() as u32, evaluate(&aig, &cnf, &bits))
 }
 
-fn and_gate(mask: u32, selector: u32) -> u32 {
+fn and_gate(fixture: Fixture<'_>) -> u32 {
     let mut aig = AigManager::new();
     let mut cnf = CnfBuilder::new();
-    pin(&mut cnf, &aig.add_var(1, 2), mask);
-    let z = aig.add_and(edge(selector / 6), edge(selector % 6));
+    pin(&mut cnf, &aig.add_var(1, 2), fixture.assignment);
+    let z = aig.add_and(edge(fixture.selector / 6), edge(fixture.selector % 6));
     let code = 2 * z.index() + u32::from(z.is_inverted());
     assert_eq!(aig.node_count(), 2.max(z.index() as usize));
     code * 2 + evaluate(&aig, &cnf, &[z])
 }
 
-fn gates(op: &str, mask: u32, selector: u32) -> (u32, u32) {
+fn gates(fixture: Fixture<'_>) -> (u32, u32) {
     let mut aig = AigManager::new();
     let inputs = aig.add_var(1, 3);
     let (x, y, c) = (inputs[0], inputs[1], inputs[2]);
     let mut cnf = CnfBuilder::new();
-    pin(&mut cnf, &inputs, mask);
-    let output = match op {
-        "polarity" => edge(selector).not(),
+    pin(&mut cnf, &inputs, fixture.assignment);
+    let output = match fixture.op {
+        "polarity" => edge(fixture.selector).not(),
         "sharing" => {
             let first = aig.add_and(x, y.not());
-            let second = aig.add_and(y.not(), if selector == 0 { x } else { x.not() });
+            let second = aig.add_and(y.not(), if fixture.selector == 0 { x } else { x.not() });
             assert_eq!(aig.node_count(), if first == second { 4 } else { 5 });
             let values = evaluate(&aig, &cnf, &[first, second]);
             return (3, values + 4 * u32::from(first == second));
@@ -105,7 +118,7 @@ fn gates(op: &str, mask: u32, selector: u32) -> (u32, u32) {
             let (sum, carry) = aig.add_full_adder(x, y, c);
             return (2, evaluate(&aig, &cnf, &[sum, carry]));
         }
-        _ => panic!("unknown circuit {op}"),
+        _ => panic!("unknown circuit {}", fixture.op),
     };
     (1, evaluate(&aig, &cnf, &[output]))
 }
@@ -117,12 +130,12 @@ fn variable(aig: &mut AigManager, name: &str) -> (SymExpr, AigLit) {
     (e, bits[0])
 }
 
-fn lower(op: &str, mask: u32, invert: u32) -> (u32, u32) {
+fn lower(fixture: Fixture<'_>) -> (u32, u32) {
     let mut aig = AigManager::new();
     let (x, a) = variable(&mut aig, "x");
     let (y, b) = variable(&mut aig, "y");
     let mut cnf = CnfBuilder::new();
-    pin(&mut cnf, &[a, b], mask);
+    pin(&mut cnf, &[a, b], fixture.assignment);
     let [p] = aig.lower_expr(&SymExpr::And(Box::new(x.clone()), Box::new(y.clone())))[..] else {
         panic!()
     };
@@ -130,20 +143,20 @@ fn lower(op: &str, mask: u32, invert: u32) -> (u32, u32) {
         panic!()
     };
     assert!(aig.unsupported().is_empty());
-    if op == "blast" {
+    if fixture.op == "blast" {
         return (2, evaluate(&aig, &cnf, &[p, q]));
     }
     aig.to_cnf(&mut cnf);
     cnf.assert_lit(p);
-    cnf.assert_lit(if invert == 0 { q } else { q.not() });
+    cnf.assert_lit(if fixture.selector == 0 { q } else { q.not() });
     (1, u32::from(solve(&cnf).is_some()))
 }
 
-fn read(mask: u32, l: Lit) -> bool {
+fn read(Assignment(mask): Assignment, l: Lit) -> bool {
     bit(mask, (l.var() - 1) as usize) != l.is_negated()
 }
 
-fn holds(mask: u32, clauses: &[Clause]) -> bool {
+fn holds(mask: Assignment, clauses: &[Clause]) -> bool {
     clauses.iter().all(|c| c.0.iter().any(|&l| read(mask, l)))
 }
 
@@ -155,27 +168,34 @@ fn numbered(n: u32) -> CnfBuilder {
     cnf
 }
 
-fn clauses(op: &str, mask: u32, b: u32) -> bool {
-    if op == "rename" {
+fn clauses(fixture: Fixture<'_>) -> bool {
+    if fixture.op == "rename" {
         let mut cnf = CnfBuilder::new();
         for id in [9, 2] {
             cnf.get_cnf_lit(AigLit::new(id, false));
         }
-        let lit = cnf.get_cnf_lit(AigLit::new(if b < 2 { 9 } else { 2 }, bit(b, 0)));
+        let lit = cnf.get_cnf_lit(AigLit::new(
+            if fixture.selector < 2 { 9 } else { 2 },
+            bit(fixture.selector, 0),
+        ));
         assert_eq!(cnf.num_vars(), 2);
-        return read(mask, lit);
+        return read(fixture.assignment, lit);
     }
     let mut cnf = numbered(3);
-    if op == "assert" {
-        cnf.assert_lit(edge(b));
+    if fixture.op == "assert" {
+        cnf.assert_lit(edge(fixture.selector));
     } else {
-        cnf.add_and_gate(3, AigLit::new(1, bit(b, 0)), AigLit::new(2, bit(b, 1)));
+        cnf.add_and_gate(
+            3,
+            AigLit::new(1, bit(fixture.selector, 0)),
+            AigLit::new(2, bit(fixture.selector, 1)),
+        );
         assert_eq!(cnf.clauses.len(), 3);
     }
-    holds(mask, &cnf.clauses)
+    holds(fixture.assignment, &cnf.clauses)
 }
 
-fn graph(op: &str, mask: u32, b: u32) -> bool {
+fn graph(fixture: Fixture<'_>) -> bool {
     let mut aig = AigManager::new();
     let inputs = aig.add_var(1, 3);
     let mut cnf = numbered(5);
@@ -188,19 +208,19 @@ fn graph(op: &str, mask: u32, b: u32) -> bool {
     assert_eq!(prefix.len(), 3);
     assert_eq!(cnf.clauses.len(), 6);
     assert!(cnf.clauses.starts_with(&prefix));
-    match op {
-        "delta" => holds(mask, &cnf.clauses[3..]),
-        "graph" => holds(mask, &cnf.clauses),
+    match fixture.op {
+        "delta" => holds(fixture.assignment, &cnf.clauses[3..]),
+        "graph" => holds(fixture.assignment, &cnf.clauses),
         "sat" => {
-            pin(&mut cnf, &inputs, mask);
-            cnf.assert_lit(if b == 0 { e } else { e.not() });
+            pin(&mut cnf, &inputs, fixture.assignment);
+            cnf.assert_lit(if fixture.selector == 0 { e } else { e.not() });
             solve(&cnf).is_some()
         }
         _ => unreachable!(),
     }
 }
 
-fn project(mask: u32) -> u32 {
+fn project(mask: Assignment) -> u32 {
     let mut aig = AigManager::new();
     let inputs = aig.add_var(1, 3);
     let d = aig.add_and(inputs[0], inputs[1].not());
@@ -211,9 +231,11 @@ fn project(mask: u32) -> u32 {
     evaluate(&aig, &cnf, &[d, e])
 }
 
-fn proof(op: &str, a: u32, b: u32) -> bool {
+fn proof(fixture: Fixture<'_>) -> bool {
+    let Assignment(a) = fixture.assignment;
+    let b = fixture.selector;
     let x = if a == 0 { -1 } else { 1 };
-    let (cnf, steps) = if op == "unit" {
+    let (cnf, steps) = if fixture.op == "unit" {
         let y = if b == 0 { -2 } else { 2 };
         (
             format!("p cnf 2 4\n{x} 0\n-1 2 0\n1 -2 0\n{y} 0\n"),
@@ -234,12 +256,14 @@ fn proof(op: &str, a: u32, b: u32) -> bool {
     match verify_drat_rup_proof(&cnf, &[], &steps, Default::default()) {
         Ok(_) => true,
         Err(ProofCheckError::RupCheckFailed { clause, .. }) if clause.is_empty() => false,
-        Err(ProofCheckError::MissingEmptyClause) if op == "proof" && b == 2 => false,
+        Err(ProofCheckError::MissingEmptyClause) if fixture.op == "proof" && b == 2 => false,
         Err(err) => panic!("unexpected checker error {err:?}"),
     }
 }
 
-fn refute(a: u32, b: u32) -> bool {
+fn refute(fixture: Fixture<'_>) -> bool {
+    let Assignment(a) = fixture.assignment;
+    let b = fixture.selector;
     let x = SymExpr::new_var("x", 1);
     let y = SymExpr::new_var("y", 1);
     let chosen = if a == 0 { x.clone() } else { y.clone() };
@@ -288,16 +312,21 @@ fn refute(a: u32, b: u32) -> bool {
 }
 
 pub(super) fn observe(op: &str, args @ [_, _, a, b]: [u32; 4]) -> (u32, u32) {
+    let fixture = Fixture {
+        op,
+        assignment: Assignment(a),
+        selector: b,
+    };
     let result = match op {
-        "and" => return (4, and_gate(a, b)),
+        "and" => return (4, and_gate(fixture)),
         "equal" | "ripple" => return words(op, args),
-        "blast" | "query" => return lower(op, a, b),
-        "project" => return (2, project(a)),
-        "rename" | "gate" | "assert" => clauses(op, a, b),
-        "delta" | "graph" | "sat" => graph(op, a, b),
-        "unit" | "proof" => proof(op, a, b),
-        "refute" => refute(a, b),
-        _ => return gates(op, a, b),
+        "blast" | "query" => return lower(fixture),
+        "project" => return (2, project(fixture.assignment)),
+        "rename" | "gate" | "assert" => clauses(fixture),
+        "delta" | "graph" | "sat" => graph(fixture),
+        "unit" | "proof" => proof(fixture),
+        "refute" => refute(fixture),
+        _ => return gates(fixture),
     };
     (1, u32::from(result))
 }
@@ -305,12 +334,13 @@ pub(super) fn observe(op: &str, args @ [_, _, a, b]: [u32; 4]) -> (u32, u32) {
 #[test]
 fn certificate_and_propagation_controls() {
     for a in 0..2 {
-        assert!(refute(a, 1));
-        assert!(!refute(a, 0));
-        assert!(proof("unit", a, 1 - a));
-        assert!(!proof("unit", a, a));
-        assert!(proof("proof", a, 0));
-        assert!(!proof("proof", a, 1));
-        assert!(!proof("proof", a, 2));
+        let check = |op, selector| observe(op, [1, 1, a, selector]);
+        assert_eq!(check("refute", 1), (1, 1));
+        assert_eq!(check("refute", 0), (1, 0));
+        assert_eq!(check("unit", 1 - a), (1, 1));
+        assert_eq!(check("unit", a), (1, 0));
+        assert_eq!(check("proof", 0), (1, 1));
+        assert_eq!(check("proof", 1), (1, 0));
+        assert_eq!(check("proof", 2), (1, 0));
     }
 }

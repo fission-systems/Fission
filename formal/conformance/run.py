@@ -89,6 +89,12 @@ def check_end(rust, lean):
         raise ValueError("unexpected trailing observations")
 
 
+def population(case, hits, misses, zeros):
+    if case.family == "circuit" and case.expected()[-1] == 0:
+        return zeros
+    return misses if case.shape == "miss" else hits
+
+
 def compare(cases, output, metadata):
     """Require a 1:1 join including misses, shape, width, value and rule."""
     if not cases:
@@ -109,10 +115,7 @@ def compare(cases, output, metadata):
             row["status"] = "pass" if ok else "fail"
             counts[case.family] += 1
             if ok:
-                if case.family == "circuit" and case.expected()[-1] == 0:
-                    zeros[row["rule_id"]] += 1
-                else:
-                    (misses if case.shape == "miss" else hits)[row["rule_id"]] += 1
+                population(case, hits, misses, zeros)[row["rule_id"]] += 1
             else:
                 failures += 1
                 errors.write(canonical(row))
