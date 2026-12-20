@@ -149,7 +149,7 @@ fn t01_non_series_parallel_dag() {
 fn t02_interleaved_diamond_is_goto_free() {
     let cfg = t02();
     let p = closed(exact(&cfg, true, None));
-    assert_eq!(p.cost.g, 0, "{}", p.cert.canon());
+    assert_eq!(p.cost.g, 0, "{:?}", p.cert);
     assert_exact_equals_oracle(&cfg, None);
     let order = vec![0, 1, 2, 3, 4, 5];
     let r = closed(plan(
@@ -170,7 +170,7 @@ fn t02_interleaved_diamond_is_goto_free() {
 fn t03_goto_and_fallthrough_enter_one_block() {
     let cfg = t03();
     let p = closed(exact(&cfg, true, None));
-    assert_eq!(p.cost.g, 1, "{}", p.cert.canon());
+    assert_eq!(p.cost.g, 1, "{:?}", p.cert);
     assert_exact_equals_oracle(&cfg, None);
     // The intended text of the RFC checks out, fully through the checker.
     assert!(matches!(
