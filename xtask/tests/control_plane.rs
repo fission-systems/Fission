@@ -119,7 +119,8 @@ registry, plan = map(json.loads, sys.argv[1:])
 names = [spec['name'] for spec in registry['commands']]
 assert names == sorted(set(names))
 assert set(['bench', 'preflight', 'doctor', 'deps', 'docs', 'setup', 'record', 'impact', 'regress', 'contract', 'ci', 'arch', 'workspace', 'cache', 'corpus', 'qualify', 'dashboard', 'repro']) <= set(names)
-assert len(names) == 36
+assert len(names) == 37
+assert 'formal' in names
 assert plan['status'] == 'plan_only'
 assert plan['argv'] == ['deps', '-p', 'fission-solver']
 assert plan['recordable'] is True
@@ -134,6 +135,65 @@ assert plan['recordable'] is True
         run(&["plan", "--", "missing-command"]).status.code(),
         Some(2)
     );
+}
+
+#[test]
+fn formal_startup_error_identifies_the_operation() {
+    let empty = TestDirectory::new();
+    for (args, expected) in [
+        (&["report", "--json"][..], r#""command": "report""#),
+        (&["--json", "audit"][..], r#""command": "audit""#),
+        (
+            &["--base", "report", "check", "--json"][..],
+            r#""command": "check""#,
+        ),
+        (&["--json"][..], r#""command": null"#),
+        (&["unknown", "--json"][..], r#""command": null"#),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .env("PATH", &empty.0)
+            .current_dir(&empty.0)
+            .arg("formal")
+            .args(args)
+            .output()
+            .expect("execute xtask without Python");
+        assert_eq!(output.status.code(), Some(2));
+        let message = String::from_utf8(output.stdout).unwrap();
+        assert!(message.contains("tool_error"), "{message}");
+        assert!(message.contains(expected), "{message}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn formal_rejects_silent_helper_even_on_success() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = TestDirectory::new();
+    let python = temp.0.join("python3");
+    std::fs::write(&python, "#!/bin/sh\nexit \"$HELPER_CODE\"\n").unwrap();
+    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for code in ["0", "1", "2"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .env("PATH", &temp.0)
+            .env("HELPER_CODE", code)
+            .args(["formal", "prove", "--json"])
+            .output()
+            .expect("run silent helper");
+        assert_eq!(output.status.code(), Some(2));
+        let message = String::from_utf8(output.stdout).unwrap();
+        assert!(message.contains("tool_error"), "{message}");
+        assert!(message.contains(r#""command": "prove""#), "{message}");
+    }
+}
+
+#[test]
+fn formal_dispatch_preserves_structured_argument_errors() {
+    // Invalid options exercise the real adapter without invoking Lean or Cargo.
+    let result = run(&["formal", "check", "--timeout", "0", "--json"]);
+    assert_eq!(result.status.code(), Some(2));
+    let message = String::from_utf8(result.stdout).unwrap();
+    assert!(message.contains("timeout"), "{message}");
+    assert!(message.contains("invalid"), "{message}");
 }
 
 #[test]
