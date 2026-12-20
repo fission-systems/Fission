@@ -620,6 +620,131 @@ pub struct VmLiftedCfg {
     pub limitations: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+struct BlockState {
+    stack: BTreeMap<i64, (u8, StackSym)>,
+    vregs: BTreeMap<u64, (u8, StackSym)>,
+}
+
+fn rebase_vsp_off(sym: &StackSym, delta: i64, depth: usize) -> StackSym {
+    if delta == 0 || depth > MAX_SIMPLIFY_DEPTH {
+        return sym.clone();
+    }
+    match sym {
+        StackSym::VspOff { offset } => StackSym::VspOff {
+            offset: offset.saturating_sub(delta),
+        },
+        StackSym::Not { width, inner } => StackSym::Not {
+            width: *width,
+            inner: Box::new(rebase_vsp_off(inner, delta, depth + 1)),
+        },
+        StackSym::Neg { width, inner } => StackSym::Neg {
+            width: *width,
+            inner: Box::new(rebase_vsp_off(inner, delta, depth + 1)),
+        },
+        StackSym::ZExt { src_width, inner } => StackSym::ZExt {
+            src_width: *src_width,
+            inner: Box::new(rebase_vsp_off(inner, delta, depth + 1)),
+        },
+        StackSym::SExt { src_width, inner } => StackSym::SExt {
+            src_width: *src_width,
+            inner: Box::new(rebase_vsp_off(inner, delta, depth + 1)),
+        },
+        StackSym::Slice {
+            byte_offset,
+            width,
+            inner,
+        } => StackSym::Slice {
+            byte_offset: *byte_offset,
+            width: *width,
+            inner: Box::new(rebase_vsp_off(inner, delta, depth + 1)),
+        },
+        StackSym::Bin {
+            op,
+            width,
+            lhs,
+            rhs,
+        } => StackSym::Bin {
+            op: *op,
+            width: *width,
+            lhs: Box::new(rebase_vsp_off(lhs, delta, depth + 1)),
+            rhs: Box::new(rebase_vsp_off(rhs, delta, depth + 1)),
+        },
+        StackSym::Mem { addr, size } => StackSym::Mem {
+            addr: Box::new(rebase_vsp_off(addr, delta, depth + 1)),
+            size: *size,
+        },
+        StackSym::Select {
+            cond,
+            when_zero,
+            when_nonzero,
+        } => StackSym::Select {
+            cond: Box::new(rebase_vsp_off(cond, delta, depth + 1)),
+            when_zero: Box::new(rebase_vsp_off(when_zero, delta, depth + 1)),
+            when_nonzero: Box::new(rebase_vsp_off(when_nonzero, delta, depth + 1)),
+        },
+        StackSym::FlagsOf {
+            op,
+            width,
+            result,
+            lhs,
+            rhs,
+        } => StackSym::FlagsOf {
+            op: *op,
+            width: *width,
+            result: Box::new(rebase_vsp_off(result, delta, depth + 1)),
+            lhs: Box::new(rebase_vsp_off(lhs, delta, depth + 1)),
+            rhs: Box::new(rebase_vsp_off(rhs, delta, depth + 1)),
+        },
+        StackSym::Const { .. }
+        | StackSym::EntryStack { .. }
+        | StackSym::EntryVreg { .. }
+        | StackSym::Flags => sym.clone(),
+    }
+}
+
+fn rebase_exit_state(machine: &StackMachine) -> BlockState {
+    let delta = machine.vsp;
+    let stack = machine
+        .stack
+        .iter()
+        .map(|(&off, (sz, val))| {
+            (
+                off.saturating_sub(delta),
+                (*sz, rebase_vsp_off(val, delta, 0)),
+            )
+        })
+        .collect();
+    let vregs = machine
+        .vregs
+        .iter()
+        .map(|(&off, (sz, val))| (off, (*sz, rebase_vsp_off(val, delta, 0))))
+        .collect();
+    BlockState { stack, vregs }
+}
+
+fn meet_block_states(states: &[BlockState]) -> BlockState {
+    let Some(first) = states.first() else {
+        return BlockState {
+            stack: BTreeMap::new(),
+            vregs: BTreeMap::new(),
+        };
+    };
+    let mut stack = BTreeMap::new();
+    for (&off, val) in &first.stack {
+        if states[1..].iter().all(|s| s.stack.get(&off) == Some(val)) {
+            stack.insert(off, val.clone());
+        }
+    }
+    let mut vregs = BTreeMap::new();
+    for (&off, val) in &first.vregs {
+        if states[1..].iter().all(|s| s.vregs.get(&off) == Some(val)) {
+            vregs.insert(off, val.clone());
+        }
+    }
+    BlockState { stack, vregs }
+}
+
 struct StackMachine {
     vsp: i64,
     stack: BTreeMap<i64, (u8, StackSym)>,
@@ -634,6 +759,16 @@ impl StackMachine {
             vsp: 0,
             stack: BTreeMap::new(),
             vregs: BTreeMap::new(),
+            mem_writes: Vec::new(),
+            calls: Vec::new(),
+        }
+    }
+
+    fn from_state(state: &BlockState) -> Self {
+        Self {
+            vsp: 0,
+            stack: state.stack.clone(),
+            vregs: state.vregs.clone(),
             mem_writes: Vec::new(),
             calls: Vec::new(),
         }
@@ -1145,7 +1280,9 @@ fn resolve_jump_terminator(
 }
 
 /// Trace and symbolically lift all reachable VM basic blocks starting from
-/// `entry` using a bounded worklist.
+/// `entry` using a bounded worklist, then propagate outgoing VM stack and
+/// virtual-register states forward across non-loop CFG edges (using exact
+/// intersection/meet at multi-predecessor joins).
 pub fn trace_register_vm_cfg(
     binary: &LoadedBinary,
     analysis: &VmRegisterAnalysis,
@@ -1167,14 +1304,23 @@ pub fn trace_register_vm_cfg(
     queue.push_back((entry.vip_start, entry.key_start));
     seen.insert(entry.vip_start);
 
-    let mut blocks = Vec::new();
+    // Pass 1: discover reachable blocks and record their raw outgoing states.
+    struct RawBlock {
+        vip_start: u64,
+        key_start: u64,
+        stream: super::bytecode::DecodedVmStream,
+        successors: Vec<u64>,
+    }
+
+    let mut raw_blocks = Vec::new();
     let mut limitations = vec![
-        "each basic block is lifted independently; VM stack values are not yet propagated across blocks".to_string(),
-        "branchless stack-select recovery handles single-leaf conditional expressions only".to_string(),
+        "branchless stack-select recovery handles single-leaf conditional expressions only"
+            .to_string(),
+        "loop headers are not seeded from predecessor or back-edge VM stack/vreg state".to_string(),
     ];
 
     while let Some((vip_start, key_start)) = queue.pop_front() {
-        if blocks.len() >= max_blocks {
+        if raw_blocks.len() >= max_blocks {
             limitations.push(format!("block cap ({max_blocks}) reached; CFG truncated"));
             break;
         }
@@ -1190,14 +1336,91 @@ pub fn trace_register_vm_cfg(
         let stream =
             decode_register_vm_bytecode(binary, analysis, opcode_fetch, &block_entry, max_steps);
         let mut machine = StackMachine::new();
-        let mut terminator = VmBlockTerminator::Truncated {
-            reason: stream.stop_reason.clone(),
-        };
         let mut successors = Vec::new();
         let mut resets_key = false;
-        let mut exit_writes = Vec::new();
 
         for ins in &stream.instructions {
+            match ins.op {
+                VmRegisterHandlerOp::Exit => break,
+                VmRegisterHandlerOp::Jump => {
+                    let jsem = by_addr.get(&ins.handler).and_then(|h| h.jump_semantics);
+                    resets_key = jsem.is_some_and(|s| s.resets_key_to_vip);
+                    let width = jsem.map_or(8, |s| s.target_width);
+                    let target_expr = machine.pop(width);
+                    let (_, succs) = resolve_jump_terminator(binary, target_expr, jsem);
+                    successors = succs;
+                    break;
+                }
+                _ => machine.step(ins),
+            }
+        }
+
+        let fallback_key = stream
+            .instructions
+            .last()
+            .map_or(key_start, |ins| ins.key_after);
+        for &succ in &successors {
+            if seen.insert(succ) {
+                let next_key = if resets_key { succ } else { fallback_key };
+                queue.push_back((succ, next_key));
+            }
+        }
+
+        raw_blocks.push(RawBlock {
+            vip_start,
+            key_start,
+            stream,
+            successors,
+        });
+    }
+
+    // Build predecessor lists and detect back-edges using BFS discovery rank.
+    let rank_by_vip: BTreeMap<u64, usize> = raw_blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.vip_start, i))
+        .collect();
+    let mut pred_ranks: Vec<Vec<usize>> = vec![Vec::new(); raw_blocks.len()];
+    let mut is_loop_header: Vec<bool> = vec![false; raw_blocks.len()];
+    for (bi, raw) in raw_blocks.iter().enumerate() {
+        for &succ in &raw.successors {
+            if let Some(&si) = rank_by_vip.get(&succ) {
+                if bi >= si {
+                    is_loop_header[si] = true;
+                } else {
+                    pred_ranks[si].push(bi);
+                }
+            }
+        }
+    }
+
+    // Pass 2: lift each block in discovery order, seeding from the meet of
+    // its forward predecessors' outgoing `(vregs, rebased stack)` states.
+    let mut exit_states: Vec<Option<BlockState>> = vec![None; raw_blocks.len()];
+    let mut blocks = Vec::with_capacity(raw_blocks.len());
+
+    for (bi, raw) in raw_blocks.into_iter().enumerate() {
+        let mut machine = if !is_loop_header[bi] && !pred_ranks[bi].is_empty() {
+            let incoming: Vec<BlockState> = pred_ranks[bi]
+                .iter()
+                .filter_map(|&pi| exit_states[pi].clone())
+                .collect();
+            if incoming.len() == pred_ranks[bi].len() {
+                StackMachine::from_state(&meet_block_states(&incoming))
+            } else {
+                StackMachine::new()
+            }
+        } else {
+            StackMachine::new()
+        };
+
+        let mut terminator = VmBlockTerminator::Truncated {
+            reason: raw.stream.stop_reason.clone(),
+        };
+        let mut successors = raw.successors;
+        let mut exit_writes = Vec::new();
+
+        for ins in &raw.stream.instructions {
             match ins.op {
                 VmRegisterHandlerOp::Exit => {
                     if let Some(handler) = by_addr.get(&ins.handler) {
@@ -1220,7 +1443,6 @@ pub fn trace_register_vm_cfg(
                 }
                 VmRegisterHandlerOp::Jump => {
                     let jsem = by_addr.get(&ins.handler).and_then(|h| h.jump_semantics);
-                    resets_key = jsem.is_some_and(|s| s.resets_key_to_vip);
                     let width = jsem.map_or(8, |s| s.target_width);
                     let target_expr = machine.pop(width);
                     let (term, succs) = resolve_jump_terminator(binary, target_expr, jsem);
@@ -1232,15 +1454,11 @@ pub fn trace_register_vm_cfg(
             }
         }
 
-        let fallback_key = stream
-            .instructions
-            .last()
-            .map_or(key_start, |ins| ins.key_after);
-        for &succ in &successors {
-            if seen.insert(succ) {
-                let next_key = if resets_key { succ } else { fallback_key };
-                queue.push_back((succ, next_key));
-            }
+        if !matches!(
+            terminator,
+            VmBlockTerminator::Exit | VmBlockTerminator::Truncated { .. }
+        ) {
+            exit_states[bi] = Some(rebase_exit_state(&machine));
         }
 
         let vreg_writes = machine
@@ -1264,9 +1482,9 @@ pub fn trace_register_vm_cfg(
             .collect();
 
         blocks.push(VmLiftedBlock {
-            start_vip: vip_start,
-            key_start,
-            instruction_count: stream.instructions.len(),
+            start_vip: raw.vip_start,
+            key_start: raw.key_start,
+            instruction_count: raw.stream.instructions.len(),
             vsp_delta: machine.vsp,
             vreg_writes,
             exit_writes,

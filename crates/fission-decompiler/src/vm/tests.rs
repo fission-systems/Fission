@@ -2225,3 +2225,110 @@ fn exit_handler_maps_native_registers_and_flags_def_use_propagates_to_condbranch
         "expected distinct mapped RAX returns in NIR:\n{nir}"
     );
 }
+
+#[test]
+fn cross_block_vm_stack_and_vreg_propagation_reaches_exit() {
+    const BASE_VA: u64 = 0x10000;
+    const ENTRY_VA: u64 = 0x10800;
+    const TAIL_VA: u64 = 0x12000;
+    const BLOCK0_VA: u64 = 0x13000;
+    const BLOCK1_VA: u64 = 0x13100;
+
+    let tail_code = [
+        0x8A, 0x06, 0x48, 0x8D, 0x76, 0x01, 0x48, 0x0F, 0xB6, 0xC0, 0x49, 0x8B, 0x14, 0xC4, 0xFF,
+        0xE2,
+    ];
+    let h_push4_8 = 0x10100;
+    let mut push4_8 = vec![
+        0x8B, 0x06, 0x48, 0x83, 0xC6, 0x04, 0x48, 0x83, 0xED, 0x08, 0x48, 0x89, 0x45, 0x00,
+    ];
+    emit_jmp_rel32(&mut push4_8, h_push4_8, TAIL_VA);
+    let h_add8 = 0x10200;
+    let mut add8 = vec![
+        0x48, 0x8B, 0x45, 0x00, 0x48, 0x01, 0x45, 0x08, 0x48, 0x83, 0xC5, 0x08,
+    ];
+    emit_jmp_rel32(&mut add8, h_add8, TAIL_VA);
+    let h_lreg8 = 0x10300;
+    let mut lreg8 = vec![
+        0x0F, 0xB6, 0x06, 0x48, 0xFF, 0xC6, 0x48, 0x8B, 0x14, 0x38, 0x48, 0x83, 0xED, 0x08, 0x48,
+        0x89, 0x55, 0x00,
+    ];
+    emit_jmp_rel32(&mut lreg8, h_lreg8, TAIL_VA);
+    let h_sreg8 = 0x10400;
+    let mut sreg8 = vec![
+        0x0F, 0xB6, 0x06, 0x48, 0xFF, 0xC6, 0x48, 0x8B, 0x55, 0x00, 0x48, 0x83, 0xC5, 0x08, 0x48,
+        0x89, 0x14, 0x38,
+    ];
+    emit_jmp_rel32(&mut sreg8, h_sreg8, TAIL_VA);
+    let h_jump = 0x10500;
+    let mut jump = vec![0x48, 0x8B, 0x75, 0x00, 0x48, 0x83, 0xC5, 0x08];
+    emit_jmp_rel32(&mut jump, h_jump, TAIL_VA);
+    let h_exit = 0x10600;
+    let exit_code = vec![0x48, 0x89, 0xEC, 0x58, 0xC3]; // mov rsp, rbp; pop rax; ret
+
+    let mut entry_code = vec![0x48, 0xBE];
+    entry_code.extend_from_slice(&BLOCK0_VA.to_le_bytes());
+    emit_jmp_rel32(&mut entry_code, ENTRY_VA, TAIL_VA);
+
+    // Block 0: vreg[0x08] = 0x10; push 0x42 (left on VM stack); Jump BLOCK1_VA.
+    let mut bc0 = vec![1];
+    bc0.extend_from_slice(&0x10u32.to_le_bytes());
+    bc0.push(4);
+    bc0.push(0x08);
+    bc0.push(1);
+    bc0.extend_from_slice(&0x42u32.to_le_bytes());
+    bc0.push(1);
+    bc0.extend_from_slice(&(BLOCK1_VA as u32).to_le_bytes());
+    bc0.push(5);
+
+    // Block 1: load vreg[0x08] (0x10), add top of incoming stack (0x42), Exit -> RAX = 0x52.
+    let bc1 = vec![3, 0x08, 2, 6];
+
+    let mut entries = vec![h_exit; 7];
+    entries[1] = h_push4_8;
+    entries[2] = h_add8;
+    entries[3] = h_lreg8;
+    entries[4] = h_sreg8;
+    entries[5] = h_jump;
+    entries[6] = h_exit;
+
+    let binary = build_register_vm_binary(
+        &[
+            (h_push4_8, push4_8),
+            (h_add8, add8),
+            (h_lreg8, lreg8),
+            (h_sreg8, sreg8),
+            (h_jump, jump),
+            (h_exit, exit_code),
+            (ENTRY_VA, entry_code),
+            (BLOCK0_VA, bc0),
+            (BLOCK1_VA, bc1),
+        ],
+        TAIL_VA,
+        &tail_code,
+    );
+    let layout = VmHandlerLayout {
+        dispatcher_site: TAIL_VA + 10,
+        handler_table: BASE_VA + 0x3800,
+        handler_entries: entries,
+        pointer_size: 8,
+    };
+    let analysis = analyze_register_vm_handlers(&binary, &layout, &VmRegisterLayout::default(), 16)
+        .expect("register handler analysis");
+    let fetch = extract_opcode_fetch(&binary, &analysis).expect("extract opcode fetch");
+    let entry = extract_vm_entry(&binary, &analysis, ENTRY_VA).expect("extract vm entry");
+    let cfg = trace_register_vm_cfg(&binary, &analysis, &fetch, &entry, 16, 64);
+    assert_eq!(cfg.blocks.len(), 2);
+    let rax = cfg.blocks[1]
+        .exit_writes
+        .iter()
+        .find(|w| w.register == "RAX")
+        .expect("RAX exit write");
+    assert_eq!(rax.value, StackSym::Const { value: 0x52 });
+    let pcode = lower_lifted_cfg_to_pcode(&cfg).expect("lower cfg");
+    let nir = render_vm_nir(&binary, &pcode, "vm_cross_block", ENTRY_VA).expect("render NIR");
+    assert!(
+        nir.contains("0x52") || nir.contains("82"),
+        "expected propagated constant return 0x52 in NIR:\n{nir}"
+    );
+}

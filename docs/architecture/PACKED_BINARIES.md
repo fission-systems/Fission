@@ -240,12 +240,13 @@ the repository and never executed natively:
   overwritten dead pops and excluding `RIP`. `FlagsOf` propagates the real
   `TF` bit test (`EntryStack[24] & 0x100`) into `0x140007c17`'s `CondBranch`.
   `lower_lifted_cfg_to_pcode` emits a validated 3-block `PcodeFunction`
-  (**147 ops** total) and `render_vm_nir` now recovers a structured `if/else`
-  with distinct mapped `RAX` return expressions instead of collapsing to
-  `return 0;`.
+  (**150 ops** total) with forward cross-block VM stack and virtual-register
+  propagation (`trace_register_vm_cfg` two-pass meet, skipping loop headers),
+  and `render_vm_nir` recovers a structured `if/else` with distinct mapped
+  `RAX` return expressions instead of collapsing to `return 0;`.
 
-Limits: cross-block VM stack and virtual-register propagation (so exit blocks
-still reference block-entry live-in slots rather than values written in the
-entry block), `AF`/`PF`/shift `CF`/`OF` flags, and shared-arm trampolines when
-neither `CondBranch` arm equals `blocks[bi + 1]` remain future work. VMProtect
-3.7.2/3.12 and Themida still end in typed dispatch/table errors.
+Limits: `vm_entry` input-register mapping (so block-0 `EntryStack`/`EntryVreg`
+slots stay symbolic live-in names), loop-header propagation, `AF`/`PF`/shift
+`CF`/`OF` flags, and shared-arm trampolines when neither `CondBranch` arm
+equals `blocks[bi + 1]` remain future work. VMProtect 3.7.2/3.12 and Themida
+still end in typed dispatch/table errors.
