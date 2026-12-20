@@ -54,6 +54,11 @@ on:
       - "web/studio/**"
       - ".github/workflows/studio-pages.yml"
 
+# Pull requests supersede their own stale run; dispatches and calls each get a group of their own.
+concurrency:
+  group: studio-pages-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 

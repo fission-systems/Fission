@@ -63,15 +63,17 @@ of the proven population. The denominator covers only this solver inventory.
 | F3 | F2 plus a current, passing scalar comparison with hits and near misses |
 | F4, F5 | Reserved for implementation refinement and composition. Neither is awarded |
 
-The checked-in inventory expands to 200 targets including DAG and pass
-obligations. Of 199 modeled targets, 57 consume Known Bits or Range
+The checked-in inventory expands to 221 targets including DAG and pass
+obligations. Of 220 modeled targets, 57 consume Known Bits or Range
 facts under explicit assumptions. These equations require sound facts.
 Sixteen `transfer.*` entries cover the Known Bits model, including
 the scalar pass with Range disabled. The 22 `interval.*` entries cover
 the scalar Range model, one round of reduction and the typed tree pass
 with or without Known Bits. The 13 `equation.*` entries cover
 the separate modular equation preprocessing model and scoped equalities.
-None of these three families has a paired F3 adapter.
+The 21 `circuit.*` entries cover AIG construction, Boolean lowering,
+Tseitin encoding, projection and a hinted RUP model. None of these
+four families has a paired F3 adapter.
 `dag.facts` covers the typed canonical cache and its reduction step at F2.
 The production representation and the reachability of division and
 remainder consumers remain open.

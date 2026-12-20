@@ -6,6 +6,7 @@ import Tests.KnownBits
 import Tests.DAGCache
 import Tests.Range
 import Tests.Equations
+import Tests.Circuit
 
 run_cmd auditNamespace `Fission.Foundation
 run_cmd auditNamespace `Fission.Solver

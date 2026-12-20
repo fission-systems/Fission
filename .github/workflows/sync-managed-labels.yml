@@ -8,6 +8,11 @@ on:
         type: boolean
         default: false
 
+# It edits labels: never two at once, never cut short.
+concurrency:
+  group: sync-managed-labels
+  cancel-in-progress: false
+
 permissions:
   contents: read
   issues: write
