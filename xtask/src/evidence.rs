@@ -118,14 +118,6 @@ pub fn is_sha(text: &str) -> bool {
     (40..=64).contains(&text.len()) && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// `[A-Za-z0-9_.-]{1,100}`
-pub fn is_token(text: &str) -> bool {
-    (1..=100).contains(&text.len())
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-}
-
 /// The commit `reference` names, as a full object id.
 pub fn revision(reference: &str) -> Result<String, Error> {
     let spec = format!("{reference}^{{commit}}");
@@ -196,14 +188,14 @@ pub fn tally<K: AsRef<str>>(keys: impl IntoIterator<Item = K>) -> Json {
 pub struct TempDir(PathBuf);
 
 impl TempDir {
-    pub fn new(prefix: &str) -> Result<Self, String> {
+    pub fn new() -> Result<Self, String> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let serial = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("{prefix}{}-{nanos}-{serial}", std::process::id()));
+        let name = format!("xtask-{}-{nanos}-{serial}", std::process::id());
+        let path = std::env::temp_dir().join(name);
         std::fs::create_dir(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(Self(path))
     }
@@ -222,11 +214,6 @@ impl Drop for TempDir {
 /// Whitespace as Python's `str.isspace` counts it.
 pub fn is_py_space(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')
-}
-
-/// Python `str.strip()` leaves nothing.
-pub fn is_blank(text: &str) -> bool {
-    text.chars().all(is_py_space)
 }
 
 /// `str.splitlines()`: Python also ends a line at VT, FF, FS, GS, RS, NEL,
@@ -311,11 +298,6 @@ mod tests {
         ] {
             assert!(!is_sha(bad), "{bad}");
         }
-        assert!(is_token("a.b_c-9"));
-        assert!(is_token(&"x".repeat(100)));
-        for bad in ["", "a/b", "a b", "é", &"x".repeat(101)] {
-            assert!(!is_token(bad), "{bad:?}");
-        }
     }
 
     #[test]
@@ -335,19 +317,23 @@ mod tests {
 
     #[test]
     fn blank_means_python_strip_leaves_nothing() {
-        assert!(is_blank(""));
-        assert!(is_blank(" \t\n\u{a0}\u{1c}"));
-        assert!(!is_blank(" x "));
-        assert!(is_blank_bytes(b" \x0b\x0c\r\n\t"));
-        assert!(!is_blank_bytes(b" \x00 "));
+        let cases: [(&[u8], bool); 2] = [(b" \x0b\x0c\r\n\t", true), (b" \x00 ", false)];
+        for (raw, blank) in cases {
+            assert_eq!(is_blank_bytes(raw), blank, "{raw:?}");
+        }
     }
 
     #[test]
     fn duplicate_keys_are_rejected_at_any_depth() {
-        assert!(json_unique(br#"{"a":1,"a":2}"#).is_err());
-        assert!(json_unique(br#"{"a":[{"b":1,"b":1}]}"#).is_err());
-        assert!(json_unique(br#"{"a":{"b":1},"c":{"b":1}}"#).is_ok());
-        assert!(json_unique(&[0xff, 0xfe]).is_err());
+        let cases: [(&[u8], bool); 4] = [
+            (br#"{"a":1,"a":2}"#, false),
+            (br#"{"a":[{"b":1,"b":1}]}"#, false),
+            (br#"{"a":{"b":1},"c":{"b":1}}"#, true),
+            (&[0xff, 0xfe], false),
+        ];
+        for (raw, accepted) in cases {
+            assert_eq!(json_unique(raw).is_ok(), accepted, "{raw:?}");
+        }
     }
 
     #[test]
@@ -359,10 +345,14 @@ mod tests {
             &["l"],
         );
         let text = report.sorted().render_ascii();
-        assert!(text.find("\"evidence\"").unwrap() < text.find("\"kind\"").unwrap());
-        assert!(text.find("\"a\": 1").unwrap() < text.find("\"z\"").unwrap());
-        assert!(text.contains("\\u00e9"), "{text}");
-        assert!(text.is_ascii());
+        let order = [("\"evidence\"", "\"kind\""), ("\"a\": 1", "\"z\"")];
+        for (first, second) in order {
+            assert!(
+                text.find(first) < text.find(second),
+                "{first} before {second}"
+            );
+        }
+        assert!(text.contains("\\u00e9") && text.is_ascii(), "{text}");
     }
 
     #[test]

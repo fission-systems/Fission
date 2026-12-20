@@ -4,7 +4,7 @@
 //! Each prints an envelope (see `evidence`). Evidence that is unavailable or
 //! invalid is `incomplete` with exit 3 and a closed-set reason, never a pass.
 
-use crate::args::{Usage, split_args, usage};
+use crate::args::{Flag, Usage, split_args, usage};
 use crate::evidence::{
     Error, MAX_INPUT, MAX_ROWS, TempDir, digest, emit, envelope, git, git_text, is_py_space,
     json_unique, read_input, revision, root, tally, text_lines,
@@ -152,7 +152,7 @@ fn read_selection(mut selected: BTreeMap<String, String>) -> Result<Vec<(String,
 
 /// What the CI classifier and the affected-package selector say about `paths`.
 fn classify_changes(paths: &[String]) -> Result<Vec<(String, Json)>, Error> {
-    let scratch = TempDir::new("xtask-impact-")?;
+    let scratch = TempDir::new()?;
     let list = scratch.path().join("paths.txt");
     std::fs::write(&list, paths.join("\n") + "\n").map_err(|e| Error::Io(e.to_string()))?;
     let file = list.display().to_string();
@@ -662,7 +662,7 @@ fn parse_action(
     name: &str,
     action: &str,
     args: &[String],
-    valued: &[&str],
+    valued: &[Flag],
 ) -> Result<crate::args::Args, Usage> {
     if args.first().map(String::as_str) != Some(action) {
         return usage(format!("{name} needs the action: {action}"));
@@ -678,34 +678,43 @@ fn parse_action(
 fn parse(name: &str, args: &[String]) -> Result<Task, Usage> {
     match name {
         "impact" => {
-            let parsed = split_args(args, &["--base"], &["--json"])?;
+            let parsed = split_args(args, &[Flag("--base")], &[Flag("--json")])?;
             if !parsed.positional.is_empty() {
                 return usage("impact takes only options");
             }
             Ok(Task::Impact(
-                parsed.option("--base").unwrap_or("origin/main").to_string(),
+                parsed
+                    .option(Flag("--base"))
+                    .unwrap_or("origin/main")
+                    .to_string(),
             ))
         }
         "regress" => {
-            let parsed = split_args(args, &["--base", "--head"], &[])?;
+            let parsed = split_args(args, &[Flag("--base"), Flag("--head")], &[])?;
             if !parsed.positional.is_empty() {
                 return usage("regress takes only options");
             }
             Ok(Task::Regress {
-                base: PathBuf::from(parsed.required("--base")?),
-                head: PathBuf::from(parsed.required("--head")?),
+                base: PathBuf::from(parsed.required(Flag("--base"))?),
+                head: PathBuf::from(parsed.required(Flag("--head"))?),
             })
         }
         "contract" => {
-            let parsed = parse_action("contract", "check", args, &["--base", "--head"])?;
+            let parsed =
+                parse_action("contract", "check", args, &[Flag("--base"), Flag("--head")])?;
             Ok(Task::Contract {
-                base: parsed.option("--base").unwrap_or("origin/main").to_string(),
-                head: parsed.option("--head").unwrap_or("HEAD").to_string(),
+                base: parsed
+                    .option(Flag("--base"))
+                    .unwrap_or("origin/main")
+                    .to_string(),
+                head: parsed.option(Flag("--head")).unwrap_or("HEAD").to_string(),
             })
         }
         "ci" => {
-            let parsed = parse_action("ci", "diagnose", args, &["--log"])?;
-            Ok(Task::Diagnose(PathBuf::from(parsed.required("--log")?)))
+            let parsed = parse_action("ci", "diagnose", args, &[Flag("--log")])?;
+            Ok(Task::Diagnose(PathBuf::from(
+                parsed.required(Flag("--log"))?,
+            )))
         }
         other => usage(format!("unknown evidence command {other:?}")),
     }
@@ -873,7 +882,7 @@ mod tests {
     }
 
     fn regression(base: &str, head: &str) -> (String, u8, Json) {
-        let dir = TempDir::new("xtask-regress-").unwrap();
+        let dir = TempDir::new().unwrap();
         let (a, b) = (dir.path().join("a.xml"), dir.path().join("b.xml"));
         std::fs::write(&a, base).unwrap();
         std::fs::write(&b, head).unwrap();
@@ -1055,7 +1064,7 @@ mod tests {
 
     #[test]
     fn diagnose_rejects_empty_and_unreadable_logs() {
-        let dir = TempDir::new("xtask-diagnose-").unwrap();
+        let dir = TempDir::new().unwrap();
         let log = dir.path().join("log");
         std::fs::write(&log, " \n\t\r\n\u{b}").unwrap();
         assert!(diagnose(&log).is_err());

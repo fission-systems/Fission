@@ -4,7 +4,7 @@
 //! Read-only: the commands probe tools, print plans and call the repository's
 //! release-notes script; none installs, builds or writes anything.
 
-use crate::args::{Usage, split_args, usage};
+use crate::args::{Flag, Usage, split_args, usage};
 use crate::evidence::{root, text_lines};
 use crate::json::Json;
 use crate::semantic_fuzz::process::{self, Status};
@@ -572,18 +572,18 @@ fn changelog(args: &[String]) -> Result<Outcome, Fail> {
         Some(a @ ("render" | "check")) => a,
         _ => return usage("changelog needs an action: render or check")?,
     };
-    let valued: &[&str] = if action == "render" {
-        &["--data", "--version", "--previous-notes"]
+    let valued: &[Flag] = if action == "render" {
+        &[Flag("--data"), Flag("--version"), Flag("--previous-notes")]
     } else {
-        &["--data", "--version"]
+        &[Flag("--data"), Flag("--version")]
     };
     let parsed = split_args(&args[1..], valued, &[])?;
     if !parsed.positional.is_empty() {
         return usage("changelog takes only options")?;
     }
-    let data = PathBuf::from(parsed.required("--data")?);
-    let version = parsed.required("--version")?;
-    let previous = parsed.option("--previous-notes").map(PathBuf::from);
+    let data = PathBuf::from(parsed.required(Flag("--data"))?);
+    let version = parsed.required(Flag("--version"))?;
+    let previous = parsed.option(Flag("--previous-notes")).map(PathBuf::from);
     script(&release_notes_args(
         action,
         &data,
@@ -597,12 +597,12 @@ fn pgo(args: &[String]) -> Result<Outcome, Fail> {
     if args.first().map(String::as_str) != Some("plan") {
         return usage("pgo needs the action: plan")?;
     }
-    let parsed = split_args(&args[1..], &["--out", "--jobs"], &[])?;
+    let parsed = split_args(&args[1..], &[Flag("--out"), Flag("--jobs")], &[])?;
     if !parsed.positional.is_empty() {
         return usage("pgo plan takes only options")?;
     }
-    let out = PathBuf::from(parsed.required("--out")?);
-    let jobs = match parsed.option("--jobs") {
+    let out = PathBuf::from(parsed.required(Flag("--out"))?);
+    let jobs = match parsed.option(Flag("--jobs")) {
         None => 2,
         Some(text) => match text.parse::<u8>() {
             Ok(n @ 1..=4) => n,
@@ -743,7 +743,7 @@ mod tests {
     }
 
     fn repository(config: &str) -> TempDir {
-        let root = TempDir::new("xtask-lifecycle-").unwrap();
+        let root = TempDir::new().unwrap();
         std::fs::create_dir(root.path().join(".cargo")).unwrap();
         std::fs::write(root.path().join(".cargo/config.toml"), config).unwrap();
         root
@@ -862,7 +862,7 @@ mod tests {
         );
         let other_host = repository("[target.x86_64-apple-darwin]\nrustflags = [\"-C\", \"x\"]\n");
         assert!(plan_in(&other_host, DARWIN, "out", 2).is_ok());
-        let missing = TempDir::new("xtask-lifecycle-").unwrap();
+        let missing = TempDir::new().unwrap();
         assert!(
             plan_in(&missing, DARWIN, "out", 2).is_err(),
             "no .cargo/config.toml"

@@ -165,25 +165,48 @@ fn push_indent(out: &mut String, indent: usize) {
 fn write_string(out: &mut String, value: &str, ascii: bool) {
     out.push('"');
     for c in value.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' if ascii => out.push_str("\\b"),
-            '\u{c}' if ascii => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c if ascii && !c.is_ascii() => {
-                let mut units = [0u16; 2];
-                for unit in c.encode_utf16(&mut units) {
-                    out.push_str(&format!("\\u{unit:04x}"));
-                }
-            }
-            c => out.push(c),
-        }
+        push_escaped(out, c, ascii);
     }
     out.push('"');
+}
+
+fn push_escaped(out: &mut String, c: char, ascii: bool) {
+    match short_escape(c, ascii) {
+        Some(escape) => out.push_str(escape),
+        None => push_plain(out, c, ascii),
+    }
+}
+
+/// The two-character escape for `c`, when JSON has one.
+fn short_escape(c: char, ascii: bool) -> Option<&'static str> {
+    match c {
+        '"' => Some("\\\""),
+        '\\' => Some("\\\\"),
+        '\n' => Some("\\n"),
+        '\r' => Some("\\r"),
+        '\t' => Some("\\t"),
+        '\u{8}' if ascii => Some("\\b"),
+        '\u{c}' if ascii => Some("\\f"),
+        _ => None,
+    }
+}
+
+fn push_plain(out: &mut String, c: char, ascii: bool) {
+    if (c as u32) < 0x20 {
+        out.push_str(&format!("\\u{:04x}", c as u32));
+    } else if ascii && !c.is_ascii() {
+        push_utf16_units(out, c);
+    } else {
+        out.push(c);
+    }
+}
+
+/// A non-ASCII character as `\uXXXX` escapes, a surrogate pair when needed.
+fn push_utf16_units(out: &mut String, c: char) {
+    let mut units = [0u16; 2];
+    for unit in c.encode_utf16(&mut units) {
+        out.push_str(&format!("\\u{unit:04x}"));
+    }
 }
 
 impl From<&str> for Json {

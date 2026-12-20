@@ -5,10 +5,10 @@
 //! Every report is an envelope (see `evidence`). Evidence that cannot be read
 //! or validated is reported as `incomplete` with exit 3, never as a pass.
 
-use crate::args::{Args, Usage, split_args, usage};
+use crate::args::{Args, Flag, Usage, split_args, usage};
 use crate::evidence::{
-    MAX_ROWS, checkout_is_dirty, digest, emit, envelope, git, is_blank, is_blank_bytes, is_sha,
-    is_token, json_unique, read_regular, resolve, revision, root, split_lines, tally,
+    MAX_ROWS, checkout_is_dirty, digest, emit, envelope, git, is_blank_bytes, is_py_space, is_sha,
+    json_unique, read_regular, resolve, revision, root, split_lines, tally,
 };
 use crate::json::Json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -493,6 +493,14 @@ fn corpus_check() -> Result<Outcome, String> {
 
 // --- release qualification --------------------------------------------------
 
+/// `[A-Za-z0-9_.-]{1,100}`
+fn is_token(text: &str) -> bool {
+    (1..=100).contains(&text.len())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
 fn gate_status(item: Option<&Json>, commit: &str) -> &'static str {
     let Some(item) = item.filter(|item| !matches!(item, Json::Null)) else {
         return "missing";
@@ -500,7 +508,7 @@ fn gate_status(item: Option<&Json>, commit: &str) -> &'static str {
     let reference_ok = item
         .get("reference")
         .and_then(Json::as_str)
-        .is_some_and(|reference| !is_blank(reference));
+        .is_some_and(|reference| !reference.chars().all(is_py_space));
     let status = item.get("status").and_then(Json::as_str);
     let known = ["passed", "failed", "pending", "skipped"];
     let valid = item.as_object().is_some()
@@ -834,7 +842,7 @@ impl Task {
     }
 }
 
-fn only_action(name: &str, action: &str, args: &[String], valued: &[&str]) -> Result<Args, Usage> {
+fn only_action(name: &str, action: &str, args: &[String], valued: &[Flag]) -> Result<Args, Usage> {
     if args.first().map(String::as_str) != Some(action) {
         return usage(format!("{name} needs the action: {action}"));
     }
@@ -856,38 +864,49 @@ fn parse_limit(text: Option<&str>) -> Result<u64, Usage> {
 fn parse(name: &str, args: &[String]) -> Result<Task, Usage> {
     match name {
         "arch" => {
-            let parsed = only_action("arch", "matrix", args, &["--report"])?;
-            Ok(Task::Arch(parsed.option("--report").map(PathBuf::from)))
+            let parsed = only_action("arch", "matrix", args, &[Flag("--report")])?;
+            Ok(Task::Arch(
+                parsed.option(Flag("--report")).map(PathBuf::from),
+            ))
         }
         "workspace" => only_action("workspace", "status", args, &[]).map(|_| Task::Workspace),
         "cache" => {
-            let parsed = only_action("cache", "stats", args, &["--limit"])?;
-            Ok(Task::Cache(parse_limit(parsed.option("--limit"))?))
+            let parsed = only_action("cache", "stats", args, &[Flag("--limit")])?;
+            Ok(Task::Cache(parse_limit(parsed.option(Flag("--limit")))?))
         }
         "corpus" => only_action("corpus", "check", args, &[]).map(|_| Task::Corpus),
         "qualify" => parse_qualify(args),
         "dashboard" => parse_dashboard(args),
         "repro" => {
-            let parsed = only_action("repro", "plan", args, &["--record"])?;
-            Ok(Task::Repro(PathBuf::from(parsed.required("--record")?)))
+            let parsed = only_action("repro", "plan", args, &[Flag("--record")])?;
+            Ok(Task::Repro(PathBuf::from(
+                parsed.required(Flag("--record"))?,
+            )))
         }
         other => usage(format!("unknown qualification command {other:?}")),
     }
 }
 
 fn parse_qualify(args: &[String]) -> Result<Task, Usage> {
-    let parsed = split_args(args, &["--commit", "--stage", "--evidence"], &[])?;
+    let parsed = split_args(
+        args,
+        &[Flag("--commit"), Flag("--stage"), Flag("--evidence")],
+        &[],
+    )?;
     if !parsed.positional.is_empty() {
         return usage("qualify takes only options");
     }
-    let stage = parsed.option("--stage").unwrap_or("pre-tag");
+    let stage = parsed.option(Flag("--stage")).unwrap_or("pre-tag");
     if !matches!(stage, "pre-tag" | "publish") {
         return usage("--stage is pre-tag or publish");
     }
     Ok(Task::Qualify {
-        commit: parsed.option("--commit").unwrap_or("HEAD").to_string(),
+        commit: parsed
+            .option(Flag("--commit"))
+            .unwrap_or("HEAD")
+            .to_string(),
         stage: stage.to_string(),
-        evidence: PathBuf::from(parsed.required("--evidence")?),
+        evidence: PathBuf::from(parsed.required(Flag("--evidence"))?),
     })
 }
 
@@ -931,6 +950,14 @@ mod tests {
 
     fn strings(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn tokens_are_short_plain_words() {
+        assert!(is_token("a.b_c-9") && is_token(&"x".repeat(100)));
+        for bad in ["", "a/b", "a b", "é", &"x".repeat(101)] {
+            assert!(!is_token(bad), "{bad:?}");
+        }
     }
 
     fn unique_dir(name: &str) -> PathBuf {

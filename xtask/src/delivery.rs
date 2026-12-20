@@ -5,7 +5,7 @@
 //! Read-only except `dist pack`, which writes a new local directory. The
 //! documentation and coverage checks run the repository's own scripts.
 
-use crate::args::{Usage, split_args};
+use crate::args::{Flag, Usage, split_args};
 use crate::evidence::TempDir;
 use crate::json::Json;
 use crate::sha256;
@@ -165,7 +165,7 @@ fn verify_archive(
 }
 
 fn resources(root: &Path, args: &[String]) -> Result<u8, Fail> {
-    let parsed = split_args(&args[1..], &["--archive"], &[])?;
+    let parsed = split_args(&args[1..], &[Flag("--archive")], &[])?;
     let action = args[0].as_str();
     let wanted = usize::from(action == "verify");
     if parsed.positional.len() != wanted || (action != "verify" && !parsed.options.is_empty()) {
@@ -181,7 +181,7 @@ fn resources(root: &Path, args: &[String]) -> Result<u8, Fail> {
             entries.len()
         ),
         "verify" => {
-            let archive = PathBuf::from(parsed.required("--archive")?);
+            let archive = PathBuf::from(parsed.required(Flag("--archive"))?);
             let name = &parsed.positional[0];
             if !verify_archive(&entries, name, &archive)? {
                 return Err(Fail::Run(
@@ -311,14 +311,18 @@ fn pack(root: &Path, plan: &PackagePlan) -> Result<u8, String> {
 }
 
 fn dist(root: &Path, args: &[String]) -> Result<u8, Fail> {
-    let parsed = split_args(&args[1..], &["--target", "--binary", "--out"], &[])?;
+    let parsed = split_args(
+        &args[1..],
+        &[Flag("--target"), Flag("--binary"), Flag("--out")],
+        &[],
+    )?;
     if !parsed.positional.is_empty() {
         return usage("dist takes only --target, --binary and --out");
     }
     let plan = package_plan(
-        parsed.required("--target")?,
-        Path::new(parsed.required("--binary")?),
-        Path::new(parsed.required("--out")?),
+        parsed.required(Flag("--target"))?,
+        Path::new(parsed.required(Flag("--binary"))?),
+        Path::new(parsed.required(Flag("--out"))?),
     )?;
     match args[0].as_str() {
         "plan" => {
@@ -350,8 +354,8 @@ fn docs(root: &Path, args: &[String]) -> Result<u8, Fail> {
     if args.first().map(String::as_str) != Some("check") {
         return usage("docs needs the action: check");
     }
-    let parsed = split_args(&args[1..], &["--base"], &["--anchors-only"])?;
-    let anchors_only = parsed.has("--anchors-only");
+    let parsed = split_args(&args[1..], &[Flag("--base")], &[Flag("--anchors-only")])?;
+    let anchors_only = parsed.has(Flag("--anchors-only"));
     if !parsed.positional.is_empty() {
         return usage("docs check takes only --base or --anchors-only");
     }
@@ -386,11 +390,11 @@ fn coverage(root: &Path, args: &[String]) -> Result<u8, Fail> {
     let parsed = split_args(
         &args[1..],
         &[
-            "--lcov",
-            "--crate",
-            "--threshold",
-            "--format",
-            "--generate-outcome",
+            Flag("--lcov"),
+            Flag("--crate"),
+            Flag("--threshold"),
+            Flag("--format"),
+            Flag("--generate-outcome"),
         ],
         &[],
     )?;
@@ -410,13 +414,13 @@ fn coverage(root: &Path, args: &[String]) -> Result<u8, Fail> {
             "--format is text or json; --generate-outcome is success, failure, cancelled or skipped",
         );
     }
-    let lcov = resolve_new(Path::new(parsed.required("--lcov")?));
+    let lcov = resolve_new(Path::new(parsed.required(Flag("--lcov"))?));
     let lcov = lcov.display().to_string();
     let crate_name = parsed
         .options
         .get("--crate")
         .map_or("fission-pcode", String::as_str);
-    let threshold = parsed.required("--threshold")?;
+    let threshold = parsed.required(Flag("--threshold"))?;
     let base = [
         "--lcov",
         &lcov,
@@ -436,7 +440,7 @@ fn coverage(root: &Path, args: &[String]) -> Result<u8, Fail> {
     }
     // The CI checker owns the schema and evidence status. Its Markdown output
     // is deliberately not mixed with JSON on stdout.
-    let temp = TempDir::new("fission-coverage-")?;
+    let temp = TempDir::new()?;
     let summary = temp.path().join("summary.json");
     let summary_arg = summary.display().to_string();
     let mut arguments = base.to_vec();
