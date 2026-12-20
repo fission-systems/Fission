@@ -2,8 +2,8 @@
 
 use crate::json::Json;
 use crate::{
-    agent_evidence, bench, cleanup, delivery, developer, lifecycle, preflight, qualification,
-    remote, semantic_fuzz, workspace,
+    agent_evidence, bench, cleanup, delivery, developer, formal, lifecycle, preflight,
+    qualification, remote, semantic_fuzz, workspace,
 };
 use std::fs::{self, File};
 use std::path::Path;
@@ -18,6 +18,7 @@ enum Route {
     Cleanup,
     Developer,
     Delivery,
+    Formal,
     Lifecycle,
     Preflight,
     Qualification,
@@ -116,6 +117,12 @@ const COMMANDS: &[Spec] = &[
         Delivery
     ),
     spec!("doctor", "doctor", "read_only", Developer),
+    spec!(
+        "formal",
+        "formal <check|prove|conformance|audit|coverage|impact|report> [OPTIONS]",
+        "local_checks",
+        Formal
+    ),
     spec!(
         "impact",
         "impact [--base REF] [--json]",
@@ -517,6 +524,7 @@ fn command_help(spec: &Spec) -> ExitCode {
         Route::Cleanup => println!("{CLEANUP_HELP}"),
         Route::Remote => println!("{REMOTE_HELP}"),
         Route::Bench => println!("{}", bench::USAGE),
+        Route::Formal => println!("See xtask/FORMAL.md for options, evidence and exit codes."),
         Route::SemanticFuzz => println!("{}", semantic_fuzz::USAGE),
         _ => {}
     }
@@ -558,6 +566,7 @@ pub fn dispatch(args: &[String]) -> ExitCode {
             _ => invalid("usage: cargo xtask ci <check | diagnose --log FILE>"),
         },
         Route::Bench => bench::dispatch(rest),
+        Route::Formal => formal::run(rest),
         Route::Developer => developer::dispatch(name, rest),
         Route::Workspace => workspace::run(name, rest),
         Route::Delivery => delivery::run(name, rest),
@@ -601,7 +610,7 @@ mod tests {
             assert!(spec.usage.starts_with(spec.name));
             assert!(find(spec.name).is_some());
         }
-        assert_eq!(COMMANDS.len(), 33);
+        assert_eq!(COMMANDS.len(), 34);
     }
 
     #[test]
@@ -617,6 +626,7 @@ mod tests {
         assert!(recordable("preflight", &["--plan".into()]));
         assert!(recordable("bench", &["validate".into()]));
         assert!(!recordable("bench", &[]));
+        assert!(!recordable("formal", &["check".into()]));
         assert!(!recordable("remote", &[]));
         assert!(!recordable("cleanup", &["--apply".into()]));
         assert!(!recordable("dist", &["pack".into()]));
