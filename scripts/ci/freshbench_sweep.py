@@ -572,22 +572,26 @@ def _gh_runs(repository: str, branch: str) -> list[dict]:
     return json.loads(out)["workflow_runs"]
 
 
-def restore_score_cache(runs: list[int], builds_wanted: list[str] | None, dest: Path, download) -> dict[str, int]:
+def restore_score_cache(runs: list[int], builds_wanted: list[str], dest: Path, download) -> dict[str, int]:
     """Copy into `dest/<build>.jsonl` the newest score cache of `runs` for
-    each of `builds_wanted` (every build when None). The newest run with the
-    one-artifact cache supplies all of them; only when no run has one are the
-    per-build artifacts of older sweeps looked for. Returns build -> run."""
+    each of `builds_wanted`. The one-artifact caches are read newest first
+    until every build has one; a build none of them holds (one whose pieces
+    all failed, or a sweep from before the one-artifact cache) takes the
+    newest per-build artifact of older sweeps. Returns build -> run."""
     got: dict[str, int] = {}
     dest.mkdir(parents=True, exist_ok=True)
     for run in runs:
+        if all(b in got for b in builds_wanted):
+            break
         with tempfile.TemporaryDirectory() as tmp:
             if download(run, score_cache_name(), Path(tmp)):
                 for f in sorted(Path(tmp).glob("*.jsonl")):
-                    if builds_wanted is None or f.stem in builds_wanted:
+                    if f.stem in builds_wanted and f.stem not in got:
                         shutil.copy2(f, dest / f.name)
                         got[f.stem] = run
-                return got
-    for build in builds_wanted or []:
+    for build in builds_wanted:
+        if build in got:
+            continue
         for run in runs:
             with tempfile.TemporaryDirectory() as tmp:
                 if download(run, score_cache_name(build), Path(tmp)) and (Path(tmp) / "score-cache.jsonl").exists():
@@ -835,9 +839,10 @@ def main() -> int:
     if args.command == "restore-score-cache":
         runs = score_cache_runs([r for b in args.branch for r in _gh_runs(args.repository, b)], args.branch,
                                 args.exclude)
-        got = restore_score_cache(runs, args.build, args.dest,
+        wanted = args.build or builds(corpus.manifest(args.data))
+        got = restore_score_cache(runs, wanted, args.dest,
                                   lambda run, name, dest: _gh_download(args.repository, run, name, dest))
-        for build in args.build or sorted(got):
+        for build in wanted:
             print(f"Score cache of {build}: " + (f"restored from run {got[build]}." if build in got
                   else f"none on {', '.join(args.branch)}; every row is scored."))
         return 0

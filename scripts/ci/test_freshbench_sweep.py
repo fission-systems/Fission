@@ -452,31 +452,44 @@ class ScoreCacheTests(unittest.TestCase):
             return True
         return download
 
-    def test_the_newest_one_artifact_cache_supplies_every_build(self):
+    def test_the_newest_one_artifact_cache_supplies_every_build_it_holds(self):
         combined, legacy = freshbench_sweep.score_cache_name(), freshbench_sweep.score_cache_name("gcc-O2")
         artifacts = {(3, legacy): {"score-cache.jsonl": "legacy\n"},
                      (2, combined): {"gcc-O2.jsonl": "two-a\n", "gcc-O0.jsonl": "two-b\n"},
-                     (1, combined): {"gcc-O2.jsonl": "one\n"}}
+                     (1, combined): {"gcc-O2.jsonl": "one-a\n", "gcc-O1.jsonl": "one-c\n"}}
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "base"
             got = freshbench_sweep.restore_score_cache([3, 2, 1], ["gcc-O2"], dest, self.downloader(artifacts))
             self.assertEqual(got, {"gcc-O2": 2})
             self.assertEqual((dest / "gcc-O2.jsonl").read_text(), "two-a\n")
             self.assertFalse((dest / "gcc-O0.jsonl").exists())
-            every = freshbench_sweep.restore_score_cache([3, 2, 1], None, Path(tmp) / "all", self.downloader(artifacts))
-            self.assertEqual(every, {"gcc-O2": 2, "gcc-O0": 2})
+            # A build the newest one lacks comes from an older one, not cold.
+            every = freshbench_sweep.restore_score_cache([3, 2, 1], ["gcc-O0", "gcc-O1", "gcc-O2"],
+                                                         Path(tmp) / "all", self.downloader(artifacts))
+            self.assertEqual(every, {"gcc-O2": 2, "gcc-O0": 2, "gcc-O1": 1})
+            self.assertEqual((Path(tmp) / "all" / "gcc-O1.jsonl").read_text(), "one-c\n")
 
-    def test_with_no_one_artifact_cache_the_per_build_ones_are_used(self):
-        legacy = freshbench_sweep.score_cache_name("gcc-O2")
-        artifacts = {(2, legacy): {"score-cache.jsonl": "two\n"}, (1, legacy): {"score-cache.jsonl": "one\n"}}
+    def test_a_build_no_one_artifact_cache_holds_takes_its_per_build_one(self):
+        combined, legacy = freshbench_sweep.score_cache_name(), freshbench_sweep.score_cache_name("gcc-O2")
+        artifacts = {(3, combined): {"gcc-O0.jsonl": "three\n"},
+                     (2, legacy): {"score-cache.jsonl": "two\n"}, (1, legacy): {"score-cache.jsonl": "one\n"}}
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp)
-            got = freshbench_sweep.restore_score_cache([2, 1], ["gcc-O2", "gcc-O0"], dest,
+            got = freshbench_sweep.restore_score_cache([3, 2, 1], ["gcc-O2", "gcc-O0", "gcc-O1"], dest,
                                                        self.downloader(artifacts))
-            self.assertEqual(got, {"gcc-O2": 2})
+            self.assertEqual(got, {"gcc-O0": 3, "gcc-O2": 2})
             self.assertEqual((dest / "gcc-O2.jsonl").read_text(), "two\n")
-            self.assertEqual(freshbench_sweep.restore_score_cache([2, 1], None, Path(tmp) / "x",
-                                                                  self.downloader(artifacts)), {})
+            self.assertFalse((dest / "gcc-O1.jsonl").exists())
+
+    def test_reading_stops_once_every_build_has_a_cache(self):
+        combined = freshbench_sweep.score_cache_name()
+        artifacts = {(2, combined): {"gcc-O2.jsonl": "two\n"}, (1, combined): {"gcc-O2.jsonl": "one\n"}}
+        asked = []
+        download = self.downloader(artifacts)
+        with tempfile.TemporaryDirectory() as tmp:
+            freshbench_sweep.restore_score_cache([2, 1], ["gcc-O2"], Path(tmp),
+                                                 lambda run, name, dest: asked.append(run) or download(run, name, dest))
+        self.assertEqual(asked, [2])
 
     def test_the_next_sweeps_cache_is_the_last_one_plus_what_every_piece_scored(self):
         with tempfile.TemporaryDirectory() as tmp:
