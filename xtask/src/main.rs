@@ -40,6 +40,7 @@ mod registry;
 mod remote;
 mod scaffold;
 mod semantic_fuzz;
+mod sha256;
 mod sleigh_patches;
 mod workspace;
 
