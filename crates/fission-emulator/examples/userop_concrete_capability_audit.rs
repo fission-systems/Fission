@@ -1129,6 +1129,18 @@ fn processor_meta(op: ProcessorUserop) -> ProcessorMeta {
                 "crates/fission-emulator/src/arch/aarch64.rs",
             ],
         },
+        ReadThreadPointer | WriteThreadPointer => ProcessorMeta {
+            status: "partial",
+            processors: Some(&["ARM"]),
+            language_variants: None,
+            extra_conditions: &[],
+            limitation: Some(
+                "ARM CP15 c13,c0 thread-pointer read/write through the shared guest thread pointer (fs_base): TPIDRURO and TPIDRURW are not told apart and privilege is not checked",
+            ),
+            extra_limitations: &[],
+            fallback_on_false: false,
+            evidence: &["crates/fission-emulator/src/os/env.rs"],
+        },
         GetMainStackPointer
         | SetMainStackPointer
         | GetProcessStackPointer
