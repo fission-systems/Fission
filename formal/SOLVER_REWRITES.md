@@ -1,6 +1,6 @@
-# FVI-03 — Word simplifier rule map
+# FVI-03/04 — Word simplifier rule map
 
-Source snapshot [b388a210e](https://github.com/fission-systems/Fission/tree/b388a210eaa8ee2881ae3074a51d44bf521afa76/crates/fission-solver/src).
+Source snapshot [2a5f6d203](https://github.com/fission-systems/Fission/tree/2a5f6d203604c8bb3974131699eb5ff859320c62/crates/fission-solver/src).
 All unqualified lines refer to [simplify.rs](../crates/fission-solver/src/simplify.rs).
 The boundary is `simplify_expr` and its DAG helpers. AST constructors,
 query preprocessing, equation solving and gate rewrites have separate contracts.
@@ -23,11 +23,11 @@ query preprocessing, equation solving and gate rewrites have separate contracts.
   Well-formed DAG metadata, valid IDs and consistent variable widths are
   caller obligations. The public entry point does no query validation.
 - **F2** below means a general Lean model theorem with kernel and axiom
-  checks for the indicated local match. **Every other ID is F0**, with
-  theorem pending. Every ID has Rust–Lean conformance **not run** and no
-  paired test yet. Reachability of an eligible opcode through a canonical
-  DAG needs a witness or exclusion proof. These tables carry no Rust
-  implementation or whole-pass verification claim.
+  checks. The [FVI-04 evidence map](#fvi-04-evidence-by-rule-family)
+  qualifies each claim by model, precondition and outstanding dependency.
+  The [FVI-05 runner](conformance/README.md) checks 16 scalar binary and
+  comparison folds and the seven initial identities. Other rule families
+  lack paired tests. No implementation refinement is claimed.
 
 ## First ten matches (F2)
 
@@ -53,7 +53,7 @@ by its returned Rule tag.
 | `xor.self` | simplify_xor 364–366 | x XOR x → Const(0) | xorSelf |
 
 An environment maps IDs to arbitrary raw words for nonliteral children.
-Literal values come from the snapshot. The model stops before nested rules,
+Literal values come from the snapshot. The FVI-03 matcher stops before nested rules,
 alias lookup and recipe insertion. A miss leaves the next stage free to
 rewrite. A successful match assumes faithful projection of Rust metadata,
 canonical child identity and denotations into this snapshot. Constructing
@@ -162,6 +162,112 @@ uses the known result or a full range. On positive widths those outputs
 cannot establish a constant or singleton directly. Keep these cases
 pending until the caller and reachability invariants are proved.
 
+## FVI-09 Known Bits producers
+
+These F2 entries model [known_bits.rs](../crates/fission-solver/src/known_bits.rs)
+on the FVI-08 base `e32c301c4`. Each transfer must include every concrete
+result for operands satisfying its input masks. The width index excludes
+out-of-range bits. Project Rust limbs in increasing significance, assume
+valid widths 1…512, in-bounds slices and checked sums. Only widths 1…64
+publish comparison bounds. Mixed arithmetic and Ite arms zero-extend to
+the maximum width. Shifts require equal operand widths.
+
+| Suffix | Lean module | Operation and obligation |
+| --- | --- | --- |
+| `transfer.masks` | Masks | Unknown and exact inputs, disjointness iff inhabited |
+| `transfer.refine` | Masks | Union of constraints is exact intersection. Reject conflicting masks |
+| `transfer.bounds` | Masks | Known ones and complemented known zeros bound unsigned values. Subtract the sign weight for possible negative values |
+| `transfer.{extend,extract,concat}` | Masks | High zero padding, projection and concatenation preserve membership |
+| `transfer.{and,or,xor}` | Masks | Propagate both masks after widening |
+| `transfer.{add,sub}` | Ripple, KnownBits | Enumerate possible incoming carries or borrows. Include unknown shortcuts and exact scalar paths |
+| `transfer.mul` | Ripple, KnownBits | Add the two trailing-zero counts and truncate at the output width, or multiply exact scalars |
+| `transfer.shift` | KnownBits | Logical and arithmetic shifts, including overshifts, wide sentinel 512 and symbolic amounts |
+| `transfer.ite` | KnownBits | Select a known branch or intersect the two sets of guaranteed bits |
+| `transfer.tree` | KnownBits | Every expression evaluation satisfies the inferred masks. Division, remainder and comparison outputs use unknown masks |
+| `transfer.pass` | KnownBits | Instantiate the structural pass with these masks and bounds, Range disabled |
+
+[Precision](FissionFormal/Solver/Precision.lean) proves preservation of
+mask refinement across the transfer branches. The more precise inputs
+must be inhabited. Conflicts have empty concretization, distinct from
+unsupported operations. The [tests](Tests/KnownBits.lean) exercise the
+dispatch and overshift cases. Rust tests independently enumerate small
+abstract states. Neither test suite grants paired F3 credit.
+
+## FVI-10 Range producers
+
+The `interval.*` IDs model [range.rs](../crates/fission-solver/src/range.rs)
+on the FVI-09 base `12a5a76e7`. Their scope is pure scalar words of 1–64 bits
+with typed children, valid slices, and widths checked throughout the tree.
+The `range.*` IDs above remain conditional consumers. The following claims
+are F2. The [registry](registry/rules.tsv) names their Rust entry points,
+exact theorem references and dependencies.
+
+| Suffix | Solver module | Inclusion or equality proved |
+| --- | --- | --- |
+| `interval.hull` | RangeHull | Empty, full, ordinary and wrapped arcs decompose into unsigned pieces. Dropping a gap covers every piece |
+| `interval.{union,disjoint,intersect}` | RangeHull | Union covers either operand. Positive disjointness excludes common witnesses. A returned intersection is exact |
+| `interval.span` | RangeSpan | Project every integer in an inclusive span modulo the word size, including negative endpoints, crossings and full periods |
+| `interval.extend` | RangeBounds, RangeAnalysis | Preserve width or zero-extend. Widening a wrapped range uses the entire original unsigned domain |
+| `interval.{add,sub,mul}` | RangeSpan | Add endpoints, subtract opposite endpoints or multiply nonnegative endpoints for every piece pair |
+| `interval.{extract,concat}` | RangeSpan | Shift and project a slice, or scale the high operand and add the low one |
+| `interval.{bounds,compare}` | RangeBounds | Split pieces at the sign bit. Enclose unsigned and signed values and justify all seven comparison outcomes |
+| `interval.{shl,lshr,ashr}` | RangeShift | Shift by a singleton, including overshifts. Symbolic amounts preserve a known zero or give full |
+| `interval.ite` | RangeAnalysis | Conditionally select a widened arm or cover both |
+| `interval.{to_bits,from_bits}` | Reduction | Exclude a bit only if no piece permits it. Use the ones and complemented zeros as unsigned bounds |
+| `interval.reduce` | Reduction | Intersect masks, then narrow the arc when representable and nonempty. Preserve joint membership in both directions and never widen either component |
+| `interval.tree` | RangeAnalysis | Inductive containment for range alone or one combined round per node. Use mask bounds or full for bitwise operations and division families |
+| `interval.pass` | RangeAnalysis | Instantiate the simplifier with either proved analysis |
+
+The hull scores each distinct start against preceding ends. Rust sorts
+and merges a fixed array. The theorem requires coverage, without a claim
+of optimality or monotonicity of the selected arc. For example at four
+bits, joining 0 and 8 gives [8,15] ∪ {0} by tie breaking. Enlarging {0} to
+[0,1] gives [0,8], dropping 15 while still covering both operands.
+An unrepresentable intersection can return `none`. Reduction then keeps
+the old range. The [regressions](Tests/Range.lean) include this case.
+
+## FVI-11 Modular equations
+
+The `equation.*` IDs describe a separate preprocessing step in
+[equations.rs](../crates/fission-solver/src/equations.rs) at `030a96ccd`.
+They share the registry prefix and the typed word evaluator. An assertion
+is satisfied when its one-bit value is 1. The scope is pure same-width
+equalities of 1–64 bit words, stable variable IDs, and ordered lists of
+such assertions. See [the tests](Tests/Equations.lean) and
+[the registry](registry/rules.tsv) for guards and theorem bindings.
+
+| Suffix | Solver module | Model claim (F2) |
+| --- | --- | --- |
+| `equation.inverse` | EquationWord | Six Newton rounds square the residual each time, yielding an inverse for every odd word |
+| `equation.collect` | EquationForm | Combining equal terms, dropping zeros and accumulating scaled forms preserve their value |
+| `equation.normalize` | EquationForm | The affine difference vanishes exactly when the two sides agree. Nonlinear atoms retain their original evaluation |
+| `equation.factor` | EquationDivide | The largest common power-of-two exponent is below the width if a nonzero term remains |
+| `equation.divide` | EquationDivide | A solution requires divisibility of the constant. When divisible, the low-width equality is equivalent |
+| `equation.classes` | EquationWord | A single variable with an even nonzero coefficient has exactly the specified low bits when the constant is divisible. Every high-bit completion works |
+| `equation.pivot` | EquationDivide, Equations | Maximal division leaves an odd candidate when the reduced width is positive |
+| `equation.emit` | Equations | Removing the chosen term and emitting the scaled remainder preserves the RHS, including coefficients 0, 1 and −1 |
+| `equation.isolate` | Equations | Any selected odd pivot gives an equivalent equality. A missing or even candidate keeps the input |
+| `equation.rewrite` | Equations | Constant, contradictory, reduced and unchanged results preserve the complete set of environments |
+| `equation.substitute` | EquationScope | Finite, width-matched replacements preserve values under retained definitions |
+| `equation.scope` | EquationScope | Every surviving model satisfies the definitions accumulated from full-width variable equalities |
+| `equation.query` | EquationScope | Temporary equalities preserve joint models. The next query uses only persistent definitions |
+
+The model scans possible exponents for the maximum, while Rust takes
+the minimum trailing-zero count of the nonzero coefficients. Both use
+the same divisibility criterion. The theorem allows any candidate index,
+so it makes no cost or ordering claim. An isolated composite atom or a
+self-referential pivot remains an equality. Arbitrary high bits are free
+only for the isolated single-variable class, subject to other assertions.
+
+The scope model operates on lists of equalities after projection. It
+retains definitions and uses a finite sequence of typed replacements.
+The cache flag abstracts the occurs, freshness and resource checks.
+The proof covers the semantics of finite replacement under those
+definitions. It leaves concrete cycle detection, visit and term budgets,
+conjunction flattening, pointer-based width caches, scalar host operations,
+and the mutable solver's query lifecycle open. Production rejection or
+resource exhaustion provides no evidence of unsatisfiability.
+
 ## Fallthrough and pass obligations
 
 | Suffix | Source | Required behavior |
@@ -176,10 +282,92 @@ pending until the caller and reachability invariants are proved.
 | `pass.materialize` | simplify_expr 59–67, aig.rs intern_simplified_root 2125, materialize_dag_root 2141 | Successful traversal → equivalent tree |
 | `pass.{intern_failure,materialize_failure}` | simplify_expr 59–67 | Either failure → iterative clone of the original tree |
 
+## FVI-04 evidence by rule family
+
+The model namespace is `Fission.Solver.Word`. Each structural ID in the
+tables above inherits **F2 for the typed rule's value and width** from the
+corresponding row below. This classifies semantic equations. Matching the
+Rust priority, representation, reachability and diagnostics still requires
+separate evidence. The tests in [Structural.lean](Tests/Structural.lean)
+exercise successful recipes and near misses. They do not establish full
+branch coverage.
+
+| IDs or obligation | Checked declaration in the model | Boundary |
+| --- | --- | --- |
+| `add.*`, `sub.*`, `xor.*` nested rules | [nestedAdd_eval, nestedSub_eval, nestedXor_eval, merge_eval](FissionFormal/Solver/Arithmetic.lean) | Both orientations, zero and emitted constants. Repeated operands use equality of complete width-tagged keys, proved injective by [key_injective](FissionFormal/Solver/Word.lean) |
+| Arithmetic, bitwise, shifts and all seven comparisons | [identities_eval, fold_eval, binary_eval, compare_eval](FissionFormal/Solver/Binary.lean) | Equal-width dispatch, constants first, signed overshift, no structural division. [hostFold_sound and hostCompare_sound](FissionFormal/Solver/Host.lean) project masked host words to typed operations |
+| `concat.*`, `extract.*` | [concat_eval, concat_host, slice_host, nested_slice, extract_eval](FissionFormal/Solver/Slices.lean) | Induction for every fuel, including the 256-hop residual. A miss materializes the current slice. On valid inputs all offsets fit the source and the bounded sums fit u32 |
+| `ite.*` | [equalArms_eval, mux_eval](FissionFormal/Solver/Select.lean), [xorConst_eval](FissionFormal/Solver/Arithmetic.lean) | Constant selection and one-bit XOR inversion. The helper theorem includes the two shadowed branches. Calling-site reachability stays separate |
+| `dag.ite_*` | [width_stack, scan_eq, early_sound](FissionFormal/Solver/Scan.lean), [visitMux_eval](FissionFormal/Solver/Soundness.lean) | Stack invariant for width computation, 4096 visits and both lazy branch choices. The model counts a compiled plan, so its runtime cost differs from early termination of the Rust scan |
+| `known.*`, `range.*`, analysis decline | [Bits.constant, Bits.conflict, knownCompare_sound, knownFold_sound, Range.singleton_sound, analyze_eval](FissionFormal/Solver/Facts.lean) | **Conditional F2** for consumers of sound facts. Includes empty, full and wrapped range misses. Width agreement is enforced by indices |
+| `structural.decline`, `dag.apply`, `pass.materialize` | [dispatch_eval, structural_sound, pass_sound](FissionFormal/Solver/Soundness.lean), [pass_valid, checked_success](FissionFormal/Solver/Validity.lean) | Recursive tree model with direct recipe construction. Mixed-width parents stay intact structurally while their children simplify |
+| `dag.lookup`, `pass.intern_failure`, `pass.materialize_failure` | [Cache.extends_insert, Cache.insert_sound, intern_sound, run_sound](FissionFormal/Solver/Cache.lean) | **F2 for abstract root aliases** with sound prior entries. Full capacity skips insertion. Both modeled budget failures preserve the input. A read failure can leave a valid new alias |
+
+### Composed theorem and open dependencies
+
+For every width-indexed tree and environment, `structural_sound` gives
+
+```lean
+(pass structuralOnly e).eval ρ = e.eval ρ
+```
+
+`pass_valid` separately proves closure of the 1–64 bit domain, including
+nonempty in-bounds slices and valid concatenations. `checked` rejects
+invalid inputs. `checked_success` excludes an invalid result on a valid
+input with sufficient budget. The typed grammar prevents ill-sorted
+combinations at construction. Map consistent Rust variable IDs to the
+same environment entries. Raw syntax validation and projection into that
+grammar are separate obligations.
+
+`pass_sound` quantifies over **any** `Analysis` satisfying `Analysis.Sound`.
+Every supplied mask, unsigned and signed bound, and range must contain
+the evaluation in every environment. Missing facts are allowed, including
+when either analysis is disabled. `structuralOnly`, [`Bits.analysis`](FissionFormal/Solver/KnownBits.lean)
+and [`Product.analysis`](FissionFormal/Solver/RangeAnalysis.lean) discharge
+that contract. `Bits.pass_known_sound` enables Known Bits alone.
+`Product.pass_range_sound` enables Range with or without Known Bits.
+Production facts, configuration changes and cache updates remain **F0**
+under `dag.facts`.
+
+The concrete DAG allocator, alias identity, failure diagnostics, traversal
+frames, materializer and clone implementation also remain open. The abstract
+cache stores materialized roots. Its results do not establish the Rust
+stack invariant or a refinement from mutable node arrays. Wide, FP and
+array contexts (`dag.opaque`) remain **F0**. The default production pass
+therefore has no unconditional implementation-level claim.
+
+### Bounded comparison recorded for this revision
+
+A local probe on the pinned solver compared the result width and payload
+of Rust `simplify_expr`, Lean `pass structuralOnly` and independent Python
+integer arithmetic for 13,184 literal pairs counted across operations.
+Use Add, Sub, Xor, Mul, And, Or, Shl, Lshr, Ashr, Eq, Neq, Ult, Ule, Slt,
+Sle, Sgt in that order. For widths 1–4 take every pair in ascending order.
+For widths 8, 16, 32 and 64 take the Cartesian square of
+`[0, 1, 2, S−1, S, S+1, M−1, M, w−1, w, w+1]` with S the sign bit.
+Iterate width, left operand, right operand, then operation. Encode each
+row as five space-separated decimal integers `w x y resultWidth result`
+with LF. All three streams had SHA-256
+`0302da901c57876d515019207533b7d6dc9ef515556c32530dad4d78cb722a55`.
+FVI-05 retains this population as a regression prefix and adds a
+maintained comparison of structural recipes. Promotion requires
+revision-bound evidence for the stated scope. Required CI remains open.
+
+
 ## Reproduction
 
-From `formal/` run `lake build` and
-`lake env leanchecker FissionFormal.Solver.Rewrite`. From the repository
+From `formal/` build and audit the theorem namespaces, then recheck each
+module with Lean's own kernel.
+
+```bash
+set -e
+lake build
+for f in FissionFormal/Solver/*.lean; do
+  lake env leanchecker "FissionFormal.Solver.$(basename "$f" .lean)"
+done
+```
+
+From the repository
 root run `cargo test --locked -p fission-solver --test integration word_simplify:: -- --test-threads=1`.
 The Rust tests exercise the production pass independently. The Lean tests
 check tag, recipe and guard behavior including shadowing and misses.
@@ -188,5 +376,3 @@ When editing the matcher, reconcile all three dispatch lists and inspect
 each helper in source order, including checked arithmetic, early returns,
 analysis flags and the two DAG traversals. Retain IDs and re-evaluate
 evidence when a guard, width, recipe, analysis or calling convention changes.
-The pass theorem still needs the pending matches, sound facts, traversal
-invariants, and a proof that successful rewrites compose under context.
