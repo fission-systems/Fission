@@ -102,7 +102,7 @@ pub trait OsEnvironment: Send + Sync {
         // A no-op behind a warning is a wrong value the run never mentions.
         // Recording it is what lets a report say which of the userops a corpus
         // reaches are actually answered.
-        emu.metrics.note_unhandled_userop(userop_name);
+        emu.note_unanswered_userop(userop_name);
         Ok(HleResult::Continue)
     }
 
@@ -203,6 +203,10 @@ pub enum ProcessorUserop {
     Rdtsc,
     /// Zero one AArch64 data-cache block.
     DataCacheZero,
+    /// ARM CP15 c13,c0 thread-pointer read (TPIDRURO/TPIDRURW).
+    ReadThreadPointer,
+    /// ARM CP15 c13,c0 thread-pointer write.
+    WriteThreadPointer,
 
     // ── ARMv7-M system registers ────────────────────────────────────────────
     GetMainStackPointer,
@@ -249,6 +253,12 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
         // divides by zero.
         "rdtsc" => Rdtsc,
         "DC_ZVA" => DataCacheZero,
+        "coproc_movefrom_User_RW_Thread_and_Process_ID"
+        | "coproc_movefrom_User_R_Thread_and_Process_ID"
+        | "coproc_movefrom_Privileged_only_Thread_and_Process_ID" => ReadThreadPointer,
+        "coproc_moveto_User_RW_Thread_and_Process_ID"
+        | "coproc_moveto_User_R_Thread_and_Process_ID"
+        | "coproc_moveto_Privileged_only_Thread_and_Process_ID" => WriteThreadPointer,
 
         "ExclusiveAccess" => ExclusiveAccessMark,
         "ExclusiveMonitorPass" | "hasExclusiveAccess" => ExclusiveMonitorPass,
@@ -301,6 +311,26 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
     })
 }
 
+/// Userops whose meaning belongs to one architecture, answered only there.
+///
+/// A name is not a meaning: `stop` is declared as a pcodeop by about twenty
+/// SLEIGH processors (RL78, HCS08/HCS12, 65816, S12Z, 78K0, Z8, 68000, Hexagon,
+/// CSKY, ...) and on most of them it is a low-power halt, not what it is on the
+/// EVM. So this is keyed on the language, and every other processor's `stop`
+/// stays unanswered (an error under `UnansweredUseropPolicy::Fail`) until its
+/// own semantics are modeled.
+///
+/// - EVM `stop`: `STOP` lifts to `stop(); return [0:4];`. The userop is a
+///   marker with no operands and no output; the termination is the `return`
+///   that follows it, so there is nothing for the userop itself to do.
+fn answer_architecture_scoped_userop(emu: &mut Emulator, name: &str) -> bool {
+    if name == "stop" && emu.arch.name.starts_with("EVM:") {
+        emu.callother_result = 0;
+        return true;
+    }
+    false
+}
+
 /// Answer a processor userop. Returns whether it was one.
 ///
 /// The result, if the op has an output, is left in `emu.callother_result`.
@@ -315,6 +345,9 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
 /// work queue if the deliberate silences are taken out of it.
 pub fn answer_processor_userop(emu: &mut Emulator, name: &str, inputs: &[u64]) -> bool {
     use ProcessorUserop::*;
+    if answer_architecture_scoped_userop(emu, name) {
+        return true;
+    }
     let Some(op) = classify_processor_userop(name) else {
         return false;
     };
@@ -380,6 +413,12 @@ pub fn answer_processor_userop(emu: &mut Emulator, name: &str, inputs: &[u64]) -
         }
 
         DataCacheZero => crate::arch::aarch64::data_cache_zero(emu, arg(0)),
+
+        // ARM user-mode TLS pointer (`mrc/mcr p15, 0, Rd, c13, c0, {2,3}`).
+        // The guest's thread pointer is `%fs_base` in the shared CPU state; the
+        // ARM kernel exposes the same value as TPIDRURO to user mode.
+        ReadThreadPointer => emu.callother_result = emu.fs_base,
+        WriteThreadPointer => emu.fs_base = arg(0),
 
         ExclusiveAccessMark => {}
         ExclusiveMonitorPass => emu.callother_result = 1,

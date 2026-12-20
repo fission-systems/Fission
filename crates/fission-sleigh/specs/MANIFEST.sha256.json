@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "a25a8adc7d665fbf5d5c4b308779fad9c21b71c868f3970fbef0624601d0e12d",
-      "size": 43605,
+      "sha256": "89bf3ffaab95d9025a76039b8ed4110c3baa432c22e3d3b3b8eba2ebecae9d43",
+      "size": 46871,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "ac4dcd90e74fca62f83ac3cd8f1de707047cd77e7430ed2b45c7bc92c952eb99",
+      "sha256": "41d05412f2267d7c03c2ac8cf06285cf2ffe38eb438fa6d1df129b3525343bb9",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -621,8 +621,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AARCH64/AARCH64instructions.sinc",
-      "sha256": "b9384396eaafef09b6f960af7103afe0911ddbce41616df85dc38638ca45c724",
-      "size": 141955,
+      "sha256": "5b1cc98700ff721afbe7098e310b0115fa9453a972802458cdac09af1002327e",
+      "size": 142146,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/AARCH64/data/languages/AARCH64instructions.sinc"
     },
     {
@@ -633,8 +633,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AARCH64/AARCH64neon.sinc",
-      "sha256": "ed57d71707cae16e4e5937640141cedd9eab3a13da6f7ebdb6773feeb95f6567",
-      "size": 1726132,
+      "sha256": "a360cf0537fd71abb247b0226cbdea19892401f89121ade082adb2121c5ca055",
+      "size": 1726078,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/AARCH64/data/languages/AARCH64neon.sinc"
     },
     {
@@ -7299,9 +7299,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Sparc/SparcV9.sinc",
-      "sha256": "36353f736c285d96ac53bd6abd406fd4f1eddcc873ba6cfa8c50af47602d5c9b",
+      "sha256": "1801576b1e51ce2027998a69856c248b62a9ddaf7ede8dbca742fb23b24b7fd6",
       "size": 67884,
-      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/Sparc/data/languages/SparcV9.sinc"
+      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/Sparc/data/languages/SparcV9.sinc + local register-window local-register spill/reload fix (scripts/sleigh/apply_sparcv9_window_local_registers.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Sparc/SparcV9_32.cspec",
@@ -9531,8 +9531,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/avx.sinc",
-      "sha256": "772f397e0eee97d2aeb4142d689faa96c2371ce6f759443c7ac2e07a4ddd03ec",
-      "size": 139662,
+      "sha256": "de03ffe34ee2fde06982405ba366a1111f97285dce4900bd1c4d50602104ea03",
+      "size": 140064,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/avx.sinc"
     },
     {
