@@ -228,3 +228,28 @@ assert 'synthetic compiler diagnostic' not in json.dumps(diag)
         .expect("validate shared record evidence");
     assert!(check.success());
 }
+
+#[test]
+fn delivery_and_workspace_commands_separate_usage_errors_from_failures() {
+    // A bad command line exits 2 and prints the usage; a failed run exits 1.
+    for args in [
+        &["resources", "verify", "fid"][..],
+        &["resources", "list", "extra"],
+        &["docs", "check", "--anchors-only", "stray"],
+        &["dist", "plan", "--target", "x86_64-unknown-linux-gnu"],
+        &["deps", "--nope"],
+        &["stats", "extra"],
+        &["codegen", "workspace-catalog", "--nope"],
+    ] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("usage:"),
+            "{args:?}"
+        );
+    }
+    let unknown = run(&["deps", "-p", "no-such-package"]);
+    assert_eq!(unknown.status.code(), Some(1));
+    let valid = run(&["resources", "check"]);
+    assert_eq!(valid.status.code(), Some(0));
+}

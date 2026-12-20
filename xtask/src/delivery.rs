@@ -18,6 +18,26 @@ const USAGE: &str = "usage: cargo xtask docs check [--base REF | --anchors-only]
        cargo xtask coverage summary --lcov FILE --threshold PERCENT [--crate NAME]
                                     [--format text|json] [--generate-outcome OUTCOME]";
 
+// --- errors -----------------------------------------------------------------
+
+/// Why a command stopped: a bad command line (exit 2, with the usage) or a
+/// failure while running it (exit 1).
+#[derive(Debug, PartialEq)]
+enum Fail {
+    Usage(String),
+    Run(String),
+}
+
+impl From<String> for Fail {
+    fn from(message: String) -> Self {
+        Fail::Run(message)
+    }
+}
+
+fn usage<T>(message: impl Into<String>) -> Result<T, Fail> {
+    Err(Fail::Usage(message.into()))
+}
+
 // --- arguments --------------------------------------------------------------
 
 /// `--name value` / `--name=value` options and positional words.
@@ -50,7 +70,7 @@ fn classify<'a>(arg: &'a str, valued: &[&str], switches: &[&str]) -> Word<'a> {
 
 /// Parses `args`; `valued` take a value, `switches` do not. Repeats and
 /// unknown options are errors.
-fn split_args(args: &[String], valued: &[&str], switches: &[&str]) -> Result<Args, String> {
+fn split_args(args: &[String], valued: &[&str], switches: &[&str]) -> Result<Args, Fail> {
     let mut parsed = Args {
         options: BTreeMap::new(),
         positional: Vec::new(),
@@ -62,9 +82,12 @@ fn split_args(args: &[String], valued: &[&str], switches: &[&str]) -> Result<Arg
             Word::Switch(name) => parsed.switches.push(name.to_string()),
             Word::Valued(name, inline) => {
                 let value = inline.or_else(|| iter.next().cloned());
-                parsed.set(name, value.ok_or(format!("{name} needs a value"))?)?;
+                let Some(value) = value else {
+                    return usage(format!("{name} needs a value"));
+                };
+                parsed.set(name, value)?;
             }
-            Word::Unknown => return Err(format!("unrecognized option {arg}")),
+            Word::Unknown => return usage(format!("unrecognized option {arg}")),
             Word::Positional => parsed.positional.push(arg.clone()),
         }
     }
@@ -80,18 +103,18 @@ fn option_name(arg: &str) -> (&str, Option<String>) {
 }
 
 impl Args {
-    fn set(&mut self, name: &str, value: String) -> Result<(), String> {
+    fn set(&mut self, name: &str, value: String) -> Result<(), Fail> {
         match self.options.insert(name.to_string(), value) {
-            Some(_) => Err(format!("{name} given twice")),
+            Some(_) => usage(format!("{name} given twice")),
             None => Ok(()),
         }
     }
 
-    fn required(&self, name: &str) -> Result<&str, String> {
-        self.options
-            .get(name)
-            .map(String::as_str)
-            .ok_or_else(|| format!("{name} is required"))
+    fn required(&self, name: &str) -> Result<&str, Fail> {
+        match self.options.get(name) {
+            Some(value) => Ok(value),
+            None => usage(format!("{name} is required")),
+        }
     }
 
     fn has(&self, switch: &str) -> bool {
@@ -120,6 +143,20 @@ fn is_sha256(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// The host of a URL authority: `name[:port]` or `[v6][:port]`. Unbalanced
+/// brackets and an empty host are malformed.
+fn host_of(authority: &str) -> Option<&str> {
+    let host = match authority.strip_prefix('[') {
+        Some(bracketed) => {
+            let (inside, after) = bracketed.split_once(']')?;
+            (after.is_empty() || after.starts_with(':')).then_some(inside)?
+        }
+        None if authority.contains(['[', ']']) => return None,
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    Some(host).filter(|host| !host.is_empty())
+}
+
 /// An absolute `https://` URL with a host and no credentials.
 fn is_plain_https_url(url: &str) -> bool {
     let Some((scheme, rest)) = url.split_once("://") else {
@@ -127,14 +164,7 @@ fn is_plain_https_url(url: &str) -> bool {
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     // "@" anywhere in the authority means credentials, even an empty "@host".
-    if !scheme.eq_ignore_ascii_case("https") || authority.contains('@') {
-        return false;
-    }
-    let host = match authority.strip_prefix('[') {
-        Some(bracketed) => bracketed.split(']').next().unwrap_or_default(),
-        None => authority.split(':').next().unwrap_or_default(),
-    };
-    !host.is_empty()
+    scheme.eq_ignore_ascii_case("https") && !authority.contains('@') && host_of(authority).is_some()
 }
 
 fn parse_resources(text: &str) -> Result<BTreeMap<String, Resource>, String> {
@@ -208,12 +238,12 @@ fn verify_archive(
     Ok(digest == entry.sha256)
 }
 
-fn resources(root: &Path, args: &[String]) -> Result<u8, String> {
+fn resources(root: &Path, args: &[String]) -> Result<u8, Fail> {
     let parsed = split_args(&args[1..], &["--archive"], &[])?;
     let action = args[0].as_str();
     let wanted = usize::from(action == "verify");
     if parsed.positional.len() != wanted || (action != "verify" && !parsed.options.is_empty()) {
-        return Err(format!("unexpected arguments for resources {action}"));
+        return usage(format!("unexpected arguments for resources {action}"));
     }
     let lock = std::fs::read_to_string(root.join("resources.lock"))
         .map_err(|e| format!("resources.lock: {e}"))?;
@@ -228,11 +258,13 @@ fn resources(root: &Path, args: &[String]) -> Result<u8, String> {
             let archive = PathBuf::from(parsed.required("--archive")?);
             let name = &parsed.positional[0];
             if !verify_archive(&entries, name, &archive)? {
-                return Err("archive digest does not match resources.lock".into());
+                return Err(Fail::Run(
+                    "archive digest does not match resources.lock".into(),
+                ));
             }
             println!("{name}: archive SHA-256 matches lock (not installed)");
         }
-        other => return Err(format!("unknown resources action {other:?}")),
+        other => return usage(format!("unknown resources action {other:?}")),
     }
     Ok(0)
 }
@@ -352,10 +384,10 @@ fn pack(root: &Path, plan: &PackagePlan) -> Result<u8, String> {
     Ok(0)
 }
 
-fn dist(root: &Path, args: &[String]) -> Result<u8, String> {
+fn dist(root: &Path, args: &[String]) -> Result<u8, Fail> {
     let parsed = split_args(&args[1..], &["--target", "--binary", "--out"], &[])?;
     if !parsed.positional.is_empty() {
-        return Err("dist takes only --target, --binary and --out".into());
+        return usage("dist takes only --target, --binary and --out");
     }
     let plan = package_plan(
         parsed.required("--target")?,
@@ -367,15 +399,15 @@ fn dist(root: &Path, args: &[String]) -> Result<u8, String> {
             print!("{}", plan_json(&plan).render());
             Ok(0)
         }
-        "pack" => pack(root, &plan),
-        other => Err(format!("unknown dist action {other:?}")),
+        "pack" => Ok(pack(root, &plan)?),
+        other => usage(format!("unknown dist action {other:?}")),
     }
 }
 
 // --- documentation and coverage ---------------------------------------------
 
 /// The exit code of a repository script run from the checkout.
-fn run_script(root: &Path, script: &str, args: &[&str]) -> Result<u8, String> {
+fn run_script(root: &Path, script: &str, args: &[&str]) -> Result<u8, Fail> {
     let status = Command::new("python3")
         .arg(script)
         .args(args)
@@ -388,14 +420,17 @@ fn run_script(root: &Path, script: &str, args: &[&str]) -> Result<u8, String> {
         .unwrap_or(1))
 }
 
-fn docs(root: &Path, args: &[String]) -> Result<u8, String> {
+fn docs(root: &Path, args: &[String]) -> Result<u8, Fail> {
     if args.first().map(String::as_str) != Some("check") {
-        return Err("docs needs the action: check".into());
+        return usage("docs needs the action: check");
     }
     let parsed = split_args(&args[1..], &["--base"], &["--anchors-only"])?;
     let anchors_only = parsed.has("--anchors-only");
+    if !parsed.positional.is_empty() {
+        return usage("docs check takes only --base or --anchors-only");
+    }
     if anchors_only && parsed.options.contains_key("--base") {
-        return Err("--base and --anchors-only are mutually exclusive".into());
+        return usage("--base and --anchors-only are mutually exclusive");
     }
     let result = run_script(root, "scripts/check/phase_spec_anchors.py", &[])?;
     if result != 0 || anchors_only {
@@ -412,7 +447,7 @@ fn docs(root: &Path, args: &[String]) -> Result<u8, String> {
         .output()
         .map_err(|e| format!("git rev-parse: {e}"))?;
     if !commit.status.success() {
-        return Err(format!("{base} does not name a commit"));
+        return Err(Fail::Run(format!("{base} does not name a commit")));
     }
     let commit = String::from_utf8_lossy(&commit.stdout).trim().to_string();
     run_script(root, "scripts/ci/check_docs.py", &["--base", &commit])
@@ -437,9 +472,9 @@ impl Drop for TempDir {
     }
 }
 
-fn coverage(root: &Path, args: &[String]) -> Result<u8, String> {
+fn coverage(root: &Path, args: &[String]) -> Result<u8, Fail> {
     if args.first().map(String::as_str) != Some("summary") {
-        return Err("coverage needs the action: summary".into());
+        return usage("coverage needs the action: summary");
     }
     let parsed = split_args(
         &args[1..],
@@ -464,7 +499,9 @@ fn coverage(root: &Path, args: &[String]) -> Result<u8, String> {
         || !matches!(outcome, "success" | "failure" | "cancelled" | "skipped")
         || !parsed.positional.is_empty()
     {
-        return Err("--format is text or json; --generate-outcome is success, failure, cancelled or skipped".into());
+        return usage(
+            "--format is text or json; --generate-outcome is success, failure, cancelled or skipped",
+        );
     }
     let lcov = resolve_new(Path::new(parsed.required("--lcov")?));
     let lcov = lcov.display().to_string();
@@ -524,21 +561,25 @@ fn root() -> Result<PathBuf, String> {
 }
 
 pub fn run(command: &str, args: &[String]) -> ExitCode {
-    if args.is_empty() {
-        eprintln!("delivery: {command} needs an action\n{USAGE}");
-        return ExitCode::from(2);
-    }
-    let result = root().and_then(|root| match command {
-        "docs" => docs(&root, args),
-        "dist" => dist(&root, args),
-        "resources" => resources(&root, args),
-        "coverage" => coverage(&root, args),
-        other => Err(format!("unknown delivery command {other:?}")),
-    });
+    let result = if args.is_empty() {
+        usage(format!("{command} needs an action"))
+    } else {
+        root().map_err(Fail::from).and_then(|root| match command {
+            "docs" => docs(&root, args),
+            "dist" => dist(&root, args),
+            "resources" => resources(&root, args),
+            "coverage" => coverage(&root, args),
+            other => usage(format!("unknown delivery command {other:?}")),
+        })
+    };
     match result {
         Ok(code) => ExitCode::from(code),
-        Err(error) => {
-            eprintln!("delivery: {error}");
+        Err(Fail::Usage(message)) => {
+            eprintln!("delivery: {message}\n{USAGE}");
+            ExitCode::from(2)
+        }
+        Err(Fail::Run(message)) => {
+            eprintln!("delivery: {message}");
             ExitCode::FAILURE
         }
     }
@@ -615,6 +656,8 @@ mod tests {
             "HTTPS://example.com",
             "https://example.com:8443/x?y#z",
             "https://[::1]/x",
+            "https://[::1]:8443/x",
+            "https://[::1]:/x",
         ] {
             assert!(is_plain_https_url(good), "{good}");
         }
@@ -629,6 +672,11 @@ mod tests {
             "example.com/x",
             "ftp://example.com/x",
             "https://[]/x",
+            "https://[::1/archive",
+            "https://::1]/x",
+            "https://host]/x",
+            "https://ho[st/x",
+            "https://[::1]x/y",
         ] {
             assert!(!is_plain_https_url(bad), "{bad}");
         }
@@ -758,7 +806,7 @@ mod tests {
         assert_eq!(parsed.required("--target"), Ok("t"));
         assert_eq!(parsed.required("--out"), Ok("o"));
         assert_eq!(parsed.positional, ["word"]);
-        assert!(parsed.required("--binary").is_err());
+        assert!(is_usage(parsed.required("--binary")));
         assert!(
             split_args(&strings(&["--target"]), &valued, &[]).is_err(),
             "no value"
@@ -776,12 +824,46 @@ mod tests {
         assert!(!parse_resources(&lock).unwrap().is_empty());
     }
 
+    fn is_usage<T: std::fmt::Debug>(result: Result<T, Fail>) -> bool {
+        matches!(result, Err(Fail::Usage(_)))
+    }
+
     #[test]
     fn docs_scope_flags_conflict() {
         let root = root().unwrap();
         let both = strings(&["check", "--anchors-only", "--base", "HEAD"]);
-        assert!(docs(&root, &both).is_err());
-        assert!(docs(&root, &strings(&["other"])).is_err());
+        assert!(is_usage(docs(&root, &both)));
+        assert!(is_usage(docs(&root, &strings(&["other"]))));
+    }
+
+    #[test]
+    fn a_stray_word_is_a_usage_error_before_any_check_runs() {
+        let root = root().unwrap();
+        let stray = strings(&["check", "--anchors-only", "unexpected"]);
+        assert!(is_usage(docs(&root, &stray)));
+        assert!(is_usage(docs(&root, &strings(&["check", "unexpected"]))));
+    }
+
+    #[test]
+    fn a_bad_command_line_is_a_usage_error_not_a_failure() {
+        let root = root().unwrap();
+        for args in [
+            vec!["verify", "fid"],
+            vec!["verify", "--archive", "x"],
+            vec!["list", "extra"],
+            vec!["frobnicate"],
+        ] {
+            assert!(is_usage(resources(&root, &strings(&args))), "{args:?}");
+        }
+        let missing = strings(&["plan", "--target", "x86_64-unknown-linux-gnu"]);
+        assert!(is_usage(dist(&root, &missing)));
+        assert!(is_usage(dist(&root, &strings(&["plan", "--nope", "x"]))));
+        assert!(is_usage(dist(&root, &strings(&["plan", "word"]))));
+        // A problem with the values is a failure of the run, not of the command line.
+        let bad_target = strings(&["plan", "--target", "bad", "--binary", "b", "--out", "o"]);
+        assert!(matches!(dist(&root, &bad_target), Err(Fail::Run(_))));
+        let unknown = strings(&["verify", "nope", "--archive", "x"]);
+        assert!(matches!(resources(&root, &unknown), Err(Fail::Run(_))));
     }
 
     #[test]
@@ -796,7 +878,7 @@ mod tests {
             "--format",
             "xml",
         ]);
-        assert!(coverage(&root, &bad_format).is_err());
+        assert!(is_usage(coverage(&root, &bad_format)));
         let bad_outcome = strings(&[
             "summary",
             "--lcov",
@@ -806,7 +888,7 @@ mod tests {
             "--generate-outcome",
             "maybe",
         ]);
-        assert!(coverage(&root, &bad_outcome).is_err());
+        assert!(is_usage(coverage(&root, &bad_outcome)));
         assert!(
             coverage(&root, &strings(&["summary", "--lcov", "x"])).is_err(),
             "threshold"
