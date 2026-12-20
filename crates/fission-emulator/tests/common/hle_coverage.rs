@@ -64,13 +64,13 @@ pub fn record_from_run(
     error: Option<String>,
     metrics: &EmulatorMetrics,
 ) -> HleCoverageRecord {
-    let syscall_abi = SyscallAbi::for_arch(arch);
+    let syscall_abi = SyscallAbi::try_for_arch(arch);
     let unknown = &metrics.unknown_syscalls;
     let syscalls = metrics
         .guest_syscalls
         .iter()
         .map(|(&guest_number, &count)| {
-            let canonical = syscall_abi.canonical_number(guest_number);
+            let canonical = syscall_abi.and_then(|abi| abi.canonical_number(guest_number));
             let unknown_key = canonical.unwrap_or(guest_number);
             let unhandled_count = unknown
                 .get(&unknown_key)
@@ -78,9 +78,14 @@ pub fn record_from_run(
                 .copied()
                 .unwrap_or(0)
                 .min(count);
+            let name = syscall_abi
+                .as_ref()
+                .and_then(|abi| syscall_abi::syscall_name_for_abi(abi, guest_number))
+                .map(str::to_owned)
+                .unwrap_or_else(|| syscall_name(arch, guest_number, canonical));
             SyscallCoverage {
                 guest_number,
-                name: syscall_name(arch, guest_number, canonical),
+                name,
                 count,
                 unhandled_count,
             }

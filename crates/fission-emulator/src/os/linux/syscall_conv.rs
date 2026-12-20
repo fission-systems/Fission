@@ -25,9 +25,28 @@
 
 use crate::arch::ArchInfo;
 
+/// Which Linux syscall numbering table an architecture uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyscallTable {
+    /// x86-64 (`arch/x86/entry/syscalls/syscall_64.tbl`), the internal canonical numbering.
+    X86_64,
+    /// 32-bit x86 (`arch/x86/entry/syscalls/syscall_32.tbl`).
+    X86_32,
+    /// 32-bit ARM EABI (`arch/arm/tools/syscall.tbl`).
+    Arm32,
+    /// Generic table (`include/uapi/asm-generic/unistd.h`) used by RISC-V and LoongArch.
+    AsmGeneric,
+    /// Generic table plus AArch64-mapped entries (`readlinkat`, `clone`).
+    AsmGenericAarch64,
+}
+
 /// The registers a syscall is made with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyscallAbi {
+    /// Canonical ABI identifier (e.g. `"linux_x86_64"`, `"linux_loongarch"`).
+    pub abi_name: &'static str,
+    /// Which numbering table translates raw guest numbers to canonical handler keys.
+    pub table: SyscallTable,
     /// Where the syscall number is.
     pub number: &'static str,
     /// Where its arguments are, in order.
@@ -41,6 +60,8 @@ pub struct SyscallAbi {
 /// x86-64. Note `R10` in the fourth slot: the syscall ABI is deliberately not
 /// the SysV *call* ABI, which uses `RCX` there, because `syscall` clobbers it.
 const X86_64: SyscallAbi = SyscallAbi {
+    abi_name: "linux_x86_64",
+    table: SyscallTable::X86_64,
     number: "RAX",
     args: ["RDI", "RSI", "RDX", "R10", "R8", "R9"],
     result: "RAX",
@@ -49,6 +70,8 @@ const X86_64: SyscallAbi = SyscallAbi {
 
 /// 32-bit x86 (i386) Linux `int 0x80` convention (`arch/x86/entry/entry_32.S`).
 const X86_32: SyscallAbi = SyscallAbi {
+    abi_name: "linux_i386",
+    table: SyscallTable::X86_32,
     number: "EAX",
     args: ["EBX", "ECX", "EDX", "ESI", "EDI", "EBP"],
     result: "EAX",
@@ -56,6 +79,8 @@ const X86_32: SyscallAbi = SyscallAbi {
 };
 
 const AARCH64: SyscallAbi = SyscallAbi {
+    abi_name: "linux_aarch64",
+    table: SyscallTable::AsmGenericAarch64,
     number: "x8",
     args: ["x0", "x1", "x2", "x3", "x4", "x5"],
     result: "x0",
@@ -65,6 +90,8 @@ const AARCH64: SyscallAbi = SyscallAbi {
 /// ARM 32-bit EABI. `r7` holds the number, and the result comes back in `r0`.
 /// Uses `arch/arm/tools/syscall.tbl`, not `asm-generic/unistd.h`.
 const ARM32: SyscallAbi = SyscallAbi {
+    abi_name: "linux_arm32",
+    table: SyscallTable::Arm32,
     number: "r7",
     args: ["r0", "r1", "r2", "r3", "r4", "r5"],
     result: "r0",
@@ -74,6 +101,8 @@ const ARM32: SyscallAbi = SyscallAbi {
 /// RISC-V Linux ABI (`ecall`): `a7` holds the asm-generic syscall number,
 /// `a0`..`a5` hold arguments, and `a0` receives the return value.
 const RISCV: SyscallAbi = SyscallAbi {
+    abi_name: "linux_riscv",
+    table: SyscallTable::AsmGeneric,
     number: "a7",
     args: ["a0", "a1", "a2", "a3", "a4", "a5"],
     result: "a0",
@@ -83,6 +112,8 @@ const RISCV: SyscallAbi = SyscallAbi {
 /// LoongArch Linux ABI (`syscall` instruction): `a7` holds the asm-generic syscall
 /// number, `a0`..`a5` hold arguments, and `a0` receives the return value.
 const LOONGARCH: SyscallAbi = SyscallAbi {
+    abi_name: "linux_loongarch",
+    table: SyscallTable::AsmGeneric,
     number: "a7",
     args: ["a0", "a1", "a2", "a3", "a4", "a5"],
     result: "a0",
@@ -90,68 +121,50 @@ const LOONGARCH: SyscallAbi = SyscallAbi {
 };
 
 impl SyscallAbi {
-    /// The ABI for an architecture, falling back to x86-64.
+    /// Return the registered Linux syscall ABI for `arch`, or `None` when the
+    /// architecture has no explicit table.
     ///
-    /// The fallback is not a guess about the architecture -- it is what the
-    /// emulator did for every architecture until now, kept so that adding a
-    /// name here can only improve things.
-    pub fn for_arch(arch: &ArchInfo) -> Self {
+    /// Unregistered architectures never fall back to x86-64/i386 register names
+    /// or syscall numbers; callers must handle `None` explicitly.
+    pub fn try_for_arch(arch: &ArchInfo) -> Option<Self> {
         if arch.name.starts_with("AARCH64") {
-            AARCH64
+            Some(AARCH64)
         } else if arch.name.starts_with("RISCV") {
-            RISCV
+            Some(RISCV)
         } else if arch.name.starts_with("Loongarch") || arch.name.starts_with("LoongArch") {
-            LOONGARCH
+            Some(LOONGARCH)
         } else if arch.name.starts_with("ARM") {
-            ARM32
-        } else if arch.pointer_size == 4 || arch.name.starts_with("x86:LE:32") {
-            X86_32
+            Some(ARM32)
+        } else if arch.name.starts_with("x86:LE:64") {
+            Some(X86_64)
+        } else if arch.name.starts_with("x86:LE:32") {
+            Some(X86_32)
         } else {
-            X86_64
+            None
         }
     }
 
-    /// Canonical ABI name matching the register/number table selected by [`Self::for_arch`].
+    /// Canonical ABI name matching the selected table (e.g. `"linux_loongarch"`).
     pub fn abi_name(&self) -> &'static str {
-        if self.number == X86_32.number {
-            "linux_i386"
-        } else if self.number == AARCH64.number {
-            "linux_aarch64"
-        } else if self.number == RISCV.number {
-            if self.args[0] == "a0" {
-                "linux_riscv"
-            } else {
-                "linux_x86_64"
-            }
-        } else if self.number == ARM32.number {
-            "linux_arm32"
-        } else {
-            "linux_x86_64"
-        }
+        self.abi_name
     }
 
     /// This number, in the numbering the syscall registry is keyed on.
     pub fn canonical_number(&self, number: u64) -> Option<u64> {
-        if self.number == X86_32.number {
-            return x86_32_to_x86_64(number);
+        match self.table {
+            SyscallTable::X86_64 => Some(number),
+            SyscallTable::X86_32 => x86_32_to_x86_64(number),
+            SyscallTable::Arm32 => arm32_to_x86_64(number),
+            SyscallTable::AsmGeneric => generic_to_x86_64(number),
+            // AArch64 uses the asm-generic clone/readlinkat numbers. The 32-bit
+            // ARM EABI syscall table is architecture-specific, so these must not
+            // be added to the shared generic translation table without checking.
+            SyscallTable::AsmGenericAarch64 => match number {
+                78 => Some(267), // readlinkat
+                220 => Some(56), // clone
+                _ => generic_to_x86_64(number),
+            },
         }
-        if self.number == ARM32.number {
-            return arm32_to_x86_64(number);
-        }
-        if !self.generic_numbers {
-            return Some(number);
-        }
-        // AArch64 uses the asm-generic clone number. The 32-bit ARM EABI
-        // syscall table is architecture-specific, so this number must not be
-        // added to the shared generic translation table.
-        if self.number == AARCH64.number {
-            match number {
-                78 => return Some(267), // readlinkat
-                220 => return Some(56), // clone
-                _ => {}
-            }
-        }
-        generic_to_x86_64(number)
     }
 }
 
@@ -316,28 +329,50 @@ mod tests {
 
     #[test]
     fn each_architecture_gets_its_own_registers() {
-        assert_eq!(SyscallAbi::for_arch(&ArchInfo::x86_64_sysv()).number, "RAX");
-        let x86_32 = SyscallAbi::for_arch(&ArchInfo::x86_32());
+        let x64 = SyscallAbi::try_for_arch(&ArchInfo::x86_64_sysv()).unwrap();
+        assert_eq!(x64.number, "RAX");
+        assert_eq!(x64.abi_name(), "linux_x86_64");
+        let x86_32 = SyscallAbi::try_for_arch(&ArchInfo::x86_32()).unwrap();
         assert_eq!(x86_32.number, "EAX");
+        assert_eq!(x86_32.abi_name(), "linux_i386");
         assert_eq!(x86_32.args, ["EBX", "ECX", "EDX", "ESI", "EDI", "EBP"]);
         assert_eq!(x86_32.result, "EAX");
         assert!(!x86_32.generic_numbers);
-        assert_eq!(SyscallAbi::for_arch(&ArchInfo::aarch64()).number, "x8");
-        let riscv = SyscallAbi::for_arch(&ArchInfo::riscv64());
+        let aarch64 = SyscallAbi::try_for_arch(&ArchInfo::aarch64()).unwrap();
+        assert_eq!(aarch64.number, "x8");
+        assert_eq!(aarch64.abi_name(), "linux_aarch64");
+        let riscv = SyscallAbi::try_for_arch(&ArchInfo::riscv64()).unwrap();
         assert_eq!(riscv.number, "a7");
+        assert_eq!(riscv.abi_name(), "linux_riscv");
         assert_eq!(riscv.args, ["a0", "a1", "a2", "a3", "a4", "a5"]);
         assert_eq!(riscv.result, "a0");
         assert!(riscv.generic_numbers);
         assert_eq!(riscv.canonical_number(64), Some(1)); // asm-generic write
         assert_eq!(riscv.canonical_number(93), Some(60)); // asm-generic exit
-        let arm32 = SyscallAbi::for_arch(&ArchInfo::arm32());
+        let loong = SyscallAbi::try_for_arch(&ArchInfo::loongarch64()).unwrap();
+        assert_eq!(loong.number, "a7");
+        assert_eq!(loong.abi_name(), "linux_loongarch");
+        assert!(loong.generic_numbers);
+        let arm32 = SyscallAbi::try_for_arch(&ArchInfo::arm32()).unwrap();
         assert_eq!(arm32.number, "r7");
+        assert_eq!(arm32.abi_name(), "linux_arm32");
         assert!(!arm32.generic_numbers);
     }
 
     #[test]
+    fn unregistered_architectures_do_not_fall_back_to_x86() {
+        assert!(SyscallAbi::try_for_arch(&ArchInfo::mips32le()).is_none());
+        assert!(SyscallAbi::try_for_arch(&ArchInfo::mips64be()).is_none());
+        assert!(SyscallAbi::try_for_arch(&ArchInfo::ppc32()).is_none());
+        assert!(SyscallAbi::try_for_arch(&ArchInfo::ppc64()).is_none());
+        assert!(SyscallAbi::try_for_arch(&ArchInfo::sparc32()).is_none());
+        assert!(SyscallAbi::try_for_arch(&ArchInfo::sparc64()).is_none());
+        assert!(SyscallAbi::try_for_arch(&ArchInfo::s390x()).is_none());
+    }
+
+    #[test]
     fn x86_32_and_arm32_translate_their_own_syscall_tables() {
-        let x86_32 = SyscallAbi::for_arch(&ArchInfo::x86_32());
+        let x86_32 = SyscallAbi::try_for_arch(&ArchInfo::x86_32()).unwrap();
         assert_eq!(x86_32.canonical_number(1), Some(60)); // exit
         assert_eq!(x86_32.canonical_number(3), Some(0)); // read
         assert_eq!(x86_32.canonical_number(4), Some(1)); // write
@@ -347,7 +382,7 @@ mod tests {
         assert_eq!(x86_32.canonical_number(192), Some(9)); // mmap2
         assert_eq!(x86_32.canonical_number(252), Some(231)); // exit_group
 
-        let arm32 = SyscallAbi::for_arch(&ArchInfo::arm32());
+        let arm32 = SyscallAbi::try_for_arch(&ArchInfo::arm32()).unwrap();
         assert_eq!(arm32.canonical_number(1), Some(60)); // exit
         assert_eq!(arm32.canonical_number(3), Some(0)); // read
         assert_eq!(arm32.canonical_number(4), Some(1)); // write
@@ -371,7 +406,7 @@ mod tests {
 
     #[test]
     fn the_generic_table_is_not_the_x86_64_one() {
-        let abi = SyscallAbi::for_arch(&ArchInfo::aarch64());
+        let abi = SyscallAbi::try_for_arch(&ArchInfo::aarch64()).unwrap();
         // `write` is 64 in the generic table and 1 on x86-64. Reading an
         // aarch64 image's 64 as x86-64's 64 would call `sched_setaffinity`.
         assert_eq!(abi.canonical_number(64), Some(1));
@@ -389,21 +424,23 @@ mod tests {
 
     #[test]
     fn a_syscall_with_no_handler_stays_unknown() {
-        let abi = SyscallAbi::for_arch(&ArchInfo::aarch64());
+        let abi = SyscallAbi::try_for_arch(&ArchInfo::aarch64()).unwrap();
         // 999 is not a syscall. Inventing an x86-64 number for it would turn
         // an honest "unknown" into a call to something unrelated.
         assert_eq!(abi.canonical_number(999), None);
         // This is the AArch64 generic-table value. Do not reinterpret it in
         // the distinct 32-bit ARM EABI numbering.
         assert_eq!(
-            SyscallAbi::for_arch(&ArchInfo::arm32()).canonical_number(220),
+            SyscallAbi::try_for_arch(&ArchInfo::arm32())
+                .unwrap()
+                .canonical_number(220),
             None
         );
     }
 
     #[test]
     fn x86_64_numbers_pass_through_untouched() {
-        let abi = SyscallAbi::for_arch(&ArchInfo::x86_64_sysv());
+        let abi = SyscallAbi::try_for_arch(&ArchInfo::x86_64_sysv()).unwrap();
         for n in [0u64, 1, 60, 231, 999] {
             assert_eq!(abi.canonical_number(n), Some(n));
         }

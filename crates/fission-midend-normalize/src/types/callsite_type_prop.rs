@@ -1233,6 +1233,7 @@ mod tests {
             name: "caller".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![
                 unsigned_binding("param_name", 64, Some(NirBindingOrigin::ParamIndex(0))),
@@ -1837,6 +1838,7 @@ mod tests {
             name: "caller".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![unknown_binding(
                 "param_1",
@@ -1894,6 +1896,7 @@ mod tests {
             name: "caller".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![unknown_binding(
                 "param_1",
@@ -2194,6 +2197,7 @@ mod tests {
             name: "caller".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![],
             locals: vec![],
@@ -2272,6 +2276,7 @@ mod tests {
             name: "caller".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![],
             locals: vec![],
@@ -2340,6 +2345,7 @@ mod tests {
             name: "caller".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![],
             locals: vec![],
@@ -2441,6 +2447,7 @@ mod tests {
             name: "caller".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![
                 PreHirBinding {
@@ -2666,6 +2673,7 @@ mod tests {
             name: "fib".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![PreHirBinding {
                 name: "param_1".to_string(),
@@ -2720,6 +2728,7 @@ mod tests {
             name: "caller".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![],
             locals: vec![],
@@ -2810,6 +2819,7 @@ mod tests {
             name: "caller".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![],
             locals: vec![],
@@ -2886,6 +2896,7 @@ mod tests {
             name: "caller".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![],
             locals: vec![],
