@@ -537,6 +537,23 @@ fn build_nir_call_result_facts(
 /// that `__mingw_setusermatherr` returns nothing -- and a call clobbers the
 /// result register, so the site materialises a receiver anyway and prints
 /// `rax = (uint *)(__mingw_setusermatherr(...))`, inventing a value.
+/// Whether the user or debug information declares a return type for the
+/// function at `address`.
+fn function_has_declared_return_type(binary: &LoadedBinary, address: u64) -> bool {
+    let declared = |name: Option<&str>| name.is_some_and(|name| !name.trim().is_empty());
+    declared(
+        binary
+            .user_signatures
+            .get(&address)
+            .and_then(|signature| signature.return_type.as_deref()),
+    ) || declared(
+        binary
+            .dwarf_functions
+            .get(&address)
+            .and_then(|debug| debug.return_type.as_deref()),
+    )
+}
+
 fn build_nir_call_prototype_summaries(
     call_target_refs: &HashMap<u64, CallTargetRef>,
     binary: &LoadedBinary,
@@ -1650,7 +1667,13 @@ fn refine_callee_summaries(
         let had_existing_prototype = type_context
             .call_prototype_summaries
             .contains_key(&target_ref.symbol);
+        // `build_nir_call_prototype_summaries` omits a non-void DWARF function
+        // that has no parameters, so a missing prototype does not mean the
+        // function has no declared return type. The definition keeps that type
+        // (`build_nir_type_context`), and a call-site summary saying `void`
+        // would contradict it.
         let target_returns_void = !had_existing_prototype
+            && !function_has_declared_return_type(binary, target_addr)
             && caller_returns::internal_function_result_unobserved(binary, target_addr);
         if let Some(prototype_summary) = prototype_summary {
             if let Some(log) = restore.as_deref_mut() {
@@ -5272,6 +5295,50 @@ mod tests {
         let summaries = super::build_nir_call_prototype_summaries(&HashMap::new(), &binary);
         assert_eq!(summaries.get("user_sig_fn").map(|s| s.min_arity), Some(2));
         assert_eq!(summaries.get("dwarf_helper").map(|s| s.min_arity), Some(1));
+    }
+
+    /// A non-void DWARF function with no parameters gets no call prototype, so
+    /// "no prototype" must not be read as "no declared return type": the
+    /// definition keeps that type and a `void` call-site summary would
+    /// contradict it.
+    #[test]
+    fn declared_return_types_come_from_user_signatures_and_debug_info() {
+        let mut binary = LoadedBinaryBuilder::new(
+            "declared.elf".to_string(),
+            DataBuffer::Heap(vec![0u8; 0x3000]),
+        )
+        .format("ELF")
+        .is_64bit(true)
+        .build()
+        .expect("build declared-return fixture");
+        let debug = |return_type: Option<&str>| DwarfFunctionInfo {
+            address: 0x2000,
+            name: "no_params".to_string(),
+            return_type: return_type.map(str::to_string),
+            params: Vec::new(),
+            variadic: false,
+            local_vars: Vec::new(),
+            frame_base: DwarfFrameBase::Unknown,
+            size: 0,
+        };
+        binary.dwarf_functions = std::sync::Arc::new(HashMap::from([
+            (0x2000, debug(Some("int"))),
+            (0x2100, debug(None)),
+            (0x2200, debug(Some("  "))),
+        ]));
+        binary.user_signatures.insert(
+            0x3000,
+            fission_loader::loader::types::UserSignature {
+                return_type: Some("char *".to_string()),
+                ..Default::default()
+            },
+        );
+
+        assert!(super::function_has_declared_return_type(&binary, 0x2000));
+        assert!(super::function_has_declared_return_type(&binary, 0x3000));
+        assert!(!super::function_has_declared_return_type(&binary, 0x2100));
+        assert!(!super::function_has_declared_return_type(&binary, 0x2200));
+        assert!(!super::function_has_declared_return_type(&binary, 0x9999));
     }
 
     /// On a 32-bit target a debug-info parameter is wider than a stack slot by

@@ -247,6 +247,89 @@ fn function_return_carrier_mask(
     (primary, float_possible)
 }
 
+/// Where the integer and floating return carriers sit in REGISTER space, and
+/// whether each is also an argument register of the same ABI (AArch64 and ARM
+/// return in the register that carries the first argument, SysV AMD64 returns
+/// a float in the register that carries the first float argument). A call that
+/// follows an unread result then reads the live carrier as an argument.
+struct CarrierLayout {
+    int_base: u64,
+    int_width: u32,
+    int_is_arg: bool,
+    float_base: u64,
+    float_width: u32,
+    float_is_arg: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CarrierClass {
+    Int,
+    Float,
+}
+
+fn carrier_layout(namer: &RegisterNamer) -> CarrierLayout {
+    let int = namer.primary_return_registers().into_iter().next();
+    let float = namer.float_return_registers().into_iter().next();
+    let int_base = int.as_ref().map_or(0, |vn| vn.offset);
+    let float_base = float.as_ref().map_or(0, |vn| vn.offset);
+    CarrierLayout {
+        int_base,
+        int_width: int.map_or(0, |vn| vn.size.min(32)),
+        int_is_arg: namer.int_param_offsets.contains(&int_base),
+        float_base,
+        float_width: float.map_or(0, |vn| vn.size.min(32)),
+        float_is_arg: namer.float_param_offsets.contains(&float_base),
+    }
+}
+
+fn byte_mask(lo: u32, hi: u32) -> u32 {
+    if hi <= lo {
+        return 0;
+    }
+    let upto = |n: u32| (1u64 << n) - 1;
+    (upto(hi) ^ upto(lo)) as u32
+}
+
+fn full_mask(width: u32) -> u32 {
+    byte_mask(0, width)
+}
+
+/// The carrier class `vn` belongs to and the carrier bytes it covers, plus
+/// whether that byte range is exact. A varnode the register model calls a
+/// carrier but that does not sit inside the carrier's byte range covers the
+/// whole carrier for a read and no byte for a write.
+fn carrier_access(
+    vn: &Varnode,
+    namer: &RegisterNamer,
+    layout: &CarrierLayout,
+) -> Option<(CarrierClass, u32, bool)> {
+    let (is_int, is_float) = return_carrier_kinds(vn, namer);
+    let (class, base, width) = if is_float {
+        (CarrierClass::Float, layout.float_base, layout.float_width)
+    } else if is_int {
+        (CarrierClass::Int, layout.int_base, layout.int_width)
+    } else {
+        return None;
+    };
+    let size = vn.size.min(32);
+    let offset_in_carrier = vn
+        .offset
+        .checked_sub(base)
+        .and_then(|delta| u32::try_from(delta).ok())
+        .filter(|&lo| lo < width);
+    let Some(lo) = offset_in_carrier else {
+        // The register model calls this a carrier but its address is outside
+        // the carrier's byte range (a legacy alias): read it as the whole
+        // carrier, and never let a write to it kill any byte.
+        return Some((class, full_mask(width), false));
+    };
+    Some((
+        class,
+        byte_mask(lo, lo.saturating_add(size).min(width)),
+        true,
+    ))
+}
+
 fn call_result_use_in_caller_pcode(
     pcode: &PcodeFunction,
     namer: &RegisterNamer,
@@ -272,12 +355,21 @@ fn call_result_use_in_caller_pcode(
     if !initial_int_live && !float_forward_possible {
         return CallResultUse::Unknown;
     }
+    let layout = carrier_layout(namer);
     // A caller reading the floating return carrier after a call is observing
     // the call result even when the callee body did not reveal a floating
     // return (for example an optimized identity forwarding its entry value).
     // Reads are tracked for every available float carrier; only reaching a
     // return with an untouched float carrier depends on the callee mask.
-    let initial_float_live = !namer.float_return_registers().is_empty();
+    //
+    // Liveness is per carrier byte: a write kills only the bytes it covers, so
+    // `call f; mov al, 0; use rax` still reads the upper bytes `f` returned.
+    let initial_int = if initial_int_live {
+        full_mask(layout.int_width)
+    } else {
+        0
+    };
+    let initial_float = full_mask(layout.float_width);
 
     let mut blocks = HashMap::with_capacity(pcode.blocks.len());
     for block in &pcode.blocks {
@@ -297,7 +389,7 @@ fn call_result_use_in_caller_pcode(
         successors.insert(block.index, block.successors.clone());
     }
 
-    let mut work = vec![(block_id, op_idx + 1, initial_int_live, initial_float_live)];
+    let mut work = vec![(block_id, op_idx + 1, initial_int, initial_float)];
     let mut visited = HashSet::new();
     let mut saw_forwarded = false;
     while let Some((block_id, start_op, mut int_live, mut float_live)) = work.pop() {
@@ -315,16 +407,26 @@ fn call_result_use_in_caller_pcode(
         let mut follow_successors = false;
         while op_idx < block.ops.len() {
             let op = &block.ops[op_idx];
-            let observes_live_carrier = op.inputs.iter().any(|input| {
-                let (is_int, is_float) = return_carrier_kinds(input, namer);
-                (int_live && is_int) || (float_live && is_float)
+            let reads_live_carrier = op.inputs.iter().any(|input| {
+                carrier_access(input, namer, &layout).is_some_and(|(class, mask, _)| match class {
+                    CarrierClass::Int => mask & int_live != 0,
+                    CarrierClass::Float => mask & float_live != 0,
+                })
             });
-            if observes_live_carrier {
+            if reads_live_carrier {
                 return CallResultUse::Observed;
             }
             if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
-                // A later call clobbers every return carrier; the earlier
-                // result was never read on this path.
+                // A later call clobbers every return carrier, but its raw
+                // inputs name only the target: its arguments are implicit. A
+                // live carrier that is also an argument register may be read
+                // by that call, so the earlier result may be consumed.
+                let may_read_int = int_live != 0 && layout.int_is_arg;
+                let may_read_float =
+                    float_live != 0 && float_forward_possible && layout.float_is_arg;
+                if may_read_int || may_read_float {
+                    return CallResultUse::Observed;
+                }
                 path_ended = true;
                 break;
             }
@@ -332,7 +434,7 @@ fn call_result_use_in_caller_pcode(
                 return CallResultUse::Unknown;
             }
             if op.opcode == PcodeOpcode::Return {
-                if int_live || (float_live && float_forward_possible) {
+                if int_live != 0 || (float_live != 0 && float_forward_possible) {
                     saw_forwarded = true;
                 }
                 path_ended = true;
@@ -348,15 +450,17 @@ fn call_result_use_in_caller_pcode(
             if op.opcode == PcodeOpcode::BranchInd {
                 return CallResultUse::Unknown;
             }
-            if let Some(output) = op.output.as_ref() {
-                let (is_int, is_float) = return_carrier_kinds(output, namer);
-                if is_int && int_live {
-                    int_live = false;
+            if let Some((class, mask, exact)) = op
+                .output
+                .as_ref()
+                .and_then(|output| carrier_access(output, namer, &layout))
+                && exact
+            {
+                match class {
+                    CarrierClass::Int => int_live &= !mask,
+                    CarrierClass::Float => float_live &= !mask,
                 }
-                if is_float && float_live {
-                    float_live = false;
-                }
-                if !int_live && !float_live {
+                if int_live == 0 && float_live == 0 {
                     path_ended = true;
                     break;
                 }
@@ -374,6 +478,19 @@ fn call_result_use_in_caller_pcode(
                 return CallResultUse::Unknown;
             };
             if next_blocks.is_empty() {
+                return CallResultUse::Unknown;
+            }
+            // A caller window starts at the call, so a branch back to an
+            // earlier caller block leaves it and the CFG builder silently
+            // drops that edge. Both outcomes of a conditional branch (and the
+            // one target of a jump) must be present, or the path set is
+            // incomplete and no proof can rest on it.
+            let expected = match block.ops.last().map(|op| op.opcode) {
+                Some(PcodeOpcode::CBranch) => Some(2),
+                Some(PcodeOpcode::Branch) => Some(1),
+                _ => None,
+            };
+            if expected.is_some_and(|expected| next_blocks.len() != expected) {
                 return CallResultUse::Unknown;
             }
             for &successor in next_blocks {
@@ -586,6 +703,145 @@ mod tests {
         assert_eq!(
             call_result_use_in_caller_pcode(&clobbered, &namer, 0x1000, (true, false)),
             CallResultUse::Unobserved
+        );
+    }
+
+    #[test]
+    fn narrow_write_keeps_the_untouched_result_bytes_live() {
+        let namer = namer();
+        let rax = reg(0x00, 8);
+        let read_rax = op(
+            0x1008,
+            PcodeOpcode::IntAdd,
+            Some(reg(0x08, 8)),
+            vec![rax.clone(), cst(1, 8)],
+        );
+        // `call f; mov al, 0; use rax`: bytes 1..8 are still f's result.
+        let byte_write = one_block(vec![
+            call_op(0x1000),
+            op(
+                0x1002,
+                PcodeOpcode::Copy,
+                Some(reg(0x00, 1)),
+                vec![cst(0, 1)],
+            ),
+            read_rax.clone(),
+            op(0x100c, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+        ]);
+        assert_eq!(
+            call_result_use_in_caller_pcode(&byte_write, &namer, 0x1000, (true, false)),
+            CallResultUse::Observed
+        );
+        // `mov eax, 0` is `EAX = 0; RAX = zext(EAX)` in p-code: the 4-byte
+        // write plus the zero extension rewrite every byte, and the zext's
+        // read of EAX is the new value, not the call result.
+        let zero_extended = one_block(vec![
+            call_op(0x1000),
+            op(
+                0x1002,
+                PcodeOpcode::Copy,
+                Some(reg(0x00, 4)),
+                vec![cst(0, 4)],
+            ),
+            op(0x1002, PcodeOpcode::IntZExt, Some(rax), vec![reg(0x00, 4)]),
+            read_rax,
+            op(0x100c, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+        ]);
+        assert_eq!(
+            call_result_use_in_caller_pcode(&zero_extended, &namer, 0x1000, (true, false)),
+            CallResultUse::Unobserved
+        );
+    }
+
+    #[test]
+    fn later_call_may_read_a_live_carrier_that_is_an_argument_register() {
+        // AArch64 returns in x0, which is also the first argument register:
+        // `consume(produce())` is two calls with the value left in x0.
+        let mut options = NirRenderOptions {
+            calling_convention: CallingConvention::AArch64,
+            is_64bit: true,
+            pointer_size: 8,
+            format: "ELF64".into(),
+            ..Default::default()
+        };
+        fission_pcode::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+        let aarch64 = RegisterNamer::from_options(&options);
+        let x0 = aarch64
+            .primary_return_registers()
+            .into_iter()
+            .next()
+            .expect("x0 return register");
+        assert!(aarch64.int_param_offsets.contains(&x0.offset));
+        let two_calls = one_block(vec![
+            call_op(0x1000),
+            call_op(0x1004),
+            op(0x1008, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+        ]);
+        assert_eq!(
+            call_result_use_in_caller_pcode(&two_calls, &aarch64, 0x1000, (true, false)),
+            CallResultUse::Observed
+        );
+        // Overwriting x0 first leaves nothing for the second call to read.
+        let rewritten = one_block(vec![
+            call_op(0x1000),
+            op(
+                0x1004,
+                PcodeOpcode::Copy,
+                Some(reg(x0.offset, 8)),
+                vec![cst(0, 8)],
+            ),
+            call_op(0x1008),
+            op(0x100c, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+        ]);
+        assert_eq!(
+            call_result_use_in_caller_pcode(&rewritten, &aarch64, 0x1000, (true, false)),
+            CallResultUse::Unobserved
+        );
+    }
+
+    #[test]
+    fn a_conditional_branch_missing_one_outcome_is_unknown() {
+        let namer = namer();
+        let rax = reg(0x00, 8);
+        let block = |index, start_address, successors, ops| PcodeBasicBlock {
+            index,
+            start_address,
+            successors,
+            ops,
+        };
+        // The fallthrough overwrites the result; the taken edge (a branch back
+        // to an earlier caller block that reads it) lies outside the window
+        // and was dropped by the CFG builder, leaving only the fallthrough.
+        let pcode = |successors| PcodeFunction {
+            blocks: vec![
+                block(
+                    0,
+                    0x1000,
+                    successors,
+                    vec![
+                        call_op(0x1000),
+                        op(0x1002, PcodeOpcode::CBranch, None, vec![cst(0x0f00, 8)]),
+                    ],
+                ),
+                block(
+                    1,
+                    0x1010,
+                    vec![],
+                    vec![
+                        op(
+                            0x1010,
+                            PcodeOpcode::Copy,
+                            Some(rax.clone()),
+                            vec![cst(0, 8)],
+                        ),
+                        op(0x1015, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+                    ],
+                ),
+            ],
+        };
+        assert_eq!(
+            call_result_use_in_caller_pcode(&pcode(vec![1]), &namer, 0x1000, (true, false)),
+            CallResultUse::Unknown
         );
     }
 
