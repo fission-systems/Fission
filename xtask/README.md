@@ -16,6 +16,7 @@ classifiers rather than duplicating their rules.
 | `cargo xtask preflight --plan --full` | Preview a full-workspace run. |
 | `cargo xtask preflight --plan --worktree --json` | Packages and checks for work in progress: staged, unstaged and untracked changes count too (`packages`, `omitted`). Run the affected tests with `preflight --worktree --only nextest,doctests`. |
 | `cargo xtask release check --tag vX.Y.Z` | Check the requested tag against the CLI source version using the existing release-identity script. |
+| `cargo xtask release status --tag vX.Y.Z [--json]` | Read the Release PR, the L0/L1 runs and the tag through `gh api`, and print the stage with the next maintainer command. Read-only: it never dispatches, tags, merges or publishes. Exits 1 when the next step is a stop. |
 
 Doctor checks local command availability, not complete toolchain compatibility,
 authentication, credentials or network access. Tools that are optional for

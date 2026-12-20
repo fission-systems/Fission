@@ -176,7 +176,7 @@ const COMMANDS: &[Spec] = &[
     ),
     spec!(
         "release",
-        "release check --tag vX.Y.Z",
+        "release <check|status> --tag vX.Y.Z [--json]",
         "read_only",
         Developer
     ),
