@@ -477,8 +477,8 @@ pub(super) struct RegInfo {
 pub(super) struct RegMapIndex {
     reg_space: Option<u64>,
     parents: BTreeMap<(u64, u64), u32>,
-    parent_names: BTreeMap<(u64, u64), String>,
-    flag_keys: HashSet<(u64, u64)>,
+    pub(super) parent_names: BTreeMap<(u64, u64), String>,
+    pub(super) flag_keys: HashSet<(u64, u64)>,
     special: HashMap<String, (u64, u64)>,
 }
 

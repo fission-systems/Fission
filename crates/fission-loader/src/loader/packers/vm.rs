@@ -24,6 +24,9 @@ const MAX_HANDLER_SPAN: u64 = 4096;
 /// Require a large indirect-jump population plus a table dispatch before
 /// treating such a spread section as a handler cluster.
 const MIN_SPREAD_HANDLER_SITES: usize = 256;
+/// Mutated protector sections without a SIB*8 table (e.g. direct-threaded
+/// dispatch) need a higher indirect-jump population before marking `suspected`.
+const MIN_SPREAD_DIRECT_HANDLER_SITES: usize = 512;
 /// Minimum section size for the large-spread handler-cluster heuristic.
 const MIN_SPREAD_HANDLER_SECTION_BYTES: u64 = 64 * 1024;
 /// Cap on reported handler sites so the fact stays bounded.
@@ -35,6 +38,7 @@ pub enum VmFamily {
     VmProtect,
     Themida,
     WinLicense,
+    CodeVirtualizer,
 }
 
 impl VmFamily {
@@ -44,6 +48,7 @@ impl VmFamily {
             Self::VmProtect => "VMProtect",
             Self::Themida => "Themida",
             Self::WinLicense => "WinLicense",
+            Self::CodeVirtualizer => "CodeVirtualizer",
         }
     }
 
@@ -53,6 +58,7 @@ impl VmFamily {
             Self::VmProtect => "vm_protect",
             Self::Themida => "themida",
             Self::WinLicense => "winlicense",
+            Self::CodeVirtualizer => "code_virtualizer",
         }
     }
 }
@@ -152,14 +158,35 @@ impl VmRecognitionReport {
     }
 }
 
-fn family_for_section(name: &str) -> Option<VmFamily> {
+fn family_for_section(name: &str, has_cv_pair: bool) -> Option<VmFamily> {
     let bare = name.trim().trim_start_matches('.').to_ascii_lowercase();
     match bare.as_str() {
         "vmp0" | "vmp1" => Some(VmFamily::VmProtect),
         "themida" => Some(VmFamily::Themida),
         "winlicen" | "winlice" => Some(VmFamily::WinLicense),
+        // Require the `.rtcod` + `.rtdat` pair together to avoid matching an
+        // unrelated custom runtime section by name alone.
+        "rtcod" if has_cv_pair => Some(VmFamily::CodeVirtualizer),
         _ => None,
     }
+}
+
+fn has_code_virtualizer_section_pair(binary: &LoadedBinary) -> bool {
+    let mut has_rtcod = false;
+    let mut has_rtdat = false;
+    for section in &binary.sections {
+        let bare = section
+            .name
+            .trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
+        if bare == "rtcod" && section.is_executable {
+            has_rtcod = true;
+        } else if bare == "rtdat" {
+            has_rtdat = true;
+        }
+    }
+    has_rtcod && has_rtdat
 }
 
 fn is_x86_family(binary: &LoadedBinary) -> bool {
@@ -237,7 +264,54 @@ struct SectionHandlerScan {
     density_per_kib: u64,
 }
 
-fn scan_x86_handler_sites(bytes: &[u8], base_va: u64) -> SectionHandlerScan {
+/// Reject `FF /4` SIB*8 candidates with `mod=1/2` that are obviously embedded
+/// inside another instruction's displacement/immediate or random encrypted data.
+fn is_plausible_table_dispatch(bytes: &[u8], i: usize, mod_bits: u8, is_64bit: bool) -> bool {
+    if mod_bits == 0 {
+        return true;
+    }
+    let disp_len = if mod_bits == 1 { 1 } else { 4 };
+    if i + 3 + disp_len > bytes.len() {
+        return false;
+    }
+    // Common x86 opcodes whose immediate/ModRM/rel32 byte can be `0xFF`
+    // immediately followed by a byte matching `/4` (`0x64`, `0xA4`, ...).
+    if i >= 1 && matches!(bytes[i - 1], 0xE8 | 0xE9 | 0xEB | 0x80 | 0x81 | 0x83) {
+        return false;
+    }
+    // In 64-bit mode, an indirect jump terminating a handler should not land
+    // directly into a `#UD` legacy opcode byte when inspecting random data.
+    if is_64bit && i + 3 + disp_len < bytes.len() {
+        let next = bytes[i + 3 + disp_len];
+        if matches!(
+            next,
+            0x06 | 0x07
+                | 0x16
+                | 0x17
+                | 0x1E
+                | 0x1F
+                | 0x27
+                | 0x2F
+                | 0x37
+                | 0x3F
+                | 0x60
+                | 0x61
+                | 0x62
+                | 0x82
+                | 0x9A
+                | 0xCE
+                | 0xD4
+                | 0xD5
+                | 0xD6
+                | 0xEA
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
+fn scan_x86_handler_sites(bytes: &[u8], base_va: u64, is_64bit: bool) -> SectionHandlerScan {
     let mut sites = Vec::new();
     let mut table_dispatches = 0usize;
     let mut i = 0usize;
@@ -261,7 +335,8 @@ fn scan_x86_handler_sites(bytes: &[u8], base_va: u64) -> SectionHandlerScan {
             let scale = sib >> 6;
             // index == 4 (RSP) means no index; scale 3 == *8 is the jump-table
             // shape VM handlers dispatch through.
-            if index != 4 && scale == 3 {
+            if index != 4 && scale == 3 && is_plausible_table_dispatch(bytes, i, mod_bits, is_64bit)
+            {
                 kind = HandlerSiteKind::TableDispatch;
             }
         }
@@ -322,8 +397,9 @@ pub fn detect_vm_protection(binary: &LoadedBinary) -> VmRecognitionReport {
     let mut truncated_patterns = false;
     let mut saw_handler_pattern = false;
 
+    let has_cv_pair = has_code_virtualizer_section_pair(binary);
     for section in &sections {
-        let section_family = family_for_section(&section.name);
+        let section_family = family_for_section(&section.name, has_cv_pair);
         if let Some(hit) = section_family {
             family.get_or_insert(hit);
             let end = section
@@ -372,15 +448,27 @@ pub fn detect_vm_protection(binary: &LoadedBinary) -> VmRecognitionReport {
             continue;
         }
         budget -= len;
-        let scan = scan_x86_handler_sites(&data[start..start + len], section.virtual_address);
+        let scan = scan_x86_handler_sites(
+            &data[start..start + len],
+            section.virtual_address,
+            binary.is_64bit,
+        );
         let report_section = section_family.is_some();
-        let large_spread_cluster = !report_section
+        let section_large_enough =
+            u64::try_from(len).unwrap_or(0) >= MIN_SPREAD_HANDLER_SECTION_BYTES;
+        let large_spread_table = !report_section
             && !is_standard_section_name(&section.name)
             && scan.table_signal
             && scan.indirect_jumps >= MIN_SPREAD_HANDLER_SITES
-            && u64::try_from(len).unwrap_or(0) >= MIN_SPREAD_HANDLER_SECTION_BYTES;
-        let generic_strong =
-            !report_section && scan.table_signal && (scan.dense_cluster || large_spread_cluster);
+            && section_large_enough;
+        let large_spread_direct = !report_section
+            && !is_standard_section_name(&section.name)
+            && scan.indirect_jumps >= MIN_SPREAD_DIRECT_HANDLER_SITES
+            && section_large_enough;
+        let generic_strong = !report_section
+            && ((scan.table_signal && scan.dense_cluster)
+                || large_spread_table
+                || large_spread_direct);
         if !report_section && !generic_strong {
             continue;
         }
@@ -422,14 +510,16 @@ pub fn detect_vm_protection(binary: &LoadedBinary) -> VmRecognitionReport {
                     scan.indirect_jumps, scan.span, scan.density_per_kib
                 ),
             });
-            signals.push(VmSignal {
-                kind: VmSignalKind::HandlerTableDispatch,
-                location: section.name.clone(),
-                detail: format!(
-                    "{} indexed jump-table (FF /4, SIB *8) site(s) among {} indirect jmp sites in an unrecognized section",
-                    scan.table_dispatches, scan.indirect_jumps
-                ),
-            });
+            if scan.table_signal {
+                signals.push(VmSignal {
+                    kind: VmSignalKind::HandlerTableDispatch,
+                    location: section.name.clone(),
+                    detail: format!(
+                        "{} indexed jump-table (FF /4, SIB *8) site(s) among {} indirect jmp sites in an unrecognized section",
+                        scan.table_dispatches, scan.indirect_jumps
+                    ),
+                });
+            }
         }
         // Keep real table-dispatch sites when the site cap is reached:
         // handler-layout discovery needs them even if a mutated section has
@@ -790,5 +880,80 @@ mod tests {
         let report = detect_vm_protection(&binary);
         assert_eq!(report.verdict, VmRecognitionVerdict::NotProtected);
         assert!(report.signals.is_empty());
+    }
+
+    #[test]
+    fn code_virtualizer_requires_rtcod_and_rtdat_pair() {
+        let paired = build(
+            "PE64",
+            0x1000,
+            vec![
+                section(".rtdat", 0x2000, 0, 0x1000, false),
+                section(".rtcod", 0x3000, 0x1000, 0x1000, true),
+            ],
+            vec![0x90; 0x2000],
+        );
+        let report = detect_vm_protection(&paired);
+        assert_eq!(report.verdict, VmRecognitionVerdict::Protected);
+        assert_eq!(report.family, Some(VmFamily::CodeVirtualizer));
+        assert_eq!(report.virtualized_ranges.len(), 1);
+        assert_eq!(report.virtualized_ranges[0].section, ".rtcod");
+
+        let lone = build(
+            "PE64",
+            0x1000,
+            vec![section(".rtcod", 0x3000, 0, 0x1000, true)],
+            vec![0x90; 0x1000],
+        );
+        let lone_report = detect_vm_protection(&lone);
+        assert_eq!(lone_report.verdict, VmRecognitionVerdict::NotProtected);
+    }
+
+    #[test]
+    fn false_positive_mod1_mod2_table_dispatch_bytes_are_rejected() {
+        let mut bytes = vec![0x90u8; 0x100];
+        // `e9 ff 64 fb ff` -> rel32 jmp whose disp byte mimics `FF 64` (mod=1, rm=4)
+        bytes[0x10..0x15].copy_from_slice(&[0xE9, 0xFF, 0x64, 0xFB, 0xFF]);
+        // `41 80 ff a4 f5` -> `cmp r15b, ...` whose ModRM mimics `FF A4` (mod=2, rm=4)
+        bytes[0x20..0x25].copy_from_slice(&[0x41, 0x80, 0xFF, 0xA4, 0xF5]);
+        // `ff 64 dd a5 37` -> followed by `#UD` opcode `0x37` in 64-bit mode
+        bytes[0x30..0x35].copy_from_slice(&[0xFF, 0x64, 0xDD, 0xA5, 0x37]);
+        let scan = scan_x86_handler_sites(&bytes, 0x1000, true);
+        assert_eq!(scan.table_dispatches, 0);
+
+        // Real `mod=0` `jmp [r12 + rax*8]` must still be accepted.
+        bytes[0x50..0x54].copy_from_slice(&[0x41, 0xFF, 0x24, 0xC4]);
+        let scan2 = scan_x86_handler_sites(&bytes, 0x1000, true);
+        assert_eq!(scan2.table_dispatches, 1);
+    }
+
+    #[test]
+    fn spread_direct_threaded_section_without_sib_table_is_suspected() {
+        let mut data = vec![0x90u8; 0x12000];
+        for idx in 0..520usize {
+            let at = 0x100 + idx * 0x80;
+            data[at] = 0xFF;
+            data[at + 1] = 0xE2; // jmp rdx
+        }
+        let binary = build(
+            "PE64",
+            0x1000,
+            vec![section(".PGM", 0x140005000, 0, 0x12000, true)],
+            data,
+        );
+        let report = detect_vm_protection(&binary);
+        assert_eq!(report.verdict, VmRecognitionVerdict::Suspected);
+        assert!(
+            report
+                .signals
+                .iter()
+                .any(|s| s.kind == VmSignalKind::HandlerDispatchPattern)
+        );
+        assert!(
+            !report
+                .signals
+                .iter()
+                .any(|s| s.kind == VmSignalKind::HandlerTableDispatch)
+        );
     }
 }

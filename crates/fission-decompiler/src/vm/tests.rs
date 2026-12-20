@@ -1889,6 +1889,7 @@ fn lower_lifted_cfg_emits_vreg_store_call_and_select_ops() {
             fetch_tail: None,
             blocks_traced: 1,
             ops_inspected: 0,
+            entry_registers: vec![],
         },
         blocks: vec![VmLiftedBlock {
             start_vip: 0x2000,
@@ -2331,4 +2332,113 @@ fn cross_block_vm_stack_and_vreg_propagation_reaches_exit() {
         nir.contains("0x52") || nir.contains("82"),
         "expected propagated constant return 0x52 in NIR:\n{nir}"
     );
+}
+
+#[test]
+fn discover_threaded_dispatch_traces_entry_hops_and_counts_indirect_jumps() {
+    const BASE_VA: u64 = 0x10000;
+    let mut data = vec![0x90u8; 0x14000];
+    // `.text` entry at BASE_VA jumps directly into `.PGM` at BASE_VA + 0x2000.
+    let mut entry = Vec::new();
+    emit_jmp_rel32(&mut entry, BASE_VA, BASE_VA + 0x2000);
+    data[..entry.len()].copy_from_slice(&entry);
+    // `.PGM` contains a second hop + `jmp rdx` / `jmp [rbp+0x8]` sites.
+    let mut hop2 = Vec::new();
+    emit_jmp_rel32(&mut hop2, BASE_VA + 0x2000, BASE_VA + 0x2100);
+    data[0x2000..0x2000 + hop2.len()].copy_from_slice(&hop2);
+    data[0x2100..0x2102].copy_from_slice(&[0xFF, 0xE2]); // jmp rdx
+    data[0x2110..0x2113].copy_from_slice(&[0xFF, 0x65, 0x08]); // jmp [rbp+8]
+    data[0x2120..0x2123].copy_from_slice(&[0xFF, 0x24, 0xC5]); // SIB*8 placeholder
+
+    let architecture = ArchitectureDescriptor {
+        processor: "x86".to_string(),
+        endian: "little".to_string(),
+        bitness: 64,
+        variant: "default".to_string(),
+        abi: None,
+        raw_machine: "x86-64".to_string(),
+    };
+    let mut binary =
+        LoadedBinaryBuilder::new("synthetic-threaded".to_string(), DataBuffer::Heap(data))
+            .format("PE64")
+            .is_64bit(true)
+            .image_base(BASE_VA)
+            .entry_point(BASE_VA)
+            .architecture(architecture)
+            .arch_spec("x86:LE:64:default")
+            .add_sections([
+                section(".text", BASE_VA, 0, 0x1000, true, false),
+                section(".PGM", BASE_VA + 0x2000, 0x2000, 0x12000, true, false),
+            ])
+            .build()
+            .expect("build threaded image");
+    binary.vm_protection = Some(VmRecognitionReport {
+        schema_version: 1,
+        verdict: VmRecognitionVerdict::Suspected,
+        family: None,
+        signals: vec![],
+        virtualized_ranges: vec![],
+        virtualized_entry_point: None,
+        virtualized_functions: vec![],
+        handler_patterns: vec![],
+        limitations: vec![],
+    });
+    let report = discover_threaded_dispatch(&binary, 8).expect("threaded report");
+    assert!(report.entry_reached_dispatch_section);
+    assert_eq!(report.dispatch_section.as_deref(), Some(".PGM"));
+    assert_eq!(report.entry_chain.len(), 2);
+    assert_eq!(report.entry_chain[0].to, BASE_VA + 0x2000);
+    assert_eq!(report.entry_chain[1].to, BASE_VA + 0x2100);
+    assert_eq!(report.counts.jmp_reg, 1);
+    assert_eq!(report.counts.jmp_mem_disp, 1);
+    assert_eq!(report.counts.jmp_sib_scale8, 1);
+    assert_eq!(report.counts.total_sites, 3);
+}
+
+#[test]
+fn vm_entry_records_pushed_register_origins_for_block0_lowering() {
+    const BASE_VA: u64 = 0x10000;
+    const ENTRY_VA: u64 = 0x10800;
+    const TAIL_VA: u64 = 0x12000;
+    const BLOCK0_VA: u64 = 0x13000;
+
+    let tail_code = [
+        0x8A, 0x06, 0x48, 0x8D, 0x76, 0x01, 0x48, 0x0F, 0xB6, 0xC0, 0x49, 0x8B, 0x14, 0xC4, 0xFF,
+        0xE2,
+    ];
+    let h_exit = 0x10100;
+    // Entry pushes RCX (+0x08), RDX (+0x00), sets RBP=RSP, loads VIP=BLOCK0_VA, jumps to tail.
+    let mut entry_code = vec![
+        0x51, // push rcx
+        0x52, // push rdx
+        0x48, 0x89, 0xE5, // mov rbp, rsp
+        0x48, 0xBE, // movabs rsi, BLOCK0_VA
+    ];
+    entry_code.extend_from_slice(&BLOCK0_VA.to_le_bytes());
+    emit_jmp_rel32(&mut entry_code, ENTRY_VA, TAIL_VA);
+
+    let binary = build_register_vm_binary(
+        &[
+            (h_exit, vec![0xC3]),
+            (ENTRY_VA, entry_code),
+            (BLOCK0_VA, vec![0x00]),
+        ],
+        TAIL_VA,
+        &tail_code,
+    );
+    let layout = VmHandlerLayout {
+        dispatcher_site: TAIL_VA + 10,
+        handler_table: BASE_VA + 0x3800,
+        handler_entries: vec![h_exit],
+        pointer_size: 8,
+    };
+    let analysis = analyze_register_vm_handlers(&binary, &layout, &VmRegisterLayout::default(), 16)
+        .expect("analysis");
+    let entry = extract_vm_entry(&binary, &analysis, ENTRY_VA).expect("entry");
+    let mapped: Vec<(&str, i64)> = entry
+        .entry_registers
+        .iter()
+        .map(|s| (s.register.as_str(), s.stack_offset))
+        .collect();
+    assert_eq!(mapped, vec![("RDX", 0x00), ("RCX", 0x08)]);
 }

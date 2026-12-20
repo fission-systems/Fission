@@ -17,6 +17,7 @@ mod lower;
 mod reg_handler;
 mod symbolic;
 mod table;
+mod threaded;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -26,8 +27,9 @@ use fission_loader::loader::LoadedBinary;
 use fission_loader::loader::packers::{HandlerSiteKind, VmRecognitionReport, VmRecognitionVerdict};
 
 pub use bytecode::{
-    DecodedVmInstruction, DecodedVmStream, TransformOp, VmEntryState, VmExpr, VmOpcodeFetch,
-    VmOperandTransform, decode_register_vm_bytecode, extract_opcode_fetch, extract_vm_entry,
+    DecodedVmInstruction, DecodedVmStream, TransformOp, VmEntryRegSlot, VmEntryState, VmExpr,
+    VmOpcodeFetch, VmOperandTransform, decode_register_vm_bytecode, extract_opcode_fetch,
+    extract_vm_entry,
 };
 pub use lift::{
     StackBinOp, StackSym, VmBlockTerminator, VmExitRegEffect, VmLiftedBlock, VmLiftedCfg,
@@ -40,6 +42,9 @@ pub use lower::{
 pub use reg_handler::{
     VmExitRegSlot, VmJumpSemantics, VmRegisterAnalysis, VmRegisterHandlerOp,
     VmRegisterHandlerSemantics, VmRegisterLayout, analyze_register_vm_handlers,
+};
+pub use threaded::{
+    VmDispatchShapeCounts, VmEntryHop, VmThreadedDispatchReport, discover_threaded_dispatch,
 };
 
 /// Bump when a public field changes meaning.

@@ -1,7 +1,8 @@
 use fission_decompiler::vm::{
     VmDevirtConfig, VmRegisterLayout, analyze_register_vm_handlers, analyze_vm_handlers,
-    decode_register_vm_bytecode, discover_handler_layout, extract_opcode_fetch, extract_vm_entry,
-    lower_lifted_cfg_to_pcode, render_vm_nir, trace_register_vm_cfg,
+    decode_register_vm_bytecode, discover_handler_layout, discover_threaded_dispatch,
+    extract_opcode_fetch, extract_vm_entry, lower_lifted_cfg_to_pcode, render_vm_nir,
+    trace_register_vm_cfg,
 };
 use fission_loader::loader::LoadedBinary;
 
@@ -109,13 +110,21 @@ fn main() {
                                 if let Some(entry_va) = entry_arg {
                                     match extract_vm_entry(&binary, &reg_analysis, entry_va) {
                                         Ok(entry_state) => {
+                                            let entry_regs: Vec<String> = entry_state
+                                                .entry_registers
+                                                .iter()
+                                                .map(|r| {
+                                                    format!("{}:+{:#x}", r.register, r.stack_offset)
+                                                })
+                                                .collect();
                                             println!(
-                                                "  vm_entry: stub={:#x} vip={:#x} key={:#x} table={:?} tail={:?}",
+                                                "  vm_entry: stub={:#x} vip={:#x} key={:#x} table={:?} tail={:?} entry_regs={:?}",
                                                 entry_state.entry_stub,
                                                 entry_state.vip_start,
                                                 entry_state.key_start,
                                                 entry_state.table_base.map(|v| format!("{v:#x}")),
                                                 entry_state.fetch_tail.map(|v| format!("{v:#x}")),
+                                                entry_regs,
                                             );
                                             let stream = decode_register_vm_bytecode(
                                                 &binary,
@@ -224,6 +233,18 @@ fn main() {
             }
             Ok(None) => println!("  layout: no table-dispatch site"),
             Err(error) => println!("  layout error: {error}"),
+        }
+        if let Some(threaded) = discover_threaded_dispatch(&binary, 12) {
+            println!(
+                "  threaded: sec={:?} reached={} hops={} jmp_reg={} jmp_mem={} sib8={} total={}",
+                threaded.dispatch_section,
+                threaded.entry_reached_dispatch_section,
+                threaded.entry_chain.len(),
+                threaded.counts.jmp_reg,
+                threaded.counts.jmp_mem_disp,
+                threaded.counts.jmp_sib_scale8,
+                threaded.counts.total_sites,
+            );
         }
         match analyze_vm_handlers(&binary, &config) {
             Ok(Some(analysis)) => println!(

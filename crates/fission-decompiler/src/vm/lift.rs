@@ -1332,6 +1332,7 @@ pub fn trace_register_vm_cfg(
             fetch_tail: entry.fetch_tail,
             blocks_traced: entry.blocks_traced,
             ops_inspected: entry.ops_inspected,
+            entry_registers: Vec::new(),
         };
         let stream =
             decode_register_vm_bytecode(binary, analysis, opcode_fetch, &block_entry, max_steps);
@@ -1521,20 +1522,32 @@ const STACK_SLOT_BASE: u64 = 0x20_0000;
 const VSPOFF_SLOT_BASE: u64 = 0x30_0000;
 const TEMP_SLOT_BASE: u64 = 0x40_0000;
 
-struct CfgPcodeLowerer {
+struct CfgPcodeLowerer<'a> {
     ops: Vec<PcodeOp>,
     op_addr: u64,
     seq: u32,
     next_temp: u64,
+    entry_regs: Option<&'a BTreeMap<i64, (u64, u64, u32)>>,
 }
 
-impl CfgPcodeLowerer {
-    fn new(start_addr: u64, seq: u32, next_temp: u64) -> Self {
-        Self {
+impl CfgPcodeLowerer<'_> {
+    fn new<'a>(
+        start_addr: u64,
+        seq: u32,
+        next_temp: u64,
+        entry_regs: &'a BTreeMap<i64, (u64, u64, u32)>,
+        is_entry_block: bool,
+    ) -> CfgPcodeLowerer<'a> {
+        CfgPcodeLowerer {
             ops: Vec::new(),
             op_addr: start_addr,
             seq,
             next_temp,
+            entry_regs: if is_entry_block {
+                Some(entry_regs)
+            } else {
+                None
+            },
         }
     }
 
@@ -1726,7 +1739,16 @@ impl CfgPcodeLowerer {
         match sym {
             StackSym::Const { value } => Varnode::constant(*value as i64, size_hint.max(1)),
             StackSym::EntryVreg { offset, size } => Self::entry_vreg_vn(*offset, *size),
-            StackSym::EntryStack { offset, size } => Self::stack_vn(*offset, *size),
+            StackSym::EntryStack { offset, size } => {
+                if let Some(&(space_id, reg_off, reg_sz)) =
+                    self.entry_regs.and_then(|map| map.get(offset))
+                {
+                    let vn = make_vn(space_id, reg_off, reg_sz);
+                    self.coerce_size(vn, u32::from((*size).max(1)))
+                } else {
+                    Self::stack_vn(*offset, *size)
+                }
+            }
             StackSym::VspOff { offset } => Self::vspoff_vn(*offset),
             StackSym::Flags => Self::flags_vn(),
             StackSym::FlagsOf {
@@ -1950,12 +1972,24 @@ pub fn lower_lifted_cfg_to_pcode(cfg: &VmLiftedCfg) -> Result<PcodeFunction, Str
         .enumerate()
         .map(|(i, b)| (b.start_vip, i as u32))
         .collect();
+    let entry_regs: BTreeMap<i64, (u64, u64, u32)> = cfg
+        .entry
+        .entry_registers
+        .iter()
+        .map(|slot| {
+            (
+                slot.stack_offset,
+                (slot.space_id, slot.offset, u32::from(slot.size.max(1))),
+            )
+        })
+        .collect();
     let mut blocks = Vec::with_capacity(cfg.blocks.len());
     let mut seq = 0u32;
     let mut next_temp = TEMP_SLOT_BASE;
 
     for (bi, block) in cfg.blocks.iter().enumerate() {
-        let mut lowerer = CfgPcodeLowerer::new(block.start_vip, seq, next_temp);
+        let mut lowerer =
+            CfgPcodeLowerer::new(block.start_vip, seq, next_temp, &entry_regs, bi == 0);
 
         for effect in &block.vreg_writes {
             let sz = u32::from(effect.size.max(1));

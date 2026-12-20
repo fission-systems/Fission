@@ -238,6 +238,17 @@ impl VmOperandTransform {
     }
 }
 
+/// Native guest register pushed onto the VM stack by a `vm_entry` stub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VmEntryRegSlot {
+    pub register: String,
+    pub space_id: u64,
+    pub offset: u64,
+    pub size: u8,
+    /// Byte offset from VSP at entry to the first VM basic block.
+    pub stack_offset: i64,
+}
+
 /// Concrete initial VM state extracted by symbolically evaluating a VM entry
 /// stub starting at `entry_stub`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,6 +260,8 @@ pub struct VmEntryState {
     pub fetch_tail: Option<u64>,
     pub blocks_traced: usize,
     pub ops_inspected: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_registers: Vec<VmEntryRegSlot>,
 }
 
 /// One decoded instruction from a register-mapped VM bytecode stream.
@@ -647,14 +660,26 @@ fn extract_table_index(addr: &Sym) -> Option<Sym> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EntryRegTag {
+    register: String,
+    space_id: u64,
+    offset: u64,
+}
+
 /// Concrete mini-evaluator for VM entry stubs: resolves constants, native
 /// stack pushes/pops, RIP-relative reads from `binary`, and direct `jmp`
-/// chains to recover `(vip_start, key_start, table_base)`.
+/// chains to recover `(vip_start, key_start, table_base)` plus saved guest
+/// register origins on the entry stack.
 struct ConcreteEntryEval<'a> {
     binary: &'a LoadedBinary,
     index: &'a RegMapIndex,
     regs: HashMap<(u64, u64), u64>,
     stack: BTreeMap<i64, u64>,
+    reg_origins: HashMap<(u64, u64), EntryRegTag>,
+    flag_bits: HashMap<(u64, u64), u32>,
+    stack_origins: BTreeMap<i64, EntryRegTag>,
+    rflags_tag: Option<EntryRegTag>,
     rsp_key: (u64, u64),
 }
 
@@ -664,13 +689,101 @@ impl<'a> ConcreteEntryEval<'a> {
         let mut regs = HashMap::new();
         // Start RSP at a synthetic aligned high address so pushes stay positive.
         regs.insert(rsp_key, 0x0000_7FFF_0001_0000);
+        let mut reg_origins = HashMap::new();
+        let mut rflags_tag = None;
+        for (&(space_id, offset), name) in &index.parent_names {
+            if matches!(name.as_str(), "RSP" | "ESP" | "RIP" | "EIP") {
+                continue;
+            }
+            let tag = EntryRegTag {
+                register: name.clone(),
+                space_id,
+                offset,
+            };
+            if matches!(name.as_str(), "RFLAGS" | "EFLAGS" | "FLAGS") {
+                rflags_tag = Some(tag.clone());
+            }
+            reg_origins.insert((space_id, offset), tag);
+        }
+        let mut flag_bits = HashMap::new();
+        for (idx, &fk) in index.flag_keys.iter().enumerate() {
+            if idx < 32 {
+                flag_bits.insert(fk, 1u32 << idx);
+            }
+        }
         Some(Self {
             binary,
             index,
             regs,
             stack: BTreeMap::new(),
+            reg_origins,
+            flag_bits,
+            stack_origins: BTreeMap::new(),
+            rflags_tag,
             rsp_key,
         })
+    }
+
+    fn read_origin(&self, vn: &Varnode) -> Option<EntryRegTag> {
+        if vn.is_constant {
+            return None;
+        }
+        if let Some((parent, rel)) = self.index.lookup_parent(vn.space_id, vn.offset, vn.size)
+            && rel == 0
+            && vn.size == parent.parent_size
+        {
+            return self
+                .reg_origins
+                .get(&(parent.space, parent.base_offset))
+                .cloned();
+        }
+        self.reg_origins.get(&(vn.space_id, vn.offset)).cloned()
+    }
+
+    fn read_flag_mask(&self, vn: &Varnode) -> u32 {
+        if vn.is_constant {
+            return 0;
+        }
+        self.flag_bits
+            .get(&(vn.space_id, vn.offset))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn write_origin(&mut self, vn: &Varnode, origin: Option<EntryRegTag>, flags: u32) {
+        if vn.is_constant {
+            return;
+        }
+        let key = if let Some((parent, rel)) =
+            self.index.lookup_parent(vn.space_id, vn.offset, vn.size)
+        {
+            let pkey = (parent.space, parent.base_offset);
+            if rel != 0 || vn.size != parent.parent_size {
+                self.reg_origins.remove(&pkey);
+                self.flag_bits.remove(&pkey);
+                return;
+            }
+            pkey
+        } else {
+            (vn.space_id, vn.offset)
+        };
+        let resolved = origin.or_else(|| {
+            if flags.count_ones() >= 4 {
+                self.rflags_tag.clone()
+            } else {
+                None
+            }
+        });
+        if let Some(tag) = resolved {
+            self.reg_origins.insert(key, tag);
+        } else {
+            self.reg_origins.remove(&key);
+        }
+        if flags != 0 {
+            self.flag_bits.insert(key, flags);
+        } else {
+            self.flag_bits.remove(&key);
+        }
     }
 
     fn read_mem(&self, addr: u64, size: u32) -> Option<u64> {
@@ -752,8 +865,11 @@ impl<'a> ConcreteEntryEval<'a> {
         match op.opcode {
             PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt => {
                 let v = op.inputs.first().map_or(0, |vn| self.read(vn));
+                let origin = op.inputs.first().and_then(|vn| self.read_origin(vn));
+                let flags = op.inputs.first().map_or(0, |vn| self.read_flag_mask(vn));
                 if let Some(out) = &op.output {
                     self.write(out, v);
+                    self.write_origin(out, origin, flags);
                 }
             }
             PcodeOpcode::IntSExt => {
@@ -763,6 +879,7 @@ impl<'a> ConcreteEntryEval<'a> {
                     .map_or(0, |vn| sign_extend_val(self.read(vn), vn.size as u8));
                 if let Some(out) = &op.output {
                     self.write(out, v);
+                    self.write_origin(out, None, 0);
                 }
             }
             PcodeOpcode::IntAdd
@@ -793,8 +910,26 @@ impl<'a> ConcreteEntryEval<'a> {
                             as u64,
                         _ => unreachable!(),
                     };
+                    // `pushfq` builds RFLAGS by scaling/shifting and OR/adding
+                    // individual flag bits (`zext(flag) << k` or `* (1 << k)`).
+                    let flags = match op.opcode {
+                        PcodeOpcode::IntOr
+                        | PcodeOpcode::IntAdd
+                        | PcodeOpcode::IntLeft
+                        | PcodeOpcode::IntMult => {
+                            self.read_flag_mask(&op.inputs[0]) | self.read_flag_mask(&op.inputs[1])
+                        }
+                        PcodeOpcode::IntAnd if op.inputs[1].is_constant => {
+                            self.read_flag_mask(&op.inputs[0])
+                        }
+                        PcodeOpcode::IntAnd if op.inputs[0].is_constant => {
+                            self.read_flag_mask(&op.inputs[1])
+                        }
+                        _ => 0,
+                    };
                     if let Some(out) = &op.output {
                         self.write(out, v);
+                        self.write_origin(out, None, flags);
                     }
                 }
             }
@@ -802,6 +937,7 @@ impl<'a> ConcreteEntryEval<'a> {
                 let v = op.inputs.first().map_or(0, |vn| !self.read(vn));
                 if let Some(out) = &op.output {
                     self.write(out, v);
+                    self.write_origin(out, None, 0);
                 }
             }
             PcodeOpcode::Int2Comp => {
@@ -811,6 +947,7 @@ impl<'a> ConcreteEntryEval<'a> {
                     .map_or(0, |vn| self.read(vn).wrapping_neg());
                 if let Some(out) = &op.output {
                     self.write(out, v);
+                    self.write_origin(out, None, 0);
                 }
             }
             PcodeOpcode::SubPiece => {
@@ -824,6 +961,7 @@ impl<'a> ConcreteEntryEval<'a> {
                     };
                     if let Some(out) = &op.output {
                         self.write(out, v);
+                        self.write_origin(out, None, 0);
                     }
                 }
             }
@@ -832,8 +970,14 @@ impl<'a> ConcreteEntryEval<'a> {
                     let addr = self.read(&op.inputs[1]);
                     let size = op.output.as_ref().map_or(8, |o| o.size);
                     let v = self.read_mem(addr, size).unwrap_or(0);
+                    let origin = if size == 8 {
+                        self.stack_origins.get(&(addr as i64)).cloned()
+                    } else {
+                        None
+                    };
                     if let Some(out) = &op.output {
                         self.write(out, v);
+                        self.write_origin(out, origin, 0);
                     }
                 }
             }
@@ -842,7 +986,26 @@ impl<'a> ConcreteEntryEval<'a> {
                     let addr = self.read(&op.inputs[1]);
                     let size = op.inputs[2].size;
                     let v = self.read(&op.inputs[2]);
+                    let origin = self.read_origin(&op.inputs[2]);
+                    let flags = self.read_flag_mask(&op.inputs[2]);
+                    let resolved = origin.or_else(|| {
+                        if flags.count_ones() >= 4 {
+                            self.rflags_tag.clone()
+                        } else {
+                            None
+                        }
+                    });
                     self.write_mem(addr, size, v);
+                    if size == 8 {
+                        if let Some(tag) = resolved {
+                            self.stack_origins.insert(addr as i64, tag);
+                        } else {
+                            self.stack_origins.remove(&(addr as i64));
+                        }
+                    } else {
+                        let base = (addr & !7u64) as i64;
+                        self.stack_origins.remove(&base);
+                    }
                 }
             }
             PcodeOpcode::Branch => {
@@ -861,6 +1024,7 @@ impl<'a> ConcreteEntryEval<'a> {
             _ => {
                 if let Some(out) = &op.output {
                     self.write(out, 0);
+                    self.write_origin(out, None, 0);
                 }
             }
         }
@@ -994,7 +1158,33 @@ pub fn extract_vm_entry(
         }
     }
 
-    let _ = eval.rsp_key;
+    let vsp_key = index.key(&analysis.registers.vsp);
+    let vsp_final = vsp_key
+        .and_then(|k| eval.regs.get(&k).copied())
+        .or_else(|| eval.regs.get(&eval.rsp_key).copied())
+        .unwrap_or(0) as i64;
+    let mut entry_registers: Vec<VmEntryRegSlot> = eval
+        .stack_origins
+        .iter()
+        .filter_map(|(&addr, tag)| {
+            let stack_offset = addr.checked_sub(vsp_final)?;
+            if !(0..=0x400).contains(&stack_offset) {
+                return None;
+            }
+            Some(VmEntryRegSlot {
+                register: tag.register.clone(),
+                space_id: tag.space_id,
+                offset: tag.offset,
+                size: 8,
+                stack_offset,
+            })
+        })
+        .collect();
+    entry_registers.sort_by(|a, b| {
+        a.stack_offset
+            .cmp(&b.stack_offset)
+            .then_with(|| a.register.cmp(&b.register))
+    });
     let vip_start = eval.regs.get(&vip_key).copied().unwrap_or(0);
     let key_start = key_slot
         .and_then(|slot| eval.regs.get(&slot).copied())
@@ -1013,6 +1203,7 @@ pub fn extract_vm_entry(
         fetch_tail,
         blocks_traced,
         ops_inspected,
+        entry_registers,
     })
 }
 

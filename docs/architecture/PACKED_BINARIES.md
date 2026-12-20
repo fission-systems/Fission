@@ -157,9 +157,9 @@ Signals:
 
 | signal | proves |
 |---|---|
-| `protector_section_name` | a section named `VMP0`/`VMP1` (VMProtect), `.themida` (Themida) or `.winlicen`/`.winlice` (WinLicense) |
-| `handler_dispatch_pattern` | at least 6 `FF /4` indirect-jump sites in an x86 executable section with a dense handler-stub cluster (>= 8 sites/KiB within 4 KiB), or a large-spread cluster (>= 256 sites across a >= 64 KiB non-standard-named section) |
-| `handler_table_dispatch` | an indexed jump-table dispatch (`FF /4` with SIB index and scale 8); in an unrecognized section it needs one of the handler clusters above |
+| `protector_section_name` | a section named `VMP0`/`VMP1` (VMProtect), `.themida` (Themida), `.winlicen`/`.winlice` (WinLicense), or the `.rtcod` (exec) + `.rtdat` pair (CodeVirtualizer) |
+| `handler_dispatch_pattern` | at least 6 `FF /4` indirect-jump sites in an x86 executable section with a dense handler-stub cluster (>= 8 sites/KiB within 4 KiB), or a large-spread cluster in a >= 64 KiB non-standard-named section (>= 256 sites with a table dispatch, or >= 512 direct-threaded sites without a SIB*8 table) |
+| `handler_table_dispatch` | an indexed jump-table dispatch (`FF /4` with SIB index and scale 8; `mod=1/2` candidates reject obvious mid-instruction `0xFF` bytes and trailing 64-bit `#UD` bytes); in an unrecognized section it needs one of the handler clusters above |
 | `entry_in_virtualized_range` | the image entry point lies in a recognized protector section |
 
 Verdict: a recognized protector section name makes the image `protected` with
@@ -197,7 +197,14 @@ Modules:
 - `bytecode.rs`: pure `VmExpr` transform compiler, `extract_opcode_fetch`
   (forward `+1` and backward `-1` VIP streams, exact `CF` tracking for
   `rol`/`ror`), `extract_vm_entry` (concrete entry-stub evaluator with
-  RIP-relative memory reads), and `decode_register_vm_bytecode`.
+  RIP-relative memory reads and `VmEntryRegSlot` origin tracking for saved
+  guest registers including `pushfq`/`RFLAGS`), and
+  `decode_register_vm_bytecode`.
+- `threaded.rs`: bounded read-only direct-threaded dispatch discovery
+  (`discover_threaded_dispatch`) that follows direct `call`/`jmp` hops from
+  the entry point via Rust-Sleigh lifting and summarizes `FF /4` jump-shape
+  counts (`jmp_reg`, `jmp_mem_disp`, `jmp_sib_scale8`) for mutated VMs without
+  a global handler table.
 - `lift.rs`: byte-addressed symbolic VM stack/scratchpad lifter
   (`trace_register_vm_cfg`, `lower_lifted_cfg_to_pcode`) with partial-slot
   preservation, half-width slot composition, branchless stack-select recovery
@@ -245,8 +252,26 @@ the repository and never executed natively:
   and `render_vm_nir` recovers a structured `if/else` with distinct mapped
   `RAX` return expressions instead of collapsing to `return 0;`.
 
-Limits: `vm_entry` input-register mapping (so block-0 `EntryStack`/`EntryVreg`
-slots stay symbolic live-in names), loop-header propagation, `AF`/`PF`/shift
-`CF`/`OF` flags, and shared-arm trampolines when neither `CondBranch` arm
-equals `blocks[bi + 1]` remain future work. VMProtect 3.7.2/3.12 and Themida
-still end in typed dispatch/table errors.
+  `extract_vm_entry` recovers all **17 entry-stack register slots** (matching
+  `vm_exit`'s 16 live slots plus dead `RCX:+0x60` byte-for-byte, including
+  `RFLAGS:+0x18`), and `lower_lifted_cfg_to_pcode` maps block-0
+  `EntryStack[24]` straight to `rflags`, so `render_vm_nir` emits
+  `if (!(((uchar)((rflags & 256) == 0) << 6) / 8))`.
+- Direct-threaded dispatch discovery (`discover_threaded_dispatch`) and
+  loader recognition on the remaining samples:
+  - `CodeVirtualizer/4_0_1/dolphin/00-hello_world-A.exe`: now recognized as
+    `Protected` (`CodeVirtualizer`, `.rtcod` + `.rtdat`), `reached=true`,
+    `hops=7`, `jmp_reg=527`, `jmp_mem=199`, `sib8=0` (`total=726`).
+  - `VMProtect/3_7_2/full/00-hello_world-A.exe`: `Suspected` (`.G+P`),
+    `reached=true`, `hops=1`, `jmp_reg=1499`, `jmp_mem=1473`, `sib8=3`
+    (`total=2975`).
+  - `VMProtect/3_12_0/full/00-hello_world-A.exe`: `Suspected` (`.PGM`),
+    `reached=true`, `hops=1`, `jmp_reg=3216`, `jmp_mem=4874`, `sib8=14`
+    (`total=8104`).
+
+Limits: mapping `entry_registers` into post-entry successor blocks (when
+`vsp_delta` shifts the stack), loop-header propagation, `AF`/`PF`/shift
+`CF`/`OF` flags, shared-arm trampolines when neither `CondBranch` arm equals
+`blocks[bi + 1]`, and residual random-byte `mod=1/2` `HandlerTableDispatch`
+hits on VMP 3.7.2/3.12 remain future work. VMProtect 3.7.2/3.12 and Themida
+still do not yield handler tables.
