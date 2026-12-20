@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 
+import source_inputs
 from vectors import PREFIX, VERSION, generate, result
 
 HERE = Path(__file__).resolve().parent
@@ -29,16 +30,7 @@ def digest(path):
 
 
 def sources():
-    """Hash relevant working files as HEAD alone does not identify local edits."""
-    files = [ROOT / "Cargo.toml", ROOT / "Cargo.lock", FORMAL / "lean-toolchain",
-             FORMAL / "lakefile.toml", FORMAL / "lake-manifest.json",
-             ROOT / "crates/fission-solver/Cargo.toml"]
-    files.extend((ROOT / "crates/fission-solver/src").rglob("*.rs"))
-    for path in (FORMAL, HERE, FORMAL / "Tests", FORMAL / "FissionFormal"):
-        files.extend(path.glob("*.lean") if path == FORMAL else path.rglob("*.lean"))
-    files.extend(HERE.glob("*.py"))
-    names = {str(p.relative_to(ROOT)): digest(p) for p in files}
-    return hashlib.sha256(canonical(names).encode()).hexdigest()
+    return source_inputs.fingerprint(source_inputs.snapshot(ROOT))
 
 
 def command(args, cwd, timeout, **kwargs):

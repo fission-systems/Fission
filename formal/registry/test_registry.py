@@ -108,7 +108,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_base_keeps_failures_and_denominator(self):
         results = self.levels("failed")
-        failure = {"status": "failed", "report": {"mismatches": 1}}
+        failure = {"status": "failed", "report": {"mismatches": 1, "seed": 505, "wire_sha256": "wire"}}
         base = dict(schema_version=1, targets=results, conformance=failure, failures={})
         base["report_sha256"] = fingerprint(base)
         with self.assertRaisesRegex(ValueError, "deleted failure"):
@@ -120,10 +120,40 @@ class RegistryTests(unittest.TestCase):
             check.compare_base(base, results, {"status": "not_run"})
         with self.assertRaisesRegex(ValueError, "removed targets"):
             check.compare_base(base, {}, {"status": "passed"})
-        delta, history = check.compare_base(base, self.levels("passed"), {"status": "passed"})
+        fresh = dict(status="passed", stale=False, rerun_of=fingerprint(failure),
+                     report=dict(seed=505, wire_sha256="wire"))
+        for change in [dict(stale=True), dict(rerun_of=None),
+                       dict(report=dict(seed=504, wire_sha256="wire")),
+                       dict(report=dict(seed=505, wire_sha256="other"))]:
+            with self.assertRaisesRegex(ValueError, "rerun"):
+                check.compare_base(base, self.levels("passed"), {**fresh, **change})
+        delta, history = check.compare_base(base, self.levels("passed"), fresh)
         self.assertEqual(delta["original_denominator"], 165)
         self.assertEqual(len(delta["changed_levels"]), 23)
         self.assertEqual(history, base["failures"])
+
+    def test_stale_pass_cannot_clear_failure(self):
+        failed = dict(status="failed", report=dict(seed=505))
+        base = dict(schema_version=1, targets={}, conformance=dict(status="passed", stale=True),
+                    failures={fingerprint(failed): failed})
+        base["report_sha256"] = fingerprint(base)
+        with self.assertRaisesRegex(ValueError, "stale"):
+            check.compare_base(base, {}, dict(status="not_run"))
+
+    def test_retry_runs_the_failed_seed_in_a_new_directory(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "attempt"
+            prior = dict(status="failed", report=dict(seed=505))
+            args = SimpleNamespace(timeout=10, evidence=None, retry_output=path)
+            with patch.object(scalar, "run") as run:
+                evidence.retry(args, prior)
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[:3], (path.resolve(), 505, 10))
+                self.assertEqual(args.evidence, path)
+                args.evidence = None
+                with self.assertRaises(FileExistsError):
+                    evidence.retry(args, prior)
+                run.assert_called_once()
 
     def test_timeout_and_error_are_distinct(self):
         with TemporaryDirectory() as tmp:

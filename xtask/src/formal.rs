@@ -2,7 +2,7 @@
 
 use crate::json::Json;
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
 
 // Recover the positional operation only when the adapter cannot report it.
 // Skip option values even if a path or Git ref happens to name an operation.
@@ -24,19 +24,44 @@ fn fallback_command(args: &[String]) -> Json {
     Json::Null
 }
 
+fn exit_code(status: ExitStatus) -> Result<ExitCode, String> {
+    match status.code() {
+        Some(code @ 0..=4) => Ok(ExitCode::from(code as u8)),
+        _ => Err(format!("formal helper terminated with {status}")),
+    }
+}
+
+fn invoke(command: &mut Command, json: bool) -> Result<ExitCode, String> {
+    let startup = |error| format!("cannot start python3: {error}");
+    if !json {
+        return exit_code(command.status().map_err(startup)?);
+    }
+    // Don't forward a silent interpreter failure as a proof rejection.
+    let output = command.stderr(Stdio::inherit()).output().map_err(startup)?;
+    let code = exit_code(output.status)?;
+    let text =
+        std::str::from_utf8(&output.stdout).map_err(|_| "invalid UTF-8 from formal helper")?;
+    let record = crate::json::parse(text)
+        .map_err(|_| format!("formal helper returned no valid JSON ({})", output.status))?;
+    if record.get("status").and_then(Json::as_str).is_none() {
+        return Err("formal helper returned no status".into());
+    }
+    print!("{text}");
+    Ok(code)
+}
+
 pub fn run(args: &[String]) -> ExitCode {
-    let result = Command::new("python3")
+    let mut command = Command::new("python3");
+    command
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("formal.py"))
-        .args(args)
-        .status();
-    let reason = match result {
-        Ok(status) => match status.code() {
-            Some(code @ 0..=4) => return ExitCode::from(code as u8),
-            _ => format!("formal helper terminated with {status}"),
-        },
-        Err(error) => format!("cannot start python3: {error}"),
+        .args(args);
+    let json = args.iter().any(|s| s == "--json");
+    let json_response = json && !args.iter().any(|s| matches!(s.as_str(), "--help" | "-h"));
+    let reason = match invoke(&mut command, json_response) {
+        Ok(code) => return code,
+        Err(error) => error,
     };
-    if args.iter().any(|s| s == "--json") {
+    if json {
         let record = Json::object()
             .field("schema_version", 1)
             .field("command", fallback_command(args))

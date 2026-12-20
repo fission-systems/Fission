@@ -22,6 +22,14 @@ removed IDs. Retiring an ID will require a reviewed migration retaining
 its history, reason and successor. Without a base there is no cross-run
 history check.
 
+After a failed scalar attempt, keep that trusted report as the base and run
+`python3 formal/registry/check.py --base failed.json --retry-output target/retry-new --json`.
+This runs the scalar adapters again in a new directory with the original
+seed (default 504 for startup failures before the seed was recorded).
+A stored bundle cannot clear the failure. If a recorded wire population or
+semantics version changes, comparison stops for explicit review. Retain the
+failed base when a retry cannot be validated.
+
 Exit 0 means the requested audit passed. Exit 1 covers stale inputs,
 disagreement, regression and generation of review proposals. Exit 2
 indicates invalid input or tool failure. Exit 3 indicates timeout.
