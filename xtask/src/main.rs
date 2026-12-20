@@ -30,6 +30,7 @@ mod qualification;
 mod registry;
 mod remote;
 mod semantic_fuzz;
+mod sha256;
 mod workspace;
 
 use std::process::ExitCode;
