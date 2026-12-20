@@ -2,7 +2,8 @@
 
 use super::closure::{install_lazy_got, load_shared_libraries_with_paths};
 use super::elf_read::{collect_global_symbols, parse_dt_needed};
-use super::elf_tables::{aarch64_dynamic_tables, apply_rela_aarch64};
+use super::elf_tables::{aarch64_dynamic_tables, apply_rela_aarch64, elf64_dynamic_tables};
+use super::elf32::{EM_ARM, apply_relocations_elf32, elf32_dynamic_tables, elf32_machine};
 use super::mapping::map_interpreter;
 use super::options::{
     DEFAULT_INTERP_BASE, DynlinkMode, EM_AARCH64, EM_X86_64, PLT_RESOLVER_STUB,
@@ -47,9 +48,9 @@ fn option_lib_paths_are_searched_first() {
     }
 }
 
-/// Committed under `testdata/`; a missing copy is a broken checkout.
+/// Committed under `fixtures/`; a missing copy is a broken checkout.
 fn dyn_puts_fixture() -> PathBuf {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dyn_puts.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dyn_puts.elf");
     assert!(
         path.is_file(),
         "committed fixture missing: {}",
@@ -60,7 +61,7 @@ fn dyn_puts_fixture() -> PathBuf {
 
 fn testdata(name: &str) -> Vec<u8> {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(name);
     std::fs::read(path).expect("read fixture")
 }
@@ -74,7 +75,7 @@ fn an_executables_symbols_are_not_biased_by_its_own_base() {
     let data = testdata("x64_needs_prelinked.elf");
     let entry = u64::from_le_bytes(data[24..32].try_into().unwrap());
     let binary = LoadedBinary::from_bytes(data, "fixture".into()).unwrap();
-    let testdata_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let testdata_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     let mut state = MachineState::new();
     let shared = load_shared_libraries_with_paths(&mut state, &binary, &[testdata_dir]).unwrap();
     assert_eq!(shared.globals.get("_start").copied(), Some(entry));
@@ -149,6 +150,22 @@ fn corrupt_dynamic_headers_and_tables_are_read_without_panicking() {
     }
 }
 
+/// A file cut short anywhere inside its ELF header is an error, not a
+/// panic: the table reader indexed the header fields directly before #2375.
+#[test]
+fn a_truncated_elf_header_is_an_error_not_a_panic() {
+    let full = std::fs::read(dyn_puts_fixture()).expect("fixture");
+    assert!(
+        elf64_dynamic_tables(&full).is_ok(),
+        "positive control: the whole file parses"
+    );
+    for len in 0..64.min(full.len()) {
+        let cut = &full[..len];
+        let outcome = std::panic::catch_unwind(|| elf64_dynamic_tables(cut).is_err());
+        assert_eq!(outcome.ok(), Some(true), "{len}-byte prefix");
+    }
+}
+
 #[test]
 fn parse_interp_from_dyn_puts_fixture() {
     let path = dyn_puts_fixture();
@@ -164,6 +181,11 @@ fn parse_interp_from_dyn_puts_fixture() {
 fn prepare_dynlink_defaults_to_hle_without_env() {
     let path = dyn_puts_fixture();
     // Ensure env is off for this unit test (Rust 2024: env mut is unsafe).
+    // SAFETY: `remove_var` is unsafe in edition 2024 because the process environment is not thread-
+    // safe. This is sound only if no other thread reads or writes the environment meanwhile. That
+    // holds under nextest, which runs each test in its own process (the project's default runner);
+    // plain `cargo test` runs tests as threads of one process and could race with other tests
+    // reading `FISSION_*` variables.
     unsafe {
         std::env::remove_var("FISSION_ENABLE_DYNLINK");
     }
@@ -235,7 +257,7 @@ fn plt_lazy_bind_writes_got() {
     let got = 0x1000u64;
     state.page_map.map_region(got, 0x1000, prot::RW, true);
     state
-        .write_space(state.ram_space(), got, &make_lazy_mark(0).to_le_bytes())
+        .write_ram_unwatched(got, &make_lazy_mark(0).to_le_bytes())
         .unwrap();
     let mut table = PltLazyTable::default();
     table.entries.push((got, "puts".into()));
@@ -256,14 +278,10 @@ fn plt_lazy_bind_writes_got_32_does_not_corrupt_adjacent_slot() {
     state.page_map.map_region(got, 0x1000, prot::RW, true);
     // Write sentinel value into adjacent slot (got + 4)
     state
-        .write_space(state.ram_space(), got + 4, &[0xAA, 0xBB, 0xCC, 0xDD])
+        .write_ram_unwatched(got + 4, &[0xAA, 0xBB, 0xCC, 0xDD])
         .unwrap();
     state
-        .write_space(
-            state.ram_space(),
-            got,
-            &(make_lazy_mark_32(0) as u32).to_le_bytes(),
-        )
+        .write_ram_unwatched(got, &(make_lazy_mark_32(0) as u32).to_le_bytes())
         .unwrap();
     let mut table = PltLazyTable {
         entries: vec![(got, "puts".into())],
@@ -359,7 +377,7 @@ fn load_elf_then_rela_jump_slot_persists() {
 }
 
 fn aarch64_dyn_fixture() -> (PathBuf, Vec<u8>) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/aarch64_dyn_import.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/aarch64_dyn_import.elf");
     let bytes = std::fs::read(&path).expect("read checked-in AArch64 dynamic fixture");
     (path, bytes)
 }
@@ -470,14 +488,10 @@ fn unsupported_aarch64_relocation_leaves_prior_slots_unchanged() {
     let before_relative = 0x1111_2222_3333_4444u64;
     let before_jump = 0x5555_6666_7777_8888u64;
     state
-        .write_space(
-            state.ram_space(),
-            relative_slot,
-            &before_relative.to_le_bytes(),
-        )
+        .write_ram_unwatched(relative_slot, &before_relative.to_le_bytes())
         .unwrap();
     state
-        .write_space(state.ram_space(), jump_slot, &before_jump.to_le_bytes())
+        .write_ram_unwatched(jump_slot, &before_jump.to_le_bytes())
         .unwrap();
 
     let error = apply_rela_aarch64(&mut state, &data, 0, |_| None)
@@ -825,3 +839,152 @@ fn apply_rela_et_exec_does_not_bias_with_nonzero_arg_and_gnu_hash_checked() {
     assert_eq!(rel_val, 0x400888);
     assert_eq!(glob_val, 0x400777);
 }
+
+fn arm_dyn_fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fission-loader/fixtures/arm_dyn_plt_arm.elf")
+}
+
+#[test]
+fn elf32_arm_dynamic_fixture_parses_and_uses_hle_got() {
+    let path = arm_dyn_fixture();
+    let bytes = std::fs::read(&path).expect("read ARM dynamic fixture");
+    assert_eq!(elf32_machine(&bytes).unwrap(), EM_ARM);
+    let tables = elf32_dynamic_tables(&bytes).expect("ELF32 dynamic tables");
+    assert!(
+        tables.rel_ranges.len() >= 2 && tables.rela_ranges.is_empty(),
+        "expected .rel.dyn and .rel.plt ranges: {tables:?}"
+    );
+    assert!(tables.symtab_offset.is_some());
+    assert!(tables.strtab.is_some());
+
+    let binary = LoadedBinary::from_file(&path).expect("load ARM dynamic fixture");
+    assert!(
+        binary
+            .inner()
+            .iat_symbols
+            .values()
+            .any(|name| name == "puts"),
+        "ARM fixture must expose imported puts"
+    );
+    let mut state = MachineState::new();
+    let image = crate::os::linux::image_info::load_elf_image(
+        &mut state,
+        &binary,
+        &crate::os::linux::image_info::ProcessArgs::default(),
+    )
+    .expect("load ELF32 ARM dynamic image");
+    assert_eq!(image.dynlink.mode, DynlinkMode::HleGot);
+    assert_eq!(
+        image.dynlink.interp_path.as_deref(),
+        Some("/lib/ld-musl-armhf.so.1")
+    );
+    assert!(
+        image
+            .dynlink
+            .hle_modeled_libs
+            .iter()
+            .any(|name| name == "libc.so")
+    );
+}
+
+#[test]
+fn elf32_rel_relocations_apply_relative_imports_and_leave_unresolved_slots() {
+    let bytes = std::fs::read(arm_dyn_fixture()).expect("read ARM dynamic fixture");
+    let tables = elf32_dynamic_tables(&bytes).unwrap();
+    let first_rel = |kind: u32| -> (u32, u32) {
+        tables
+            .rel_ranges
+            .iter()
+            .flat_map(|&(off, size)| bytes[off..off + size].chunks_exact(8))
+            .map(|r| {
+                (
+                    u32::from_le_bytes(r[0..4].try_into().unwrap()),
+                    u32::from_le_bytes(r[4..8].try_into().unwrap()),
+                )
+            })
+            .find(|&(_, info)| info & 0xff == kind)
+            .expect("relocation kind present")
+    };
+    let (relative_off, _) = first_rel(R_ARM_RELATIVE);
+    let jump_slots: Vec<(u32, u32)> = tables
+        .rel_ranges
+        .iter()
+        .flat_map(|&(off, size)| bytes[off..off + size].chunks_exact(8))
+        .map(|r| {
+            (
+                u32::from_le_bytes(r[0..4].try_into().unwrap()),
+                u32::from_le_bytes(r[4..8].try_into().unwrap()),
+            )
+        })
+        .filter(|&(_, info)| info & 0xff == R_ARM_JUMP_SLOT)
+        .collect();
+    let (jump_off, jump_info) = *jump_slots.first().expect("first JUMP_SLOT");
+    let (unresolved_off, unresolved_info) =
+        *jump_slots.get(1).expect("second JUMP_SLOT is unresolved");
+    let bias = 0x1000_0000u64;
+    let mut state = MachineState::new();
+    state
+        .page_map
+        .map_region(bias + 0x1000, 0x3000, prot::RW, true);
+    state
+        .write_space(
+            state.ram_space(),
+            bias + u64::from(relative_off),
+            &0x670u32.to_le_bytes(),
+        )
+        .unwrap();
+    // Unresolved import slot keeps its original word; the resolved one gets
+    // the symbol target for the exact GOT slot.
+    state
+        .write_space(
+            state.ram_space(),
+            bias + u64::from(unresolved_off),
+            &0xdead_beefu32.to_le_bytes(),
+        )
+        .unwrap();
+    state
+        .write_space(
+            state.ram_space(),
+            bias + u64::from(unresolved_off),
+            &0xdead_beefu32.to_le_bytes(),
+        )
+        .unwrap();
+
+    let symbol_name = |info: u32| {
+        let entry = tables.symtab_offset.unwrap() + ((info >> 8) as usize) * 16;
+        let name_off = u32::from_le_bytes(bytes[entry..entry + 4].try_into().unwrap()) as usize;
+        let str_off = tables.strtab.unwrap().0 + name_off;
+        let tail = &bytes[str_off..];
+        let end = tail.iter().position(|&b| b == 0).unwrap();
+        String::from_utf8_lossy(&tail[..end]).into_owned()
+    };
+    let jump_name = symbol_name(jump_info);
+    assert_ne!(jump_name, symbol_name(unresolved_info));
+    let stats = apply_relocations_elf32(&mut state, &bytes, bias, |name| {
+        (name == jump_name).then_some(0x7fff_1234)
+    })
+    .expect("apply ELF32 REL");
+    assert!(stats.relative >= 1);
+    assert!(stats.jump_slot >= 1);
+    let rel = state
+        .read_space(state.ram_space(), bias + u64::from(relative_off), 4)
+        .unwrap();
+    assert_eq!(u32::from_le_bytes(rel.try_into().unwrap()), 0x1000_0670);
+    let jump = state
+        .read_space(state.ram_space(), bias + u64::from(jump_off), 4)
+        .unwrap();
+    assert_eq!(u32::from_le_bytes(jump.try_into().unwrap()), 0x7fff_1234);
+    let unresolved = state
+        .read_space(state.ram_space(), bias + u64::from(unresolved_off), 4)
+        .unwrap();
+    assert_eq!(
+        u32::from_le_bytes(unresolved.try_into().unwrap()),
+        0xdead_beef
+    );
+    // First entry of .rel.plt is `puts`, resolved above; check at least one
+    // other unresolved symbol remains for patch_imports.
+    assert!(stats.unresolved >= 1);
+}
+
+const R_ARM_RELATIVE: u32 = 23;
+const R_ARM_JUMP_SLOT: u32 = 22;

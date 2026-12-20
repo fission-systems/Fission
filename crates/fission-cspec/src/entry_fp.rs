@@ -86,9 +86,7 @@ fn source_bytes(state: &State, vn: &Varnode) -> Vec<Option<Origin>> {
 /// allocation and provenance; an invalid or unfamiliar shape kills the output.
 fn preserved_bytes(state: &State, op: &PcodeOp) -> Option<Vec<Option<Origin>>> {
     let output = op.output.as_ref()?;
-    if !(1..=64).contains(&output.size)
-        || op.inputs.iter().any(|v| !(1..=64).contains(&v.size))
-    {
+    if !(1..=64).contains(&output.size) || op.inputs.iter().any(|v| !(1..=64).contains(&v.size)) {
         return None;
     }
     match (op.opcode, op.inputs.as_slice()) {

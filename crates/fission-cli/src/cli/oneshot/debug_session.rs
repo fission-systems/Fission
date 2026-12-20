@@ -63,6 +63,7 @@ fn collect_commands(args: &DebugSessionArgs) -> Result<Vec<String>> {
                 .context("read commands from standard input")?
         } else {
             std::fs::read_to_string(script)
+                .map_err(crate::cli::contract::mark_input_read_error)
                 .with_context(|| format!("read commands from {script}"))?
         };
         for line in text.lines() {
@@ -148,16 +149,11 @@ fn execute(
                 MemoryBpKindArg::Access => MemoryBpKind::Access,
             };
             backend.set_memory_breakpoint(a.addr, a.size, kind)?;
-            json!({
-                "action": "set_memory_breakpoint",
-                "address": format!("0x{:x}", a.addr),
-                "size": a.size,
-                "kind": format!("{:?}", a.kind).to_lowercase(),
-            })
+            fission_dynamic::debug::session_json::memory_breakpoint_json(a.addr, a.size, kind)
         }
         DebugCommand::RmMemBp(a) => {
             backend.remove_memory_breakpoint(a.addr)?;
-            json!({ "action": "remove_memory_breakpoint", "address": format!("0x{:x}", a.addr) })
+            fission_dynamic::debug::session_json::remove_memory_breakpoint_json(a.addr)
         }
         DebugCommand::Continue => {
             backend.continue_execution()?;
@@ -185,6 +181,17 @@ fn execute(
             backend.seek_step(now - 1)?;
             execution_progress(backend, thread_id, "back_step")?
         }
+        DebugCommand::Backtrace(_) => {
+            fission_dynamic::debug::session_json::backtrace_payload(backend)?
+        }
+        DebugCommand::Output(_) => fission_dynamic::debug::session_json::output_payload(backend)?,
+        DebugCommand::Maps(_) => fission_dynamic::debug::session_json::maps_payload(backend)?,
+        DebugCommand::ReverseContinue(_) => {
+            let outcome = backend.reverse_continue()?;
+            fission_dynamic::debug::session_json::reverse_continue_json(
+                backend, thread_id, &outcome,
+            )?
+        }
         DebugCommand::Seek(a) => {
             backend.seek_step(a.step)?;
             execution_progress(backend, thread_id, "seek")?
@@ -203,13 +210,7 @@ fn execute(
             json!({ "action": "set_reg", "name": a.name, "value": format!("0x{:x}", a.value) })
         }
         DebugCommand::Read(a) => {
-            let bytes = backend.read_memory(a.addr, a.size)?;
-            json!({
-                "action": "read",
-                "address": format!("0x{:x}", a.addr),
-                "size": bytes.len(),
-                "bytes": bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-            })
+            fission_dynamic::debug::session_json::read_payload(backend, a.addr, a.size, a.partial)?
         }
         DebugCommand::Write(a) => {
             let bytes = super::debug::hex_bytes_from_str(&a.data)?;
@@ -279,6 +280,32 @@ fn execute(
     Ok(value)
 }
 
+/// The bytes `--stdin FILE` names, or `None` without the flag.
+///
+/// Standard input is the guest's only on the emulator, and a session reads its
+/// own commands from this process's stdin, so `-` cannot also be the guest's.
+pub(super) fn read_guest_stdin(
+    stdin: Option<&std::path::Path>,
+    use_emulator: bool,
+) -> Result<Option<Vec<u8>>> {
+    let Some(path) = stdin else {
+        return Ok(None);
+    };
+    if !use_emulator {
+        bail!(
+            "--stdin needs the emulator backend (`debug --emulator ...`); a native process reads the real standard input"
+        );
+    }
+    if path == std::path::Path::new("-") {
+        bail!(
+            "--stdin - is not supported: give a file; standard input carries the session's own commands"
+        );
+    }
+    std::fs::read(path)
+        .map(Some)
+        .with_context(|| format!("failed to read --stdin file {}", path.display()))
+}
+
 fn start_session(
     args: &DebugSessionArgs,
     use_emulator: bool,
@@ -292,9 +319,13 @@ fn start_session(
         bail!("--rhai requires a launched binary path and cannot be used with --attach");
     }
 
+    let guest_stdin = read_guest_stdin(args.stdin.as_deref(), use_emulator)?;
     let mut builder = fission_dynamic::debug::DebugSession::new();
     if use_emulator {
         builder = builder.with_emulator();
+        if let Some(bytes) = guest_stdin {
+            builder = builder.with_emulator_stdin(bytes);
+        }
         if args.record {
             builder = builder.with_emulator_recording(args.record_interval);
         }
@@ -320,7 +351,7 @@ fn start_session(
             .context("a binary path is required unless --attach is used")?;
         session
             .debugger
-            .launch(path, &[])
+            .launch(path, &args.args)
             .with_context(|| format!("failed to launch {path}"))?
     };
     let thread_id = session.debugger.get_state().main_thread_id.unwrap_or(pid);

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Reapply the bounded x87/MMX physical-alias correction after stack faults."""
 import re
+import sys
 from pathlib import Path
 
 PATH = Path(__file__).resolve().parents[2] / "crates/fission-sleigh/specs/languages/x86/ia.sinc"
@@ -56,4 +57,6 @@ macro mmx_enter() {
     return s
 
 if __name__ == "__main__":
-    PATH.write_text(transform(PATH.read_text()))
+    # Usage: apply_x86_x87_mmx_alias.py [ia.sinc]; the series runner passes the path.
+    target = Path(sys.argv[1]) if len(sys.argv) > 1 else PATH
+    target.write_text(transform(target.read_text()))

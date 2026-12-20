@@ -6,6 +6,7 @@
 //! lowering pipeline and for direct conditional/return terminators.
 
 use super::*;
+use fission_pcode_ir::block_cfg::signed_const_displacement;
 
 impl<'a> PreviewBuilder<'a> {
     /// The switch's `default`: where the selector goes when no listed case
@@ -217,12 +218,12 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     pub(super) fn infer_branch_target_address_one_step(&self, vn: &Varnode) -> Option<u64> {
-        if let Some(addr) = branch_target_address(vn) {
+        if let Some(addr) = self.branch_target_address(vn) {
             return Some(addr);
         }
 
         let peeled = self.peel_passthrough_varnode(vn);
-        if let Some(addr) = branch_target_address(&peeled) {
+        if let Some(addr) = self.branch_target_address(&peeled) {
             return Some(addr);
         }
 
@@ -241,15 +242,15 @@ impl<'a> PreviewBuilder<'a> {
         lhs: &Varnode,
         rhs: &Varnode,
     ) -> Option<u64> {
-        let lhs_const = const_offset(lhs);
-        let rhs_const = const_offset(rhs);
+        let lhs_const = signed_const_displacement(lhs);
+        let rhs_const = signed_const_displacement(rhs);
         let (base_vn, delta) = match (lhs_const, rhs_const) {
             (Some(delta), None) => (rhs, delta),
             (None, Some(delta)) => (lhs, delta),
             _ => return None,
         };
 
-        let base_addr = branch_target_address(&self.peel_passthrough_varnode(base_vn))?;
+        let base_addr = self.branch_target_address(&self.peel_passthrough_varnode(base_vn))?;
         let base = i128::from(base_addr);
         let delta = i128::from(delta);
         let value = match opcode {
@@ -466,7 +467,68 @@ impl<'a> PreviewBuilder<'a> {
         Some(self.restore_table_base_literals(expr))
     }
 
+    /// the rebuilt expression for the value `vn` holds at `use_idx`, falling back to
+    /// the binding that value was emitted into when the rebuild declines.
+    ///
+    /// The rebuild declines where re-evaluating an expression at the dispatch
+    /// could read something that changed since (a frame slot rewritten after
+    /// the reload). A definition the SSA plan emitted into its own binding
+    /// has no such hazard: the binding was assigned at the definition and
+    /// holds that value wherever it is read, so naming it is exact. A value
+    /// with no binding still declines.
     fn rebuild_dispatch_value(
+        &mut self,
+        pcode_idx: usize,
+        use_idx: usize,
+        vn: &Varnode,
+        entry_constants: &[(Varnode, u64)],
+        visiting: &mut HashSet<VarnodeKey>,
+        depth: usize,
+    ) -> Option<PreHirExpr> {
+        if let Some(rebuilt) =
+            self.rebuild_dispatch_expr(pcode_idx, use_idx, vn, entry_constants, visiting, depth)
+        {
+            return Some(rebuilt);
+        }
+        if vn.is_constant {
+            return None;
+        }
+        let block = &self.pcode.blocks[pcode_idx];
+        let def_idx = block.ops[..use_idx].iter().rposition(|op| {
+            op.output
+                .as_ref()
+                .is_some_and(|output| varnodes_overlap(output, vn))
+        })?;
+        if block.ops[def_idx].output.as_ref() != Some(vn) {
+            return None;
+        }
+        // The name the definition was emitted under: its SSA binding, or the
+        // binding the builder materialized at the definition.
+        let binding_at = |this: &Self, idx: usize| {
+            this.ssa_emitted_definition(pcode_idx, idx).or_else(|| {
+                let op = &this.pcode.blocks[pcode_idx].ops[idx];
+                let output = op.output.as_ref()?;
+                this.materialized_vns
+                    .get(&MaterializedVarnodeKey::new(output, op))
+                    .cloned()
+            })
+        };
+        let name = binding_at(self, def_idx)?;
+        // A later write of the same storage that shares the binding (one
+        // variable carried through the block) would overwrite the value
+        // before the dispatch reads it.
+        let block = &self.pcode.blocks[pcode_idx];
+        let shared = (def_idx + 1..block.ops.len()).any(|later| {
+            block.ops[later]
+                .output
+                .as_ref()
+                .is_some_and(|output| varnodes_overlap(output, vn))
+                && binding_at(self, later).as_ref() == Some(&name)
+        });
+        (!shared).then_some(PreHirExpr::Var(name))
+    }
+
+    fn rebuild_dispatch_expr(
         &mut self,
         pcode_idx: usize,
         use_idx: usize,
@@ -2001,6 +2063,7 @@ pub(super) fn indirect_branches_own_their_successors(
 #[cfg(test)]
 mod tests {
     use super::indirect_branches_own_their_successors;
+    use crate::midend::builder::PreviewBuilder;
     use crate::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
     fn block(index: u32, opcode: PcodeOpcode, successors: Vec<u32>) -> PcodeBasicBlock {
@@ -2079,5 +2142,31 @@ mod tests {
         let mut detached = dispatch_and_another(vec![4]);
         detached.blocks[0].successors.clear();
         assert!(!indirect_branches_own_their_successors(&detached, 0));
+    }
+
+    #[test]
+    fn one_step_address_expression_sign_extends_width_four_displacements() {
+        let pcode = PcodeFunction { blocks: vec![] };
+        let options = crate::midend::builder::MlilPreviewOptions::default();
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        let base = Varnode {
+            // A code/data address space, not a register: branch-target
+            // classification rejects register varnodes explicitly.
+            space_id: 0,
+            offset: 0x0040_1000,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let negative = Varnode::constant(0xffff_fbd4, 4);
+
+        assert_eq!(
+            builder.eval_one_step_address_expr(PcodeOpcode::IntAdd, &base, &negative),
+            Some(0x0040_0bd4)
+        );
+        assert_eq!(
+            builder.eval_one_step_address_expr(PcodeOpcode::IntSub, &base, &negative),
+            Some(0x0040_142c)
+        );
     }
 }

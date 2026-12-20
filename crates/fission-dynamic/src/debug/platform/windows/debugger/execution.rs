@@ -26,9 +26,9 @@ impl WindowsDebugger {
         };
         let current = registers.get(name).unwrap_or(0x202);
         let flags = if enabled {
-            current | 0x100
+            current | TRAP_FLAG
         } else {
-            current & !0x100
+            current & !TRAP_FLAG
         };
         registers.set(name, flags);
         self.set_registers(thread_id, &registers)
@@ -105,7 +105,7 @@ impl WindowsDebugger {
         }
         self.write_memory(address, &[original_byte])?;
         if let Err(error) = self.set_trap_flag(thread_id) {
-            let _ = self.write_memory(address, &[0xCC]);
+            let _ = self.write_memory(address, &[BREAKPOINT_BYTE]);
             return Err(error);
         }
         // While the breakpoint is lifted, any thread that reaches it runs
@@ -119,7 +119,7 @@ impl WindowsDebugger {
             self.step_off = None;
             self.release_threads_held_for_step_off();
             let _ = self.clear_trap_flag(thread_id);
-            let _ = self.write_memory(address, &[0xCC]);
+            let _ = self.write_memory(address, &[BREAKPOINT_BYTE]);
             return Err(error);
         }
         self.state.status = DebugStatus::Running;
@@ -147,10 +147,14 @@ impl WindowsDebugger {
         if self.held_for_step_off.contains(&thread_id) {
             return;
         }
+        // SAFETY: OpenThread takes only an id and flags. A failure, for instance a thread that is
+        // exiting, makes this return without a handle.
         let Ok(handle) = (unsafe { OpenThread(THREAD_ALL_ACCESS, false, thread_id) }) else {
             return;
         };
         let handle = super::super::OwnedHandle(handle);
+        // SAFETY: `handle` is an `OwnedHandle`, open until the end of this function; the call takes
+        // no pointers. A `u32::MAX` return means the suspend failed and is checked.
         if unsafe { SuspendThread(handle.0) } != u32::MAX {
             self.held_for_step_off.push(thread_id);
         }
@@ -166,8 +170,11 @@ impl WindowsDebugger {
             return;
         };
         self.held_for_step_off.swap_remove(index);
+        // SAFETY: OpenThread takes only an id and flags; a failure leaves nothing to resume.
         if let Ok(handle) = unsafe { OpenThread(THREAD_ALL_ACCESS, false, thread_id) } {
             let handle = super::super::OwnedHandle(handle);
+            // SAFETY: `handle` is an `OwnedHandle`, open until the end of this block; the call
+            // takes no pointers. The previous suspend count it returns is deliberately unused.
             unsafe { ResumeThread(handle.0) };
         }
     }
@@ -177,8 +184,11 @@ impl WindowsDebugger {
     /// stays suspended.
     pub(super) fn release_threads_held_for_step_off(&mut self) {
         for tid in std::mem::take(&mut self.held_for_step_off) {
+            // SAFETY: OpenThread takes only an id and flags; a failure leaves nothing to resume.
             if let Ok(handle) = unsafe { OpenThread(THREAD_ALL_ACCESS, false, tid) } {
                 let handle = super::super::OwnedHandle(handle);
+                // SAFETY: `handle` is an `OwnedHandle`, open until the end of this block; the call
+                // takes no pointers. The previous suspend count it returns is deliberately unused.
                 unsafe { ResumeThread(handle.0) };
             }
         }
@@ -209,7 +219,7 @@ impl WindowsDebugger {
             ));
             for step in std::iter::once(next).chain(std::mem::take(&mut self.queued_step_offs)) {
                 if self.software_breakpoint_set_at(step.address) {
-                    let _ = self.write_memory(step.address, &[0xCC]);
+                    let _ = self.write_memory(step.address, &[BREAKPOINT_BYTE]);
                 }
             }
             self.release_threads_held_for_step_off();
@@ -259,6 +269,10 @@ impl WindowsDebugger {
                 }
             }
         }
+        // SAFETY: `h_thread` is an `OwnedHandle`, so it is closed once on every path including the
+        // `?` returns. `CONTEXT` and `WOW64_CONTEXT` are plain C structs for which all-zero is
+        // valid, `ContextFlags` is set before the call, and `&mut ctx` is a live local of the type
+        // the API expects (`CONTEXT`'s 16-byte alignment is part of its Rust type).
         unsafe {
             let h_thread = super::super::OwnedHandle(
                 OpenThread(THREAD_ALL_ACCESS, false, tid)
@@ -285,7 +299,7 @@ impl WindowsDebugger {
                     .with("EIP", ctx.Eip as u64)
                     .with("EFLAGS", ctx.EFlags as u64);
                 self.record_ttd_snapshot(tid, &registers);
-                ctx.EFlags |= 0x100; // Set Trap Flag
+                ctx.EFlags |= TRAP_FLAG as u32;
                 Wow64SetThreadContext(h_thread.0, &ctx).map_err(|e| {
                     FissionError::debug(format!("Wow64SetThreadContext failed: {:?}", e))
                 })?;
@@ -317,7 +331,7 @@ impl WindowsDebugger {
                     .with("RFLAGS", ctx.EFlags as u64);
                 self.record_ttd_snapshot(tid, &registers);
 
-                ctx.EFlags |= 0x100; // Set Trap Flag
+                ctx.EFlags |= TRAP_FLAG as u32;
 
                 SetThreadContext(h_thread.0, &ctx).map_err(|e| {
                     FissionError::debug(format!("SetThreadContext failed: {:?}", e))

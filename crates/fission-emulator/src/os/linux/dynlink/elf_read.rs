@@ -27,21 +27,41 @@ struct ProgramHeader {
     p_filesz: u64,
 }
 
+pub(super) fn le_u16(bytes: &[u8], offset: usize) -> Option<u16> {
+    let end = offset.checked_add(2)?;
+    Some(u16::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
+}
+
+pub(super) fn le_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let end = offset.checked_add(4)?;
+    Some(u32::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
+}
+
+pub(super) fn le_u64(bytes: &[u8], offset: usize) -> Option<u64> {
+    let end = offset.checked_add(8)?;
+    Some(u64::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
+}
+
+pub(super) fn le_i64(bytes: &[u8], offset: usize) -> Option<i64> {
+    let end = offset.checked_add(8)?;
+    Some(i64::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
+}
+
 impl<'a> Elf<'a> {
     pub(super) fn bytes(self, offset: usize, len: usize) -> Option<&'a [u8]> {
         self.0.get(offset..offset.checked_add(len)?)
     }
 
     pub(super) fn u16(self, offset: usize) -> Option<u16> {
-        Some(u16::from_le_bytes(self.bytes(offset, 2)?.try_into().ok()?))
+        le_u16(self.0, offset)
     }
 
     pub(super) fn u32(self, offset: usize) -> Option<u32> {
-        Some(u32::from_le_bytes(self.bytes(offset, 4)?.try_into().ok()?))
+        le_u32(self.0, offset)
     }
 
-    fn u64(self, offset: usize) -> Option<u64> {
-        Some(u64::from_le_bytes(self.bytes(offset, 8)?.try_into().ok()?))
+    pub(super) fn u64(self, offset: usize) -> Option<u64> {
+        le_u64(self.0, offset)
     }
 
     /// A 64-bit field holding a file offset or size, as a `usize`.
@@ -72,12 +92,11 @@ impl<'a> Elf<'a> {
         };
         (0..usize::from(phnum)).map_while(move |index| {
             let header = self.bytes(Self::entry(phoff, index, phentsize)?, 56)?;
-            let field = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().unwrap());
             Some(ProgramHeader {
-                p_type: u32::from_le_bytes(header[0..4].try_into().unwrap()),
-                p_offset: field(8),
-                p_vaddr: field(16),
-                p_filesz: field(32),
+                p_type: le_u32(header, 0)?,
+                p_offset: le_u64(header, 8)?,
+                p_vaddr: le_u64(header, 16)?,
+                p_filesz: le_u64(header, 32)?,
             })
         })
     }
@@ -113,8 +132,9 @@ pub(super) fn parse_dynamic_deps_and_soname(data: &[u8]) -> (Vec<String>, Option
         let Some(entry) = dyn_off.checked_add(i).and_then(|at| elf.bytes(at, 16)) else {
             break;
         };
-        let tag = i64::from_le_bytes(entry[..8].try_into().unwrap());
-        let val = u64::from_le_bytes(entry[8..].try_into().unwrap());
+        let (Some(tag), Some(val)) = (le_i64(entry, 0), le_u64(entry, 8)) else {
+            break;
+        };
         if tag == DT_NULL {
             break;
         }
@@ -182,7 +202,9 @@ fn symbol_versioning_present(data: &[u8]) -> bool {
         let Some(entry) = dyn_off.checked_add(i).and_then(|at| elf.bytes(at, 16)) else {
             break;
         };
-        let tag = i64::from_le_bytes(entry[..8].try_into().unwrap());
+        let Some(tag) = le_i64(entry, 0) else {
+            break;
+        };
         if tag == DT_NULL {
             break;
         }
@@ -256,11 +278,14 @@ fn parse_dynsym_exports(
         let Some(sym) = Elf::entry(sym_off, index, entsz).and_then(|at| elf.bytes(at, 24)) else {
             break;
         };
-        let st_name = u32::from_le_bytes(sym[0..4].try_into().unwrap()) as usize;
+        let Some(st_name) = le_u32(sym, 0).map(|v| v as usize) else {
+            break;
+        };
         let st_info = sym[4];
         let st_other = sym[5];
-        let st_shndx = u16::from_le_bytes(sym[6..8].try_into().unwrap());
-        let st_value = u64::from_le_bytes(sym[8..16].try_into().unwrap());
+        let (Some(st_shndx), Some(st_value)) = (le_u16(sym, 6), le_u64(sym, 8)) else {
+            break;
+        };
         if st_shndx == SHN_UNDEF || st_value == 0 || st_name >= str_size {
             continue;
         }
@@ -317,35 +342,37 @@ pub(super) fn collect_module_exports(
     if shentsize >= 64 && shoff != 0 {
         let section =
             |index: usize| Elf::entry(shoff, index, shentsize).and_then(|at| elf.bytes(at, 64));
-        let field =
-            |header: &[u8], at: usize| u64::from_le_bytes(header[at..at + 8].try_into().unwrap());
         for si in 0..shnum {
             let Some(header) = section(si) else { break };
-            let sh_type = u32::from_le_bytes(header[4..8].try_into().unwrap());
+            let Some(sh_type) = le_u32(header, 4) else {
+                continue;
+            };
             // SHT_DYNSYM = 11
             if sh_type != 11 {
                 continue;
             }
-            let (Ok(sym_off), Ok(sym_size)) = (
-                usize::try_from(field(header, 24)),
-                usize::try_from(field(header, 32)),
+            let (Some(sym_off), Some(sym_size)) = (
+                le_u64(header, 24).and_then(|v| usize::try_from(v).ok()),
+                le_u64(header, 32).and_then(|v| usize::try_from(v).ok()),
             ) else {
                 continue;
             };
-            let entsz = match usize::try_from(field(header, 56)) {
-                Ok(e) if e > 0 => e,
+            let entsz = match le_u64(header, 56).and_then(|v| usize::try_from(v).ok()) {
+                Some(e) if e > 0 => e,
                 _ => 24,
             };
-            let str_link = u32::from_le_bytes(header[40..44].try_into().unwrap()) as usize;
+            let Some(str_link) = le_u32(header, 40).map(|v| v as usize) else {
+                continue;
+            };
             if str_link >= shnum {
                 continue;
             }
             let Some(strings) = section(str_link) else {
                 continue;
             };
-            let (Ok(str_off), Ok(str_size)) = (
-                usize::try_from(field(strings, 24)),
-                usize::try_from(field(strings, 32)),
+            let (Some(str_off), Some(str_size)) = (
+                le_u64(strings, 24).and_then(|v| usize::try_from(v).ok()),
+                le_u64(strings, 32).and_then(|v| usize::try_from(v).ok()),
             ) else {
                 continue;
             };

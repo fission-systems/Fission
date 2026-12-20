@@ -2178,3 +2178,75 @@ fn loop_head_reads_the_value_reloaded_at_the_latch() {
          not a name nothing reads:\n{code}"
     );
 }
+
+#[test]
+fn loop_carried_update_after_guarded_entry_write_uses_parameter() {
+    // Entry block conditionally zeroes the parameter register inside a
+    // same-block-forward predication body (ARM `movlt r0,#0`), then falls into
+    // a loop that advances it (`ldr ..., [r0], #4`). The carried value must
+    // bind to param_1, not an uninitialized temp created from the guarded write.
+    let ecx = reg(0x08, 4);
+    let cond = Varnode {
+        space_id: UNIQUE_SPACE_ID,
+        offset: 0x10,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let mut blocks = vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::IntSLess,
+                    Some(cond.clone()),
+                    vec![ecx.clone(), constant(0)],
+                ),
+                op(
+                    1,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![constant(0x1003), cond.clone()],
+                ),
+                op(2, PcodeOpcode::Copy, Some(ecx.clone()), vec![constant(0)]),
+                op(3, PcodeOpcode::Branch, None, vec![constant(0x1010)]),
+            ],
+        ),
+        block_at(
+            0x1010,
+            1,
+            vec![
+                op(
+                    4,
+                    PcodeOpcode::IntAdd,
+                    Some(ecx.clone()),
+                    vec![ecx.clone(), constant(4)],
+                ),
+                op(5, PcodeOpcode::CBranch, None, vec![constant(0x1010), cond]),
+            ],
+        ),
+        block_at(0x1020, 2, vec![op(6, PcodeOpcode::Return, None, vec![])]),
+    ];
+    blocks[0].successors = vec![1];
+    blocks[1].successors = vec![1, 2];
+    let pcode = pcode_function(blocks);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::WindowsX64;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+
+    let _ = builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("preheader lowering");
+    let loop_body = builder
+        .lower_block_stmts(&pcode.blocks[1])
+        .expect("loop lowering");
+
+    assert!(
+        loop_body
+            .iter()
+            .any(|stmt| lhs_var(stmt) == Some("param_1")),
+        "guarded entry write must not turn the loop carrier into an uninitialized temp: {loop_body:?}"
+    );
+}

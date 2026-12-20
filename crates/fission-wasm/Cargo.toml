@@ -1,6 +1,6 @@
 [package]
 name = "fission-wasm"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Fission as a WebAssembly module: the CLI's JSON contract and an emulator debug session, bytes in, JSON out"
@@ -26,3 +26,10 @@ fission-cli = { path = "../fission-cli", default-features = false }
 # only, with no OS debugger behind them.
 fission-dynamic = { path = "../fission-dynamic", default-features = false }
 serde_json = "1.0"
+
+[[bench]]
+name = "throughput"
+harness = false
+
+[lints]
+workspace = true

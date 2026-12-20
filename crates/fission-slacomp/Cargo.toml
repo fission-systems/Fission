@@ -1,6 +1,6 @@
 [package]
 name = "fission-slacomp"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 authors = ["Fission Dev Team"]
 description = "SLEIGH compiler (.slaspec -> .sla) that builds Fission's languages from the spec source"
@@ -16,3 +16,10 @@ path = "src/bin/fission_slacomp.rs"
 [dev-dependencies]
 flate2 = "1.1"
 fission-util = { path = "../fission-util" }
+
+[[bench]]
+name = "throughput"
+harness = false
+
+[lints]
+workspace = true

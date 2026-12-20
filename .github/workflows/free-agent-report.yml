@@ -1,5 +1,7 @@
 name: Free-agent usage report
 
+# Legacy issue automation: manual-only after free PR review migration.
+
 # Daily summary of the free-model usage measured in normal runs
 # (scripts/ci/free_agent_report.py): it downloads the `free-agent-metrics-<run_id>`
 # artifacts of the last N days of free-model-draft.yml runs and writes, per UTC day
@@ -9,8 +11,6 @@ name: Free-agent usage report
 # model and probes no limit. A token total of `?` means no event carried the field.
 
 on:
-  schedule:
-    - cron: "43 6 * * *"
   workflow_dispatch:
     inputs:
       days:
@@ -18,6 +18,11 @@ on:
         required: false
         type: string
         default: "7"
+
+# A report is read-only but slow to build: let a started one finish.
+concurrency:
+  group: free-agent-report
+  cancel-in-progress: false
 
 permissions: {}
 

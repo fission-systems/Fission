@@ -11,6 +11,11 @@ on:
       - .github/workflows/resources-install.yml
   workflow_dispatch:
 
+# A pull request supersedes its own stale run.
+concurrency:
+  group: resources-install-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -32,36 +37,42 @@ jobs:
             scripts
           sparse-checkout-cone-mode: false
 
-      - name: Install, re-run, reject a wrong pin (sh)
+      - name: Default install skips FID; named install, re-run, reject a wrong pin (sh)
         if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
           dest="$RUNNER_TEMP/bundle"
-          sh scripts/install-resources.sh --dest "$dest"
+          sh scripts/install-resources.sh --dest "$dest" | tee "$RUNNER_TEMP/default.log"
+          grep -q 'optional: fid' "$RUNNER_TEMP/default.log"
+          test ! -e "$dest/signatures/fid" || { echo "the default install installed FID"; exit 1; }
+          sh scripts/install-resources.sh --dest "$dest" fid
           n=$(ls "$dest/signatures/fid" | grep -c '\.fpk$')
           test "$n" -eq 228 || { echo "expected 228 FID packs, got $n"; exit 1; }
-          sh scripts/install-resources.sh --dest "$dest" | grep -q 'already installed'
+          sh scripts/install-resources.sh --dest "$dest" fid | grep -q 'already installed'
           sed 's/ \([0-9a-f]\{8\}\)/ 00000000/' resources.lock > "$RUNNER_TEMP/bad.lock"
-          if FISSION_RESOURCES_LOCK="$RUNNER_TEMP/bad.lock" sh scripts/install-resources.sh --dest "$RUNNER_TEMP/bad"; then
+          if FISSION_RESOURCES_LOCK="$RUNNER_TEMP/bad.lock" sh scripts/install-resources.sh --dest "$RUNNER_TEMP/bad" fid; then
             echo "a wrong pin was accepted"; exit 1
           fi
           test ! -e "$RUNNER_TEMP/bad/signatures"
 
-      - name: Install, re-run, reject a wrong pin (PowerShell)
+      - name: Default install skips FID; named install, re-run, reject a wrong pin (PowerShell)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $dest = Join-Path $env:RUNNER_TEMP 'bundle'
-          ./scripts/install-resources.ps1 -Dest $dest
+          $default = ./scripts/install-resources.ps1 -Dest $dest 6>&1 | Out-String
+          if ($default -notmatch 'optional: fid') { throw "no optional hint: $default" }
+          if (Test-Path (Join-Path $dest 'signatures\fid')) { throw 'the default install installed FID' }
+          ./scripts/install-resources.ps1 -Dest $dest fid
           $n = (Get-ChildItem (Join-Path $dest 'signatures\fid') -Filter *.fpk).Count
           if ($n -ne 228) { throw "expected 228 FID packs, got $n" }
-          $again = ./scripts/install-resources.ps1 -Dest $dest 6>&1 | Out-String
+          $again = ./scripts/install-resources.ps1 -Dest $dest fid 6>&1 | Out-String
           if ($again -notmatch 'already installed') { throw "second run reinstalled: $again" }
           $bad = Join-Path $env:RUNNER_TEMP 'bad.lock'
           (Get-Content resources.lock) -replace ' ([0-9a-f]{8})', ' 00000000' | Set-Content $bad
           $env:FISSION_RESOURCES_LOCK = $bad
           $rejected = $false
-          try { ./scripts/install-resources.ps1 -Dest (Join-Path $env:RUNNER_TEMP 'bad') } catch { $rejected = $true }
+          try { ./scripts/install-resources.ps1 -Dest (Join-Path $env:RUNNER_TEMP 'bad') fid } catch { $rejected = $true }
           if (-not $rejected) { throw 'a wrong pin was accepted' }
           if (Test-Path (Join-Path $env:RUNNER_TEMP 'bad\signatures')) { throw 'files written despite the bad pin' }

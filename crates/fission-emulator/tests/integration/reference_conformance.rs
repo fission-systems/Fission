@@ -35,7 +35,7 @@ fn make_emulator_from(fixture: &str) -> Emulator {
     // The ELF is a repository-owned, safe test fixture. Its code is not run by
     // these tests; loading it supplies the normal register and stack spaces.
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     let binary = LoadedBinary::from_file(&path).expect("load test ELF");
     let mut state = MachineState::new();
@@ -123,7 +123,9 @@ fn read_value(emu: &mut Emulator, space: u64, offset: u64, size: usize) -> u64 {
 fn fallthrough_pc(exit: InterpExit) -> u64 {
     match exit {
         InterpExit::FallThrough(pc) | InterpExit::Branch(pc) => pc,
-        InterpExit::Halt => panic!("unexpected halt in reference case"),
+        InterpExit::Halt | InterpExit::PrefixCall(_) => {
+            panic!("unexpected halt in reference case")
+        }
     }
 }
 

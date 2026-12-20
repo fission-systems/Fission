@@ -5,6 +5,7 @@ use fission_pcode_ir::ir::{PcodeOp, Varnode};
 use super::contract::{UpperBitsPolicy, VectorIsa, apply_vector_write};
 use super::{read_bytes, read_const_u64, read_elem_u64, sign_extend_esize, write_elem_u64};
 use crate::core::Emulator;
+use crate::softfloat::{self, Format};
 
 pub(super) fn is_known(name: &str) -> bool {
     matches!(
@@ -18,6 +19,8 @@ pub(super) fn is_known(name: &str) -> bool {
             | "NEON_fmax"
             | "NEON_fminnm"
             | "NEON_fmaxnm"
+            | "NEON_fpmuladd"
+            | "NEON_fpmulsub"
             | "NEON_scvtf"
             | "NEON_ucvtf"
             | "NEON_sqadd"
@@ -47,6 +50,11 @@ pub(super) fn is_known(name: &str) -> bool {
             | "NEON_rev64"
             | "NEON_rev32"
             | "NEON_rev16"
+            | "NEON_fmov"
+            | "NEON_fcvtxn"
+            | "NEON_bfcvt"
+            | "NEON_bfcvtn"
+            | "NEON_fjcvtzs"
     )
 }
 
@@ -95,8 +103,36 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
                 .filter(|r| r.len() == out.size as usize)
                 .is_some_and(|r| write_neon_result(emu, out, &r))
         }
+        "NEON_fpmuladd" | "NEON_fpmulsub" => {
+            let negate_op1 = name == "NEON_fpmulsub";
+            let (Ok(acc), Ok(op1), Ok(op2)) = (
+                read_bytes(emu, op, 1),
+                read_bytes(emu, op, 2),
+                read_bytes(emu, op, 3),
+            ) else {
+                return false;
+            };
+            let esize = match nargs {
+                3 => out.size as usize,
+                4 => {
+                    let Some(e) = read_const_u64(op, 4) else {
+                        return false;
+                    };
+                    e as usize
+                }
+                _ => return false,
+            };
+            neon_fp_muladd(&acc, &op1, &op2, esize, negate_op1)
+                .filter(|r| r.len() == out.size as usize)
+                .is_some_and(|r| write_neon_result(emu, out, &r))
+        }
         "NEON_scvtf" => answer_scvtf(emu, op, out, nargs),
         "NEON_ucvtf" => answer_ucvtf(emu, op, out, nargs),
+        "NEON_fmov" => answer_fmov(emu, op, out),
+        "NEON_fcvtxn" => answer_fcvtxn(emu, op, out),
+        "NEON_bfcvt" => answer_bfcvt(emu, op, out),
+        "NEON_bfcvtn" => answer_bfcvtn(emu, op, out),
+        "NEON_fjcvtzs" => answer_fjcvtzs(emu, op, out),
         "NEON_sqadd" | "NEON_uqadd" | "NEON_sqsub" | "NEON_uqsub" => {
             let (Ok(a), Ok(b)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
                 return false;
@@ -421,7 +457,7 @@ fn f64_to_f16(val: f64) -> u16 {
         let half = 1u64 << 41;
         if rem > half || (rem == half && (q & 1) != 0) {
             q += 1;
-            if q == 0x0400 {
+            if q == 0x0800 {
                 e16 += 1;
                 q = 0;
                 if e16 >= 31 {
@@ -474,6 +510,97 @@ fn fp_to_f64(bits: u64, esize: usize) -> Option<f64> {
         8 => Some(f64::from_bits(bits)),
         _ => None,
     }
+}
+
+fn neon_fp_muladd(
+    acc: &[u8],
+    op1: &[u8],
+    op2: &[u8],
+    esize: usize,
+    negate_op1: bool,
+) -> Option<Vec<u8>> {
+    if acc.len() != op1.len()
+        || !matches!(esize, 2 | 4 | 8)
+        || !(acc.len() == esize || matches!(acc.len(), 8 | 16))
+        || acc.len() % esize != 0
+        || (op2.len() != acc.len() && op2.len() != esize)
+    {
+        return None;
+    }
+    let sign_bit = 1u64 << (esize * 8 - 1);
+    let lanes = acc.len() / esize;
+    let broadcast = op2.len() == esize && acc.len() != esize;
+    let mut out = vec![0u8; acc.len()];
+    for i in 0..lanes {
+        let a = read_elem_u64(acc, i, esize);
+        let raw_b = read_elem_u64(op1, i, esize);
+        let b = if negate_op1 { raw_b ^ sign_bit } else { raw_b };
+        let c = read_elem_u64(op2, if broadcast { 0 } else { i }, esize);
+        let res = neon_fp_muladd_lane(a, b, c, esize)?;
+        write_elem_u64(&mut out, i, esize, res);
+    }
+    Some(out)
+}
+
+/// Evaluate a single fused `a + b * c` lane with Arm ARM `FPProcessNaNs3`
+/// rules (after `FPNeg` has already been applied to operands where required).
+fn neon_fp_muladd_lane(a: u64, b: u64, c: u64, esize: usize) -> Option<u64> {
+    let (default_nan, inf_bits) = match esize {
+        2 => (0x7E00u64, 0x7C00u64),
+        4 => (0x7FC0_0000u64, 0x7F80_0000u64),
+        8 => (0x7FF8_0000_0000_0000u64, 0x7FF0_0000_0000_0000u64),
+        _ => return None,
+    };
+    let mag_mask = (1u64 << (esize * 8 - 1)) - 1;
+
+    let ca = classify_nan(a, esize);
+    let cb = classify_nan(b, esize);
+    let cc = classify_nan(c, esize);
+    if ca.is_some() || cb.is_some() || cc.is_some() {
+        for classified in [ca, cb, cc] {
+            if let Some((true, q)) = classified {
+                return Some(q);
+            }
+        }
+        if ca.is_some() {
+            let b_abs = b & mag_mask;
+            let c_abs = c & mag_mask;
+            if (b_abs == inf_bits && c_abs == 0) || (b_abs == 0 && c_abs == inf_bits) {
+                return Some(default_nan);
+            }
+        }
+        for classified in [ca, cb, cc] {
+            if let Some((_, q)) = classified {
+                return Some(q);
+            }
+        }
+    }
+
+    let bits = match esize {
+        2 => {
+            let r = f16_to_f64(b as u16).mul_add(f16_to_f64(c as u16), f16_to_f64(a as u16));
+            if r.is_nan() {
+                default_nan
+            } else {
+                u64::from(f64_to_f16(r))
+            }
+        }
+        4 => {
+            let r = f32::from_bits(b as u32)
+                .mul_add(f32::from_bits(c as u32), f32::from_bits(a as u32));
+            if r.is_nan() {
+                default_nan
+            } else {
+                u64::from(r.to_bits())
+            }
+        }
+        8 => {
+            let r = f64::from_bits(b).mul_add(f64::from_bits(c), f64::from_bits(a));
+            if r.is_nan() { default_nan } else { r.to_bits() }
+        }
+        _ => return None,
+    };
+    Some(bits)
 }
 
 fn neon_fp_minmax(a: &[u8], b: &[u8], esize: usize, is_max: bool, is_nm: bool) -> Option<Vec<u8>> {
@@ -531,6 +658,163 @@ fn neon_fp_minmax(a: &[u8], b: &[u8], esize: usize, is_max: bool, is_nm: bool) -
         write_elem_u64(&mut out, i, esize, picked);
     }
     Some(out)
+}
+
+/// Vector FMOV immediate: replicate the low `esize` bytes of the decoded
+/// immediate across the destination vector register.
+fn answer_fmov(emu: &mut Emulator, op: &PcodeOp, out: &Varnode) -> bool {
+    let (Ok(imm), Some(esize)) = (read_bytes(emu, op, 1), read_const_u64(op, 2)) else {
+        return false;
+    };
+    let esize = esize as usize;
+    if !matches!(esize, 4 | 8) || imm.len() < esize || out.size as usize % esize != 0 {
+        return false;
+    }
+    let lane = &imm[..esize];
+    let mut result = vec![0u8; out.size as usize];
+    for chunk in result.chunks_exact_mut(esize) {
+        chunk.copy_from_slice(lane);
+    }
+    write_neon_result(emu, out, &result)
+}
+
+/// FCVTXN / FCVTXN2: double -> single with Arm round-to-odd rounding.
+fn answer_fcvtxn(emu: &mut Emulator, op: &PcodeOp, out: &Varnode) -> bool {
+    let Ok(rn) = read_bytes(emu, op, 1) else {
+        return false;
+    };
+    if rn.len() % 8 != 0 || out.size as usize != rn.len() / 2 {
+        return false;
+    }
+    let mut result = Vec::with_capacity(rn.len() / 2);
+    for lane in 0..rn.len() / 8 {
+        let bits = read_elem_u64(&rn, lane, 8);
+        let single =
+            softfloat::convert_round_to_odd(Format::Double, Format::Single, u128::from(bits));
+        result.extend_from_slice(&(single as u32).to_le_bytes());
+    }
+    write_neon_result(emu, out, &result)
+}
+
+/// Single-precision to BFloat16, round to nearest even; a NaN keeps its
+/// sign and top payload bits and is quieted.
+fn f32_to_bf16(bits: u32) -> u16 {
+    if bits & 0x7fff_ffff > 0x7f80_0000 {
+        return ((bits >> 16) | 0x0040) as u16;
+    }
+    let rounding_bias = 0x7fff + ((bits >> 16) & 1);
+    ((bits.wrapping_add(rounding_bias)) >> 16) as u16
+}
+
+fn answer_bfcvt(emu: &mut Emulator, op: &PcodeOp, out: &Varnode) -> bool {
+    let Ok(rn) = read_bytes(emu, op, 1) else {
+        return false;
+    };
+    if rn.len() != 4 || out.size != 2 {
+        return false;
+    }
+    let bits = u32::from_le_bytes(rn.try_into().unwrap());
+    write_neon_result(emu, out, &f32_to_bf16(bits).to_le_bytes())
+}
+
+fn answer_bfcvtn(emu: &mut Emulator, op: &PcodeOp, out: &Varnode) -> bool {
+    let Ok(rn) = read_bytes(emu, op, 1) else {
+        return false;
+    };
+    if rn.len() % 4 != 0 || out.size as usize != rn.len() / 2 {
+        return false;
+    }
+    let mut result = vec![0u8; rn.len() / 2];
+    for lane in 0..rn.len() / 4 {
+        let bits = u32::from_le_bytes(rn[lane * 4..(lane + 1) * 4].try_into().unwrap());
+        let bf = f32_to_bf16(bits);
+        result[lane * 2..(lane + 1) * 2].copy_from_slice(&bf.to_le_bytes());
+    }
+    write_neon_result(emu, out, &result)
+}
+
+/// FJCVTZS: JavaScript ToInt32 of a double, with Z set exactly when the
+/// conversion is exact (not -0.0, not fractional, not out of range, not NaN).
+fn fjcvtzs(bits: u64) -> (u32, bool) {
+    let sign = bits >> 63 != 0;
+    let exp = ((bits >> 52) & 0x7ff) as i32;
+    let frac = bits & ((1u64 << 52) - 1);
+    if exp == 0x7ff {
+        return (0, false);
+    }
+    if exp == 0 && frac == 0 {
+        // +0.0 is exact; JavaScript treats -0.0 as inexact.
+        return (0, !sign);
+    }
+    if exp == 0 {
+        // A nonzero subnormal truncates to zero and is inexact.
+        return (0, false);
+    }
+    let mant = frac | (1u64 << 52);
+    let shift = exp - 1023 - 52;
+    let (magnitude, discarded) = if shift >= 0 {
+        if shift >= 32 {
+            (0u64, 0u64)
+        } else {
+            (((mant << shift) as u32) as u64, 0)
+        }
+    } else {
+        let rshift = (-shift) as u32;
+        if rshift >= 64 {
+            (0, mant)
+        } else {
+            (
+                (mant >> rshift) & 0xffff_ffff,
+                mant & ((1u64 << rshift) - 1),
+            )
+        }
+    };
+    let result = if sign {
+        (magnitude as u32).wrapping_neg()
+    } else {
+        magnitude as u32
+    };
+    // Exact means an integer in the signed 32-bit range with no discarded
+    // fractional bits; out-of-range finite values wrap modulo 2^32 and clear Z.
+    let exact_magnitude = if shift >= 0 {
+        if shift >= 31 {
+            // Only -2^31 (one bit shifted to bit 31) is representable.
+            sign && shift == 31 && mant == 1
+        } else {
+            let value = (mant as u128) << shift;
+            if sign {
+                value <= (1u128 << 31)
+            } else {
+                value <= (1u128 << 31) - 1
+            }
+        }
+    } else {
+        let rshift = (-shift) as u32;
+        let integer = if rshift >= 64 { 0 } else { mant >> rshift };
+        let in_range = if sign {
+            integer <= (1u64 << 31)
+        } else {
+            integer <= (1u64 << 31) - 1
+        };
+        discarded == 0 && in_range
+    };
+    let exact = discarded == 0 && exact_magnitude;
+    (result, exact)
+}
+
+fn answer_fjcvtzs(emu: &mut Emulator, op: &PcodeOp, out: &Varnode) -> bool {
+    let Ok(rn) = read_bytes(emu, op, 1) else {
+        return false;
+    };
+    if rn.len() != 8 || out.size != 8 {
+        return false;
+    }
+    let bits = u64::from_le_bytes(rn.try_into().unwrap());
+    let (value, z) = fjcvtzs(bits);
+    let mut pair = [0u8; 8];
+    pair[..4].copy_from_slice(&value.to_le_bytes());
+    pair[4] = u8::from(z);
+    write_neon_result(emu, out, &pair)
 }
 
 fn answer_scvtf(emu: &mut Emulator, op: &PcodeOp, out: &Varnode, nargs: usize) -> bool {
@@ -1106,5 +1390,147 @@ mod tests {
         let rn = (-5i32).to_le_bytes();
         let narrow = neon_xtn(&[0u8; 2], &rn, 4, NarrowSatKind::SignedToUnsigned, false).unwrap();
         assert_eq!(narrow, vec![0, 0]);
+    }
+
+    #[test]
+    fn fpmuladd_and_fpmulsub_round_once_and_respect_nans3() {
+        // Repro case from native_differential (#1072): fmsub s0, s1, s2, s3#78
+        // s1=-13.0 (0xc1500000), s2=0xe98bfbdc, s3=2.5 (0x40200000) -> FPNeg(s1)=+13.0 (0x41500000).
+        let ra = 0x4020_0000u32.to_le_bytes();
+        let rn_neg = 0x4150_0000u32.to_le_bytes();
+        let rm = 0xe98b_fbdcu32.to_le_bytes();
+        let fused = neon_fp_muladd(&ra, &rn_neg, &rm, 4, false).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(fused.try_into().unwrap()),
+            0xeb63_7945,
+            "single rounding must match native fmsub result"
+        );
+
+        // Product overflow: -inf + MAX * 2.0 -> -inf (unfused overflows product to +inf, then NaN).
+        let inf_neg = f64::NEG_INFINITY.to_bits().to_le_bytes();
+        let max_val = f64::MAX.to_bits().to_le_bytes();
+        let two = 2.0f64.to_bits().to_le_bytes();
+        let out_fnmsub = neon_fp_muladd(&inf_neg, &max_val, &two, 8, false).unwrap();
+        assert_eq!(
+            u64::from_le_bytes(out_fnmsub.try_into().unwrap()),
+            f64::NEG_INFINITY.to_bits()
+        );
+
+        // Midpoint cancellation: (1 + eps) * (1 - 0.5*eps) - 1 = 0.5*eps * (1 - eps)
+        // (unfused product 1 + 0.5*eps - 0.5*eps^2 rounds down to 1.0, giving 0.0).
+        let neg_one = (-1.0f32).to_bits().to_le_bytes();
+        let plus_ulp = (1.0f32 + f32::EPSILON).to_bits().to_le_bytes();
+        let minus_half_ulp = (1.0f32 - 0.5 * f32::EPSILON).to_bits().to_le_bytes();
+        let diff_fused = neon_fp_muladd(&neg_one, &plus_ulp, &minus_half_ulp, 4, false).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(diff_fused.try_into().unwrap()),
+            0x337f_fffe
+        );
+
+        // FP16 scalar + vector .4H broadcast + FMLS op1 sign flip on NaN
+        let mut h_acc = Vec::new();
+        let mut h_rn = Vec::new();
+        for bits in [0x3c00u16, 0x4000, 0x3c00, 0x8000] {
+            h_acc.extend_from_slice(&bits.to_le_bytes());
+        }
+        for bits in [0x3e00u16, 0x3c00, 0x7c01, 0x8000] {
+            h_rn.extend_from_slice(&bits.to_le_bytes());
+        }
+        let h_elem = 0x4000u16.to_le_bytes(); // 2.0f16
+        let fmls_vec = neon_fp_muladd(&h_acc, &h_rn, &h_elem, 2, true).unwrap();
+        // Lane 0: 1.0 - 1.5 * 2.0 = -2.0 (0xc000)
+        assert_eq!(
+            u16::from_le_bytes(fmls_vec[0..2].try_into().unwrap()),
+            0xc000
+        );
+        // Lane 1: 2.0 - 1.0 * 2.0 = +0.0 (0x0000)
+        assert_eq!(
+            u16::from_le_bytes(fmls_vec[2..4].try_into().unwrap()),
+            0x0000
+        );
+        // Lane 2: op1 is +sNaN (0x7c01) -> FPNeg flips to 0xfc01, then quieted -> 0xfe01
+        assert_eq!(
+            u16::from_le_bytes(fmls_vec[4..6].try_into().unwrap()),
+            0xfe01
+        );
+        // Lane 3: -0.0 - (-0.0) * 2.0 = -0.0 + +0.0 = +0.0 (0x0000)
+        assert_eq!(
+            u16::from_le_bytes(fmls_vec[6..8].try_into().unwrap()),
+            0x0000
+        );
+
+        // FPProcessNaNs3: quiet addend + inf * 0 -> default NaN
+        let qnan_d = 0x7ff8_0000_0000_1234u64.to_le_bytes();
+        let inf_d = f64::INFINITY.to_bits().to_le_bytes();
+        let zero_d = 0.0f64.to_bits().to_le_bytes();
+        let defnan = neon_fp_muladd(&qnan_d, &inf_d, &zero_d, 8, false).unwrap();
+        assert_eq!(
+            u64::from_le_bytes(defnan.try_into().unwrap()),
+            0x7ff8_0000_0000_0000
+        );
+
+        // FP16 carry into next binade (f64_to_f16 q == 0x0800): scvtf/ucvtf 32767 -> 32768 (0x7800),
+        // and fmls -0.125 - (2^-24) * (-small) rounding up into -0.125 (0xb000).
+        assert_eq!(f64_to_f16(32767.0), 0x7800);
+        let fmls_binade = neon_fp_muladd(
+            &0xb000u16.to_le_bytes(),
+            &0x0001u16.to_le_bytes(),
+            &0x989fu16.to_le_bytes(),
+            2,
+            true,
+        )
+        .unwrap();
+        assert_eq!(u16::from_le_bytes(fmls_binade.try_into().unwrap()), 0xb000);
+    }
+    #[test]
+    fn bfcvt_fcvtxn_fmov_and_fjcvtzs_match_probed_hardware() {
+        for (input, expected) in [
+            (0x0000_0000u32, 0x0000u16),
+            (0x8000_0000, 0x8000),
+            (0x3f80_8000, 0x3f80),
+            (0x3f81_8000, 0x3f82),
+            (0x7f7f_ffff, 0x7f80),
+            (0x7f80_0001, 0x7fc0),
+            (0x7fa0_0000, 0x7fe0),
+            (0x0000_0001, 0x0000),
+        ] {
+            assert_eq!(f32_to_bf16(input), expected, "{input:08x}");
+        }
+
+        let rto = |bits: u64| {
+            softfloat::convert_round_to_odd(Format::Double, Format::Single, u128::from(bits)) as u32
+        };
+        for (input, expected) in [
+            (0x3ff0_0000_0000_0000u64, 0x3f80_0000u32),
+            (0x3ff0_0000_1000_0000, 0x3f80_0001),
+            (0x3ff0_0000_0000_0001, 0x3f80_0001),
+            (0x3ff0_0000_6000_0000, 0x3f80_0003),
+            (0x7fef_ffff_ffff_ffff, 0x7f7f_ffff),
+            (0x7ff0_0000_0000_0000, 0x7f80_0000),
+            (0x7ff0_0000_0000_0001, 0x7fc0_0000),
+            (0xfff0_0000_0000_0000, 0xff80_0000),
+            (0x380f_ffff_efff_ffff, 0x007f_ffff),
+            (0x3810_0000_0000_0000, 0x0080_0000),
+            (0x0000_0000_0000_0001, 0x0000_0001),
+            (0x47f0_0000_0000_0000, 0x7f7f_ffff),
+        ] {
+            assert_eq!(rto(input), expected, "{input:016x}");
+        }
+
+        for (input, expected, z) in [
+            (0.0f64.to_bits(), 0u32, true),
+            ((-0.0f64).to_bits(), 0, false),
+            (1.5f64.to_bits(), 1, false),
+            ((-1.5f64).to_bits(), 0xffff_ffff, false),
+            (2147483647.0f64.to_bits(), 0x7fff_ffff, true),
+            (2147483648.0f64.to_bits(), 0x8000_0000, false),
+            ((-2147483648.0f64).to_bits(), 0x8000_0000, true),
+            ((-2147483649.0f64).to_bits(), 0x7fff_ffff, false),
+            (1e300f64.to_bits(), 0, false),
+            (f64::NAN.to_bits(), 0, false),
+            (f64::INFINITY.to_bits(), 0, false),
+        ] {
+            assert_eq!(fjcvtzs(input), (expected, z), "{input:016x}");
+        }
     }
 }

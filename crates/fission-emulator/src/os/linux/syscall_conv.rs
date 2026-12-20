@@ -71,6 +71,24 @@ const ARM32: SyscallAbi = SyscallAbi {
     generic_numbers: false,
 };
 
+/// RISC-V Linux ABI (`ecall`): `a7` holds the asm-generic syscall number,
+/// `a0`..`a5` hold arguments, and `a0` receives the return value.
+const RISCV: SyscallAbi = SyscallAbi {
+    number: "a7",
+    args: ["a0", "a1", "a2", "a3", "a4", "a5"],
+    result: "a0",
+    generic_numbers: true,
+};
+
+/// LoongArch Linux ABI (`syscall` instruction): `a7` holds the asm-generic syscall
+/// number, `a0`..`a5` hold arguments, and `a0` receives the return value.
+const LOONGARCH: SyscallAbi = SyscallAbi {
+    number: "a7",
+    args: ["a0", "a1", "a2", "a3", "a4", "a5"],
+    result: "a0",
+    generic_numbers: true,
+};
+
 impl SyscallAbi {
     /// The ABI for an architecture, falling back to x86-64.
     ///
@@ -80,6 +98,10 @@ impl SyscallAbi {
     pub fn for_arch(arch: &ArchInfo) -> Self {
         if arch.name.starts_with("AARCH64") {
             AARCH64
+        } else if arch.name.starts_with("RISCV") {
+            RISCV
+        } else if arch.name.starts_with("Loongarch") || arch.name.starts_with("LoongArch") {
+            LOONGARCH
         } else if arch.name.starts_with("ARM") {
             ARM32
         } else if arch.pointer_size == 4 || arch.name.starts_with("x86:LE:32") {
@@ -95,6 +117,12 @@ impl SyscallAbi {
             "linux_i386"
         } else if self.number == AARCH64.number {
             "linux_aarch64"
+        } else if self.number == RISCV.number {
+            if self.args[0] == "a0" {
+                "linux_riscv"
+            } else {
+                "linux_x86_64"
+            }
         } else if self.number == ARM32.number {
             "linux_arm32"
         } else {
@@ -130,51 +158,52 @@ impl SyscallAbi {
 /// 32-bit x86 (`arch/x86/entry/syscalls/syscall_32.tbl`) → x86-64 number.
 fn x86_32_to_x86_64(number: u64) -> Option<u64> {
     Some(match number {
-        1 => 60,         // exit
-        3 => 0,          // read
-        4 => 1,          // write
-        5 => 2,          // open
-        6 => 3,          // close
-        13 => 201,       // time
-        19 => 8,         // lseek
-        20 => 39,        // getpid
-        24 | 199 => 102, // getuid / getuid32
-        33 => 21,        // access
-        37 => 62,        // kill
-        45 => 12,        // brk
-        47 | 200 => 104, // getgid / getgid32
-        49 | 201 => 107, // geteuid / geteuid32
-        50 | 202 => 108, // getegid / getegid32
-        54 => 16,        // ioctl
-        64 => 110,       // getppid
-        65 => 111,       // getpgrp
-        78 => 96,        // gettimeofday
-        90 | 192 => 9,   // mmap / mmap2
-        91 => 11,        // munmap
-        108 | 197 => 5,  // fstat / fstat64
-        116 => 99,       // sysinfo
-        119 | 173 => 15, // sigreturn / rt_sigreturn
-        120 => 56,       // clone
-        122 => 63,       // uname
-        125 => 10,       // mprotect
-        132 => 121,      // getpgid
-        146 => 20,       // writev
-        147 => 124,      // getsid
-        158 => 24,       // sched_yield
-        174 => 13,       // rt_sigaction
-        175 => 14,       // rt_sigprocmask
-        224 => 186,      // gettid
-        238 => 200,      // tkill
-        240 => 202,      // futex
-        252 => 231,      // exit_group
-        258 => 218,      // set_tid_address
-        265 => 228,      // clock_gettime
-        270 => 234,      // tgkill
-        295 => 257,      // openat
-        300 => 262,      // fstatat64
-        305 => 267,      // readlinkat
-        340 => 302,      // prlimit64
-        355 => 318,      // getrandom
+        1 => 60,          // exit
+        3 => 0,           // read
+        4 => 1,           // write
+        5 => 2,           // open
+        6 => 3,           // close
+        13 => 201,        // time
+        19 => 8,          // lseek
+        20 => 39,         // getpid
+        24 | 199 => 102,  // getuid / getuid32
+        33 => 21,         // access
+        37 => 62,         // kill
+        45 => 12,         // brk
+        47 | 200 => 104,  // getgid / getgid32
+        49 | 201 => 107,  // geteuid / geteuid32
+        50 | 202 => 108,  // getegid / getegid32
+        54 => 16,         // ioctl
+        64 => 110,        // getppid
+        65 => 111,        // getpgrp
+        78 => 96,         // gettimeofday
+        90 | 192 => 9,    // mmap / mmap2
+        91 => 11,         // munmap
+        108 | 197 => 5,   // fstat / fstat64
+        116 => 99,        // sysinfo
+        119 | 173 => 15,  // sigreturn / rt_sigreturn
+        120 => 56,        // clone
+        122 => 63,        // uname
+        125 => 10,        // mprotect
+        132 => 121,       // getpgid
+        146 => 20,        // writev
+        147 => 124,       // getsid
+        158 => 24,        // sched_yield
+        174 => 13,        // rt_sigaction
+        175 => 14,        // rt_sigprocmask
+        224 => 186,       // gettid
+        238 => 200,       // tkill
+        240 => 202,       // futex
+        243 | 244 => 158, // set_thread_area / get_thread_area (i386 TLS)
+        252 => 231,       // exit_group
+        258 => 218,       // set_tid_address
+        265 => 228,       // clock_gettime
+        270 => 234,       // tgkill
+        295 => 257,       // openat
+        300 => 262,       // fstatat64
+        305 => 267,       // readlinkat
+        340 => 302,       // prlimit64
+        355 => 318,       // getrandom
         _ => return None,
     })
 }
@@ -219,6 +248,7 @@ fn arm32_to_x86_64(number: u64) -> Option<u64> {
         240 => 202,      // futex
         248 => 231,      // exit_group
         256 => 218,      // set_tid_address
+        0x0f0005 => 158, // __ARM_NR_set_tls (private ARM syscall)
         263 => 228,      // clock_gettime
         268 => 234,      // tgkill
         322 => 257,      // openat
@@ -293,6 +323,13 @@ mod tests {
         assert_eq!(x86_32.result, "EAX");
         assert!(!x86_32.generic_numbers);
         assert_eq!(SyscallAbi::for_arch(&ArchInfo::aarch64()).number, "x8");
+        let riscv = SyscallAbi::for_arch(&ArchInfo::riscv64());
+        assert_eq!(riscv.number, "a7");
+        assert_eq!(riscv.args, ["a0", "a1", "a2", "a3", "a4", "a5"]);
+        assert_eq!(riscv.result, "a0");
+        assert!(riscv.generic_numbers);
+        assert_eq!(riscv.canonical_number(64), Some(1)); // asm-generic write
+        assert_eq!(riscv.canonical_number(93), Some(60)); // asm-generic exit
         let arm32 = SyscallAbi::for_arch(&ArchInfo::arm32());
         assert_eq!(arm32.number, "r7");
         assert!(!arm32.generic_numbers);

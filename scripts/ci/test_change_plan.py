@@ -88,6 +88,19 @@ class ChangePlanTests(unittest.TestCase):
         for path in ("crates/fission-emulator/src/os/linux/mod.rs", "crates/fission-pcode/src/lib.rs"):
             self.assertFalse(plan([path], "pull_request")[1]["run_native_diff"], path)
 
+    def test_decoder_changes_run_the_decode_differential(self):
+        for path in ("crates/fission-sleigh/src/runtime/decode.rs",
+                     "crates/fission-sleigh/specs/languages/x86/ia.sinc",
+                     "crates/fission-sleigh/tests/integration/decode_differential/baseline.txt",
+                     ".github/actions/setup-decode-oracles/action.yml",
+                     ".github/workflows/decode-differential.yml",
+                     ".github/workflows/reusable-premerge.yml"):
+            self.assertTrue(plan([path], "pull_request")[1]["run_decode_diff"], path)
+            self.assertTrue(plan([path], "merge_group")[1]["run_decode_diff"], path)
+            self.assertFalse(plan([path], "push")[1]["run_decode_diff"], path)
+        for path in ("crates/fission-emulator/src/interp.rs", "crates/fission-pcode/src/lib.rs"):
+            self.assertFalse(plan([path], "pull_request")[1]["run_decode_diff"], path)
+
     def test_verify_gate_runs_before_merge_for_what_verify_exercises(self):
         for path in ("crates/fission-pcode/src/lib.rs", "crates/fission-dir/src/lib.rs",
                      "crates/fission-emulator/src/os/linux/mod.rs", "crates/fission-solver/src/lib.rs",
@@ -161,6 +174,12 @@ class ChangePlanTests(unittest.TestCase):
         self.assertTrue(plan(["crates/fission-quotient/src/report.rs"], "pull_request")[1]["run_doc_checks"])
         self.assertTrue(plan(["crates/fission-dir/src/eval.rs"], "pull_request")[1]["run_replay_checks"])
         self.assertFalse(plan(["docs/CLI.md"], "merge_group")[1]["run_replay_checks"])
+
+    def test_sleigh_patch_series_is_replayed_for_spec_and_script_edits(self):
+        for path in ("crates/fission-sleigh/specs/languages/x86/ia.sinc", "scripts/sleigh/patches.toml"):
+            self.assertTrue(plan([path], "pull_request")[1]["run_sleigh_series"], path)
+        self.assertFalse(plan(["crates/fission-cli/src/main.rs"], "pull_request")[1]["run_sleigh_series"])
+        self.assertFalse(plan(["docs/CLI.md"], "merge_group")[1]["run_sleigh_series"])
 
     def test_stacked_pr_merge_group_and_rename_use_event_shas(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -14,6 +14,10 @@ Follow the [release process](CI_RELEASE_GATES.md#release-process):
 gh workflow run "Prepare Release PR" --ref main -f version=vX.Y.Z
 ```
 
+At any point, `cargo xtask release status --tag vX.Y.Z` reads the Release PR,
+the L0/L1 runs and the tag, and prints the stage and the exact next command.
+It only reads: it never dispatches a workflow, tags, merges or publishes.
+
 Choose the version following [Versioning](VERSIONING.md). The workflow
 bumps the version, drafts `docs/changelog/vX.Y.Z.md` from the merged PRs and
 opens `release: vX.Y.Z`. Review the notes, fill every `TODO(release)` block
@@ -53,7 +57,7 @@ Local package smoke on Apple Silicon:
 cargo build -p fission-cli --locked --release
 scripts/release/package.sh binary aarch64-apple-darwin target/release/fission_cli dist
 scripts/release/smoke_package.sh dist/fission-aarch64-apple-darwin.tar.gz \
-  crates/fission-sleigh/testdata/a64_csel_select.so
+  crates/fission-sleigh/fixtures/a64_csel_select.so
 ```
 
 For a manual spot check, use the Windows x64 fixture in the
@@ -62,8 +66,9 @@ For a manual spot check, use the Windows x64 fixture in the
 ## 3. Verify the release attachments
 
 - Six `fission-<target>.tar.gz` archives (`.zip` on Windows), each with
-  `bin/fission_cli` (`fission_cli.exe` on Windows), the optional FID
-  installer `bin/fission-install-resources` with `resources.lock`, and
+  `bin/fission_cli` (`fission_cli.exe` on Windows), the resource
+  installer `bin/fission-install-resources` with `resources.lock` (FID is an
+  optional resource, installed only when named), and
   `LICENSE`, `NOTICE`, `README.md`, `THIRD_PARTY.md`. No `share/`: the binary
   carries its resources (ADR 0022).
 - `fission-cli_{amd64,arm64}.deb`, `fission-cli.{x86_64,aarch64}.rpm` and the
@@ -80,6 +85,12 @@ For a manual spot check, use the Windows x64 fixture in the
 The publish job checks staged digests, generates GitHub build provenance,
 creates or updates the draft, downloads the attachments and checks them before
 publication.
+
+Once the release is public, [Release downstream](RELEASE_DOWNSTREAM.md)
+hands it to the studio site, the Homebrew tap, the homepage, the organization
+profile, the VS Code extension and the setup action, and reports each result
+in one run. A failed target there is retried alone; the release stays as it
+is.
 
 ## 4. Attach quality evidence when claiming an improvement
 

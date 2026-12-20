@@ -43,6 +43,7 @@ pub struct FissionMachine {
     vec: Vec<RegLoc>,
     control: RegLoc,
     control_value: u64,
+    status: Option<RegLoc>,
     /// Register-space spans the instruction may touch, beyond those compared.
     pub register_space: u64,
     buf_addr: u64,
@@ -55,7 +56,7 @@ impl FissionMachine {
     /// scratch buffer and the code page, at the addresses the native side uses.
     pub fn new(isa: &Isa, fixture: &str, buf_addr: u64, code_addr: u64, code_len: usize) -> Self {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata")
+            .join("fixtures")
             .join(fixture);
         let binary = LoadedBinary::from_file(&path).expect("load fixture");
         let load_spec = binary.load_spec().expect("load spec").clone();
@@ -96,6 +97,7 @@ impl FissionMachine {
         let flags = isa.flags.iter().map(|n| lookup(n)).collect();
         let vec = isa.vec.iter().map(|n| lookup(n)).collect();
         let control = lookup(isa.control.0);
+        let status = isa.status.map(lookup);
         let register_space = emu.state.spaces_layout.register;
         Self {
             emu,
@@ -104,6 +106,7 @@ impl FissionMachine {
             vec,
             control,
             control_value: isa.control.1,
+            status,
             register_space,
             buf_addr,
             code_addr,
@@ -188,6 +191,12 @@ impl FissionMachine {
             self.write_reg(loc, &input.vec[i]);
         }
         self.write_reg(self.control, &self.control_value.to_le_bytes());
+        // The native stub runs `msr fpsr, xzr` before each case. The machine
+        // here is reused, so without this the sticky flags of an earlier
+        // case reach a later `mrs fpsr`.
+        if let Some(status) = self.status {
+            self.write_reg(status, &[0; 8]);
+        }
         for (name, value) in extra {
             if let Some(&loc) = self.emu.register_map.get(*name) {
                 self.write_reg(loc, &value.to_le_bytes());
@@ -246,7 +255,9 @@ impl FissionMachine {
                         "left the instruction for {t:#x}"
                     )));
                 }
-                Ok(InterpExit::Halt) => return Err(FissionFail::Unmodeled("halt".into())),
+                Ok(InterpExit::Halt | InterpExit::PrefixCall(_)) => {
+                    return Err(FissionFail::Unmodeled("halt".into()));
+                }
                 Err(e) => {
                     let msg = format!("{e:#}");
                     let lower = msg.to_ascii_lowercase();
@@ -337,6 +348,8 @@ pub fn control_flow_skip(
             PcodeOpcode::CallOther => {
                 let name = fission.userop_name(op);
                 if !fission_emulator::arch::vector::is_wide_userop(op)
+                    && !(name.starts_with("NEON_")
+                        && fission_emulator::arch::vector::is_known_vector_userop(&name))
                     && !ORDERING_USEROPS.contains(&name.as_str())
                 {
                     return Some(format!("userop:{name}"));

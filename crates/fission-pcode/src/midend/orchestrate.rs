@@ -67,10 +67,6 @@ pub(crate) fn render_mechanical_preview_with_context(
         .expect("a successful render records its mechanical print"))
 }
 
-pub fn test_refine_partitions(accesses: &[(i64, u32)]) -> Vec<(i64, u32)> {
-    super::builder::test_refine_partitions(accesses)
-}
-
 /// Typed result for one successful NIR/MLIL render.
 ///
 /// The legacy render functions still return only their primary code for API
@@ -100,6 +96,10 @@ pub struct NirDecompileOutput {
     /// The callees `code` calls with a declared, not recovered, prototype.
     pub declared_callees: std::collections::BTreeSet<String>,
     pub recovered_variables: Option<Vec<crate::render::RecoveredVariable>>,
+    /// The return type as the printed signature spells it, read from
+    /// `printed_hir`. `None` when the output was produced without the tree
+    /// (the out-of-process worker returns text only).
+    pub recovered_return_type: Option<String>,
     pub build_stats: Option<PreviewBuildStats>,
     pub hint_stats: Option<PreviewHintStats>,
 }
@@ -125,6 +125,10 @@ pub fn build_raw_hir(
     binary: Option<&LoadedBinary>,
     type_context: Option<&PreviewTypeContext>,
 ) -> Result<super::PreHirFunction, MlilPreviewError> {
+    let without_noops = super::cfg::without_callother_noops(pcode, options);
+    let pcode = without_noops.as_ref().unwrap_or(pcode);
+    let folded = super::cfg::fold_abi_proven_local_branches(pcode, binary, options);
+    let pcode = folded.as_ref().unwrap_or(pcode);
     let prepared = super::cfg::with_landing_pad_entry_definitions(pcode, binary, options);
     let (pcode, options) = match &prepared {
         Some((pcode, options)) => (pcode, options),
@@ -132,6 +136,9 @@ pub fn build_raw_hir(
     };
     let split = super::cfg::split_complex_instruction_local_cfg(pcode);
     let pcode = split.as_ref().unwrap_or(pcode);
+    let external_exits =
+        super::cfg::split_external_conditional_branches(pcode, binary, type_context);
+    let pcode = external_exits.as_ref().unwrap_or(pcode);
     super::builder::with_discarded_register_origins(|| {
         let mut builder = PreviewBuilder::new_with_binary(pcode, options, binary, type_context);
         // Only call arities and parameter types are read from this build.
@@ -259,6 +266,10 @@ fn render_mlil_preview_with_binary_and_context_output(
     if let Some(type_context) = type_context {
         effective_options.function_type_aliases = type_context.function_type_aliases.clone();
     }
+    let without_noops = super::cfg::without_callother_noops(pcode, &effective_options);
+    let pcode = without_noops.as_ref().unwrap_or(pcode);
+    let folded = super::cfg::fold_abi_proven_local_branches(pcode, binary, &effective_options);
+    let pcode = folded.as_ref().unwrap_or(pcode);
     let landing_pads =
         super::cfg::with_landing_pad_entry_definitions(pcode, binary, &effective_options);
     let (pcode, options) = match &landing_pads {
@@ -267,6 +278,9 @@ fn render_mlil_preview_with_binary_and_context_output(
     };
     let split = super::cfg::split_complex_instruction_local_cfg(pcode);
     let pcode = split.as_ref().unwrap_or(pcode);
+    let external_exits =
+        super::cfg::split_external_conditional_branches(pcode, binary, type_context);
+    let pcode = external_exits.as_ref().unwrap_or(pcode);
     let debug = RenderDebugFlags::from_env();
     let debug_log = |stage: &str| {
         if debug.preview_debug {
@@ -474,8 +488,8 @@ fn render_mlil_preview_with_binary_and_context_output(
     // An LSDA landing pad is entered from any call in its try range, an edge
     // no `goto` spells: the split adds it from every call to every pad label.
     {
-        let (register_names, callee_saved) =
-            register_web_split_names(builder.register_namer(), options);
+        let split_sets = register_web_split_names_cached(builder.register_namer(), options);
+        let (register_names, callee_saved) = &*split_sets;
         let landing_pads = builder.lsda_landing_pad_labels();
         let split = fission_midend_normalize::split_register_named_variable_webs(
             &mut hir,
@@ -700,6 +714,10 @@ fn render_mlil_preview_with_binary_and_context_output(
     // The types reported beside the code are spelled the way the code spells
     // them: a function's same-sized layouts that cannot share a definition
     // are named by the printed tree.
+    let recovered_return_type =
+        crate::render::with_printed_aggregate_names(&printed_hir, options, |names| {
+            crate::render::recovered_return_type(&printed_hir, names)
+        });
     let recovered_variables =
         crate::render::with_printed_aggregate_names(&printed_hir, options, |names| {
             let mut variables = crate::render::recovered_variables_with_instruction_addresses(
@@ -714,7 +732,7 @@ fn render_mlil_preview_with_binary_and_context_output(
     // default. A language this build cannot print is an error, not C.
     let (rendered, line_mappings) =
         crate::render::render_final_surface(&printed_hir, options, type_context, &definitions)
-            .map_err(|_| MlilPreviewError::UnsupportedPattern("output language not available"))?;
+            .map_err(crate::render::RenderSurfaceError::into_preview_error)?;
     #[cfg(test)]
     MECHANICAL_PRINT.with(|slot| {
         *slot.borrow_mut() = Some(
@@ -761,7 +779,7 @@ fn render_mlil_preview_with_binary_and_context_output(
             // A literal normalize re-spelled for its callee's character width
             // names the bytes its first spelling was read from.
             let mut literals = builder.string_literal_addresses.clone();
-            let mut printed_names = std::collections::HashSet::new();
+            let mut printed_names = crate::midend::HashSet::default();
             crate::render::for_each_expr_in_function(&printed_hir, &mut |expr| {
                 if let crate::midend::ir::HirExpr::AddressOfGlobal(name) = expr {
                     printed_names.insert(name.clone());
@@ -786,6 +804,7 @@ fn render_mlil_preview_with_binary_and_context_output(
         declared_callees: crate::render::printed_declared_callees(&printed_hir, options),
         printed_hir: Some(printed_hir),
         recovered_variables: Some(recovered_variables),
+        recovered_return_type: Some(recovered_return_type),
         build_stats: Some(build_stats),
         hint_stats,
     })
@@ -1008,14 +1027,14 @@ fn attach_definition_type_evidence(
 /// `<programcounter>`). A write to one of them is machine state, not a value
 /// of the source program, and renaming it to a temporary would let the
 /// scratch cleanup erase it from the output. The second set holds the
-/// calling convention's callee-saved registers (`.cspec` `<unaffected>`).
-/// A name belongs to a register when its storage overlaps the register's.
+/// Calling-convention register names and callee-saved subset cached across
+/// functions sharing the same register map and ABI control configuration.
 pub(crate) fn register_web_split_names(
     namer: &crate::midend::cspec::RegisterNamer,
     options: &MlilPreviewOptions,
 ) -> (
-    std::collections::HashSet<String>,
-    std::collections::HashSet<String>,
+    crate::midend::HashSet<String>,
+    crate::midend::HashSet<String>,
 ) {
     let Some(map) = namer.sla_map.as_deref() else {
         return Default::default();
@@ -1039,8 +1058,9 @@ pub(crate) fn register_web_split_names(
     .into_iter()
     .flatten()
     .collect();
-    let mut names = std::collections::HashSet::new();
-    let mut callee_saved = std::collections::HashSet::new();
+    let mut names = crate::midend::HashSet::default();
+    let mut callee_saved = crate::midend::HashSet::default();
+    names.reserve(map.len());
     for (&(offset, size), name) in map {
         if control
             .iter()
@@ -1058,4 +1078,72 @@ pub(crate) fn register_web_split_names(
         }
     }
     (names, callee_saved)
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct RegisterWebSplitKey {
+    sla_map_ptr: usize,
+    sla_map_len: usize,
+    pointer_size: u32,
+    stack_pointer_offset: Option<u64>,
+    return_target: Option<(u64, u32)>,
+    pspec_programcounter: Option<String>,
+    cspec_unaffected_offsets: Vec<u64>,
+}
+
+type RegisterWebSplitSets = (
+    crate::midend::HashSet<String>,
+    crate::midend::HashSet<String>,
+);
+
+struct RegisterWebSplitEntry {
+    weak_sla: std::sync::Weak<rustc_hash::FxHashMap<(u64, u32), String>>,
+    key: RegisterWebSplitKey,
+    sets: std::sync::Arc<RegisterWebSplitSets>,
+}
+
+fn register_web_split_names_cached(
+    namer: &crate::midend::cspec::RegisterNamer,
+    options: &MlilPreviewOptions,
+) -> std::sync::Arc<RegisterWebSplitSets> {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<RegisterWebSplitEntry>>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+
+    let Some(sla_arc) = namer.sla_map.as_ref() else {
+        return std::sync::Arc::new(Default::default());
+    };
+    let key = RegisterWebSplitKey {
+        sla_map_ptr: std::sync::Arc::as_ptr(sla_arc) as usize,
+        sla_map_len: sla_arc.len(),
+        pointer_size: namer.pointer_size,
+        stack_pointer_offset: namer.stack_pointer_offset,
+        return_target: namer.return_target,
+        pspec_programcounter: options.pspec_programcounter.clone(),
+        cspec_unaffected_offsets: options.cspec_unaffected_offsets.clone(),
+    };
+
+    if let Ok(guard) = CACHE.lock()
+        && let Some(entry) = guard
+            .iter()
+            .find(|entry| entry.key == key && entry.weak_sla.strong_count() > 0)
+    {
+        return std::sync::Arc::clone(&entry.sets);
+    }
+
+    let sets = std::sync::Arc::new(register_web_split_names(namer, options));
+    if let Ok(mut guard) = CACHE.lock() {
+        guard.retain(|entry| entry.weak_sla.strong_count() > 0);
+        if let Some(entry) = guard.iter().find(|entry| entry.key == key) {
+            return std::sync::Arc::clone(&entry.sets);
+        }
+        if guard.len() >= 8 {
+            guard.remove(0);
+        }
+        guard.push(RegisterWebSplitEntry {
+            weak_sla: std::sync::Arc::downgrade(sla_arc),
+            key,
+            sets: std::sync::Arc::clone(&sets),
+        });
+    }
+    sets
 }

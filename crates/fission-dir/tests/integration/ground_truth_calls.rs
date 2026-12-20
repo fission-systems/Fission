@@ -1,5 +1,5 @@
 //! Calls on both sides of a ground-truth check, on the fixture checked into
-//! this crate (`testdata/ground_truth_fixture.c`).
+//! this crate (`fixtures/ground_truth_fixture.c`).
 //!
 //! A stubbed call does what any callee may: it rewrites the image's writable
 //! data and the memory it was handed, and leaves anything in the registers
@@ -10,7 +10,7 @@
 use fission_dir::report::VerifyOutcome;
 use fission_dir::{
     CallStub, EmulatorHarness, Grounding, InitialState, RunPlan, StubbedEnd, call_sites,
-    check_ground_truth_with, decompile_one,
+    check_ground_truth_report, check_ground_truth_with, decompile_one,
 };
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
 use fission_midend_core::ir::{HirExpr, HirFunction, HirLValue, HirStmt};
@@ -20,7 +20,7 @@ use std::path::PathBuf;
 const RUNS: usize = 64;
 
 fn fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/ground_truth_fixture.elf")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/ground_truth_fixture.elf")
 }
 
 fn address_of(binary: &LoadedBinary, name: &str) -> u64 {
@@ -160,4 +160,53 @@ fn a_stubbed_call_overwrites_the_registers_a_call_kills() {
             "{name} after the call"
         );
     }
+}
+
+/// `_start` uses `call $+5` to leave an internal return address on the stack,
+/// then tail-jumps to `__libc_start_main`. The ground-truth call stub returns
+/// through that internal address and reaches the same tail jump a second time.
+/// The printed tree has the one tail call, so this run is unresolved call-stack
+/// behavior rather than a proof that the call is missing from the tree.
+#[test]
+fn internal_return_address_during_tail_call_is_not_a_divergence() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-emulator/fixtures/x64_static_printf_malloc.elf");
+    let binary = LoadedBinary::from_file(&path).expect("load static ELF fixture");
+    let address = address_of(&binary, "_start");
+    assert_eq!(address, 0x1002050);
+    let facts = FactStore::from_binary(&binary);
+    let func = FunctionInfo {
+        name: "_start".to_string(),
+        address,
+        ..Default::default()
+    };
+    let pair = decompile_one(&binary, &facts, &func).expect("decompile _start");
+    let grounding = Grounding::for_function(&binary, address, &pair);
+    let mut harness = EmulatorHarness::build(&path, Some(200_000)).expect("harness");
+    let report = check_ground_truth_report(
+        &mut harness,
+        address,
+        &pair.prehir,
+        &pair.hir,
+        &RunPlan {
+            runs: 8,
+            ..RunPlan::default()
+        },
+        &grounding,
+    );
+
+    assert!(
+        matches!(report.outcome, VerifyOutcome::Inconclusive { .. }),
+        "the return-address trampoline makes the tail-call count unknown; it must not be a false divergence or agreement: {report:?}"
+    );
+    assert!(
+        report.denominators.unknown_runs > 0,
+        "{:?}",
+        report.denominators
+    );
+    assert_eq!(
+        report.denominators.diverged_runs, 0,
+        "{:?}",
+        report.denominators
+    );
 }

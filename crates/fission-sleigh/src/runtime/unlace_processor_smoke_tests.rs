@@ -1,4 +1,4 @@
-//! Unlace's processor smoke rows (`testdata/unlace_processors/rows.json`,
+//! Unlace's processor smoke rows (`fixtures/unlace_processors/rows.json`,
 //! imported by `scripts/sleigh/gen_unlace_processor_smoke.py`), check (a):
 //! the function at each row's address decodes and lifts, and no instruction
 //! it reaches selects an `unimpl` constructor.
@@ -38,12 +38,41 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const ROWS_JSON: &str = include_str!("../../testdata/unlace_processors/rows.json");
+const ROWS_JSON: &str = include_str!("../../fixtures/unlace_processors/rows.json");
 const SHARDS: u64 = 8;
 const INSTRUCTION_LIMIT: usize = 4096;
 
+/// Emit structured row results for the CAQP runner when requested. The
+/// repository test still asserts as before; this side channel lets CAQP map
+/// one failing row to its own row, not to every row in the shard.
+fn write_caqp_row_results(check: &str, shard: Option<u64>, rows: &[(String, &str, String)]) {
+    let Some(dir) = std::env::var_os("FISSION_CAQP_ROW_RESULTS_DIR") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let shard_part = shard
+        .map(|value| format!("_shard_{value}"))
+        .unwrap_or_default();
+    let name = format!("{check}{shard_part}_{}.jsonl", std::process::id());
+    let mut out = String::new();
+    for (row_id, outcome, detail) in rows {
+        let record = serde_json::json!({
+            "check": check,
+            "row_id": row_id,
+            "outcome": outcome,
+            "detail": detail,
+        });
+        out.push_str(&serde_json::to_string(&record).expect("serialize CAQP row result"));
+        out.push('\n');
+    }
+    let _ = std::fs::write(dir.join(name), out);
+}
+
 fn testdata_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/unlace_processors")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/unlace_processors")
 }
 
 fn table() -> Value {
@@ -187,6 +216,26 @@ struct Lifted {
     trace_misses: usize,
 }
 
+/// Imported row coordinates are in default-space addressable units;
+/// runtime decode/lift and image slices use byte coordinates.
+fn row_byte_coordinates(
+    base: u64,
+    address: u64,
+    word_size: u64,
+    image_len: usize,
+) -> Result<(usize, u64)> {
+    let offset = address
+        .checked_sub(base)
+        .and_then(|rel| rel.checked_mul(word_size))
+        .and_then(|rel| usize::try_from(rel).ok())
+        .filter(|&off| off < image_len)
+        .ok_or_else(|| anyhow!("address 0x{address:x} is outside the image"))?;
+    let byte_address = address
+        .checked_mul(word_size)
+        .ok_or_else(|| anyhow!("address 0x{address:x} overflows byte coordinates"))?;
+    Ok((offset, byte_address))
+}
+
 /// Check (a) for one row: lift the function at `address` and look at every
 /// constructor its instructions select.
 fn check_row(
@@ -197,11 +246,12 @@ fn check_row(
     base: u64,
     address: u64,
 ) -> Result<Lifted> {
-    let offset = address
-        .checked_sub(base)
-        .and_then(|rel| usize::try_from(rel).ok())
-        .filter(|&off| off < image.len())
-        .ok_or_else(|| anyhow!("address 0x{address:x} is outside the image"))?;
+    let (offset, address) = row_byte_coordinates(
+        base,
+        address,
+        tracer.compiled().sla_default_space_word_size(),
+        image.len(),
+    )?;
     let lifted = frontend
         .lift_raw_pcode_function_with_decode_contract(
             &image[offset..],
@@ -227,7 +277,7 @@ fn check_row(
         let Some(off) = at
             .checked_sub(address)
             .and_then(|rel| usize::try_from(rel).ok())
-            .map(|rel| offset + rel)
+            .and_then(|rel| offset.checked_add(rel))
             .filter(|&off| off < image.len())
         else {
             continue;
@@ -284,6 +334,7 @@ fn run_shard(shard: u64) {
     let mut problems = Vec::new();
     let (mut passed, mut xfailed) = (0usize, 0usize);
     let mut sources = HashMap::new();
+    let mut row_results: Vec<(String, &str, String)> = Vec::new();
     for (entry, rows) in by_entry {
         let built = entry_spec(entry).and_then(|spec| {
             let frontend = smoke_frontend(&spec)?;
@@ -307,8 +358,8 @@ fn run_shard(shard: u64) {
             match (outcome, xfail) {
                 (Ok(lifted), None) => {
                     passed += 1;
-                    eprintln!(
-                        "pass  {id} [{entry}]: {} instructions{}",
+                    let detail = format!(
+                        "{} instructions{}",
                         lifted.instructions,
                         if lifted.trace_misses > 0 {
                             format!(", {} not traced", lifted.trace_misses)
@@ -316,18 +367,29 @@ fn run_shard(shard: u64) {
                             String::new()
                         }
                     );
+                    eprintln!("pass  {id} [{entry}]: {detail}");
+                    row_results.push((id.to_string(), "pass", detail));
                 }
                 (Err(err), Some(why)) => {
                     xfailed += 1;
-                    eprintln!("xfail {id} [{entry}]: {why} (now: {err:#})");
+                    let detail = format!("{why} (now: {err:#})");
+                    eprintln!("xfail {id} [{entry}]: {detail}");
+                    row_results.push((id.to_string(), "xfail", detail));
                 }
-                (Ok(_), Some(why)) => problems.push(format!(
-                    "{id} [{entry}]: passes now; drop its decode xfail ({why})"
-                )),
-                (Err(err), None) => problems.push(format!("{id} [{entry}]: {err:#}")),
+                (Ok(_), Some(why)) => {
+                    let detail = format!("passes now; drop its decode xfail ({why})");
+                    problems.push(format!("{id} [{entry}]: {detail}"));
+                    row_results.push((id.to_string(), "fail", detail));
+                }
+                (Err(err), None) => {
+                    let detail = format!("{err:#}");
+                    problems.push(format!("{id} [{entry}]: {detail}"));
+                    row_results.push((id.to_string(), "fail", detail));
+                }
             }
         }
     }
+    write_caqp_row_results("check_a", Some(shard), &row_results);
     eprintln!("shard {shard}: {passed} passed, {xfailed} xfail");
     assert!(
         problems.is_empty(),
@@ -419,4 +481,60 @@ fn an_unimpl_constructor_fails_check_a_and_ret_alone_passes() {
         format!("{err:#}").contains("unimpl constructor (AARCH64instructions.sinc:"),
         "{err:#}"
     );
+}
+
+#[test]
+fn word_addressed_nova_row_starts_at_add_not_padding() {
+    let table = table();
+    let row = table["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "nova_operate_add")
+        .expect("Nova row");
+    let image = row_image(&table, row);
+    let base = parse_hex_u64(str_field(row, "base"));
+    let address = parse_hex_u64(str_field(row, "address"));
+    let spec = entry_spec(str_field(row, "entry")).expect("Nova entry");
+    let frontend = smoke_frontend(&spec).expect("frontend");
+    let tracer = ConstructorTracer::new(&frontend).expect("tracer");
+    let word_size = tracer.compiled().sla_default_space_word_size();
+    assert_eq!(word_size, 2);
+    let (offset, byte_address) =
+        row_byte_coordinates(base, address, word_size, image.len()).unwrap();
+    assert_eq!(offset, 0x20);
+    assert_eq!(&image[offset..offset + 2], &[0xa6, 0x00]);
+    let decoded = frontend
+        .decode_window(&image[offset..], byte_address, 1)
+        .expect("decode add");
+    assert!(
+        decoded[0]
+            .instruction_text()
+            .to_ascii_lowercase()
+            .starts_with("add"),
+        "{:?}",
+        decoded[0].instruction_text()
+    );
+    let lifted = check_row(
+        &frontend,
+        &tracer,
+        &mut HashMap::new(),
+        &image,
+        base,
+        address,
+    )
+    .expect("Nova add row");
+    assert!(
+        lifted.instructions >= 2,
+        "must lift the named function, not padding"
+    );
+}
+
+#[test]
+fn row_byte_coordinates_reject_out_of_range_and_overflow() {
+    assert_eq!(row_byte_coordinates(0x10, 0x12, 2, 5).unwrap(), (4, 0x24));
+    assert_eq!(row_byte_coordinates(0x10, 0x12, 1, 5).unwrap(), (2, 0x12));
+    assert!(row_byte_coordinates(0x10, 0x12, 2, 4).is_err());
+    assert!(row_byte_coordinates(0x12, 0x10, 2, 5).is_err());
+    assert!(row_byte_coordinates(u64::MAX, u64::MAX, 2, 5).is_err());
 }

@@ -6,7 +6,7 @@
 //! registers were drawn full width, but the machine's high half was cut away
 //! before anyone looked at it.
 //!
-//! The fixture is `testdata/return_width_fixture.c` (x86-64 and AArch64,
+//! The fixture is `fixtures/return_width_fixture.c` (x86-64 and AArch64,
 //! clang 18.1.3). `wide_pass` returns its 64-bit argument on one path; the
 //! wrong trees here are the correct decompilation with the signature narrowed
 //! the way a lost-width decompiler prints it. `narrow_sum` is a genuine
@@ -45,7 +45,7 @@ pub(crate) fn check_runs(
     edit: impl FnOnce(&mut PreHirHirPair),
 ) -> GroundTruthReport {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     let binary = LoadedBinary::from_file(&path).expect("load fixture");
     let inner = binary.inner();
@@ -109,14 +109,32 @@ fn a_wrongly_narrowed_pass_through_is_not_equivalent() {
     }
 }
 
-/// The same function decompiled correctly: 64 bits in, 64 bits out. (The
-/// x86-64 decompilation of this fixture narrows the return to `uint`, which is
-/// the defect this check now reports as unresolved.)
+/// The same function decompiled correctly: 64 bits in, 64 bits out. The
+/// x86-64 decompilation used to narrow the return to `uint`: the join
+/// register's first write was 32 bits and its `cmov` write passes the 64-bit
+/// argument through (#2076). The machine returns all of it, so the tree as
+/// recovered, untouched, must agree on every run.
 #[test]
 fn the_correct_wide_pass_through_is_equivalent() {
-    match check("return_width_a64_o2.elf", "wide_pass", |_| {}).outcome {
-        VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS),
-        other => panic!("expected agreement, got {other:?}"),
+    for fixture in FIXTURES {
+        match check(fixture, "wide_pass", |_| {}).outcome {
+            VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS, "{fixture}"),
+            other => panic!("{fixture}: expected agreement, got {other:?}"),
+        }
+    }
+}
+
+/// `either` returns `_Bool` from two paths: `mov al, 1` on one and
+/// `setl al; and al, cl` on the other, so the machine defines the low byte
+/// alone. The tree used to print `int`, which claims the other three bytes
+/// (#2073); every value it returns is a truth value, so it is a `bool`.
+#[test]
+fn a_bool_returned_on_two_paths_is_not_printed_as_int() {
+    let fixture = "return_width_x64_o2.elf";
+    let report = check(fixture, "either", |_| {});
+    match &report.outcome {
+        VerifyOutcome::Equivalent { checked } => assert_eq!(*checked, RUNS),
+        other => panic!("{fixture}: expected agreement, got {other:?}"),
     }
 }
 

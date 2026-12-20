@@ -783,7 +783,10 @@ pub fn wait_pid(pid: u32, options: i32) -> Result<Option<i32>, i32> {
     // SAFETY: `status` is a valid out-pointer.
     let result = unsafe { waitpid(pid as i32, &mut status, options) };
     match result {
-        -1 => Err(unsafe { *libc_errno() }),
+        -1 => {
+            // SAFETY: __error returns a valid pointer to this thread's errno.
+            Err(unsafe { *libc_errno() })
+        }
         0 => Ok(None),
         _ => Ok(Some(status)),
     }
@@ -791,9 +794,9 @@ pub fn wait_pid(pid: u32, options: i32) -> Result<Option<i32>, i32> {
 
 /// Poll for a ptrace stop while leaving terminal status for the process owner.
 pub fn poll_stop(pid: u32) -> Result<Option<WaitOutcome>, i32> {
-    // SAFETY: waitid writes a siginfo_t for this PID. With WNOHANG the zeroed
-    // value has no event if the child has neither stopped nor exited.
+    // SAFETY: siginfo_t has an all-zero representation for an empty event.
     let mut status: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: status is a writable, aligned siginfo_t for the duration of the call.
     let result = unsafe {
         libc::waitid(
             libc::P_PID,
@@ -803,8 +806,10 @@ pub fn poll_stop(pid: u32) -> Result<Option<WaitOutcome>, i32> {
         )
     };
     if result < 0 {
+        // SAFETY: __error returns a valid pointer to this thread's errno.
         return Err(unsafe { *libc_errno() });
     }
+    // SAFETY: waitid succeeded; the zero-initialized status also covers no event.
     if unsafe { status.si_pid() } == 0 {
         return Ok(None);
     }
@@ -812,8 +817,12 @@ pub fn poll_stop(pid: u32) -> Result<Option<WaitOutcome>, i32> {
         libc::CLD_TRAPPED | libc::CLD_STOPPED => {
             wait_pid(pid, WNOHANG | WUNTRACED).map(|status| status.map(decode_wait_status))
         }
-        libc::CLD_EXITED => Ok(Some(WaitOutcome::Exited(unsafe { status.si_status() }))),
+        libc::CLD_EXITED => {
+            // SAFETY: CLD_EXITED identifies a child event with an exit status.
+            Ok(Some(WaitOutcome::Exited(unsafe { status.si_status() })))
+        }
         libc::CLD_KILLED | libc::CLD_DUMPED => {
+            // SAFETY: these child events carry the terminating signal in si_status.
             Ok(Some(WaitOutcome::Signaled(unsafe { status.si_status() })))
         }
         _ => Ok(None),

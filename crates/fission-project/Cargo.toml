@@ -1,6 +1,6 @@
 [package]
 name = "fission-project"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "What an analyst decided about a binary, kept between runs"
@@ -18,3 +18,10 @@ thiserror = "2.0"
 
 [dev-dependencies]
 fission-util = { path = "../fission-util" }
+
+[[bench]]
+name = "throughput"
+harness = false
+
+[lints]
+workspace = true

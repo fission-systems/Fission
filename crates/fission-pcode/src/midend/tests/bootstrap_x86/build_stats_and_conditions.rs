@@ -6,7 +6,7 @@ use super::*;
 fn preview_build_stats_records_structuring_duration() {
     let cond = uniq(0x361, 1);
     let direct_target = Varnode {
-        space_id: 1,
+        space_id: 0,
         offset: 0x5020,
         size: 4,
         is_constant: false,

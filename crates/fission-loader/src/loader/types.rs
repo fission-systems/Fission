@@ -187,7 +187,7 @@ pub struct InferredTypeInfo {
     pub kind: String,
     /// Which analysis recovered it: `cpp_rtti`, `dwarf`, `pdb`, `go`,
     /// `rust_vtable`, `objc`, `swift`, `pe_header`, `elf_header`,
-    /// `te_header`, or `user_sidecar`. Two analyses can name the same kind
+    /// `te_header`, `mz_header`, or `user_sidecar`. Two analyses can name the same kind
     /// (`Struct` from Go and from Swift), so the kind alone cannot say how
     /// far to trust a type.
     pub source: String,
@@ -197,6 +197,54 @@ pub struct InferredTypeInfo {
     pub size: u32,
     /// Associated metadata address (if any)
     pub metadata_address: u64,
+    /// Virtual-function tables recovered for this type (C++ RTTI only; empty
+    /// for every other source). One entry per vtable that points at the
+    /// type's Complete Object Locator, so a class with several bases can own
+    /// several.
+    pub vtables: Vec<InferredVtable>,
+    /// Direct and indirect base classes in the order the compiler listed
+    /// them (C++ RTTI only). The class itself is not included.
+    pub bases: Vec<InferredBase>,
+}
+
+/// One virtual-function table recovered from MSVC RTTI.
+#[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
+pub struct InferredVtable {
+    /// Address of slot 0 (the word after the COL pointer), not of the COL
+    /// pointer itself.
+    pub address: u64,
+    /// `this` displacement of the sub-object this vtable serves, from the
+    /// COL's `offset` field. 0 for the primary vtable.
+    pub offset: u32,
+    /// Address of the Complete Object Locator that names this vtable.
+    pub col_address: u64,
+    /// Slot targets in order, up to the first word that is not a pointer into
+    /// an executable section. Never contains a null.
+    pub entries: Vec<u64>,
+}
+
+/// One base class named by a class hierarchy descriptor.
+#[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
+pub struct InferredBase {
+    /// Demangled class name, or the raw type-descriptor name when it does not
+    /// demangle.
+    pub name: String,
+    /// Address of the base's `std::type_info` type descriptor (`??_R0`).
+    pub type_descriptor: u64,
+    /// Offset of the base sub-object inside the derived object (`mdisp`).
+    pub member_displacement: i32,
+    /// Offset of the vbtable pointer for a virtual base, or -1 (`pdisp`).
+    pub vbtable_displacement: i32,
+    /// Offset inside the vbtable for a virtual base (`vdisp`).
+    pub vbtable_offset: i32,
+    /// Number of bases this base itself contributes to the array.
+    pub num_contained_bases: u32,
+    /// `BCD_*` attribute word of the base class descriptor.
+    pub attributes: u32,
+    /// True when the class derives from this base directly. The hierarchy
+    /// array is flattened, so an indirect base appears in it too; the
+    /// directs are the ones left after skipping each base's contained bases.
+    pub direct: bool,
 }
 
 // ============================================================================
@@ -363,6 +411,119 @@ pub struct LoaderSymbolInfo {
     pub origin: String,
 }
 
+/// The index space a constant-pool token is looked up in. A class file has
+/// one pool; a DEX file has one table per kind of item, so the same number
+/// means a different thing in each (`string_ids[3]` is not `method_ids[3]`).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Archive,
+    Deserialize,
+    Serialize,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PoolSpace {
+    /// The `constant_pool` of a Java class file.
+    ClassFilePool,
+    DexStrings,
+    DexTypes,
+    DexFields,
+    DexMethods,
+}
+
+/// What a constant-pool entry is. The names are the format's own; no mapping
+/// to a SLEIGH `cpool` tag is made here (that table belongs to the language).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Archive,
+    Deserialize,
+    Serialize,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PoolKind {
+    /// `CONSTANT_Class`, or a DEX `type_ids` item.
+    Class,
+    /// `CONSTANT_Fieldref`, or a DEX `field_ids` item.
+    Field,
+    /// `CONSTANT_Methodref`, or a DEX `method_ids` item.
+    Method,
+    /// `CONSTANT_InterfaceMethodref`.
+    InterfaceMethod,
+    /// `CONSTANT_String`, or a DEX `string_ids` item.
+    String,
+    Integer,
+    Long,
+    Float,
+    Double,
+    MethodHandle,
+    MethodType,
+    /// `CONSTANT_Dynamic`.
+    Dynamic,
+    /// `CONSTANT_InvokeDynamic`.
+    InvokeDynamic,
+}
+
+/// A literal a pool entry holds. Floating-point values are kept as their bit
+/// patterns so a NaN payload survives and the type stays `Eq`.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Archive,
+    Deserialize,
+    Serialize,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PoolConstant {
+    Int(i32),
+    Long(i64),
+    Float(u32),
+    Double(u64),
+    /// The full text; the display form in `relocation_symbols` truncates.
+    String(String),
+}
+
+/// One constant-pool entry that an instruction refers to, as the file stores
+/// it: the typed counterpart of the text in `relocation_symbols`.
+///
+/// Names and descriptors are the raw strings of the file (`java/io/PrintStream`,
+/// `(Ljava/lang/String;)V`, `Ljava/lang/String;`), not the dotted display
+/// form, so a record can be compared with `javap -v` / `dexdump` unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
+pub struct PoolRecord {
+    pub space: PoolSpace,
+    /// The index an instruction carries (`ldc #5`, `invoke-static meth@12`).
+    pub token: u32,
+    pub kind: PoolKind,
+    /// Declaring class (member kinds only).
+    pub owner: Option<String>,
+    /// Member name, or a class name / descriptor for `Class`.
+    pub name: Option<String>,
+    /// Member descriptor: field type, or method `(params)return`.
+    pub descriptor: Option<String>,
+    pub value: Option<PoolConstant>,
+}
+
 #[derive(Debug, Clone, Archive, Deserialize, Serialize)]
 pub struct PdbDebugInfo {
     pub path_hint: Option<String>,
@@ -446,6 +607,9 @@ pub struct LoadedBinaryInner {
     pub user_watchpoints: Vec<UserWatchpoint>,
     /// Relocation use-site mapping (instruction/data address -> referenced symbol name).
     pub relocation_symbols: std::collections::HashMap<u64, String>,
+    /// Constant-pool entries (class file, DEX) that instructions refer to,
+    /// ordered by `(space, token)`. Empty for every other format.
+    pub pool_records: Vec<PoolRecord>,
     /// Index of functions by address for O(1) lookup
     pub function_addr_index: std::collections::HashMap<u64, usize>,
     /// Index of functions by name for O(1) lookup
@@ -749,6 +913,7 @@ pub struct LoadedBinaryBuilder {
     global_symbol_sizes: std::collections::HashMap<u64, u64>,
     loader_symbols: Vec<LoaderSymbolInfo>,
     relocation_symbols: std::collections::HashMap<u64, String>,
+    pool_records: Vec<PoolRecord>,
     pdb_debug_info: Option<PdbDebugInfo>,
     relocations: Vec<RelocationEntry>,
     rich_header_records: Option<Vec<RichHeaderRecord>>,

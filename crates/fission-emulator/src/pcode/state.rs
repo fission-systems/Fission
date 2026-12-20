@@ -26,6 +26,29 @@ pub enum MemoryPage {
 }
 
 impl MemoryPage {
+    fn exact_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Concrete(a), Self::Concrete(b)) => {
+                Arc::ptr_eq(a, b) || a.as_slice() == b.as_slice()
+            }
+            (
+                Self::Symbolic {
+                    concrete: ac,
+                    shadow: ash,
+                },
+                Self::Symbolic {
+                    concrete: bc,
+                    shadow: bsh,
+                },
+            ) => {
+                (Arc::ptr_eq(ac, bc) || ac.as_slice() == bc.as_slice())
+                    && (Arc::ptr_eq(ash, bsh) || ash.as_slice() == bsh.as_slice())
+            }
+            (Self::ArrayTheory { array_id: a }, Self::ArrayTheory { array_id: b }) => a == b,
+            _ => false,
+        }
+    }
+
     pub fn new_concrete(page_size: usize) -> Self {
         Self::Concrete(Arc::new(vec![0; page_size]))
     }
@@ -53,6 +76,22 @@ pub struct AddressSpace {
 }
 
 impl AddressSpace {
+    fn exact_eq(&self, other: &Self) -> bool {
+        if self.name != other.name
+            || self.page_size != other.page_size
+            || self.theory_array_id != other.theory_array_id
+            || self.pages.len() != other.pages.len()
+        {
+            return false;
+        }
+        self.pages.iter().all(|(key, page)| {
+            other
+                .pages
+                .get(key)
+                .is_some_and(|other_page| page.exact_eq(other_page))
+        })
+    }
+
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -253,6 +292,19 @@ const UNIQUE_PAGE: usize = 0x1000;
 pub const UNIQUE_FILE_LIMIT: u64 = 1 << 21;
 
 impl UniqueFile {
+    fn exact_eq(&self, other: &Self) -> bool {
+        self.pages.len() == other.pages.len()
+            && self
+                .pages
+                .iter()
+                .zip(&other.pages)
+                .all(|(a, b)| match (a, b) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => a.as_ref() == b.as_ref(),
+                    _ => false,
+                })
+    }
+
     /// Whether `[addr, addr + len)` lies in the table's range.
     #[inline]
     fn covers(addr: u64, len: usize) -> bool {
@@ -588,6 +640,59 @@ pub struct MachineState {
 /// not visible in the backing store until the block exited.
 pub const HOST_REG_FILE_SIZE: usize = 0x8000;
 
+impl MachineState {
+    /// Full guest-visible equality of two machine states.
+    ///
+    /// Compares all address-space pages (concrete bytes and per-byte shadows),
+    /// the guest page map, register mirror, unique temporaries, and execution
+    /// flags. Analysis hooks and TLB caches are not part of guest state; a
+    /// non-empty hook list makes the states incomparable (returns `false`).
+    pub fn exact_eq(&self, other: &Self) -> bool {
+        if !self.hooks.is_empty() || !other.hooks.is_empty() {
+            return false;
+        }
+        if self.spaces.len() != other.spaces.len() {
+            return false;
+        }
+        if !self.spaces.iter().all(|(key, space)| {
+            other
+                .spaces
+                .get(key)
+                .is_some_and(|other_space| space.exact_eq(other_space))
+        }) {
+            return false;
+        }
+        let lazy_equal = match (&self.lazy_memory, &other.lazy_memory) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        lazy_equal
+            && self.page_map.mappings() == other.page_map.mappings()
+            && self.page_map.mmap_hint == other.page_map.mmap_hint
+            && self.page_map.brk == other.page_map.brk
+            && self.page_map.brk_base == other.page_map.brk_base
+            && self.page_map.is_64bit == other.page_map.is_64bit
+            && self.spaces_layout.const_space == other.spaces_layout.const_space
+            && self.spaces_layout.unique == other.spaces_layout.unique
+            && self.spaces_layout.register == other.spaces_layout.register
+            && self.spaces_layout.ram == other.spaces_layout.ram
+            && self.spaces_layout.big_endian == other.spaces_layout.big_endian
+            && self.spaces_layout.by_name == other.spaces_layout.by_name
+            && self.enforce_page_faults == other.enforce_page_faults
+            && self.tracing_memory == other.tracing_memory
+            && self.trace_mem_reads == other.trace_mem_reads
+            && self.trace_mem_writes == other.trace_mem_writes
+            && self.trace_shadow_writes == other.trace_shadow_writes
+            && self.reg_cache_hits == other.reg_cache_hits
+            && self.reg_cache_misses == other.reg_cache_misses
+            && self.host_reg_file.as_ref() == other.host_reg_file.as_ref()
+            && self.unique_file.exact_eq(&other.unique_file)
+            && self.register_shadowed == other.register_shadowed
+            && self.unique_shadowed == other.unique_shadowed
+    }
+}
+
 impl fission_solver::solver::MemoryOracle for MachineState {
     fn read_concrete(&self, space_id: u64, addr: u64) -> Option<u8> {
         self.read_space_readonly(space_id, addr, 1)
@@ -742,11 +847,9 @@ impl MachineState {
     }
 
     pub fn set_theory_array_id(&mut self, space_id: u64, id: u32) {
-        if !self.spaces.contains_key(&space_id) {
-            self.spaces
-                .insert(space_id, AddressSpace::new(format!("space_{}", space_id)));
-        }
-        let space = self.spaces.get_mut(&space_id).unwrap();
+        let space = self
+            .spaces
+            .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")));
         space.theory_array_id = Some(id);
     }
 
@@ -971,6 +1074,17 @@ impl MachineState {
         }
     }
 
+    /// Store `data` in RAM as the loader or the emulator itself does, not as
+    /// the guest's program does: image and relocation writes, process setup
+    /// (auxv, PEB/TEB, CRT globals, stack guards), lazy GOT binding, the
+    /// emulator's own scratch. Watchpoints and memory observers do not see
+    /// it. A write a stub or syscall makes on the guest's behalf goes through
+    /// `Emulator::hle_write` instead, which they do see.
+    pub fn write_ram_unwatched(&mut self, addr: u64, data: &[u8]) -> Result<()> {
+        let ram = self.spaces_layout.ram;
+        self.write_space(ram, addr, data)
+    }
+
     /// Store `data` in RAM the way a kernel fills a page it is handing out --
     /// a file's bytes behind a new mapping -- which no page protection
     /// applies to: a read-only mapping of a file holds the file. Otherwise a
@@ -1052,6 +1166,36 @@ impl MachineState {
     /// Write concrete bytes into `space_id`. A concrete write clears the
     /// shadow of the bytes it overwrites.
     pub fn write_space(&mut self, space_id: u64, addr: u64, data: &[u8]) -> Result<()> {
+        self.write_space_impl(space_id, addr, data, true)
+    }
+
+    /// Write concrete bytes without clearing or changing the per-byte shadow.
+    ///
+    /// Used by concolic replay to install solver-model input values while
+    /// keeping the symbolic variables attached to those bytes.
+    pub fn write_space_preserving_shadow(
+        &mut self,
+        space_id: u64,
+        addr: u64,
+        data: &[u8],
+    ) -> Result<()> {
+        self.write_space_impl(space_id, addr, data, false)
+    }
+
+    /// Restore the concrete component of a TTD snapshot. Shadow changes are
+    /// restored separately from their ordered deltas, and the restore itself
+    /// must not append to the guest's trace.
+    pub(crate) fn restore_space(&mut self, space_id: u64, addr: u64, data: &[u8]) -> Result<()> {
+        self.write_space_impl(space_id, addr, data, false)
+    }
+
+    fn write_space_impl(
+        &mut self,
+        space_id: u64,
+        addr: u64,
+        data: &[u8],
+        guest_write: bool,
+    ) -> Result<()> {
         if space_id == 0 {
             bail!("Attempted to write to const space");
         }
@@ -1063,7 +1207,7 @@ impl MachineState {
             crate::pcode::page_map::AccessKind::Write,
         )?;
 
-        if self.tracing_memory && space_id == self.spaces_layout.ram {
+        if guest_write && self.tracing_memory && space_id == self.spaces_layout.ram {
             // Read the old value before overwriting so TTD can reconstruct undo deltas.
             let old = if let Some(space) = self.spaces.get(&space_id) {
                 space
@@ -1091,14 +1235,43 @@ impl MachineState {
             self.unique_file.write(addr, data);
             return Ok(());
         }
-        // One lookup: every register and temporary write comes through here. `write` also clears the shadow
-        // of the bytes it writes. (A per-byte `clear_shadow` loop used to
-        // follow it, to trace the shadow it removed; it ran after `write` had
-        // already cleared it, so it never found any and only cost a page
-        // lookup per byte.)
-        self.spaces
-            .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")))
-            .write(addr, data)?;
+        // Record the shadow that this concrete write will remove, *before*
+        // it removes it. Only visit symbolic pages; ordinary untainted stores
+        // and writes outside TTD recording do not pay a per-byte trace cost.
+        if guest_write
+            && self.tracing_memory
+            && (space_id == self.spaces_layout.ram || is_reg)
+            && let Some(space) = self.spaces.get(&space_id)
+        {
+            let ps = space.page_size as usize;
+            let mut done = 0;
+            while done < data.len() {
+                let current = addr.wrapping_add(done as u64);
+                let offset = (current & (space.page_size - 1)) as usize;
+                let take = (data.len() - done).min(ps - offset);
+                if let Some(MemoryPage::Symbolic { shadow, .. }) = space.get_page(current) {
+                    for (i, old) in shadow[offset..offset + take].iter().enumerate() {
+                        if let Some(node) = *old {
+                            self.trace_shadow_writes.push((
+                                space_id,
+                                current.wrapping_add(i as u64),
+                                Some(node),
+                                None,
+                            ));
+                        }
+                    }
+                }
+                done += take;
+            }
+        }
+        let space = self
+            .spaces
+            .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")));
+        if guest_write {
+            space.write(addr, data)?;
+        } else {
+            space.write_concrete_only(addr, data)?;
+        }
 
         // The host register file *is* register space, so keeping it current is
         // the whole of the bookkeeping -- there is no cache in front of it to
@@ -1127,11 +1300,9 @@ impl MachineState {
                 let _ = space.write(at, &bytes[..]);
             }
         }
-        if !self.spaces.contains_key(&space_id) {
-            self.spaces
-                .insert(space_id, AddressSpace::new(format!("space_{}", space_id)));
-        }
-        let space = self.spaces.get_mut(&space_id).unwrap();
+        let space = self
+            .spaces
+            .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")));
         let old_node = space.set_shadow(addr, node);
         if self.tracing_memory {
             self.trace_shadow_writes
@@ -1312,6 +1483,33 @@ mod tests {
         );
         assert!(slow.ram_tlb.entries.iter().all(|e| e.generation == 0));
         let _ = AccessKind::Read;
+    }
+
+    #[test]
+    fn concrete_write_traces_shadow_clears_across_pages() {
+        let mut state = mapped_state();
+        let ram = state.ram_space();
+        let at = 0x10_0fff;
+        state.set_shadow_memory(ram, at, 7);
+        state.set_shadow_memory(ram, at + 2, 9);
+        state.set_shadow_memory(ram, at + 3, 11);
+        state.tracing_memory = true;
+        state.write_space(ram, at, b"abc").unwrap();
+        assert_eq!(
+            state.trace_shadow_writes,
+            [(ram, at, Some(7), None), (ram, at + 2, Some(9), None)]
+        );
+        assert_eq!(state.get_shadow_memory(ram, at), None);
+        assert_eq!(state.get_shadow_memory(ram, at + 2), None);
+        assert_eq!(state.get_shadow_memory(ram, at + 3), Some(11));
+
+        state.set_shadow_memory(ram, at, 7);
+        let shadow_trace_len = state.trace_shadow_writes.len();
+        let memory_trace_len = state.trace_mem_writes.len();
+        state.restore_space(ram, at, b"x").unwrap();
+        assert_eq!(state.get_shadow_memory(ram, at), Some(7));
+        assert_eq!(state.trace_shadow_writes.len(), shadow_trace_len);
+        assert_eq!(state.trace_mem_writes.len(), memory_trace_len);
     }
 
     /// A read the guest sized is refused before a buffer of that size exists:

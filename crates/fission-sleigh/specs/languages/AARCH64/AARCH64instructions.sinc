@@ -1961,6 +1961,7 @@ Rm_fpz64: "#0.0" is Rm { tmp:8 = int2float(0:8); export tmp; }
 
 Rd_VPR128.16B: vRd_VPR128^".16B" is Rd_VPR128 & vRd_VPR128 { export Rd_VPR128; }
 Rd_VPR128.8H: vRd_VPR128^".8H" is Rd_VPR128 & vRd_VPR128 { export Rd_VPR128; }
+Rd_VPR128.4H: vRd_VPR128^".4H" is Rd_VPR128 & vRd_VPR128 { export Rd_VPR128; }
 Rd_VPR128.4S: vRd_VPR128^".4S" is Rd_VPR128 & vRd_VPR128 { export Rd_VPR128; }
 Rd_VPR128.2S: vRd_VPR128^".2S" is Rd_VPR128 & vRd_VPR128 { export Rd_VPR128; }
 Rd_VPR128.2D: vRd_VPR128^".2D" is Rd_VPR128 & vRd_VPR128 { export Rd_VPR128; }
@@ -3269,6 +3270,10 @@ PACIXSP_BTITARGETS: is ShowBTI=0 { }
 
 define pcodeop SIMD_PIECE;
 
+define pcodeop NEON_bfcvt;
+define pcodeop NEON_bfcvtn;
+define pcodeop NEON_fcvtxn;
+define pcodeop NEON_fjcvtzs;
 define pcodeop NEON_aesd;
 define pcodeop NEON_aese;
 define pcodeop NEON_aesimc;
@@ -3303,6 +3308,8 @@ define pcodeop NEON_fminnmv;
 define pcodeop NEON_fminp;
 define pcodeop NEON_fminv;
 define pcodeop NEON_fmov;
+define pcodeop NEON_fpmuladd;
+define pcodeop NEON_fpmulsub;
 define pcodeop NEON_fmulx;
 define pcodeop NEON_fnmadd;
 define pcodeop NEON_fnmsub;
@@ -3896,11 +3903,11 @@ macro set_NZCV(value, condMask)
     setNG:1 = (condMask & 0x8) == 0x8;
 	NG = ((setNG==0) * NG) | ((setNG==1) * (((value >> 3) & 1) ==1));
 	setZR:1 = (condMask & 0x4) == 0x4;
-	ZR = ((setZR==0) * NG) | ((setZR==1) * (((value >> 2) & 1) ==1));
+	ZR = ((setZR==0) * ZR) | ((setZR==1) * (((value >> 2) & 1) ==1));
 	setCY:1 = (condMask & 0x2) == 0x2;
-	CY = ((setCY==0) * NG) | ((setCY==1) * (((value >> 1) & 1) == 1));
+	CY = ((setCY==0) * CY) | ((setCY==1) * (((value >> 1) & 1) == 1));
 	setOV:1 = (condMask & 0x1) == 0x1;
-	OV = ((setOV==0) * NG) | ((setOV==1) * (((value >> 0) & 1) == 1));
+	OV = ((setOV==0) * OV) | ((setOV==1) * (((value >> 0) & 1) == 1));
 }
 
 # Macro to access simd lanes

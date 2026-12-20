@@ -85,8 +85,7 @@ pub fn stdio_common_vsprintf(emu: &mut Emulator, globals: &CrtGlobals) -> Result
         let keep = (count as usize - 1).min(text.len());
         let mut bytes = text.as_bytes()[..keep].to_vec();
         bytes.push(0);
-        let space = emu.state.ram_space();
-        emu.state.write_space(space, buffer, &bytes)?;
+        emu.hle_write(buffer, &bytes)?;
     }
     emu.write_return_val(text.len() as u64)
 }
@@ -264,7 +263,6 @@ fn scan(emu: &mut Emulator, text: &str, fmt: &str, arglist: u64, is_64bit: bool)
         if destination == 0 {
             break;
         }
-        let space = emu.state.ram_space();
         match (value, text_value) {
             (Some(word), _) if matches!(conversion, b'f' | b'e' | b'g') => {
                 // `%f` stores a `float`; `%lf` and `%Lf` a `double` (MSVC's
@@ -272,23 +270,20 @@ fn scan(emu: &mut Emulator, text: &str, fmt: &str, arglist: u64, is_64bit: bool)
                 // overwrote the variable after it.
                 let value = f64::from_bits(word);
                 if modifier.is_empty() {
-                    emu.state
-                        .write_space(space, destination, &(value as f32).to_le_bytes())?;
+                    emu.hle_write(destination, &(value as f32).to_le_bytes())?;
                 } else {
-                    emu.state
-                        .write_space(space, destination, &word.to_le_bytes())?;
+                    emu.hle_write(destination, &word.to_le_bytes())?;
                 }
             }
             (Some(word), _) => {
                 let size = integer_width(modifier, step as usize);
-                emu.state
-                    .write_space(space, destination, &word.to_le_bytes()[..size])?;
+                emu.hle_write(destination, &word.to_le_bytes()[..size])?;
             }
             (_, Some(mut bytes)) => {
                 if conversion == b's' {
                     bytes.push(0);
                 }
-                emu.state.write_space(space, destination, &bytes)?;
+                emu.hle_write(destination, &bytes)?;
             }
             _ => {}
         }
@@ -373,8 +368,7 @@ pub fn read(emu: &mut Emulator, globals: &CrtGlobals) -> Result<()> {
 
     let bytes = emu.guest_stdin(count.min(0x10_0000));
     if !bytes.is_empty() && buffer != 0 {
-        let space = emu.state.ram_space();
-        emu.state.write_space(space, buffer, &bytes)?;
+        emu.hle_write(buffer, &bytes)?;
     }
     let _ = fd;
     emu.write_return_val(bytes.len() as u64)
@@ -444,8 +438,7 @@ fn write_stat(
         bytes[at..at + 8].copy_from_slice(&FIXED_EPOCH_SECONDS.to_le_bytes());
     }
     let length = if wide_size { 56 } else { 48 };
-    let space = emu.state.ram_space();
-    emu.state.write_space(space, buffer, &bytes[..length])?;
+    emu.hle_write(buffer, &bytes[..length])?;
     Ok(())
 }
 
@@ -462,8 +455,7 @@ pub fn stat64(emu: &mut Emulator, globals: &CrtGlobals, wide_size: bool) -> Resu
         emu.vfs
             .host_aliases
             .get(&path)
-            .and_then(|host| std::fs::metadata(host).ok())
-            .map(|meta| meta.len())
+            .and_then(|host| emu.vfs.host_file_len(host))
     };
     match size {
         Some(size) => {
@@ -509,9 +501,7 @@ pub fn errno_pointer(emu: &mut Emulator, globals: &CrtGlobals) -> Result<()> {
 }
 
 fn set_errno(emu: &mut Emulator, globals: &CrtGlobals, value: u32) -> Result<()> {
-    let space = emu.state.ram_space();
-    emu.state
-        .write_space(space, globals.errno, &value.to_le_bytes())?;
+    emu.hle_write(globals.errno, &value.to_le_bytes())?;
     Ok(())
 }
 
@@ -686,8 +676,7 @@ pub fn fread(emu: &mut Emulator, globals: &CrtGlobals) -> Result<()> {
         emu.vfs.read(fd, wanted).unwrap_or_default()
     };
     if !bytes.is_empty() && buffer != 0 {
-        let space = emu.state.ram_space();
-        emu.state.write_space(space, buffer, &bytes)?;
+        emu.hle_write(buffer, &bytes)?;
     }
     let items = if size == 0 {
         0
@@ -843,8 +832,7 @@ pub fn fgets(emu: &mut Emulator, globals: &CrtGlobals) -> Result<()> {
         return emu.write_return_val(0); // EOF with nothing read
     }
     line.push(0);
-    let space = emu.state.ram_space();
-    emu.state.write_space(space, buffer, &line)?;
+    emu.hle_write(buffer, &line)?;
     emu.write_return_val(buffer)
 }
 

@@ -4,6 +4,7 @@ pub mod image_info;
 pub mod libc;
 pub mod loader;
 pub mod signal;
+pub mod stdio;
 pub mod syscall;
 pub mod syscall_abi;
 pub mod syscall_conv;
@@ -12,6 +13,7 @@ pub mod task;
 pub use dynlink::{DynlinkInfo, DynlinkMode};
 pub use image_info::{ImageInfo, ProcessArgs};
 pub use signal::{DeliverResult, SigAction, SignalState};
+pub use stdio::LinuxStdio;
 pub use task::{GuestProcessIdentity, GuestProcessLifecycle, LinuxProcessCapabilities};
 
 use crate::core::Emulator;
@@ -45,6 +47,11 @@ use fission_loader::loader::LoadedBinary;
 pub const MAGIC_BASE: u64 = 0xFFFFFFF100000000;
 pub const MAGIC_BASE_32: u64 = 0x7FFF_0000;
 pub const MAGIC_SPAN: u64 = 0x1_0000;
+/// 64-bit HLE/trampoline range (the default `OsEnvironment` range). It also
+/// holds the lazy-PLT markers (`0xFFFFFFF1_8000_0000`) and resolver stub, so
+/// it is deliberately wider than the import trampoline table itself.
+const MAGIC_RANGE_64: (u64, u64) = (0xFFFF_FFF0_0000_0000, u64::MAX);
+const MAGIC_RANGE_32: (u64, u64) = (MAGIC_BASE_32, MAGIC_BASE_32 + MAGIC_SPAN);
 /// Synthetic return target after `__libc_start_main` → main; HLE as `exit(RAX)`.
 pub const POST_MAIN_EXIT_STUB: u64 = 0xFFFFFFF1000000F8;
 pub const POST_MAIN_EXIT_STUB_32: u64 = 0x7FFF_FFF8;
@@ -60,6 +67,8 @@ pub struct LinuxEnv {
     pub plt_lazy: std::sync::Mutex<Option<dynlink::PltLazyTable>>,
     /// Cooperative Linux guest tasks; guest execution still uses one host thread.
     task_scheduler: std::sync::Mutex<task::LinuxTaskScheduler>,
+    /// Trampoline range selected by `patch_imports` for the guest's bitness.
+    magic_range: std::sync::Mutex<(u64, u64)>,
 }
 
 impl LinuxEnv {
@@ -78,6 +87,19 @@ impl LinuxEnv {
         simos.register_procedure("strcmp", Box::new(libc::Strcmp));
         simos.register_procedure("strncmp", Box::new(libc::Strncmp));
         simos.register_procedure("strchr", Box::new(libc::Strchr));
+        simos.register_procedure("strcpy", Box::new(libc::Strcpy));
+        simos.register_procedure("strcat", Box::new(libc::Strcat));
+        simos.register_procedure("rindex", Box::new(libc::Rindex));
+        simos.register_procedure("strrchr", Box::new(libc::Rindex));
+        simos.register_procedure("strtol", Box::new(libc::Strtol));
+        simos.register_procedure("isatty", Box::new(libc::Isatty));
+        simos.register_procedure("signal", Box::new(libc::Signal));
+        simos.register_procedure("fprintf", Box::new(stdio::Fprintf));
+        simos.register_procedure("fwrite", Box::new(stdio::Fwrite));
+        simos.register_procedure("putc", Box::new(stdio::Fputc));
+        simos.register_procedure("fputc", Box::new(stdio::Fputc));
+        simos.register_procedure("fflush", Box::new(stdio::Fflush));
+        simos.register_procedure("perror", Box::new(stdio::Perror));
         simos.register_procedure("memcmp", Box::new(libc::Memcmp));
         // Clang lowers `memcmp(...) == 0` to `bcmp`, whose contract is only
         // zero vs non-zero; memcmp's answer satisfies it.
@@ -91,9 +113,28 @@ impl LinuxEnv {
         simos.register_procedure("snprintf", Box::new(libc::Snprintf));
         simos.register_procedure("__snprintf_chk", Box::new(libc::Snprintf));
         simos.register_procedure("stat", Box::new(libc::Stat::Plain));
+        simos.register_procedure("open", Box::new(libc::Open));
+        simos.register_procedure("open64", Box::new(libc::Open));
+        simos.register_procedure("close", Box::new(libc::Close));
+        simos.register_procedure("fstat", Box::new(libc::Fstat::Plain));
+        simos.register_procedure("fstat64", Box::new(libc::Fstat::LargeFile));
+        simos.register_procedure("__fxstat", Box::new(libc::Fstat::Versioned));
+        simos.register_procedure("__fxstat64", Box::new(libc::Fstat::Versioned64));
+        simos.register_procedure("lseek", Box::new(libc::Lseek));
         // glibc: __xstat(ver, path, buf).
         simos.register_procedure("__xstat", Box::new(libc::Stat::Versioned));
         simos.register_procedure("__xstat64", Box::new(libc::Stat::Versioned64));
+        // The VFS has no symlinks, so lstat answers exactly as stat.
+        simos.register_procedure("__lxstat", Box::new(libc::Stat::Versioned));
+        simos.register_procedure("__lxstat64", Box::new(libc::Stat::Versioned64));
+        simos.register_procedure("unlink", Box::new(libc::Unlink));
+        for name in ["utime", "utimes", "chmod", "chown", "lchown"] {
+            simos.register_procedure(name, Box::new(libc::MetadataNoop));
+        }
+        simos.register_procedure("opendir", Box::new(libc::Opendir));
+        simos.register_procedure("readdir", Box::new(libc::Readdir));
+        simos.register_procedure("readdir64", Box::new(libc::Readdir));
+        simos.register_procedure("closedir", Box::new(libc::Closedir));
         simos.register_procedure("read", Box::new(libc::Read));
         simos.register_procedure("getline", Box::new(libc::Getline));
         simos.register_procedure("write", Box::new(libc::Write));
@@ -110,7 +151,7 @@ impl LinuxEnv {
         simos.register_procedure("__cxa_atexit", Box::new(libc::NopOk));
         simos.register_procedure("__cxa_finalize", Box::new(libc::NopOk));
         simos.register_procedure("atexit", Box::new(libc::NopOk));
-        simos.register_procedure("__errno_location", Box::new(libc::NopOk));
+        simos.register_procedure("__errno_location", Box::new(libc::ErrnoLocation));
 
         // Register Syscalls (x86-64 Linux numbers)
         simos.register_syscall(0, Box::new(syscall::SysRead));
@@ -158,6 +199,7 @@ impl LinuxEnv {
             task_scheduler: std::sync::Mutex::new(task::LinuxTaskScheduler::with_process_identity(
                 identity,
             )),
+            magic_range: std::sync::Mutex::new(MAGIC_RANGE_64),
         }
     }
 
@@ -220,21 +262,11 @@ impl LinuxEnv {
         Some(match syscall {
             14 => {
                 use crate::os::procedure::SimProcedure;
-                let res = syscall::SysRtSigprocmask.run(emu);
-                if res.is_ok() {
-                    scheduler.deliver_unblocked_process_signals(emu);
-                }
-                res
+                syscall::SysRtSigprocmask.run(emu)
             }
             15 => {
                 use crate::os::procedure::SimProcedure;
-                // rt_sigreturn restores the pre-handler blocked mask, which can
-                // unblock a process-directed signal queued during the handler.
-                let res = syscall::SysRtSigreturn.run(emu);
-                if res.is_ok() {
-                    scheduler.deliver_unblocked_process_signals(emu);
-                }
-                res
+                syscall::SysRtSigreturn.run(emu)
             }
             24 => scheduler.sched_yield(emu),
             39 => scheduler.getpid(emu),
@@ -292,6 +324,10 @@ const ENOSYS: u64 = (-38i64) as u64;
 impl OsEnvironment for LinuxEnv {
     fn delivers_fault_signals(&self) -> bool {
         true
+    }
+
+    fn magic_range(&self) -> (u64, u64) {
+        *self.magic_range.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn capture_concolic_state(
@@ -355,6 +391,13 @@ impl OsEnvironment for LinuxEnv {
     }
 
     fn patch_imports(&self, state: &mut MachineState, binary: &LoadedBinary) -> Result<()> {
+        let is_64bit = binary.inner().is_64bit;
+        let range = if is_64bit {
+            MAGIC_RANGE_64
+        } else {
+            MAGIC_RANGE_32
+        };
+        *self.magic_range.lock().unwrap_or_else(|e| e.into_inner()) = range;
         // Loader uses "ELF64" / "ELF32" / "ELF".
         if !binary.format.starts_with("ELF") {
             return Ok(());
@@ -365,7 +408,6 @@ impl OsEnvironment for LinuxEnv {
             return Ok(());
         }
 
-        let is_64bit = binary.inner().is_64bit;
         let ptr_size = if is_64bit { 8 } else { 4 };
         let magic_base = if is_64bit { MAGIC_BASE } else { MAGIC_BASE_32 };
 
@@ -399,7 +441,7 @@ impl OsEnvironment for LinuxEnv {
                 );
                 let mark_bytes =
                     crate::pcode::state::encode_u64(mark, ptr_size, state.spaces_layout.big_endian);
-                state.write_space(state.ram_space(), addr, &mark_bytes[..ptr_size])?;
+                state.write_ram_unwatched(addr, &mark_bytes[..ptr_size])?;
             }
             self.set_plt_lazy(table);
             return Ok(());
@@ -434,7 +476,7 @@ impl OsEnvironment for LinuxEnv {
                 ptr_size,
                 state.spaces_layout.big_endian,
             );
-            state.write_space(state.ram_space(), addr, &tramp_bytes[..ptr_size])?;
+            state.write_ram_unwatched(addr, &tramp_bytes[..ptr_size])?;
         }
         Ok(())
     }
@@ -673,6 +715,14 @@ impl OsEnvironment for LinuxEnv {
                         };
                         emu.notify_syscall_complete(event_id, task_id, &outcome);
                     }
+                    Ok(HleResult::Unimplemented(name)) => {
+                        let outcome = crate::observe::CallOutcome::unsupported(
+                            None,
+                            None,
+                            format!("no handler for `{name}`"),
+                        );
+                        emu.notify_syscall_complete(event_id, task_id, &outcome);
+                    }
                 }
             }
 
@@ -689,6 +739,8 @@ impl OsEnvironment for LinuxEnv {
 
         if let Some(proc) = self.simos.procedures.get(func_name) {
             proc.run(emu)
+        } else if emu.strict_hle() {
+            Ok(HleResult::Unimplemented(func_name.to_string()))
         } else {
             tracing::warn!(
                 "Unimplemented libc function or procedure: {}. Returning 0.",
@@ -773,7 +825,7 @@ impl OsEnvironment for LinuxEnv {
                     userop_name,
                     inputs
                 );
-                emu.metrics.note_unhandled_userop(userop_name);
+                emu.note_unanswered_userop(userop_name);
             }
         }
         Ok(HleResult::Continue)
@@ -992,7 +1044,7 @@ mod tests {
 
         // Fill slot 2 with a sentinel value
         state
-            .write_space(state.ram_space(), got_slot2, &[0xDE, 0xAD, 0xBE, 0xEF])
+            .write_ram_unwatched(got_slot2, &[0xDE, 0xAD, 0xBE, 0xEF])
             .unwrap();
 
         let binary = LoadedBinaryBuilder::new("test_32".into(), DataBuffer::Heap(vec![0; 0x1000]))
