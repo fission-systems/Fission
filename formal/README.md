@@ -105,6 +105,62 @@ observations and emit per-ID levels and missing obligations. See the
 [registry guide](registry/README.md) for freshness, comparison against a
 base report, review policy and limits of conditional claims.
 
+## FVI-08 — Observational CI
+
+[Formal verification](../.github/workflows/formal.yml) runs on hosted Linux.
+The job fails on errors and retains available evidence for 14 days. It is
+not yet required by branch protection or by the release publish job.
+
+* Pull requests and merge groups check the event's candidate SHA against
+  its base SHA. The [xtask interface](../xtask/FORMAL.md) builds the
+  theorem roots, audits axioms and the registry, and runs all scalar vectors
+  for any impacted rule or unknown diff. An empty selection still runs the
+  proofs and compares registry coverage. Missing base evidence forces full
+  conformance and a failed observation. Inspect `check.json` for selection
+  and `report.json` for coverage, remaining obligations and trust assumptions.
+* At 04:17 UTC the nightly run adds all vectors, Lean kernel rechecking,
+  sandboxed comparator controls, the unfiltered optimizer corpus and a
+  separate 24-statement sample under all three replay profiles. Inspect
+  `kernels.json` for case outcomes, ordered inventory hash, sample IDs and
+  kernel identities, and the logs and `timing.tsv` for latency and exits.
+  The Actions manual trigger accepts `candidate` (against `origin/main`)
+  or `nightly`.
+* Release preparation changes hashed workspace versions. The trusted bump
+  script carries forward only the scalar source digest of an already current
+  review across its version edits. A stale input stays stale. The tag gate
+  rejects any other change to the review file. Every release observation
+  still reruns the audit and the scalar comparison on the new revision.
+* Release tags use the SHA and tag from the release gates. A second clean
+  checkout repeats scalar conformance and model reporting. Both the report
+  and observations must match byte for byte. The job checks the package
+  identity and checksums, then binds the two verification reports and the
+  package metadata in `manifest.sha256`. This is unsigned run evidence.
+  It does not establish reproducibility of the packaged binaries.
+
+Only the Lean archive is cached. Verify its pinned digest on every run,
+bypass the cache for release, and rebuild proofs from source. To rehearse
+on a clean Linux checkout with the pinned Lean on PATH, Rust, Python 3.12
+and jq, set `FISSION_LAKE` to the absolute Lake path and run
+
+```bash
+export SHA=$(git rev-parse HEAD) BASE=origin/main SUITE=candidate
+export RUNNER_TEMP=$(mktemp -d) LEAN_NUM_THREADS=1
+bash scripts/ci/formal.sh
+python3 -m unittest discover -s scripts/ci -p test_formal_ci.py
+```
+
+Use disposable checkouts and fresh output directories. Full comparator
+runs also need working bubblewrap namespaces and a regular `sh` executable
+as prepared by the workflow. Run the driver with `SUITE=nightly` and then
+with the `kernels` argument for those tests.
+
+Keep enforcement pending until maintainers review timings and failures on
+both candidate events, compare cold and warm reports at the same SHA,
+exercise a missing base and a broken proof, and review nightly and release
+evidence. Promotion requires the same check on PRs and the merge queue,
+a publish dependency on `formal-observation` and release provenance binding
+the verified manifest. Production packages have no Lean dependency.
+
 ## Rust integration tests
 
 The Lean-backed tests are `#[ignore]`d so that a machine without Lean is
@@ -116,8 +172,13 @@ cargo test -p fission-dir --lib formal:: -- --include-ignored --nocapture
 ```
 
 `optimizer_rewrites_through_the_checker` checks every rewrite of the corpus
-(1,642, about thirty minutes on four cores); `FISSION_FORMAL_LIMIT=50` checks
-an even sample instead.
+(1,649 stated cases). The [CI baseline](../scripts/ci/formal_evidence.py)
+expects 1,637 strict acceptances, eight evaluator refutations and four
+forbidden-axiom refusals. The latter twelve remain unproved. Another 312
+skipped inputs are counted separately. Review statement order, witnesses
+and outcomes before updating the baseline. These are individual challenges,
+independent of the general solver theorems. For a local sample use
+`FISSION_FORMAL_LIMIT=50`.
 `FISSION_FORMAL_ONLY='IntAnd<1>'` restricts it to one opcode and operand size.
 
 ### Independent replay (#1349)
