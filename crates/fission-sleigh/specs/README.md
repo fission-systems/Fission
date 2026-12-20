@@ -141,6 +141,7 @@ and logged here.
 | 2026-12-07 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Fused single-rounding `NEON_fpmuladd`/`NEON_fpmulsub` for scalar `FMADD`/`FMSUB`/`FNMADD`/`FNMSUB` and vector/by-element `FMLA`/`FMLS` (`AARCH64neon.sinc`, `AARCH64instructions.sinc`); control: unchanged source reproduced all 381 digests first | #1072 |
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 physical tag fields, logical ST rotation and TOP/status preservation; unchanged source reproduced both pinned streams before recompilation | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-arithmetic-control-context...feat/x87-physical-stack-state) |
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 checked simple pushes and register/extended stores, deferred pending-stack-fault checks; both previous streams reproduced before modification | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-physical-stack-state...feat/x87-stack-fault-delivery) |
+| 2026-12-10 | `x86/x86`, `x86/x86-64` | MMX physical alias entry and destination high words for moves and basic packed integer arithmetic, EMMS | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-fxsave-fxrstor...feat/x87-mmx-alias) |
 | 2026-12-16 | `x86/x86`, `x86/x86-64` | x87 tag of a stored value written as `zext(!valid) * (2 - zext(zero))` instead of `2 - 2*zext(valid) - zext(zero)`: equal for every value (valid and zero exclude each other), but visibly never 3 (empty) to the decompiler's non-relational analysis; both previous streams reproduced before modification | #2301 |
 | 2026-12-16 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | AArch64 vector/FP fixes for BIF/BIT/BSL 64-bit zeroing, SABD `.4S` lane 2, FMOV half immediate and GPR↔H bit moves, FCVTXN round-to-odd, FJCVTZS NZCV, BFCVT/BFCVTN/BFCVTN2 BFloat16, and RMIF flag preservation (#1793, #1796–#1800, #1871); control: unchanged source reproduced all three pinned AARCH64 digests first | #2568 |
 | 2026-12-16 | `x86/x86`, `x86/x86-64` | VEX.128 scalar FP arithmetic (`VADDSD`/`VADDSS`/`VMULSD`/`VMULSS`/`VSUBSD`/`VSUBSS`) now keeps SRC1 bits 127:64 (SD) / 127:32 (SS) per SDM Vol. 2A instead of zeroing them through a scalar `zext` (#1807); control: unchanged source reproduced both pinned x86 digests first | #2568 |
@@ -379,6 +380,12 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   on waiting instructions (not FN forms). Re-apply with
   `scripts/sleigh/apply_x86_x87_stack_faults.py` after the stack-state script.
   Arithmetic empty operands, composite pushes and narrow stores are not yet covered.
+- `x86/ia.sinc` (both x86 entries): MMX physical alias entry for MOVD/MOVQ,
+  MOVNTQ, MOVQ2DQ/MOVDQ2Q and basic packed add/subtract/bitwise operations.
+  Entry rotates ST views to TOP=0, sets all physical tags valid, and writes
+  0xffff into the destination high word; EMMS rotates to TOP=0 and empties tags.
+  Re-apply using `scripts/sleigh/apply_x86_x87_mmx_alias.py` after stack faults.
+  Remaining MMX and 3DNow constructors and exact memory-fault ordering are not covered.
 - `x86/*.cspec` (all ten): two Fission additions read by `fission-cspec` for the decompiler;
   the lifted p-code and every digest are unchanged. A `<callotherfixup
   targetop="x87CheckPending">` with an empty body: Ghidra's contract, the decompiler sees
