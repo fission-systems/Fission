@@ -1,10 +1,10 @@
 {
   "inspector_sha256": "4d213c960d1caeb2bbfb5647826bbf4bcc196d378f85f0d9de28a6a528365efa",
   "profile": "strict",
-  "rule_map_sha256": "6f0dc66d4f4c21ffab75136c5c4da0d75694b0566726ed87e24498b08a1f03f9",
+  "rule_map_sha256": "03f8376d2e4234e92c3b2d535a15a845cd7b156c4a27b209fd4f6b8af723fa8c",
   "schema_version": 1,
   "semantics_version": 1,
-  "source_sha256": "76aae0d6115eac666389c36e8e6b8a815b75d5ef86dd243ba5d963dd98f026cd",
+  "source_sha256": "708c5e1e663c8893419052d56825d8fc02dd97a443a4c69e62d93a608aebe691",
   "targets": {
     "solver.rewrite.add.cancel_left": "020f0a258dbc835a33c55c35af5aa929b6839a8f4921b4ff8eb237280b82fa00",
     "solver.rewrite.add.cancel_right": "961e5f322a6af784ddb355e4d5d2dad8fcf8fd4151f1852e7259a50be1d2e169",
@@ -36,6 +36,28 @@
     "solver.rewrite.extract.low": "b41583cdcc901dbfc1fec52fe0a24bfa13b9c38c7391ebb0cbeefdb16e8f7465",
     "solver.rewrite.extract.nested": "77d7a9940a32e5778bdbb14fa09b37402b0a888a379cc711267f28145cc194fe",
     "solver.rewrite.extract.residual": "62cc76a22670ca916034b50f4df4f0d199fc891b5e20f8e61504b45623870ac6",
+    "solver.rewrite.interval.add": "63d06a6916bc5275d961aa467b63362862d89ca71afe15f67d7e8943e933c69a",
+    "solver.rewrite.interval.ashr": "0089a4befc41b834b5fde4990b560992a24f0920ac990ef79f8c1b23aa9a91b1",
+    "solver.rewrite.interval.bounds": "0cbead4178a9eedc1d1f27e002e54ec5182f7ab4f43a3e1f20a62ffb89484fe0",
+    "solver.rewrite.interval.compare": "c0f7dae42324e8fbbbdc2de01114f747e92c08f00d0a164f25ab81e9ad8a8f9d",
+    "solver.rewrite.interval.concat": "81bee943c49b04c71384506245b824b1041222420d917694e986935e51a4910e",
+    "solver.rewrite.interval.disjoint": "1d8a9327a349f60c928a28154827c18426c0fd94683e8ab99fac9254ec8a68a8",
+    "solver.rewrite.interval.extend": "8aa7d666a56958795d3d589deccd32133b51ec83b837ec08eab4379735c9f49b",
+    "solver.rewrite.interval.extract": "8c513297a7b7be089d113d8a9bfddb8c821a6ce48bf3b91d6023a443b39b04a0",
+    "solver.rewrite.interval.from_bits": "841fb385cc58d55e2d28cb86a58c4b0b5b2e7339010ab51381f4ee832f333279",
+    "solver.rewrite.interval.hull": "4da0991999abf464f1b0c268508e1bf48250f3948e78fa4015e6b56d7ab96c88",
+    "solver.rewrite.interval.intersect": "3591c6cf2ad8446e1bb97bf981506423b0437f0fcf34417f5b073f98c54f586d",
+    "solver.rewrite.interval.ite": "b29992ae6fbc28ff7f40d8b5e11e8f3835d05d3142fd49957d1e69e745998004",
+    "solver.rewrite.interval.lshr": "49d63e63cfe23a8236a1051e4f6f9da4180d89648522ddd31dbf470d2da270c0",
+    "solver.rewrite.interval.mul": "ba46683ea73b88b55c9eee1d6247beb6368a89317604a2084e1b682998877728",
+    "solver.rewrite.interval.pass": "ed1445f92d183e0b8832acb145d0efcd685b88135794d98783d0d9ad9f8d9185",
+    "solver.rewrite.interval.reduce": "e4f00e917c85dbfdeddb81e82a49a8f6340af94414e4006607d469d029fe7dd3",
+    "solver.rewrite.interval.shl": "810519126995dd6976307cf0bd428f92b6530002edb2544b710e5a35e1384f59",
+    "solver.rewrite.interval.span": "fef4de8a453cf0c39f340e5ad1dacafa9ce769ff76b127661a982f634b3e8f2b",
+    "solver.rewrite.interval.sub": "f56250ff81caf563dd364fea75581dbc029496babdad8278459d70ed0dd9741a",
+    "solver.rewrite.interval.to_bits": "de9957a7b3d2504c592f33f6306f15de74f467d1693996fe0152937e36990a73",
+    "solver.rewrite.interval.tree": "d3848d43d8b63d468c158e57dae29d6d2f4d2247b01219b60741801e8a0a821e",
+    "solver.rewrite.interval.union": "9c6b62bdebd3f2411116420a46307c4bb3747193aa0e4808c0e5c591bf75a6d4",
     "solver.rewrite.ite.identity": "b88aa15e6b42515323dfa060124966de5677f0ba8e013cddf075cbb9eafffcf7",
     "solver.rewrite.ite.invert": "d47edc8f465ba6f7e700fa9007b2815b401638c90d80e9a76677a41adee679ef",
     "solver.rewrite.ite.invert.emit": "a2e22e45d3bc14985f4a6895d41a44fea3cf536af66df4005870af3ca7cbb7a6",
@@ -333,9 +355,185 @@
       "lean_module": "FissionFormal.Solver.Cache",
       "statement_sha256": "7664aa03e18dc04b0c4bd168beb92edd7c3333010f937460b725a54e59b95e70"
     },
+    "Fission.Solver.Word.Product.analysis_sound": {
+      "lean_module": "FissionFormal.Solver.RangeAnalysis",
+      "statement_sha256": "7fb1b07ad6e698106e0f76b5123447d24a412177ace1f8fd10739fe46c2d26d3"
+    },
+    "Fission.Solver.Word.Product.binary_sound": {
+      "lean_module": "FissionFormal.Solver.RangeAnalysis",
+      "statement_sha256": "ed7c2b09c6b3d521fc02fd8747e9ba98576680823d169c81c3dff97531598850"
+    },
+    "Fission.Solver.Word.Product.choose_sound": {
+      "lean_module": "FissionFormal.Solver.RangeAnalysis",
+      "statement_sha256": "3d62d83a6d30f79d6d92bccb93163c210a0b90f49bee103d456e20fa05dd9f1d"
+    },
+    "Fission.Solver.Word.Product.extend_sound": {
+      "lean_module": "FissionFormal.Solver.RangeAnalysis",
+      "statement_sha256": "75c8c0d56cee3e87da081a970f279bc17d3a5f4353c740b51bd93039f81efe4b"
+    },
+    "Fission.Solver.Word.Product.infer_sound": {
+      "lean_module": "FissionFormal.Solver.RangeAnalysis",
+      "statement_sha256": "8c67a3ce33e2fd908fa4078ad51afaefcf2aa2b5eeadb8dfbe1a196633bc9978"
+    },
+    "Fission.Solver.Word.Product.mixed_sound": {
+      "lean_module": "FissionFormal.Solver.RangeAnalysis",
+      "statement_sha256": "c854711e55918bd1e7043d1c16a5745e0932165ab994a3405d1aa642b0376a1f"
+    },
+    "Fission.Solver.Word.Product.pass_range_sound": {
+      "lean_module": "FissionFormal.Solver.RangeAnalysis",
+      "statement_sha256": "a5f9d63b0236f67af26f8dcee29d48ab2ce7e9a49d745a756ded1591103ec37e"
+    },
+    "Fission.Solver.Word.Product.reduce_bits_le": {
+      "lean_module": "FissionFormal.Solver.Reduction",
+      "statement_sha256": "21921dfd6ae91c36cbcb9a3ce139e1ab8eded5ff9ccd17740c426cfebd98f50c"
+    },
+    "Fission.Solver.Word.Product.reduce_exact": {
+      "lean_module": "FissionFormal.Solver.Reduction",
+      "statement_sha256": "d1bd66c186b4e2f4c4f25b5960c585b661f5c1d23d1affa3cfe4b800f9cb249e"
+    },
+    "Fission.Solver.Word.Product.reduce_range_le": {
+      "lean_module": "FissionFormal.Solver.Reduction",
+      "statement_sha256": "88293276b61275848579334fd9c70fa04467c8f1ee14148b8d5c1919ffc8f25b"
+    },
+    "Fission.Solver.Word.Product.reduce_sound": {
+      "lean_module": "FissionFormal.Solver.Reduction",
+      "statement_sha256": "4777c646beede790e5b5a5e574e4203f624113a0f2b09e9d00fa2def43e41813"
+    },
+    "Fission.Solver.Word.Range.add_sound": {
+      "lean_module": "FissionFormal.Solver.RangeSpan",
+      "statement_sha256": "07e91fdefa5b728b3da5a2f4d9934a58bda3dc9c5f85653a6d50a46237833768"
+    },
+    "Fission.Solver.Word.Range.append_nat": {
+      "lean_module": "FissionFormal.Solver.RangeSpan",
+      "statement_sha256": "f55f0ea4075b0ce0099aec495edb69a6d32765f31358828b1f62113618be2a5e"
+    },
+    "Fission.Solver.Word.Range.ashr_sound": {
+      "lean_module": "FissionFormal.Solver.RangeShift",
+      "statement_sha256": "0e3f7e6d9032a1567136c676ba7b2f1225e343adee55f69c0d128991e99f7aea"
+    },
+    "Fission.Solver.Word.Range.compare_sound": {
+      "lean_module": "FissionFormal.Solver.RangeBounds",
+      "statement_sha256": "677622f8686d4853cc3b8b7f41f39dcf83ca8577054fabcf5271d6c3dbe73a98"
+    },
+    "Fission.Solver.Word.Range.concat_sound": {
+      "lean_module": "FissionFormal.Solver.RangeSpan",
+      "statement_sha256": "25f3e0fdf6c7ed30b54048390f02a05bf5d7bf4047b7ae2253934040bcd86de8"
+    },
+    "Fission.Solver.Word.Range.disjoint_sound": {
+      "lean_module": "FissionFormal.Solver.RangeHull",
+      "statement_sha256": "37cabba970c4d15d5bbd32af3aba4806ad9a1bbc5995f4fc98588935ac295383"
+    },
+    "Fission.Solver.Word.Range.equality_sound": {
+      "lean_module": "FissionFormal.Solver.RangeBounds",
+      "statement_sha256": "1a77f2475f1ab69a63632e0241225d7325184a65234071a1536066ba86470370"
+    },
+    "Fission.Solver.Word.Range.extend_sound": {
+      "lean_module": "FissionFormal.Solver.RangeBounds",
+      "statement_sha256": "702db54a056ba24ad736ede68c3f53aef813069d00f3fe4ae251b9555582d06d"
+    },
+    "Fission.Solver.Word.Range.extract_sound": {
+      "lean_module": "FissionFormal.Solver.RangeSpan",
+      "statement_sha256": "6a7369c3de1f1699a799223001a9729a6bc870dfd3cd87b30e8cf1769e5836c6"
+    },
+    "Fission.Solver.Word.Range.fromBits_sound": {
+      "lean_module": "FissionFormal.Solver.Reduction",
+      "statement_sha256": "3c4e93e28ec3f771ca4b5fc6fa6e2e15a4667abbdac35c582b84aa43c130036e"
+    },
+    "Fission.Solver.Word.Range.hull_sound": {
+      "lean_module": "FissionFormal.Solver.RangeHull",
+      "statement_sha256": "b8de7459e9063bcb4cbff3ec4bd39db2f98af45a7d47dd8662ffae370a006f09"
+    },
+    "Fission.Solver.Word.Range.intersect_exact": {
+      "lean_module": "FissionFormal.Solver.RangeHull",
+      "statement_sha256": "10baca97557774edb980378fa1c44e32e742b16f474640d4ab4b3623ac9c948a"
+    },
+    "Fission.Solver.Word.Range.linear_sound": {
+      "lean_module": "FissionFormal.Solver.RangeHull",
+      "statement_sha256": "9b6a1665c7963a924a8aedcf7fb1738ef50627a6c9c7afe169194716053ca8bb"
+    },
+    "Fission.Solver.Word.Range.lshr_sound": {
+      "lean_module": "FissionFormal.Solver.RangeShift",
+      "statement_sha256": "6dfbe68d70d66416d799e17fb636b69a6a58f8a1763d8730f72b2c2391f9e47a"
+    },
+    "Fission.Solver.Word.Range.mul_sound": {
+      "lean_module": "FissionFormal.Solver.RangeSpan",
+      "statement_sha256": "ba10143fb778887e25dcd3d68a6ed781f5f595132cd285be0ae5c83cd7aafe5b"
+    },
+    "Fission.Solver.Word.Range.narrow_le": {
+      "lean_module": "FissionFormal.Solver.Reduction",
+      "statement_sha256": "dc1c698dd568519eff62436eea8e4ac5e40509e19142fb442859b27441f56348"
+    },
+    "Fission.Solver.Word.Range.narrow_sound": {
+      "lean_module": "FissionFormal.Solver.Reduction",
+      "statement_sha256": "cc242cae1655dceaf45a5fa7cd1a681d2189c550c17845a5afde0c146b4e9292"
+    },
+    "Fission.Solver.Word.Range.ordered_sound": {
+      "lean_module": "FissionFormal.Solver.RangeBounds",
+      "statement_sha256": "5622c885022cb12574e32535fe3b2f208c9376cf946a72c40381b38267ef5795"
+    },
+    "Fission.Solver.Word.Range.pieces_iff": {
+      "lean_module": "FissionFormal.Solver.RangeHull",
+      "statement_sha256": "7347032c722f008982516878eb06f013b9581419c46d936cedde559d0012fdc1"
+    },
+    "Fission.Solver.Word.Range.point_sound": {
+      "lean_module": "FissionFormal.Solver.RangeHull",
+      "statement_sha256": "50543c4c14cb0bbfc90677d136f2100d7c8ad700f31c08d68aedc193a540a727"
+    },
+    "Fission.Solver.Word.Range.possible_sound": {
+      "lean_module": "FissionFormal.Solver.Reduction",
+      "statement_sha256": "952a059173015045516d10cb26a2b7a5f39752cd510183a176876591a613c96d"
+    },
+    "Fission.Solver.Word.Range.residues": {
+      "lean_module": "FissionFormal.Solver.RangeSpan",
+      "statement_sha256": "f522a61b88fe65d146d73837671ba915139e13cb2781b9fcca69b5ba9b2bf77a"
+    },
+    "Fission.Solver.Word.Range.shift_sound": {
+      "lean_module": "FissionFormal.Solver.RangeShift",
+      "statement_sha256": "9d00df107fe363517fa3a962c232bce7acdf836a51328428eaa47bf485cfb4e2"
+    },
+    "Fission.Solver.Word.Range.shl_sound": {
+      "lean_module": "FissionFormal.Solver.RangeShift",
+      "statement_sha256": "1c7af854e651e5d7c7569030b268b7577d779b6dc8e01cf0d91004639438f8e3"
+    },
+    "Fission.Solver.Word.Range.signFill_sound": {
+      "lean_module": "FissionFormal.Solver.RangeShift",
+      "statement_sha256": "55da33340286482a07bed84a22dab967b272e2ab39e345bad0e28d34fcf376f3"
+    },
+    "Fission.Solver.Word.Range.signedPieces_sound": {
+      "lean_module": "FissionFormal.Solver.RangeBounds",
+      "statement_sha256": "77c9c96a39f2dc04801e4add39daa944252a2047b10a939c1b910e596ab7bd57"
+    },
+    "Fission.Solver.Word.Range.signed_sound": {
+      "lean_module": "FissionFormal.Solver.RangeBounds",
+      "statement_sha256": "1e9c9c7d7526fd88b6114deaa7aa34a6c61405cc2afd92279a5047b8dddf4bc0"
+    },
     "Fission.Solver.Word.Range.singleton_sound": {
       "lean_module": "FissionFormal.Solver.Facts",
       "statement_sha256": "26b58e67f812c666706439057308ed856566e8f77cac275f7ec1d08cc276baf8"
+    },
+    "Fission.Solver.Word.Range.span_sound": {
+      "lean_module": "FissionFormal.Solver.RangeSpan",
+      "statement_sha256": "059dbb946d61c33225b7b102702e1ea9a3cb460e494fe2ba3dcd8699863f403f"
+    },
+    "Fission.Solver.Word.Range.sub_sound": {
+      "lean_module": "FissionFormal.Solver.RangeSpan",
+      "statement_sha256": "238dfde11feac41100f680c8ff555a7a0ee17f1cf1ced9aeb807c8597ad703ee"
+    },
+    "Fission.Solver.Word.Range.subset_sound": {
+      "lean_module": "FissionFormal.Solver.RangeHull",
+      "statement_sha256": "71f61f48b36c8982db7aec1b7df2a482731506d0c3a2745ed32b98328a0d85ce"
+    },
+    "Fission.Solver.Word.Range.toBits_sound": {
+      "lean_module": "FissionFormal.Solver.Reduction",
+      "statement_sha256": "1b8f011a9aeecb2ebc0710de82c0703012f7a9b7ac447073af3d8eb225629db2"
+    },
+    "Fission.Solver.Word.Range.union_sound": {
+      "lean_module": "FissionFormal.Solver.RangeHull",
+      "statement_sha256": "797521f1d7d3cd29392e880ef1a8d200127a77dca76625445becf933d15fda7e"
+    },
+    "Fission.Solver.Word.Range.unsigned_sound": {
+      "lean_module": "FissionFormal.Solver.RangeBounds",
+      "statement_sha256": "3ded0578059b2998aa1a60845b0e02b0fec5f909f6163c34980b55023d150021"
     },
     "Fission.Solver.Word.analyze_eval": {
       "lean_module": "FissionFormal.Solver.Facts",

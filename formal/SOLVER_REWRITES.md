@@ -193,6 +193,39 @@ unsupported operations. The [tests](Tests/KnownBits.lean) exercise the
 dispatch and overshift cases. Rust tests independently enumerate small
 abstract states. Neither test suite grants paired F3 credit.
 
+## FVI-10 Range producers
+
+The `interval.*` IDs model [range.rs](../crates/fission-solver/src/range.rs)
+on the FVI-09 base `12a5a76e7`. Their scope is pure scalar words of 1–64 bits
+with typed children, valid slices, and widths checked throughout the tree.
+The `range.*` IDs above remain conditional consumers. The following claims
+are F2. The [registry](registry/rules.tsv) names their Rust entry points,
+exact theorem references and dependencies.
+
+| Suffix | Solver module | Inclusion or equality proved |
+| --- | --- | --- |
+| `interval.hull` | RangeHull | Empty, full, ordinary and wrapped arcs decompose into unsigned pieces. Dropping a gap covers every piece |
+| `interval.{union,disjoint,intersect}` | RangeHull | Union covers either operand. Positive disjointness excludes common witnesses. A returned intersection is exact |
+| `interval.span` | RangeSpan | Project every integer in an inclusive span modulo the word size, including negative endpoints, crossings and full periods |
+| `interval.extend` | RangeBounds, RangeAnalysis | Preserve width or zero-extend. Widening a wrapped range uses the entire original unsigned domain |
+| `interval.{add,sub,mul}` | RangeSpan | Add endpoints, subtract opposite endpoints or multiply nonnegative endpoints for every piece pair |
+| `interval.{extract,concat}` | RangeSpan | Shift and project a slice, or scale the high operand and add the low one |
+| `interval.{bounds,compare}` | RangeBounds | Split pieces at the sign bit. Enclose unsigned and signed values and justify all seven comparison outcomes |
+| `interval.{shl,lshr,ashr}` | RangeShift | Shift by a singleton, including overshifts. Symbolic amounts preserve a known zero or give full |
+| `interval.ite` | RangeAnalysis | Conditionally select a widened arm or cover both |
+| `interval.{to_bits,from_bits}` | Reduction | Exclude a bit only if no piece permits it. Use the ones and complemented zeros as unsigned bounds |
+| `interval.reduce` | Reduction | Intersect masks, then narrow the arc when representable and nonempty. Preserve joint membership in both directions and never widen either component |
+| `interval.tree` | RangeAnalysis | Inductive containment for range alone or one combined round per node. Use mask bounds or full for bitwise operations and division families |
+| `interval.pass` | RangeAnalysis | Instantiate the simplifier with either proved analysis |
+
+The hull scores each distinct start against preceding ends. Rust sorts
+and merges a fixed array. The theorem requires coverage, without a claim
+of optimality or monotonicity of the selected arc. For example at four
+bits, joining 0 and 8 gives [8,15] ∪ {0} by tie breaking. Enlarging {0} to
+[0,1] gives [0,8], dropping 15 while still covering both operands.
+An unrepresentable intersection can return `none`. Reduction then keeps
+the old range. The [regressions](Tests/Range.lean) include this case.
+
 ## Fallthrough and pass obligations
 
 | Suffix | Source | Required behavior |
@@ -247,11 +280,12 @@ grammar are separate obligations.
 `pass_sound` quantifies over **any** `Analysis` satisfying `Analysis.Sound`.
 Every supplied mask, unsigned and signed bound, and range must contain
 the evaluation in every environment. Missing facts are allowed, including
-when either analysis is disabled. Both `structuralOnly` and
-[`Bits.analysis`](FissionFormal/Solver/KnownBits.lean) discharge that
-contract. `Bits.pass_known_sound` enables Known Bits alone. The default
-combination with Range, reduced-product refinement, cached production
-facts and configuration changes remains **F0** under `dag.facts`.
+when either analysis is disabled. `structuralOnly`, [`Bits.analysis`](FissionFormal/Solver/KnownBits.lean)
+and [`Product.analysis`](FissionFormal/Solver/RangeAnalysis.lean) discharge
+that contract. `Bits.pass_known_sound` enables Known Bits alone.
+`Product.pass_range_sound` enables Range with or without Known Bits.
+Production facts, configuration changes and cache updates remain **F0**
+under `dag.facts`.
 
 The concrete DAG allocator, alias identity, failure diagnostics, traversal
 frames, materializer and clone implementation also remain open. The abstract
