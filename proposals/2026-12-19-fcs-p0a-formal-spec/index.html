@@ -1,0 +1,2978 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/proposals/2026-12-19-fcs-p0a-formal-spec/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>FCS P0-A — Layout-independent frontier composition (formal specification) - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#fcs-p0-a-layout-independent-frontier-composition-formal-specification" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              FCS P0-A — Layout-independent frontier composition (formal specification)
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Cross-architecture qualification
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Semantic fuzzing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v1.2.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cross-architecture qualification
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_MICRO/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microbenchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Semantic fuzzing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE_DOWNSTREAM/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release downstream (한국어)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_12" >
+        
+          
+          <label class="md-nav__link" for="__nav_12" id="__nav_12_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#0-reading-guide" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        0. Reading guide
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#1-codebase-contract" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Codebase contract
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="1. Codebase contract">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#11-what-fcs-must-treat-as-fixed-p0-contract-t" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1.1 What FCS must treat as fixed (P0 contract "T")
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#12-host-isolation-read-from-structuringhost-host_implrs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1.2 Host isolation (read from StructuringHost, host_impl.rs)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#13-reuse-map-for-candidate_frontierrs-and-structuring_qualityrs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1.3 Reuse map for candidate_frontier.rs and structuring_quality.rs
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-input-domain-and-admission" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Input domain and admission
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-stratified-grammar" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Stratified grammar
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-frontier-contract-algebra" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Frontier contract algebra
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="4. Frontier contract algebra">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#41-interface-of-a-candidate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.1 Interface of a candidate
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#42-inference-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.2 Inference rules
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#43-what-is-deliberately-not-in-the-interface" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.3 What is deliberately not in the interface
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#44-the-seed-derivation-and-why-there-is-no-residual-decision-q3" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.4 The seed derivation, and why there is no Residual (decision Q3)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-layout-independent-region-chart" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Layout-independent region chart
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="5. Layout-independent region chart">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#51-why-there-is-no-fixed-order" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5.1 Why there is no fixed order
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#52-modes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5.2 Modes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#53-chart-states" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5.3 Chart states
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#54-pruning" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5.4 Pruning
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-cost-and-resource-contract" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. Cost and resource contract
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-verification-contract" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Verification contract
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8-required-counterexamples" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. Required counterexamples
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#9-experiment-need-and-rejection-criteria" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        9. Experiment need and rejection criteria
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="9. Experiment need and rejection criteria">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#91-the-11-changed-rows-of-adr-0021" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        9.1 The 11 changed rows of ADR 0021
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#92-measurement-plan-before-any-p0-b-code-not-executed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        9.2 Measurement plan before any P0-B code (not executed)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#93-conditions-that-block-p0-b-any-one" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        9.3 Conditions that block P0-B (any one)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#94-comparison-protocol-with-the-existing-pipeline-decision-q1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        9.4 Comparison protocol with the existing pipeline (decision Q1)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#10-open-decisions-for-the-owner" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        10. Open decisions for the owner
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#11-evidence-ledger" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        11. Evidence ledger
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#12-corrections-to-the-v04-draft" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        12. Corrections to the v0.4 draft
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#anchors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Anchors
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="fcs-p0-a-layout-independent-frontier-composition-formal-specification">FCS P0-A — Layout-independent frontier composition (formal specification)<a class="headerlink" href="#fcs-p0-a-layout-independent-frontier-composition-formal-specification" title="Permanent link">&para;</a></h1>
+<p><strong>Status:</strong> Draft for owner review. Specification (P0-A). On 2026-12-19 the owner asked to open a draft implementation PR (P0-B) in parallel with this review instead of waiting for it; that PR stays draft, and §9.3's last condition (P0-A review must pass) is the merge gate for it, not a gate on writing it.
+<strong>Date:</strong> 2026-12-19. <strong>Base:</strong> <code>c6ebdab12b528f61eb64d745845fda7d57d62f7a</code>.
+<strong>Proposed owner:</strong> <code>fission-midend-structuring</code> (free functions over <code>StructuringHost</code>; no edge to <code>fission-pcode</code>). <strong>Integration:</strong> none. FCS stays a standalone experiment; it is not registered as an alternative driver (owner decision, 2026-12-19).</p>
+<p>This is neither an ADR nor a Decompiler Change Proposal (<code>docs/templates/DECOMPILER_CHANGE_PROPOSAL.md</code>)
+(<a href="../../adr/0006-decompiler-quality-change-gate/">ADR 0006</a>). It makes <strong>no quality claim</strong>, no novelty claim and no performance claim. No production code, test or driver is added by this document (the P0-B draft PR adds them separately, unregistered). Nothing here was executed: every statement is labeled in the <a href="#11-evidence-ledger">evidence ledger</a> as <em>read from source</em>, <em>derived by hand</em> or <em>unknown</em>.</p>
+<p>FCS = Frontier-Constrained Structuring: structure an acyclic CFG by composing partial programs that each own an exact set of original blocks, and whose obligations toward the rest of the function (where control continues, which labels they need, which they offer) are part of their type.</p>
+<hr />
+<h2 id="0-reading-guide">0. Reading guide<a class="headerlink" href="#0-reading-guide" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>§</th>
+<th>Content</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>What the existing code fixes for FCS (SSA edge copies, snapshots, isolation, Pareto reuse)</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Input domain and admission</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Stratified grammar and termination</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Frontier contract algebra: interface, inference rules</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Layout-independent region chart: modes, states, safe vs unsafe pruning</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Cost vector and resource contract</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Verification contract and local checker</td>
+</tr>
+<tr>
+<td>8</td>
+<td>The thirteen required counterexamples, plus return-join test T-14</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Experiment need, artifacts for the 11/910 rows, rejection criteria</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Open decisions for the owner</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Evidence ledger; 12 corrections to the v0.4 draft; Anchors</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="1-codebase-contract">1. Codebase contract<a class="headerlink" href="#1-codebase-contract" title="Permanent link">&para;</a></h2>
+<h3 id="11-what-fcs-must-treat-as-fixed-p0-contract-t">1.1 What FCS must treat as fixed (P0 contract "T")<a class="headerlink" href="#11-what-fcs-must-treat-as-fixed-p0-contract-t" title="Permanent link">&para;</a></h3>
+<p><code>PreviewBuilder::lower_block_stmts</code> (<code>crates/fission-pcode/src/midend/builder/materialize/mod.rs</code>) builds one block's body in this order: explicit merge bindings → lowered ops → <code>append_ssa_edge_copies</code>. The result is memoized in <code>lowered_block_stmts_cache</code>. <code>lower_block_terminator</code> is separate and memoized in <code>terminator_cache</code>.</p>
+<p><code>append_ssa_edge_copies</code> (<code>builder/ssa_emission.rs</code>) does the following, read from source:</p>
+<ul>
+<li>one successor: the edge copies <code>block → successor</code> are appended to the block body;</li>
+<li>two successors with a planned conditional edge: the body gets <code>bVarN = &lt;cond&gt;;</code> then <code>if (bVarN) { copies(true edge) } else { copies(false edge) }</code>;</li>
+<li><code>lower_block_terminator</code> (<code>builder/control/terminator.rs</code>) then <strong>rewrites the <code>Cond</code> terminator's condition to <code>Var(snapshot)</code></strong> when a snapshot exists for the block.</li>
+</ul>
+<p>Consequences, which become the P0 contract T:</p>
+<ol>
+<li>PHI copies are materialized <strong>in the predecessor's body, on the predecessor's side of the edge</strong>. They do not depend on where the successor is placed. This is the fact that makes layout independence plausible at all.</li>
+<li>A block's <code>(body, terminator)</code> pair is <strong>atomic</strong>. FCS never re-lowers, reorders, splits, duplicates or drops either half, never recomputes a branch condition from the original expression (the snapshot variable is the condition), and never moves a body across its own terminator.</li>
+<li>A polarity inversion negates the same <code>Var(snapshot)</code>; it never lowers the condition again.</li>
+</ol>
+<p><strong>Not established (hazards, not claims).</strong>
+- <code>prepare_ssa_emission</code> can return <code>false</code> and decline the whole plan (several admission and validation exits). The paths that handle PHIs in that case (<code>synthesize_explicit_merge_bindings_for_block</code>, join webs) were not traced. FCS must therefore not assume that every PHI is handled by <code>append_ssa_edge_copies</code>; it assumes only T above and treats <code>lower_block_stmts</code> / <code>lower_block_terminator</code> outputs as opaque.
+- <code>replay_terminator_web_reads</code> (<code>terminator.rs</code>) documents that a cached terminator "carries the web reads it made then" and that placement is "the pin or the outermost site being lowered". Lowering is therefore <strong>not obviously order-independent</strong>. P0-B needs a determinism test that materializes the same certificate under two different block orders and compares the statements (T-11b below).</p>
+<h3 id="12-host-isolation-read-from-structuringhost-host_implrs">1.2 Host isolation (read from <code>StructuringHost</code>, <code>host_impl.rs</code>)<a class="headerlink" href="#12-host-isolation-read-from-structuringhost-host_implrs" title="Permanent link">&para;</a></h3>
+<ul>
+<li><code>lower_observed</code> forks the host and discards everything; the result may be inspected, never emitted. It <strong>shares the structuring work counter</strong> with the real host, so unbounded observing exhausts the budget the baseline path also uses.</li>
+<li><code>lower_isolated</code> forks, and commits only identities the accepted body references, and only on <code>Ok(Some(_))</code>; <code>Ok(None)</code> or <code>Err</code> merges nothing.</li>
+<li>FCS rule: planning reads each block's terminator once through <code>lower_observed</code> (≤ n observations); materialization runs inside one <code>lower_isolated</code>, returns <code>Ok(Some)</code> only after the local checker accepts, and <code>Ok(None)</code> otherwise.</li>
+</ul>
+<h3 id="13-reuse-map-for-candidate_frontierrs-and-structuring_qualityrs">1.3 Reuse map for <code>candidate_frontier.rs</code> and <code>structuring_quality.rs</code><a class="headerlink" href="#13-reuse-map-for-candidate_frontierrs-and-structuring_qualityrs" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Existing item</th>
+<th>Verdict</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>combine_sequential</code>: counts add, <code>nesting_depth</code> takes max</td>
+<td>Concept reusable, code not</td>
+<td>It is over <code>StructuringQuality</code> (11 axes: switches, guard sizes, select terms …); FCS needs <code>G</code>, <code>D</code>, <code>A</code>, <code>h</code>, no interface. Define a separate <code>FcsCost</code>.</td>
+</tr>
+<tr>
+<td><code>StructuringQuality::nesting_depth</code> ("deepest nesting of conditionals and loops")</td>
+<td>Same quantity as FCS height <code>h</code> on the P0 domain</td>
+<td>Equal where there are no loops or switches. It is <strong>not</strong> the cumulative block depth <code>D</code> of §6.</td>
+</tr>
+<tr>
+<td><code>dominates</code> (9 axes incl. <code>nesting_depth</code>) and the rank-sorted one-pass sweep</td>
+<td>Pattern reusable</td>
+<td>Not generic over the cost type. Reuse means a new generic helper or a copy of the pattern (open decision Q6).</td>
+</tr>
+<tr>
+<td><code>rank</code> deterministic total order</td>
+<td>Pattern reusable</td>
+<td>FCS needs the same property: a dominating cost ranks first.</td>
+</tr>
+<tr>
+<td><code>remaining_bounds</code>, <code>cannot_be_admitted</code></td>
+<td>Not reused</td>
+<td>Axis-wise optimistic bound for <em>sequences of regions</em>. FCS bound is rule S3 (§5.4) over partial derivations.</td>
+</tr>
+<tr>
+<td><code>admits</code> / <code>improves_on_axis</code></td>
+<td>Not reused in P0</td>
+<td>Integration policy against a baseline. No integration in P0.</td>
+</tr>
+<tr>
+<td>Module doc: "how regions nested inside one another combine (only sequences are modelled)"</td>
+<td><strong>Names the gap FCS fills</strong></td>
+<td>The existing prototype says nesting composition is not modelled; FCS's <code>D</code> shift by <code>|R|</code> and <code>h = 1 + max</code> are exactly that.</td>
+</tr>
+</tbody>
+</table>
+<p>The module doc also warns that local dominance "is not assumed to compose" and lists three facts that make pruning sound for sequences. FCS must re-establish the analogous facts for <em>its</em> constructors; §5.4 states them (Lemma M) as proof sketches, not as tested facts.</p>
+<hr />
+<h2 id="2-input-domain-and-admission">2. Input domain and admission<a class="headerlink" href="#2-input-domain-and-admission" title="Permanent link">&para;</a></h2>
+<p>P0 accepts only functions whose CFG <code>G = (V, E, v0, τ)</code> satisfies all of:</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Condition</th>
+<th>Source of the check (host accessor, read from <code>host.rs</code>)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A1</td>
+<td>Acyclic: no SCC larger than one block, no self edge</td>
+<td><code>cfg_facts().scc()</code> (accessors seen: <code>irreducible_count</code>, <code>max_component_size</code>; an acyclicity query is specified in P0-B)</td>
+</tr>
+<tr>
+<td>A2</td>
+<td>No node-split or virtual-block state</td>
+<td><code>virtual_block_map()</code> is the identity; <code>fas_virtual_edges()</code> and <code>irreducible_edges()</code> empty</td>
+</tr>
+<tr>
+<td>A3</td>
+<td>Every block reachable from block 0; block 0 has no predecessor</td>
+<td><code>successors()</code>, <code>predecessors()</code></td>
+</tr>
+<tr>
+<td>A4</td>
+<td>Each terminator is exactly one of <code>Br(e)</code>, <code>Cond(e_T, e_F)</code> with distinct resolved targets, <code>Ret</code></td>
+<td><code>LoweredTerminator::{Fallthrough(Some), Goto}</code> → <code>Br</code>; <code>Cond</code> (a <code>false_target</code> of <code>None</code> resolves through <code>fallthrough_index</code>; reject if it equals the true target or cannot be resolved) → <code>Cond</code>; <code>Return</code> → <code>Ret</code></td>
+</tr>
+<tr>
+<td>A5</td>
+<td>No multiway, unresolved indirect, <code>Unsupported</code>, or <code>Fallthrough(None)</code> terminator; no zero-successor block that is not <code>Ret</code></td>
+<td>same</td>
+</tr>
+<tr>
+<td>A6</td>
+<td>No out-of-band entry (exception landing pads)</td>
+<td><code>lsda_landing_pad_labels()</code> empty; <code>active_switch_targets()</code> empty</td>
+</tr>
+<tr>
+<td>A7</td>
+<td><code>n = |V|</code> within the mode's limit (Exact and Oracle modes only)</td>
+<td>§5</td>
+</tr>
+<tr>
+<td>A8</td>
+<td><code>h_max ≥ 1</code> if the function has any <code>Cond</code> block</td>
+<td>Every <code>Conditional</code> has <code>h ≥ 1</code> (§6); with <code>h_max = 0</code> and a <code>Cond</code> block no closed derivation exists, so FCS declines</td>
+</tr>
+</tbody>
+</table>
+<p>Rejection means FCS declines and the existing path runs unchanged. FCS never encodes an unsupported control flow "approximately" (see counterexample 7).</p>
+<p><strong>Prohibitions in P0.</strong> No block duplication, no condition synthesis, no effect motion, and <strong>no non-owning return transfer</strong> (decision Q1, 2026-12-19: exclusive ownership is kept). A return-only block is owned exactly once; every other in-edge to it is a <code>Fallthrough</code> or a <code>Goto</code>.</p>
+<p><strong>How the existing host treats shared returns</strong> (read from source at the base commit; two separate mechanisms):</p>
+<ol>
+<li><em>Inside the drivers</em>, a jump to a shared return block is rewritten to <code>return &lt;expr&gt;</code> when <code>lower_return_join_expr_for_predecessor(pred, join)</code> answers <code>Some</code> (<code>sese_driver.rs</code>, <code>linear_multiblock.rs</code>, <code>orphan_repair.rs</code>, <code>loops/</code>). The expression is specific to the predecessor, and the function answers <code>None</code> unless the return block is a pure join (no store, no call barrier, no mapped-global write). This is a per-edge <code>return</code>, not a copy of the block body.</li>
+<li><em>After structuring</em>, <code>cleanup::duplicate_terminal_tails</code> (<code>cleanup/tail_dup.rs</code>) clones a straight-line return-only tail into goto sites, bounded by <code>MAX_TAIL_STMTS = 6</code>, <code>MAX_TAIL_REFS = 8</code> and a function-wide <code>MAX_DUPLICATED_STMTS = 160</code>, and only for regions with no label, goto, break or continue.</li>
+</ol>
+<p>Consequences for FCS, stated before they can be mistaken for results:</p>
+<ul>
+<li>Under exclusive ownership an FCS output counts a goto where the baseline already wrote a <code>return</code>, so FCS can show <strong>more</strong> jumps than the baseline on shared-return patterns. That is expected from the rule above and is <strong>not measured</strong>.</li>
+<li>The search objective may spend structure to avoid a goto that a later cleanup would have removed. FCS's own <code>G</code> is therefore not comparable with the baseline's <code>gotos</code> unless both are taken after the same cleanup (comparison protocol, §9.4).</li>
+<li>The host's own comment (<code>loops/while_loop.rs</code>) warns that a shared return block's value can be edge-sensitive ("the loop edge carries the updated accumulator while a bypass edge may carry the entry seed") and should not be left to "dominance". That comment is about loop exits and P0 has no cycles, so it is not known to apply; but the return value of an acyclic join still depends on PHI transport (contract T), whose fallback paths were not traced. T-14 (§8) turns this into a test instead of an assumption.</li>
+</ul>
+<p>A non-owning per-edge <code>return</code> (the baseline's mechanism 1) is deferred to a possible P1 extension and is not part of P0.</p>
+<hr />
+<h2 id="3-stratified-grammar">3. Stratified grammar<a class="headerlink" href="#3-stratified-grammar" title="Permanent link">&para;</a></h2>
+<p>Owned-block expressions and non-owning transfers are separate sorts. Labels are not expressions.</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>RegionExpr ::= Basic(b, Exit)                    b has τ(b) = Br
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>             | Return(b)                         b has τ(b) = Ret
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>             | Conditional(b, Arm_T, Arm_F)      b has τ(b) = Cond; each arm records its CFG edge (T or F)
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>             | Sequence(RegionExpr, RegionExpr)  binary; n-ary is sugar, associativity is NOT claimed
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>Arm   ::= Nested(RegionExpr) | Transfer(Exit)
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>Exit  ::= Fallthrough(edge) | Goto(edge)
+</span></code></pre></div>
+<ul>
+<li><code>Label</code> is a property: "block <code>v</code> is offered as a label by this expression" (<code>top(H)</code>, §4.1). It never appears as an operand.</li>
+<li>Polarity does not appear in the grammar. Each arm carries the CFG edge it realizes (T/F). Printing order is derived: a <code>Transfer(Fallthrough)</code> arm is the omitted one; otherwise original order. Polarity changes neither the interface nor any cost component, so it is not a search dimension; it is a certificate field that the checker verifies (§7, counterexample 6).</li>
+<li><code>Conditional</code> owns its test block <code>b</code>. <code>Sequence</code> operands are non-empty and disjoint.</li>
+</ul>
+<p><strong>Termination (Lemma T).</strong> Every derivation step either builds a leaf (<code>Basic</code>, <code>Return</code>) or recurses on a strictly smaller owned set: <code>Conditional</code> arms own subsets of <code>own(H) \ {b}</code>; <code>Sequence</code> operands are non-empty disjoint parts of <code>own(H)</code>. No constructor owns zero blocks, <code>Exit</code> and <code>Label</code> never recurse. So <code>|own|</code> is a well-founded measure; a derivation has at most <code>n</code> leaves and the set of derivations for a given <code>V</code> is finite.</p>
+<hr />
+<h2 id="4-frontier-contract-algebra">4. Frontier contract algebra<a class="headerlink" href="#4-frontier-contract-algebra" title="Permanent link">&para;</a></h2>
+<h3 id="41-interface-of-a-candidate">4.1 Interface of a candidate<a class="headerlink" href="#41-interface-of-a-candidate" title="Permanent link">&para;</a></h3>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>own(H)   ⊆ V, non-empty        exactly the original blocks H emits
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>entry(H) ∈ own(H)              the block control reaches by falling in from the preceding statement
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>top(H)   ⊆ own(H)              blocks whose labels H offers (those at H's outermost statement list); entry(H) ∈ top(H)
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>cont(H)  ∈ V \ own(H) ∪ {⊥}    the block that must be textually next; ⊥ = H never completes normally
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>ext(H)   ⊆ E                   pending explicit gotos: edges leaving own(H) realized as Goto, targets still unresolved
+</span></code></pre></div>
+<p>Derived: <code>nrm(H)</code> = out-edges of <code>own(H)</code> that leave it and are not in <code>ext(H)</code>; all of them target <code>cont(H)</code>. <code>req(H)</code> = targets of <code>ext(H)</code> (the draft's <code>Q</code>); <code>top(H)</code> is the draft's <code>L</code>. <code>N</code> of the draft is <code>(entry, cont)</code>. <code>X</code> is <code>ext</code>. <code>T</code> is the constant contract of §1.1, identical for every candidate, so it is <strong>not</strong> part of the chart key.</p>
+<p><strong>Invariants every candidate satisfies</strong></p>
+<ul>
+<li><strong>I1 (edge ownership).</strong> Every edge whose source is in <code>own(H)</code> is realized exactly once: internally, in <code>nrm</code>, or in <code>ext</code>.</li>
+<li><strong>I2 (closed-world entry).</strong> Every edge <code>(u, v)</code> with <code>u ∉ own(H)</code>, <code>v ∈ own(H)</code> has <code>v ∈ top(H)</code>. An edge into a nested block can never be satisfied by any context, so such a candidate is not formed (safe, context-free pruning S4).</li>
+<li><strong>I3.</strong> <code>cont(H) ∉ own(H)</code>.</li>
+</ul>
+<p>The chart key is <code>(own, entry, top, cont, ext)</code>. Candidates with different keys are never compared by cost.</p>
+<h3 id="42-inference-rules">4.2 Inference rules<a class="headerlink" href="#42-inference-rules" title="Permanent link">&para;</a></h3>
+<p>Cost components are written <code>[G, D, A, h]</code> (§6). Costs of a rule depend only on its premises' costs and on constants determined by owned sets, which is what makes pruning safe (Lemma M).</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>BASIC-FALL   τ(b)=Br(e), e=(b,v)
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>  ⊢ Basic(b, Fallthrough(e)) : own={b} entry=b top={b} cont=v  ext=∅      cost [0,0,0,1,0]
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>BASIC-GOTO   τ(b)=Br(e)
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>  ⊢ Basic(b, Goto(e))        : own={b} entry=b top={b} cont=⊥  ext={e}    cost [0,1,0,2,0]
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>RET          τ(b)=Ret
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>  ⊢ Return(b)                : own={b} entry=b top={b} cont=⊥  ext=∅      cost [0,0,0,1,0]
+</span></code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>COND         τ(b)=Cond(e_T,e_F), e_T=(b,s_T), e_F=(b,s_F), s_T≠s_F
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>             arm_i ∈ { Nested(H_i) | Transfer(Fallthrough(e_i)) | Transfer(Goto(e_i)) }, i ∈ {T,F}
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>  side conditions
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>    C1  Nested(H_i) ⇒ entry(H_i)=s_i, and e_i is the normal entry of H_i (not a goto)
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>    C2  own(H_T) ∩ own(H_F) = ∅ and b ∉ own(H_T) ∪ own(H_F)
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>    C3  no CFG edge between own(H_T) and own(H_F), in either direction   (no jump into a sibling's nested scope)
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>    C4  let N = nrm(H_T) ∪ nrm(H_F) ∪ { e_i | arm_i = Transfer(Fallthrough(e_i)) };
+</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>        all edges of N have one common target c; cont = c, or ⊥ if N = ∅
+</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>    C5  not both arms are Transfer(Fallthrough)      (unreachable by C4 because s_T ≠ s_F; stated for the checker)
+</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a>    C6  I2 for the result (top = {b}): every edge from outside own(H) into own(H) targets b
+</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a>    C3' under policy E, e_T does not target own(H_F) and e_F does not target own(H_T)   (b's other edge may not enter a sibling's nested list either; not stated in the first draft, found by the P0-B code)
+</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a>    C7  under policy E, no pending goto of the result targets a block of own(H): SEQ only resolves edges across its operands, so such a candidate can never be closed (removes dead candidates, no closed derivation; P0-B: 62,141 closed derivations before and after)
+</span><span id="__span-3-13"><a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a>  ⊢ Conditional(b, arm_T, arm_F) :
+</span><span id="__span-3-14"><a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a>      own   = {b} ⊎ own(H_T) ⊎ own(H_F)           (a Transfer arm contributes ∅)
+</span><span id="__span-3-15"><a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a>      entry = b      top = {b}      cont = c
+</span><span id="__span-3-16"><a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a>      ext   = ext(H_T) ∪ ext(H_F) ∪ { e_i | arm_i = Transfer(Goto(e_i)) }
+</span><span id="__span-3-17"><a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a>      cost  = G: G_T+G_F + #Transfer(Goto) arms
+</span><span id="__span-3-18"><a id="__codelineno-3-18" name="__codelineno-3-18" href="#__codelineno-3-18"></a>              D: D_T+|own(H_T)| + D_F+|own(H_F)|       (Transfer arm: 0)
+</span><span id="__span-3-19"><a id="__codelineno-3-19" name="__codelineno-3-19" href="#__codelineno-3-19"></a>              A: 1 + 1 + A_T + A_F + #Transfer(Goto) arms   (head body, the if, arms, gotos)
+</span><span id="__span-3-20"><a id="__codelineno-3-20" name="__codelineno-3-20" href="#__codelineno-3-20"></a>              h: 1 + max(h_T, h_F)                      (Transfer arm: h = 0)
+</span></code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>SEQ          H1 : I1,  H2 : I2,   own(H1) ∩ own(H2) = ∅
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>  side conditions
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>    Q1  cont(H1) = ⊥  or  cont(H1) = entry(H2)                  normal flow of H1 enters H2's first block
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>    Q2  ∀ e=(u,v) ∈ ext(H1), v ∈ own(H2):  v ∈ top(H2)           forward gotos are resolved to an offered label
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>        ∀ e=(u,v) ∈ ext(H2), v ∈ own(H1):  v ∈ top(H1)           backward gotos likewise
+</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>    Q3  cont(H2) ∉ own(H1)                                        (I3 for the result)
+</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>    Q4  I2 for the result (follows from I2 of both operands plus Q1)
+</span><span id="__span-4-8"><a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>  ⊢ Sequence(H1, H2) :
+</span><span id="__span-4-9"><a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a>      own   = own(H1) ⊎ own(H2)       entry = entry(H1)       top = top(H1) ⊎ top(H2)       cont = cont(H2)
+</span><span id="__span-4-10"><a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a>      ext   = (ext(H1) \ resolved) ∪ (ext(H2) \ resolved)
+</span><span id="__span-4-11"><a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a>      cost  = componentwise sum for G, D, A;  h = max(h1, h2)
+</span></code></pre></div>
+<p>An edge from <code>own(H1)</code> to <code>entry(H2)</code> is <strong>normal</strong> when it is in <code>nrm(H1)</code> (so <code>cont(H1) = entry(H2)</code>) and <strong>explicit</strong> when it is in <code>ext(H1)</code>; one target may be entered both ways (counterexample 3). Edges from <code>own(H2)</code> back into <code>own(H1)</code> exist because text order is not topological order (§5); they are always <code>ext</code> edges and are resolved by Q2.</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>CLOSE        H : own(H)=V, entry(H)=v0, cont(H)=⊥, ext(H)=∅
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>  ⊢ Closed(H)           a *closed derivation*: the only kind that may be emitted
+</span></code></pre></div>
+<p><strong>Totality (Lemma R).</strong> Let <code>h_max ≥ 1</code>. Every admitted function has a closed derivation, the <em>all-goto derivation</em> (also called the <em>seed derivation</em>): <code>Basic(b, Goto)</code> for each <code>Br</code> block, <code>Conditional(b, Transfer(Goto), Transfer(Goto))</code> for each <code>Cond</code> block, <code>Return(b)</code> for each <code>Ret</code> block, composed by <code>SEQ</code> as a left-nested chain with <code>v0</code> first and the rest in ascending block index. Every operand has <code>cont = ⊥</code> (Q1 holds), every block is offered at the outermost list (<code>top</code> of a singleton is itself), so Q2 resolves every forward and backward edge, and nothing is left pending at the root. Its cost is <code>G = #Br + 2·#Cond</code>, <code>h ≤ 1</code>. So a closed derivation exists and the optimum is well defined. (Earlier drafts gave this role to a <code>Residual</code> constructor; it was removed, see §4.4.)</p>
+<h3 id="43-what-is-deliberately-not-in-the-interface">4.3 What is deliberately not in the interface<a class="headerlink" href="#43-what-is-deliberately-not-in-the-interface" title="Permanent link">&para;</a></h3>
+<ul>
+<li>Labels are not charged in <code>A</code> (§6). A resolved label is derived data and the existing cleanup removes unreferenced ones (<code>cleanup_redundant_labels</code>). Charging them compositionally would need interface-visible state ("which labels are already counted").</li>
+<li><strong>Label scope: policy E, fixed for P0 (decision Q2, 2026-12-19).</strong> A <code>Goto</code> may target only a label that sits in a statement list <em>enclosing the goto or equal to its own list</em>. <code>top(H)</code> is exactly the set of labels H offers, so no extra scope state is carried. The three possible policies and what each changes:</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Policy</th>
+<th>Rule</th>
+<th>Effect on this spec</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>S</strong> (strict root)</td>
+<td>labels only in the function's outermost list</td>
+<td>rejected: an arm could not close its own join (<code>if (c) { if (x) goto L; y; L: z; }</code>), which shrinks the derivation space for no safety gain</td>
+</tr>
+<tr>
+<td><strong>E</strong> (chosen)</td>
+<td>the label's list encloses the goto or is its own list; a jump into another arm's nested list is forbidden</td>
+<td><code>top(H)</code> = outermost list of H; I2, C3, S4 and C-scope as written</td>
+</tr>
+<tr>
+<td><strong>F</strong> (function-wide)</td>
+<td>any label in the function, including jumping into a nested list</td>
+<td>would make <code>top(H) = own(H)</code>, drop C3 and S4, enlarge the derivation space, and make counterexample 13 legal</td>
+</tr>
+</tbody>
+</table>
+<p>E is chosen as <strong>policy and for interface simplicity, not because F was shown unsafe</strong>. What was read: the existing validator already accepts F (<code>defined_labels</code> is collected function-wide in <code>fission-midend-prehir/src/ir/validation.rs</code>); the baseline already produces E-shaped jumps (a goto from a nested list to a join label in an enclosing list, the shape described in commit <code>37424fd8</code>); <code>PreHirStmt</code> has no declaration statement and <code>declared_bindings</code> is one function-level set passed unchanged into nested lists, so the C hazard of jumping over an initializer is not visible in this IR (the final C printer was not read); presentation's <code>goto_recovery.rs</code> treats a label inside a nested block as possibly targeted from outside, defensively, which is not evidence that every presentation pass is safe on jump-in shapes. What was <strong>not</strong> established: how often the baseline emits F-shaped jumps, and whether the ADR 0011 firewall holds on them. Because the local checker enforces E and the validator does not, the checker adds a rule rather than duplicating one (§7).</p>
+<h3 id="44-the-seed-derivation-and-why-there-is-no-residual-decision-q3">4.4 The seed derivation, and why there is no <code>Residual</code> (decision Q3)<a class="headerlink" href="#44-the-seed-derivation-and-why-there-is-no-residual-decision-q3" title="Permanent link">&para;</a></h3>
+<p>The all-goto derivation of Lemma R is the <strong>seed derivation</strong>. It is built from the existing rules only (it is not a grammar constructor), it needs no search, and it has the cost <code>G = #Br + 2·#Cond</code>. It has three jobs:</p>
+<ul>
+<li>it is the always-available incumbent for S3 (§5.4);</li>
+<li>in Restricted and Bounded modes it is added as a candidate <strong>even when its prefix chain of regions is outside the chosen region family</strong> (§5.2), so a closed derivation exists although a family such as dominator regions is not closed under union; the result is labeled as containing a seed;</li>
+<li>it prices the fully unstructured shape: a dump of everything as gotos costs the most <code>G</code>, so it is never preferred over a cheaper closed derivation (counterexample 8).</li>
+</ul>
+<p>Earlier drafts had a <code>Residual(R, e)</code> region that emitted a block set as explicit jumps, with a component <code>U</code> counting the control-flow obligations it hid. It was removed: with <code>h_max ≥ 1</code> the seed derivation always closes the function, so <code>Residual</code> was never part of an optimal derivation; in P0 nothing needs delegating because every cycle, multiway branch and indirect branch is rejected at admission, which left <code>U</code> equal to zero for every derivation; and it enlarged the chart and the Oracle with candidates that could never win (both automated review findings on the first version of this RFC were about it).</p>
+<p><strong>When to reintroduce a delegating construct.</strong> Only when a later phase admits something the grammar cannot express, for example a <code>Switch</code> terminator kept as an opaque host-lowered atom, or a region handed to the existing path. It then gets a name that fits that use (not <code>Residual</code>), its own cost component, a rule that keeps the composition monotone (Lemma M), and a counterexample showing it cannot be priced at zero.</p>
+<hr />
+<h2 id="5-layout-independent-region-chart">5. Layout-independent region chart<a class="headerlink" href="#5-layout-independent-region-chart" title="Permanent link">&para;</a></h2>
+<h3 id="51-why-there-is-no-fixed-order">5.1 Why there is no fixed order<a class="headerlink" href="#51-why-there-is-no-fixed-order" title="Permanent link">&para;</a></h3>
+<p>An interval chart over one reverse postorder can only own contiguous runs, so which structures exist depends on which topological order was picked. FCS instead indexes the chart by the <strong>owned block set</strong>; the text order is an output of composition. Fixed RPO intervals and dominator regions are therefore only <em>region-generation policies</em> in Restricted mode.</p>
+<h3 id="52-modes">5.2 Modes<a class="headerlink" href="#52-modes" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>Region generation</th>
+<th>Optimality</th>
+<th>Allowed prunings</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Exhaustive Oracle</strong></td>
+<td>Plain enumeration of every derivation of the grammar in §3–4 for <code>V</code>. <strong>No memo table, no pruning</strong>, implemented independently of the chart</td>
+<td>Optimal over the declared finite grammar</td>
+<td>none</td>
+</tr>
+<tr>
+<td><strong>Exact Region Chart</strong></td>
+<td>Same region set and rules as the Oracle, memoized by <code>(R, key)</code></td>
+<td>Equal to the Oracle (the P0-B gate, §9)</td>
+<td>safe prunings S0–S4 only</td>
+</tr>
+<tr>
+<td><strong>Restricted Chart</strong></td>
+<td>A policy-generated family of regions (RPO intervals, dominator regions, reachable closure)</td>
+<td>Optimal only inside that family; says so</td>
+<td>S0–S4</td>
+</tr>
+<tr>
+<td><strong>Bounded Chart</strong></td>
+<td>Restricted family plus a deterministic work budget</td>
+<td>None; result is labeled bounded</td>
+<td>S0–S4 and any heuristic, each named</td>
+</tr>
+</tbody>
+</table>
+<p>In Restricted and Bounded modes the seed derivation of §4.4 is always added, outside the region family, and the result says so; this keeps a closed derivation and an S3 incumbent available when the family is not closed under union.</p>
+<p><strong>Cost of Exact, stated without discount.</strong> There are up to <code>2^n − 1</code> owned sets. Ordered two-way splits of all sets are <code>Σ_R 2^{|R|} = 3^n</code> (not counting interface multiplicity or the <code>Conditional</code> arm assignments, which are of the same order per test block). Exact is exponential by design and is a research instrument for small <code>n</code>; any practical use is judged by how far <em>safe</em> pruning and region policies cut it. The per-test limit on <code>n</code> is open decision Q5.</p>
+<h3 id="53-chart-states">5.3 Chart states<a class="headerlink" href="#53-chart-states" title="Permanent link">&para;</a></h3>
+<p>Per cell <code>(R)</code> and per <code>(R, key)</code>:</p>
+<table>
+<thead>
+<tr>
+<th>State</th>
+<th>Meaning</th>
+<th>Transitions</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Unseen</code></td>
+<td>not computed</td>
+<td>→ <code>Partial</code>, <code>Exact</code></td>
+</tr>
+<tr>
+<td><code>Partial(reason)</code></td>
+<td>enumeration stopped (work budget, child <code>Partial</code>, restricted family)</td>
+<td>never promoted</td>
+</tr>
+<tr>
+<td><code>Exact</code></td>
+<td>every rule instance for <code>R</code> was applied to children that are all <code>Exact</code>, with only safe prunings</td>
+<td>terminal</td>
+</tr>
+<tr>
+<td><code>Infeasible(key)</code></td>
+<td>proven that no candidate with this key exists</td>
+<td>terminal; never used as a negative for other keys</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><code>Partial</code> is contagious upward: a parent built from any <code>Partial</code> child is <code>Partial</code>. Only an <code>Exact</code> root with a closed derivation yields an Exact-mode result.</li>
+<li>Budget exhaustion in Exact mode produces <code>Inconclusive</code> and <strong>no output</strong>; it never returns best-so-far. Bounded mode may return a labeled result.</li>
+<li>The budget is a deterministic work counter owned by FCS (rule applications), never wall clock, never the shared <code>structuring_total_work_counter</code> (counterexample 12).</li>
+</ul>
+<h3 id="54-pruning">5.4 Pruning<a class="headerlink" href="#54-pruning" title="Permanent link">&para;</a></h3>
+<p>Let two candidates <code>H</code>, <code>H'</code> have the <strong>same</strong> key and cost vectors <code>c(H) ≤ c(H')</code> componentwise over <code>[G, D, A, h]</code>, with at least one strict inequality.</p>
+<p><strong>Lemma M (monotone composition; proof sketch, not machine-checked).</strong> (a) The side conditions of every rule depend only on keys, never on costs. (b) Each cost component of every rule is a nondecreasing function of the premises' components plus a constant determined by owned sets (<code>|own(H_i)|</code> in <code>D</code>, constants in <code>A</code>). Hence replacing a subderivation by one with the same key and componentwise-smaller cost yields a valid derivation of the same root whose cost is componentwise smaller.</p>
+<p>Safe prunings (allowed in Exact):</p>
+<ul>
+<li><strong>S0 (height cap).</strong> Drop <code>H</code> if <code>h(H) &gt; h_max</code>: <code>h</code> never decreases under composition.</li>
+<li><strong>S1 (same-key dominance).</strong> Drop <code>H'</code> if dominated by <code>H</code> as above, over the <strong>four</strong> components, so that <code>h</code> is a resource, not a tie-break. By Lemma M, any root completion of <code>H'</code> is matched by <code>H</code> at no greater cost and no greater height.</li>
+<li><strong>S2 (offer superset).</strong> Drop <code>H'</code> if <code>H</code> has the same <code>(own, entry, cont, ext)</code>, <code>top(H) ⊇ top(H')</code> and <code>c(H) ≤ c(H')</code>: ancestors only test membership in <code>top</code>, and offering more labels is free (labels are not charged).</li>
+<li><strong>S3 (incumbent bound).</strong> Given an incumbent closed derivation <code>Z</code> <strong>in FCS's own grammar and cost</strong> (for example the all-goto derivation of Lemma R, or the best found), drop a partial derivation <code>P</code> if <code>[G,D,A](P) &gt;lex [G,D,A](Z)</code>. Safe for the <strong>optimum</strong>, because every completion has components <code>≥</code> those of <code>P</code> (Lemma M(b)), and a lexicographically greater lower bound implies a lexicographically greater final vector (first differing index argument). <strong>S3 does not preserve the non-dominated frontier</strong>: it discards candidates that are lexicographically worse but Pareto-incomparable. Example: for <code>s: Cond</code> with two returning successors <code>a</code>, <code>b</code>, the nested form costs <code>[G,D,A,h] = [0,2,4,1]</code> and a flat form (one fallthrough, one goto) costs <code>[1,0,5,1]</code> offering all three labels; neither dominates, yet S3 removes the flat form once the nested one is the incumbent. Hence: with S3 enabled, Exact is compared with the Oracle on the optimal vector only; frontier comparisons run with S3 disabled (§9.3). <strong>The baseline decompiler output is not a valid incumbent</strong>: it need not be representable in the FCS grammar or cost.</li>
+<li><strong>S4 (closed-world entry, I2/I3).</strong> Do not form a candidate with an external in-edge into a non-offered block, or with <code>cont ∈ own</code>.</li>
+</ul>
+<p>Heuristics (not safe; <strong>forbidden in Exact</strong>, allowed in Bounded only if named in the result): top-K or beam cutoffs, region-family restriction, budget truncation, pruning by the baseline's goto count, skipping nested-arm combinations.</p>
+<p><strong>Determinism.</strong> Iterate blocks by index, regions by a canonical bitset order, candidates by a total order <code>(cost vector, key, certificate string)</code>, and never rely on hash iteration order (the crate fixes its hasher, <code>lib.rs</code>). Equal-cost ties break by the smallest certificate string.</p>
+<hr />
+<h2 id="6-cost-and-resource-contract">6. Cost and resource contract<a class="headerlink" href="#6-cost-and-resource-contract" title="Permanent link">&para;</a></h2>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>C(H) = ( G, D, A )             compared lexicographically, smaller is better
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>h(H)                           structural nesting height: a resource, never a tie-break
+</span></code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Definition</th>
+<th>Composition</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>G</code> explicit gotos</td>
+<td><code>Goto</code> exits created (counted when created, once each)</td>
+<td>sum</td>
+</tr>
+<tr>
+<td><code>D</code> cumulative block nesting depth</td>
+<td><code>Σ_{b ∈ own} depth(b)</code>, <code>depth(b)</code> = number of enclosing <code>Conditional</code> arms</td>
+<td><code>D(Seq)=D1+D2</code>; <code>D(Cond)=D_T+|own(H_T)|+D_F+|own(H_F)|</code></td>
+</tr>
+<tr>
+<td><code>A</code> canonical AST node count</td>
+<td>Block-body nodes, <code>if</code> nodes, <code>goto</code> and <code>return</code> nodes; <strong>no label nodes</strong></td>
+<td>sum, plus 1 per <code>if</code></td>
+</tr>
+<tr>
+<td><code>h</code> height</td>
+<td><code>h(Basic)=h(Return)=0</code>; <code>h(Seq)=max</code>; <code>h(Cond)=1+max(h_T,h_F)</code>; <code>Transfer</code> arms 0</td>
+<td>as stated</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>A <code>Conditional</code> with two <code>goto</code> arms has <code>h = 1</code> (a goto-only test is still a nesting level).</li>
+<li><code>D</code> counts <strong>original blocks</strong>, not AST nodes. Counting nodes makes the nesting shift depend on the candidate (<code>A(H)</code>), which inverts rankings between candidates of the same region (counterexample 9). Counting blocks makes the shift <code>|own|</code>, a function of the key.</li>
+<li><code>G</code> is the jump count FCS reports. Comparing it with the existing <code>gotos</code> measure has caveats (shared returns, cleanup order) that §9.4 states; <code>G</code> is not a correctness or readability measure.</li>
+<li>The goto-first lexicographic order is a <strong>research objective</strong>. It is not an optimization of human readability and says nothing about <a href="../../adr/0021-dir-is-a-verification-tool/"><code>fission_cli verify</code></a> outcomes. A goto is not a failure, and goto count is not correctness evidence (ADR 0021).</li>
+</ul>
+<hr />
+<h2 id="7-verification-contract">7. Verification contract<a class="headerlink" href="#7-verification-contract" title="Permanent link">&para;</a></h2>
+<p><strong>Plan and materialize are separate.</strong> Planning produces a <em>certificate</em>: the derivation tree, where each <code>Conditional</code> arm names the CFG edge (id and T/F) it realizes, and each <code>Exit</code> names its edge. Materialization turns the certificate into <code>PreHirStmt</code>s inside one <code>lower_isolated</code>, from the already-lowered <code>(body, terminator)</code> pairs of §1.1, adding only <code>Label</code>, <code>Goto</code>, <code>If</code>, <code>Block</code>, <code>Return</code> statements, and <code>Not(Var(snapshot))</code>-style negation for an inverted test. It commits only when the checker accepts.</p>
+<p><strong>Local checker.</strong> An independent module (shares no code with the planner or the materializer) takes the CFG, the <strong>body table</strong> (the host-lowered <code>(body, terminator)</code> per block index, captured once from <code>lower_block_stmts</code> / <code>lower_block_terminator</code> before materialization), the certificate, and the materialized statements. It expands the certificate with the table into a block-tagged program, requires the emitted statements to equal that program with the tags dropped, and reconstructs a labeled graph <code>G'</code> from the tagged program's textual flow. It accepts iff all of these hold:</p>
+<table>
+<thead>
+<tr>
+<th>Clause</th>
+<th>Checks</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C-own</td>
+<td>The emitted statements equal, position by position, the certificate expanded with the host-lowered <code>(body, terminator)</code> table: every original block's body appears exactly once, unchanged (structural equality), and nothing else is emitted besides the allowed statement kinds</td>
+</tr>
+<tr>
+<td>C-edge</td>
+<td><code>G' = G</code> as labeled graphs: every CFG edge, including its T/F label, is realized exactly once by fallthrough, nested-arm entry, <code>Goto</code>, or <code>Return</code>; no extra edge exists; and the program's first statement is the entry block 0 (CLOSE: <code>entry(H) = v0</code>; without this clause every edge can be realized by text that starts in the wrong block, found by the P0-B mutation campaign)</td>
+</tr>
+<tr>
+<td>C-pol</td>
+<td>For each <code>if</code>, the then-arm realizes the edge the certificate says, and the condition is the host's terminator condition (or its negation), never a re-lowered one</td>
+</tr>
+<tr>
+<td>C-eval</td>
+<td>Each block's body precedes its terminator test; the test is evaluated once, at the original position relative to its body</td>
+</tr>
+<tr>
+<td>C-scope</td>
+<td>Every <code>Goto</code> target label is defined once, at the outermost statement list of an enclosing-or-same list (§4.3)</td>
+</tr>
+<tr>
+<td>C-cont</td>
+<td>Every list ends so that no fallthrough reaches a block other than the certificate's <code>cont</code></td>
+</tr>
+<tr>
+<td>C-det</td>
+<td>Same inputs give byte-identical output</td>
+</tr>
+<tr>
+<td>C-prov</td>
+<td>Provenance is the certificate's block index, never the content or the <code>StmtOrigin</code> of an emitted statement (decision Q4). Two blocks with identical bodies cannot alias because the checker never recovers a block from a statement; it expands the certificate and compares</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Why a table and not <code>StmtOrigin</code> (decision Q4).</strong> <code>StmtOrigin</code> is an instruction address in an <code>Option&lt;u64&gt;</code> whose equality and hash are constant (<code>fission-midend-core/src/ir/hir.rs</code>), passes that synthesize a statement leave it <code>NONE</code>, and blocks with the same start address exist (<code>lower_block_stmts_uses_block_index_for_duplicate_start_addresses</code>), so it cannot name a block. The host already keys bodies by block index (<code>lowered_block_stmts_cache</code>). A marker statement would need a new <code>PreHirStmt</code> variant, which P0 does not add. Limits: C-own shows that FCS did not alter, duplicate or drop a body, not that lowering was right. Two blocks with identical bodies exchanged in the output are not caught by C-own (the bodies are equal); C-edge and C-pol catch the exchange through the terminators and edges, and each negative control in P0-B records which clause fired.</p>
+<p><strong>What the checker proves and does not.</strong> Preservation of the structuring transition: the output realizes exactly the CFG edges over unchanged block bodies. It does <strong>not</strong> prove that lowering (p-code → PreHIR) is correct, that expressions are right, or that the final printed code is equivalent. Whole-decompiler correctness is judged only by <code>fission_cli verify</code> / <code>fission-dir</code> over the canonical p-code foundation (<a href="../../adr/0014-dir-product-vs-prestructure-substrate/">ADR 0014 §2</a>, <a href="../../adr/0021-dir-is-a-verification-tool/">ADR 0021</a>), with the checked-run counts reported next to every verdict. Neither GED nor Ghidra is an oracle.</p>
+<hr />
+<h2 id="8-required-counterexamples">8. Required counterexamples<a class="headerlink" href="#8-required-counterexamples" title="Permanent link">&para;</a></h2>
+<p>Each entry gives the failure of the naive rule, how this RFC's rules handle it, and the test P0-B must pass before it may proceed. All CFG analysis below was done by hand; <strong>none of it was run</strong>.</p>
+<p><strong>1. Non-series-parallel DAG; non-contiguous owned set.</strong>
+CFG: <code>s: Cond→(a, b)</code>, <code>a: Cond→(c, d)</code>, <code>b: Br→d</code>, <code>c: Br→g</code>, <code>d: Br→g</code>, <code>g: Ret</code>. The edges <code>a→c, a→d, b→d</code> form an "N". Two valid topological orders: <code>π1 = s a c b d g</code>, <code>π2 = s b a d c g</code>.
+A structure with one goto: <code>s: if (s) { a; if (a) { c; goto g; } } else { b; }  d;  g: return;</code> The <code>then</code>-arm owns <code>{a, c}</code>, the <code>else</code>-arm <code>{b}</code>, and <code>d</code> is the common continuation (a's false edge and b's edge fall into <code>d</code>; <code>c→g</code> is the single <code>Goto</code>). Under <code>π1</code> the set <code>{a, c}</code> is contiguous; under <code>π2</code> it is not (<code>d</code> lies between), so an interval chart over <code>π2</code> cannot form it, while a chart over owned sets can. Different valid RPOs of one DAG therefore give different reachable structures. That <code>G = 0</code> is impossible is a hand argument over <code>a</code>'s two arms: (i) <code>c</code> nested and <code>d</code> a fallthrough transfer needs one common continuation but <code>c</code> continues to <code>g</code> and <code>d</code> is <code>d</code>, so C4 fails; (ii) <code>d</code> nested inside <code>a</code>'s arm is entered from <code>b</code>, outside <code>own</code>, so I2 fails; (iii) two fallthrough transfers have two continuations, so C4 fails. The Oracle must confirm. <strong>Test T-01:</strong> Exact finds a closed derivation with <code>G ≤ 1</code> and equals the Oracle. <em>(P0-B draft result, synthetic and mechanical: the Oracle enumerates 22,121 closed derivations for this CFG and the optimum is <code>G = 1</code>, so the hand argument for <code>G = 0</code> held; the optimal text is <code>if (s) { if (a) { c; goto g } } else { b }  d; g: return</code>. The RPO-interval chart over <code>π1</code> also reaches <code>G = 1</code>, over <code>π2</code> it reaches <code>G = 2</code>.)</em> The Restricted(RPO intervals) chart over <code>π2</code> cannot derive <em>this</em> structure; whether its best derivation costs more is exactly what the test measures, and no claim is made beforehand.</p>
+<p><strong>2. Plain SP diamond with an interleaved topological order.</strong>
+<code>s: Cond→(x1, y1)</code>, <code>x1→x2→j</code>, <code>y1→y2→j</code>, <code>j: Ret</code>. The order <code>s x1 y1 x2 y2 j</code> is topological, and neither arm <code>{x1,x2}</code> nor <code>{y1,y2}</code> is contiguous. Goto-free structure: <code>Conditional(s, Nested(Seq(x1,x2)), Nested(Seq(y1,y2)))</code> with <code>cont = j</code>, <code>G = 0</code>. <strong>T-02:</strong> Exact returns <code>G = 0</code> <em>(confirmed in P0-B; the interval chart over the interleaved order reaches <code>G = 2</code>)</em>; a fixed-order interval chart over this order cannot form these two arms, and the test records whether its best derivation has <code>G &gt; 0</code>.</p>
+<p><strong>3. Sequence mixing normal and goto entry.</strong>
+<code>a: Cond→(b, Y)</code>, <code>b: Cond→(X, Y)</code>, <code>X: Br→Z</code>, <code>Y: Br→Z</code>, <code>Z: Ret</code>. Intended text: <code>if (a) { if (b) { X; goto Z; } } Y; Z: Z;</code>. <code>H1 = Conditional(a, Nested(Conditional(b, Nested(Basic(X, Goto)), Transfer(Fallthrough))), Transfer(Fallthrough))</code> has <code>cont = Y</code>, <code>ext = {X→Z}</code>. <code>H2 = Sequence(Basic(Y, Fallthrough), Return(Z))</code> has <code>entry = Y</code>, <code>top = {Y, Z}</code>. SEQ: Q1 holds (<code>cont(H1) = Y = entry(H2)</code>), Q2 resolves <code>X→Z</code> against <code>Z ∈ top(H2)</code>. <code>Z</code> is entered by fallthrough from <code>Y</code> and by goto from <code>X</code>. <strong>T-03:</strong> accepted, certificate checked by C-edge and C-scope. Negative control: if <code>Z</code> were inside a nested arm, <code>Z ∉ top</code> and Q2 rejects.</p>
+<p><strong>4. Bottom-up composition without a parent label environment.</strong>
+A memo keyed on <code>R</code> alone that stores the cheapest candidate would return, for <code>R = {X, a, b}</code>, the one with the pending <code>goto Z</code>; if <code>Z</code> can only be placed where it is not visible, the parent cannot use it and the right answer is a more expensive candidate with a different interface. Here the pending obligation is part of the key (<code>ext</code>), so the cheaper candidate is never compared against, nor substituted for, one with another <code>ext</code>. <strong>T-04:</strong> a hand-built CFG where the cheapest candidate for a subset is unusable by every parent; Exact must still equal the Oracle.</p>
+<p><strong>5. Zero-size recursion (<code>Empty</code>, <code>Label</code>).</strong>
+With <code>Sequence(Empty, H) = H</code> or a <code>Label</code> operand, derivations loop without shrinking. Grammar §3 has no owner-less expression, <code>Label</code> is an attribute, <code>Transfer</code> never recurses. Lemma T. <strong>T-05:</strong> a property test that <code>|own|</code> strictly decreases along every rule application.</p>
+<p><strong>6. Missing branch polarity.</strong>
+A certificate that says "arm 1 is the then-arm" without the CFG edge lets a materializer print <code>if (c) { F-successor … }</code> and silently swap the successors. Each arm names its edge with its T/F label; C-pol compares. <strong>T-06:</strong> mutate one certificate's arm assignment and see C-pol reject; a negated condition must be the host's <code>Var(snapshot)</code> negated, never a recomputation.</p>
+<p><strong>7. Multiway admission.</strong>
+<code>τ(b) = Switch</code> has out-degree <code>k</code>. Encoding it as nested <code>if</code> tests is expressible but loses the recovered <code>switch</code>; <code>structuring_quality.rs</code> records that such a candidate "describes it perfectly as nested <code>if</code>s — and loses the <code>switch</code>" and that three tests caught it. A5 rejects: FCS declines the whole function. <strong>T-07:</strong> a function with one <code>Switch</code> terminator is declined and the baseline output is byte-identical to a run without FCS.</p>
+<p><strong>8. Unpriced fallback abuse.</strong>
+A fully unstructured fallback that costs nothing would win everywhere and FCS would be a dump. The v0.4 draft guarded this with a <code>Residual</code> region and a component <code>U</code>; that construct was removed (decision Q3, §4.4). In this grammar the only fully unstructured shape is the seed derivation, which is priced: <code>G = #Br + 2·#Cond</code>, so every derivation with fewer gotos is lexicographically better. <strong>T-08:</strong> (a) for each CFG of T-01..T-03 the chosen derivation has <code>G</code> strictly smaller than the seed's; (b) on a hand-built CFG the seed derivation's <code>G</code> equals <code>#Br + 2·#Cond</code> and no chosen derivation of any generated CFG exceeds it; (c) at the smallest admissible cap <code>h_max = 1</code> a closed derivation exists for every generated CFG (Lemma R), and at <code>h_max = 0</code> FCS declines exactly the CFGs that contain a <code>Cond</code> block (A8).</p>
+<p><strong>9. Cumulative depth ranking inversion.</strong>
+Illustrative numbers. Two candidates for one region: <code>H1</code> has node depth sum 5 with 10 nodes, <code>H2</code> has node depth sum 8 with 4 nodes. Nested one level deeper, a node-based depth adds the node count: <code>H1 → 15</code>, <code>H2 → 12</code>, so the ranking flips. Block-based <code>D</code> adds <code>|own|</code>, the same for both candidates of one region, so order is preserved (Lemma M). <strong>T-09:</strong> property test: nesting any pair of same-key candidates under a <code>Conditional</code> preserves their <code>D</code> order.</p>
+<p><strong>10. Height composition and lexicographic order.</strong>
+Illustrative numbers. <code>H1 = (G=0, h=3)</code>, <code>H2 = (G=1, h=1)</code>, root cap <code>h_max = 3</code>, and the region is nested under one <code>Conditional</code>. After nesting, <code>H1</code> has <code>h = 4 &gt; 3</code> and is inadmissible; only <code>H2</code> completes. Pruning <code>H2</code> because <code>H1</code> is lexicographically better on <code>G</code> would leave no closed derivation and wrongly report infeasible. S1 compares over <code>[G,D,A,h]</code>, so <code>H2</code> survives (neither dominates). <strong>T-10:</strong> a CFG where the lexicographic winner of a subregion cannot satisfy the cap and the second can; Exact equals the Oracle with the cap enabled.</p>
+<p><strong>11. PHI and condition snapshot loss.</strong>
+Per §1.1, a conditional block's body ends with <code>bVar = cond; if (bVar) {copies_T} else {copies_F}</code> and its terminator tests <code>Var(bVar)</code>. Hazards: re-lowering the terminator in another context, testing the original expression instead of <code>bVar</code>, or treating the assignment as dead once the arm structure "implies" it. Contract T forbids all three; C-own requires the body unchanged, C-pol requires the host's condition. <strong>T-11a:</strong> a fixture with a conditional edge copy keeps <code>bVar</code> and both copy blocks. <strong>T-11b:</strong> materialize one certificate under different block orders and compare statements byte for byte (§1.1 hazard on lowering order), on a builder in the production state; if they differ, P0-B stops.</p>
+<p><strong>12. Budget poisoning.</strong>
+Two distinct forms. (a) A truncated candidate list memoized as <code>Exact</code> and later reused where completeness is assumed: states are part of the memo entry, <code>Partial</code> never promotes (§5.3). (b) Planning through <code>lower_observed</code> charges the <strong>shared</strong> work counter, so an optional FCS attempt can exhaust the budget the baseline's later <code>lower_isolated</code> calls depend on and degrade the baseline to linear output. FCS owns its counter; the host is touched at most <code>n</code> times to read terminators. <strong>T-12:</strong> a run where FCS declines (and one where it exhausts its own budget) produces output byte-identical to a run with no FCS attempt, on the same inputs.</p>
+<p><strong>13. Illegal lexical-scope entry.</strong>
+<code>if (s) { a; L: x; } else { b; goto L; }</code> jumps into a sibling's nested list. The existing validator accepts any function-wide label, so it would pass. This RFC rejects it as policy (§4.3): C3 in COND forbids edges between arms, I2 forbids external edges into non-offered blocks, and C-scope checks the emitted text. (Whether C itself permits it is not claimed here; the rule is a structuring policy, not a language rule.) <strong>T-13:</strong> the certificate above is not derivable; a hand-written materialization of it is rejected by C-scope while the existing structural validator still accepts it, which is recorded as the reason the local checker exists.</p>
+<p><strong>14. Return-join value under a declined SSA plan (added by decision Q1; not in the original thirteen).</strong>
+A diamond whose join is a return block, <code>s: Cond→(a, b)</code>, <code>a: Br→j</code>, <code>b: Br→j</code>, <code>j: Ret</code>, where <code>a</code> and <code>b</code> define the return register differently, is reached under exclusive ownership by <code>Fallthrough</code> or <code>Goto</code> edges only, never by a per-edge <code>return</code>. If <code>prepare_ssa_emission</code> declines the plan, the join value is carried by the explicit merge bindings or the join web instead of <code>append_ssa_edge_copies</code>, and none of those fallback paths was traced (§1.1). The hazard: a structure the baseline would never produce (for example <code>b</code> placed so that <code>j</code> is entered by <code>Goto</code>) returns the wrong value because the value was resolved at a different site. <strong>T-14:</strong> build the same CFG twice, once where the SSA plan is accepted and once where it is declined; materialize at least two different certificates (fallthrough into <code>j</code>, and goto to <code>j</code>); the local checker accepts both and <code>fission_cli verify</code> finds the function Equivalent on both, with the checked-run count reported. If any variant diverges, P0-B stops (§9.3).</p>
+<hr />
+<h2 id="9-experiment-need-and-rejection-criteria">9. Experiment need and rejection criteria<a class="headerlink" href="#9-experiment-need-and-rejection-criteria" title="Permanent link">&para;</a></h2>
+<h3 id="91-the-11-changed-rows-of-adr-0021">9.1 The 11 changed rows of ADR 0021<a class="headerlink" href="#91-the-11-changed-rows-of-adr-0021" title="Permanent link">&para;</a></h3>
+<p><a href="../../adr/0021-dir-is-a-verification-tool/">ADR 0021</a> records (read from source): "A structuring ablation on the FreshBench sample (2026-12-03, 910 rows) turned every alternative structuring driver off: 11 rows changed and GED distance moved 0.3%."</p>
+<ul>
+<li>Searched at the base commit: <code>docs/</code>, <code>scripts/</code>, the <code>benchmark/</code> directory (absent), and <code>git log --all</code> message search for "ablation". <strong>No per-row identifiers, CFGs or run directories were found.</strong> The only other "ablation" hits are the unrelated black-box learning ablation in <code>docs/proposals/2026-11-23-wbcq-p3-evaluation.md</code>.</li>
+<li>So the 11 rows <strong>cannot be classified</strong> (SP, Non-SP DAG, cyclic, irreducible): status <em>unknown</em>.</li>
+<li>Even with the rows, the ablation measured the <em>existing</em> alternative drivers, not FCS. A small effect there neither supports nor refutes FCS's potential, and nothing in this RFC cites it as evidence for or against.</li>
+</ul>
+<h3 id="92-measurement-plan-before-any-p0-b-code-not-executed">9.2 Measurement plan before any P0-B code (not executed)<a class="headerlink" href="#92-measurement-plan-before-any-p0-b-code-not-executed" title="Permanent link">&para;</a></h3>
+<ol>
+<li><strong>CFG census</strong> on the FreshBench sample set (go/stop evidence only, never a tuning target): per function, acyclic or not, terminator mix, <code>n</code>, SP vs Non-SP (series-parallel reduction), and the share declined by A1–A6. Result: how many functions are in scope at all.</li>
+<li><strong>Difficulty distribution</strong>: of the in-scope functions, how many have no goto-free derivation in the P0 grammar (Oracle on small <code>n</code>). This is the only upper bound on what FCS could change.</li>
+<li><strong>Return-join census</strong> (added by decision Q1): per function, the in-degree of every return-only block, how many of those in-edges the baseline rewrites to a per-edge <code>return</code> (mechanism 1 of §2) and how many <code>tail_dup</code> clones, and <code>G_ret</code> (below). This decides whether the deferred per-edge <code>return</code> extension is worth a P1.</li>
+<li><strong>Scope-policy measurement in the Oracle</strong> (added by decision Q2): the Exhaustive Oracle takes a parameter <code>scope ∈ {E, F}</code>; F exists only there and is <strong>not</strong> implemented in the Exact chart. On generated acyclic CFGs (generator, seed, and <code>n ≤ 8</code> reported), it reports the fraction where F's optimal cost vector is strictly better than E's, and the distribution of the difference in <code>G</code>. These graphs are synthetic: the result informs the design only and supports no claim about real functions. Decision rule, fixed now: if F rarely or never improves the optimum, E is final; if it improves materially, F is raised as its own proposal that must add a C-scope clause for F and evidence that the presentation passes keep the output equivalent on jump-in shapes (<code>verify</code>, checked-run counts reported). No numeric threshold is set here; the owner decides from the reported distribution.</li>
+<li>Apply the repository's shape rule: act only on shapes repeating in ≥ 3 functions across 2 programs and mixed optimization levels (root <code>AGENTS.md</code>). Any quality claim later uses the whole M1 corpus and <code>sweep diff</code>, off the shared Mac, and <code>verify</code> decides correctness.</li>
+</ol>
+<h3 id="93-conditions-that-block-p0-b-any-one">9.3 Conditions that block P0-B (any one)<a class="headerlink" href="#93-conditions-that-block-p0-b-any-one" title="Permanent link">&para;</a></h3>
+<ul>
+<li>Exact Region Chart and the Exhaustive Oracle disagree on the optimal cost vector (S3 enabled), or, with S3 disabled, on the root's set of non-dominated cost vectors over <code>[G,D,A,h]</code>, for any test CFG (T-01..T-14 and a generated set up to the <code>n</code> of Q5).</li>
+<li>A semantic counterexample: the local checker accepts an output that <code>fission_cli verify</code> finds Diverged where the baseline is Equivalent, with the checked-run count reported.</li>
+<li>T-11b fails (lowering is order-dependent in a way FCS cannot isolate).</li>
+<li>T-12 fails (an FCS attempt changes baseline output).</li>
+<li>T-14 fails (a return-join value differs under the declined-SSA-plan variant).</li>
+<li>The census finds no repeating shape in scope (the ≥ 3 functions / 2 programs rule).</li>
+<li>P0-A review does not pass. No structuring engine is implemented before it does.</li>
+</ul>
+<p>No target improvement on the corpus is set or implied by this RFC.</p>
+<h3 id="94-comparison-protocol-with-the-existing-pipeline-decision-q1">9.4 Comparison protocol with the existing pipeline (decision Q1)<a class="headerlink" href="#94-comparison-protocol-with-the-existing-pipeline-decision-q1" title="Permanent link">&para;</a></h3>
+<p>Exclusive ownership means FCS and the baseline write shared returns differently (§2), so a raw count of jumps is not comparable. Any FCS-versus-baseline statement about jumps must follow all of these:</p>
+<ol>
+<li>Both sides are measured after the <strong>same</strong> <code>finalize_structured_body</code> and <code>cleanup</code> (including <code>duplicate_terminal_tails</code>), the way <code>structuring_quality.rs</code> already prescribes ("measure through the cleanup that runs after structuring").</li>
+<li><code>G_ret</code> is reported next to every jump count: the number of <code>Goto</code> and <code>Fallthrough</code> exits whose target is a return-only block that the baseline would have turned into a per-edge <code>return</code> or cloned. It is a <strong>reported</strong> number, never an objective component and never subtracted from <code>G</code>.</li>
+<li>The comparison states the baseline's own return rewrites and clones as separate counts, so a difference in jumps can be attributed to that mechanism and not to structure.</li>
+<li>Jump counts are not correctness evidence. <code>fission_cli verify</code> decides, with checked-run counts, on the same functions, and a goto increase is not called a regression unless <code>verify</code> moves (ADR 0021).</li>
+</ol>
+<hr />
+<h2 id="10-open-decisions-for-the-owner">10. Open decisions for the owner<a class="headerlink" href="#10-open-decisions-for-the-owner" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Question</th>
+<th>Default if not decided</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q1</td>
+<td>Allow a non-owning transfer to a return-only block (the host's per-edge <code>return</code> or its post-pass clone)?</td>
+<td><strong>Decided 2026-12-19: no.</strong> Exclusive ownership stays; §9.4 comparison protocol and T-14 added; the per-edge <code>return</code> is a possible P1 extension decided on the return-join census</td>
+</tr>
+<tr>
+<td>Q2</td>
+<td>Label scope policy (S, E, F of §4.3)</td>
+<td><strong>Decided 2026-12-19: E.</strong> F is measured only in the Oracle (§9.2 item 4) and becomes a separate proposal only if that measurement shows a material gain</td>
+</tr>
+<tr>
+<td>Q3</td>
+<td>Keep <code>Residual</code> in the grammar?</td>
+<td><strong>Decided 2026-12-19: no.</strong> <code>Residual</code> and the component <code>U</code> are removed from P0 (§4.4); the seed derivation replaces its roles; a delegating construct returns only when a later phase admits something the grammar cannot express</td>
+</tr>
+<tr>
+<td>Q4</td>
+<td>Body-to-block provenance for the checker (<code>StmtOrigin</code>? a side table?)</td>
+<td><strong>Decided 2026-12-19: body table.</strong> The certificate carries block indices; the table maps block index to the host-lowered body and terminator; the checker compares the expanded certificate with the output (§7)</td>
+</tr>
+<tr>
+<td>Q5</td>
+<td>Maximum <code>n</code> for Oracle-vs-Exact tests (derivation count is super-exponential; Exact is <code>~3^n</code>)</td>
+<td><strong>Default adopted 2026-12-19, then measured in the P0-B draft</strong> (one random CFG per <code>n</code>, test profile of this workspace, single thread, so indicative only): Oracle <code>n=6</code> 0.14 s (100,507 derivations), <code>n=7</code> 8.5 s (2.9 M), <code>n=8</code> 439 s (80 M, 12.6 M closed); Exact <code>n=7</code> 0.17 s, <code>n=8</code> 0.93 s, <code>n=10</code> 26 s (8.7 M rule applications); <code>n=12</code> was still running after 13 minutes, so <code>n ≤ 12</code> is <strong>not</strong> a usable test limit. Adopted limits: routine tests Oracle <code>n ≤ 6</code> (random graphs; <code>n ≤ 5</code> for the all-derivations-through-the-checker campaign), Exact <code>n ≤ 6</code>; Oracle <code>n=7</code> and Exact <code>n=10</code> only as ignored, on-demand measurements</td>
+</tr>
+<tr>
+<td>Q6</td>
+<td>Generic Pareto helper shared with <code>candidate_frontier.rs</code>, or a separate copy of the pattern</td>
+<td><strong>Default adopted 2026-12-19:</strong> separate copy, because FCS compares four components under a key, and the existing helper is bound to <code>StructuringQuality</code> (§1.3)</td>
+</tr>
+<tr>
+<td>Q7</td>
+<td>Where P0-B code would live: a module in <code>fission-midend-structuring</code> behind no registration</td>
+<td><strong>Default adopted 2026-12-19:</strong> <code>crates/fission-midend-structuring/src/fcs/</code>, not registered in <code>try_alternative_structurings</code> (owner decision: standalone only)</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="11-evidence-ledger">11. Evidence ledger<a class="headerlink" href="#11-evidence-ledger" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Statement</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>append_ssa_edge_copies</code> appends edge copies to the body for one successor, and <code>bVar = cond; if (bVar) {…}</code> for a planned conditional; the <code>Cond</code> terminator condition becomes <code>Var(snapshot)</code></td>
+<td><strong>Read from source</strong> @ base</td>
+</tr>
+<tr>
+<td><code>prepare_ssa_emission</code> can decline the whole plan</td>
+<td><strong>Read from source</strong>; the handling of PHIs on those paths is <strong>not traced</strong></td>
+</tr>
+<tr>
+<td><code>lower_observed</code> shares the work counter; <code>lower_isolated</code> commits only on <code>Ok(Some)</code></td>
+<td><strong>Read from source</strong> (<code>host.rs</code> docs and <code>host_impl.rs</code>)</td>
+</tr>
+<tr>
+<td><code>combine_sequential</code> takes the max of <code>nesting_depth</code>; <code>dominates</code> includes <code>nesting_depth</code>; module doc says nested regions are not modelled</td>
+<td><strong>Read from source</strong></td>
+</tr>
+<tr>
+<td>ADR 0021's 910 rows / 11 changed / 0.3%</td>
+<td><strong>Read from source</strong>; per-row data <strong>not found</strong></td>
+</tr>
+<tr>
+<td>The existing label validator is function-wide, not scope-aware</td>
+<td><strong>Read from source</strong> (<code>validation.rs</code>: <code>defined_labels</code> collected over all nested lists)</td>
+</tr>
+<tr>
+<td><code>PreHirStmt</code> has no declaration statement; <code>declared_bindings</code> is one function-level set</td>
+<td><strong>Read from source</strong> (variant list, <code>validation.rs</code>); the final C printer was not read</td>
+</tr>
+<tr>
+<td>The baseline emits E-shaped jumps (nested list to an enclosing-list join)</td>
+<td><strong>Read from a commit message</strong> (<code>37424fd8</code>); how often F-shaped jumps occur is <strong>unknown</strong></td>
+</tr>
+<tr>
+<td>Whether F ever improves the optimum over E</td>
+<td><strong>Unknown</strong>; measured only by the Oracle variant in §9.2 item 4, on synthetic graphs</td>
+</tr>
+<tr>
+<td>The host rewrites a jump to a pure shared return block into a per-edge <code>return</code> inside the drivers, and <code>tail_dup</code> clones straight-line return tails after structuring (limits 6 / 8 / 160)</td>
+<td><strong>Read from source</strong>; how often each fires on real functions is <strong>unknown</strong></td>
+</tr>
+<tr>
+<td>The loop-exit edge-sensitivity comment in <code>while_loop.rs</code></td>
+<td><strong>Read from a comment</strong>; about loops, so not known to apply to P0's acyclic domain; the declined-SSA-plan path is <strong>not traced</strong> (T-14)</td>
+</tr>
+<tr>
+<td><code>replay_terminator_web_reads</code> doc: placement depends on the lowering site</td>
+<td><strong>Read from a doc comment</strong>; <strong>observed by T-11b</strong> (§12 item 15) on a production-state builder: on a join-then-<code>Return</code> diamond the two topological capture orders agree byte for byte (SSA plan accepted and declined), and lowering the <code>Return</code> before its predecessor reads <code>rcx</code> where the others read <code>rax</code> (equal values, different statements). One fixture; an earlier probe on a bare <code>PreviewBuilder::new</code> is withdrawn</td>
+</tr>
+<tr>
+<td>Lemma T (termination), Lemma R (totality), Lemma M (monotone composition), S0–S4 soundness, counting <code>3^n</code></td>
+<td><strong>Derived by hand</strong>, not machine-checked, not tested</td>
+</tr>
+<tr>
+<td>That <code>Residual</code> was dominated in P0 and that removing it loses no derivation that closes</td>
+<td><strong>Derived by hand</strong> (Lemma R); T-08 checks it on generated CFGs</td>
+</tr>
+<tr>
+<td>Counterexample structures and their goto counts (1–3, 10)</td>
+<td><strong>Derived by hand</strong>; the Oracle must confirm (T-01..T-14)</td>
+</tr>
+<tr>
+<td>Costs 9 and 10 numbers</td>
+<td><strong>Illustrative</strong>, not measured</td>
+</tr>
+<tr>
+<td>Anything about FCS output quality, speed, or novelty</td>
+<td><strong>Unknown</strong>; no claim made. Related work was not surveyed, so no novelty statement is made</td>
+</tr>
+</tbody>
+</table>
+<h2 id="12-corrections-to-the-v04-draft">12. Corrections to the v0.4 draft<a class="headerlink" href="#12-corrections-to-the-v04-draft" title="Permanent link">&para;</a></h2>
+<p>Changes made while turning the draft into rules, so a reviewer can see what was not in v0.4:</p>
+<ol>
+<li><strong>Single normal continuation.</strong> The draft says "normal entry and normal continuation ports". A structured <code>if</code>/<code>else</code> can only fall into one next block, so <code>cont(H)</code> is a single block (C4); the draft's <code>N</code> set was under-specified.</li>
+<li><strong>Backward gotos.</strong> The draft's <code>E12</code> covers <code>R1 → R2</code> only. Because text order is not topological order, edges <code>R2 → R1</code> exist; Q2 covers both directions.</li>
+<li><strong>Exposed labels are determined, not chosen.</strong> <code>top(H)</code> is the set at the outermost list, so exposure is a function of the expression; this removes an interface dimension. <code>In_pending</code> is derived and enforced by I2/S4.</li>
+<li><strong>Labels are not in <code>A</code></strong>, to keep costs compositional (§4.3, §6).</li>
+<li><strong>Polarity is not a search dimension</strong> (§3); it is a certificate field the checker verifies.</li>
+<li><strong>Residual</strong>: the v0.4 draft's priced <code>Residual</code> region was first given a canonical layout, then removed under decision Q3 (item 12).</li>
+<li><strong>S3 incumbent</strong> must be an FCS-grammar derivation, not the baseline.</li>
+<li><strong>The draft's selection example</strong> ends with "cumulative block depth 7" without defining the candidates; it is replaced by counterexample 10, whose numbers are explicitly illustrative.</li>
+<li><strong>Return joins</strong> (§2, §9.4, T-14): exclusive ownership may cost jumps the baseline does not pay. After tracing the host, two separate mechanisms exist (a per-edge <code>return</code> in the drivers, a <code>tail_dup</code> post-pass); Q1 was decided to keep exclusive ownership, with a comparison protocol and a declined-SSA-plan test instead of hiding the asymmetry.</li>
+<li><strong>Fixed after automated review of this PR</strong> (three P2 findings, each checked against the text): S3 preserves only the optimum, not the frontier (§5.4, §9.3); the (since removed) Residual order now restarts at unvisited blocks; Residual was never optimal because the all-goto derivation always closes, so Lemma R, counterexample 8 and T-08 were restated, and A8 (<code>h_max ≥ 1</code>) was added.</li>
+<li><strong>Label scope fixed to E</strong> (§4.3, §9.2 item 4): Q2 decided; S rejected, F measured only in the Oracle, with the decision rule recorded before the measurement.</li>
+<li><strong><code>Residual</code> and <code>U</code> removed</strong> (§4.4, §6, counterexample 8, Q3): dominated in P0, it enlarged the chart and the Oracle and drew two review findings; the seed derivation replaces its roles, the cost vector becomes <code>(G, D, A)</code> with resource <code>h</code>, and the conditions for reintroducing a delegating construct are recorded.</li>
+<li><strong>Provenance by body table</strong> (§7, Q4): <code>StmtOrigin</code> cannot name a block; the checker expands the certificate with a block-indexed table and compares. Q5–Q7 take their defaults (owner asked to proceed without discussing them separately), and P0-B starts as a draft PR in parallel with this review.</li>
+<li><strong>Found while implementing P0-B (draft PR)</strong>, each by a test, none by reasoning alone: (a) C3' and C7 above (the invariant test "no pending goto lands inside <code>own</code>" failed on a random CFG; C7 removed a dead candidate and no closed derivation); (b) the checker needed the entry-block clause (the mutation campaign found programs that realize every edge but start at the wrong block); (c) over 4,694 mutated certificates the checker accepts exactly the Oracle's closed derivations (0 accepted-underivable, 0 rejected-derivable), and every one of 62,141 closed derivations on 160 random CFGs (<code>n ≤ 5</code>) passes the checker. These are synthetic graphs: they test the rules against the checker, not the decompiler.</li>
+<li>
+<p><strong>The host adapter and what it measured</strong> (P0-B, draft PR; <code>fcs/host.rs</code>). The adapter admits only an identity <code>virtual_block_map</code>, no FAS/irreducible edges, no landing pads or active switch targets (A2, A6), reads every terminator once inside one <code>lower_observed</code>, and builds the table, materializes and runs the checker inside one <code>lower_isolated</code>, so the host commits only a checked body. It is not registered anywhere. <strong>Correction (T-11b):</strong> an earlier revision of this item reported that a join's <code>return</code> was <code>Var(rax)</code> or a <code>Select</code> depending on capture order. That was measured on a bare <code>PreviewBuilder::new</code>, which skips what structuring runs after (<code>run_incremental_heritage</code>, <code>prime_call_result_bindings</code>, <code>prepare_ssa_emission</code>, <code>prepare_join_web_emission</code>, <code>plan_exact_call_argument_merges</code>); it is not the production state and the finding is withdrawn. In the production state (<code>fission-pcode</code> <code>builder/materialize/fcs_host_tests.rs</code>), on one diamond into a join and then a <code>Return</code> whose carrier is the parameter register, with the SSA plan accepted (3 bindings) and declined (a named aggregate parameter type), the smallest-first and largest-first topological capture orders give byte-identical statements, and the anti-topological order (<code>Return</code> lowered before its predecessor) reads <code>rcx</code> where they read <code>rax</code> (equal values, different statements): the order is observable, so the adapter captures topologically. One fixture says nothing about other shapes. <strong>T-14 (mechanical only):</strong> the four combinations SSA accepted/declined × optimum/all-goto-seed certificate each emit a body the checker accepted, and each body returns what the p-code returns on 6 inputs (24 runs), by an interpreter sharing no code with the checker; with the expected value perturbed the test fails. <strong>T-12:</strong> an emitted attempt, an exhausted-budget attempt and an admission-declined attempt (a loop) each leave <code>structure_by_match_fold</code> output on the same prepared builder unchanged. The mock-host campaign (400 random reachable acyclic CFGs of 6 blocks, 25,600 valuations) shows the emitted statements, run by an interpreter that shares no code with the checker, visit the same blocks as the CFG; 230 of the 400 bodies contain a goto. With the condition negation disabled, that test fails. T-07 (a switch is declined), the cyclic and virtualized declines, and the Exact-budget <code>Inconclusive</code> path are covered on the mock host. <strong>Research hook and the <code>verify</code> runs (owner approved an opt-in, default-off hook after the standalone decision).</strong> <code>FISSION_FCS=1</code> offers FCS as one more candidate in <code>try_alternative_structurings</code> (preview on a thrown-away fork, committed only for a winner); without the variable nothing changes. With <code>FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1 FISSION_EXPERIMENTAL_STRUCTURING_FORCE=FCS</code> its body is taken whenever it emits. The control is the same run with the oracle on and no FCS. Runs: <code>fission_cli verify --all --tier ground-truth --runs 32</code> (quick-release build), emulator only.</p>
+</li>
+<li>
+<p><em>Three small fixtures</em> (35 functions): verdict counts identical to the control; FCS changed the printed code of 4 functions (arm order), each <code>equivalent</code> on 64/64 runs; swapping the emitted arms makes <code>verify</code> report <code>diverged</code>, so <code>verify</code> sees FCS's body.</p>
+</li>
+<li><em>Twelve x86-64 binaries of the pinned FreshBench M1 sample set</em> (hash-checked against the pinned manifest; 13,224 functions; used only to run <code>verify</code>, not for any similarity or quality claim). <strong>The first run found two real problems, both fixed.</strong></li>
+<li><strong>Unbounded Exact mode.</strong> One 12-block, 8-conditional function made the plan run 12 minutes and 4 GB (10,000,000 rule applications took 27 s, about 370 thousand per second; 100,000 took 0.18 s). <code>HostConfig::default()</code> now carries <code>HOST_EXACT_BUDGET = 200_000</code>; exhausting it is <code>Inconclusive</code>, FCS declines, and that function takes 0.8 s end to end.</li>
+<li><strong>A shared <code>Return</code> whose value the host recovers per edge.</strong> For a <code>Return</code> with two or more predecessors the host recovers the value along each incoming edge (<code>lower_return_join_expr_for_predecessor</code>); the predecessor's body does not carry it (the computation is lazy), so FCS's single opaque <code>Return(Var(rax))</code> dropped the post-call computation. Before the fix, FCS output was <code>diverged</code> where the control was not on 15 of 430 functions in one binary and 9 of 577 in another (10 and 4 of those had been <code>equivalent</code>). The adapter now asks the host, on a thrown-away fork, for every edge into such a <code>Return</code> and declines if any has a recovered value (<code>HostDecline::ReturnJoinCarriesValue</code>). The earlier tests could not see this: their <code>rax</code> was assigned explicitly in the arms.</li>
+<li><strong>After both fixes:</strong> FCS committed a body on 1,826 of 13,224 functions (13.8%). Against the control, verdicts changed on 15: <code>equivalent</code>→<code>diverged</code> 3, <code>inconclusive</code>→<code>equivalent</code> 1, <code>diverged</code>→<code>equivalent</code> 1, →<code>inconclusive</code> 7, →<code>suspect</code> 2, →<code>unsupported</code> 1. The three <code>equivalent</code>→<code>diverged</code> functions each diverge the same way when the existing DREAM driver is forced on them, and are <code>equivalent</code> under forced match-fold, so the cause lies downstream of structuring and is shared with an existing driver; none of the three is an FCS lowering error. A rerun of all twelve binaries on a clean build of the pushed head reproduced every one of the 26,448 per-function verdicts (control and FCS). <strong>Two of the three (measured by printing <code>hir.return_type</code>):</strong> <code>rederive_return_type</code> (<code>fission-midend-normalize</code>, <code>types/type_infer/return_type.rs</code>) falls back to the first textual return candidate when the integer candidates disagree, so arm order decides the return type. <code>0xbde06</code>: control <code>u8</code>, FCS <code>i32</code>; <code>0x8db0</code>: control <code>i32</code>, FCS <code>u64</code> (FCS puts <code>return 4294967295</code> first, and the <code>(int)(...)</code> on the other arm then sign-extends to <code>0xFFFF…FC</code>, where the machine's <code>eax</code> zero-extends). The printed type name did not change. Choosing the narrowest candidate would fix both but is unsound when an arm is genuinely 64-bit, so no fix is proposed here. <strong>The third (<code>0xd1c52</code>) is only partly explained:</strong> the <code>(int)</code> in <code>(long long)(int)(unsigned long long)w</code> is gone from the PreHIR under FCS and DREAM, while FCS's captured block tables still contain it, so a pass after FCS's lowering drops it. The harness binds <code>w</code> as a 64-bit <code>Ptr(uchar)</code> (the printed signature says <code>int w</code>), and the machine code is <code>movsxd rax, edi</code>, so without the <code>(int)</code> the tree indexes with all 64 bits; the counterexample argument has high bits set. That is consistent with the divergence but was not shown by comparing the evaluated addresses. The pass that drops the cast is not identified (candidates read, not run: <code>strip_redundant_casts_in_expr_with_context</code>, <code>cast_elision_pass</code> in <code>cleanup/casts.rs</code>). Two experiments changed neither output nor verdict: taking the last instead of the first definition in <code>scan_def_types</code>, and changing the capture order. None of these downstream behaviours is fixed here; a fix in <code>fission-midend-normalize</code> needs the ADR 0006 proposal. The 11 changes away from <code>diverged</code> are functions on which the control diverged (the three I re-ran without the oracle also diverge there); the one examined (<code>diverged</code> 3/13 runs → <code>equivalent</code> 32/32) also differs in recovered struct types, so it is not explained and not claimed as an improvement. Nothing here says FCS is better or worse than the baseline.</li>
+<li><strong>Not shown:</strong> anything on binaries outside these twelve, other ISAs, the symbolic tier, or quality (printed-code differences are not scored). The control itself reports many <code>diverged</code> (for example 134 of 393 in one binary; whether that is the same without the oracle was checked on three functions only).</li>
+</ol>
+<p><strong>Still not covered:</strong> T-11a (a conditional edge copy keeps <code>bVar</code>), the <code>verify</code> gate manifest, and every function shape other than the diamond and the self-loop in the tests above.</p>
+<hr />
+<h2 id="anchors">Anchors<a class="headerlink" href="#anchors" title="Permanent link">&para;</a></h2>
+<p>Read at <code>c6ebdab12b528f61eb64d745845fda7d57d62f7a</code>:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>crates/fission-pcode/src/midend/builder/ssa_emission.rs        append_ssa_edge_copies
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>crates/fission-pcode/src/midend/builder/ssa_emission.rs        SsaConditionalCopies
+</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>crates/fission-pcode/src/midend/builder/ssa_emission.rs        prepare_ssa_emission
+</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a>crates/fission-pcode/src/midend/builder/materialize/mod.rs     lower_block_stmts
+</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>crates/fission-pcode/src/midend/builder/control/terminator.rs  replay_terminator_web_reads
+</span><span id="__span-7-6"><a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a>crates/fission-pcode/src/midend/structuring/host_impl.rs       lower_isolated
+</span><span id="__span-7-7"><a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a>crates/fission-pcode/src/midend/structuring/host_impl.rs       lower_observed
+</span><span id="__span-7-8"><a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a>crates/fission-midend-structuring/src/host.rs                  StructuringHost
+</span><span id="__span-7-9"><a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a>crates/fission-midend-structuring/src/linear_types.rs          LoweredTerminator
+</span><span id="__span-7-10"><a id="__codelineno-7-10" name="__codelineno-7-10" href="#__codelineno-7-10"></a>crates/fission-midend-structuring/src/candidate_frontier.rs    combine_sequential
+</span><span id="__span-7-11"><a id="__codelineno-7-11" name="__codelineno-7-11" href="#__codelineno-7-11"></a>crates/fission-midend-structuring/src/candidate_frontier.rs    dominates
+</span><span id="__span-7-12"><a id="__codelineno-7-12" name="__codelineno-7-12" href="#__codelineno-7-12"></a>crates/fission-midend-structuring/src/structuring_quality.rs   StructuringQuality
+</span><span id="__span-7-13"><a id="__codelineno-7-13" name="__codelineno-7-13" href="#__codelineno-7-13"></a>crates/fission-midend-structuring/src/cfg_analysis/mod.rs      CfgFactCache
+</span><span id="__span-7-14"><a id="__codelineno-7-14" name="__codelineno-7-14" href="#__codelineno-7-14"></a>crates/fission-midend-prehir/src/ir/validation.rs              defined_labels (LabelGotoResolution)
+</span><span id="__span-7-15"><a id="__codelineno-7-15" name="__codelineno-7-15" href="#__codelineno-7-15"></a>docs/adr/0021-dir-is-a-verification-tool.md                    structuring ablation (910 rows)
+</span></code></pre></div>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
