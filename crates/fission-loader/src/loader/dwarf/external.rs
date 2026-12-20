@@ -280,22 +280,6 @@ mod tests {
         assert_eq!(main.address, 0x400379);
     }
 
-    #[test]
-    fn clone_shares_external_debug_companion() {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("fixtures/x64_dyn_split_debug_test.elf");
-        let binary = LoadedBinary::from_file(path).expect("load split-debug ELF");
-        let cloned = binary.clone();
-        assert!(std::ptr::eq(
-            binary.external_debug_binary.as_deref().expect("companion"),
-            cloned
-                .external_debug_binary
-                .as_deref()
-                .expect("cloned companion")
-        ));
-        assert!(DwarfAnalyzer::new(&cloned).has_debug_info());
-    }
-
     /// The `.debug/<name>` subdirectory convention (the other real,
     /// commonly-used local split-debug layout, distinct from a sibling
     /// file in the same directory) must also resolve.

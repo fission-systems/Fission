@@ -14,6 +14,7 @@ classifiers rather than duplicating their rules.
 | `cargo xtask preflight --plan` | Show the checks and omitted CI lanes for committed changes against origin/main. |
 | `cargo xtask preflight --plan --base REF` | Preview a stacked branch against its actual base. |
 | `cargo xtask preflight --plan --full` | Preview a full-workspace run. |
+| `cargo xtask preflight --plan --worktree --json` | Packages and checks for work in progress: staged, unstaged and untracked changes count too (`packages`, `omitted`). Run the affected tests with `preflight --worktree --only nextest,doctests`. |
 | `cargo xtask release check --tag vX.Y.Z` | Check the requested tag against the CLI source version using the existing release-identity script. |
 
 Doctor checks local command availability, not complete toolchain compatibility,

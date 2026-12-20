@@ -1,3 +1,4 @@
+use fission_loader::loader::dwarf::DwarfAnalyzer;
 use fission_loader::loader::identity::BinaryIdentityReport;
 use fission_loader::loader::packers::{PackingReport, UnpackProvenance};
 use fission_loader::{FunctionCandidateInfo, LoadedBinary};
@@ -105,4 +106,37 @@ fn clone_contract_mutation_isolated() {
         binary.identity_report.as_ref().unwrap(),
         cloned.identity_report.as_ref().unwrap()
     ));
+}
+
+#[test]
+fn clone_contract_shares_external_debug_companion() {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dyn_split_debug_test.elf");
+    let binary = LoadedBinary::from_file(path).expect("load split-debug ELF");
+    let cloned = binary.clone();
+    assert!(std::ptr::eq(
+        binary.external_debug_binary.as_deref().expect("companion"),
+        cloned
+            .external_debug_binary
+            .as_deref()
+            .expect("cloned companion")
+    ));
+    assert!(DwarfAnalyzer::new(&cloned).has_debug_info());
+}
+
+#[test]
+fn clone_contract_shares_dwarf_line_storage() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dyn_enum_test.elf");
+    let binary = LoadedBinary::from_file(path).expect("load enum test ELF");
+    assert!(!binary.dwarf_lines.is_empty());
+    let cloned = binary.clone();
+    assert_eq!(binary.dwarf_lines.len(), cloned.dwarf_lines.len());
+    assert!(std::ptr::eq(
+        binary.dwarf_lines.as_ptr(),
+        cloned.dwarf_lines.as_ptr()
+    ));
+    assert_eq!(
+        binary.line_for_address(0x40110d).unwrap().line,
+        cloned.line_for_address(0x40110d).unwrap().line
+    );
 }

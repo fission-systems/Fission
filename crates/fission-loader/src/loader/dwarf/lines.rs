@@ -167,24 +167,6 @@ mod tests {
     }
 
     #[test]
-    fn clone_shares_dwarf_line_storage() {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("fixtures/x64_dyn_enum_test.elf");
-        let binary = LoadedBinary::from_file(path).expect("load enum test ELF");
-        assert!(!binary.dwarf_lines.is_empty());
-        let cloned = binary.clone();
-        assert_eq!(binary.dwarf_lines.len(), cloned.dwarf_lines.len());
-        assert!(std::ptr::eq(
-            binary.dwarf_lines.as_ptr(),
-            cloned.dwarf_lines.as_ptr()
-        ));
-        assert_eq!(
-            binary.line_for_address(0x40110d).unwrap().line,
-            cloned.line_for_address(0x40110d).unwrap().line
-        );
-    }
-
-    #[test]
     fn line_for_address_finds_nearest_preceding_row() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("fixtures/x64_dyn_enum_test.elf");

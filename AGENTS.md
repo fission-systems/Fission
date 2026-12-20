@@ -57,7 +57,7 @@ cargo test --doc -p <crate>                     # doctests are NOT run by nextes
 cargo check -p fission-pcode && cargo check -p fission-decompiler
 cargo fmt --all --check                         # CI-enforced; run `cargo fmt --all` with your change
 cargo clippy -p <crate> --locked -- -D warnings -A clippy::style -A clippy::complexity
-cargo xtask preflight                           # CI Fast Gate checks for your commits (--fast/--full/--release)
+cargo xtask preflight                           # CI Fast Gate checks for your commits (--fast/--full/--release; agents: --list, --only A,B, --quiet, --json)
 cargo xtask cleanup                             # list stale target*/ dirs and merged worktrees (--apply removes)
 cargo xtask remote nextest run -p fission-pcode # run a heavy cargo command on a GitHub runner
 ```

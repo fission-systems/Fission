@@ -2,7 +2,10 @@
 
 These read-only commands are designed for machine consumption, not autonomous
 repair. They reuse CI policy and local evidence. No network dispatch, test
-execution, publication, or source mutation occurs.
+execution, publication, or source mutation occurs. They are written in Rust
+(standard library only); only `impact` runs repository policy scripts
+(`scripts/ci/change_plan.py`, `scripts/ci/select_affected_crates.py`), which
+need Python 3.
 
 | Command | Evidence |
 | --- | --- |
@@ -18,6 +21,11 @@ External input files are limited to 32 MiB. CI diagnostics omit raw log lines.
 Inputs must be trusted local artifacts. Reports are local and do not attest
 their producers. The impact selector considers all paths before truncating its
 display list. It does not authorize skipping required CI checks.
+
+JUnit input is read by a strict built-in XML reader: no DTDs or custom
+entities, predefined and numeric references only, namespaces expanded as
+`{uri}local`, and non-ASCII element or attribute names limited to letters and
+digits. Input outside that subset is `invalid_evidence`, never a partial read.
 
 ## Exit codes and decisions
 

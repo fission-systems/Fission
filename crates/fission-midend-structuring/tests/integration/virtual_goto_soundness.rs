@@ -7,6 +7,7 @@ use fission_midend_core::ir::{
 };
 use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt};
 use fission_midend_structuring::apply_virtual_goto_edge;
+use fission_midend_structuring::build_sese_region_body_for_arm;
 use fission_midend_structuring::cfg_analysis::{CfgFactCache, DomTree};
 use fission_midend_structuring::collapse_driver::structure_by_match_fold;
 use fission_midend_structuring::conditionals::VirtualExitIfElsePlan;
@@ -916,4 +917,94 @@ fn virtualized_both_cond_edges_materialize_conditional_and_fallback_goto() {
     assert!(contains_goto(&candidate.body, &false_label));
     assert!(contains_label(&candidate.body, &true_label));
     assert!(contains_label(&candidate.body, &false_label));
+}
+
+/// One arm of a conditional whose join lies outside the arm. Block 0 chooses
+/// between a block that goes on to the join and a block that returns on its own;
+/// `order` places those two blocks (and the join between them or after them) in
+/// layout order.
+///
+/// Layout `[entry, goes_to_join, join, own_exit]`: the arm is `{0, 1, 3}` and the
+/// join (2) sits between its last two members.
+fn arm_with_join_between_members() -> MockVirtualGotoHost {
+    let join = 0x4020;
+    MockVirtualGotoHost::new(
+        vec![vec![1, 3], vec![2], vec![], vec![]],
+        vec![0x4000, 0x4010, join, 0x4030],
+        vec![
+            vec![assign_const("entry", 0)],
+            vec![assign_const("goes_to_join", 1)],
+            vec![assign_const("join", 2)],
+            vec![assign_const("own_exit", 3)],
+        ],
+        vec![
+            LoweredTerminator::Cond {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("c0".to_string()),
+                true_target: 0x4030,
+                false_target: Some(0x4010),
+            },
+            LoweredTerminator::Goto(join),
+            LoweredTerminator::Return(None, Default::default()),
+            LoweredTerminator::Return(None, Default::default()),
+        ],
+    )
+}
+
+/// The jump to a block outside the arm is printed as "fall off the end of the
+/// block". With another block of the arm laid out after the join, that block
+/// runs next, so the arm would print `{ goes_to_join; own_exit }` and the path
+/// that reached the join would execute the exit that belongs to the other path.
+#[test]
+fn an_arm_whose_jump_to_the_join_would_run_into_a_later_arm_block_is_refused() {
+    let mut host = arm_with_join_between_members();
+    let members: FxHashSet<usize> = [0, 1, 3].into_iter().collect();
+
+    let built = build_sese_region_body_for_arm(&mut host, 0, 4, FxHashMap::default(), &members);
+
+    assert!(
+        matches!(built, Err(MlilPreviewError::UnsupportedCfgRegionShape)),
+        "the arm must be refused, not printed with the join elided: {built:?}"
+    );
+}
+
+/// Positive control for the test above: the same arm with its exit laid out
+/// before the block that jumps to the join. Nothing follows that block, so
+/// falling off its end really does leave the arm.
+#[test]
+fn an_arm_whose_last_block_jumps_to_the_join_keeps_the_jump_implicit() {
+    let join = 0x4030;
+    let mut host = MockVirtualGotoHost::new(
+        vec![vec![1, 2], vec![], vec![3], vec![]],
+        vec![0x4000, 0x4010, 0x4020, join],
+        vec![
+            vec![assign_const("entry", 0)],
+            vec![assign_const("own_exit", 1)],
+            vec![assign_const("goes_to_join", 2)],
+            vec![assign_const("join", 3)],
+        ],
+        vec![
+            LoweredTerminator::Cond {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("c0".to_string()),
+                true_target: 0x4010,
+                false_target: Some(0x4020),
+            },
+            LoweredTerminator::Return(None, Default::default()),
+            LoweredTerminator::Goto(join),
+            LoweredTerminator::Return(None, Default::default()),
+        ],
+    );
+    let members: FxHashSet<usize> = [0, 1, 2].into_iter().collect();
+
+    let (body, _, _) =
+        build_sese_region_body_for_arm(&mut host, 0, 3, FxHashMap::default(), &members)
+            .expect("an arm that ends on its jump to the join is a candidate");
+
+    assert!(contains_var_assign(&body, "goes_to_join"));
+    assert!(contains_var_assign(&body, "own_exit"));
+    assert!(
+        !contains_goto(&body, &block_label(join)),
+        "the jump to the join stays implicit: {body:?}"
+    );
 }
