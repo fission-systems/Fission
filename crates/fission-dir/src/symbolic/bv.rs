@@ -81,6 +81,23 @@ pub(crate) fn eval_sym_bv(expr: &SymExpr, env: &HashMap<SymNodeId, u64>) -> Resu
             let r = eval_sym_bv(b, env)?;
             if r == 0 { l } else { l % r }
         }
+        // SMT-LIB `bvsdiv`/`bvsrem`: truncating, the remainder follows the
+        // dividend, `x / 0` is all ones for a non-negative `x` and 1 for a
+        // negative one, `x % 0` is `x`, and `MIN / -1` wraps to `MIN`.
+        SymExpr::Sdiv(a, b) => {
+            let l = sext_i128(eval_sym_bv(a, env)?, width);
+            let r = sext_i128(eval_sym_bv(b, env)?, width);
+            if r == 0 {
+                if l < 0 { 1 } else { mask }
+            } else {
+                (l / r) as u64
+            }
+        }
+        SymExpr::Srem(a, b) => {
+            let l = sext_i128(eval_sym_bv(a, env)?, width);
+            let r = sext_i128(eval_sym_bv(b, env)?, width);
+            if r == 0 { l as u64 } else { (l % r) as u64 }
+        }
         SymExpr::And(a, b) => eval_sym_bv(a, env)? & eval_sym_bv(b, env)?,
         SymExpr::Or(a, b) => eval_sym_bv(a, env)? | eval_sym_bv(b, env)?,
         SymExpr::Xor(a, b) => eval_sym_bv(a, env)? ^ eval_sym_bv(b, env)?,

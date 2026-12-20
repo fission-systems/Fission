@@ -342,23 +342,27 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
     let binary = binary.without_scan_inferred_functions();
     let facts = rust_decomp::shared_fact_store(&binary, batch || functions.len() > 1, false);
 
-    let mut harness = verify_harness(&args, || {
-        load::load_execution_image(&args.binary, &args.load)
-    });
-
+    let jobs = verify_jobs(&args, functions.len());
     let mut totals = VerifyTotals::default();
-    for func in &functions {
-        let out = verify_function_value(
-            &args,
-            &binary,
-            &facts,
-            func,
-            batch,
-            &mut harness,
-            &mut totals,
-        )?;
-        if batch || args.json {
-            println!("{}", serde_json::Value::Object(out));
+    if jobs > 1 {
+        verify_batch_parallel(&args, &binary, &facts, &functions, jobs, &mut totals)?;
+    } else {
+        let mut harness = verify_harness(&args, || {
+            load::load_execution_image(&args.binary, &args.load)
+        });
+        for func in &functions {
+            let out = verify_function_value(
+                &args,
+                &binary,
+                &facts,
+                func,
+                batch,
+                &mut harness,
+                &mut totals,
+            )?;
+            if batch || args.json {
+                println!("{}", serde_json::Value::Object(out));
+            }
         }
     }
     let VerifyTotals {
@@ -387,6 +391,121 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
         oracle_totals.print();
     }
     Ok(())
+}
+
+/// How many functions to verify at once: `--jobs`, else the available cores
+/// (at most [`DEFAULT_VERIFY_JOBS`]), and never more than there are functions.
+/// A single function, `--mutate` and `--cross-check-oracle` (their kill and
+/// oracle totals are not merged across workers) run on one thread.
+pub(super) fn verify_jobs(args: &crate::cli::args::VerifyArgs, functions: usize) -> usize {
+    if functions < 2 || args.mutate || args.cross_check_oracle {
+        return 1;
+    }
+    let wanted = args.jobs.map_or_else(
+        || {
+            std::thread::available_parallelism()
+                .map_or(1, std::num::NonZeroUsize::get)
+                .min(DEFAULT_VERIFY_JOBS)
+        },
+        std::num::NonZeroUsize::get,
+    );
+    wanted.min(functions)
+}
+
+/// The most workers a batch starts without `--jobs`: the machine-wide build
+/// and test jobs setting, so a shared machine stays usable.
+const DEFAULT_VERIFY_JOBS: usize = 4;
+
+/// One function's finished row, or the error that stopped it.
+type VerifyRow = Result<serde_json::Map<String, serde_json::Value>>;
+
+/// `jobs` workers verify the functions of a batch and the rows print in
+/// function order.
+///
+/// A function is verified from decompile to verdict on one worker: its
+/// PreHIR is not `Send`, and every call restores the emulator's baseline, so
+/// no function sees another's state. Each worker has the emulator harness
+/// the sequential path would build. The rows are therefore exactly the
+/// sequential rows; only the wall time changes. A row waits in a buffer until
+/// every earlier function has printed, so a long function holds back the
+/// lines after it but never reorders them.
+fn verify_batch_parallel(
+    args: &crate::cli::args::VerifyArgs,
+    binary: &LoadedBinary,
+    facts: &fission_static::analysis::decomp::facts::FactStore,
+    functions: &[fission_loader::loader::FunctionInfo],
+    jobs: usize,
+    totals: &mut VerifyTotals,
+) -> Result<()> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let (sender, receiver) = std::sync::mpsc::channel::<(usize, VerifyRow)>();
+    let mut worker_totals: Vec<VerifyTotals> = Vec::new();
+    let mut first_error: Option<(usize, anyhow::Error)> = None;
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..jobs)
+            .map(|_| {
+                let sender = sender.clone();
+                let (next, stop) = (&next, &stop);
+                scope.spawn(move || {
+                    let mut harness = verify_harness(args, || {
+                        load::load_execution_image(&args.binary, &args.load)
+                    });
+                    let mut mine = VerifyTotals::default();
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(func) = functions.get(index) else {
+                            break;
+                        };
+                        let row = verify_function_value(
+                            args,
+                            binary,
+                            facts,
+                            func,
+                            true,
+                            &mut harness,
+                            &mut mine,
+                        );
+                        if row.is_err() {
+                            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        if sender.send((index, row)).is_err() {
+                            break;
+                        }
+                    }
+                    mine
+                })
+            })
+            .collect();
+        drop(sender);
+        let mut pending = std::collections::BTreeMap::new();
+        let mut printed = 0;
+        for (index, row) in receiver {
+            pending.insert(index, row);
+            while let Some(row) = pending.remove(&printed) {
+                match row {
+                    Ok(out) => println!("{}", serde_json::Value::Object(out)),
+                    Err(err) => {
+                        first_error.get_or_insert((printed, err));
+                    }
+                }
+                printed += 1;
+            }
+        }
+        for worker in workers {
+            match worker.join() {
+                Ok(mine) => worker_totals.push(mine),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+    });
+    for mine in worker_totals {
+        totals.merge(mine);
+    }
+    match first_error {
+        Some((_, err)) => Err(err),
+        None => Ok(()),
+    }
 }
 
 /// Whether `args` asks for a tier that runs on the emulator harness.
@@ -418,6 +537,19 @@ pub(super) struct VerifyTotals {
     reasons: std::collections::BTreeMap<(String, String), usize>,
     kill: fission_dir::mutate::KillMatrix,
     oracle: OracleCrossTotals,
+}
+
+impl VerifyTotals {
+    /// Add another worker's counts. `kill` and `oracle` are only filled by
+    /// `--mutate` and `--cross-check-oracle`, which run on one thread.
+    fn merge(&mut self, other: VerifyTotals) {
+        for (key, n) in other.counts {
+            *self.counts.entry(key).or_default() += n;
+        }
+        for (key, n) in other.reasons {
+            *self.reasons.entry(key).or_default() += n;
+        }
+    }
 }
 
 /// Verify one function and build the object `verify --json` prints for it.
