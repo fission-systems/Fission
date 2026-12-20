@@ -214,10 +214,12 @@ Modules:
   (`IntSLess`/`IntNotEqual`/`IntEqual`), cross-instruction branch resets, and
   `vip` step updates while rejecting identity-only windows and stopping cleanly
   on unmapped `vip`, eval error, non-executable target, or step cap, and
-  provides concrete direct-threaded entry-tuple recovery
-  (`VmThreadedEntryState`, `extract_threaded_vm_entry`) plus single-handler
-  structural tracing (`VmThreadedHandlerSummary`,
-  `trace_threaded_handler_block`).
+  provides bounded multi-path direct-threaded entry-tuple recovery
+  (`VmThreadedEntryState`, `extract_threaded_vm_entry`, folding concrete opaque
+  predicates, following `push addr; ret` / `pop88(RIP); return [RIP]`
+  trampolines, and bounding speculative `CBranch` splits) plus single-handler
+  structural tracing and coarse classification (`VmThreadedHandlerOp`,
+  `VmThreadedHandlerSummary`, `trace_threaded_handler_block`).
 - `lift.rs`: byte-addressed symbolic VM stack/scratchpad lifter
   (`trace_register_vm_cfg`, `lower_lifted_cfg_to_pcode`) with partial-slot
   preservation, half-width slot composition, branchless stack-select recovery
@@ -240,13 +242,20 @@ Public test binaries from VMProtect 2/3.7.2/3.12 builds, a Themida-packed
 Slickshoes sample, and an Oreans CodeVirtualizer sample were inspected outside
 the repository and never executed natively:
 
-- `discover_handler_layout` resolves all four VMProtect 2 samples (not-packed,
-  just-virtualization, ultra, ultra-10-vms) to 256 handler entries.
-- `analyze_register_vm_handlers` classifies:
+- `discover_handler_layout` resolves all four original VMProtect 2 samples
+  (not-packed, just-virtualization, ultra, ultra-10-vms) **plus 9 additional
+  VMProtect 2 samples** (`vmptest8..13`, `packed/*/vmptest2`) — **13 / 13** —
+  to 256 handler entries. `analyze_register_vm_handlers` classifies:
   - `not-packed/vmptest1.vmp.exe`: **63 / 63** (`unresolved=0`)
-  - `packed/just-virtualization`: **72 / 77** (`unresolved=5`)
-  - `packed/ultra`: **72 / 77** (`unresolved=5`)
-  - `packed/ultra-10-vms`: **72 / 86** (`unresolved=14`, 8 unmapped packed `.text` jumps)
+  - `not-packed/vmptest8.vmp.exe`: **71 / 72** (`unresolved=1`, `vip_step=1`)
+  - `not-packed/vmptest9.vmp.exe`: **72 / 72** (`unresolved=0`, `vip_step=-1`)
+  - `not-packed/vmptest10.vmp.exe`: **72 / 72** (`unresolved=0`, `vip_step=1`)
+  - `not-packed/vmptest11.vmp.exe`: **71 / 72** (`unresolved=1`)
+  - `not-packed/vmptest12.vmp.exe`: **72 / 72** (`unresolved=0`)
+  - `not-packed/vmptest13.vmp.exe`: **72 / 72** (`unresolved=0`)
+  - `packed/just-virtualization` (`vmptest1`, `vmptest2`): **72 / 77**
+  - `packed/ultra` (`vmptest1`, `vmptest2`): **72 / 77** (`opcode_fetch` ok)
+  - `packed/ultra-10-vms` (`vmptest1`, `vmptest2`): **72 / 86**, **71 / 86** (`opcode_fetch` ok)
 - `extract_opcode_fetch` succeeds on all four VMProtect 2 samples (forward on
   `not-packed` / `just-virtualization`, backward on `ultra` / `ultra-10-vms`).
 - On `not-packed/vmptest1.vmp.exe` entry `0x140001000`, `extract_vm_entry`
@@ -291,29 +300,36 @@ the repository and never executed natively:
     matching `add $4,%r9; xor %edi,%r10d; rol $1,%r10d; neg %r10d; bswap %r10d; add $0x6022227a,%r10d; push %rdi; xor %r10d,(%rsp); pop %rdi; movslq %r10d,%r10`
     exactly; `0x14000955c:(RBP+=R8)` recovers `ror $3; neg; bswap` + `key=Some("R9") upd=Some(Xor)`;
     `0x14000b52c:(RBP+=R11)` recovers `inc; neg; inc; neg` + `key=Some("R9") upd=Some(Xor)`).
-  - `VMProtect/3_12_0/full/00-hello_world-A.exe`: `Suspected` (`.PGM`),
-    all **14 / 14** raw SIB*8 false positives eliminated by the structural
-    preceding-instruction absorption check (`signals=[HandlerDispatchPattern]`,
-    `layout: no table-dispatch site`), `reached=true`, `hops=1`,
-    `jmp_reg=3216`, `jmp_mem=4874`, `sib8=14`, **`add_jmp=63`,
-    `rel_threaded=true`** (`total=8104`).
+  - `VMProtect/3_12_0/full/00-hello_world-A.exe`: `Suspected` (`.PGM`), **14 / 14**
+    raw SIB*8 false positives eliminated (`signals=[HandlerDispatchPattern]`,
+    `layout: no table-dispatch site`), `add_jmp=63`, `rel_threaded=true`.
   - `VMProtect/3_12_0/selected/07-recursion-A.exe`: `Suspected` (`.g'@`),
-    all **24 / 24** raw SIB*8 false positives eliminated
-    (`signals=[HandlerDispatchPattern]`, `layout: no table-dispatch site`),
-    `add_jmp=64`, `rel_threaded=true` (`total=8359`).
-  - `VMProtect/3_12_0/full/04-if_else-A.exe`: `Suspected` (`.0VK`, 29 raw
-    SIB*8 sites; 1 residual `mod=2` match at `0x14029f86b`), `add_jmp=64`,
-    `rel_threaded=true` (`total=8547`).
-  - `CodeVirtualizer/4_0_1/dolphin/04-if_else-A.exe`: `Protected`
-    (`CodeVirtualizer`, `.rtcod`, 1 residual `mod=1` match at `0x140133d27`),
-    `add_jmp=0`, `rel_threaded=false` (`total=867`).
+    **24 / 24** eliminated, `add_jmp=64`, `rel_threaded=true`.
+  - `VMProtect/3_12_0/selected/15-seh-A.exe`: `Suspected` (`.FP)`),
+    **15 / 15** eliminated (`0x1401805e2` removed by `0x0F 0xC8..0xCF` `bswap`
+    decoding), `add_jmp=64`, `rel_threaded=true`.
+  - `VMProtect/3_7_2/selected/05-loops-A.exe`: `Suspected` (`.Va1`),
+    **3 / 3** eliminated (`0x1401130a3` removed by `0x0F 0xBA` bit-test
+    decoding), `add_jmp=64`, `rel_threaded=true`.
+  - `CodeVirtualizer/4_0_1/dolphin/00-hello_world-A.exe` and
+    `04-if_else-A.exe`: both `Protected` (`CodeVirtualizer`), **all**
+    false-positive `HandlerTableDispatch` sites eliminated (`0x140133d27`
+    removed by `push imm32` `0x68` decoding), `add_jmp=0`, `rel_threaded=false`.
+  - Remaining 6 VMP 3.7.2 / 3.12.0 binaries (`3_7_2/selected/01-arithmetic`,
+    `04-if_else`; `3_12_0/full/04-if_else`, `selected/01-arithmetic`,
+    `04-if_else`, `05-loops`): all `Suspected` with `add_jmp=63..64` and
+    `rel_threaded=true`; `0x14029f86b`, `0x140289754`, and `0x1400259ac` are
+    eliminated, while one rare residual `mod=0/1/2` hit remains per binary
+    (`0x14000dcf7`, `0x140015456`, `0x14020d027`, `0x1401f2720`, `0x1401f2fcd`,
+    `0x14029b347`).
   - `not-packed/vmptest1.vmp.exe`: unchanged (`256` entries, `3` blocks,
     `157 ops`, `add_jmp=5`, `rel_threaded=true`).
 
-Limits: on real VMP 3.7.2/3.12.0 binaries, `extract_threaded_vm_entry`
-honestly reports `unresolved from 0x140001000` because their entry points enter
-mutated thunk chains (opaque conditional branches and stack-slot rewrites)
-before reaching the direct-threaded dispatcher; full per-handler semantic
-lifting for direct-threaded VMs and the remaining rare `mod=1/2` sites in
-other mutated sections (`0x14029f86b`, `0x140133d27`) remain future work.
-VMProtect 3.7.2/3.12 and Themida still do not yield handler tables.
+Limits: across all 11 tested VMP 3.7.2 / 3.12.0 binaries,
+`extract_threaded_vm_entry` honestly reports `unresolved` from the PE entry
+point because those entry points run mutated CRT/prologue thunk chains (with
+opaque branches and stack-slot rewrites) rather than directly initializing a
+`(vip_start, key_start, handler_start)` tuple within the static slicing
+budget; full per-handler semantic lifting for direct-threaded VMs and the
+6 rare residual `HandlerTableDispatch` matches listed above remain future
+work. VMProtect 3.7.2/3.12 and Themida still do not yield handler tables.

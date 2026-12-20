@@ -329,7 +329,11 @@ fn decode_x86_mem_insn(bytes: &[u8], pos: usize, is_64bit: bool) -> Option<(usiz
         0x0F => {
             let op2 = *bytes.get(p)?;
             p += 1;
-            if !matches!(
+            if matches!(op2, 0xBA) {
+                imm_len = 1;
+            } else if matches!(op2, 0xC8..=0xCF) {
+                return Some((opcode_pos, p, false));
+            } else if !matches!(
                 op2,
                 0xB6 | 0xB7 | 0xBE | 0xBF | 0xAF | 0xA3 | 0xAB | 0xB3 | 0xBB | 0x40..=0x4F
             ) {
@@ -384,6 +388,26 @@ fn decode_x86_mem_insn(bytes: &[u8], pos: usize, is_64bit: bool) -> Option<(usiz
         | 0xF9
         | 0xFC
         | 0xFD => return Some((opcode_pos, p, false)),
+        0x68 => {
+            let end = p + if opsize16 && !rex_w { 2 } else { 4 };
+            return (end <= bytes.len()).then_some((opcode_pos, end, true));
+        }
+        0x6A => {
+            let end = p + 1;
+            return (end <= bytes.len()).then_some((opcode_pos, end, false));
+        }
+        0x04 | 0x0C | 0x14 | 0x1C | 0x24 | 0x2C | 0x34 | 0x3C | 0xA8 => {
+            let end = p + 1;
+            return (end <= bytes.len()).then_some((opcode_pos, end, false));
+        }
+        0x05 | 0x0D | 0x15 | 0x1D | 0x25 | 0x2D | 0x35 | 0x3D | 0xA9 => {
+            let end = p + if opsize16 && !rex_w { 2 } else { 4 };
+            return (end <= bytes.len()).then_some((opcode_pos, end, false));
+        }
+        0xB0..=0xB7 => {
+            let end = p + 1;
+            return (end <= bytes.len()).then_some((opcode_pos, end, false));
+        }
         0xB8..=0xBF => {
             let isz = if rex_w {
                 8
@@ -402,6 +426,9 @@ fn decode_x86_mem_insn(bytes: &[u8], pos: usize, is_64bit: bool) -> Option<(usiz
     let mod_bits = modrm >> 6;
     let reg = (modrm >> 3) & 7;
     let rm = modrm & 7;
+    if op == 0xFE && reg >= 2 || op == 0xFF && reg == 7 {
+        return None;
+    }
     if op == 0xF6 && reg <= 1 {
         imm_len = 1;
     } else if op == 0xF7 && reg <= 1 {
@@ -479,10 +506,21 @@ fn is_plausible_table_dispatch(bytes: &[u8], i: usize, mod_bits: u8, is_64bit: b
         return false;
     }
     if mod_bits == 0 {
-        if i + 6 < bytes.len() && (bytes[i + 2] & 7) == 5 {
+        let base_is_5 = i + 6 < bytes.len() && (bytes[i + 2] & 7) == 5;
+        if base_is_5 {
             // `jmp [index*8 + disp32]`: absolute table displacement must be non-negative.
             let disp = i32::from_le_bytes([bytes[i + 3], bytes[i + 4], bytes[i + 5], bytes[i + 6]]);
             if disp < 0 {
+                return false;
+            }
+        }
+        if is_64bit && i + 3 + usize::from(base_is_5) * 4 <= bytes.len() {
+            let after = i + 3 + usize::from(base_is_5) * 4;
+            let check_end = (after + 4).min(bytes.len());
+            if bytes[after..check_end]
+                .iter()
+                .any(|&b| is_x86_64_ud_opcode(b))
+            {
                 return false;
             }
         }
@@ -493,14 +531,16 @@ fn is_plausible_table_dispatch(bytes: &[u8], i: usize, mod_bits: u8, is_64bit: b
         return false;
     }
     // In 64-bit mode, an indirect jump terminating a handler should not be
-    // immediately followed by a `#UD` legacy opcode byte when scanning data.
+    // immediately followed by a `#UD` legacy opcode byte or invalid `FF FF`
+    // padding when scanning data.
     if is_64bit {
         let after = i + 3 + disp_len;
         let check_end = (after + 4).min(bytes.len());
-        for &next in &bytes[after..check_end] {
-            if is_x86_64_ud_opcode(next) {
-                return false;
-            }
+        let tail = &bytes[after..check_end];
+        if tail.iter().any(|&next| is_x86_64_ud_opcode(next))
+            || tail.windows(2).any(|w| w == [0xFF, 0xFF])
+        {
+            return false;
         }
     }
     true
@@ -1132,16 +1172,26 @@ mod tests {
         bytes[0x90..0x9E].copy_from_slice(&[
             0x66, 0x81, 0x94, 0xC4, 0xC4, 0xF8, 0xFF, 0xFF, 0xA4, 0xF9, 0x0F, 0xCA, 0x90, 0x90,
         ]);
+        // `push $0x1dcc64ff; mov %r12,(%rsp); mov $0x180,%r12` (CV mod=1 tail)
+        bytes[0xA0..0xB0].copy_from_slice(&[
+            0x68, 0xFF, 0x64, 0xCC, 0x1D, 0x4C, 0x89, 0x24, 0x24, 0x49, 0xC7, 0xC4, 0x80, 0x01,
+            0x00, 0x00,
+        ]);
+        // `jmp *0x7f8ce935(%rdi,%rsi,8)` followed by `38 00 ff ff ff ff` data tail
+        bytes[0xB2..0xBF].copy_from_slice(&[
+            0xFF, 0xA4, 0xF7, 0x35, 0xE9, 0x8C, 0x7F, 0x38, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+        ]);
         let scan = scan_x86_handler_sites(&bytes, 0x1000, true);
         assert_eq!(scan.table_dispatches, 0);
 
         // Real `mod=0`, `mod=1`, and `mod=2` SIB*8 dispatches must still pass.
-        bytes[0xB0..0xB4].copy_from_slice(&[0x41, 0xFF, 0x24, 0xC4]); // jmp [r12 + rax*8]
-        bytes[0xC0..0xC8].copy_from_slice(&[0x48, 0x8B, 0x19, 0xFF, 0x64, 0xFB, 0x10, 0xC3]); // mov rbx,[rcx]; jmp [rbx+rdi*8+0x10]; ret
-        bytes[0xD0..0xDD].copy_from_slice(&[
+        let mut pos_bytes = vec![0x90u8; 0x60];
+        pos_bytes[0x10..0x14].copy_from_slice(&[0x41, 0xFF, 0x24, 0xC4]); // jmp [r12 + rax*8]
+        pos_bytes[0x20..0x28].copy_from_slice(&[0x48, 0x8B, 0x19, 0xFF, 0x64, 0xFB, 0x10, 0xC3]); // mov rbx,[rcx]; jmp [rbx+rdi*8+0x10]; ret
+        pos_bytes[0x30..0x3D].copy_from_slice(&[
             0x48, 0x83, 0xEC, 0x08, 0xFF, 0xA4, 0xF5, 0x00, 0x01, 0x00, 0x00, 0xC3, 0x90,
         ]); // sub rsp,8; jmp [rbp+rsi*8+0x100]; ret
-        let scan2 = scan_x86_handler_sites(&bytes, 0x1000, true);
+        let scan2 = scan_x86_handler_sites(&pos_bytes, 0x1000, true);
         assert_eq!(scan2.table_dispatches, 3);
     }
 

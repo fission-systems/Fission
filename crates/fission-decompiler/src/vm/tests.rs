@@ -3014,6 +3014,7 @@ fn threaded_dispatch_extracts_delta_transform_chain_before_add_jmp() {
         .expect("threaded handler summary");
     assert!(summary.reaches_delta_dispatch);
     assert!(!summary.is_vm_exit);
+    assert_eq!(summary.op_kind, VmThreadedHandlerOp::StoreMem);
     assert!(summary.native_stack_ops >= 2);
     assert!(
         summary.alu_ops.contains(&"xor".to_string())
@@ -3021,5 +3022,55 @@ fn threaded_dispatch_extracts_delta_transform_chain_before_add_jmp() {
             && summary.alu_ops.contains(&"add".to_string()),
         "unexpected handler alu_ops: {:?}",
         summary.alu_ops
+    );
+
+    // Mutated entry thunk using a concrete opaque branch (`xor eax, eax; jz target`)
+    // and a `push addr; ret` trampoline must still resolve (vip, key, handler).
+    let mut data4 = binary3.data.as_slice().to_vec();
+    let thunk_va = BASE_VA + 0x2260;
+    let tramp_va = BASE_VA + 0x2270;
+    let thunk = [
+        0x31, 0xC0, // xor eax, eax
+        0x74, 0x0C, // jz tramp_va (+12 from 0x12264 = 0x12270)
+        0x0F, 0x0B, // ud2 (dead arm)
+    ];
+    data4[0x2260..0x2260 + thunk.len()].copy_from_slice(&thunk);
+    let mut tramp = vec![0x68]; // push imm32 (entry_stub_va)
+    tramp.extend_from_slice(&(entry_stub_va as u32).to_le_bytes());
+    tramp.push(0xC3); // ret
+    data4[0x2270..0x2270 + tramp.len()].copy_from_slice(&tramp);
+    let _ = (thunk_va, tramp_va);
+    let binary4 =
+        LoadedBinaryBuilder::new("synthetic-vmp3-sliced".to_string(), DataBuffer::Heap(data4))
+            .format("PE64")
+            .is_64bit(true)
+            .image_base(BASE_VA)
+            .entry_point(BASE_VA)
+            .architecture(ArchitectureDescriptor {
+                processor: "x86".to_string(),
+                endian: "little".to_string(),
+                bitness: 64,
+                variant: "default".to_string(),
+                abi: None,
+                raw_machine: "x86-64".to_string(),
+            })
+            .arch_spec("x86:LE:64:default")
+            .add_sections([
+                section(".text", BASE_VA, 0, 0x1000, true, false),
+                section(".G+P", BASE_VA + 0x2000, 0x2000, 0x12000, true, false),
+            ])
+            .build()
+            .expect("build sliced threaded VM image");
+    let sliced = extract_threaded_vm_entry(&binary4, thunk_va, &prog)
+        .expect("sliced opaque-branch + push/ret entry");
+    assert_eq!(sliced.vip_start, vip_va);
+    assert_eq!(sliced.key_start, k0);
+    assert_eq!(sliced.handler_start, 0x12020);
+    assert_eq!(sliced.branches_explored, 1);
+    assert_eq!(sliced.returns_followed, 1);
+    assert!(
+        sliced.limitations.is_empty(),
+        "concrete opaque branch must not be marked speculative: {:?}",
+        sliced.limitations
     );
 }

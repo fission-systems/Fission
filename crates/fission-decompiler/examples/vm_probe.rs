@@ -305,8 +305,9 @@ fn main() {
                     128,
                 ) {
                     println!(
-                        "  threaded_handler: entry={:#x} exit={:?} blocks={} ops={} loads={} stores={} stack={} dispatch={} vm_exit={} alu={:?}",
+                        "  threaded_handler: entry={:#x} op={:?} exit={:?} blocks={} ops={} loads={} stores={} stack={} dispatch={} vm_exit={} alu={:?}",
                         h.entry,
+                        h.op_kind,
                         h.exit_site.map(|v| format!("{v:#x}")),
                         h.blocks_traced,
                         h.ops_inspected,
