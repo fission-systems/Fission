@@ -643,12 +643,12 @@ pub struct LoadedBinaryInner {
     pub low_bit_mode_starts: Vec<u64>,
 }
 
-/// Parsed binary information with O(1) clone via Arc.
+/// Parsed binary information with shared core image and debug metadata.
 ///
 /// This wrapper provides Copy-on-Write semantics:
-/// - Clone is O(1) - only increments Arc reference count
-/// - Modifications use `Arc::make_mut` to clone only when needed
-/// - All fields are accessed through the inner Arc
+/// - Core image and shared debug tables are cloned by incrementing Arc counts.
+/// - Modifications to shared data use `Arc::make_mut` when needed.
+/// - Remaining owned metadata may still incur size-dependent clone costs.
 #[derive(Debug, Clone)]
 pub struct LoadedBinary {
     inner: Arc<LoadedBinaryInner>,
@@ -691,7 +691,8 @@ pub struct LoadedBinary {
     /// `.debug_line` address-to-source-line matrix, sorted ascending by
     /// `address` (required by [`LoadedBinary::line_for_address`]'s binary
     /// search). Not serialized — rebuilt on each load from debug sections.
-    pub dwarf_lines: Vec<DwarfLineRow>,
+    /// Shared across clones without copying the rows or their file names.
+    pub dwarf_lines: Arc<Vec<DwarfLineRow>>,
     /// GCC/Itanium-style C++ exception-handling tables, keyed by the
     /// covered function's start address. Not serialized — rebuilt on each
     /// load. Populated from ELF's `.eh_frame`/`.gcc_except_table` (see
@@ -706,8 +707,9 @@ pub struct LoadedBinary {
     /// `objcopy --only-keep-debug` workflow). Not serialized — rebuilt on
     /// each load. See `dwarf::external::resolve_external_debug_binary`;
     /// `DwarfAnalyzer` prefers this binary's sections/bytes over the
-    /// primary binary's own (empty) debug sections when present.
-    pub external_debug_binary: Option<Box<LoadedBinary>>,
+    /// primary binary's own (empty) debug sections when present. Clones
+    /// share the companion rather than recursively cloning its metadata.
+    pub external_debug_binary: Option<Arc<LoadedBinary>>,
 }
 
 impl LoadedBinary {
@@ -724,7 +726,7 @@ impl LoadedBinary {
             unpacked_from: None,
             go_version: None,
             function_candidates: Vec::new(),
-            dwarf_lines: Vec::new(),
+            dwarf_lines: Arc::new(Vec::new()),
             eh_lsda: std::collections::HashMap::new(),
             external_debug_binary: None,
         }

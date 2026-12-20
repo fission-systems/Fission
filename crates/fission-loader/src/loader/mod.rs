@@ -131,7 +131,7 @@ impl LoadedBinary {
         {
             let own_path = binary.path.clone();
             binary.external_debug_binary =
-                dwarf::external::resolve_external_debug_binary(&binary, &own_path).map(Box::new);
+                dwarf::external::resolve_external_debug_binary(&binary, &own_path).map(Arc::new);
         }
         merge_debug_function_sizes(&mut binary);
 
@@ -434,7 +434,7 @@ impl LoadedBinary {
         // dwarf_lines_res is already sorted ascending by address (see
         // DwarfAnalyzer::analyze_lines) -- required by line_for_address's
         // binary search.
-        binary.dwarf_lines = dwarf_lines_res;
+        binary.dwarf_lines = Arc::new(dwarf_lines_res);
 
         // 5. Merge C++ Results
         let cpp::CppAnalysis {

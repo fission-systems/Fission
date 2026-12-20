@@ -167,6 +167,24 @@ mod tests {
     }
 
     #[test]
+    fn clone_shares_dwarf_line_storage() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/x64_dyn_enum_test.elf");
+        let binary = LoadedBinary::from_file(path).expect("load enum test ELF");
+        assert!(!binary.dwarf_lines.is_empty());
+        let cloned = binary.clone();
+        assert_eq!(binary.dwarf_lines.len(), cloned.dwarf_lines.len());
+        assert!(std::ptr::eq(
+            binary.dwarf_lines.as_ptr(),
+            cloned.dwarf_lines.as_ptr()
+        ));
+        assert_eq!(
+            binary.line_for_address(0x40110d).unwrap().line,
+            cloned.line_for_address(0x40110d).unwrap().line
+        );
+    }
+
+    #[test]
     fn line_for_address_finds_nearest_preceding_row() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("fixtures/x64_dyn_enum_test.elf");
@@ -221,12 +239,12 @@ mod tests {
             line,
         };
         // Sequence A ends where sequence B begins (0x20).
-        binary.dwarf_lines = vec![
+        binary.dwarf_lines = std::sync::Arc::new(vec![
             real(0x10, 1),
             DwarfLineRow::unattributed(0x20),
             real(0x20, 7),
             DwarfLineRow::unattributed(0x30),
-        ];
+        ]);
         assert_eq!(binary.line_for_address(0x1f).unwrap().line, 1);
         assert_eq!(binary.line_for_address(0x20).unwrap().line, 7);
         assert_eq!(binary.line_for_address(0x2f).unwrap().line, 7);
