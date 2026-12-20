@@ -146,4 +146,33 @@ private def warm := (intern structuralOnly (Cache.empty 1) root).1
 #guard (run structuralOnly warm root false true).2 == root
 #guard (run structuralOnly warm root true true).2 == x
 
+-- The low bit after a left shift is zero. Structural matching alone
+-- cannot see through the outer mask. Restrict the facts to this root.
+private def lowBit := b .band (b .shl x (k 1)) (k 1)
+
+private def isLowBit {w} (e : Expr w) : Bool :=
+  if h : w = 8 then rewidth e h == lowBit else false
+
+private def fromBits : Analysis :=
+  { structuralOnly with
+    known := fun {w} e =>
+      if isLowBit e then some ⟨⟨BitVec.allOnes w, 0⟩, ⟨0, 0⟩, ⟨0, 0⟩⟩ else none }
+
+private def fromRange : Analysis where
+  known := fun e =>
+    if isLowBit e then some ⟨⟨0, 0⟩, ⟨0, 255⟩, ⟨-128, 127⟩⟩ else none
+  range := fun e => if isLowBit e then some (.interval 0 0) else none
+
+#guard norm lowBit == lowBit && pass fromBits lowBit == k 0
+#guard (knownFold fromRange lowBit).isNone && pass fromRange lowBit == k 0
+
+-- An identity alias is sound but distinct from the recomputed x.
+private def seeded := (Cache.empty 2).insert root root
+#guard (intern structuralOnly seeded root).2 == root &&
+  (intern structuralOnly seeded root).1.remaining == 1
+
+-- Materialization failure returns the input but keeps the new alias.
+private def failedRead := run structuralOnly (Cache.empty 1) root true false
+#guard failedRead.2 == root && failedRead.1.lookup root == some x
+
 end Tests.Structural

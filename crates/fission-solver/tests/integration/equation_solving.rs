@@ -418,6 +418,9 @@ fn check_solution_class(x: &SymExpr, width: u32, a: u64, rhs: u64) {
     };
     assert_eq!(solution.lhs, lhs);
     assert_eq!(solution.rhs, c(solutions[0], n));
+    // The constructor masks to n bits. A narrower class could otherwise
+    // omit representatives below the first concrete solution in this test.
+    assert!(solutions[0] < (1u64 << n), "{equation:?}");
     let class: Vec<_> = (solutions[0]..limit).step_by(1usize << n).collect();
     assert_eq!(class, solutions, "{equation:?}");
 }

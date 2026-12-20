@@ -48,9 +48,9 @@ jobs:
             const target = manual ? (process.env.INPUT_REF.trim() || "main") : context.ref;
             const { data: commit } = await github.rest.repos.getCommit({ ...repo, ref: target });
             const sha = commit.sha;
-            const readAtSha = async (path) => {
+            const readAtSha = async (path, ref = sha) => {
               try {
-                const { data } = await github.rest.repos.getContent({ ...repo, path, ref: sha });
+                const { data } = await github.rest.repos.getContent({ ...repo, path, ref });
                 return Buffer.from(data.content, data.encoding).toString("utf8");
               } catch (error) {
                 if (error.status === 404) return null;
@@ -114,7 +114,21 @@ jobs:
               (membersList ? [...membersList[1].matchAll(/"([^"]+)"/g)] : [])
                 .map(m => `${m[1].replace(/\/+$/, "")}/Cargo.toml`),
             );
+            // Only the reviewed scalar source digest can change with the
+            // version bump. Keep all statements, targets and policy bytes.
+            const lock = "formal/registry/review.json";
+            if (drift.files?.some(f => f.filename === lock)) {
+              const before = await readAtSha(lock, record.candidate_sha);
+              const after = await readAtSha(lock);
+              const digest = JSON.parse(after)?.source_sha256;
+              const field = /"source_sha256": "[a-f0-9]{64}"/;
+              if (!before || !/^[a-f0-9]{64}$/.test(digest) ||
+                  before.replace(field, `"source_sha256": "${digest}"`) !== after) {
+                throw Error("The release changed the formal review beyond its source digest.");
+              }
+            }
             const releaseFile = f =>
+              f === lock ||
               ["Cargo.lock", "mkdocs.yml", ".github/release-candidate.json"].includes(f) ||
               memberManifests.has(f) ||
               /^docs\/changelog\/[^/]+\.md$/.test(f);

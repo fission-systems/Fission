@@ -57,6 +57,10 @@ cargo xtask formal report --evidence target/scalar-new --json > target/formal-ne
 cargo xtask formal coverage --evidence target/scalar-new --base-report target/formal-new.json
 ```
 
+If the trusted base records a failed conformance run, first use the
+[registry retry procedure](../formal/registry/README.md) to rerun that seed.
+An existing artifact cannot retire a failure.
+
 Use a trusted previous full JSON report for `--base-report`. This compares
 levels and retains failure history. Keep Git refs separate from report files.
 `--json` writes one versioned object on stdout. A full report carries a
