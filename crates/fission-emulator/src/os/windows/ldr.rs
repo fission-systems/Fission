@@ -47,14 +47,40 @@ struct DllSpec {
 const NTDLL_64: u64 = 0x7FF8_A000_0000;
 const KERNEL32_64: u64 = 0x7FF8_9000_0000;
 const KERNELBASE_64: u64 = 0x7FF8_8000_0000;
+const USER32_64: u64 = 0x7FF8_7000_0000;
+const ADVAPI32_64: u64 = 0x7FF8_6000_0000;
+const WINMM_64: u64 = 0x7FF8_5000_0000;
+const GDI32_64: u64 = 0x7FF8_4000_0000;
+const OLE32_64: u64 = 0x7FF8_3000_0000;
+const SHLWAPI_64: u64 = 0x7FF8_2000_0000;
+const GDIPLUS_64: u64 = 0x7FF8_1000_0000;
+const WS2_32_64: u64 = 0x7FF8_0000_0000;
+const SHELL32_64: u64 = 0x7FF7_F000_0000;
+const OLEAUT32_64: u64 = 0x7FF7_E000_0000;
+const COMCTL32_64: u64 = 0x7FF7_D000_0000;
+const VERSION_64: u64 = 0x7FF7_C000_0000;
 const LDR_DATA_64: u64 = 0x7FF8_C000_0000;
 const NTDLL_32: u64 = 0x7700_0000;
 const KERNEL32_32: u64 = 0x7600_0000;
 const KERNELBASE_32: u64 = 0x7500_0000;
+const USER32_32: u64 = 0x7400_0000;
+const ADVAPI32_32: u64 = 0x7300_0000;
+const WINMM_32: u64 = 0x7200_0000;
+const GDI32_32: u64 = 0x7100_0000;
+// Skip 0x7000_0000 (unit tests treat it as an unmapped pointer).
+const OLE32_32: u64 = 0x6F00_0000;
+const SHLWAPI_32: u64 = 0x6E00_0000;
+const GDIPLUS_32: u64 = 0x6D00_0000;
+const WS2_32_32: u64 = 0x6C00_0000;
+const SHELL32_32: u64 = 0x6B00_0000;
+const OLEAUT32_32: u64 = 0x6A00_0000;
+const COMCTL32_32: u64 = 0x6900_0000;
+const VERSION_32: u64 = 0x6800_0000;
 const LDR_DATA_32: u64 = 0x74F0_0000;
 
-/// Windows order after the executable: ntdll, kernel32, KernelBase.
-const DLLS: [DllSpec; 3] = [
+/// Windows order after the executable: ntdll, kernel32, KernelBase,
+/// followed by commonly loaded Win32 system DLLs.
+const DLLS: [DllSpec; 15] = [
     DllSpec {
         name: "ntdll.dll",
         base_64: NTDLL_64,
@@ -73,7 +99,173 @@ const DLLS: [DllSpec; 3] = [
         base_32: KERNELBASE_32,
         exports: KERNEL32_EXPORTS,
     },
+    DllSpec {
+        name: "user32.dll",
+        base_64: USER32_64,
+        base_32: USER32_32,
+        exports: USER32_EXPORTS,
+    },
+    DllSpec {
+        name: "advapi32.dll",
+        base_64: ADVAPI32_64,
+        base_32: ADVAPI32_32,
+        exports: ADVAPI32_EXPORTS,
+    },
+    DllSpec {
+        name: "winmm.dll",
+        base_64: WINMM_64,
+        base_32: WINMM_32,
+        exports: WINMM_EXPORTS,
+    },
+    DllSpec {
+        name: "gdi32.dll",
+        base_64: GDI32_64,
+        base_32: GDI32_32,
+        exports: GDI32_EXPORTS,
+    },
+    DllSpec {
+        name: "ole32.dll",
+        base_64: OLE32_64,
+        base_32: OLE32_32,
+        exports: OLE32_EXPORTS,
+    },
+    DllSpec {
+        name: "shlwapi.dll",
+        base_64: SHLWAPI_64,
+        base_32: SHLWAPI_32,
+        exports: SHLWAPI_EXPORTS,
+    },
+    DllSpec {
+        name: "gdiplus.dll",
+        base_64: GDIPLUS_64,
+        base_32: GDIPLUS_32,
+        exports: GDIPLUS_EXPORTS,
+    },
+    DllSpec {
+        name: "ws2_32.dll",
+        base_64: WS2_32_64,
+        base_32: WS2_32_32,
+        exports: WS2_32_EXPORTS,
+    },
+    DllSpec {
+        name: "shell32.dll",
+        base_64: SHELL32_64,
+        base_32: SHELL32_32,
+        exports: SHELL32_EXPORTS,
+    },
+    DllSpec {
+        name: "oleaut32.dll",
+        base_64: OLEAUT32_64,
+        base_32: OLEAUT32_32,
+        exports: OLEAUT32_EXPORTS,
+    },
+    DllSpec {
+        name: "comctl32.dll",
+        base_64: COMCTL32_64,
+        base_32: COMCTL32_32,
+        exports: COMCTL32_EXPORTS,
+    },
+    DllSpec {
+        name: "version.dll",
+        base_64: VERSION_64,
+        base_32: VERSION_32,
+        exports: VERSION_EXPORTS,
+    },
 ];
+
+/// Return the mapped PE image base for a DLL installed by [`install`], or
+/// `None` if the module is not mapped in guest memory.
+///
+/// Matches Windows loader lookup conventions: strips directory prefixes,
+/// compares ASCII case-insensitively, and accepts names without `.dll`.
+pub(super) fn module_base(name: &str, is_64bit: bool) -> Option<u64> {
+    let base = name.rsplit(['\\', '/']).next().unwrap_or(name).trim();
+    if base.is_empty() {
+        return None;
+    }
+    let normalized = base
+        .strip_suffix(".dll")
+        .or_else(|| base.strip_suffix(".DLL"))
+        .unwrap_or(base);
+    // Also support mixed-case `.Dll` suffixes without allocating.
+    let stem = if normalized.len() == base.len()
+        && base.len() > 4
+        && base[base.len() - 4..].eq_ignore_ascii_case(".dll")
+    {
+        &base[..base.len() - 4]
+    } else {
+        normalized
+    };
+    DLLS.iter()
+        .find(|spec| {
+            let spec_stem = spec
+                .name
+                .strip_suffix(".dll")
+                .or_else(|| spec.name.strip_suffix(".DLL"))
+                .unwrap_or(spec.name);
+            stem.eq_ignore_ascii_case(spec_stem)
+        })
+        .map(|spec| if is_64bit { spec.base_64 } else { spec.base_32 })
+}
+
+/// Return the mapped module base that contains `address`, if any.
+pub(super) fn module_containing(address: u64, is_64bit: bool) -> Option<u64> {
+    DLLS.iter()
+        .map(|spec| if is_64bit { spec.base_64 } else { spec.base_32 })
+        .find(|&base| address >= base && address < base.saturating_add(IMAGE_SPAN))
+}
+
+/// Return the mapped export stub VA for `symbol` inside the DLL loaded at
+/// `dll_base`, if that DLL is one of the synthetic system images installed by
+/// [`install`] and exports `symbol`.
+pub(super) fn export_stub_address(dll_base: u64, symbol: &str, is_64bit: bool) -> Option<u64> {
+    let spec = DLLS
+        .iter()
+        .find(|s| (if is_64bit { s.base_64 } else { s.base_32 }) == dll_base)?;
+    let mut names: Vec<&str> = spec.exports.to_vec();
+    names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    names.dedup();
+    let idx = names
+        .binary_search_by(|n| n.as_bytes().cmp(symbol.as_bytes()))
+        .ok()?;
+    let stub_len = if is_64bit { 16u64 } else { 8 };
+    Some(dll_base + SECTION_RVA + (idx as u64) * stub_len)
+}
+
+/// Redirect IAT slots belonging to mapped system DLLs (`ntdll`, `kernel32`,
+/// `KERNELBASE`) from bare magic trampoline addresses to their real export
+/// stubs inside those mapped PE images. Calling a slot still reaches the exact
+/// same HLE trampoline in two instructions (`mov eax, magic; jmp eax`), while
+/// reading a slot as data (e.g. a packer walking backwards from an API pointer
+/// to find the DLL's `MZ` header) sees a valid PE image.
+pub(super) fn redirect_iat_to_mapped_dlls(
+    state: &mut MachineState,
+    binary: &fission_loader::loader::LoadedBinary,
+) -> Result<()> {
+    let inner = binary.inner();
+    if binary.format != "PE" {
+        return Ok(());
+    }
+    let is_64bit = inner.is_64bit;
+    let ptr_size = if is_64bit { 8 } else { 4 };
+    let mut entries: Vec<_> = inner.iat_symbols.iter().collect();
+    entries.sort_by_key(|&(&addr, _)| addr);
+    for (&addr, full_name) in entries {
+        let Some(dll) = crate::os::windows::imports::import_dll(full_name) else {
+            continue;
+        };
+        let Some(base) = module_base(dll, is_64bit) else {
+            continue;
+        };
+        let sym = crate::os::windows::imports::bare_api_name(full_name);
+        let Some(stub_va) = export_stub_address(base, &sym, is_64bit) else {
+            continue;
+        };
+        let bytes = stub_va.to_le_bytes();
+        state.write_ram_unwatched(addr, &bytes[..ptr_size])?;
+    }
+    Ok(())
+}
 
 /// The Win32 half of what `hle.rs` models, plus the calls that anti-analysis
 /// and loader code look up by name.
@@ -83,6 +275,8 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "CheckRemoteDebuggerPresent",
     "CloseHandle",
     "CreateEventA",
+    "CreateEventExA",
+    "CreateEventExW",
     "CreateEventW",
     "CreateFileA",
     "CreateFileW",
@@ -94,9 +288,11 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "CreateThread",
     "CreateToolhelp32Snapshot",
     "DebugBreak",
+    "DeleteCriticalSection",
     "DeleteFileA",
     "DeleteFileW",
     "DuplicateHandle",
+    "EnterCriticalSection",
     "ExitProcess",
     "ExitThread",
     "FindClose",
@@ -104,8 +300,14 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "FindFirstFileW",
     "FindNextFileA",
     "FindNextFileW",
+    "FlsAlloc",
+    "FlsFree",
+    "FlsGetValue",
+    "FlsSetValue",
     "FlushFileBuffers",
     "FreeConsole",
+    "FreeEnvironmentStringsA",
+    "FreeEnvironmentStringsW",
     "FreeLibrary",
     "GetACP",
     "GetCommandLineA",
@@ -120,6 +322,7 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "GetCurrentProcessId",
     "GetCurrentThread",
     "GetCurrentThreadId",
+    "GetEnvironmentStringsW",
     "GetEnvironmentVariableA",
     "GetEnvironmentVariableW",
     "GetExitCodeThread",
@@ -165,9 +368,17 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "HeapFree",
     "HeapReAlloc",
     "HeapSize",
+    "InitializeConditionVariable",
+    "InitializeCriticalSection",
+    "InitializeCriticalSectionAndSpinCount",
+    "InitializeCriticalSectionEx",
+    "InitializeSListHead",
+    "IsBadReadPtr",
+    "IsBadWritePtr",
     "IsDebuggerPresent",
     "IsProcessorFeaturePresent",
     "IsWow64Process",
+    "LeaveCriticalSection",
     "LoadLibraryA",
     "LoadLibraryExA",
     "LoadLibraryExW",
@@ -193,13 +404,17 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "ReadFile",
     "ReadProcessMemory",
     "ReleaseMutex",
+    "ResetEvent",
     "ResumeThread",
+    "SetConsoleCP",
     "SetConsoleCtrlHandler",
     "SetConsoleMode",
+    "SetConsoleOutputCP",
     "SetConsoleTextAttribute",
     "SetConsoleTitleA",
     "SetCurrentDirectoryA",
     "SetCurrentDirectoryW",
+    "SetEndOfFile",
     "SetEvent",
     "SetFilePointer",
     "SetFilePointerEx",
@@ -210,6 +425,7 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "SleepEx",
     "SuspendThread",
     "SwitchToThread",
+    "SystemTimeToFileTime",
     "TerminateProcess",
     "TlsAlloc",
     "TlsFree",
@@ -225,8 +441,11 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "VirtualQuery",
     "VirtualQueryEx",
     "WaitForMultipleObjects",
+    "WaitForMultipleObjectsEx",
     "WaitForSingleObject",
     "WaitForSingleObjectEx",
+    "WakeAllConditionVariable",
+    "WakeConditionVariable",
     "WideCharToMultiByte",
     "WriteConsoleA",
     "WriteConsoleW",
@@ -235,12 +454,64 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "lstrcatA",
     "lstrcmpA",
     "lstrcmpW",
+    "lstrcmpiA",
     "lstrcmpiW",
+    "lstrcpy",
     "lstrcpyA",
     "lstrcpynA",
     "lstrlenA",
     "lstrlenW",
 ];
+
+const USER32_EXPORTS: &[&str] = &[
+    "CharLowerA",
+    "CharLowerBuffA",
+    "CharUpperA",
+    "CharUpperBuffA",
+    "FindWindowA",
+    "FindWindowExA",
+    "FindWindowExW",
+    "FindWindowW",
+    "GetClassNameA",
+    "GetClassNameW",
+    "GetForegroundWindow",
+    "GetWindowTextA",
+    "GetWindowTextW",
+    "MessageBoxA",
+    "MessageBoxW",
+    "wsprintfA",
+    "wsprintfW",
+];
+
+const ADVAPI32_EXPORTS: &[&str] = &[
+    "RegCloseKey",
+    "RegOpenKeyA",
+    "RegOpenKeyExA",
+    "RegOpenKeyExW",
+    "RegOpenKeyW",
+    "RegQueryValueExA",
+    "RegQueryValueExW",
+];
+
+const WINMM_EXPORTS: &[&str] = &["timeGetTime"];
+
+const GDI32_EXPORTS: &[&str] = &["GetStockObject", "SelectObject", "DeleteObject"];
+
+const OLE32_EXPORTS: &[&str] = &["CoInitialize", "CoInitializeEx", "CoUninitialize"];
+
+const SHLWAPI_EXPORTS: &[&str] = &["PathFileExistsA", "PathFileExistsW", "PathRemoveFileSpecA"];
+
+const GDIPLUS_EXPORTS: &[&str] = &["GdiplusStartup", "GdiplusShutdown"];
+
+const WS2_32_EXPORTS: &[&str] = &["WSAStartup", "WSACleanup", "WSAGetLastError"];
+
+const SHELL32_EXPORTS: &[&str] = &["CommandLineToArgvW", "ShellExecuteA", "ShellExecuteW"];
+
+const OLEAUT32_EXPORTS: &[&str] = &["SysAllocString", "SysFreeString", "VariantInit"];
+
+const COMCTL32_EXPORTS: &[&str] = &["InitCommonControls", "InitCommonControlsEx"];
+
+const VERSION_EXPORTS: &[&str] = &["GetFileVersionInfoA", "GetFileVersionInfoSizeA"];
 
 const NTDLL_EXPORTS: &[&str] = &[
     "DbgBreakPoint",
@@ -735,27 +1006,77 @@ mod tests {
 
     #[test]
     fn export_names_are_sorted_for_binary_search() {
-        for list in [KERNEL32_EXPORTS, NTDLL_EXPORTS] {
+        for spec in &DLLS {
             let mut seen = std::collections::HashSet::new();
-            for name in list {
-                assert!(seen.insert(*name), "duplicate export {name}");
+            for name in spec.exports {
+                assert!(
+                    seen.insert(*name),
+                    "duplicate export {name} in {}",
+                    spec.name
+                );
+            }
+            let targets = vec![0u64; spec.exports.len()];
+            let (image, (dir, _)) = build_dll_image(spec, spec.base_64, true, &targets);
+            let at =
+                |off: usize| u32::from_le_bytes(image[off..off + 4].try_into().unwrap()) as usize;
+            let count = at(dir as usize + 24);
+            let names = at(dir as usize + 32);
+            let mut previous: Option<&[u8]> = None;
+            for i in 0..count {
+                let start = at(names + i * 4);
+                let end = start + image[start..].iter().position(|&b| b == 0).unwrap();
+                let name = &image[start..end];
+                if let Some(prev) = previous {
+                    assert!(prev < name, "{}: {:?} before {:?}", spec.name, prev, name);
+                }
+                previous = Some(name);
             }
         }
-        let spec = &DLLS[1];
-        let targets = vec![0u64; spec.exports.len()];
-        let (image, (dir, _)) = build_dll_image(spec, KERNEL32_64, true, &targets);
-        let at = |off: usize| u32::from_le_bytes(image[off..off + 4].try_into().unwrap()) as usize;
-        let count = at(dir as usize + 24);
-        let names = at(dir as usize + 32);
-        let mut previous: Option<&[u8]> = None;
-        for i in 0..count {
-            let start = at(names + i * 4);
-            let end = start + image[start..].iter().position(|&b| b == 0).unwrap();
-            let name = &image[start..end];
-            if let Some(prev) = previous {
-                assert!(prev < name, "{:?} before {:?}", prev, name);
-            }
-            previous = Some(name);
-        }
+    }
+
+    #[test]
+    fn module_base_resolves_mapped_dlls_case_insensitively_and_rejects_unknown() {
+        assert_eq!(module_base("kernel32.dll", true), Some(KERNEL32_64));
+        assert_eq!(module_base("KERNEL32", true), Some(KERNEL32_64));
+        assert_eq!(
+            module_base("C:\\Windows\\System32\\NtDll.Dll", true),
+            Some(NTDLL_64)
+        );
+        assert_eq!(
+            module_base("c:/windows/syswow64/kernelbase.dll", false),
+            Some(KERNELBASE_32)
+        );
+        assert_eq!(module_base("user32.dll", true), Some(USER32_64));
+        assert_eq!(module_base("advapi32.dll", false), Some(ADVAPI32_32));
+        assert_eq!(module_base("gdi32.dll", false), Some(GDI32_32));
+        assert_eq!(module_base("ole32.dll", false), Some(OLE32_32));
+        assert_eq!(module_base("shlwapi.dll", false), Some(SHLWAPI_32));
+        assert_eq!(module_base("gdiplus.dll", false), Some(GDIPLUS_32));
+        assert_eq!(module_base("ws2_32.dll", false), Some(WS2_32_32));
+        assert_eq!(module_base("nonexistent_probe.dll", true), None);
+        assert_eq!(module_base("", true), None);
+        assert_eq!(
+            module_containing(KERNEL32_64 + 0x3c, true),
+            Some(KERNEL32_64)
+        );
+        assert_eq!(module_containing(0x1000_0000, true), None);
+    }
+
+    #[test]
+    fn export_stub_address_points_inside_mapped_pe_image() {
+        let (mut state, _) = installed(false);
+        let stub = export_stub_address(KERNEL32_32, "lstrcpy", false).expect("lstrcpy stub");
+        assert!(stub >= KERNEL32_32 + SECTION_RVA && stub < KERNEL32_32 + IMAGE_SPAN);
+        let mz = read(&mut state, KERNEL32_32, 2);
+        assert_eq!(&mz, b"MZ");
+        let code = read(&mut state, stub, 7);
+        assert_eq!(code[0], 0xB8); // mov eax, imm32
+        assert_eq!(&code[5..7], &[0xFF, 0xE0]); // jmp eax
+        assert_eq!(
+            module_containing(stub, false),
+            Some(KERNEL32_32),
+            "stub belongs to kernel32"
+        );
+        assert_eq!(export_stub_address(KERNEL32_32, "NoSuchApi", false), None);
     }
 }

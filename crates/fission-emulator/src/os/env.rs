@@ -46,6 +46,18 @@ pub trait OsEnvironment: Send + Sync {
     /// not a known stub (the emulator should treat this as a fatal error).
     fn resolve_stub(&self, binary: &LoadedBinary, magic_addr: u64) -> Option<String>;
 
+    /// Resolve `magic_addr` to `(module, symbol)` when the OS layer recorded
+    /// the module a stub was resolved from (Windows `LoadLibrary` +
+    /// `GetProcAddress`); defaults to the symbol alone.
+    fn describe_import_stub(
+        &self,
+        binary: &LoadedBinary,
+        magic_addr: u64,
+    ) -> Option<(Option<String>, String)> {
+        self.resolve_stub(binary, magic_addr)
+            .map(|symbol| (None, symbol))
+    }
+
     /// The half-open address range this environment's trampolines occupy.
     ///
     /// The run loop tests every PC against it, so it has to be somewhere the
@@ -75,6 +87,17 @@ pub trait OsEnvironment: Send + Sync {
     /// whose fault delivery is modelled says yes.
     fn delivers_fault_signals(&self) -> bool {
         false
+    }
+
+    /// Dispatch a guest illegal-instruction (`#UD`) trap if the OS delivers
+    /// exceptions (e.g. 32-bit Windows SEH `STATUS_ILLEGAL_INSTRUCTION`).
+    /// Returns `Some(handler_pc)` when control transferred into a handler.
+    fn dispatch_illegal_instruction(
+        &self,
+        _emu: &mut Emulator,
+        _fault_pc: u64,
+    ) -> Result<Option<u64>> {
+        Ok(None)
     }
 
     /// Dispatch a Sleigh USEROP (`CallOther`) operation.

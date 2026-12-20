@@ -509,6 +509,12 @@ pub struct Emulator {
     /// Blocked syscall attempt IDs keyed by guest task ID so resumption can
     /// correlate completion status back to the original attempt.
     pub(crate) blocked_syscall_events: BTreeMap<u64, u64>,
+    /// Active emulated-unpack tracker while [`crate::unpack::emulate_unpack`]
+    /// drives this machine.
+    pub(crate) unpack_tracker: Option<crate::unpack::UnpackRunState>,
+    /// Whether the last block exited through a `CALL` p-code op rather than a
+    /// jump/return (used by emulated-unpack OEP confirmation).
+    pub(crate) last_branch_was_call: bool,
 }
 
 /// Max guest instructions per translation block.
@@ -920,6 +926,8 @@ impl Emulator {
             deadline: None,
             next_behavior_event_id: 1,
             blocked_syscall_events: BTreeMap::new(),
+            unpack_tracker: None,
+            last_branch_was_call: false,
         };
 
         // Default SP if no OS image applies one (bare metal): the top of the
@@ -1354,7 +1362,7 @@ impl Emulator {
     /// One place, because there are now two sources. Setting the mask from
     /// `add_observer` alone meant `take_observers` reset it to `NONE` and
     /// silently disarmed any watchpoint.
-    fn recompute_observe_mask(&mut self) {
+    pub(crate) fn recompute_observe_mask(&mut self) {
         let mut mask = crate::observe::ObserveMask::NONE;
         for observer in &self.observers {
             mask = mask.union(observer.interest());
@@ -1364,6 +1372,9 @@ impl Emulator {
             // For the instruction address in the hit: without it a watchpoint
             // can say what was written and not by what.
             mask.insn = true;
+        }
+        if self.unpack_tracker.is_some() {
+            mask.mem = true;
         }
         if mask != self.observe {
             // The compare hook is read by the interpreter as it runs, not
@@ -2385,6 +2396,9 @@ impl Emulator {
     /// [`Self::notify_mem`], for an access the guest's code made
     /// (`from_hle == false`) or an HLE stub made on its behalf.
     fn notify_mem_from(&mut self, addr: u64, size: u32, write: bool, value: u64, from_hle: bool) {
+        if write {
+            self.unpack_note_mem_write(addr, size, value);
+        }
         if !self.watchpoints.is_empty() && self.watch_hit.is_none() {
             let end = addr.saturating_add(u64::from(size));
             if let Some(watch) = self.watchpoints.iter().find(|w| {
@@ -4701,7 +4715,19 @@ impl Emulator {
                     })();
                     match retry {
                         Ok(decoded) => decoded,
-                        Err(_) => return Err(decode_error(first_error)),
+                        Err(_) => {
+                            // Stop the block before an architectural `#UD` opcode so
+                            // earlier instructions (e.g. installing an SEH frame) run
+                            // before the illegal-instruction trap is delivered.
+                            if !out.is_empty()
+                                && self.arch.name.starts_with("x86:")
+                                && (bytes_vec.starts_with(&[0x0F, 0x3F])
+                                    || bytes_vec.starts_with(&[0x0F, 0x0B]))
+                            {
+                                break;
+                            }
+                            return Err(decode_error(first_error));
+                        }
                     }
                 }
             };
@@ -4811,6 +4837,9 @@ impl Emulator {
         if self.halt_requested {
             return Ok(false);
         }
+        if self.unpack_block_entry_stop() {
+            return Ok(false);
+        }
 
         if self.snapshot_triggers.contains(&self.pc) {
             tracing::info!("Triggering snapshot at PC=0x{:X}", self.pc);
@@ -4896,14 +4925,32 @@ impl Emulator {
         if let Some(fault) = self.fetch_fault() {
             return self.deliver_fetch_fault(fault);
         }
-        let collected = self.collect_translation_block().map_err(|e| {
-            self.metrics.decode_errors += 1;
-            self.trace.push(TraceEntry::DecodeError {
-                pc: self.pc,
-                reason: e.to_string(),
-            });
-            e
-        })?;
+        let collected = match self.collect_translation_block() {
+            Ok(collected) => collected,
+            Err(e) => {
+                if self.arch.name.starts_with("x86:") {
+                    let ram = self.state.ram_space();
+                    let is_ud = self
+                        .state
+                        .read_space_readonly(ram, self.pc, 2)
+                        .is_ok_and(|b| b == [0x0F, 0x3F] || b == [0x0F, 0x0B]);
+                    if is_ud {
+                        let os = std::sync::Arc::clone(&self.os);
+                        if let Ok(Some(handler_pc)) = os.dispatch_illegal_instruction(self, self.pc)
+                        {
+                            self.pc = handler_pc;
+                            return Ok(!self.halt_requested);
+                        }
+                    }
+                }
+                self.metrics.decode_errors += 1;
+                self.trace.push(TraceEntry::DecodeError {
+                    pc: self.pc,
+                    reason: e.to_string(),
+                });
+                return Err(e);
+            }
+        };
         let CollectedTranslationBlock {
             insns,
             flowing_after,
@@ -5042,14 +5089,23 @@ impl Emulator {
             return self.memory_fault_after_block(error);
         }
         let pc_override = self.pc_override.take();
+        let had_pc_override = pc_override.is_some();
+        let was_fallthrough = matches!(&exit, InterpExit::FallThrough(_));
+        let exited_via_call = std::mem::take(&mut self.last_branch_was_call);
         match exit {
             InterpExit::Branch(pc) | InterpExit::FallThrough(pc) => {
                 self.pc = pc_override.unwrap_or(pc);
+                self.unpack_note_block_exit(
+                    block.entry_pc(),
+                    was_fallthrough && !had_pc_override,
+                    exited_via_call && !was_fallthrough,
+                );
                 Ok(!self.halt_requested)
             }
             InterpExit::PrefixCall(site) => {
                 self.pc = site;
                 self.pending_prefix_call_stop = Some(site);
+                self.unpack_note_block_exit(block.entry_pc(), false, false);
                 Ok(false)
             }
             InterpExit::Halt => {
@@ -5062,6 +5118,7 @@ impl Emulator {
                 // with whichever run reached it. The halting instruction is
                 // the same instruction however the run was cut.
                 self.pc = self.current_instruction_fallthrough();
+                self.unpack_note_block_exit(block.entry_pc(), false, false);
                 Ok(false)
             }
         }

@@ -80,6 +80,8 @@ pub fn is_c_runtime_dll(dll: &str) -> bool {
 pub struct ImportTable {
     /// Magic trampoline address → bare API name.
     by_magic: HashMap<u64, String>,
+    /// Magic trampoline address → DLL it was resolved from, when known.
+    module_by_magic: HashMap<u64, Option<String>>,
     /// Next free trampoline index (IAT + GetProcAddress).
     next_index: u64,
     /// Where this process's trampolines live, and how wide a slot is. Both
@@ -112,6 +114,12 @@ impl ImportTable {
                 .map(|name| 48 + name.len())
                 .sum::<usize>()
             + self
+                .module_by_magic
+                .values()
+                .filter_map(|m| m.as_ref())
+                .map(|name| 48 + name.len())
+                .sum::<usize>()
+            + self
                 .win32_imports
                 .iter()
                 .map(|name| 48 + name.len())
@@ -120,6 +128,7 @@ impl ImportTable {
 
     pub fn clear(&mut self) {
         self.by_magic.clear();
+        self.module_by_magic.clear();
         self.win32_imports.clear();
         self.next_index = 0;
     }
@@ -150,7 +159,19 @@ impl ImportTable {
         self.by_magic.get(&magic_addr).cloned()
     }
 
+    /// The symbol and the DLL a `GetProcAddress` resolved it from, when the
+    /// DLL is known (from the loader's import table or `LoadLibrary`).
+    pub fn describe(&self, magic_addr: u64) -> Option<(Option<String>, String)> {
+        let symbol = self.by_magic.get(&magic_addr)?.clone();
+        let module = self.module_by_magic.get(&magic_addr).cloned().flatten();
+        Some((module, symbol))
+    }
+
     pub fn alloc_stub(&mut self, name: &str) -> u64 {
+        self.alloc_stub_with_module(name, import_dll(name).map(str::to_string))
+    }
+
+    pub fn alloc_stub_with_module(&mut self, name: &str, module: Option<String>) -> u64 {
         if self.base == 0 {
             self.base = MAGIC_BASE;
         }
@@ -160,6 +181,7 @@ impl ImportTable {
             self.win32_imports.insert(bare.clone());
         }
         self.by_magic.insert(magic, bare);
+        self.module_by_magic.insert(magic, module);
         self.next_index += 1;
         magic
     }
@@ -234,10 +256,13 @@ impl std::fmt::Debug for ImportTable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut by_magic: Vec<_> = self.by_magic.iter().collect();
         by_magic.sort();
+        let mut module_by_magic: Vec<_> = self.module_by_magic.iter().collect();
+        module_by_magic.sort();
         let mut win32_imports: Vec<_> = self.win32_imports.iter().collect();
         win32_imports.sort();
         f.debug_struct("ImportTable")
             .field("by_magic", &by_magic)
+            .field("module_by_magic", &module_by_magic)
             .field("next_index", &self.next_index)
             .field("base", &self.base)
             .field("ptr_size", &self.ptr_size)

@@ -81,14 +81,28 @@ struct InitTermCall {
 pub struct WindowsEnv {
     pub heap: Mutex<DummyHeap>,
     imports: SharedImportTable,
+    /// Module handles returned by `LoadLibrary*` mapped to DLL names so
+    /// `GetProcAddress` records which DLL each resolved stub came from.
+    modules: Mutex<ModuleTable>,
     /// `_initterm` calls in progress, innermost last.
     initterm: Mutex<Vec<InitTermCall>>,
     /// Built when imports are patched, because the IAT points into it.
     crt_globals: Mutex<Option<CrtGlobals>>,
+    /// Primary PE module `(image_base, image_size, is_64bit, exe_name)`.
+    image: Mutex<Option<(u64, u64, bool, String)>>,
     /// Guest threads, events and TLS. See `os::windows::threads`.
     threads: Mutex<WindowsThreads>,
     /// `Local*`/`Global*` lock counts. See `os::windows::legacy_api`.
     pub(super) legacy: Mutex<LegacyState>,
+    /// Active 32-bit SEH handler invocations waiting on `FissionSehReturn`.
+    seh_frames: Mutex<Vec<SehInvocation>>,
+}
+
+#[derive(Debug, Clone)]
+struct SehInvocation {
+    context_ptr: u64,
+    next_record: u64,
+    exc_record_ptr: u64,
 }
 
 /// A 32-bit guest called an import the emulator has no handler for, and the
@@ -120,15 +134,35 @@ impl std::fmt::Display for UnmodelledStdcall {
 
 impl std::error::Error for UnmodelledStdcall {}
 
+#[derive(Debug, Clone, Default)]
+struct ModuleTable {
+    names: std::collections::HashMap<u64, String>,
+}
+
+impl ModuleTable {
+    fn record(&mut self, handle: u64, name: &str) {
+        if handle != 0 {
+            self.names.entry(handle).or_insert_with(|| name.to_string());
+        }
+    }
+
+    fn name(&self, handle: u64) -> Option<String> {
+        self.names.get(&handle).cloned()
+    }
+}
+
 impl WindowsEnv {
     pub fn new() -> Self {
         Self {
             heap: Mutex::new(DummyHeap::new(0x20000000)), // Dummy heap base
             imports: Mutex::new(ImportTable::default()),
+            modules: Mutex::new(ModuleTable::default()),
             initterm: Mutex::new(Vec::new()),
             crt_globals: Mutex::new(None),
+            image: Mutex::new(None),
             threads: Mutex::new(WindowsThreads::default()),
             legacy: Mutex::new(LegacyState::default()),
+            seh_frames: Mutex::new(Vec::new()),
         }
     }
 }
@@ -248,10 +282,13 @@ impl Default for WindowsEnv {
 struct WindowsEnvSnapshot {
     heap: DummyHeap,
     imports: ImportTable,
+    modules: ModuleTable,
     initterm: Vec<InitTermCall>,
     crt_globals: Option<CrtGlobals>,
+    image: Option<(u64, u64, bool, String)>,
     threads: WindowsThreads,
     legacy: LegacyState,
+    seh_frames: Vec<SehInvocation>,
 }
 
 impl OsEnvironment for WindowsEnv {
@@ -265,12 +302,18 @@ impl OsEnvironment for WindowsEnv {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
+            modules: self
+                .modules
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
             initterm: self
                 .initterm
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
             crt_globals: *self.crt_globals.lock().unwrap_or_else(|e| e.into_inner()),
+            image: self.image.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             threads: self
                 .threads
                 .lock()
@@ -278,6 +321,11 @@ impl OsEnvironment for WindowsEnv {
                 .clone(),
             legacy: self
                 .legacy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            seh_frames: self
+                .seh_frames
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
@@ -291,9 +339,11 @@ impl OsEnvironment for WindowsEnv {
                 std::mem::size_of::<WindowsEnvSnapshot>()
                     + saved.heap.allocations.len() * 48
                     + saved.imports.approx_bytes()
+                    + saved.modules.names.len() * 48
                     + saved.initterm.len() * std::mem::size_of::<InitTermCall>()
                     + saved.threads.approx_bytes()
                     + saved.legacy.locks.len() * 48
+                    + saved.seh_frames.len() * std::mem::size_of::<SehInvocation>()
             })
     }
 
@@ -316,10 +366,13 @@ impl OsEnvironment for WindowsEnv {
         };
         *self.heap.lock().unwrap_or_else(|e| e.into_inner()) = saved.heap.clone();
         *self.imports.lock().unwrap_or_else(|e| e.into_inner()) = saved.imports.clone();
+        *self.modules.lock().unwrap_or_else(|e| e.into_inner()) = saved.modules.clone();
         *self.initterm.lock().unwrap_or_else(|e| e.into_inner()) = saved.initterm.clone();
         *self.crt_globals.lock().unwrap_or_else(|e| e.into_inner()) = saved.crt_globals;
+        *self.image.lock().unwrap_or_else(|e| e.into_inner()) = saved.image.clone();
         *self.threads.lock().unwrap_or_else(|e| e.into_inner()) = saved.threads.clone();
         *self.legacy.lock().unwrap_or_else(|e| e.into_inner()) = saved.legacy.clone();
+        *self.seh_frames.lock().unwrap_or_else(|e| e.into_inner()) = saved.seh_frames.clone();
         Ok(())
     }
 
@@ -346,6 +399,12 @@ impl OsEnvironment for WindowsEnv {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("image.exe");
+        *self.image.lock().unwrap_or_else(|e| e.into_inner()) = Some((
+            inner.image_base,
+            image_size,
+            inner.is_64bit,
+            exe_name.to_string(),
+        ));
         crate::os::windows::ldr::install(
             state,
             inner.is_64bit,
@@ -354,7 +413,8 @@ impl OsEnvironment for WindowsEnv {
             inner.entry_point,
             exe_name,
             &mut imports,
-        )
+        )?;
+        crate::os::windows::ldr::redirect_iat_to_mapped_dlls(state, binary)
     }
 
     fn resolve_stub(&self, _binary: &LoadedBinary, magic_addr: u64) -> Option<String> {
@@ -362,6 +422,17 @@ impl OsEnvironment for WindowsEnv {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .resolve(magic_addr)
+    }
+
+    fn describe_import_stub(
+        &self,
+        _binary: &LoadedBinary,
+        magic_addr: u64,
+    ) -> Option<(Option<String>, String)> {
+        self.imports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .describe(magic_addr)
     }
 
     fn magic_range(&self) -> (u64, u64) {
@@ -376,8 +447,8 @@ impl OsEnvironment for WindowsEnv {
         emu.metrics.note_userop(&format!("win32:{func_name}"));
         let globals = *self.crt_globals.lock().unwrap_or_else(|e| e.into_inner());
         match func_name {
-            "LoadLibraryA" | "LoadLibraryExA" => handle_load_library_a(emu)?,
-            "LoadLibraryW" | "LoadLibraryExW" => handle_load_library_w(emu)?,
+            "LoadLibraryA" | "LoadLibraryExA" => handle_load_library_a(emu, self)?,
+            "LoadLibraryW" | "LoadLibraryExW" => handle_load_library_w(emu, self)?,
             "GetProcAddress" => handle_get_proc_address(emu, self)?,
             "FreeLibrary" => {
                 emu.write_return_val(1)?;
@@ -496,6 +567,12 @@ impl OsEnvironment for WindowsEnv {
             "GetSystemDirectoryW" => handle_directory_w(emu, SYSTEM_DIRECTORY)?,
             "GetWindowsDirectoryA" => handle_directory_a(emu, WINDOWS_DIRECTORY)?,
             "GetWindowsDirectoryW" => handle_directory_w(emu, WINDOWS_DIRECTORY)?,
+            "GetCurrentDirectoryA" => handle_current_directory_a(emu, "C:\\")?,
+            "GetCurrentDirectoryW" => handle_current_directory_w(emu, "C:\\")?,
+            "SetCurrentDirectoryA" | "SetCurrentDirectoryW" => {
+                emu.win_last_error = 0;
+                emu.write_return_val(1)?;
+            }
             "FlsAlloc" => {
                 emu.write_return_val(1)?;
             }
@@ -550,6 +627,7 @@ impl OsEnvironment for WindowsEnv {
                 return self.lock_threads().exit_current(emu, code);
             }
             "_endthread" => return self.lock_threads().exit_current(emu, 0),
+            SEH_RETURN_STUB => return handle_seh_return(emu, self),
             THREAD_RETURN_STUB => {
                 // A start routine returned: its value is the exit code.
                 let code = emu.read_register_u64(emu.arch.cc.return_reg())? as u32;
@@ -745,6 +823,7 @@ impl OsEnvironment for WindowsEnv {
             "NtQueryInformationProcess" => {
                 crate::os::windows::nt_info::handle_query_information_process(emu, 1000)?
             }
+            "NtQuerySystemInformation" => handle_nt_query_system_information(emu)?,
             "GetCurrentThread" => {
                 // The pseudo-handle is -2; -1 is the process's.
                 emu.write_return_val(!1u64)?;
@@ -824,6 +903,146 @@ impl OsEnvironment for WindowsEnv {
             "IsDebuggerPresent" => {
                 emu.write_return_val(0)?;
             }
+            "IsBadReadPtr" | "IsBadWritePtr" => {
+                let ptr = emu.read_arg(0).unwrap_or(0);
+                let len = emu.read_arg(1).unwrap_or(0) as usize;
+                let kind = if func_name == "IsBadWritePtr" {
+                    crate::pcode::page_map::AccessKind::Write
+                } else {
+                    crate::pcode::page_map::AccessKind::Read
+                };
+                let bad = if len == 0 {
+                    false
+                } else if ptr == 0 {
+                    true
+                } else {
+                    let check_len = len.min(0x10_0000);
+                    emu.state
+                        .page_map
+                        .check_range(ptr, check_len, kind)
+                        .is_err()
+                };
+                emu.write_return_val(u64::from(bad))?;
+            }
+            "RegOpenKeyA" | "RegOpenKeyW" => {
+                let phk = emu.read_arg(2).unwrap_or(0);
+                if phk != 0 {
+                    let zeros = if emu.arch.pointer_size >= 8 {
+                        &0u64.to_le_bytes()[..8]
+                    } else {
+                        &0u32.to_le_bytes()[..4]
+                    };
+                    let _ = emu.hle_write(phk, zeros);
+                }
+                emu.write_return_val(2)?; // ERROR_FILE_NOT_FOUND
+            }
+            "RegOpenKeyExA" | "RegOpenKeyExW" => {
+                let phk = emu.read_arg(4).unwrap_or(0);
+                if phk != 0 {
+                    let zeros = if emu.arch.pointer_size >= 8 {
+                        &0u64.to_le_bytes()[..8]
+                    } else {
+                        &0u32.to_le_bytes()[..4]
+                    };
+                    let _ = emu.hle_write(phk, zeros);
+                }
+                emu.write_return_val(2)?; // ERROR_FILE_NOT_FOUND
+            }
+            "RegQueryValueExA" | "RegQueryValueExW" => {
+                emu.write_return_val(2)?; // ERROR_FILE_NOT_FOUND
+            }
+            "RegCloseKey" => {
+                emu.write_return_val(0)?; // ERROR_SUCCESS
+            }
+            "GetForegroundWindow" => {
+                emu.write_return_val(0)?; // No foreground window in headless emulation
+            }
+            "GetWindowTextA" | "GetClassNameA" => {
+                let buf = emu.read_arg(1).unwrap_or(0);
+                let max = emu.read_arg(2).unwrap_or(0) as i32;
+                if buf != 0 && max > 0 {
+                    let _ = emu.hle_write(buf, &[0u8]);
+                }
+                emu.win_last_error = 1400; // ERROR_INVALID_WINDOW_HANDLE
+                emu.write_return_val(0)?;
+            }
+            "GetWindowTextW" | "GetClassNameW" => {
+                let buf = emu.read_arg(1).unwrap_or(0);
+                let max = emu.read_arg(2).unwrap_or(0) as i32;
+                if buf != 0 && max > 0 {
+                    let _ = emu.hle_write(buf, &[0u8; 2]);
+                }
+                emu.win_last_error = 1400; // ERROR_INVALID_WINDOW_HANDLE
+                emu.write_return_val(0)?;
+            }
+            "FindWindowA" | "FindWindowW" | "FindWindowExA" | "FindWindowExW" => {
+                emu.win_last_error = 0;
+                emu.write_return_val(0)?; // No matching window in headless emulation
+            }
+            "CharLowerBuffA" | "CharUpperBuffA" => {
+                let ptr = emu.read_arg(0)?;
+                let len = emu.read_arg(1)? as usize;
+                let upper = func_name == "CharUpperBuffA";
+                if ptr != 0 && len > 0 {
+                    let cap = len.min(0x10_0000);
+                    let mut buf = emu.state.read_space(emu.state.ram_space(), ptr, cap)?;
+                    for b in &mut buf {
+                        *b = if upper {
+                            b.to_ascii_uppercase()
+                        } else {
+                            b.to_ascii_lowercase()
+                        };
+                    }
+                    emu.hle_write(ptr, &buf)?;
+                    emu.write_return_val(cap as u64)?;
+                } else {
+                    emu.write_return_val(0)?;
+                }
+            }
+            "CharLowerA" | "CharUpperA" => {
+                let arg = emu.read_arg(0)?;
+                let upper = func_name == "CharUpperA";
+                if arg < 0x1_0000 {
+                    let c = arg as u8;
+                    let out = if upper {
+                        c.to_ascii_uppercase()
+                    } else {
+                        c.to_ascii_lowercase()
+                    };
+                    emu.write_return_val(u64::from(out))?;
+                } else {
+                    let mut s = read_string(emu, arg)?.into_bytes();
+                    for b in &mut s {
+                        *b = if upper {
+                            b.to_ascii_uppercase()
+                        } else {
+                            b.to_ascii_lowercase()
+                        };
+                    }
+                    s.push(0);
+                    emu.hle_write(arg, &s)?;
+                    emu.write_return_val(arg)?;
+                }
+            }
+            "CreateToolhelp32Snapshot" => {
+                emu.win_last_error = 0;
+                emu.write_return_val(u64::MAX)?; // INVALID_HANDLE_VALUE
+            }
+            "Process32First" | "Process32Next" | "Module32First" | "Module32Next" => {
+                emu.win_last_error = 18; // ERROR_NO_MORE_FILES
+                emu.write_return_val(0)?;
+            }
+            "GetVersion" => {
+                // Windows 10.0 build 19045 packed as DWORD:
+                // low byte = major (10), next = minor (0), high word = build (19045).
+                emu.write_return_val(10 | (19045 << 16))?;
+            }
+            "GetVersionExA" => handle_get_version_ex(emu, false)?,
+            "GetVersionExW" => handle_get_version_ex(emu, true)?,
+            "RtlGetVersion" => {
+                let _ = handle_get_version_ex(emu, true)?;
+                emu.write_return_val(0)?; // STATUS_SUCCESS
+            }
             "CheckRemoteDebuggerPresent" => {
                 let p = emu.read_arg(1).unwrap_or(0);
                 if p != 0 {
@@ -845,8 +1064,9 @@ impl OsEnvironment for WindowsEnv {
             }
 
             // Str / Mem / codepage
-            "lstrcpyA" | "strcpy" => handle_lstrcpy_a(emu)?,
+            "lstrcpy" | "lstrcpyA" | "strcpy" => handle_lstrcpy_a(emu)?,
             "strcmp" | "lstrcmpA" => handle_strcmp(emu, None)?,
+            "lstrcmpiA" | "_stricmp" | "stricmp" => handle_stricmp(emu)?,
             "strncmp" => {
                 let limit = emu.read_arg(2).unwrap_or(0);
                 handle_strcmp(emu, Some(limit))?;
@@ -889,10 +1109,10 @@ impl OsEnvironment for WindowsEnv {
             "WideCharToMultiByte" => handle_wide_char_to_multi_byte(emu)?,
 
             // Module
-            "GetModuleHandleA" | "GetModuleHandleW" | "GetModuleHandleExA"
-            | "GetModuleHandleExW" => {
-                emu.write_return_val(0x140000000)?;
-            }
+            "GetModuleHandleA" => handle_get_module_handle_a(emu, self)?,
+            "GetModuleHandleW" => handle_get_module_handle_w(emu, self)?,
+            "GetModuleHandleExA" => handle_get_module_handle_ex(emu, self, false)?,
+            "GetModuleHandleExW" => handle_get_module_handle_ex(emu, self, true)?,
             "GetModuleFileNameA" => handle_get_module_file_name_a(emu)?,
             "GetModuleFileNameW" => handle_get_module_file_name_w(emu)?,
             "GetCommandLineA" => handle_get_command_line_a(emu, self)?,
@@ -1098,7 +1318,7 @@ impl OsEnvironment for WindowsEnv {
                 tracing::debug!("Sleep({}ms) — tick_count now {}", ms, emu.tick_count);
                 emu.write_return_val(0)?;
             }
-            "GetTickCount" => {
+            "GetTickCount" | "timeGetTime" => {
                 advance_clock(emu, 15); // ~15ms per call
                 emu.write_return_val(uptime_ms(emu) & 0xFFFF_FFFF)?;
             }
@@ -1141,6 +1361,18 @@ impl OsEnvironment for WindowsEnv {
                 emu.write_return_val(1)?;
             }
             "GetEnvironmentVariableA" | "GetEnvironmentVariableW" => {
+                let name_ptr = emu.read_arg(0).unwrap_or(0);
+                let name = if name_ptr != 0 {
+                    if func_name == "GetEnvironmentVariableW" {
+                        read_wide_string(emu, name_ptr).unwrap_or_default()
+                    } else {
+                        read_string(emu, name_ptr).unwrap_or_default()
+                    }
+                } else {
+                    String::new()
+                };
+                tracing::info!("{func_name}(\"{name}\")");
+                emu.win_last_error = 203; // ERROR_ENVVAR_NOT_FOUND
                 emu.write_return_val(0)?; // not found
             }
             other => {
@@ -1175,6 +1407,17 @@ impl OsEnvironment for WindowsEnv {
         Ok(HleResult::Continue)
     }
 
+    fn dispatch_illegal_instruction(
+        &self,
+        emu: &mut Emulator,
+        fault_pc: u64,
+    ) -> Result<Option<u64>> {
+        if emu.arch.pointer_size == 4 {
+            return raise_x86_32_seh_at(emu, self, STATUS_ILLEGAL_INSTRUCTION, fault_pc);
+        }
+        Ok(None)
+    }
+
     fn dispatch_userop(
         &self,
         emu: &mut Emulator,
@@ -1195,6 +1438,34 @@ impl OsEnvironment for WindowsEnv {
                     "Win32 HLE: {userop_name} base=0x{base:X} off=0x{offset:X} -> 0x{:X}",
                     emu.callother_result
                 );
+            }
+            "LocalDescriptorTableRegister" => {
+                // On a standard Windows host, the LDT selector (`SLDT`) is 0.
+                emu.callother_result = 0;
+            }
+            "InterruptDescriptorTableRegister" => {
+                // Bare-metal Windows x86 IDT base (high-byte 0x80 avoids VM/sandbox
+                // RedPill ranges such as 0xE8xx/0xFFxx).
+                emu.callother_result = if emu.arch.pointer_size >= 8 {
+                    0xFFFF_F800_0000_F000
+                } else {
+                    0x8003_F400
+                };
+            }
+            "GlobalDescriptorTableRegister" => {
+                emu.callother_result = if emu.arch.pointer_size >= 8 {
+                    0xFFFF_F800_0000_E000
+                } else {
+                    0x8003_F000
+                };
+            }
+            "in" | "out" if emu.arch.pointer_size == 4 => {
+                if let Some(handler_va) =
+                    raise_x86_32_seh(emu, self, STATUS_PRIVILEGED_INSTRUCTION)?
+                {
+                    return Ok(HleResult::JumpTo(handler_va));
+                }
+                emu.note_unanswered_userop(userop_name);
             }
             // Processor semantics rather than OS services: barriers,
             // exclusive access, hints. The same answer under every
@@ -1252,27 +1523,152 @@ pub(super) fn read_wide_string(emu: &mut Emulator, addr: u64) -> Result<String> 
 
 // ── Win32 API handlers ────────────────────────────────────────────────────────
 
-fn handle_load_library_a(emu: &mut Emulator) -> Result<()> {
+const ERROR_MOD_NOT_FOUND: u32 = 126;
+const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u64 = 0x4;
+
+fn resolve_module_handle(env: &WindowsEnv, name: Option<&str>, is_64bit: bool) -> u64 {
+    let image = env.image.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some(raw) = name else {
+        return image.map_or(0, |(base, _, _, _)| base);
+    };
+    let trimmed = raw.rsplit(['\\', '/']).next().unwrap_or(raw).trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    if let Some((base, _, _, ref exe_name)) = image {
+        let exe_stem = exe_name
+            .strip_suffix(".exe")
+            .or_else(|| exe_name.strip_suffix(".EXE"))
+            .unwrap_or(exe_name);
+        let req_stem =
+            if trimmed.len() > 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".exe") {
+                &trimmed[..trimmed.len() - 4]
+            } else {
+                trimmed
+            };
+        if trimmed.eq_ignore_ascii_case(exe_name) || req_stem.eq_ignore_ascii_case(exe_stem) {
+            return base;
+        }
+    }
+    crate::os::windows::ldr::module_base(raw, is_64bit).unwrap_or(0)
+}
+
+fn resolve_module_from_address(env: &WindowsEnv, address: u64, is_64bit: bool) -> u64 {
+    if let Some((base, size, _, _)) = *env.image.lock().unwrap_or_else(|e| e.into_inner())
+        && address >= base
+        && address < base.saturating_add(size.max(0x1000))
+    {
+        return base;
+    }
+    crate::os::windows::ldr::module_containing(address, is_64bit).unwrap_or(0)
+}
+
+fn handle_get_module_handle_a(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
     let addr = emu.read_arg(0)?;
     let name = if addr == 0 {
-        String::from("<null>")
+        None
     } else {
-        read_string(emu, addr)?
+        Some(read_string(emu, addr)?)
     };
-    tracing::info!("LoadLibraryA(\"{}\")", name);
-    emu.write_return_val(0x10000000)?; // dummy HMODULE
+    let is_64bit = emu.arch.pointer_size >= 8;
+    let h_mod = resolve_module_handle(env, name.as_deref(), is_64bit);
+    emu.win_last_error = if h_mod == 0 { ERROR_MOD_NOT_FOUND } else { 0 };
+    tracing::info!("GetModuleHandleA({:?}) -> {:#X}", name, h_mod);
+    emu.write_return_val(h_mod)?;
     Ok(())
 }
 
-fn handle_load_library_w(emu: &mut Emulator) -> Result<()> {
+fn handle_get_module_handle_w(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
     let addr = emu.read_arg(0)?;
     let name = if addr == 0 {
-        String::from("<null>")
+        None
     } else {
-        read_wide_string(emu, addr)?
+        Some(read_wide_string(emu, addr)?)
     };
-    tracing::info!("LoadLibraryW(\"{}\")", name);
-    emu.write_return_val(0x10000001)?; // dummy HMODULE
+    let is_64bit = emu.arch.pointer_size >= 8;
+    let h_mod = resolve_module_handle(env, name.as_deref(), is_64bit);
+    emu.win_last_error = if h_mod == 0 { ERROR_MOD_NOT_FOUND } else { 0 };
+    tracing::info!("GetModuleHandleW({:?}) -> {:#X}", name, h_mod);
+    emu.write_return_val(h_mod)?;
+    Ok(())
+}
+
+fn handle_get_module_handle_ex(emu: &mut Emulator, env: &WindowsEnv, wide: bool) -> Result<()> {
+    let flags = emu.read_arg(0)?;
+    let arg1 = emu.read_arg(1)?;
+    let out_ptr = emu.read_arg(2)?;
+    let is_64bit = emu.arch.pointer_size >= 8;
+    let h_mod = if (flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS) != 0 {
+        resolve_module_from_address(env, arg1, is_64bit)
+    } else if arg1 == 0 {
+        resolve_module_handle(env, None, is_64bit)
+    } else {
+        let name = if wide {
+            read_wide_string(emu, arg1)?
+        } else {
+            read_string(emu, arg1)?
+        };
+        resolve_module_handle(env, Some(&name), is_64bit)
+    };
+    if out_ptr != 0 {
+        if is_64bit {
+            emu.hle_write(out_ptr, &h_mod.to_le_bytes())?;
+        } else {
+            emu.hle_write(out_ptr, &(h_mod as u32).to_le_bytes())?;
+        }
+    }
+    emu.win_last_error = if h_mod == 0 { ERROR_MOD_NOT_FOUND } else { 0 };
+    emu.write_return_val(u64::from(h_mod != 0))?;
+    Ok(())
+}
+
+fn handle_load_library_a(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
+    let addr = emu.read_arg(0)?;
+    let name = if addr == 0 {
+        None
+    } else {
+        Some(read_string(emu, addr)?)
+    };
+    let is_64bit = emu.arch.pointer_size >= 8;
+    let h_mod = resolve_module_handle(env, name.as_deref(), is_64bit);
+    if let Some(ref dll) = name {
+        env.modules
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record(h_mod, dll);
+    }
+    emu.win_last_error = if h_mod == 0 { ERROR_MOD_NOT_FOUND } else { 0 };
+    tracing::info!(
+        "LoadLibraryA(\"{}\") -> {:#X}",
+        name.as_deref().unwrap_or("<null>"),
+        h_mod
+    );
+    emu.write_return_val(h_mod)?;
+    Ok(())
+}
+
+fn handle_load_library_w(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
+    let addr = emu.read_arg(0)?;
+    let name = if addr == 0 {
+        None
+    } else {
+        Some(read_wide_string(emu, addr)?)
+    };
+    let is_64bit = emu.arch.pointer_size >= 8;
+    let h_mod = resolve_module_handle(env, name.as_deref(), is_64bit);
+    if let Some(ref dll) = name {
+        env.modules
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record(h_mod, dll);
+    }
+    emu.win_last_error = if h_mod == 0 { ERROR_MOD_NOT_FOUND } else { 0 };
+    tracing::info!(
+        "LoadLibraryW(\"{}\") -> {:#X}",
+        name.as_deref().unwrap_or("<null>"),
+        h_mod
+    );
+    emu.write_return_val(h_mod)?;
     Ok(())
 }
 
@@ -1284,11 +1680,16 @@ fn handle_get_proc_address(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
     } else {
         read_string(emu, name_ptr)?
     };
+    let module = env
+        .modules
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .name(h_module);
     let magic = env
         .imports
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .alloc_stub(&proc_name);
+        .alloc_stub_with_module(&proc_name, module);
     tracing::info!(
         "GetProcAddress(0x{:X}, \"{}\") -> trampoline 0x{:X}",
         h_module,
@@ -1315,6 +1716,234 @@ fn handle_get_std_handle(emu: &mut Emulator) -> Result<()> {
         emu.win_last_error = 0;
     }
     emu.write_return_val(h)?;
+    Ok(())
+}
+
+const SEH_RETURN_STUB: &str = "FissionSehReturn";
+const STATUS_PRIVILEGED_INSTRUCTION: u32 = 0xC000_0096;
+const STATUS_ILLEGAL_INSTRUCTION: u32 = 0xC000_001D;
+
+fn raise_x86_32_seh(
+    emu: &mut Emulator,
+    env: &WindowsEnv,
+    exception_code: u32,
+) -> Result<Option<u64>> {
+    let fault_pc = emu.current_instruction_pc();
+    raise_x86_32_seh_at(emu, env, exception_code, fault_pc)
+}
+
+fn raise_x86_32_seh_at(
+    emu: &mut Emulator,
+    env: &WindowsEnv,
+    exception_code: u32,
+    fault_pc_u64: u64,
+) -> Result<Option<u64>> {
+    let fs_base = emu.fs_base;
+    if fs_base == 0 {
+        return Ok(None);
+    }
+    let ram = emu.state.ram_space();
+    let head_bytes = emu.state.read_space(ram, fs_base, 4)?;
+    let seh_head = u32::from_le_bytes([head_bytes[0], head_bytes[1], head_bytes[2], head_bytes[3]]);
+    if seh_head == 0 || seh_head == u32::MAX {
+        return Ok(None);
+    }
+    let rec = emu.state.read_space(ram, u64::from(seh_head), 8)?;
+    let next_rec = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
+    let handler = u32::from_le_bytes([rec[4], rec[5], rec[6], rec[7]]);
+    if handler == 0 {
+        return Ok(None);
+    }
+
+    let fault_pc = fault_pc_u64 as u32;
+    let esp = emu.read_register_u64("ESP")? as u32;
+    let eax = emu.read_register_u64("EAX").unwrap_or(0) as u32;
+    let ecx = emu.read_register_u64("ECX").unwrap_or(0) as u32;
+    let edx = emu.read_register_u64("EDX").unwrap_or(0) as u32;
+    let ebx = emu.read_register_u64("EBX").unwrap_or(0) as u32;
+    let ebp = emu.read_register_u64("EBP").unwrap_or(0) as u32;
+    let esi = emu.read_register_u64("ESI").unwrap_or(0) as u32;
+    let edi = emu.read_register_u64("EDI").unwrap_or(0) as u32;
+    let eflags = emu.read_register_u64("eflags").unwrap_or(0x202) as u32;
+
+    // Reserve space on the guest stack for CONTEXT (0x2CC bytes),
+    // EXCEPTION_RECORD (0x50 bytes), and the 4 handler args + return stub.
+    let ctx_ptr = esp.wrapping_sub(0x2D0) & !3;
+    let exc_ptr = ctx_ptr.wrapping_sub(0x50) & !3;
+    let frame_sp = exc_ptr.wrapping_sub(20);
+
+    let mut ctx = vec![0u8; 0x2CC];
+    ctx[0x00..0x04].copy_from_slice(&0x0001_003Fu32.to_le_bytes()); // CONTEXT_ALL | CONTEXT_i386
+    ctx[0x8C..0x90].copy_from_slice(&0x2Bu32.to_le_bytes()); // SegGs
+    ctx[0x90..0x94].copy_from_slice(&0x53u32.to_le_bytes()); // SegFs
+    ctx[0x94..0x98].copy_from_slice(&0x2Bu32.to_le_bytes()); // SegEs
+    ctx[0x98..0x9C].copy_from_slice(&0x2Bu32.to_le_bytes()); // SegDs
+    ctx[0x9C..0xA0].copy_from_slice(&edi.to_le_bytes());
+    ctx[0xA0..0xA4].copy_from_slice(&esi.to_le_bytes());
+    ctx[0xA4..0xA8].copy_from_slice(&ebx.to_le_bytes());
+    ctx[0xA8..0xAC].copy_from_slice(&edx.to_le_bytes());
+    ctx[0xAC..0xB0].copy_from_slice(&ecx.to_le_bytes());
+    ctx[0xB0..0xB4].copy_from_slice(&eax.to_le_bytes());
+    ctx[0xB4..0xB8].copy_from_slice(&ebp.to_le_bytes());
+    ctx[0xB8..0xBC].copy_from_slice(&fault_pc.to_le_bytes());
+    ctx[0xBC..0xC0].copy_from_slice(&0x23u32.to_le_bytes()); // SegCs
+    ctx[0xC0..0xC4].copy_from_slice(&eflags.to_le_bytes());
+    ctx[0xC4..0xC8].copy_from_slice(&esp.to_le_bytes());
+    ctx[0xC8..0xCC].copy_from_slice(&0x2Bu32.to_le_bytes()); // SegSs
+
+    let mut exc = vec![0u8; 0x50];
+    exc[0x00..0x04].copy_from_slice(&exception_code.to_le_bytes());
+    exc[0x0C..0x10].copy_from_slice(&fault_pc.to_le_bytes());
+
+    let ret_stub = env.import_stub(SEH_RETURN_STUB) as u32;
+    let mut call_args = [0u8; 20];
+    call_args[0..4].copy_from_slice(&ret_stub.to_le_bytes());
+    call_args[4..8].copy_from_slice(&exc_ptr.to_le_bytes());
+    call_args[8..12].copy_from_slice(&seh_head.to_le_bytes());
+    call_args[12..16].copy_from_slice(&ctx_ptr.to_le_bytes());
+    call_args[16..20].copy_from_slice(&0u32.to_le_bytes());
+
+    emu.hle_write(u64::from(ctx_ptr), &ctx)?;
+    emu.hle_write(u64::from(exc_ptr), &exc)?;
+    emu.hle_write(u64::from(frame_sp), &call_args)?;
+    emu.write_register_u64("ESP", u64::from(frame_sp))?;
+
+    env.seh_frames
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(SehInvocation {
+            context_ptr: u64::from(ctx_ptr),
+            next_record: u64::from(next_rec),
+            exc_record_ptr: u64::from(exc_ptr),
+        });
+    tracing::info!(
+        "SEH dispatch code={exception_code:#X} pc={fault_pc:#X} frame={seh_head:#X} handler={handler:#X} ctx={ctx_ptr:#X}"
+    );
+    Ok(Some(u64::from(handler)))
+}
+
+fn handle_seh_return(emu: &mut Emulator, env: &WindowsEnv) -> Result<HleResult> {
+    let disposition = emu.read_register_u64("EAX").unwrap_or(1) as u32;
+    let frame = env
+        .seh_frames
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .pop();
+    let Some(frame) = frame else {
+        anyhow::bail!("FissionSehReturn reached with no active SEH invocation");
+    };
+    if disposition == 0 {
+        // ExceptionContinueExecution: restore modified CONTEXT and resume at EIP.
+        let ram = emu.state.ram_space();
+        let ctx = emu.state.read_space(ram, frame.context_ptr, 0xCC)?;
+        let u32_at = |off: usize| -> u64 {
+            u64::from(u32::from_le_bytes([
+                ctx[off],
+                ctx[off + 1],
+                ctx[off + 2],
+                ctx[off + 3],
+            ]))
+        };
+        emu.write_register_u64("EDI", u32_at(0x9C))?;
+        emu.write_register_u64("ESI", u32_at(0xA0))?;
+        emu.write_register_u64("EBX", u32_at(0xA4))?;
+        emu.write_register_u64("EDX", u32_at(0xA8))?;
+        emu.write_register_u64("ECX", u32_at(0xAC))?;
+        emu.write_register_u64("EAX", u32_at(0xB0))?;
+        emu.write_register_u64("EBP", u32_at(0xB4))?;
+        let new_eip = u32_at(0xB8);
+        let new_esp = u32_at(0xC4);
+        emu.write_register_u64("ESP", new_esp)?;
+        return Ok(HleResult::JumpTo(new_eip));
+    }
+    let _ = (frame.next_record, frame.exc_record_ptr);
+    anyhow::bail!("unhandled 32-bit SEH disposition {disposition}");
+}
+
+fn handle_nt_query_system_information(emu: &mut Emulator) -> Result<()> {
+    const SYSTEM_MODULE_INFORMATION: u32 = 11;
+    const STATUS_SUCCESS: u64 = 0;
+    const STATUS_NOT_IMPLEMENTED: u64 = 0xC000_0002;
+    const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xC000_0004;
+
+    let class = emu.read_arg(0)? as u32;
+    let buf = emu.read_arg(1)?;
+    let len = emu.read_arg(2)? as u32;
+    let ret_len_ptr = emu.read_arg(3)?;
+    let is_64 = emu.arch.pointer_size >= 8;
+
+    match class {
+        SYSTEM_MODULE_INFORMATION => {
+            // RTL_PROCESS_MODULES { ULONG NumberOfModules; RTL_PROCESS_MODULE_INFORMATION Modules[1]; }
+            // Align Modules[0] to pointer size (offset 8 on 64-bit, 4 on 32-bit).
+            let hdr_size = if is_64 { 8usize } else { 4 };
+            let entry_size = if is_64 { 296usize } else { 284 };
+            let total = hdr_size + entry_size;
+            if ret_len_ptr != 0 {
+                let _ = emu.hle_write(ret_len_ptr, &(total as u32).to_le_bytes());
+            }
+            if buf == 0 || (len as usize) < total {
+                emu.write_return_val(STATUS_INFO_LENGTH_MISMATCH)?;
+                return Ok(());
+            }
+            let mut out = vec![0u8; total];
+            out[0..4].copy_from_slice(&1u32.to_le_bytes()); // NumberOfModules = 1
+            let e = &mut out[hdr_size..];
+            let (base_off, size_off, meta_off, name_off): (usize, usize, usize, usize) = if is_64 {
+                e[16..24].copy_from_slice(&0xFFFF_F800_0000_0000u64.to_le_bytes());
+                (16, 24, 32, 40)
+            } else {
+                e[8..12].copy_from_slice(&0x8040_0000u32.to_le_bytes());
+                (8, 12, 20, 28)
+            };
+            let _ = base_off;
+            e[size_off..size_off + 4].copy_from_slice(&0x0020_0000u32.to_le_bytes());
+            let path = b"\\SystemRoot\\system32\\ntoskrnl.exe\0";
+            let file_off: u16 = 21; // offset of "ntoskrnl.exe"
+            e[meta_off + 6..meta_off + 8].copy_from_slice(&file_off.to_le_bytes());
+            e[name_off..name_off + path.len()].copy_from_slice(path);
+            emu.hle_write(buf, &out)?;
+            emu.write_return_val(STATUS_SUCCESS)?;
+        }
+        _ => {
+            if ret_len_ptr != 0 {
+                let _ = emu.hle_write(ret_len_ptr, &0u32.to_le_bytes());
+            }
+            emu.write_return_val(STATUS_NOT_IMPLEMENTED)?;
+        }
+    }
+    Ok(())
+}
+
+fn handle_get_version_ex(emu: &mut Emulator, wide: bool) -> Result<()> {
+    let ptr = emu.read_arg(0)?;
+    if ptr == 0 {
+        emu.win_last_error = 87; // ERROR_INVALID_PARAMETER
+        emu.write_return_val(0)?;
+        return Ok(());
+    }
+    let sz_bytes = emu.state.read_space(emu.state.ram_space(), ptr, 4)?;
+    let cb_size = u32::from_le_bytes([sz_bytes[0], sz_bytes[1], sz_bytes[2], sz_bytes[3]]);
+    let info_len = if wide { 276usize } else { 148 };
+    let ex_len = if wide { 284usize } else { 156 };
+    let total = if cb_size as usize >= ex_len {
+        ex_len
+    } else {
+        info_len
+    };
+    let mut buf = vec![0u8; total];
+    buf[0..4].copy_from_slice(&cb_size.to_le_bytes());
+    buf[4..8].copy_from_slice(&10u32.to_le_bytes()); // dwMajorVersion = 10
+    buf[8..12].copy_from_slice(&0u32.to_le_bytes()); // dwMinorVersion = 0
+    buf[12..16].copy_from_slice(&19045u32.to_le_bytes()); // dwBuildNumber = 19045 (matches KUSER_SHARED_DATA)
+    buf[16..20].copy_from_slice(&2u32.to_le_bytes()); // VER_PLATFORM_WIN32_NT
+    if total >= ex_len {
+        // wProductType = VER_NT_WORKSTATION (1) at offset ex_len - 2.
+        buf[ex_len - 2] = 1;
+    }
+    emu.hle_write(ptr, &buf)?;
+    emu.win_last_error = 0;
+    emu.write_return_val(1)?;
     Ok(())
 }
 
@@ -2224,6 +2853,30 @@ fn handle_directory_a(emu: &mut Emulator, path: &str) -> Result<()> {
     Ok(())
 }
 
+fn handle_current_directory_a(emu: &mut Emulator, path: &str) -> Result<()> {
+    let size = emu.read_arg(0)? as u32 as usize;
+    let buf = emu.read_arg(1)?;
+    let (bytes, ret) = directory_reply(path.as_bytes(), size);
+    if buf != 0 && !bytes.is_empty() {
+        emu.hle_write(buf, &bytes)?;
+    }
+    emu.write_return_val(ret)?;
+    Ok(())
+}
+
+fn handle_current_directory_w(emu: &mut Emulator, path: &str) -> Result<()> {
+    let size = emu.read_arg(0)? as u32 as usize;
+    let buf = emu.read_arg(1)?;
+    let wide: Vec<u16> = path.encode_utf16().collect();
+    let (units, ret) = directory_reply(&wide, size);
+    if buf != 0 && !units.is_empty() {
+        let bytes: Vec<u8> = units.iter().flat_map(|c| c.to_le_bytes()).collect();
+        emu.hle_write(buf, &bytes)?;
+    }
+    emu.write_return_val(ret)?;
+    Ok(())
+}
+
 fn handle_directory_w(emu: &mut Emulator, path: &str) -> Result<()> {
     let buf = emu.read_arg(0)?;
     let size = emu.read_arg(1)? as u32 as usize;
@@ -2331,6 +2984,38 @@ fn handle_strcmp(emu: &mut Emulator, limit: Option<u64>) -> Result<()> {
     let limit = (limit != u64::MAX).then_some(limit);
     let symbolic = crate::os::linux::libc::symbolic_compare(emu, a, b, limit, true);
     crate::os::linux::libc::write_symbolic_or_concrete_return(emu, result as u64, symbolic)
+}
+
+/// `lstrcmpiA(a, b)` / `_stricmp(a, b)`: ASCII case-insensitive compare.
+fn handle_stricmp(emu: &mut Emulator) -> Result<()> {
+    let a = emu.read_arg(0).unwrap_or(0);
+    let b = emu.read_arg(1).unwrap_or(0);
+    let space = emu.state.ram_space();
+    let mut result: i64 = 0;
+    let mut i = 0u64;
+    while i <= 0x10_0000 {
+        let left = emu
+            .state
+            .read_space(space, a.wrapping_add(i), 1)
+            .map(|v| v[0])
+            .unwrap_or(0)
+            .to_ascii_lowercase();
+        let right = emu
+            .state
+            .read_space(space, b.wrapping_add(i), 1)
+            .map(|v| v[0])
+            .unwrap_or(0)
+            .to_ascii_lowercase();
+        if left != right {
+            result = left as i64 - right as i64;
+            break;
+        }
+        if left == 0 {
+            break;
+        }
+        i += 1;
+    }
+    emu.write_return_val(result as u64)
 }
 
 /// `strrchr(s, c)` -- the *last* occurrence, which is what a path split uses.
@@ -3588,5 +4273,308 @@ mod nt_query_tests {
             emu.metrics.hle_miss_count("NtQueryInformationProcess"),
             before + 1
         );
+    }
+}
+
+#[cfg(test)]
+mod module_handle_tests {
+    use super::heap_realloc_tests::emulator;
+    use super::*;
+    use crate::pcode::page_map::prot;
+
+    const BUF: u64 = 0x5000_0000;
+    const OUT_PTR: u64 = 0x5000_0400;
+    const IMG_BASE: u64 = 0x1_4000_0000;
+
+    fn setup() -> (Emulator, WindowsEnv) {
+        let mut emu = emulator();
+        emu.state
+            .page_map
+            .map_region(BUF, 0x1000, prot::RW | prot::ANON, true);
+        let env = WindowsEnv::new();
+        *env.image.lock().unwrap() = Some((IMG_BASE, 0x4000, true, "sample.exe".to_string()));
+        (emu, env)
+    }
+
+    fn write_cstr(emu: &mut Emulator, addr: u64, s: &str) {
+        let mut bytes = s.as_bytes().to_vec();
+        bytes.push(0);
+        emu.state.write_ram_unwatched(addr, &bytes).unwrap();
+    }
+
+    fn write_wstr(emu: &mut Emulator, addr: u64, s: &str) {
+        let mut bytes = Vec::new();
+        for unit in s.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[0, 0]);
+        emu.state.write_ram_unwatched(addr, &bytes).unwrap();
+    }
+
+    #[test]
+    fn load_library_and_get_module_handle_return_mapped_bases_or_zero() {
+        let (mut emu, env) = setup();
+        let ret_reg = emu.arch.cc.return_reg();
+        let arg0 = emu.arch.cc.arg_regs()[0];
+        let arg1 = emu.arch.cc.arg_regs()[1];
+        let arg2 = emu.arch.cc.arg_regs()[2];
+
+        // LoadLibraryA("C:\\Windows\\System32\\KERNEL32.DLL") -> mapped kernel32 base
+        write_cstr(&mut emu, BUF, "C:\\Windows\\System32\\KERNEL32.DLL");
+        emu.write_register_u64(arg0, BUF).unwrap();
+        handle_load_library_a(&mut emu, &env).unwrap();
+        assert_eq!(
+            emu.read_register_u64(ret_reg).unwrap(),
+            crate::os::windows::ldr::module_base("kernel32.dll", true).unwrap()
+        );
+        assert_eq!(emu.win_last_error, 0);
+
+        // LoadLibraryW("user32.dll") -> mapped user32 base
+        write_wstr(&mut emu, BUF, "user32.dll");
+        emu.write_register_u64(arg0, BUF).unwrap();
+        handle_load_library_w(&mut emu, &env).unwrap();
+        assert_eq!(
+            emu.read_register_u64(ret_reg).unwrap(),
+            crate::os::windows::ldr::module_base("user32.dll", true).unwrap()
+        );
+        assert_eq!(emu.win_last_error, 0);
+
+        // LoadLibraryW("nonexistent_probe.dll") -> 0 + ERROR_MOD_NOT_FOUND
+        write_wstr(&mut emu, BUF, "nonexistent_probe.dll");
+        emu.write_register_u64(arg0, BUF).unwrap();
+        handle_load_library_w(&mut emu, &env).unwrap();
+        assert_eq!(emu.read_register_u64(ret_reg).unwrap(), 0);
+        assert_eq!(emu.win_last_error, ERROR_MOD_NOT_FOUND);
+
+        // GetModuleHandleA(NULL) -> image_base; GetModuleHandleW("ntdll") -> ntdll base
+        emu.write_register_u64(arg0, 0).unwrap();
+        handle_get_module_handle_a(&mut emu, &env).unwrap();
+        assert_eq!(emu.read_register_u64(ret_reg).unwrap(), IMG_BASE);
+        write_wstr(&mut emu, BUF, "ntdll");
+        emu.write_register_u64(arg0, BUF).unwrap();
+        handle_get_module_handle_w(&mut emu, &env).unwrap();
+        assert_eq!(
+            emu.read_register_u64(ret_reg).unwrap(),
+            crate::os::windows::ldr::module_base("ntdll.dll", true).unwrap()
+        );
+
+        // GetModuleHandleExA(FROM_ADDRESS, IMG_BASE + 0x100, &out) -> TRUE + IMG_BASE
+        emu.write_register_u64(arg0, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS)
+            .unwrap();
+        emu.write_register_u64(arg1, IMG_BASE + 0x100).unwrap();
+        emu.write_register_u64(arg2, OUT_PTR).unwrap();
+        handle_get_module_handle_ex(&mut emu, &env, false).unwrap();
+        assert_eq!(emu.read_register_u64(ret_reg).unwrap(), 1);
+        let ram = emu.state.ram_space();
+        let out_bytes = emu.state.read_space(ram, OUT_PTR, 8).unwrap();
+        assert_eq!(u64::from_le_bytes(out_bytes.try_into().unwrap()), IMG_BASE);
+    }
+}
+
+#[cfg(test)]
+mod win32_unpack_support_tests {
+    use super::heap_realloc_tests::emulator;
+    use super::*;
+    use crate::pcode::page_map::prot;
+
+    const BUF: u64 = 0x5100_0000;
+
+    fn setup() -> (Emulator, WindowsEnv) {
+        let mut emu = emulator();
+        emu.state
+            .page_map
+            .map_region(BUF, 0x2000, prot::RW | prot::ANON, true);
+        let env = WindowsEnv::new();
+        (emu, env)
+    }
+
+    fn call(emu: &mut Emulator, env: &WindowsEnv, api: &str, args: &[u64]) -> u64 {
+        for (i, &val) in args.iter().enumerate() {
+            let reg = emu.arch.cc.arg_regs()[i];
+            emu.write_register_u64(reg, val).unwrap();
+        }
+        let res = env.dispatch_hle(emu, api).unwrap();
+        assert!(matches!(res, HleResult::Continue));
+        emu.read_register_u64(emu.arch.cc.return_reg()).unwrap()
+    }
+
+    #[test]
+    fn version_registry_and_env_var_apis_report_expected_win10_defaults() {
+        let (mut emu, env) = setup();
+        assert_eq!(call(&mut emu, &env, "GetVersion", &[]), 10 | (19045 << 16));
+
+        // OSVERSIONINFOEXA (cbSize = 156)
+        emu.state
+            .write_ram_unwatched(BUF, &156u32.to_le_bytes())
+            .unwrap();
+        assert_eq!(call(&mut emu, &env, "GetVersionExA", &[BUF]), 1);
+        let ram = emu.state.ram_space();
+        let ver = emu.state.read_space(ram, BUF, 156).unwrap();
+        assert_eq!(u32::from_le_bytes(ver[4..8].try_into().unwrap()), 10);
+        assert_eq!(u32::from_le_bytes(ver[12..16].try_into().unwrap()), 19045);
+        assert_eq!(ver[154], 1); // VER_NT_WORKSTATION
+
+        // RegOpenKeyA clears *phkResult and returns ERROR_FILE_NOT_FOUND (2)
+        emu.state
+            .write_ram_unwatched(BUF + 0x100, &0xDEAD_BEEFu64.to_le_bytes())
+            .unwrap();
+        assert_eq!(
+            call(
+                &mut emu,
+                &env,
+                "RegOpenKeyA",
+                &[0x8000_0002, BUF, BUF + 0x100]
+            ),
+            2
+        );
+        let hk = emu.state.read_space(ram, BUF + 0x100, 8).unwrap();
+        assert_eq!(u64::from_le_bytes(hk.try_into().unwrap()), 0);
+        assert_eq!(call(&mut emu, &env, "RegCloseKey", &[0]), 0);
+
+        // GetEnvironmentVariableA sets ERROR_ENVVAR_NOT_FOUND (203)
+        emu.state
+            .write_ram_unwatched(BUF, b"MISSING_VAR\0")
+            .unwrap();
+        assert_eq!(
+            call(
+                &mut emu,
+                &env,
+                "GetEnvironmentVariableA",
+                &[BUF, BUF + 0x200, 64]
+            ),
+            0
+        );
+        assert_eq!(emu.win_last_error, 203);
+    }
+
+    #[test]
+    fn memory_probe_string_compare_and_system_modules_work() {
+        let (mut emu, env) = setup();
+        assert_eq!(call(&mut emu, &env, "IsBadReadPtr", &[BUF, 16]), 0);
+        assert_eq!(call(&mut emu, &env, "IsBadReadPtr", &[0, 4]), 1);
+        assert_eq!(call(&mut emu, &env, "IsBadReadPtr", &[0x6F99_0000, 4]), 1);
+
+        emu.state
+            .write_ram_unwatched(BUF, b"NtOsKrNl.ExE\0")
+            .unwrap();
+        emu.state
+            .write_ram_unwatched(BUF + 0x40, b"ntoskrnl.exe\0")
+            .unwrap();
+        assert_eq!(call(&mut emu, &env, "lstrcmpiA", &[BUF, BUF + 0x40]), 0);
+
+        // NtQuerySystemInformation(SystemModuleInformation = 11)
+        let mod_buf = BUF + 0x400;
+        let ret_len = BUF + 0x800;
+        assert_eq!(
+            call(
+                &mut emu,
+                &env,
+                "NtQuerySystemInformation",
+                &[11, mod_buf, 0x400, ret_len]
+            ),
+            0
+        );
+        let ram = emu.state.ram_space();
+        let count = emu.state.read_space(ram, mod_buf, 4).unwrap();
+        assert_eq!(u32::from_le_bytes(count.try_into().unwrap()), 1);
+        let name = emu.state.read_space(ram, mod_buf + 8 + 40, 33).unwrap();
+        assert!(name.starts_with(b"\\SystemRoot\\system32\\ntoskrnl.exe"));
+
+        // Window / directory / case helpers
+        assert_eq!(call(&mut emu, &env, "GetForegroundWindow", &[]), 0);
+        assert_eq!(call(&mut emu, &env, "FindWindowA", &[BUF, 0]), 0);
+        emu.state
+            .write_ram_unwatched(BUF + 0x80, b"AbCd\0")
+            .unwrap();
+        assert_eq!(call(&mut emu, &env, "CharUpperBuffA", &[BUF + 0x80, 4]), 4);
+        assert_eq!(emu.state.read_space(ram, BUF + 0x80, 4).unwrap(), b"ABCD");
+        assert_eq!(
+            call(&mut emu, &env, "GetCurrentDirectoryA", &[64, BUF + 0x90]),
+            3
+        );
+        assert_eq!(emu.state.read_space(ram, BUF + 0x90, 4).unwrap(), b"C:\\\0");
+        assert_eq!(
+            call(&mut emu, &env, "SetCurrentDirectoryA", &[BUF + 0x90]),
+            1
+        );
+    }
+
+    #[test]
+    fn descriptor_table_userops_return_non_vm_values() {
+        let (mut emu, env) = setup();
+        env.dispatch_userop(&mut emu, "LocalDescriptorTableRegister", &[], 2)
+            .unwrap();
+        assert_eq!(emu.callother_result, 0);
+        env.dispatch_userop(&mut emu, "InterruptDescriptorTableRegister", &[], 8)
+            .unwrap();
+        assert_eq!(emu.callother_result, 0xFFFF_F800_0000_F000);
+        env.dispatch_userop(&mut emu, "GlobalDescriptorTableRegister", &[], 8)
+            .unwrap();
+        assert_eq!(emu.callother_result, 0xFFFF_F800_0000_E000);
+    }
+
+    #[test]
+    fn x86_32_seh_dispatch_and_continue_execution_restore_context() {
+        let (mut emu, env) = setup();
+        // Set up a 32-bit-like TEB + SEH registration record at BUF.
+        emu.fs_base = BUF;
+        let seh_record = BUF + 0x200;
+        let handler_va = 0x0058_1234u32;
+        emu.state
+            .write_ram_unwatched(emu.fs_base, &(seh_record as u32).to_le_bytes())
+            .unwrap();
+        emu.state
+            .write_ram_unwatched(seh_record, &0xFFFF_FFFFu32.to_le_bytes())
+            .unwrap();
+        emu.state
+            .write_ram_unwatched(seh_record + 4, &handler_va.to_le_bytes())
+            .unwrap();
+        let saved_esp = (BUF + 0x1000) as u32;
+        emu.write_register_u64("ESP", u64::from(saved_esp)).unwrap();
+        emu.write_register_u64("EAX", 0x1111_2222).unwrap();
+
+        let target = raise_x86_32_seh_at(&mut emu, &env, STATUS_ILLEGAL_INSTRUCTION, 0x0040_1000)
+            .unwrap()
+            .expect("handler VA");
+        assert_eq!(target, u64::from(handler_va));
+
+        // Verify EXCEPTION_RECORD and handler args were written on stack.
+        let ram = emu.state.ram_space();
+        let sp = emu.read_register_u64("ESP").unwrap();
+        let exc_ptr = u32::from_le_bytes(
+            emu.state
+                .read_space(ram, sp + 4, 4)
+                .unwrap()
+                .try_into()
+                .unwrap(),
+        ) as u64;
+        let ctx_ptr = u32::from_le_bytes(
+            emu.state
+                .read_space(ram, sp + 12, 4)
+                .unwrap()
+                .try_into()
+                .unwrap(),
+        ) as u64;
+        let code = u32::from_le_bytes(
+            emu.state
+                .read_space(ram, exc_ptr, 4)
+                .unwrap()
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(code, STATUS_ILLEGAL_INSTRUCTION);
+
+        // Simulate handler patching CONTEXT.Eip and CONTEXT.Eax and returning 0 (ExceptionContinueExecution).
+        emu.state
+            .write_ram_unwatched(ctx_ptr + 0xB0, &0xAABB_CCDDu32.to_le_bytes())
+            .unwrap();
+        emu.state
+            .write_ram_unwatched(ctx_ptr + 0xB8, &0x0040_1004u32.to_le_bytes())
+            .unwrap();
+        emu.write_register_u64("EAX", 0).unwrap();
+        let ret = handle_seh_return(&mut emu, &env).unwrap();
+        assert!(matches!(ret, HleResult::JumpTo(0x0040_1004)));
+        assert_eq!(emu.read_register_u64("EAX").unwrap(), 0xAABB_CCDD);
+        assert_eq!(emu.read_register_u64("ESP").unwrap(), u64::from(saved_esp));
     }
 }

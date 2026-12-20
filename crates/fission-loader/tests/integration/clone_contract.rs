@@ -66,6 +66,8 @@ fn clone_contract_shares_unpack_provenance() {
             packed_hash: "synthetic".into(),
             packed_size: 10,
             derived_size: 20,
+            instructions_executed: None,
+            oep: None,
             limitations: vec!["synthetic".into()],
         }
         .into(),
