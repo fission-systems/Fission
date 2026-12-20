@@ -105,11 +105,11 @@ impl LoadedBinary {
         options: &pipeline::LoadOptions<'_>,
     ) -> Result<Self> {
         let mut binary = pipeline::LoaderPipeline::load_with_options(data, path, options)?;
-        binary.identity_report = Some(identity::analyze(
+        binary.identity_report = Some(Arc::new(identity::analyze(
             &binary,
             identity::IdentityScanLimits::default(),
-        ));
-        binary.packing = Some(packers::detect_packing(&binary));
+        )));
+        binary.packing = Some(Arc::new(packers::detect_packing(&binary)));
         let format = binary.format.clone();
 
         if format.starts_with("PE") && binary.inner().pdb_debug_info.is_some() {
@@ -118,10 +118,10 @@ impl LoadedBinary {
             }
         }
         if format.starts_with("ELF") {
-            binary.eh_lsda = elf::lsda::analyze_eh_lsda(&binary);
+            binary.eh_lsda = Arc::new(elf::lsda::analyze_eh_lsda(&binary));
         }
         if format.starts_with("PE") {
-            binary.eh_lsda = pe::seh::analyze_seh_lsda(&binary);
+            binary.eh_lsda = Arc::new(pe::seh::analyze_seh_lsda(&binary));
         }
         if resolve_external_debug
             && !binary
@@ -241,7 +241,7 @@ impl LoadedBinary {
         // ====================================================================
 
         // 1. Merge Go Results
-        binary.go_version = go_ver;
+        binary.go_version = go_ver.map(Arc::from);
         if let Some(Ok(go_functions)) = go_functions_result {
             // Merge Go functions into binary using a map for O(N) performance
             use std::collections::HashMap;

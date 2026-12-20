@@ -866,7 +866,7 @@ mod lsda_extra_edges_tests {
         let address_to_index = build_address_to_index_map(&pcode);
 
         let mut binary = test_binary();
-        binary.eh_lsda.insert(
+        std::sync::Arc::make_mut(&mut binary.eh_lsda).insert(
             0x1000,
             LsdaInfo {
                 lp_start: 0x1000,
@@ -1030,7 +1030,7 @@ mod lsda_extra_edges_tests {
             ],
         };
         let mut binary = test_binary();
-        binary.eh_lsda.insert(
+        std::sync::Arc::make_mut(&mut binary.eh_lsda).insert(
             0x1000,
             LsdaInfo {
                 lp_start: 0x1000,
@@ -1082,7 +1082,7 @@ mod lsda_extra_edges_tests {
         let (pcode, binary) = function_with_landing_pad();
         assert!(with_landing_pad_entry_definitions(&pcode, None, &eh_options()).is_none());
         let mut no_lsda = binary.clone();
-        no_lsda.eh_lsda.clear();
+        std::sync::Arc::make_mut(&mut no_lsda.eh_lsda).clear();
         assert!(
             with_landing_pad_entry_definitions(&pcode, Some(&no_lsda), &eh_options()).is_none()
         );
