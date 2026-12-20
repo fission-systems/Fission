@@ -601,6 +601,10 @@ pub struct VmLiftedBlock {
     pub key_start: u64,
     pub instruction_count: usize,
     pub vsp_delta: i64,
+    /// Offset from block-0 entry VSP to this block's entry VSP when all
+    /// forward predecessors agree (enables `entry_registers` mapping past block 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_vsp_offset: Option<i64>,
     pub vreg_writes: Vec<VmVregEffect>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exit_writes: Vec<VmExitRegEffect>,
@@ -1398,9 +1402,24 @@ pub fn trace_register_vm_cfg(
     // Pass 2: lift each block in discovery order, seeding from the meet of
     // its forward predecessors' outgoing `(vregs, rebased stack)` states.
     let mut exit_states: Vec<Option<BlockState>> = vec![None; raw_blocks.len()];
+    let mut exit_vsp_offsets: Vec<Option<i64>> = vec![None; raw_blocks.len()];
     let mut blocks = Vec::with_capacity(raw_blocks.len());
 
     for (bi, raw) in raw_blocks.into_iter().enumerate() {
+        let entry_vsp_offset = if bi == 0 {
+            Some(0)
+        } else if !is_loop_header[bi] && !pred_ranks[bi].is_empty() {
+            let offs: Vec<Option<i64>> = pred_ranks[bi]
+                .iter()
+                .map(|&pi| exit_vsp_offsets[pi])
+                .collect();
+            match offs.first().copied().flatten() {
+                Some(first) if offs.iter().all(|o| *o == Some(first)) => Some(first),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let mut machine = if !is_loop_header[bi] && !pred_ranks[bi].is_empty() {
             let incoming: Vec<BlockState> = pred_ranks[bi]
                 .iter()
@@ -1460,6 +1479,7 @@ pub fn trace_register_vm_cfg(
             VmBlockTerminator::Exit | VmBlockTerminator::Truncated { .. }
         ) {
             exit_states[bi] = Some(rebase_exit_state(&machine));
+            exit_vsp_offsets[bi] = entry_vsp_offset.map(|base| base.saturating_add(machine.vsp));
         }
 
         let vreg_writes = machine
@@ -1487,6 +1507,7 @@ pub fn trace_register_vm_cfg(
             key_start: raw.key_start,
             instruction_count: raw.stream.instructions.len(),
             vsp_delta: machine.vsp,
+            entry_vsp_offset,
             vreg_writes,
             exit_writes,
             mem_writes: machine.mem_writes,
@@ -1527,7 +1548,8 @@ struct CfgPcodeLowerer<'a> {
     op_addr: u64,
     seq: u32,
     next_temp: u64,
-    entry_regs: Option<&'a BTreeMap<i64, (u64, u64, u32)>>,
+    entry_regs: &'a BTreeMap<i64, (u64, u64, u32)>,
+    entry_vsp_offset: Option<i64>,
 }
 
 impl CfgPcodeLowerer<'_> {
@@ -1536,18 +1558,15 @@ impl CfgPcodeLowerer<'_> {
         seq: u32,
         next_temp: u64,
         entry_regs: &'a BTreeMap<i64, (u64, u64, u32)>,
-        is_entry_block: bool,
+        entry_vsp_offset: Option<i64>,
     ) -> CfgPcodeLowerer<'a> {
         CfgPcodeLowerer {
             ops: Vec::new(),
             op_addr: start_addr,
             seq,
             next_temp,
-            entry_regs: if is_entry_block {
-                Some(entry_regs)
-            } else {
-                None
-            },
+            entry_regs,
+            entry_vsp_offset,
         }
     }
 
@@ -1740,8 +1759,9 @@ impl CfgPcodeLowerer<'_> {
             StackSym::Const { value } => Varnode::constant(*value as i64, size_hint.max(1)),
             StackSym::EntryVreg { offset, size } => Self::entry_vreg_vn(*offset, *size),
             StackSym::EntryStack { offset, size } => {
-                if let Some(&(space_id, reg_off, reg_sz)) =
-                    self.entry_regs.and_then(|map| map.get(offset))
+                if let Some(bias) = self.entry_vsp_offset
+                    && let Some(&(space_id, reg_off, reg_sz)) =
+                        self.entry_regs.get(&offset.saturating_add(bias))
                 {
                     let vn = make_vn(space_id, reg_off, reg_sz);
                     self.coerce_size(vn, u32::from((*size).max(1)))
@@ -1988,8 +2008,13 @@ pub fn lower_lifted_cfg_to_pcode(cfg: &VmLiftedCfg) -> Result<PcodeFunction, Str
     let mut next_temp = TEMP_SLOT_BASE;
 
     for (bi, block) in cfg.blocks.iter().enumerate() {
-        let mut lowerer =
-            CfgPcodeLowerer::new(block.start_vip, seq, next_temp, &entry_regs, bi == 0);
+        let mut lowerer = CfgPcodeLowerer::new(
+            block.start_vip,
+            seq,
+            next_temp,
+            &entry_regs,
+            block.entry_vsp_offset,
+        );
 
         for effect in &block.vreg_writes {
             let sz = u32::from(effect.size.max(1));

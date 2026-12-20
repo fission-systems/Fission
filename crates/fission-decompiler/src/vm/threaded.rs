@@ -18,8 +18,17 @@ use fission_loader::loader::packers::VmRecognitionVerdict;
 
 const MAX_SCAN_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SAMPLE_SITES: usize = 32;
+const MAX_ADD_JMP_SAMPLES: usize = 16;
+const MAX_ADD_JMP_PROBES: usize = 64;
 const HOP_DECODE_BYTES: usize = 64;
 const RAM_SPACE_ID: u64 = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VmThreadedDispatchSite {
+    pub site: u64,
+    pub target_reg: String,
+    pub delta_reg: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VmEntryHop {
@@ -44,6 +53,12 @@ pub struct VmThreadedDispatchReport {
     pub dispatch_section: Option<String>,
     pub counts: VmDispatchShapeCounts,
     pub sample_sites: Vec<u64>,
+    /// Verified `add target_reg, delta_reg; jmp target_reg` direct-threaded
+    /// dispatch sites confirmed through Rust-Sleigh p-code lifting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add_jmp_sites: Vec<VmThreadedDispatchSite>,
+    pub add_jmp_count: usize,
+    pub has_relative_threaded_dispatch: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limitations: Vec<String>,
 }
@@ -102,9 +117,10 @@ fn pick_dispatch_section(binary: &LoadedBinary) -> Option<(String, u64, u64, u64
         })
 }
 
-fn scan_dispatch_shapes(bytes: &[u8], base_va: u64) -> (VmDispatchShapeCounts, Vec<u64>) {
+fn scan_dispatch_shapes(bytes: &[u8], base_va: u64) -> (VmDispatchShapeCounts, Vec<u64>, Vec<u64>) {
     let mut counts = VmDispatchShapeCounts::default();
     let mut samples = Vec::new();
+    let mut add_jmp_candidates = Vec::new();
     let mut i = 0usize;
     while i + 1 < bytes.len() {
         if bytes[i] != 0xFF {
@@ -121,6 +137,15 @@ fn scan_dispatch_shapes(bytes: &[u8], base_va: u64) -> (VmDispatchShapeCounts, V
         let va = base_va.wrapping_add(i as u64);
         if mod_bits == 3 {
             counts.jmp_reg += 1;
+            // Prefilter for `add r64, r64; jmp r64` (`48/49/4C/4D 01/03 ModRM`).
+            if i >= 3
+                && matches!(bytes[i - 3], 0x48 | 0x49 | 0x4C | 0x4D)
+                && matches!(bytes[i - 2], 0x01 | 0x03)
+                && (bytes[i - 1] & 0xC0) == 0xC0
+                && add_jmp_candidates.len() < MAX_ADD_JMP_PROBES
+            {
+                add_jmp_candidates.push(va.wrapping_sub(3));
+            }
         } else if rm == 4 && i + 2 < bytes.len() {
             let sib = bytes[i + 2];
             let index = (sib >> 3) & 7;
@@ -139,7 +164,53 @@ fn scan_dispatch_shapes(bytes: &[u8], base_va: u64) -> (VmDispatchShapeCounts, V
         }
         i += 2;
     }
-    (counts, samples)
+    (counts, samples, add_jmp_candidates)
+}
+
+fn verify_add_jmp_site(
+    binary: &LoadedBinary,
+    reg_names: &std::collections::HashMap<(u64, u64), String>,
+    add_va: u64,
+) -> Option<VmThreadedDispatchSite> {
+    let pcode =
+        crate::decode_rust_sleigh_pcode(binary, "vm_add_jmp_probe", add_va, 8, 24, false, false)
+            .ok()?;
+    let mut last_add: Option<((u64, u64), (u64, u64))> = None;
+    for block in &pcode.blocks {
+        for op in &block.ops {
+            match op.opcode {
+                PcodeOpcode::IntAdd if op.inputs.len() >= 2 => {
+                    if let Some(out) = &op.output {
+                        let out_k = (out.space_id, out.offset);
+                        let a_k = (op.inputs[0].space_id, op.inputs[0].offset);
+                        let b_k = (op.inputs[1].space_id, op.inputs[1].offset);
+                        if a_k == out_k && reg_names.contains_key(&b_k) {
+                            last_add = Some((out_k, b_k));
+                        } else if b_k == out_k && reg_names.contains_key(&a_k) {
+                            last_add = Some((out_k, a_k));
+                        }
+                    }
+                }
+                PcodeOpcode::BranchInd => {
+                    let target = op.inputs.first()?;
+                    let t_k = (target.space_id, target.offset);
+                    let (add_dst, add_delta) = last_add?;
+                    if t_k == add_dst {
+                        let target_reg = reg_names.get(&add_dst)?.clone();
+                        let delta_reg = reg_names.get(&add_delta)?.clone();
+                        return Some(VmThreadedDispatchSite {
+                            site: add_va.wrapping_add(3),
+                            target_reg,
+                            delta_reg,
+                        });
+                    }
+                    return None;
+                }
+                _ => {}
+            }
+        }
+    }
+    None
 }
 
 fn next_direct_hop(binary: &LoadedBinary, addr: u64) -> Option<(u64, bool)> {
@@ -230,6 +301,7 @@ pub fn discover_threaded_dispatch(
 
     let mut counts = VmDispatchShapeCounts::default();
     let mut sample_sites = Vec::new();
+    let mut add_jmp_candidates = Vec::new();
     let mut dispatch_section = None;
     if let Some((name, va, file_off, file_sz)) = target_sec {
         dispatch_section = Some(name);
@@ -241,14 +313,39 @@ pub fn discover_threaded_dispatch(
                 .unwrap_or(usize::MAX)
                 .min(MAX_SCAN_BYTES)
                 .min(data.len() - start);
-            let (c, s) = scan_dispatch_shapes(&data[start..start + len], va);
+            let (c, s, cand) = scan_dispatch_shapes(&data[start..start + len], va);
             counts = c;
             sample_sites = s;
+            add_jmp_candidates = cand;
         }
     }
 
+    let mut reg_names = std::collections::HashMap::new();
+    if let Some(load_spec) = binary.load_spec()
+        && let Ok(Some(map)) = fission_sleigh::runtime::try_register_map_for_load_spec(load_spec)
+    {
+        for (name, (space, off, size)) in map {
+            if size == 8 {
+                reg_names
+                    .entry((space, off))
+                    .or_insert_with(|| name.to_ascii_uppercase());
+            }
+        }
+    }
+    let mut add_jmp_sites = Vec::new();
+    let mut add_jmp_count = 0usize;
+    for cand_va in add_jmp_candidates {
+        if let Some(site) = verify_add_jmp_site(binary, &reg_names, cand_va) {
+            add_jmp_count += 1;
+            if add_jmp_sites.len() < MAX_ADD_JMP_SAMPLES {
+                add_jmp_sites.push(site);
+            }
+        }
+    }
+    let has_relative_threaded_dispatch = add_jmp_count >= 3;
+
     let limitations = vec![
-        "direct-threaded dispatch discovery reports entry-chain hops and FF /4 shape counts only; no handler table or opcode semantics are inferred".to_string(),
+        "direct-threaded dispatch discovery verifies `add target, delta; jmp target` sites and reports FF /4 shape counts only; opcode/delta decryption remains future work".to_string(),
         "mutated entry stubs that compute indirect targets or rely on anti-analysis state stop the direct hop trace".to_string(),
     ];
 
@@ -259,6 +356,9 @@ pub fn discover_threaded_dispatch(
         dispatch_section,
         counts,
         sample_sites,
+        add_jmp_sites,
+        add_jmp_count,
+        has_relative_threaded_dispatch,
         limitations,
     })
 }

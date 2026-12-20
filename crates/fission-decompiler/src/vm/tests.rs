@@ -1896,6 +1896,7 @@ fn lower_lifted_cfg_emits_vreg_store_call_and_select_ops() {
             key_start: 0x2000,
             instruction_count: 4,
             vsp_delta: 0,
+            entry_vsp_offset: None,
             vreg_writes: vec![VmVregEffect {
                 offset: 0x10,
                 size: 8,
@@ -2346,9 +2347,11 @@ fn discover_threaded_dispatch_traces_entry_hops_and_counts_indirect_jumps() {
     let mut hop2 = Vec::new();
     emit_jmp_rel32(&mut hop2, BASE_VA + 0x2000, BASE_VA + 0x2100);
     data[0x2000..0x2000 + hop2.len()].copy_from_slice(&hop2);
-    data[0x2100..0x2102].copy_from_slice(&[0xFF, 0xE2]); // jmp rdx
+    data[0x2100..0x2105].copy_from_slice(&[0x48, 0x03, 0xD5, 0xFF, 0xE2]); // add rdx, rbp; jmp rdx
     data[0x2110..0x2113].copy_from_slice(&[0xFF, 0x65, 0x08]); // jmp [rbp+8]
     data[0x2120..0x2123].copy_from_slice(&[0xFF, 0x24, 0xC5]); // SIB*8 placeholder
+    data[0x2130..0x2135].copy_from_slice(&[0x49, 0x03, 0xF2, 0xFF, 0xE6]); // add rsi, r10; jmp rsi
+    data[0x2140..0x2145].copy_from_slice(&[0x49, 0x03, 0xE8, 0xFF, 0xE5]); // add rbp, r8; jmp rbp
 
     let architecture = ArchitectureDescriptor {
         processor: "x86".to_string(),
@@ -2389,10 +2392,18 @@ fn discover_threaded_dispatch_traces_entry_hops_and_counts_indirect_jumps() {
     assert_eq!(report.entry_chain.len(), 2);
     assert_eq!(report.entry_chain[0].to, BASE_VA + 0x2000);
     assert_eq!(report.entry_chain[1].to, BASE_VA + 0x2100);
-    assert_eq!(report.counts.jmp_reg, 1);
+    assert_eq!(report.counts.jmp_reg, 3);
     assert_eq!(report.counts.jmp_mem_disp, 1);
     assert_eq!(report.counts.jmp_sib_scale8, 1);
-    assert_eq!(report.counts.total_sites, 3);
+    assert_eq!(report.counts.total_sites, 5);
+    assert_eq!(report.add_jmp_count, 3);
+    assert!(report.has_relative_threaded_dispatch);
+    let pairs: Vec<(&str, &str)> = report
+        .add_jmp_sites
+        .iter()
+        .map(|s| (s.target_reg.as_str(), s.delta_reg.as_str()))
+        .collect();
+    assert_eq!(pairs, vec![("RDX", "RBP"), ("RSI", "R10"), ("RBP", "R8")]);
 }
 
 #[test]
@@ -2441,4 +2452,56 @@ fn vm_entry_records_pushed_register_origins_for_block0_lowering() {
         .map(|s| (s.register.as_str(), s.stack_offset))
         .collect();
     assert_eq!(mapped, vec![("RDX", 0x00), ("RCX", 0x08)]);
+
+    // Verify post-entry block with `entry_vsp_offset = Some(-8)` maps
+    // `EntryStack { offset: 8 }` to `offset + (-8) = 0` (`RDX`).
+    let rdx_slot = &entry.entry_registers[0];
+    let cfg = VmLiftedCfg {
+        entry: entry.clone(),
+        blocks: vec![
+            VmLiftedBlock {
+                start_vip: BLOCK0_VA,
+                key_start: BLOCK0_VA,
+                instruction_count: 1,
+                vsp_delta: -8,
+                entry_vsp_offset: Some(0),
+                vreg_writes: vec![],
+                exit_writes: vec![],
+                mem_writes: vec![],
+                calls: vec![],
+                terminator: VmBlockTerminator::Jump {
+                    target: BLOCK0_VA + 0x10,
+                },
+                successors: vec![BLOCK0_VA + 0x10],
+            },
+            VmLiftedBlock {
+                start_vip: BLOCK0_VA + 0x10,
+                key_start: BLOCK0_VA + 0x10,
+                instruction_count: 1,
+                vsp_delta: 0,
+                entry_vsp_offset: Some(-8),
+                vreg_writes: vec![],
+                exit_writes: vec![VmExitRegEffect {
+                    register: "RAX".to_string(),
+                    space_id: rdx_slot.space_id,
+                    offset: rdx_slot.offset,
+                    size: 8,
+                    value: StackSym::EntryStack { offset: 8, size: 8 },
+                }],
+                mem_writes: vec![],
+                calls: vec![],
+                terminator: VmBlockTerminator::Exit,
+                successors: vec![],
+            },
+        ],
+        limitations: vec![],
+    };
+    let pcode = lower_lifted_cfg_to_pcode(&cfg).expect("lower shifted block");
+    let copy_op = pcode.blocks[1]
+        .ops
+        .iter()
+        .find(|op| op.opcode == PcodeOpcode::Copy)
+        .expect("exit Copy");
+    assert_eq!(copy_op.inputs[0].space_id, rdx_slot.space_id);
+    assert_eq!(copy_op.inputs[0].offset, rdx_slot.offset);
 }

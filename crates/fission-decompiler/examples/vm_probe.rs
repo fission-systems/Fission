@@ -235,8 +235,14 @@ fn main() {
             Err(error) => println!("  layout error: {error}"),
         }
         if let Some(threaded) = discover_threaded_dispatch(&binary, 12) {
+            let pairs: Vec<String> = threaded
+                .add_jmp_sites
+                .iter()
+                .take(4)
+                .map(|s| format!("{:#x}:({}+={})", s.site, s.target_reg, s.delta_reg))
+                .collect();
             println!(
-                "  threaded: sec={:?} reached={} hops={} jmp_reg={} jmp_mem={} sib8={} total={}",
+                "  threaded: sec={:?} reached={} hops={} jmp_reg={} jmp_mem={} sib8={} total={} add_jmp={} rel_threaded={} sample_pairs={:?}",
                 threaded.dispatch_section,
                 threaded.entry_reached_dispatch_section,
                 threaded.entry_chain.len(),
@@ -244,6 +250,9 @@ fn main() {
                 threaded.counts.jmp_mem_disp,
                 threaded.counts.jmp_sib_scale8,
                 threaded.counts.total_sites,
+                threaded.add_jmp_count,
+                threaded.has_relative_threaded_dispatch,
+                pairs,
             );
         }
         match analyze_vm_handlers(&binary, &config) {

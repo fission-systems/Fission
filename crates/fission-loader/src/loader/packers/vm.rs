@@ -264,9 +264,14 @@ struct SectionHandlerScan {
     density_per_kib: u64,
 }
 
-/// Reject `FF /4` SIB*8 candidates with `mod=1/2` that are obviously embedded
-/// inside another instruction's displacement/immediate or random encrypted data.
+/// Reject `FF /4` SIB*8 candidates that are obviously embedded inside another
+/// instruction's displacement/immediate or random encrypted data.
 fn is_plausible_table_dispatch(bytes: &[u8], i: usize, mod_bits: u8, is_64bit: bool) -> bool {
+    // `cmpb/addb/xorb r8, imm8` (`80 FF <imm8>`) can mimic `FF 24/64/A4` even
+    // at `mod=0` (e.g. `40 80 FF 24`).
+    if i >= 1 && bytes[i - 1] == 0x80 {
+        return false;
+    }
     if mod_bits == 0 {
         return true;
     }
@@ -276,36 +281,39 @@ fn is_plausible_table_dispatch(bytes: &[u8], i: usize, mod_bits: u8, is_64bit: b
     }
     // Common x86 opcodes whose immediate/ModRM/rel32 byte can be `0xFF`
     // immediately followed by a byte matching `/4` (`0x64`, `0xA4`, ...).
-    if i >= 1 && matches!(bytes[i - 1], 0xE8 | 0xE9 | 0xEB | 0x80 | 0x81 | 0x83) {
+    if i >= 1 && matches!(bytes[i - 1], 0xE8 | 0xE9 | 0xEB | 0x81 | 0x83) {
         return false;
     }
-    // In 64-bit mode, an indirect jump terminating a handler should not land
-    // directly into a `#UD` legacy opcode byte when inspecting random data.
-    if is_64bit && i + 3 + disp_len < bytes.len() {
-        let next = bytes[i + 3 + disp_len];
-        if matches!(
-            next,
-            0x06 | 0x07
-                | 0x16
-                | 0x17
-                | 0x1E
-                | 0x1F
-                | 0x27
-                | 0x2F
-                | 0x37
-                | 0x3F
-                | 0x60
-                | 0x61
-                | 0x62
-                | 0x82
-                | 0x9A
-                | 0xCE
-                | 0xD4
-                | 0xD5
-                | 0xD6
-                | 0xEA
-        ) {
-            return false;
+    // In 64-bit mode, an indirect jump terminating a handler should not be
+    // immediately followed by a `#UD` legacy opcode byte when scanning data.
+    if is_64bit {
+        let after = i + 3 + disp_len;
+        let check_end = (after + 4).min(bytes.len());
+        for &next in &bytes[after..check_end] {
+            if matches!(
+                next,
+                0x06 | 0x07
+                    | 0x16
+                    | 0x17
+                    | 0x1E
+                    | 0x1F
+                    | 0x27
+                    | 0x2F
+                    | 0x37
+                    | 0x3F
+                    | 0x60
+                    | 0x61
+                    | 0x62
+                    | 0x82
+                    | 0x9A
+                    | 0xCE
+                    | 0xD4
+                    | 0xD5
+                    | 0xD6
+                    | 0xEA
+            ) {
+                return false;
+            }
         }
     }
     true
@@ -916,8 +924,10 @@ mod tests {
         bytes[0x10..0x15].copy_from_slice(&[0xE9, 0xFF, 0x64, 0xFB, 0xFF]);
         // `41 80 ff a4 f5` -> `cmp r15b, ...` whose ModRM mimics `FF A4` (mod=2, rm=4)
         bytes[0x20..0x25].copy_from_slice(&[0x41, 0x80, 0xFF, 0xA4, 0xF5]);
-        // `ff 64 dd a5 37` -> followed by `#UD` opcode `0x37` in 64-bit mode
-        bytes[0x30..0x35].copy_from_slice(&[0xFF, 0x64, 0xDD, 0xA5, 0x37]);
+        // `40 80 ff 24 f8` -> `cmp dil, 0x24` whose ModRM mimics `FF 24` (mod=0, rm=4)
+        bytes[0x28..0x2D].copy_from_slice(&[0x40, 0x80, 0xFF, 0x24, 0xF8]);
+        // `ff 64 dd a5 98 5f 37` -> followed by `#UD` opcode `0x37` within 4 bytes
+        bytes[0x30..0x37].copy_from_slice(&[0xFF, 0x64, 0xDD, 0xA5, 0x98, 0x5F, 0x37]);
         let scan = scan_x86_handler_sites(&bytes, 0x1000, true);
         assert_eq!(scan.table_dispatches, 0);
 
