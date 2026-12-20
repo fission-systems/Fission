@@ -23,7 +23,8 @@ jobs:
   sweep:
     uses: ./.github/workflows/reusable-freshbench-sweep.yml
     with:
-      shards: ${{ inputs.shards || 56 }}
+      # A dispatch input reaches the call as a string; a schedule has none.
+      shards: ${{ fromJSON(inputs.shards || '56') }}
 
   # Rows lost their output since the last passing sweep: find the commit.
   # Only on main: the baseline is a main sweep and the verdict goes on main's
