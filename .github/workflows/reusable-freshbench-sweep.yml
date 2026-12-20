@@ -9,9 +9,10 @@ name: Reusable FreshBench sweep
 # pieces of each architecture into about equal shards
 # (scripts/ci/freshbench_sweep.py plan, freshbench_sweep_costs.json): with one
 # shard per build, 12 at a time, the sweep took 38-41 minutes end to end, its
-# shards 4.6-13.9 minutes each (nightly 50000682962). The report job merges each
-# build's pieces back into one run and refuses one whose pieces do not add up to
-# the build's function set.
+# shards 4.6-13.9 minutes each (nightly 50000682962); cut into 56 shards, all
+# at once, it took 15.7, its shards 0.6-10.0 (dispatch 50681360970, a cold
+# build of 4.3). The report job merges each build's pieces back into one run
+# and refuses one whose pieces do not add up to the build's function set.
 #
 # The corpus comes from Hugging Face, which meters `resolve` requests per
 # client address (3000 per 300 s, anonymous). 88% of a build's files are the
