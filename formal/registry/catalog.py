@@ -224,9 +224,14 @@ def bind_tests(targets):
         key = PREFIX + case.rule
         require(key in targets and case.vector(0)["theorem"] in targets[key]["theorems"],
                 f"unbound conformance case {key}")
-        if case.family != "budget":
+        if case.family == "circuit":
+            require(targets[key]["kind"] == "circuit", f"unexpected circuit binding {key}")
+            targets[key]["test_ids"] = ["circuit-v1/" + key]
+        elif case.family != "budget":
             targets[key]["test_ids"] = ["scalar-v1/" + key]
-    require(sum(bool(t["test_ids"]) for t in targets.values()) == 23, "scalar ID drift")
+    tested = [t for t in targets.values() if t["test_ids"]]
+    require(sum(t["kind"] != "circuit" for t in tested) == 23, "scalar ID drift")
+    require(sum(t["kind"] == "circuit" for t in tested) == 21, "circuit ID drift")
 
 
 def load(path=HERE / "rules.tsv"):

@@ -1,5 +1,6 @@
 //! Test-only bridge to the structural matcher. The wire format carries
 //! inputs only. Expected results and bindings stay in the independent runner.
+mod circuits;
 use super::{rewrite_dag_op_existing, simplify_expr, DagNodeId, DagOp, ExprDag, Rewrite, Sort};
 use crate::ast::SymExpr;
 use std::io::{BufRead, Write};
@@ -103,6 +104,11 @@ fn observe(line: &str) -> String {
     let [id, op, wa, wb, left, right] = fields.as_slice() else {
         panic!("malformed conformance vector");
     };
+    if let Some(name) = op.strip_prefix("circuit.") {
+        let (width, value) =
+            circuits::observe(name, [wa, wb, left, right].map(|s| s.parse().unwrap()));
+        return format!("{id} {op} observation {width} {value}");
+    }
     let mut dag = ExprDag::new();
     let (lhs, rhs) = operands(&mut dag, (left, wa), (right, wb));
     let (node, raw) = operation(op, &lhs, &rhs);
