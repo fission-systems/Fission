@@ -1,0 +1,297 @@
+{
+  "inspector_sha256": "4d213c960d1caeb2bbfb5647826bbf4bcc196d378f85f0d9de28a6a528365efa",
+  "profile": "strict",
+  "rule_map_sha256": "5ca53e6915c161cc2ebebc86a0f5113de4f6b55994faf72470307d3a88c01226",
+  "schema_version": 1,
+  "semantics_version": 1,
+  "source_sha256": "08803e85532b667797d50a92adf167334c772bce4a38b185257b61f743274329",
+  "targets": {
+    "solver.rewrite.add.cancel_left": "020f0a258dbc835a33c55c35af5aa929b6839a8f4921b4ff8eb237280b82fa00",
+    "solver.rewrite.add.cancel_right": "961e5f322a6af784ddb355e4d5d2dad8fcf8fd4151f1852e7259a50be1d2e169",
+    "solver.rewrite.add.fold": "e2b447b917d602da0a8820c9f7046e6c10db82010962e8ffe90862d46a0c1984",
+    "solver.rewrite.add.merge_left": "b665bc9733575abccd5f68c6e2d8b718937e5814a9e80616b1069293c6499720",
+    "solver.rewrite.add.merge_right": "c9b1aa0bc21c4e0f108c52693b4df2b0663d966d31ce473d9203ac888e6bcf3f",
+    "solver.rewrite.add.zero_left": "ba4ccf44689b3037bf374e439655f6becfac74672de3e8f795b22249ddc70796",
+    "solver.rewrite.add.zero_right": "382676317a883607afe2ab8acdb2ff238868e224d91a7727e49d3ce49edbdb8f",
+    "solver.rewrite.and.fold": "31aa2b0573ddb39e820543a6667786ba0cb9acce096f45bd2188825ebd0e42e5",
+    "solver.rewrite.and.mask_left": "309663e49d18b4881004d68da61ef5b32fe5c12fe6a2372cc9c8cb89d12cd46b",
+    "solver.rewrite.and.mask_right": "b01e8f53d9b1d8298db7de4da4edc92da1b6797b726c6cd32c231c1122c37399",
+    "solver.rewrite.and.self": "caf4106263b21b70530501a089f4a7fade634c95280e3f1e84f000fe3dee36ab",
+    "solver.rewrite.and.zero_left": "3afd94cc68ce02b1627aa06ea61d5f92ff35e257d9cf7c394a31de661e29284c",
+    "solver.rewrite.and.zero_right": "56a88c0ecca6871cdbbc5df46462e29b73c3b91f25e89465c6fa898bb4d9fe70",
+    "solver.rewrite.ashr.fold": "c549c91c0831ba006a9732291307c4426e02eead2caac526bed7ebf705b6fed2",
+    "solver.rewrite.ashr.zero_amount": "df5f1c80b609924d5dd4bfb46a277bffed737b146abc4ca473b4ffabe38b018a",
+    "solver.rewrite.concat.fold": "f896e4d5302d2e35771ed86d807f73e062a9f6b8a5b5cfc82e8c59c239e9906c",
+    "solver.rewrite.dag.apply": "bd5c7744b9c5146ed45eece6186596ee8cbc862d1e08a08c030d7948144d8985",
+    "solver.rewrite.dag.facts": "5c1f96a3fc94f54846771eac77119117cc1f9f6d380124768d41ecc85b4285af",
+    "solver.rewrite.dag.ite_false": "bd60cdec03dc6de4018e5f06378910d56761bf25dbfe457f22e6949685b57cde",
+    "solver.rewrite.dag.ite_true": "8f051bc925533b4634e43361b55d29e4578abaac6be8f6e529f111eb2cae5f4e",
+    "solver.rewrite.dag.lookup": "42c5164dd1989faf3a293875bb8701c57ca7b246879d62bf3d2d7c3b7643ddcd",
+    "solver.rewrite.dag.opaque": "2fe6f41a204203af1673624ee2289ff245aab035e0e2302d15fe749dc403fd8d",
+    "solver.rewrite.eq.fold": "b8fa8e44cd22c607e87ee09e953f2a9bec44481c311ecd2e083dc1d7c1dd56b0",
+    "solver.rewrite.eq.self": "10faf2248a07af55932d49a3053f1e5f0032f70acd4250f7afde599bf1aecabd",
+    "solver.rewrite.extract.fold": "1c0ae9f34644be694b3b8e6f43a762f075b6714cdb610519f38973898fd03e10",
+    "solver.rewrite.extract.full": "9bfd2a2a75d06380fb3f9288866542c18f8634f64fd6c7de34dea580cab39ee7",
+    "solver.rewrite.extract.high": "590ce50fbef72fdf3c11e480c49b00285f4df3e439d0c2dca3d2c46b06bc9d97",
+    "solver.rewrite.extract.low": "b41583cdcc901dbfc1fec52fe0a24bfa13b9c38c7391ebb0cbeefdb16e8f7465",
+    "solver.rewrite.extract.nested": "77d7a9940a32e5778bdbb14fa09b37402b0a888a379cc711267f28145cc194fe",
+    "solver.rewrite.extract.residual": "62cc76a22670ca916034b50f4df4f0d199fc891b5e20f8e61504b45623870ac6",
+    "solver.rewrite.ite.identity": "b88aa15e6b42515323dfa060124966de5677f0ba8e013cddf075cbb9eafffcf7",
+    "solver.rewrite.ite.invert": "d47edc8f465ba6f7e700fa9007b2815b401638c90d80e9a76677a41adee679ef",
+    "solver.rewrite.ite.invert.emit": "a2e22e45d3bc14985f4a6895d41a44fea3cf536af66df4005870af3ca7cbb7a6",
+    "solver.rewrite.ite.invert.fold": "9bbf77736a7ef28a5a7253d7ea378e037a536ba6013c6b82753913b3c9b1e2fd",
+    "solver.rewrite.ite.invert.merge_left": "ce1629de3bbc8d85d9e5dfcd8283438e85a284309f13ddb9e14de7c4a9723aac",
+    "solver.rewrite.ite.invert.merge_right": "39b07460241342fb7db42be7163f7e3c7d40d682f50cb4ba4281673178071c32",
+    "solver.rewrite.ite.invert.zero": "87b26d2cc9d0b93ce001f0e6f5099d4d4b5a50025648957dd5bbe24f005334fd",
+    "solver.rewrite.ite.live_false": "f5b198bad8090f5d7efb8e244a44286467f2027f26c6e140d6cb29498f1e305c",
+    "solver.rewrite.ite.live_true": "6a4fad3f4247bc0dff47aa0ce024b2d7ceb0098d90151a7295491d3aa4f9f24c",
+    "solver.rewrite.ite.same": "c706ad4546d84f200645f748612f1da39cb9c09c31fd5392e3b48f39bf530f72",
+    "solver.rewrite.known.add.constant": "2fe5abadd0f45c376cd08ee6d8ad2de00065a0dd56cc31943f36a7247b27f92a",
+    "solver.rewrite.known.and.constant": "4aa64ebe0c133748525dffc4cdc8f065a4d93cc6e14c451aee2a242e36161cc5",
+    "solver.rewrite.known.ashr.constant": "d77f111d32b1e5d1fb2d15dd6acb7bfd7bef7b588ea96402cecbc6992462d290",
+    "solver.rewrite.known.concat.constant": "1c0911cc951a2cfeeca4e01a0e0e543047af13cb29165c7a74980128abf79ee0",
+    "solver.rewrite.known.decline": "9543b167b2abe82717a53e6b7cf733a5d297ab1f2de2e60cb4e16a7e42900a03",
+    "solver.rewrite.known.eq.false": "0ee5e5247ee35641f487348ef353be9afbfe66e8bcda1997c677b5d63482b6cc",
+    "solver.rewrite.known.eq.true": "ce37a6c8360f97b9126c8af0794428f24334f5d52d8af3199bdd5c9503d8b38d",
+    "solver.rewrite.known.extract.constant": "d8c6d0944218575415b9948e773ac62b367ce5509faa894980256f23dade22e4",
+    "solver.rewrite.known.ite.constant": "2f6a2a1ec64b0a26e99aa4785c3e38373e97986572ba1a77d73fbf79ae0aeb25",
+    "solver.rewrite.known.lshr.constant": "d79cfaea36e175652571a5173b61c12b3c3ccb0a23bf72f03d2669f96176bed0",
+    "solver.rewrite.known.mul.constant": "c04b98361a609e570195f0b17d66084ef837ed4bc64942f1a486404fbd9ddd66",
+    "solver.rewrite.known.neq.false": "4d4f8552e16f3c31fa69f98648245cc97e841aa482844bafe2f63b33c1188714",
+    "solver.rewrite.known.neq.true": "f2b2dc683d3368da07ef897c4170dbb14b5087baf373e8c4ed0fe6d7018a3e72",
+    "solver.rewrite.known.or.constant": "a568400d908c9cc7431b906c59812cbddba54eda6523804c1d0ec0411889dc77",
+    "solver.rewrite.known.sdiv.constant": "29cb4694b963efbeae208da8947147f1a993f9d2145228bb404983e42541c2c8",
+    "solver.rewrite.known.sgt.false": "c4329e60150bf865fba79c57e535669e77f6831ce0ab9e28ecc68de41246bb56",
+    "solver.rewrite.known.sgt.true": "f1d1ddafba08651dce207de913872fb41534098382b99784a1c822d2194c52b0",
+    "solver.rewrite.known.shl.constant": "ad14e677144229ec194502cbfc5ac975240dd6ab293b6e3f9fb3365905e94ec7",
+    "solver.rewrite.known.sle.false": "73a36e72bedef8632696a6ceb338928c5fd57a98dd702d48d7da15c9f122069b",
+    "solver.rewrite.known.sle.true": "20115ec69d8f030e3586bcf930c049e225358f9f68b763d5dee7bc663b5d615b",
+    "solver.rewrite.known.slt.false": "8836c185f28e02d3a51f10f885cc12d94fce8b36aef80662573a9de20da99ecd",
+    "solver.rewrite.known.slt.true": "7176b2ab3cc185ef335cf755f32fde778b354bab4a46d1a7c71ee86cbeafa88e",
+    "solver.rewrite.known.smod.constant": "21070ab852fc5f6480d0e0af265a95fe7b1c21b0af7779dcc12ccb5e99bf77ca",
+    "solver.rewrite.known.srem.constant": "340c7df125338a7703188e66380f73c89c974ddbca9bee6c7a2ab22d458546fd",
+    "solver.rewrite.known.sub.constant": "9931eda5b091c954a96931ecc4e3ddcd97c55ffa397886dc4ddedeaed8631c15",
+    "solver.rewrite.known.udiv.constant": "0a76856eb9c6c49985d3b4be6fcc58d79f90c964221d60e656c9ad7de145d24c",
+    "solver.rewrite.known.ule.false": "39cd4f71f8d7e39ef872b980d61a5ac775b1f2caa6484d13cdd7fa18dbdf4874",
+    "solver.rewrite.known.ule.true": "c513d5e2847deec1d74f0a7208d06417be766c924a11ce6c543213c31ac67eb4",
+    "solver.rewrite.known.ult.false": "e0b761ad417149b58acefae827e1a942f683140e5bfcf1ee955486a3a6ee6184",
+    "solver.rewrite.known.ult.true": "25bd15a3adcb03478ca463419b9ef70497bf1c65aa115b1312dc286edbb61c53",
+    "solver.rewrite.known.urem.constant": "ce1fd1cfb6e09c4b161423664c56714a5285b63f71f4e7f0ea40a4f410d0672e",
+    "solver.rewrite.known.xor.constant": "756e6b63c3425d56a4911c143ded03dc6b9a10f058bd17b7727f92e69a52a887",
+    "solver.rewrite.lshr.fold": "7fc2682112e9c2ca7386732f40d5d2c5d807c11a3febde38ce6cadd03e6d0c66",
+    "solver.rewrite.lshr.overshift": "8b8db557ba8ee8a94b33c44db56fee13d769b8e02aa90d8b953bc8304a30439f",
+    "solver.rewrite.lshr.zero_amount": "17c0bea350bd756ece5606ca0283d4a5a8e4efe929867ee2cf742f9e61a9136b",
+    "solver.rewrite.mul.fold": "8128bc4e648948694ba43ff6f70330c562d842a232a1d3b8c4d1c8f82d0bc6eb",
+    "solver.rewrite.mul.one_left": "0fb39b9df3e71d9d65a0c6a88e516fba05447346c76d7103cb5bae90a0427526",
+    "solver.rewrite.mul.one_right": "3db9e0633fd3470c0912a4433f5b8e51a9ac3bfcb41e815ec80c39cb3b4422a6",
+    "solver.rewrite.mul.zero_left": "9f129021d920b2ddbb0a9eaf0ed92ca6bb8365cfade888782763336964560a98",
+    "solver.rewrite.mul.zero_right": "40bb92ffc15610cbedce27a50bc5403dfe1e670d3b9bc2e212e4baed398c1c3e",
+    "solver.rewrite.neq.fold": "b76483f1061cea4ce3ed0b1c28048e384b5d3bc9474b1eb8eac1fa920ef596e9",
+    "solver.rewrite.neq.self": "58632eb240c5c5a59a438ce0aa9551b056e97a00da98d8e628ee7ea44d5043cd",
+    "solver.rewrite.or.fold": "fde25e3b2a0c3aec15e0b908989d6afe052eed20e3421387e622b4cc055d6dd2",
+    "solver.rewrite.or.mask_left": "907636effbaa9f1529171f18f1e60b8c4dd6f6672f9dba486e8c8dc08ba1e53c",
+    "solver.rewrite.or.mask_right": "c350b92e4dd912d22956c52f9c028511d25e503c1917cec4ba5e2971e5ed0280",
+    "solver.rewrite.or.self": "176ebd4c914686dcc2eb2aae35c83386cfd31b2774eb5ff35a7113f792a93d32",
+    "solver.rewrite.or.zero_left": "76708bdcd3e9176c899e9c6bb09647ac56183dba7d9aee8d46bbe440d95d66a6",
+    "solver.rewrite.or.zero_right": "ad22289c7518b2ebc8c48087e2cd2efd5e1e87e0ab390e010e8ac9fb0a2831c2",
+    "solver.rewrite.pass.intern_failure": "b5604b4c1f3d9707032f799623d0efa6eb90d0edf328ced617d385a2ac4d8861",
+    "solver.rewrite.pass.materialize": "0c40efceeb6c6dd7041ef81f1a6b9aef987754923a371e8197e7dfed9f5c6dec",
+    "solver.rewrite.pass.materialize_failure": "253debe58e71b1783a9859a88cdedf569e071e1e184d7b8f35eb98d9d4d56489",
+    "solver.rewrite.range.add.singleton": "e87304f16aaef6c306669b7c18f1cb58562b261ec449757b634e912f24db4d19",
+    "solver.rewrite.range.and.singleton": "cfb1d4ee2d52819898d4304aceac26bb707c7f3a10a5a1fa740ab819431d2e58",
+    "solver.rewrite.range.ashr.singleton": "ed15bf6a7e7c937c6e917717407c3137e14751f5d5c79df74ffc970854d6f4e8",
+    "solver.rewrite.range.concat.singleton": "d1c9aa28433024a2bbc8c85201665f9d2fe848c34b1eca28c25dda0b12158417",
+    "solver.rewrite.range.decline": "b2bcc8d883cb85fe0ed7d1aed65ef298f118a6c1ed7a8f9483e006caa429ab04",
+    "solver.rewrite.range.eq.singleton": "68473c42eb879744517ad9fd35fd94dab936cecf22e839b95dc0fef48f5f31a4",
+    "solver.rewrite.range.extract.singleton": "c98fc43194d13a0b22bcd1db616510bc0689be304463e0eca0f61a7b64dcd4ce",
+    "solver.rewrite.range.ite.singleton": "cdbf3a2b6e93e2aa3181981515f8026449256849d43c50260f60ef99c1d71f50",
+    "solver.rewrite.range.lshr.singleton": "4e85ca6f8db319f4ed57a1f3064996855aa444caea5f9082e28ef40df54a5c1e",
+    "solver.rewrite.range.mul.singleton": "6d5f51c2815eadf6cc0199309c6ec5f3986d33429ef4ede53daea469ead64ce4",
+    "solver.rewrite.range.neq.singleton": "4954e7c900f277328eda3a193833575ea6da6ada69c2564f417214c323359906",
+    "solver.rewrite.range.or.singleton": "e4bc971eaf03365226659032c10b9777704422799b3a8e86ab17c64627d5e14d",
+    "solver.rewrite.range.sdiv.singleton": "c2f0386659ae07cdd147a727045f3b2a0b23c77281460dc86be1b9b2981622bf",
+    "solver.rewrite.range.sgt.singleton": "2efc3b648f3a61cf49b659a2a2a82d7a81acebf59977955df17d3c37fb1df97a",
+    "solver.rewrite.range.shl.singleton": "13cf2dbc67fb30e0ac6c353b3a5a9a33a65d5d433b0530c46dd5bde579e807af",
+    "solver.rewrite.range.sle.singleton": "ff87694155b26ff257c2492c3ad7224c4493e3d42665e8a4ea84c4944bfd3b6d",
+    "solver.rewrite.range.slt.singleton": "eb1d4fbb7c7a194c010259b562fbcad313100f343566fb15ac458b5273452905",
+    "solver.rewrite.range.smod.singleton": "3f1c2daa51c6f6b3c998141301239953d2a88c6dd5ce309cc1341c0a0045cc70",
+    "solver.rewrite.range.srem.singleton": "defbb9f9ad384065a8cabb7ad9e781f70ccf518a6326e6fcf161e20db562204b",
+    "solver.rewrite.range.sub.singleton": "4dd78c164d5b6bdafc5fdbdcf208e0ce6e0fdce342c3ff5c40a0fd1bb8d8d192",
+    "solver.rewrite.range.udiv.singleton": "8ea40b90879d43eee11bfc861a0628e81224d7b238a0e1aa7cd68cdd3bb20633",
+    "solver.rewrite.range.ule.singleton": "e4afb5baff89a3b5471a1dc229c8c52ca2f31bf03c0c307ea6fd9ed1de4f8d9f",
+    "solver.rewrite.range.ult.singleton": "c793f898a09201820b7000475fb1ef281adbb90ea80445dd56bdf22c7d82091d",
+    "solver.rewrite.range.urem.singleton": "1b1968b495af51b548863a39073907116c4fbca39c76719726df4e59972eb608",
+    "solver.rewrite.range.xor.singleton": "b79da34019d2b78235c42cf2ddcdabe05d7114efd369ec10f25cb0f5db340e11",
+    "solver.rewrite.sgt.fold": "e13fddfb33d24c06f8ca521cef3b43368f3ee36c972fcb1e7bc17ee639f3ab7e",
+    "solver.rewrite.sgt.self": "cab7f979a86755d2126fa7fd15dc905030c35b4cc08e1a6fb939115f1d5a1be9",
+    "solver.rewrite.shl.fold": "0db3893f64f7bc53a444da941a6d210f68639bca2888ce57f3a742808c54a288",
+    "solver.rewrite.shl.overshift": "3afd7b6656004d9aee631c6acaa017806be88f6257823e5eb52e21ff75a85179",
+    "solver.rewrite.shl.zero_amount": "75d9e9c9970faa7e571bf2b6eff9a5d643344245b890218ca7854736b9531b0c",
+    "solver.rewrite.sle.fold": "3dd43fea2da35f851d8fb41a9216688c0875b1a7ea8723e9ab5646d755375a8e",
+    "solver.rewrite.sle.self": "9924c1047fefe3606718cbf99e10f9c683324be706e7321f4305b0256de2dc63",
+    "solver.rewrite.slt.fold": "d690622b3719350b6e181f695f2f57f2c6e59dd8434a94ff023fe397950be100",
+    "solver.rewrite.slt.self": "f6d62ccfbf5b774c78efb0d3ec928a625002145d72a5a5beff5bb0c8da42b2ca",
+    "solver.rewrite.structural.decline": "a21e23d2553d450bf01d090b02c99b41526d8f8466fd5c0a51b07338508488ec",
+    "solver.rewrite.sub.cancel_left": "f4fd9af40181452d9cad282362a903f6556664885c33ab183905430d1d20ed40",
+    "solver.rewrite.sub.cancel_right": "6c0076db4332c10ee37467188922d7e364c0928f2034b9aa2b1bbc3b09afa270",
+    "solver.rewrite.sub.fold": "a680ade08a453b7fbd55da8aca4b7110750993f51fbc683a456914d423ede632",
+    "solver.rewrite.sub.merge_add": "d2baac609b00975b908237409c7435a0fa7a794a31154daa44fb1747c0ff2720",
+    "solver.rewrite.sub.merge_sub": "57b3cbefd594643bc3a759bdb8b76ab153652763a18f7e926a784082076fae31",
+    "solver.rewrite.sub.self": "f3993edc46944315753fb45144bd7ce44943cb7a1b6c4fcdca4b3e75a065fd34",
+    "solver.rewrite.sub.zero_right": "f74eb1b5ba3a04e3df288af9ed129a3edc53d1ea951355ba09466c3eabc9058c",
+    "solver.rewrite.ule.fold": "8afc563b83511a7654c4852e7a121c3cffacdc9cf62ad0de114ccc85963d980a",
+    "solver.rewrite.ule.self": "0e1944c2ee952c440f08e23680fc212e6b7842102a3d744b93b37937095e8a81",
+    "solver.rewrite.ult.fold": "c18e153b4383371ed453f713943085976975e5fb78930c74c9cc4f95d86bbcc2",
+    "solver.rewrite.ult.self": "8d290d0025a885d8b4925373ae0380020891e1b7352c636b6d5f869ff30d0f06",
+    "solver.rewrite.xor.cancel_left_left": "2a26a493a570436384e2722ea3dd02fcaf3604b6a32d5d234dd1e93a3ddff4af",
+    "solver.rewrite.xor.cancel_left_right": "4a24da790b7d0cd78eaf852a04734dc6031e2d9419252df0ff78345a6b4cd134",
+    "solver.rewrite.xor.cancel_right_left": "75b5b3488c4f866ef7ea90493dfa068dfc9eb02268a18ea39d2bee527f3dcd48",
+    "solver.rewrite.xor.cancel_right_right": "07d5163d14b152b98fd3070237798fff23e9c56b0bbac621f933711f59754733",
+    "solver.rewrite.xor.fold": "169093d206cdbdb55b7b2d848022a4757147e3f502e1f46c178888c2e72f2807",
+    "solver.rewrite.xor.merge_left_left": "9c81ee61d41e5c25d2f1c0b7380eaea65e39763db215aef953b1e367e7d33fc1",
+    "solver.rewrite.xor.merge_left_right": "b4d23bcb29928d0782525a097d3feacbd2f4c68cb4bc61bbbd89b780b901339c",
+    "solver.rewrite.xor.merge_right_left": "376a5fb077707bf5b514f3b4eefbc042399558eb0f9953c6823816298517a8be",
+    "solver.rewrite.xor.merge_right_right": "8eb51f85e33a286709ebced9e7393c35c0ed099249eb3b528b91dd9280c3eb4e",
+    "solver.rewrite.xor.self": "61e4533224245c949908d67143fbd2befb57dbb03dbd11838ece6fa72eea1d21",
+    "solver.rewrite.xor.zero_left": "f1475d899d4225d9f71566f7c144ab09ebc543db4d366b5726309c20b08996da",
+    "solver.rewrite.xor.zero_right": "2336c5de5cfc131d9db95ab8a8d59870b0315d06b7b2e6acb7cf34973dc3a337"
+  },
+  "theorems": {
+    "Fission.Solver.Word.Cache.insert_sound": {
+      "lean_module": "FissionFormal.Solver.Cache",
+      "statement_sha256": "7664aa03e18dc04b0c4bd168beb92edd7c3333010f937460b725a54e59b95e70"
+    },
+    "Fission.Solver.Word.Range.singleton_sound": {
+      "lean_module": "FissionFormal.Solver.Facts",
+      "statement_sha256": "26b58e67f812c666706439057308ed856566e8f77cac275f7ec1d08cc276baf8"
+    },
+    "Fission.Solver.Word.analyze_eval": {
+      "lean_module": "FissionFormal.Solver.Facts",
+      "statement_sha256": "7a68d72c457e908a9ebc0909c7e996d568dec66cf5511f72eeeb2eff2cd71bbe"
+    },
+    "Fission.Solver.Word.binary_eval": {
+      "lean_module": "FissionFormal.Solver.Binary",
+      "statement_sha256": "f19301457f00f400884920c42a930d3355d2c401b513b23285bfc3d016dd4ed4"
+    },
+    "Fission.Solver.Word.checked_sound": {
+      "lean_module": "FissionFormal.Solver.Soundness",
+      "statement_sha256": "a325f8c88c6a0239c94304e335b6eb7273faec1c49e2969abc358004648f7b9e"
+    },
+    "Fission.Solver.Word.checked_success": {
+      "lean_module": "FissionFormal.Solver.Validity",
+      "statement_sha256": "5e829f26d69b4022349a716a3d427e170dc97b7325b51285e5e0110b5b10dc14"
+    },
+    "Fission.Solver.Word.compare_eval": {
+      "lean_module": "FissionFormal.Solver.Binary",
+      "statement_sha256": "d46355114168cb76626dc721b377388d825542b6a04fb3a8f27ac72a9ff33461"
+    },
+    "Fission.Solver.Word.concat_eval": {
+      "lean_module": "FissionFormal.Solver.Slices",
+      "statement_sha256": "3ddb91b23ab6b01d42ff6ddcfb053a22a4236838988d2c740a77c51dc187a766"
+    },
+    "Fission.Solver.Word.concat_host": {
+      "lean_module": "FissionFormal.Solver.Slices",
+      "statement_sha256": "cec696adef54b268a50076f240447b3611a6b3cea30134686c07d8a8835bb478"
+    },
+    "Fission.Solver.Word.dispatch_eval": {
+      "lean_module": "FissionFormal.Solver.Soundness",
+      "statement_sha256": "ebeabd13c108a5a6f032b8304a53fdcaaec9c55b4ab60e09ff3aabc920662bfe"
+    },
+    "Fission.Solver.Word.early_sound": {
+      "lean_module": "FissionFormal.Solver.Scan",
+      "statement_sha256": "058bba589c6c182e558fde30c9876f96f826fb39a66a1b4094805ba7ee642511"
+    },
+    "Fission.Solver.Word.equalArms_eval": {
+      "lean_module": "FissionFormal.Solver.Select",
+      "statement_sha256": "f1048ef053614ce77b1b2749fdc1ee900d7adebfee033a4527402db6fe12c45d"
+    },
+    "Fission.Solver.Word.extract_eval": {
+      "lean_module": "FissionFormal.Solver.Slices",
+      "statement_sha256": "7c54c17627fb81b1c9843bbe762beb416df5c52b721faa6b53ef76977ef86eb6"
+    },
+    "Fission.Solver.Word.hostCompare_sound": {
+      "lean_module": "FissionFormal.Solver.Host",
+      "statement_sha256": "d73bf71fb3d1914cfe716c639bce973de0bce2baa4baa6093d5b8f0d14c1c399"
+    },
+    "Fission.Solver.Word.hostFold_sound": {
+      "lean_module": "FissionFormal.Solver.Host",
+      "statement_sha256": "0aee286d29e12d1ed1e4a735338ac86a12ded0c6c3bfc869139033c3cc702c8d"
+    },
+    "Fission.Solver.Word.identities_eval": {
+      "lean_module": "FissionFormal.Solver.Binary",
+      "statement_sha256": "cdee30a90f27d9ddb6e3894f2eea6cd68a9be2f78acf2d1d9b2bbc2774966a78"
+    },
+    "Fission.Solver.Word.intern_sound": {
+      "lean_module": "FissionFormal.Solver.Cache",
+      "statement_sha256": "b92cde4cba63f80769bb2c40e79766502eca69fc57ed7f198b0e79f7ec963354"
+    },
+    "Fission.Solver.Word.knownCompare_sound": {
+      "lean_module": "FissionFormal.Solver.Facts",
+      "statement_sha256": "38db3d1d82643ccbbbdd719dba39dae100b935c046cc8cf4e6a46f9c345fcede"
+    },
+    "Fission.Solver.Word.knownFold_sound": {
+      "lean_module": "FissionFormal.Solver.Facts",
+      "statement_sha256": "a3b33e12a3cc59a049a9cdbe0d922900f451ef559a3cf720045b431b075b1f69"
+    },
+    "Fission.Solver.Word.merge_eval": {
+      "lean_module": "FissionFormal.Solver.Arithmetic",
+      "statement_sha256": "a406b3be91cd79144659a5ee9700a0053c9e56089bf3105d68a1862fa28feae0"
+    },
+    "Fission.Solver.Word.mux_eval": {
+      "lean_module": "FissionFormal.Solver.Select",
+      "statement_sha256": "2ad68a14fad4f0a04a9cea4e888e55b3c5a2ad1da742538eb1d5dc19b0b3b119"
+    },
+    "Fission.Solver.Word.nestedAdd_eval": {
+      "lean_module": "FissionFormal.Solver.Arithmetic",
+      "statement_sha256": "b6bac59597e3942e69ed0414d384c922d82ce4fadd1e6290e391fbffe6330f6b"
+    },
+    "Fission.Solver.Word.nestedSub_eval": {
+      "lean_module": "FissionFormal.Solver.Arithmetic",
+      "statement_sha256": "f677ded62493ae6ca03fe521ec29d2510d9d4c11a83c4954e8b91da7ac2c536b"
+    },
+    "Fission.Solver.Word.nestedXor_eval": {
+      "lean_module": "FissionFormal.Solver.Arithmetic",
+      "statement_sha256": "e890de94ab976c95255350b129d123d1d93999bab9b208d670f3394bbbb9ca8f"
+    },
+    "Fission.Solver.Word.nested_slice": {
+      "lean_module": "FissionFormal.Solver.Slices",
+      "statement_sha256": "3c024c37543440011f7ed74117788dcfb5a392bae2d8443de6a2c2c563922a62"
+    },
+    "Fission.Solver.Word.pass_valid": {
+      "lean_module": "FissionFormal.Solver.Validity",
+      "statement_sha256": "e2c92b1cae20db23af9d1558f4e18e290a979b464fe28b920a7d5c03cbeeef36"
+    },
+    "Fission.Solver.Word.run_sound": {
+      "lean_module": "FissionFormal.Solver.Cache",
+      "statement_sha256": "23d80555068b22bbfc7eb038632ea06b05ae8cc7084c5ebe8936b0fb135b53f0"
+    },
+    "Fission.Solver.Word.slice_host": {
+      "lean_module": "FissionFormal.Solver.Slices",
+      "statement_sha256": "37805ce40db7612917fd79cf190937ba905472b664c97a7e3298401e6ae8ad8b"
+    },
+    "Fission.Solver.Word.structural_sound": {
+      "lean_module": "FissionFormal.Solver.Soundness",
+      "statement_sha256": "bd0b82048a563aa3e98b1591a4f3e347fd43d3e2ee0c9596efe1e93162646fd3"
+    },
+    "Fission.Solver.Word.visitMux_eval": {
+      "lean_module": "FissionFormal.Solver.Soundness",
+      "statement_sha256": "a7bd1cd6cdcacfe6c5d7e2a5fd6d15827851cbe0be3b32273f9860806b4c5e25"
+    },
+    "Fission.Solver.Word.xorConst_eval": {
+      "lean_module": "FissionFormal.Solver.Arithmetic",
+      "statement_sha256": "6f1979eeef4ffbd46b5c5ad4076329a2d011b2e9f7e3ddc5109a14ed3168cb3e"
+    },
+    "Fission.Solver.fold_sound": {
+      "lean_module": "FissionFormal.Solver.Rewrite",
+      "statement_sha256": "599b4584347e1682b63b1e30c2eab5200666fca450a4ac057b1e59b3822aaa45"
+    },
+    "Fission.Solver.localRewrite_sound": {
+      "lean_module": "FissionFormal.Solver.Rewrite",
+      "statement_sha256": "d1e015a8c99ba60e8fd4e5cba4e95a18b4978fd4ad8029851b51172915cc8127"
+    },
+    "Fission.Solver.reject_widths": {
+      "lean_module": "FissionFormal.Solver.Rewrite",
+      "statement_sha256": "f12e40ed805c7e9243798c56640cdac05f209ce29b11520b57764af1dee12472"
+    }
+  }
+}
