@@ -2831,7 +2831,11 @@ function key, output hash, decompiled text or binary name. Values that fail
 their pattern are rejected, not cleaned. The job runs only for main pushes
 and dispatches, and never changes the run's result.</p>
 <h2 id="release-process">Release process<a class="headerlink" href="#release-process" title="Permanent link">&para;</a></h2>
-<p>The maintainer reviews and merges one Release PR; the workflows do the rest.</p>
+<p>The maintainer reviews and merges one Release PR; the workflows do the rest.
+<code>cargo xtask release status --tag vX.Y.Z</code> (<code>scripts/release/release_flow.py</code>)
+reports which step is next and prints its command. It mirrors the gates of
+<code>release-tag.yml</code>, only reads through <code>gh api</code>, and never dispatches, tags,
+merges or publishes; every step below stays a maintainer action.</p>
 <ol>
 <li><strong>Prepare.</strong> Actions, <strong>Prepare Release PR</strong>, on main, with <code>version</code>
    (<code>vX.Y.Z</code>) and optionally <code>ref</code> (default main HEAD):</li>

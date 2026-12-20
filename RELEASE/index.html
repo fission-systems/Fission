@@ -1967,6 +1967,9 @@ verified artifacts.</p>
 <p>Follow the <a href="../CI_RELEASE_GATES/#release-process">release process</a>:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>gh<span class="w"> </span>workflow<span class="w"> </span>run<span class="w"> </span><span class="s2">"Prepare Release PR"</span><span class="w"> </span>--ref<span class="w"> </span>main<span class="w"> </span>-f<span class="w"> </span><span class="nv">version</span><span class="o">=</span>vX.Y.Z
 </span></code></pre></div>
+<p>At any point, <code>cargo xtask release status --tag vX.Y.Z</code> reads the Release PR,
+the L0/L1 runs and the tag, and prints the stage and the exact next command.
+It only reads: it never dispatches a workflow, tags, merges or publishes.</p>
 <p>Choose the version following <a href="../VERSIONING/">Versioning</a>. The workflow
 bumps the version, drafts <code>docs/changelog/vX.Y.Z.md</code> from the merged PRs and
 opens <code>release: vX.Y.Z</code>. Review the notes, fill every <code>TODO(release)</code> block

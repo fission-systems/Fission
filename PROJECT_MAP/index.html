@@ -2021,6 +2021,14 @@
 <td>Signature datasets / lookup</td>
 </tr>
 <tr>
+<td><code>crates/fission-resources</code></td>
+<td>The resource files compiled into <code>fission_cli</code> (type libraries, ordinals, DIE signatures, function-start patterns, Ghidra data) and their byte lookup; an on-disk bundle still takes precedence (ADR 0022; manifest: <a href="../RESOURCES/">RESOURCES.md</a>)</td>
+</tr>
+<tr>
+<td><code>crates/fission-knowledge</code></td>
+<td>Consumer boundary for the Fission Knowledge Base (FKB) resolver from <code>fission-systems/fission-data</code>: loads a verified FPK2 generation, resolves function candidates, type layouts and prototypes for Linux x86-64 ELF64 C targets only (fail closed), and emits <code>knowledge_provenance</code> records</td>
+</tr>
+<tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-static"><code>crates/fission-static</code></a></td>
 <td>Static facts, orchestration helpers, analysis services (<code>analysis</code>, <code>utils</code>)</td>
 </tr>
