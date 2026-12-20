@@ -265,25 +265,30 @@ struct SectionHandlerScan {
 }
 
 /// Reject `FF /4` SIB*8 candidates that are obviously embedded inside another
-/// instruction's displacement/immediate or random encrypted data.
+/// instruction's displacement/immediate bytes (e.g. `cmp r8, imm8` `80 FF 24`,
+/// negative disp32 tails `... FE/FF FF 24`, or `rel32` jumps) or followed by
+/// 64-bit `#UD` legacy opcodes.
 fn is_plausible_table_dispatch(bytes: &[u8], i: usize, mod_bits: u8, is_64bit: bool) -> bool {
-    // `cmpb/addb/xorb r8, imm8` (`80 FF <imm8>`) can mimic `FF 24/64/A4` even
-    // at `mod=0` (e.g. `40 80 FF 24`), and sign-extended negative disp32 tails
-    // (`... FF FF FF 24 xx`) can mimic `FF 24` inside another instruction.
-    if (i >= 1 && bytes[i - 1] == 0x80) || (i >= 2 && bytes[i - 1] == 0xFF && bytes[i - 2] == 0xFF)
+    if i >= 1
+        && matches!(
+            bytes[i - 1],
+            0x80 | 0xFE | 0xFF | 0xE8 | 0xE9 | 0xEB | 0x81 | 0x83 | 0xC1
+        )
     {
         return false;
     }
     if mod_bits == 0 {
+        if i + 6 < bytes.len() && (bytes[i + 2] & 7) == 5 {
+            // `jmp [index*8 + disp32]`: absolute table displacement must be non-negative.
+            let disp = i32::from_le_bytes([bytes[i + 3], bytes[i + 4], bytes[i + 5], bytes[i + 6]]);
+            if disp < 0 {
+                return false;
+            }
+        }
         return true;
     }
     let disp_len = if mod_bits == 1 { 1 } else { 4 };
     if i + 3 + disp_len > bytes.len() {
-        return false;
-    }
-    // Common x86 opcodes whose immediate/ModRM/rel32 byte can be `0xFF`
-    // immediately followed by a byte matching `/4` (`0x64`, `0xA4`, ...).
-    if i >= 1 && matches!(bytes[i - 1], 0xE8 | 0xE9 | 0xEB | 0x81 | 0x83) {
         return false;
     }
     // In 64-bit mode, an indirect jump terminating a handler should not be
@@ -933,11 +938,15 @@ mod tests {
         // `66 81 a4 7c 1f ff ff ff 24 c1` -> negative disp32 tail `FF FF FF 24`
         bytes[0x40..0x4A]
             .copy_from_slice(&[0x66, 0x81, 0xA4, 0x7C, 0x1F, 0xFF, 0xFF, 0xFF, 0x24, 0xC1]);
+        // `00 fe ff 24 fe` -> negative disp32 tail `FE FF 24`
+        bytes[0x4C..0x51].copy_from_slice(&[0x00, 0xFE, 0xFF, 0x24, 0xFE]);
+        // `ff 24 c5 ff ff ff ff` -> negative absolute disp32 in `jmp [rax*8 + disp32]`
+        bytes[0x60..0x67].copy_from_slice(&[0xFF, 0x24, 0xC5, 0xFF, 0xFF, 0xFF, 0xFF]);
         let scan = scan_x86_handler_sites(&bytes, 0x1000, true);
         assert_eq!(scan.table_dispatches, 0);
 
-        // Real `mod=0` `jmp [r12 + rax*8]` (even after a single `0xFF` disp8) must still pass.
-        bytes[0x50..0x54].copy_from_slice(&[0x41, 0xFF, 0x24, 0xC4]);
+        // Real `mod=0` `jmp [r12 + rax*8]` must still pass.
+        bytes[0x70..0x74].copy_from_slice(&[0x41, 0xFF, 0x24, 0xC4]);
         let scan2 = scan_x86_handler_sites(&bytes, 0x1000, true);
         assert_eq!(scan2.table_dispatches, 1);
     }

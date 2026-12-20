@@ -44,8 +44,9 @@ pub use reg_handler::{
     VmRegisterHandlerSemantics, VmRegisterLayout, analyze_register_vm_handlers,
 };
 pub use threaded::{
-    VmDispatchShapeCounts, VmEntryHop, VmThreadedDeltaInfo, VmThreadedDispatchReport,
-    VmThreadedDispatchSite, discover_threaded_dispatch,
+    DecodedThreadedStep, DecodedThreadedStream, VmDispatchShapeCounts, VmEntryHop,
+    VmThreadedDeltaInfo, VmThreadedDeltaProgram, VmThreadedDispatchReport, VmThreadedDispatchSite,
+    decode_threaded_delta_stream, discover_threaded_dispatch, extract_threaded_delta_program,
 };
 
 /// Bump when a public field changes meaning.

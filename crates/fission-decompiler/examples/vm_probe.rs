@@ -1,8 +1,8 @@
 use fission_decompiler::vm::{
     VmDevirtConfig, VmRegisterLayout, analyze_register_vm_handlers, analyze_vm_handlers,
     decode_register_vm_bytecode, discover_handler_layout, discover_threaded_dispatch,
-    extract_opcode_fetch, extract_vm_entry, lower_lifted_cfg_to_pcode, render_vm_nir,
-    trace_register_vm_cfg,
+    extract_opcode_fetch, extract_threaded_delta_program, extract_vm_entry,
+    lower_lifted_cfg_to_pcode, render_vm_nir, trace_register_vm_cfg,
 };
 use fission_loader::loader::LoadedBinary;
 
@@ -252,7 +252,27 @@ fn main() {
                             )
                         })
                         .unwrap_or_default();
-                    format!("{:#x}:({}+={}){delta}", s.site, s.target_reg, s.delta_reg)
+                    let prog = extract_threaded_delta_program(
+                        &binary,
+                        s.site.saturating_sub(3),
+                        &s.target_reg,
+                        &s.delta_reg,
+                    )
+                    .map(|p| {
+                        format!(
+                            "{{key={:?} vip={:?}:{:+} upd={:?} uses_key={}}}",
+                            p.key_reg,
+                            p.vip_reg,
+                            p.vip_step,
+                            p.key_update_op,
+                            p.delta_expr.uses_key()
+                        )
+                    })
+                    .unwrap_or_default();
+                    format!(
+                        "{:#x}:({}+={}){delta}{prog}",
+                        s.site, s.target_reg, s.delta_reg
+                    )
                 })
                 .collect();
             println!(

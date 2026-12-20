@@ -8,12 +8,15 @@
 //! distribution inside the target executable section without guessing handler
 //! semantics or emitting fake control-flow edges.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::PcodeOpcode;
+use crate::{PcodeOp, PcodeOpcode, Varnode};
 use fission_loader::loader::LoadedBinary;
+
+use super::bytecode::{TransformOp, VmExpr};
+use super::reg_handler::RegMapIndex;
 use fission_loader::loader::packers::VmRecognitionVerdict;
 
 const MAX_SCAN_BYTES: usize = 8 * 1024 * 1024;
@@ -23,8 +26,805 @@ const MAX_ADD_JMP_PROBES: usize = 64;
 const HOP_DECODE_BYTES: usize = 64;
 const RAM_SPACE_ID: u64 = 3;
 
-/// Summary of the lifted delta-transform chain feeding a verified
-/// `add target_reg, delta_reg; jmp target_reg` direct-threaded dispatch site.
+/// Compiled rolling-key delta decoder extracted from the lifted p-code window
+/// preceding a verified `add target_reg, delta_reg; jmp target_reg` site.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VmThreadedDeltaProgram {
+    pub dispatch_site: u64,
+    pub handler_reg: String,
+    pub delta_reg: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_reg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vip_reg: Option<String>,
+    pub vip_step: i64,
+    pub delta_width: u8,
+    pub delta_expr: VmExpr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_update_op: Option<TransformOp>,
+}
+
+/// One decoded transition from a direct-threaded rolling-key stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecodedThreadedStep {
+    pub step_index: usize,
+    pub handler_address: u64,
+    pub vip_before: u64,
+    pub vip_after: u64,
+    pub raw_delta: u32,
+    pub decoded_delta: i64,
+    pub key_before: u64,
+    pub key_after: u64,
+    pub next_handler: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecodedThreadedStream {
+    pub steps: Vec<DecodedThreadedStep>,
+    pub stop_reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DSym {
+    Raw,
+    Reg(u64),
+    StackBase(i64),
+    Const(u64),
+    Not(u8, Box<DSym>),
+    Neg(u8, Box<DSym>),
+    ZExt(u8, Box<DSym>),
+    SExt(u8, Box<DSym>),
+    Slice(u8, u8, Box<DSym>),
+    Bin(TransformOp, u8, Box<DSym>, Box<DSym>),
+    Unknown,
+}
+
+fn dmask(w: u8) -> u64 {
+    if w >= 8 {
+        u64::MAX
+    } else if w == 0 {
+        0
+    } else {
+        (1u64 << (u32::from(w) * 8)) - 1
+    }
+}
+
+fn dsext(v: u64, w: u8) -> u64 {
+    if w == 0 || w >= 8 {
+        return v;
+    }
+    let sh = 64 - u32::from(w) * 8;
+    (((v << sh) as i64) >> sh) as u64
+}
+
+fn d_bin(op: TransformOp, w: u8, a: DSym, b: DSym) -> DSym {
+    match (&a, &b) {
+        (DSym::Const(x), DSym::Const(y)) => {
+            let m = dmask(w);
+            let x = *x & m;
+            let y = *y & m;
+            let sm = if w >= 8 { 63 } else { 31 };
+            let r = match op {
+                TransformOp::Add => x.wrapping_add(y),
+                TransformOp::Sub => x.wrapping_sub(y),
+                TransformOp::Xor => x ^ y,
+                TransformOp::And => x & y,
+                TransformOp::Or => x | y,
+                TransformOp::Mul => x.wrapping_mul(y),
+                TransformOp::Shl => x.wrapping_shl((y & sm) as u32),
+                TransformOp::Shr => x.wrapping_shr((y & sm) as u32),
+                TransformOp::Sar => (dsext(x, w) as i64).wrapping_shr((y & sm) as u32) as u64,
+            };
+            return DSym::Const(r & m);
+        }
+        (DSym::StackBase(off), DSym::Const(y)) if op == TransformOp::Add => {
+            return DSym::StackBase(off.wrapping_add(*y as i64));
+        }
+        (DSym::StackBase(off), DSym::Const(y)) if op == TransformOp::Sub => {
+            return DSym::StackBase(off.wrapping_sub(*y as i64));
+        }
+        (DSym::Const(x), DSym::StackBase(off)) if op == TransformOp::Add => {
+            return DSym::StackBase(off.wrapping_add(*x as i64));
+        }
+        _ => {}
+    }
+    if matches!(a, DSym::Unknown) || matches!(b, DSym::Unknown) {
+        return DSym::Unknown;
+    }
+    DSym::Bin(op, w, Box::new(a), Box::new(b))
+}
+
+fn d_slice(x: DSym, byte_off: u8, w: u8) -> DSym {
+    if byte_off == 0 && w >= 8 {
+        return x;
+    }
+    match x {
+        DSym::Const(v) => {
+            let shifted = if byte_off >= 8 {
+                0
+            } else {
+                v >> (u32::from(byte_off) * 8)
+            };
+            DSym::Const(shifted & dmask(w))
+        }
+        DSym::ZExt(sw, inner) if byte_off == 0 && w <= sw => *inner,
+        DSym::SExt(sw, inner) if byte_off == 0 && w <= sw => *inner,
+        DSym::Unknown => DSym::Unknown,
+        other => DSym::Slice(byte_off, w, Box::new(other)),
+    }
+}
+
+fn d_expr_nodes(e: &VmExpr, depth: usize) -> usize {
+    if depth > 48 {
+        return 0;
+    }
+    match e {
+        VmExpr::Raw | VmExpr::Key | VmExpr::Const { .. } => 1,
+        VmExpr::Not { inner, .. }
+        | VmExpr::Neg { inner, .. }
+        | VmExpr::ZExt { inner, .. }
+        | VmExpr::SExt { inner, .. }
+        | VmExpr::Slice { inner, .. } => 1 + d_expr_nodes(inner, depth + 1),
+        VmExpr::Bin { lhs, rhs, .. } => {
+            1 + d_expr_nodes(lhs, depth + 1) + d_expr_nodes(rhs, depth + 1)
+        }
+    }
+}
+
+fn d_unwrap_trivial_slice(e: &VmExpr) -> &VmExpr {
+    match e {
+        VmExpr::Slice {
+            byte_offset: 0,
+            width: 4,
+            inner,
+        } => d_unwrap_trivial_slice(inner),
+        other => other,
+    }
+}
+
+fn d_is_identity(e: &VmExpr) -> bool {
+    matches!(d_unwrap_trivial_slice(e), VmExpr::Raw)
+}
+
+fn d_contains_raw(s: &DSym, depth: usize) -> bool {
+    if depth > 48 {
+        return false;
+    }
+    match s {
+        DSym::Raw => true,
+        DSym::Not(_, x) | DSym::Neg(_, x) | DSym::ZExt(_, x) | DSym::SExt(_, x) => {
+            d_contains_raw(x, depth + 1)
+        }
+        DSym::Slice(_, _, x) => d_contains_raw(x, depth + 1),
+        DSym::Bin(_, _, a, b) => d_contains_raw(a, depth + 1) || d_contains_raw(b, depth + 1),
+        _ => false,
+    }
+}
+
+fn d_first_other_reg(s: &DSym, exclude_off: u64, depth: usize) -> Option<u64> {
+    if depth > 48 {
+        return None;
+    }
+    match s {
+        DSym::Reg(off) if *off != exclude_off => Some(*off),
+        DSym::Not(_, x) | DSym::Neg(_, x) | DSym::ZExt(_, x) | DSym::SExt(_, x) => {
+            d_first_other_reg(x, exclude_off, depth + 1)
+        }
+        DSym::Slice(_, _, x) => d_first_other_reg(x, exclude_off, depth + 1),
+        DSym::Bin(_, _, a, b) => d_first_other_reg(a, exclude_off, depth + 1)
+            .or_else(|| d_first_other_reg(b, exclude_off, depth + 1)),
+        _ => None,
+    }
+}
+
+fn d_to_vm_expr(s: &DSym, key_off: Option<u64>, depth: usize) -> Option<VmExpr> {
+    if depth > 48 {
+        return None;
+    }
+    Some(match s {
+        DSym::Raw => VmExpr::Raw,
+        DSym::Const(v) => VmExpr::Const { value: *v },
+        DSym::Reg(off) if Some(*off) == key_off => VmExpr::Key,
+        DSym::Not(w, x) => VmExpr::Not {
+            width: *w,
+            inner: Box::new(d_to_vm_expr(x, key_off, depth + 1)?),
+        },
+        DSym::Neg(w, x) => VmExpr::Neg {
+            width: *w,
+            inner: Box::new(d_to_vm_expr(x, key_off, depth + 1)?),
+        },
+        DSym::ZExt(sw, x) => VmExpr::ZExt {
+            src_width: *sw,
+            inner: Box::new(d_to_vm_expr(x, key_off, depth + 1)?),
+        },
+        DSym::SExt(sw, x) => VmExpr::SExt {
+            src_width: *sw,
+            inner: Box::new(d_to_vm_expr(x, key_off, depth + 1)?),
+        },
+        DSym::Slice(bo, w, x) => VmExpr::Slice {
+            byte_offset: *bo,
+            width: *w,
+            inner: Box::new(d_to_vm_expr(x, key_off, depth + 1)?),
+        },
+        DSym::Bin(op, w, a, b) => VmExpr::Bin {
+            kind: *op,
+            width: *w,
+            lhs: Box::new(d_to_vm_expr(a, key_off, depth + 1)?),
+            rhs: Box::new(d_to_vm_expr(b, key_off, depth + 1)?),
+        },
+        _ => return None,
+    })
+}
+
+fn d_vip_step(s: &DSym, reg_off: u64) -> Option<i64> {
+    match s {
+        DSym::Bin(TransformOp::Add, _, a, b) => match (a.as_ref(), b.as_ref()) {
+            (DSym::Reg(r), DSym::Const(c)) | (DSym::Const(c), DSym::Reg(r)) if *r == reg_off => {
+                let step = *c as i64;
+                matches!(step, 1 | 2 | 4 | 8 | -1 | -2 | -4 | -8).then_some(step)
+            }
+            _ => None,
+        },
+        DSym::Bin(TransformOp::Sub, _, a, b) => match (a.as_ref(), b.as_ref()) {
+            (DSym::Reg(r), DSym::Const(c)) if *r == reg_off => {
+                let step = (*c as i64).wrapping_neg();
+                matches!(step, 1 | 2 | 4 | 8 | -1 | -2 | -4 | -8).then_some(step)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn d_key_update(s: &DSym, reg_off: u64) -> Option<TransformOp> {
+    match s {
+        // 4-byte stack-slot merge: `(reg & 0xffff_ffff_0000_0000) | zext4(low_update)`.
+        DSym::Bin(TransformOp::Or, 8, a, b) => {
+            let is_hi_mask = |x: &DSym| {
+                matches!(
+                    x,
+                    DSym::Bin(TransformOp::And, 8, r, m)
+                        if matches!(r.as_ref(), DSym::Reg(o) if *o == reg_off)
+                            && matches!(m.as_ref(), DSym::Const(0xFFFF_FFFF_0000_0000))
+                )
+            };
+            if is_hi_mask(a) {
+                d_key_update(b, reg_off)
+            } else if is_hi_mask(b) {
+                d_key_update(a, reg_off)
+            } else {
+                None
+            }
+        }
+        DSym::Bin(op @ (TransformOp::Xor | TransformOp::Add | TransformOp::Sub), _, a, b) => {
+            let is_key_ref = |x: &DSym| match x {
+                DSym::Reg(r) if *r == reg_off => true,
+                DSym::Slice(0, _, inner) => matches!(inner.as_ref(), DSym::Reg(r) if *r == reg_off),
+                DSym::ZExt(_, inner) => match inner.as_ref() {
+                    DSym::Reg(r) if *r == reg_off => true,
+                    DSym::Slice(0, _, s_in) => {
+                        matches!(s_in.as_ref(), DSym::Reg(r) if *r == reg_off)
+                    }
+                    _ => false,
+                },
+                _ => false,
+            };
+            if is_key_ref(a) && d_contains_raw(b, 0) {
+                Some(*op)
+            } else if is_key_ref(b) && *op != TransformOp::Sub && d_contains_raw(a, 0) {
+                Some(*op)
+            } else {
+                None
+            }
+        }
+        DSym::ZExt(_, inner) | DSym::Slice(0, _, inner) => d_key_update(inner, reg_off),
+        _ => None,
+    }
+}
+
+struct DeltaSymEval<'a> {
+    index: &'a RegMapIndex,
+    regs: HashMap<(u64, u64), DSym>,
+    stack: BTreeMap<i64, (u32, DSym)>,
+    rsp_key: (u64, u64),
+}
+
+impl<'a> DeltaSymEval<'a> {
+    fn new(index: &'a RegMapIndex, delta_key: (u64, u64)) -> Option<Self> {
+        let rsp_key = index.key("RSP")?;
+        let mut regs = HashMap::new();
+        regs.insert(rsp_key, DSym::StackBase(0));
+        for &(space, off) in index.parent_names.keys() {
+            if (space, off) == rsp_key {
+                continue;
+            }
+            if (space, off) == delta_key {
+                regs.insert((space, off), DSym::Raw);
+            } else {
+                regs.insert((space, off), DSym::Reg(off));
+            }
+        }
+        Some(Self {
+            index,
+            regs,
+            stack: BTreeMap::new(),
+            rsp_key,
+        })
+    }
+
+    fn read(&self, vn: &Varnode) -> DSym {
+        if vn.is_constant {
+            return DSym::Const((vn.constant_val as u64) & dmask(vn.size as u8));
+        }
+        if let Some((parent, rel)) = self.index.lookup_parent(vn.space_id, vn.offset, vn.size) {
+            let base = self
+                .regs
+                .get(&(parent.space, parent.base_offset))
+                .cloned()
+                .unwrap_or(DSym::Unknown);
+            return d_slice(base, rel as u8, vn.size as u8);
+        }
+        self.regs
+            .get(&(vn.space_id, vn.offset))
+            .cloned()
+            .unwrap_or(DSym::Unknown)
+    }
+
+    fn write(&mut self, vn: &Varnode, val: DSym) {
+        if vn.is_constant {
+            return;
+        }
+        if let Some((parent, rel)) = self.index.lookup_parent(vn.space_id, vn.offset, vn.size) {
+            let pkey = (parent.space, parent.base_offset);
+            if rel == 0
+                && (vn.size == parent.parent_size || (vn.size == 4 && parent.parent_size == 8))
+            {
+                self.regs.insert(pkey, val);
+            } else {
+                self.regs.insert(pkey, DSym::Unknown);
+            }
+            return;
+        }
+        self.regs.insert((vn.space_id, vn.offset), val);
+    }
+
+    fn step(&mut self, op: &PcodeOp) {
+        let w = op.output.as_ref().map_or(8, |o| o.size) as u8;
+        match op.opcode {
+            PcodeOpcode::Copy | PcodeOpcode::Cast => {
+                if let (Some(out), Some(src)) = (&op.output, op.inputs.first()) {
+                    let v = self.read(src);
+                    self.write(out, v);
+                }
+            }
+            PcodeOpcode::IntZExt => {
+                if let (Some(out), Some(src)) = (&op.output, op.inputs.first()) {
+                    let v = self.read(src);
+                    let wrapped = match v {
+                        DSym::Const(c) => DSym::Const(c & dmask(src.size as u8)),
+                        DSym::Unknown => DSym::Unknown,
+                        other => DSym::ZExt(src.size as u8, Box::new(other)),
+                    };
+                    self.write(out, wrapped);
+                }
+            }
+            PcodeOpcode::IntSExt => {
+                if let (Some(out), Some(src)) = (&op.output, op.inputs.first()) {
+                    let v = self.read(src);
+                    let wrapped = match v {
+                        DSym::Const(c) => DSym::Const(dsext(c, src.size as u8)),
+                        DSym::Unknown => DSym::Unknown,
+                        other => DSym::SExt(src.size as u8, Box::new(other)),
+                    };
+                    self.write(out, wrapped);
+                }
+            }
+            PcodeOpcode::IntNegate => {
+                if let (Some(out), Some(src)) = (&op.output, op.inputs.first()) {
+                    let v = self.read(src);
+                    let wrapped = match v {
+                        DSym::Const(c) => DSym::Const((!c) & dmask(w)),
+                        DSym::Not(_, inner) => *inner,
+                        DSym::Unknown => DSym::Unknown,
+                        other => DSym::Not(w, Box::new(other)),
+                    };
+                    self.write(out, wrapped);
+                }
+            }
+            PcodeOpcode::Int2Comp => {
+                if let (Some(out), Some(src)) = (&op.output, op.inputs.first()) {
+                    let v = self.read(src);
+                    let wrapped = match v {
+                        DSym::Const(c) => DSym::Const(c.wrapping_neg() & dmask(w)),
+                        DSym::Neg(_, inner) => *inner,
+                        DSym::Unknown => DSym::Unknown,
+                        other => DSym::Neg(w, Box::new(other)),
+                    };
+                    self.write(out, wrapped);
+                }
+            }
+            PcodeOpcode::SubPiece => {
+                if let (Some(out), Some(src), Some(off_vn)) =
+                    (&op.output, op.inputs.first(), op.inputs.get(1))
+                    && off_vn.is_constant
+                {
+                    let v = d_slice(self.read(src), off_vn.constant_val as u8, w);
+                    self.write(out, v);
+                }
+            }
+            PcodeOpcode::IntAdd
+            | PcodeOpcode::IntSub
+            | PcodeOpcode::IntXor
+            | PcodeOpcode::IntAnd
+            | PcodeOpcode::IntOr
+            | PcodeOpcode::IntMult
+            | PcodeOpcode::IntLeft
+            | PcodeOpcode::IntRight
+            | PcodeOpcode::IntSRight => {
+                if let Some(out) = &op.output
+                    && op.inputs.len() >= 2
+                {
+                    let kind = match op.opcode {
+                        PcodeOpcode::IntAdd => TransformOp::Add,
+                        PcodeOpcode::IntSub => TransformOp::Sub,
+                        PcodeOpcode::IntXor => TransformOp::Xor,
+                        PcodeOpcode::IntAnd => TransformOp::And,
+                        PcodeOpcode::IntOr => TransformOp::Or,
+                        PcodeOpcode::IntMult => TransformOp::Mul,
+                        PcodeOpcode::IntLeft => TransformOp::Shl,
+                        PcodeOpcode::IntRight => TransformOp::Shr,
+                        PcodeOpcode::IntSRight => TransformOp::Sar,
+                        _ => unreachable!(),
+                    };
+                    let a = self.read(&op.inputs[0]);
+                    let b = self.read(&op.inputs[1]);
+                    let res = d_bin(kind, w, a, b);
+                    self.write(out, res);
+                }
+            }
+            PcodeOpcode::IntSLess => {
+                if let Some(out) = &op.output
+                    && op.inputs.len() >= 2
+                    && op.inputs[1].is_constant
+                    && op.inputs[1].constant_val == 0
+                {
+                    let sw = op.inputs[0].size as u8;
+                    if (1..=8).contains(&sw) {
+                        let a = self.read(&op.inputs[0]);
+                        let msb =
+                            d_bin(TransformOp::Shr, sw, a, DSym::Const(u64::from(sw) * 8 - 1));
+                        self.write(out, d_slice(msb, 0, out.size as u8));
+                    } else {
+                        self.write(out, DSym::Unknown);
+                    }
+                } else if let Some(out) = &op.output {
+                    self.write(out, DSym::Unknown);
+                }
+            }
+            PcodeOpcode::IntNotEqual | PcodeOpcode::IntEqual => {
+                if let Some(out) = &op.output
+                    && op.inputs.len() >= 2
+                {
+                    let (lhs, rhs) = (&op.inputs[0], &op.inputs[1]);
+                    let non_zero = if rhs.is_constant && rhs.constant_val == 0 {
+                        Some(self.read(lhs))
+                    } else if lhs.is_constant && lhs.constant_val == 0 {
+                        Some(self.read(rhs))
+                    } else {
+                        None
+                    };
+                    let bit = match non_zero {
+                        Some(DSym::Bin(TransformOp::And, sw, x, mask))
+                            if matches!(mask.as_ref(), DSym::Const(1)) =>
+                        {
+                            let raw_bit = d_bin(TransformOp::And, sw, *x, DSym::Const(1));
+                            let b = if op.opcode == PcodeOpcode::IntEqual {
+                                d_bin(TransformOp::Xor, sw, raw_bit, DSym::Const(1))
+                            } else {
+                                raw_bit
+                            };
+                            d_slice(b, 0, out.size as u8)
+                        }
+                        _ => DSym::Unknown,
+                    };
+                    self.write(out, bit);
+                }
+            }
+            PcodeOpcode::Load => {
+                if let Some(out) = &op.output
+                    && op.inputs.len() >= 2
+                {
+                    let addr = self.read(&op.inputs[1]);
+                    let val = match addr {
+                        DSym::StackBase(off) => self
+                            .stack
+                            .get(&off)
+                            .map(|(_, v)| d_slice(v.clone(), 0, out.size as u8))
+                            .unwrap_or(DSym::Unknown),
+                        _ => DSym::Unknown,
+                    };
+                    self.write(out, val);
+                }
+            }
+            PcodeOpcode::Store => {
+                if op.inputs.len() >= 3 {
+                    let addr = self.read(&op.inputs[1]);
+                    let sz = op.inputs[2].size;
+                    let val = self.read(&op.inputs[2]);
+                    if let DSym::StackBase(off) = addr {
+                        if sz == 8 {
+                            self.stack.insert(off, (8, val));
+                        } else if let Some((existing_sz, existing_val)) = self.stack.get(&off)
+                            && *existing_sz == 8
+                            && sz == 4
+                        {
+                            let lo = DSym::ZExt(4, Box::new(val));
+                            let hi = d_bin(
+                                TransformOp::And,
+                                8,
+                                existing_val.clone(),
+                                DSym::Const(0xFFFF_FFFF_0000_0000),
+                            );
+                            self.stack
+                                .insert(off, (8, d_bin(TransformOp::Or, 8, hi, lo)));
+                        } else {
+                            self.stack.insert(off, (sz, val));
+                        }
+                    }
+                }
+            }
+            _ => {
+                if let Some(out) = &op.output {
+                    self.write(out, DSym::Unknown);
+                }
+            }
+        }
+        let _ = self.rsp_key;
+    }
+}
+
+/// Compile the lifted delta-transform chain preceding a verified
+/// `add target_reg, delta_reg; jmp target_reg` site into a runnable
+/// [`VmThreadedDeltaProgram`]. Returns `None` when the window contains
+/// unmodeled flag-dependent ops (e.g. `rcl` with unknown `CF`) or fails to
+/// produce a pure `VmExpr` over `(Raw, Key)`.
+pub fn extract_threaded_delta_program(
+    binary: &LoadedBinary,
+    add_va: u64,
+    target_reg: &str,
+    delta_reg: &str,
+) -> Option<VmThreadedDeltaProgram> {
+    let load_spec = binary.load_spec()?;
+    let reg_map = fission_sleigh::runtime::try_register_map_for_load_spec(load_spec)
+        .ok()
+        .flatten()?;
+    let index = RegMapIndex::from_map(&reg_map);
+    let delta_key = index.key(delta_reg)?;
+    let target_key = index.key(target_reg)?;
+
+    let mut best: Option<((usize, usize), VmThreadedDeltaProgram)> = None;
+    for back in (0x10u64..=0x48).rev() {
+        let Some(start) = add_va.checked_sub(back) else {
+            continue;
+        };
+        if !super::is_executable_addr(binary, start) {
+            continue;
+        }
+        let Ok(pcode) = crate::decode_rust_sleigh_pcode(
+            binary,
+            "vm_delta_compile",
+            start,
+            (back + 8) as usize,
+            384,
+            false,
+            false,
+        ) else {
+            continue;
+        };
+        let Some(mut eval) = DeltaSymEval::new(&index, delta_key) else {
+            return None;
+        };
+        let mut saw_exact_add_va = false;
+        let mut reset_after_addr: Option<u64> = None;
+        for block in &pcode.blocks {
+            for op in &block.ops {
+                if op.address == add_va {
+                    saw_exact_add_va = true;
+                    break;
+                }
+                if op.address > add_va {
+                    break;
+                }
+                if let Some(prev_addr) = reset_after_addr {
+                    if op.address != prev_addr {
+                        eval = DeltaSymEval::new(&index, delta_key)?;
+                        reset_after_addr = None;
+                    } else {
+                        continue;
+                    }
+                }
+                if matches!(
+                    op.opcode,
+                    PcodeOpcode::Branch | PcodeOpcode::BranchInd | PcodeOpcode::Return
+                ) {
+                    // Treat cross-instruction unconditional branches/returns as a
+                    // basic-block boundary so prior-block ops cannot leak into
+                    // the delta window.
+                    let is_intra_instr = op.opcode == PcodeOpcode::Branch
+                        && op
+                            .inputs
+                            .first()
+                            .is_some_and(|t| t.space_id == 0 || t.offset == op.address);
+                    if !is_intra_instr {
+                        reset_after_addr = Some(op.address);
+                        continue;
+                    }
+                }
+                eval.step(op);
+            }
+            if saw_exact_add_va {
+                break;
+            }
+        }
+        if !saw_exact_add_va {
+            continue;
+        }
+        let Some(delta_sym) = eval.regs.get(&delta_key).cloned() else {
+            continue;
+        };
+        if !d_contains_raw(&delta_sym, 0) {
+            continue;
+        }
+        let (delta_width, core_sym) = match &delta_sym {
+            DSym::SExt(4, inner) => (4u8, (**inner).clone()),
+            _ => (4u8, delta_sym.clone()),
+        };
+        // Identify the rolling-key register from either a key-update expression
+        // (`key ^= delta`) or the sole non-delta register consumed in `delta_sym`.
+        let mut key_off: Option<u64> = None;
+        let mut key_update_op: Option<TransformOp> = None;
+        for (&(sp, off), val) in &eval.regs {
+            if (sp, off) == delta_key || (sp, off) == target_key || (sp, off) == eval.rsp_key {
+                continue;
+            }
+            if let Some(op) = d_key_update(val, off) {
+                key_off = Some(off);
+                key_update_op = Some(op);
+                break;
+            }
+        }
+        if key_off.is_none() {
+            key_off = d_first_other_reg(&core_sym, target_key.1, 0);
+        }
+        let Some(delta_expr) = d_to_vm_expr(&core_sym, key_off, 0) else {
+            continue;
+        };
+        if d_is_identity(&delta_expr) {
+            continue;
+        }
+        let key_reg = key_off.and_then(|off| index.parent_names.get(&(delta_key.0, off)).cloned());
+
+        let mut vip_reg = None;
+        let mut vip_step = 0i64;
+        for (&(sp, off), val) in &eval.regs {
+            if (sp, off) == delta_key
+                || (sp, off) == target_key
+                || (sp, off) == eval.rsp_key
+                || Some(off) == key_off
+            {
+                continue;
+            }
+            if let Some(step) = d_vip_step(val, off) {
+                vip_reg = index.parent_names.get(&(sp, off)).cloned();
+                vip_step = step;
+                break;
+            }
+        }
+
+        let nodes = d_expr_nodes(&delta_expr, 0);
+        let score = usize::from(key_update_op.is_some()) * 8
+            + usize::from(vip_reg.is_some()) * 4
+            + usize::from(delta_expr.uses_key()) * 4
+            + usize::from(key_reg.is_some()) * 2
+            + usize::from(matches!(delta_sym, DSym::SExt(4, _)));
+        let prog = VmThreadedDeltaProgram {
+            dispatch_site: add_va.wrapping_add(3),
+            handler_reg: target_reg.to_string(),
+            delta_reg: delta_reg.to_string(),
+            key_reg,
+            vip_reg,
+            vip_step,
+            delta_width,
+            delta_expr,
+            key_update_op,
+        };
+        let rank = (score, nodes);
+        if best.as_ref().is_none_or(|(s, _)| rank > *s) {
+            best = Some((rank, prog));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Decode a concrete sequence of direct-threaded relative handler transitions
+/// using a compiled [`VmThreadedDeltaProgram`]. Stops honestly when VIP is
+/// unmapped, the computed target leaves executable memory, or `max_steps` is
+/// reached.
+pub fn decode_threaded_delta_stream(
+    binary: &LoadedBinary,
+    program: &VmThreadedDeltaProgram,
+    vip_start: u64,
+    key_start: u64,
+    handler_start: u64,
+    max_steps: usize,
+) -> DecodedThreadedStream {
+    let mut steps = Vec::new();
+    let mut vip = vip_start;
+    let mut key = key_start;
+    let mut handler = handler_start;
+    let step_bytes = if program.vip_step != 0 {
+        program.vip_step
+    } else {
+        i64::from(program.delta_width.max(1))
+    };
+    let max_steps = max_steps.clamp(1, 1024);
+
+    for idx in 0..max_steps {
+        let read_addr = if step_bytes < 0 {
+            vip.wrapping_add(step_bytes as u64)
+        } else {
+            vip
+        };
+        let Some(raw_bytes) = binary.get_bytes(read_addr, 4) else {
+            return DecodedThreadedStream {
+                steps,
+                stop_reason: "unmapped_vip".to_string(),
+            };
+        };
+        let raw_delta =
+            u32::from_le_bytes([raw_bytes[0], raw_bytes[1], raw_bytes[2], raw_bytes[3]]);
+        let Some(dec_u64) = program.delta_expr.eval(u64::from(raw_delta), key) else {
+            return DecodedThreadedStream {
+                steps,
+                stop_reason: "eval_error".to_string(),
+            };
+        };
+        let decoded_delta = dsext(dec_u64, program.delta_width) as i64;
+        let next_key = match program.key_update_op {
+            Some(TransformOp::Xor) => key ^ (dec_u64 & dmask(program.delta_width)),
+            Some(TransformOp::Add) => key.wrapping_add(dec_u64 & dmask(program.delta_width)),
+            Some(TransformOp::Sub) => key.wrapping_sub(dec_u64 & dmask(program.delta_width)),
+            _ => key,
+        };
+        let next_vip = vip.wrapping_add(step_bytes as u64);
+        let next_handler = handler.wrapping_add(decoded_delta as u64);
+        steps.push(DecodedThreadedStep {
+            step_index: idx,
+            handler_address: handler,
+            vip_before: vip,
+            vip_after: next_vip,
+            raw_delta,
+            decoded_delta,
+            key_before: key,
+            key_after: next_key,
+            next_handler,
+        });
+        if !super::is_executable_addr(binary, next_handler) {
+            return DecodedThreadedStream {
+                steps,
+                stop_reason: "non_executable_target".to_string(),
+            };
+        }
+        vip = next_vip;
+        key = next_key;
+        handler = next_handler;
+    }
+
+    DecodedThreadedStream {
+        steps,
+        stop_reason: "step_cap".to_string(),
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VmThreadedDeltaInfo {
     /// True when the delta register is sign-extended from 32 bits (`movslq`).

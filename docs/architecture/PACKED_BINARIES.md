@@ -206,8 +206,14 @@ Modules:
   counts (`jmp_reg`, `jmp_mem_disp`, `jmp_sib_scale8`), verifies
   `add target_reg, delta_reg; jmp target_reg` relative-dispatch sites
   (`VmThreadedDispatchSite`, `add_jmp_count`, `has_relative_threaded_dispatch`),
-  and lifts preceding windows to extract `VmThreadedDeltaInfo`
-  (`sign_extended_32`, `updates_key_slot`, `transform_ops`).
+  lifts preceding windows to extract `VmThreadedDeltaInfo`
+  (`sign_extended_32`, `updates_key_slot`, `transform_ops`), and compiles a
+  runnable rolling-key delta decoder (`VmThreadedDeltaProgram`,
+  `extract_threaded_delta_program`, `decode_threaded_delta_stream`) that
+  tracks native-stack 4-byte slot merges, exact 1-bit `rol`/`ror` carry bits
+  (`IntSLess`/`IntNotEqual`/`IntEqual`), cross-instruction branch resets, and
+  `vip` step updates while rejecting identity-only windows and stopping cleanly
+  on unmapped `vip`, eval error, non-executable target, or step cap.
 - `lift.rs`: byte-addressed symbolic VM stack/scratchpad lifter
   (`trace_register_vm_cfg`, `lower_lifted_cfg_to_pcode`) with partial-slot
   preservation, half-width slot composition, branchless stack-select recovery
@@ -275,20 +281,26 @@ the repository and never executed natively:
     `HandlerTableDispatch` false positive eliminated (`signals=[HandlerDispatchPattern]`,
     `layout: no table-dispatch site`), `reached=true`, `hops=1`,
     `jmp_reg=1499`, `jmp_mem=1473`, `sib8=3`, **`add_jmp=64`,
-    `rel_threaded=true`** (`total=2975`), with delta chains extracted
-    (e.g. `0x1400081b7:(RSI+=R10)[sext4=true key=true ops=6]`,
-    `0x14000955c:(RBP+=R8)[sext4=true key=true ops=2]`,
-    `0x14000b52c:(RBP+=R11)[sext4=true key=true ops=1]`).
+    `rel_threaded=true`** (`total=2975`), with runnable rolling-key delta
+    programs compiled directly from lifted p-code (e.g.
+    `0x1400081b7:(RSI+=R10)[sext4=true key=true ops=6]{key=Some("RDI") vip=Some("R9"):+4 upd=Some(Xor) uses_key=true}`,
+    matching `add $4,%r9; xor %edi,%r10d; rol $1,%r10d; neg %r10d; bswap %r10d; add $0x6022227a,%r10d; push %rdi; xor %r10d,(%rsp); pop %rdi; movslq %r10d,%r10`
+    exactly; `0x14000955c:(RBP+=R8)` recovers `ror $3; neg; bswap` + `key=Some("R9") upd=Some(Xor)`;
+    `0x14000b52c:(RBP+=R11)` recovers `inc; neg; inc; neg` + `key=Some("R9") upd=Some(Xor)`).
   - `VMProtect/3_12_0/full/00-hello_world-A.exe`: `Suspected` (`.PGM`),
     `reached=true`, `hops=1`, `jmp_reg=3216`, `jmp_mem=4874`, `sib8=14`,
-    **`add_jmp=63`, `rel_threaded=true`** (`total=8104`). The negative-disp32
-    match `0x1401d99fa` is eliminated; a different residual `mod=2` byte
-    match (`0x1401b42e0`) remains in the 2.5 MB mutated section.
+    **`add_jmp=63`, `rel_threaded=true`** (`total=8104`). Negative-disp32 and
+    `0xFF`-prefixed mid-instruction matches (`0x1401d99fa`, `0x1401b42e0`) are
+    eliminated; a different residual `mod=2` mid-instruction byte match
+    (`0x14016c6da`, tail of `movq $0x30acf3a4, -0xb931c(%rsp,%rsi,4)`) remains
+    in the 2.5 MB mutated section.
   - `not-packed/vmptest1.vmp.exe`: also confirms **`add_jmp=5`,
     `rel_threaded=true`** (`RDX+=R13`).
 
-Limits: concrete rolling-key bytecode decoding for direct-threaded VMs
-(beyond structural delta-chain extraction) and residual `mod=2` random-byte
+Limits: end-to-end concrete execution of `decode_threaded_delta_stream` on real
+VMP 3.x binaries still requires resolving each VM entry stub's initial
+`(vip_start, key_start, handler_start)` tuple (and per-handler semantic lifting
+for direct-threaded handlers), and residual `mod=2` mid-instruction
 `HandlerTableDispatch` hits inside large mutated sections (e.g. VMP 3.12
-`0x1401b42e0`) remain future work. VMProtect 3.7.2/3.12 and Themida still do
+`0x14016c6da`) remain future work. VMProtect 3.7.2/3.12 and Themida still do
 not yield handler tables.

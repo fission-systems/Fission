@@ -2818,13 +2818,17 @@ fn threaded_dispatch_extracts_delta_transform_chain_before_add_jmp() {
     emit_jmp_rel32(&mut entry, BASE_VA, BASE_VA + 0x2000);
     data[..entry.len()].copy_from_slice(&entry);
 
-    // VMP 3.7.2-style delta chain:
-    //   xor r10d, edi; neg r10d; add r10d, 0x12345678; xor [rsp], r10d; movslq r10, r10d; add rsi, r10; jmp rsi
+    // VMP 3.7.2-style delta chain (with vip advance + 1-bit rotate):
+    //   add r9, 4; xor r10d, edi; rol r10d, 1; neg r10d; add r10d, 0x12345678; push rdi; xor [rsp], r10d; pop rdi; movslq r10, r10d; add rsi, r10; jmp rsi
     let chain = [
+        0x49, 0x81, 0xC1, 0x04, 0x00, 0x00, 0x00, // add r9, 4
         0x41, 0x31, 0xFA, // xor r10d, edi
+        0x41, 0xD1, 0xC2, // rol r10d, 1
         0x41, 0xF7, 0xDA, // neg r10d
         0x41, 0x81, 0xC2, 0x78, 0x56, 0x34, 0x12, // add r10d, 0x12345678
+        0x57, // push rdi
         0x44, 0x31, 0x14, 0x24, // xor [rsp], r10d
+        0x5F, // pop rdi
         0x4D, 0x63, 0xD2, // movslq r10, r10d
         0x49, 0x03, 0xF2, // add rsi, r10
         0xFF, 0xE6, // jmp rsi
@@ -2883,4 +2887,62 @@ fn threaded_dispatch_extracts_delta_transform_chain_before_add_jmp() {
         "unexpected transform ops: {:?}",
         delta.transform_ops
     );
+
+    // Compile the delta chain into a runnable rolling-key decoder and decode 3
+    // encrypted transitions (stopping cleanly at the non-executable 3rd target).
+    let add_va = site.site - 3;
+    let prog = extract_threaded_delta_program(&binary, add_va, &site.target_reg, &site.delta_reg)
+        .expect("compiled delta program");
+    assert_eq!(prog.key_reg.as_deref(), Some("RDI"));
+    assert_eq!(prog.vip_reg.as_deref(), Some("R9"));
+    assert_eq!(prog.vip_step, 4);
+    assert_eq!(prog.key_update_op, Some(TransformOp::Xor));
+
+    let k0: u64 = 0x1122_3344;
+    let enc = |delta: i32, key: u64| -> u32 {
+        let d = delta as u32;
+        d.wrapping_sub(0x1234_5678).wrapping_neg().rotate_right(1) ^ (key as u32)
+    };
+    let h0 = BASE_VA + 0x2000;
+    let h1 = BASE_VA + 0x2400;
+    let h2 = BASE_VA + 0x2100;
+    let d0 = (h1 as i64 - h0 as i64) as i32;
+    let d1 = (h2 as i64 - h1 as i64) as i32;
+    let d2 = (0x0040_0000i64 - h2 as i64) as i32;
+    let vip_va = BASE_VA + 0x3000;
+    let mut stream_bytes = Vec::new();
+    let mut k = k0;
+    for d in [d0, d1, d2] {
+        stream_bytes.extend_from_slice(&enc(d, k).to_le_bytes());
+        k ^= d as u32 as u64;
+    }
+    let mut data2 = binary.data.as_slice().to_vec();
+    data2[0x3000..0x3000 + stream_bytes.len()].copy_from_slice(&stream_bytes);
+    let binary2 =
+        LoadedBinaryBuilder::new("synthetic-vmp3-stream".to_string(), DataBuffer::Heap(data2))
+            .format("PE64")
+            .is_64bit(true)
+            .image_base(BASE_VA)
+            .entry_point(BASE_VA)
+            .architecture(ArchitectureDescriptor {
+                processor: "x86".to_string(),
+                endian: "little".to_string(),
+                bitness: 64,
+                variant: "default".to_string(),
+                abi: None,
+                raw_machine: "x86-64".to_string(),
+            })
+            .arch_spec("x86:LE:64:default")
+            .add_sections([
+                section(".text", BASE_VA, 0, 0x1000, true, false),
+                section(".G+P", BASE_VA + 0x2000, 0x2000, 0x12000, true, false),
+            ])
+            .build()
+            .expect("build stream image");
+    let decoded = decode_threaded_delta_stream(&binary2, &prog, vip_va, k0, h0, 8);
+    assert_eq!(decoded.stop_reason, "non_executable_target");
+    assert_eq!(decoded.steps.len(), 3);
+    assert_eq!(decoded.steps[0].next_handler, h1);
+    assert_eq!(decoded.steps[1].next_handler, h2);
+    assert_eq!(decoded.steps[2].next_handler, 0x0040_0000);
 }
