@@ -1,0 +1,794 @@
+//! Static VM-protection recognition: protector sections, x86 handler-dispatch
+//! patterns, and the entry points/functions that fall inside virtualized
+//! ranges. This only marks what looks virtualized; it never devirtualizes.
+//!
+//! The report is recorded on every loaded image as `vm_protection` and copied
+//! into the canonical `fission-analysis-db` fact by `VmProtectionFact`.
+
+use serde::Serialize;
+
+use crate::loader::LoadedBinary;
+
+/// Bump when a field changes meaning or a signal is added.
+pub const VM_RECOGNITION_SCHEMA_VERSION: u32 = 1;
+
+/// Cap on executable bytes scanned across all sections for handler patterns.
+const MAX_VM_SCAN_BYTES: usize = 16 * 1024 * 1024;
+/// Minimum indirect-jump sites (`FF /4`) before a handler cluster is plausible.
+const MIN_HANDLER_SITES: usize = 6;
+/// Dense handler stubs: at least this many indirect jumps per KiB of span.
+const MIN_DISPATCH_DENSITY_PER_KIB: u64 = 8;
+/// A handler cluster must fit in this span before density is considered.
+const MAX_HANDLER_SPAN: u64 = 4096;
+/// Mutated protector sections can spread handler stubs across megabytes.
+/// Require a large indirect-jump population plus a table dispatch before
+/// treating such a spread section as a handler cluster.
+const MIN_SPREAD_HANDLER_SITES: usize = 256;
+/// Minimum section size for the large-spread handler-cluster heuristic.
+const MIN_SPREAD_HANDLER_SECTION_BYTES: u64 = 64 * 1024;
+/// Cap on reported handler sites so the fact stays bounded.
+const MAX_REPORTED_HANDLER_SITES: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VmFamily {
+    VmProtect,
+    Themida,
+    WinLicense,
+}
+
+impl VmFamily {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::VmProtect => "VMProtect",
+            Self::Themida => "Themida",
+            Self::WinLicense => "WinLicense",
+        }
+    }
+
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::VmProtect => "vm_protect",
+            Self::Themida => "themida",
+            Self::WinLicense => "winlicense",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VmRecognitionVerdict {
+    /// No protector section and no strong handler-dispatch cluster.
+    NotProtected,
+    /// A strong handler-dispatch cluster without a recognized protector
+    /// section name.
+    Suspected,
+    /// A recognized protector section name (VMP0/VMP1, Themida, WinLicense).
+    Protected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VmSignalKind {
+    /// A section name specific to a VM protector family.
+    ProtectorSectionName,
+    /// The image entry point lies inside a marked virtualized range.
+    EntryInVirtualizedRange,
+    /// A dense cluster of indirect jump (`FF /4`) handler stubs.
+    HandlerDispatchPattern,
+    /// An indexed indirect jump (`jmp [base + index*8 + disp]`) dispatcher.
+    HandlerTableDispatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VmSignal {
+    pub kind: VmSignalKind,
+    /// Section or address the signal rests on.
+    pub location: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VirtualizedRange {
+    pub section: String,
+    pub family: VmFamily,
+    pub start: u64,
+    pub end: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandlerSiteKind {
+    /// `jmp reg` / non-indexed memory indirect jump.
+    DispatchJump,
+    /// `jmp [base + index*8 + disp]` table dispatch.
+    TableDispatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HandlerPatternSite {
+    pub section: String,
+    pub address: u64,
+    pub kind: HandlerSiteKind,
+}
+
+/// The loader's VM-protection recognition fact for one image.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VmRecognitionReport {
+    pub schema_version: u32,
+    pub verdict: VmRecognitionVerdict,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub family: Option<VmFamily>,
+    pub signals: Vec<VmSignal>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub virtualized_ranges: Vec<VirtualizedRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub virtualized_entry_point: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub virtualized_functions: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handler_patterns: Vec<HandlerPatternSite>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limitations: Vec<String>,
+}
+
+impl VmRecognitionReport {
+    #[must_use]
+    pub fn verdict_is_protected(&self) -> bool {
+        self.verdict != VmRecognitionVerdict::NotProtected
+    }
+
+    /// Whether `address` falls inside a marked protector section or is the
+    /// marked virtualized entry point.
+    #[must_use]
+    pub fn is_virtualized(&self, address: u64) -> bool {
+        self.virtualized_entry_point == Some(address)
+            || self
+                .virtualized_ranges
+                .iter()
+                .any(|range| address >= range.start && address < range.end)
+    }
+}
+
+fn family_for_section(name: &str) -> Option<VmFamily> {
+    let bare = name.trim().trim_start_matches('.').to_ascii_lowercase();
+    match bare.as_str() {
+        "vmp0" | "vmp1" => Some(VmFamily::VmProtect),
+        "themida" => Some(VmFamily::Themida),
+        "winlicen" | "winlice" => Some(VmFamily::WinLicense),
+        _ => None,
+    }
+}
+
+fn is_x86_family(binary: &LoadedBinary) -> bool {
+    let processor = binary
+        .architecture
+        .as_ref()
+        .map(|arch| arch.processor.as_str());
+    let arch_spec = binary.arch_spec.as_str();
+    matches!(processor, Some(p) if p.eq_ignore_ascii_case("x86"))
+        || arch_spec.to_ascii_lowercase().starts_with("x86:")
+}
+
+fn is_pe_like(binary: &LoadedBinary) -> bool {
+    let format = binary.format.to_ascii_lowercase();
+    format == "pe" || format.starts_with("pe") || format == "portable executable"
+}
+
+/// Whether a section name is one compilers/linkers normally emit. Large-spread
+/// handler-cluster detection is restricted to non-standard names so ordinary
+/// `.text` switch tables with hundreds of indirect jumps stay undetected.
+fn is_standard_section_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let core = lower.trim_start_matches('.');
+    let stem = core
+        .split(|ch| ch == '$' || ch == '.')
+        .next()
+        .unwrap_or(core);
+    matches!(
+        stem,
+        "text"
+            | "rdata"
+            | "data"
+            | "pdata"
+            | "rsrc"
+            | "reloc"
+            | "bss"
+            | "edata"
+            | "idata"
+            | "tls"
+            | "xdata"
+            | "crt"
+            | "debug"
+            | "zdebug"
+            | "gfids"
+            | "giats"
+            | "00cfg"
+            | "symtab"
+            | "llvm_addrsig"
+            | "note"
+            | "init"
+            | "fini"
+            | "plt"
+            | "got"
+            | "rodata"
+            | "sdata"
+            | "sxdata"
+            | "nep"
+            | "loadcfg"
+    )
+}
+
+struct SectionHandlerScan {
+    sites: Vec<(u64, HandlerSiteKind)>,
+    indirect_jumps: usize,
+    table_dispatches: usize,
+    dense_cluster: bool,
+    table_signal: bool,
+    first_address: u64,
+    last_address: u64,
+    span: u64,
+    density_per_kib: u64,
+}
+
+fn scan_x86_handler_sites(bytes: &[u8], base_va: u64) -> SectionHandlerScan {
+    let mut sites = Vec::new();
+    let mut table_dispatches = 0usize;
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        if bytes[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        let modrm = bytes[i + 1];
+        // `FF /4`: jmp r/m16/32/64.
+        if modrm & 0x38 != 0x20 {
+            i += 1;
+            continue;
+        }
+        let mod_bits = modrm >> 6;
+        let rm = modrm & 7;
+        let mut kind = HandlerSiteKind::DispatchJump;
+        if mod_bits != 3 && rm == 4 && i + 2 < bytes.len() {
+            let sib = bytes[i + 2];
+            let index = (sib >> 3) & 7;
+            let scale = sib >> 6;
+            // index == 4 (RSP) means no index; scale 3 == *8 is the jump-table
+            // shape VM handlers dispatch through.
+            if index != 4 && scale == 3 {
+                kind = HandlerSiteKind::TableDispatch;
+            }
+        }
+        if kind == HandlerSiteKind::TableDispatch {
+            table_dispatches += 1;
+        }
+        sites.push((base_va.wrapping_add(i as u64), kind));
+        i += 2;
+    }
+
+    let indirect_jumps = sites.len();
+    let first_address = sites.first().map_or(0, |(address, _)| *address);
+    let last_address = sites.last().map_or(0, |(address, _)| *address);
+    let span = last_address.saturating_sub(first_address);
+    let density_per_kib = if indirect_jumps == 0 {
+        0
+    } else {
+        (indirect_jumps as u64).saturating_mul(1024) / (span.saturating_add(1))
+    };
+    let dense_cluster = indirect_jumps >= MIN_HANDLER_SITES
+        && span <= MAX_HANDLER_SPAN
+        && density_per_kib >= MIN_DISPATCH_DENSITY_PER_KIB;
+    let table_signal = table_dispatches >= 1;
+    SectionHandlerScan {
+        sites,
+        indirect_jumps,
+        table_dispatches,
+        dense_cluster,
+        table_signal,
+        first_address,
+        last_address,
+        span,
+        density_per_kib,
+    }
+}
+
+/// Recognize VM-protection families, handler-dispatch patterns and the
+/// entry point/functions that fall inside marked protector sections.
+#[must_use]
+pub fn detect_vm_protection(binary: &LoadedBinary) -> VmRecognitionReport {
+    let data = binary.data.as_slice();
+    let x86 = is_x86_family(binary);
+    let pe_like = is_pe_like(binary);
+    let mut budget = MAX_VM_SCAN_BYTES;
+    let mut sections: Vec<_> = binary.sections.iter().collect();
+    sections.sort_by(|left, right| {
+        left.virtual_address
+            .cmp(&right.virtual_address)
+            .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| left.file_offset.cmp(&right.file_offset))
+    });
+
+    let mut signals = Vec::new();
+    let mut ranges = Vec::new();
+    let mut handler_patterns = Vec::new();
+    let mut family: Option<VmFamily> = None;
+    let mut generic_suspected = false;
+    let mut truncated_patterns = false;
+    let mut saw_handler_pattern = false;
+
+    for section in &sections {
+        let section_family = family_for_section(&section.name);
+        if let Some(hit) = section_family {
+            family.get_or_insert(hit);
+            let end = section
+                .virtual_address
+                .saturating_add(section.virtual_size.max(section.file_size));
+            signals.push(VmSignal {
+                kind: VmSignalKind::ProtectorSectionName,
+                location: section.name.clone(),
+                detail: format!(
+                    "section name used by {} ({:#x}..{:#x})",
+                    hit.label(),
+                    section.virtual_address,
+                    end
+                ),
+            });
+            if end > section.virtual_address {
+                ranges.push(VirtualizedRange {
+                    section: section.name.clone(),
+                    family: hit,
+                    start: section.virtual_address,
+                    end,
+                });
+            }
+        }
+
+        if !x86 || !section.is_executable || budget == 0 {
+            continue;
+        }
+        // Unrecognized sections are only scanned for generic handler clusters
+        // in PE images; recognized protector sections are scanned regardless
+        // of container so the section evidence can be confirmed.
+        if section_family.is_none() && !pe_like {
+            continue;
+        }
+        let Ok(start) = usize::try_from(section.file_offset) else {
+            continue;
+        };
+        if start >= data.len() {
+            continue;
+        }
+        let len = usize::try_from(section.file_size)
+            .unwrap_or(usize::MAX)
+            .min(budget)
+            .min(data.len() - start);
+        if len == 0 {
+            continue;
+        }
+        budget -= len;
+        let scan = scan_x86_handler_sites(&data[start..start + len], section.virtual_address);
+        let report_section = section_family.is_some();
+        let large_spread_cluster = !report_section
+            && !is_standard_section_name(&section.name)
+            && scan.table_signal
+            && scan.indirect_jumps >= MIN_SPREAD_HANDLER_SITES
+            && u64::try_from(len).unwrap_or(0) >= MIN_SPREAD_HANDLER_SECTION_BYTES;
+        let generic_strong =
+            !report_section && scan.table_signal && (scan.dense_cluster || large_spread_cluster);
+        if !report_section && !generic_strong {
+            continue;
+        }
+        if report_section {
+            if scan.dense_cluster {
+                saw_handler_pattern = true;
+                signals.push(VmSignal {
+                    kind: VmSignalKind::HandlerDispatchPattern,
+                    location: section.name.clone(),
+                    detail: format!(
+                        "{} indirect jmp (FF /4) sites across {:#x} bytes ({}/KiB) at {:#x}..{:#x}",
+                        scan.indirect_jumps,
+                        scan.span,
+                        scan.density_per_kib,
+                        scan.first_address,
+                        scan.last_address
+                    ),
+                });
+            }
+            if scan.table_signal {
+                saw_handler_pattern = true;
+                signals.push(VmSignal {
+                    kind: VmSignalKind::HandlerTableDispatch,
+                    location: section.name.clone(),
+                    detail: format!(
+                        "{} indexed jump-table (FF /4, SIB *8) site(s) among {} indirect jmp sites",
+                        scan.table_dispatches, scan.indirect_jumps
+                    ),
+                });
+            }
+        } else if generic_strong {
+            generic_suspected = true;
+            saw_handler_pattern = true;
+            signals.push(VmSignal {
+                kind: VmSignalKind::HandlerDispatchPattern,
+                location: section.name.clone(),
+                detail: format!(
+                    "{} indirect jmp (FF /4) sites across {:#x} bytes ({}/KiB) in an unrecognized section",
+                    scan.indirect_jumps, scan.span, scan.density_per_kib
+                ),
+            });
+            signals.push(VmSignal {
+                kind: VmSignalKind::HandlerTableDispatch,
+                location: section.name.clone(),
+                detail: format!(
+                    "{} indexed jump-table (FF /4, SIB *8) site(s) among {} indirect jmp sites in an unrecognized section",
+                    scan.table_dispatches, scan.indirect_jumps
+                ),
+            });
+        }
+        // Keep real table-dispatch sites when the site cap is reached:
+        // handler-layout discovery needs them even if a mutated section has
+        // thousands of dispatch-return jumps.
+        let mut section_sites = scan.sites;
+        section_sites.sort_by_key(|(_, kind)| *kind != HandlerSiteKind::TableDispatch);
+        for (address, kind) in section_sites {
+            if handler_patterns.len() >= MAX_REPORTED_HANDLER_SITES {
+                truncated_patterns = true;
+                break;
+            }
+            handler_patterns.push(HandlerPatternSite {
+                section: section.name.clone(),
+                address,
+                kind,
+            });
+        }
+    }
+
+    ranges.sort_by(|left, right| {
+        (left.start, left.end, &left.section).cmp(&(right.start, right.end, &right.section))
+    });
+    ranges.dedup_by(|left, right| {
+        left.start == right.start && left.end == right.end && left.section == right.section
+    });
+    handler_patterns.sort_by(|left, right| {
+        (left.address, left.kind, &left.section).cmp(&(right.address, right.kind, &right.section))
+    });
+    handler_patterns.dedup();
+
+    let virtualized_entry_point = ranges
+        .iter()
+        .find(|range| binary.entry_point >= range.start && binary.entry_point < range.end)
+        .map(|_| binary.entry_point);
+    if let Some(entry) = virtualized_entry_point {
+        signals.push(VmSignal {
+            kind: VmSignalKind::EntryInVirtualizedRange,
+            location: format!("{entry:#x}"),
+            detail: format!(
+                "entry point {entry:#x} lies inside a marked virtualized section range"
+            ),
+        });
+    }
+    let mut virtualized_functions: Vec<u64> = binary
+        .functions
+        .iter()
+        .map(|function| function.address)
+        .filter(|address| {
+            ranges
+                .iter()
+                .any(|range| *address >= range.start && *address < range.end)
+        })
+        .collect();
+    virtualized_functions.sort_unstable();
+    virtualized_functions.dedup();
+
+    signals.sort_by(|left, right| {
+        (left.kind, &left.location, &left.detail).cmp(&(right.kind, &right.location, &right.detail))
+    });
+
+    let verdict = if !ranges.is_empty()
+        || signals
+            .iter()
+            .any(|signal| signal.kind == VmSignalKind::ProtectorSectionName)
+    {
+        VmRecognitionVerdict::Protected
+    } else if generic_suspected {
+        VmRecognitionVerdict::Suspected
+    } else {
+        VmRecognitionVerdict::NotProtected
+    };
+
+    let mut limitations = Vec::new();
+    if verdict != VmRecognitionVerdict::NotProtected {
+        limitations.push(
+            "virtualized entry points and functions are marked only; no devirtualization was performed"
+                .to_string(),
+        );
+    }
+    if saw_handler_pattern {
+        limitations.push(
+            "handler dispatch recognition is a static x86 byte-pattern heuristic (FF /4 indirect jumps and SIB-indexed jump tables)"
+                .to_string(),
+        );
+    }
+    if truncated_patterns {
+        limitations.push(format!(
+            "handler pattern sites were capped at {MAX_REPORTED_HANDLER_SITES}"
+        ));
+    }
+
+    VmRecognitionReport {
+        schema_version: VM_RECOGNITION_SCHEMA_VERSION,
+        verdict,
+        family: if verdict == VmRecognitionVerdict::NotProtected {
+            None
+        } else {
+            family
+        },
+        signals,
+        virtualized_ranges: ranges,
+        virtualized_entry_point,
+        virtualized_functions,
+        handler_patterns,
+        limitations,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loader::{DataBuffer, FunctionInfo, LoadedBinaryBuilder, SectionInfo};
+
+    fn section(name: &str, va: u64, off: u64, size: u64, executable: bool) -> SectionInfo {
+        SectionInfo {
+            name: name.to_string(),
+            virtual_address: va,
+            virtual_size: size,
+            file_offset: off,
+            file_size: size,
+            is_executable: executable,
+            is_readable: true,
+            is_writable: false,
+        }
+    }
+
+    fn function(address: u64) -> FunctionInfo {
+        FunctionInfo {
+            name: format!("sub_{address:x}"),
+            address,
+            size: 16,
+            is_export: false,
+            is_import: false,
+            origin: Some("test".to_string()),
+            kind: Some("code".to_string()),
+            source_section: None,
+            external_library: None,
+            is_thunk_like: false,
+            thunk_target: None,
+        }
+    }
+
+    /// Dense handler stubs plus one indexed jump-table dispatcher.
+    fn handler_code() -> Vec<u8> {
+        let mut code = Vec::new();
+        // Eight short `jmp rax` (`FF E0`) stubs, five bytes apart.
+        for _ in 0..8 {
+            code.extend_from_slice(&[0x90, 0xFF, 0xE0, 0x90, 0x90]);
+        }
+        // `jmp qword ptr [rax*8 + 0x402000]`: FF 24 C5 00 20 40 00.
+        code.extend_from_slice(&[0xFF, 0x24, 0xC5, 0x00, 0x20, 0x40, 0x00]);
+        code.resize(0x200, 0x90);
+        code
+    }
+
+    fn build(format: &str, entry: u64, sections: Vec<SectionInfo>, data: Vec<u8>) -> LoadedBinary {
+        let mut builder = LoadedBinaryBuilder::new("vm-test".to_string(), DataBuffer::Heap(data))
+            .format(format)
+            .arch_spec("x86:LE:64:default")
+            .entry_point(entry)
+            .add_function(function(0x2010));
+        for section in sections {
+            builder = builder.add_section(section);
+        }
+        builder.build().expect("build")
+    }
+
+    #[test]
+    fn plain_binary_has_no_vm_protection() {
+        let report = detect_vm_protection(&build(
+            "PE64",
+            0x1010,
+            vec![section(".text", 0x1000, 0, 0x2000, true)],
+            vec![0x90; 0x2000],
+        ));
+        assert_eq!(report.verdict, VmRecognitionVerdict::NotProtected);
+        assert!(report.signals.is_empty());
+        assert!(report.virtualized_ranges.is_empty());
+        assert!(!report.verdict_is_protected());
+    }
+
+    #[test]
+    fn vmp_section_records_family_handlers_entry_and_functions() {
+        let mut data = vec![0u8; 0x3000];
+        data[0x1000..0x1200].copy_from_slice(&handler_code());
+        let binary = build(
+            "PE64",
+            0x2010,
+            vec![
+                section(".text", 0x1000, 0, 0x1000, true),
+                section(".vmp0", 0x2000, 0x1000, 0x2000, true),
+            ],
+            data,
+        );
+        let report = detect_vm_protection(&binary);
+        assert_eq!(report.verdict, VmRecognitionVerdict::Protected);
+        assert_eq!(report.family, Some(VmFamily::VmProtect));
+        assert_eq!(report.virtualized_entry_point, Some(0x2010));
+        assert_eq!(report.virtualized_functions, vec![0x2010]);
+        assert!(report.is_virtualized(0x2010));
+        assert!(!report.is_virtualized(0x1500));
+
+        let kinds: Vec<_> = report.signals.iter().map(|s| s.kind).collect();
+        assert!(
+            kinds.contains(&VmSignalKind::ProtectorSectionName),
+            "{kinds:?}"
+        );
+        assert!(kinds.contains(&VmSignalKind::EntryInVirtualizedRange));
+        assert!(kinds.contains(&VmSignalKind::HandlerDispatchPattern));
+        assert!(kinds.contains(&VmSignalKind::HandlerTableDispatch));
+        assert_eq!(report.virtualized_ranges.len(), 1);
+        let range = &report.virtualized_ranges[0];
+        assert_eq!(range.section, ".vmp0");
+        assert_eq!(range.family, VmFamily::VmProtect);
+        assert_eq!((range.start, range.end), (0x2000, 0x4000));
+        assert!(
+            report
+                .handler_patterns
+                .iter()
+                .any(|site| site.kind == HandlerSiteKind::TableDispatch)
+        );
+        assert_eq!(detect_vm_protection(&binary), report, "deterministic");
+    }
+
+    #[test]
+    fn function_inside_virtualized_range_is_marked() {
+        let mut data = vec![0u8; 0x2000];
+        data[0..0x200].copy_from_slice(&handler_code());
+        let binary = build(
+            "PE64",
+            0x2010,
+            vec![section("Themida", 0x2000, 0, 0x1000, true)],
+            data,
+        );
+        let report = detect_vm_protection(&binary);
+        assert_eq!(report.verdict, VmRecognitionVerdict::Protected);
+        assert_eq!(report.family, Some(VmFamily::Themida));
+        assert_eq!(report.virtualized_functions, vec![0x2010]);
+        assert!(report.is_virtualized(0x2010));
+        assert!(report.is_virtualized(0x2500));
+    }
+
+    #[test]
+    fn strong_handler_cluster_without_section_name_is_only_suspected() {
+        let mut data = vec![0u8; 0x2000];
+        data[..0x200].copy_from_slice(&handler_code());
+        let binary = build(
+            "PE64",
+            0x1010,
+            vec![section(".text", 0x1000, 0, 0x1000, true)],
+            data,
+        );
+        let report = detect_vm_protection(&binary);
+        assert_eq!(report.verdict, VmRecognitionVerdict::Suspected);
+        assert!(report.family.is_none());
+        assert!(report.virtualized_ranges.is_empty());
+        assert!(
+            report
+                .signals
+                .iter()
+                .any(|signal| signal.kind == VmSignalKind::HandlerDispatchPattern)
+        );
+        assert!(
+            report
+                .signals
+                .iter()
+                .any(|signal| signal.kind == VmSignalKind::HandlerTableDispatch)
+        );
+    }
+
+    #[test]
+    fn winlicense_section_is_recognized() {
+        let binary = build(
+            "PE64",
+            0x1010,
+            vec![section(".winlicen", 0x1000, 0, 0x1000, true)],
+            vec![0x90; 0x1000],
+        );
+        let report = detect_vm_protection(&binary);
+        assert_eq!(report.verdict, VmRecognitionVerdict::Protected);
+        assert_eq!(report.family, Some(VmFamily::WinLicense));
+        assert_eq!(report.signals[0].kind, VmSignalKind::ProtectorSectionName);
+    }
+
+    #[test]
+    fn non_x86_binaries_do_not_get_handler_pattern_signals() {
+        let mut data = vec![0u8; 0x1000];
+        data[..0x200].copy_from_slice(&handler_code());
+        let binary = LoadedBinaryBuilder::new("arm".to_string(), DataBuffer::Heap(data))
+            .format("PE64")
+            .arch_spec("AARCH64:LE:64:v8A")
+            .entry_point(0x1010)
+            .add_section(section(".vmp0", 0x1000, 0, 0x1000, true))
+            .build()
+            .expect("build");
+        let report = detect_vm_protection(&binary);
+        assert_eq!(report.verdict, VmRecognitionVerdict::Protected);
+        assert!(report.handler_patterns.is_empty());
+        assert!(!report.signals.iter().any(|signal| matches!(
+            signal.kind,
+            VmSignalKind::HandlerDispatchPattern | VmSignalKind::HandlerTableDispatch
+        )));
+    }
+
+    fn spread_handler_code(len: usize) -> Vec<u8> {
+        let mut code = vec![0u8; len];
+        // One indexed jump-table dispatcher plus 300 indirect jumps spread
+        // across the section (density below the dense-cluster rule).
+        code[0x40..0x47].copy_from_slice(&[0xFF, 0x24, 0xC5, 0x00, 0x00, 0x40, 0x00]);
+        for index in 0..300usize {
+            let at = 0x100 + index * 0x80;
+            code[at] = 0xFF;
+            code[at + 1] = 0xE0;
+        }
+        code
+    }
+
+    #[test]
+    fn large_spread_cluster_in_randomized_section_is_suspected() {
+        let data = spread_handler_code(0x10000);
+        let binary = build(
+            "PE64",
+            0x1000,
+            vec![section(".a6)", 0x140006000, 0, 0x10000, true)],
+            data,
+        );
+        let report = detect_vm_protection(&binary);
+        assert_eq!(report.verdict, VmRecognitionVerdict::Suspected);
+        assert!(report.family.is_none());
+        let kinds: Vec<_> = report.signals.iter().map(|signal| signal.kind).collect();
+        assert!(
+            kinds.contains(&VmSignalKind::HandlerDispatchPattern),
+            "{kinds:?}"
+        );
+        assert!(
+            kinds.contains(&VmSignalKind::HandlerTableDispatch),
+            "{kinds:?}"
+        );
+        assert_eq!(report.handler_patterns.len(), MAX_REPORTED_HANDLER_SITES);
+        assert!(
+            report
+                .handler_patterns
+                .iter()
+                .any(|site| site.kind == HandlerSiteKind::TableDispatch),
+            "table-dispatch site must survive the report cap"
+        );
+    }
+
+    #[test]
+    fn large_spread_cluster_in_standard_text_section_is_not_suspected() {
+        let data = spread_handler_code(0x10000);
+        let binary = build(
+            "PE64",
+            0x1000,
+            vec![section(".text", 0x140006000, 0, 0x10000, true)],
+            data,
+        );
+        let report = detect_vm_protection(&binary);
+        assert_eq!(report.verdict, VmRecognitionVerdict::NotProtected);
+        assert!(report.signals.is_empty());
+    }
+}

@@ -1,0 +1,204 @@
+use fission_decompiler::vm::{
+    VmDevirtConfig, VmRegisterLayout, analyze_register_vm_handlers, analyze_vm_handlers,
+    decode_register_vm_bytecode, discover_handler_layout, extract_opcode_fetch, extract_vm_entry,
+    lower_lifted_cfg_to_pcode, trace_register_vm_cfg,
+};
+use fission_loader::loader::LoadedBinary;
+
+fn parse_entry_arg(arg: &str) -> Option<u64> {
+    let hex = arg.strip_prefix("0x").or_else(|| arg.strip_prefix("0X"))?;
+    u64::from_str_radix(hex, 16).ok()
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    while i < args.len() {
+        let path = &args[i];
+        let entry_arg = args.get(i + 1).and_then(|s| parse_entry_arg(s));
+        i += if entry_arg.is_some() { 2 } else { 1 };
+        println!("=== {path}");
+        let binary = match LoadedBinary::from_file(&path) {
+            Ok(binary) => binary,
+            Err(error) => {
+                println!("  load error: {error}");
+                continue;
+            }
+        };
+        let Some(report) = binary.vm_protection.as_ref() else {
+            println!("  vm_protection: none");
+            continue;
+        };
+        println!(
+            "  vm_protection: verdict={:?} family={:?} signals={:?} ranges={} functions={} patterns={}",
+            report.verdict,
+            report.family,
+            report.signals.iter().map(|s| s.kind).collect::<Vec<_>>(),
+            report.virtualized_ranges.len(),
+            report.virtualized_functions.len(),
+            report.handler_patterns.len(),
+        );
+        let config = VmDevirtConfig::default();
+        match discover_handler_layout(&binary, &config) {
+            Ok(Some(layout)) => {
+                println!(
+                    "  layout: site={:#x} table={:#x} entries={}",
+                    layout.dispatcher_site,
+                    layout.handler_table,
+                    layout.handler_entries.len()
+                );
+                let regs = VmRegisterLayout::default();
+                match analyze_register_vm_handlers(&binary, &layout, &regs, 24) {
+                    Ok(reg_analysis) => {
+                        println!(
+                            "  reg_analysis: unique={} classified={} unresolved={} shared_tails={:?}",
+                            reg_analysis.unique_handlers.len(),
+                            reg_analysis.classified_count,
+                            reg_analysis.unresolved_count,
+                            reg_analysis
+                                .shared_tails
+                                .iter()
+                                .map(|a| format!("{a:#x}"))
+                                .collect::<Vec<_>>(),
+                        );
+                        for h in &reg_analysis.unique_handlers {
+                            if let Some(op) = h.op {
+                                println!(
+                                    "    {:#x}: {:?} (blocks={}, ops={}, tail={})",
+                                    h.entry,
+                                    op,
+                                    h.blocks_traced,
+                                    h.ops_inspected,
+                                    h.hit_dispatch_tail
+                                );
+                            } else {
+                                println!(
+                                    "    {:#x}: UNRESOLVED (blocks={}, ops={}, tail={}) {}",
+                                    h.entry,
+                                    h.blocks_traced,
+                                    h.ops_inspected,
+                                    h.hit_dispatch_tail,
+                                    h.reason.as_deref().unwrap_or("")
+                                );
+                            }
+                        }
+                        match extract_opcode_fetch(&binary, &reg_analysis) {
+                            Ok(fetch) => {
+                                println!(
+                                    "  opcode_fetch: tail={:#x} byte_offset={} vip_step={} key_width={} uses_key={}",
+                                    fetch.entry,
+                                    fetch.byte_offset,
+                                    fetch.vip_step,
+                                    fetch.key_write_width,
+                                    fetch.opcode_expr.uses_key()
+                                );
+                                if let Some(entry_va) = entry_arg {
+                                    match extract_vm_entry(&binary, &reg_analysis, entry_va) {
+                                        Ok(entry_state) => {
+                                            println!(
+                                                "  vm_entry: stub={:#x} vip={:#x} key={:#x} table={:?} tail={:?}",
+                                                entry_state.entry_stub,
+                                                entry_state.vip_start,
+                                                entry_state.key_start,
+                                                entry_state.table_base.map(|v| format!("{v:#x}")),
+                                                entry_state.fetch_tail.map(|v| format!("{v:#x}")),
+                                            );
+                                            let stream = decode_register_vm_bytecode(
+                                                &binary,
+                                                &reg_analysis,
+                                                &fetch,
+                                                &entry_state,
+                                                1024,
+                                            );
+                                            let aligned_reg = stream
+                                                .instructions
+                                                .iter()
+                                                .filter(|ins| {
+                                                    matches!(
+                                                        ins.op,
+                                                        fission_decompiler::vm::VmRegisterHandlerOp::LoadReg { width: 8, .. }
+                                                            | fission_decompiler::vm::VmRegisterHandlerOp::StoreReg { width: 8, .. }
+                                                    )
+                                                })
+                                                .collect::<Vec<_>>();
+                                            let aligned_ok = aligned_reg
+                                                .iter()
+                                                .filter(|ins| {
+                                                    ins.operand.is_some_and(|v| v % 8 == 0)
+                                                })
+                                                .count();
+                                            println!(
+                                                "  bytecode: decoded={} stop={} reg8_aligned={}/{}",
+                                                stream.instructions.len(),
+                                                stream.stop_reason,
+                                                aligned_ok,
+                                                aligned_reg.len(),
+                                            );
+                                            for ins in &stream.instructions {
+                                                println!(
+                                                    "    {:#x}: op={:#04x} ({:?}) operand={:?} key={:#x}->{:#x}",
+                                                    ins.address,
+                                                    ins.opcode,
+                                                    ins.op,
+                                                    ins.operand.map(|v| format!("{v:#x}")),
+                                                    ins.key_before,
+                                                    ins.key_after
+                                                );
+                                            }
+                                            let cfg = trace_register_vm_cfg(
+                                                &binary,
+                                                &reg_analysis,
+                                                &fetch,
+                                                &entry_state,
+                                                32,
+                                                256,
+                                            );
+                                            println!("  cfg: blocks={}", cfg.blocks.len());
+                                            for b in &cfg.blocks {
+                                                println!(
+                                                    "    block {:#x} (key={:#x}, ins={}, vsp_delta={}, writes={}, calls={}): {:?} -> {:?}",
+                                                    b.start_vip,
+                                                    b.key_start,
+                                                    b.instruction_count,
+                                                    b.vsp_delta,
+                                                    b.mem_writes.len(),
+                                                    b.calls.len(),
+                                                    b.terminator,
+                                                    b.successors
+                                                        .iter()
+                                                        .map(|s| format!("{s:#x}"))
+                                                        .collect::<Vec<_>>()
+                                                );
+                                            }
+                                            match lower_lifted_cfg_to_pcode(&cfg) {
+                                                Ok(pcode) => println!(
+                                                    "  lifted_pcode: valid blocks={}",
+                                                    pcode.blocks.len()
+                                                ),
+                                                Err(e) => println!("  lifted_pcode error: {e}"),
+                                            }
+                                        }
+                                        Err(error) => println!("  vm_entry error: {error}"),
+                                    }
+                                }
+                            }
+                            Err(error) => println!("  opcode_fetch error: {error}"),
+                        }
+                    }
+                    Err(error) => println!("  reg_analysis error: {error}"),
+                }
+            }
+            Ok(None) => println!("  layout: no table-dispatch site"),
+            Err(error) => println!("  layout error: {error}"),
+        }
+        match analyze_vm_handlers(&binary, &config) {
+            Ok(Some(analysis)) => println!(
+                "  analysis: handlers={} limitations={:?}",
+                analysis.handlers.len(),
+                analysis.limitations
+            ),
+            Ok(None) => println!("  analysis: none"),
+            Err(error) => println!("  analysis error: {error}"),
+        }
+    }
+}

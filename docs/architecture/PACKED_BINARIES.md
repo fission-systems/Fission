@@ -147,3 +147,88 @@ dump the image and analyse that dump as a derived image.
 Anti-emulation and anti-debug packers (VMProtect, Themida), virtualised
 code, and stolen-OEP byte recovery. These are reported as `suspected` with
 the packer family and are not unpacked.
+
+## 4. VM protection recognition (implemented)
+
+`packers::detect_vm_protection` runs statically on every load and is stored on
+`LoadedBinary::vm_protection`. It never executes or transforms code.
+
+Signals:
+
+| signal | proves |
+|---|---|
+| `protector_section_name` | a section named `VMP0`/`VMP1` (VMProtect), `.themida` (Themida) or `.winlicen`/`.winlice` (WinLicense) |
+| `handler_dispatch_pattern` | at least 6 `FF /4` indirect-jump sites in an x86 executable section with a dense handler-stub cluster (>= 8 sites/KiB within 4 KiB), or a large-spread cluster (>= 256 sites across a >= 64 KiB non-standard-named section) |
+| `handler_table_dispatch` | an indexed jump-table dispatch (`FF /4` with SIB index and scale 8); in an unrecognized section it needs one of the handler clusters above |
+| `entry_in_virtualized_range` | the image entry point lies in a recognized protector section |
+
+Verdict: a recognized protector section name makes the image `protected` with
+that family. A handler cluster plus a table dispatcher in an unrecognized PE
+executable section is only `suspected` and has no family. The large-spread
+rule is gated on a non-standard section name so ordinary `.text` switch tables
+stay undetected. Anything else is `not_protected`.
+
+## 5. VM handler semantic extraction / devirtualization (research slice)
+
+`crates/fission-decompiler/src/vm/` is a bounded research track built on the
+§4 recognition fact (with no CLI surface yet).
+
+Modules:
+
+- `mod.rs`: `discover_handler_layout` (absolute SIB `FF 24 C5 disp32` and
+  register-base fallback) and `analyze_vm_handlers` (straight-line
+  context-struct stack-VM prototype).
+- `table.rs`: register-base `[base + index*8]` handler-table discovery with
+  static base-register tracing and symbolic calc-jmp transform evaluation
+  (byte-swap, rotate, subtract/add, relocation-delta register evaluated as 0).
+- `symbolic.rs`: symbolic p-code effect extraction for the context-struct
+  prototype (fixes `IntNegate` vs `Int2Comp`).
+- `lower.rs`: bytecode CFG decoding, p-code lowering, and `render_vm_nir` for
+  the context-struct prototype.
+- `reg_handler.rs`: register-mapped stack-VM handler analysis
+  (`analyze_register_vm_handlers`). Traces direct-jump chains, discovers shared
+  dispatch tails structurally by in-degree (`>= 3`), tracks partial registers
+  and native-stack forwarding (`push`/`pop`/`pushfq`), preserves overlapping
+  VSP-slot `not` writes, separates `Call`/`Jump`/`LoadFlags` (requiring >= 6
+  flag registers written from `[VSP]` for `popfq`), and extracts
+  `VmJumpSemantics` (`vip_base`, `target_width`, `resets_key_to_vip`) and
+  `VmOperandTransform`.
+- `bytecode.rs`: pure `VmExpr` transform compiler, `extract_opcode_fetch`
+  (forward `+1` and backward `-1` VIP streams, exact `CF` tracking for
+  `rol`/`ror`), `extract_vm_entry` (concrete entry-stub evaluator with
+  RIP-relative memory reads), and `decode_register_vm_bytecode`.
+- `lift.rs`: byte-addressed symbolic VM stack/scratchpad lifter
+  (`trace_register_vm_cfg`, `lower_lifted_cfg_to_pcode`) with partial-slot
+  preservation, half-width slot composition, branchless stack-select recovery
+  (`Select` distribution across constant ops), and validated `PcodeFunction`
+  lowering.
+
+### Real-sample baseline (local, not committed)
+
+Public test binaries from VMProtect 2/3.7.2/3.12 builds, a Themida-packed
+Slickshoes sample, and an Oreans CodeVirtualizer sample were inspected outside
+the repository and never executed natively:
+
+- `discover_handler_layout` resolves all four VMProtect 2 samples (not-packed,
+  just-virtualization, ultra, ultra-10-vms) to 256 handler entries.
+- `analyze_register_vm_handlers` classifies:
+  - `not-packed/vmptest1.vmp.exe`: **63 / 63** (`unresolved=0`)
+  - `packed/just-virtualization`: **72 / 77** (`unresolved=5`)
+  - `packed/ultra`: **72 / 77** (`unresolved=5`)
+  - `packed/ultra-10-vms`: **72 / 86** (`unresolved=14`, 8 unmapped packed `.text` jumps)
+- `extract_opcode_fetch` succeeds on all four VMProtect 2 samples (forward on
+  `not-packed` / `just-virtualization`, backward on `ultra` / `ultra-10-vms`).
+- On `not-packed/vmptest1.vmp.exe` entry `0x140001000`, `extract_vm_entry`
+  resolves `vip=0x140007c17, key=0x140007c17, table=0x140004759,
+  tail=0x140007a74`, and `trace_register_vm_cfg` recovers a **closed 3-block
+  CFG (280 virtual instructions total)**:
+  - `0x140007c17` (95 ins, 65/65 `LoadReg8`/`StoreReg8` 8-byte aligned):
+    `CondBranch` on `(Flags & 0x40) >> 3` -> `[0x140007cdf, 0x140007d6b]`
+  - `0x140007cdf` (70 ins, key reset to `0x140007cdf`): `Exit`
+  - `0x140007d6b` (115 ins, key reset to `0x140007d6b`): `Exit`
+  `lower_lifted_cfg_to_pcode` emits a validated 3-block `PcodeFunction`.
+
+Limits: cross-block VM stack propagation and real condition-expression p-code
+lowering remain future work; `CondBranch` lowering currently uses a symbolic
+temp placeholder. VMProtect 3.7.2/3.12 and Themida still end in typed
+dispatch/table errors.

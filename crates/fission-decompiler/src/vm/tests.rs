@@ -1,0 +1,1829 @@
+use super::*;
+use crate::PcodeOpcode;
+use fission_core::architecture::ArchitectureDescriptor;
+use fission_loader::loader::packers::detect_vm_protection;
+use fission_loader::loader::{DataBuffer, FunctionInfo, LoadedBinaryBuilder, SectionInfo};
+
+const DISPATCHER: u64 = 0x1000;
+const HANDLER_BASE: u64 = 0x1100;
+const HANDLER_STRIDE: u64 = 0x80;
+const TABLE_VA: u64 = 0x2000;
+const BYTECODE_VA: u64 = 0x2100;
+const CALLEE_VA: u64 = 0x3400;
+
+const PUSH_IMM: u8 = 0;
+const PUSH_VREG: u8 = 1;
+const POP_VREG: u8 = 2;
+const ADD: u8 = 3;
+const SUB: u8 = 4;
+const XOR: u8 = 5;
+const LOAD64: u8 = 6;
+const STORE64: u8 = 7;
+const RETURN: u8 = 8;
+const JUMP_REL: u8 = 9;
+const JUMP_IF_ZERO_REL: u8 = 10;
+const CALL_REL: u8 = 11;
+const OPERAND_WIDTH: u8 = 8;
+
+fn section(
+    name: &str,
+    va: u64,
+    off: u64,
+    size: u64,
+    executable: bool,
+    writable: bool,
+) -> SectionInfo {
+    SectionInfo {
+        name: name.to_string(),
+        virtual_address: va,
+        virtual_size: size,
+        file_offset: off,
+        file_size: size,
+        is_executable: executable,
+        is_readable: true,
+        is_writable: writable,
+    }
+}
+
+fn function(name: &str, address: u64, size: u64, source_section: &str) -> FunctionInfo {
+    FunctionInfo {
+        name: name.to_string(),
+        address,
+        size,
+        is_export: false,
+        is_import: false,
+        origin: Some("test".to_string()),
+        kind: Some("code".to_string()),
+        source_section: Some(source_section.to_string()),
+        external_library: None,
+        is_thunk_like: false,
+        thunk_target: None,
+    }
+}
+
+/// Minimal x86-64 encoder for the synthetic handler stubs. It keeps the
+/// fixture independent of one hardcoded context register/offset layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reg(u8);
+
+const RAX: Reg = Reg(0);
+const RCX: Reg = Reg(1);
+const RDX: Reg = Reg(2);
+const R8: Reg = Reg(8);
+
+fn parse_register(name: &str) -> Reg {
+    match name.trim().to_ascii_uppercase().as_str() {
+        "RAX" => Reg(0),
+        "RCX" => Reg(1),
+        "RDX" => Reg(2),
+        "RBX" => Reg(3),
+        "RSP" => Reg(4),
+        "RBP" => Reg(5),
+        "RSI" => Reg(6),
+        "RDI" => Reg(7),
+        "R8" => Reg(8),
+        "R9" => Reg(9),
+        "R10" => Reg(10),
+        "R11" => Reg(11),
+        "R12" => Reg(12),
+        "R13" => Reg(13),
+        "R14" => Reg(14),
+        "R15" => Reg(15),
+        other => panic!("unsupported synthetic VM register {other}"),
+    }
+}
+
+struct Asm {
+    code: Vec<u8>,
+}
+
+impl Asm {
+    fn new() -> Self {
+        Self { code: Vec::new() }
+    }
+
+    fn emit_rex(&mut self, w: bool, r: bool, x: bool, b: bool) {
+        let rex = 0x40 | ((w as u8) << 3) | ((r as u8) << 2) | ((x as u8) << 1) | (b as u8);
+        if rex != 0x40 {
+            self.code.push(rex);
+        }
+    }
+
+    fn rr(&mut self, opcode: &[u8], reg_field: Reg, w: bool, rm: Reg) {
+        self.emit_rex(w, reg_field.0 >= 8, false, rm.0 >= 8);
+        self.code.extend_from_slice(opcode);
+        self.code.push(0xC0 | ((reg_field.0 & 7) << 3) | (rm.0 & 7));
+    }
+
+    fn mem(&mut self, opcode: &[u8], reg_field: Reg, w: bool, base: Reg, disp: i32) {
+        let base_low = base.0 & 7;
+        let needs_sib = base_low == 4;
+        let rm = if needs_sib { 4 } else { base_low };
+        let (mod_bits, disp_bytes) = if disp == 0 && base_low != 5 {
+            (0u8, Vec::new())
+        } else if (-128..=127).contains(&disp) {
+            (1u8, vec![disp as i8 as u8])
+        } else {
+            (2u8, disp.to_le_bytes().to_vec())
+        };
+        self.emit_rex(w, reg_field.0 >= 8, false, base.0 >= 8);
+        self.code.extend_from_slice(opcode);
+        self.code
+            .push((mod_bits << 6) | ((reg_field.0 & 7) << 3) | rm);
+        if needs_sib {
+            self.code.push(0x24);
+        }
+        self.code.extend_from_slice(&disp_bytes);
+    }
+
+    fn alu_imm8(&mut self, digit: u8, reg: Reg, imm: i8) {
+        self.emit_rex(true, false, false, reg.0 >= 8);
+        self.code.push(0x83);
+        self.code.push(0xC0 | (digit << 3) | (reg.0 & 7));
+        self.code.push(imm as u8);
+    }
+
+    fn add_rr(&mut self, dst: Reg, src: Reg) {
+        self.rr(&[0x03], dst, true, src);
+    }
+
+    fn test_rr(&mut self, reg: Reg) {
+        self.rr(&[0x85], reg, true, reg);
+    }
+
+    fn imul_rr(&mut self, dst: Reg, src: Reg) {
+        self.rr(&[0x0F, 0xAF], dst, true, src);
+    }
+
+    fn load_ctx(&mut self, dst: Reg, base: Reg, offset: u64) {
+        self.mem(&[0x8B], dst, true, base, offset as i32);
+    }
+
+    fn store_ctx(&mut self, base: Reg, offset: u64, src: Reg) {
+        self.mem(&[0x89], src, true, base, offset as i32);
+    }
+
+    fn load_mem(&mut self, dst: Reg, base: Reg, disp: i32) {
+        self.mem(&[0x8B], dst, true, base, disp);
+    }
+
+    fn store_mem(&mut self, base: Reg, disp: i32, src: Reg) {
+        self.mem(&[0x89], src, true, base, disp);
+    }
+
+    fn alu_mem(&mut self, opcode: u8, dst: Reg, base: Reg, disp: i32) {
+        self.mem(&[opcode], dst, true, base, disp);
+    }
+
+    fn add_imm8(&mut self, reg: Reg, imm: i8) {
+        self.alu_imm8(0, reg, imm);
+    }
+
+    fn sub_imm8(&mut self, reg: Reg, imm: i8) {
+        self.alu_imm8(5, reg, imm);
+    }
+
+    fn sete_al(&mut self) {
+        self.rr(&[0x0F, 0x94], Reg(0), false, Reg(0));
+    }
+
+    fn movzx_eax_al(&mut self) {
+        self.rr(&[0x0F, 0xB6], RAX, false, Reg(0));
+    }
+
+    fn call_reg(&mut self, reg: Reg) {
+        self.rr(&[0xFF], Reg(2), false, reg);
+    }
+
+    fn ret(&mut self) {
+        self.code.push(0xC3);
+    }
+}
+
+fn handler_body(index: u8, layout: &VmContextLayout, operand_width: u8) -> Vec<u8> {
+    let base = parse_register(&layout.ctx_register);
+    let vsp = layout.vsp_offset;
+    let vip = layout.vip_offset;
+    let vreg = layout.vreg_offset;
+    let width = operand_width as i8;
+    let mut a = Asm::new();
+    match index {
+        // Push an 8-byte bytecode operand: [vsp-=8] = *(u64*)vip; vip += 8.
+        PUSH_IMM => {
+            a.load_ctx(RCX, base, vsp);
+            a.sub_imm8(RCX, 8);
+            a.store_ctx(base, vsp, RCX);
+            a.load_ctx(RDX, base, vip);
+            a.load_mem(RAX, RDX, 0);
+            a.add_imm8(RDX, 8);
+            a.store_ctx(base, vip, RDX);
+            a.store_mem(RCX, 0, RAX);
+        }
+        // Push the VM scratch virtual register.
+        PUSH_VREG => {
+            a.load_ctx(RCX, base, vsp);
+            a.sub_imm8(RCX, 8);
+            a.store_ctx(base, vsp, RCX);
+            a.load_ctx(RAX, base, vreg);
+            a.store_mem(RCX, 0, RAX);
+        }
+        // Pop the VM scratch virtual register.
+        POP_VREG => {
+            a.load_ctx(RCX, base, vsp);
+            a.load_mem(RAX, RCX, 0);
+            a.store_ctx(base, vreg, RAX);
+            a.add_imm8(RCX, 8);
+            a.store_ctx(base, vsp, RCX);
+        }
+        // Binary stack operations: pop two values, push the result.
+        ADD | SUB | XOR => {
+            a.load_ctx(RCX, base, vsp);
+            a.load_mem(RAX, RCX, 0);
+            let opcode = match index {
+                ADD => 0x03,
+                SUB => 0x2B,
+                XOR => 0x33,
+                _ => unreachable!(),
+            };
+            a.alu_mem(opcode, RAX, RCX, 8);
+            a.add_imm8(RCX, 8);
+            a.store_ctx(base, vsp, RCX);
+            a.store_mem(RCX, 0, RAX);
+        }
+        // Load64: replace the top-of-stack address with the value it points to.
+        LOAD64 => {
+            a.load_ctx(RCX, base, vsp);
+            a.load_mem(RAX, RCX, 0);
+            a.load_mem(RAX, RAX, 0);
+            a.store_mem(RCX, 0, RAX);
+        }
+        // Store64: pop value then address and store.
+        STORE64 => {
+            a.load_ctx(RCX, base, vsp);
+            a.load_mem(RAX, RCX, 0);
+            a.load_mem(RDX, RCX, 8);
+            a.store_mem(RDX, 0, RAX);
+            a.add_imm8(RCX, 0x10);
+            a.store_ctx(base, vsp, RCX);
+        }
+        // Return: pop the VM stack top into RAX and `ret`.
+        RETURN => {
+            a.load_ctx(RCX, base, vsp);
+            a.load_mem(RAX, RCX, 0);
+            a.add_imm8(RCX, 8);
+            a.store_ctx(base, vsp, RCX);
+            a.ret();
+        }
+        // Unconditional relative jump: vip = (vip + width) + *(width*)vip.
+        JUMP_REL => {
+            a.load_ctx(RCX, base, vip);
+            a.load_mem(RDX, RCX, 0);
+            a.add_imm8(RCX, width);
+            a.add_rr(RCX, RDX);
+            a.store_ctx(base, vip, RCX);
+        }
+        // Branchless conditional jump: pop cond, then
+        // vip = (vip + width) + is_zero(cond) * *(width*)vip.
+        JUMP_IF_ZERO_REL => {
+            a.load_ctx(RCX, base, vsp);
+            a.load_mem(R8, RCX, 0);
+            a.add_imm8(RCX, 8);
+            a.store_ctx(base, vsp, RCX);
+            a.load_ctx(RCX, base, vip);
+            a.load_mem(RDX, RCX, 0);
+            a.test_rr(R8);
+            a.sete_al();
+            a.movzx_eax_al();
+            a.add_imm8(RCX, width);
+            a.imul_rr(RAX, RDX);
+            a.add_rr(RCX, RAX);
+            a.store_ctx(base, vip, RCX);
+        }
+        // Relative guest call: vip advances past the operand and the handler
+        // calls (vip + width) + *(width*)vip, then resumes dispatch.
+        CALL_REL => {
+            a.load_ctx(RCX, base, vip);
+            a.load_mem(RDX, RCX, 0);
+            a.add_imm8(RCX, width);
+            a.store_ctx(base, vip, RCX);
+            a.add_rr(RDX, RCX);
+            a.call_reg(RDX);
+        }
+        other => panic!("unknown synthetic handler kind {other}"),
+    }
+    a.code
+}
+
+fn handler_code(
+    kind: u8,
+    address: u64,
+    layout: &VmContextLayout,
+    operand_width: u8,
+    override_code: Option<&[u8]>,
+) -> Vec<u8> {
+    let mut code = match override_code {
+        Some(replacement) => replacement.to_vec(),
+        None => handler_body(kind, layout, operand_width),
+    };
+    if override_code.is_none() && kind != RETURN {
+        let next = address + code.len() as u64 + 5;
+        let rel = (DISPATCHER as i64 - next as i64) as i32;
+        code.push(0xE9);
+        code.extend_from_slice(&rel.to_le_bytes());
+    }
+    assert!(
+        code.len() <= HANDLER_STRIDE as usize,
+        "handler kind {kind} is {} bytes, larger than stride {HANDLER_STRIDE}",
+        code.len()
+    );
+    code
+}
+
+fn dispatcher_code() -> Vec<u8> {
+    // mov rbp,rdi; loop: mov rsi,[rbp+8]; movzx eax,byte [rsi]; inc rsi;
+    // mov [rbp+8],rsi; jmp qword ptr [rax*8 + TABLE_VA]
+    let mut code = vec![
+        0x48, 0x89, 0xFD, // mov rbp, rdi
+        0x48, 0x8B, 0x75, 0x08, // mov rsi, [rbp+8]
+        0x0F, 0xB6, 0x06, // movzx eax, byte [rsi]
+        0x48, 0xFF, 0xC6, // inc rsi
+        0x48, 0x89, 0x75, 0x08, // mov [rbp+8], rsi
+        0xFF, 0x24, 0xC5, // jmp qword [rax*8 + disp32]
+    ];
+    code.extend_from_slice(&(TABLE_VA as u32).to_le_bytes());
+    code
+}
+
+fn identity_opcode_map() -> Vec<u8> {
+    (0..=CALL_REL).collect()
+}
+
+fn opcode_for(map: &[u8], kind: u8) -> u8 {
+    map.iter()
+        .position(|candidate| *candidate == kind)
+        .expect("handler kind present in opcode map") as u8
+}
+
+fn synthetic_vm(bytecode: &[u8]) -> LoadedBinary {
+    synthetic_vm_with_spec(
+        bytecode,
+        &VmContextLayout::default(),
+        &identity_opcode_map(),
+        OPERAND_WIDTH,
+        None,
+    )
+}
+
+fn synthetic_vm_with_override(
+    bytecode: &[u8],
+    override_slot: u8,
+    replacement: Vec<u8>,
+) -> LoadedBinary {
+    synthetic_vm_with_spec(
+        bytecode,
+        &VmContextLayout::default(),
+        &identity_opcode_map(),
+        OPERAND_WIDTH,
+        Some((override_slot, replacement)),
+    )
+}
+
+fn synthetic_vm_with_spec(
+    bytecode: &[u8],
+    layout: &VmContextLayout,
+    opcode_to_kind: &[u8],
+    operand_width: u8,
+    handler_override: Option<(u8, Vec<u8>)>,
+) -> LoadedBinary {
+    let mut data = vec![0u8; 0x3000];
+    let dispatch = dispatcher_code();
+    data[..dispatch.len()].copy_from_slice(&dispatch);
+    let mut functions = vec![function(
+        "vm_dispatch",
+        DISPATCHER,
+        dispatch.len() as u64,
+        ".vmp0",
+    )];
+    for (slot, kind) in opcode_to_kind.iter().copied().enumerate() {
+        let slot = slot as u8;
+        let address = HANDLER_BASE + u64::from(slot) * HANDLER_STRIDE;
+        let override_code = match handler_override.as_ref() {
+            Some((overridden, replacement)) if *overridden == slot => Some(replacement.as_slice()),
+            _ => None,
+        };
+        let code = handler_code(kind, address, layout, operand_width, override_code);
+        let at = (address - DISPATCHER) as usize;
+        data[at..at + code.len()].copy_from_slice(&code);
+        functions.push(function(
+            &format!("vm_handler_{slot}"),
+            address,
+            code.len() as u64,
+            ".vmp0",
+        ));
+        let table_at = 0x1000 + usize::from(slot) * 8;
+        data[table_at..table_at + 8].copy_from_slice(&address.to_le_bytes());
+    }
+    // A tiny native callee used by the CallRel tests.
+    data[0x2400] = 0xC3;
+    functions.push(function("vm_callee", CALLEE_VA, 1, ".text"));
+    assert!(bytecode.len() <= 0x0F00);
+    data[0x1100..0x1100 + bytecode.len()].copy_from_slice(bytecode);
+
+    let architecture = ArchitectureDescriptor {
+        processor: "x86".to_string(),
+        endian: "little".to_string(),
+        bitness: 64,
+        variant: "default".to_string(),
+        abi: None,
+        raw_machine: "x86-64".to_string(),
+    };
+    let mut binary = LoadedBinaryBuilder::new("synthetic-vm".to_string(), DataBuffer::Heap(data))
+        .format("PE64")
+        .is_64bit(true)
+        .image_base(0x1000)
+        .entry_point(DISPATCHER)
+        .architecture(architecture)
+        .arch_spec("x86:LE:64:default")
+        .add_sections([
+            section(".vmp0", 0x1000, 0, 0x1000, true, false),
+            section(".vmpdata", 0x2000, 0x1000, 0x1000, false, true),
+            section(".text", 0x3000, 0x2000, 0x1000, true, false),
+        ])
+        .add_functions(functions)
+        .build()
+        .expect("build synthetic VM image");
+    binary.vm_protection = Some(detect_vm_protection(&binary));
+    binary
+}
+
+fn emit_opcode(bytecode: &mut Vec<u8>, map: &[u8], kind: u8) {
+    bytecode.push(opcode_for(map, kind));
+}
+
+fn push_imm_with_map(bytecode: &mut Vec<u8>, map: &[u8], value: u64) {
+    emit_opcode(bytecode, map, PUSH_IMM);
+    bytecode.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_imm(bytecode: &mut Vec<u8>, value: u64) {
+    push_imm_with_map(bytecode, &identity_opcode_map(), value);
+}
+
+fn emit_relative_with_map(
+    bytecode: &mut Vec<u8>,
+    map: &[u8],
+    kind: u8,
+    operand_width: u8,
+    target: u64,
+) {
+    let op_address = BYTECODE_VA + bytecode.len() as u64;
+    let next_address = op_address + 1 + u64::from(operand_width);
+    let displacement = target as i128 - next_address as i128;
+    let displacement = displacement as i64;
+    emit_opcode(bytecode, map, kind);
+    let raw = displacement.to_le_bytes();
+    bytecode.extend_from_slice(&raw[..usize::from(operand_width)]);
+}
+
+fn emit_relative(bytecode: &mut Vec<u8>, kind: u8, target: u64) {
+    emit_relative_with_map(
+        bytecode,
+        &identity_opcode_map(),
+        kind,
+        OPERAND_WIDTH,
+        target,
+    );
+}
+
+#[test]
+fn discovers_handler_table_and_extracts_every_handler_semantic() {
+    let binary = synthetic_vm(&[RETURN]);
+    assert_eq!(
+        binary.vm_protection.as_ref().map(|r| r.verdict),
+        Some(fission_loader::loader::packers::VmRecognitionVerdict::Protected)
+    );
+    let config = VmDevirtConfig::default();
+    let layout = discover_handler_layout(&binary, &config)
+        .expect("layout")
+        .expect("some layout");
+    assert_eq!(layout.handler_table, TABLE_VA);
+    assert_eq!(layout.dispatcher_site, DISPATCHER + 17);
+    assert_eq!(
+        layout.handler_entries,
+        (0..=CALL_REL)
+            .map(|index| HANDLER_BASE + u64::from(index) * HANDLER_STRIDE)
+            .collect::<Vec<_>>()
+    );
+    let analysis = analyze_vm_handlers(&binary, &config)
+        .expect("analysis")
+        .expect("some analysis");
+    let ops: Vec<VmHandlerOp> = analysis.handlers.iter().map(|handler| handler.op).collect();
+    assert_eq!(
+        ops,
+        vec![
+            VmHandlerOp::PushImm { width: 8 },
+            VmHandlerOp::PushVreg,
+            VmHandlerOp::PopVreg,
+            VmHandlerOp::Add,
+            VmHandlerOp::Sub,
+            VmHandlerOp::Xor,
+            VmHandlerOp::Load64,
+            VmHandlerOp::Store64,
+            VmHandlerOp::Return,
+            VmHandlerOp::JumpRel { width: 8 },
+            VmHandlerOp::JumpIfZeroRel { width: 8 },
+            VmHandlerOp::CallRel { width: 8 },
+        ]
+    );
+    assert!(
+        analysis
+            .handlers
+            .iter()
+            .all(|handler| handler.lifted_op_count > 0)
+    );
+}
+
+#[test]
+fn decode_and_lower_linear_bytecode_to_validated_pcode_and_nir() {
+    let mut bytecode = Vec::new();
+    push_imm(&mut bytecode, 20);
+    push_imm(&mut bytecode, 22);
+    bytecode.push(ADD);
+    bytecode.push(RETURN);
+    let binary = synthetic_vm(&bytecode);
+    let analysis = analyze_vm(&binary).expect("analysis").expect("vm");
+
+    let instructions = decode_vm_bytecode(&analysis, BYTECODE_VA, &bytecode).expect("decode");
+    assert_eq!(instructions.len(), 4);
+    assert_eq!(instructions[0].op, VmInstructionOp::PushImm { value: 20 });
+    assert_eq!(instructions[3].op, VmInstructionOp::Return);
+
+    let pcode = lower_vm_instructions_to_pcode(&binary, &instructions).expect("lower");
+    assert!(pcode.blocks.len() == 1);
+    assert!(
+        pcode.blocks[0]
+            .ops
+            .iter()
+            .any(|op| op.opcode == PcodeOpcode::IntAdd)
+    );
+    assert!(
+        pcode.blocks[0]
+            .ops
+            .iter()
+            .any(|op| op.opcode == PcodeOpcode::Return)
+    );
+
+    let nir = render_vm_nir(&binary, &pcode, "vm_func", BYTECODE_VA).expect("render NIR");
+    assert!(
+        nir.contains("return 42"),
+        "expected constant-folded return 42, got:\n{nir}"
+    );
+}
+
+#[test]
+fn lowering_models_virtual_register_and_memory_operations() {
+    let mut bytecode = Vec::new();
+    push_imm(&mut bytecode, 0x2f00);
+    push_imm(&mut bytecode, 0x2a);
+    bytecode.push(STORE64);
+    push_imm(&mut bytecode, 0x2f00);
+    bytecode.push(LOAD64);
+    push_imm(&mut bytecode, 5);
+    bytecode.push(POP_VREG);
+    bytecode.push(PUSH_VREG);
+    bytecode.push(SUB);
+    push_imm(&mut bytecode, 7);
+    bytecode.push(XOR);
+    push_imm(&mut bytecode, 1);
+    bytecode.push(ADD);
+    bytecode.push(RETURN);
+
+    let binary = synthetic_vm(&bytecode);
+    let (instructions, pcode) = devirtualize_vm_bytecode(
+        &binary,
+        &analyze_vm(&binary).unwrap().unwrap(),
+        BYTECODE_VA,
+        &bytecode,
+    )
+    .expect("devirtualize");
+    assert!(
+        instructions
+            .iter()
+            .any(|i| matches!(i.op, VmInstructionOp::Store64))
+    );
+    let opcodes: Vec<PcodeOpcode> = pcode.blocks[0].ops.iter().map(|op| op.opcode).collect();
+    for expected in [
+        PcodeOpcode::Store,
+        PcodeOpcode::Load,
+        PcodeOpcode::IntSub,
+        PcodeOpcode::IntXor,
+        PcodeOpcode::IntAdd,
+        PcodeOpcode::Return,
+    ] {
+        assert!(
+            opcodes.contains(&expected),
+            "missing {expected:?}: {opcodes:?}"
+        );
+    }
+    let nir = render_vm_nir(&binary, &pcode, "vm_mem", BYTECODE_VA).expect("NIR");
+    assert!(nir.contains("return"), "NIR should return a value:\n{nir}");
+}
+
+#[test]
+fn conditional_diamond_lowers_to_pcode_basic_blocks_and_branch() {
+    let mut bytecode = Vec::new();
+    emit_opcode(&mut bytecode, &identity_opcode_map(), PUSH_VREG);
+    let branch_op = bytecode.len();
+    emit_relative(&mut bytecode, JUMP_IF_ZERO_REL, BYTECODE_VA + 20);
+    assert_eq!(branch_op, 1);
+    push_imm(&mut bytecode, 7);
+    bytecode.push(RETURN);
+    assert_eq!(bytecode.len(), 20);
+    push_imm(&mut bytecode, 9);
+    bytecode.push(RETURN);
+    assert_eq!(bytecode.len(), 30);
+
+    let binary = synthetic_vm(&bytecode);
+    let analysis = analyze_vm(&binary).unwrap().unwrap();
+    let instructions = decode_vm_bytecode(&analysis, BYTECODE_VA, &bytecode).expect("decode");
+    let branch = instructions
+        .iter()
+        .find(|instruction| matches!(instruction.op, VmInstructionOp::JumpIfZeroRel { .. }))
+        .expect("decoded conditional branch");
+    assert_eq!(
+        branch.op,
+        VmInstructionOp::JumpIfZeroRel {
+            target: BYTECODE_VA + 20
+        }
+    );
+
+    let pcode = lower_vm_instructions_to_pcode(&binary, &instructions).expect("lower");
+    assert_eq!(
+        pcode.blocks.len(),
+        3,
+        "diamond must split into three blocks"
+    );
+    assert_eq!(pcode.blocks[0].start_address, BYTECODE_VA);
+    assert_eq!(pcode.blocks[1].start_address, BYTECODE_VA + 10);
+    assert_eq!(pcode.blocks[2].start_address, BYTECODE_VA + 20);
+    assert_eq!(pcode.blocks[0].successors, vec![2, 1]);
+    assert!(pcode.blocks[1].successors.is_empty());
+    assert!(pcode.blocks[2].successors.is_empty());
+    assert!(
+        pcode.blocks[0]
+            .ops
+            .iter()
+            .any(|op| op.opcode == PcodeOpcode::CBranch)
+    );
+    let nir = render_vm_nir(&binary, &pcode, "vm_branch", BYTECODE_VA).expect("NIR");
+    assert!(nir.contains("return 7;"), "missing true arm:\n{nir}");
+    assert!(nir.contains("return 9;"), "missing false arm:\n{nir}");
+    assert!(
+        nir.contains("if (") || nir.contains("?"),
+        "expected structured conditional:\n{nir}"
+    );
+}
+
+#[test]
+fn loop_bytecode_lowers_to_cfg_with_back_edge_and_nir_loop() {
+    let counter_addr = 0x2f08u64;
+    let acc_addr = 0x2f00u64;
+    let mut bytecode = Vec::new();
+
+    // acc = 0
+    push_imm(&mut bytecode, acc_addr);
+    push_imm(&mut bytecode, 0);
+    bytecode.push(STORE64);
+    // counter = 3
+    push_imm(&mut bytecode, counter_addr);
+    push_imm(&mut bytecode, 3);
+    bytecode.push(STORE64);
+
+    let header = BYTECODE_VA + bytecode.len() as u64;
+    push_imm(&mut bytecode, counter_addr);
+    bytecode.push(LOAD64);
+    let branch_index = bytecode.len();
+    emit_relative(
+        &mut bytecode,
+        JUMP_IF_ZERO_REL,
+        0, // patched once the exit block address is known
+    );
+
+    // acc += counter
+    push_imm(&mut bytecode, acc_addr);
+    push_imm(&mut bytecode, acc_addr);
+    bytecode.push(LOAD64);
+    push_imm(&mut bytecode, counter_addr);
+    bytecode.push(LOAD64);
+    bytecode.push(ADD);
+    bytecode.push(STORE64);
+    // counter = counter - 1
+    push_imm(&mut bytecode, counter_addr);
+    push_imm(&mut bytecode, 1);
+    push_imm(&mut bytecode, counter_addr);
+    bytecode.push(LOAD64);
+    bytecode.push(SUB);
+    bytecode.push(STORE64);
+    emit_relative(&mut bytecode, JUMP_REL, header);
+
+    let exit = BYTECODE_VA + bytecode.len() as u64;
+    push_imm(&mut bytecode, acc_addr);
+    bytecode.push(LOAD64);
+    bytecode.push(RETURN);
+
+    // Patch the forward conditional branch target to the exit block.
+    let next = BYTECODE_VA + branch_index as u64 + 1 + u64::from(OPERAND_WIDTH);
+    let disp = (exit as i128 - next as i128) as i64;
+    bytecode[branch_index + 1..branch_index + 9].copy_from_slice(&disp.to_le_bytes());
+
+    let binary = synthetic_vm(&bytecode);
+    let analysis = analyze_vm(&binary).unwrap().unwrap();
+    let instructions = decode_vm_bytecode(&analysis, BYTECODE_VA, &bytecode).expect("decode");
+    let pcode = lower_vm_instructions_to_pcode(&binary, &instructions).expect("lower");
+    assert!(
+        pcode.blocks.len() >= 4,
+        "loop needs init/header/body/exit blocks"
+    );
+    let header_block = pcode
+        .blocks
+        .iter()
+        .position(|block| block.start_address == header)
+        .expect("header block");
+    let body_block = pcode
+        .blocks
+        .iter()
+        .position(|block| block.ops.iter().any(|op| op.opcode == PcodeOpcode::Branch))
+        .expect("body block with backward branch");
+    let exit_block = pcode
+        .blocks
+        .iter()
+        .position(|block| block.start_address == exit)
+        .expect("exit block");
+    assert!(
+        pcode.blocks[header_block]
+            .successors
+            .contains(&(body_block as u32))
+    );
+    assert!(
+        pcode.blocks[header_block]
+            .successors
+            .contains(&(exit_block as u32))
+    );
+    assert_eq!(
+        pcode.blocks[body_block].successors,
+        vec![header_block as u32]
+    );
+
+    let nir = render_vm_nir(&binary, &pcode, "vm_loop", BYTECODE_VA).expect("NIR");
+    assert!(
+        nir.contains("while (") || nir.contains("do {"),
+        "expected structured loop in NIR:\n{nir}"
+    );
+    assert!(nir.contains("return"), "loop result must return:\n{nir}");
+}
+
+#[test]
+fn relative_call_lowers_to_pcode_call_with_decoded_guest_target() {
+    let mut bytecode = Vec::new();
+    emit_relative(&mut bytecode, CALL_REL, CALLEE_VA);
+    push_imm(&mut bytecode, 5);
+    bytecode.push(RETURN);
+
+    let binary = synthetic_vm(&bytecode);
+    let analysis = analyze_vm(&binary).unwrap().unwrap();
+    let instructions = decode_vm_bytecode(&analysis, BYTECODE_VA, &bytecode).expect("decode");
+    assert!(matches!(
+        instructions[0].op,
+        VmInstructionOp::CallRel { target } if target == CALLEE_VA
+    ));
+    let pcode = lower_vm_instructions_to_pcode(&binary, &instructions).expect("lower");
+    assert_eq!(pcode.blocks.len(), 1);
+    let call = pcode.blocks[0]
+        .ops
+        .iter()
+        .find(|op| op.opcode == PcodeOpcode::Call)
+        .expect("p-code Call");
+    assert_eq!(call.inputs.len(), 1);
+    assert!(call.inputs[0].is_constant);
+    assert_eq!(call.inputs[0].offset, CALLEE_VA);
+    let nir = render_vm_nir(&binary, &pcode, "vm_call", BYTECODE_VA).expect("NIR");
+    assert!(
+        nir.contains("sub_3400(") || nir.contains("vm_callee(") || nir.contains("call"),
+        "expected callee call in NIR:\n{nir}"
+    );
+}
+
+#[test]
+fn branch_and_stack_errors_are_typed() {
+    let binary = synthetic_vm(&[RETURN]);
+    let analysis = analyze_vm(&binary).unwrap().unwrap();
+
+    // Jump target outside the bytecode stream.
+    let mut out_of_range = Vec::new();
+    emit_relative(&mut out_of_range, JUMP_REL, BYTECODE_VA + 0x400);
+    let err = decode_vm_bytecode(&analysis, BYTECODE_VA, &out_of_range)
+        .expect_err("out-of-range jump must fail");
+    assert!(
+        matches!(err, VmDevirtError::UnsupportedBytecode { .. }),
+        "{err:?}"
+    );
+
+    // A branch into the middle of an instruction overlaps an existing range.
+    let mut overlap = Vec::new();
+    // PushImm immediate bytes place a valid Return opcode at +2.
+    push_imm(&mut overlap, u64::from(RETURN) << 16);
+    emit_relative(&mut overlap, JUMP_REL, BYTECODE_VA + 2);
+    let err = decode_vm_bytecode(&analysis, BYTECODE_VA, &overlap)
+        .expect_err("overlapping decode must fail");
+    match err {
+        VmDevirtError::UnsupportedBytecode { reason, .. } => {
+            assert!(reason.contains("overlaps"), "{reason}");
+        }
+        other => panic!("expected UnsupportedBytecode, got {other:?}"),
+    }
+
+    // An unbalanced VM stack cannot cross a basic-block boundary.
+    let mut unbalanced = Vec::new();
+    push_imm(&mut unbalanced, 5);
+    emit_relative(&mut unbalanced, JUMP_REL, BYTECODE_VA);
+    let binary = synthetic_vm(&unbalanced);
+    let analysis = analyze_vm(&binary).unwrap().unwrap();
+    let instructions =
+        decode_vm_bytecode(&analysis, BYTECODE_VA, &unbalanced).expect("decode loop");
+    let err = lower_vm_instructions_to_pcode(&binary, &instructions)
+        .expect_err("unbalanced stack must fail");
+    match err {
+        VmDevirtError::UnsupportedBytecode { reason, .. } => {
+            assert!(reason.contains("basic-block boundary"), "{reason}");
+        }
+        other => panic!("expected UnsupportedBytecode, got {other:?}"),
+    }
+}
+
+#[test]
+fn unknown_opcode_and_truncated_operand_are_typed_errors() {
+    let binary = synthetic_vm(&[RETURN]);
+    let analysis = analyze_vm(&binary).unwrap().unwrap();
+    let err = decode_vm_bytecode(&analysis, BYTECODE_VA, &[0xFF]).expect_err("unknown opcode");
+    assert!(
+        matches!(err, VmDevirtError::UnsupportedBytecode { .. }),
+        "{err:?}"
+    );
+
+    let err =
+        decode_vm_bytecode(&analysis, BYTECODE_VA, &[PUSH_IMM, 1, 2]).expect_err("truncated imm");
+    assert!(
+        matches!(err, VmDevirtError::UnsupportedBytecode { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn unrecognized_handler_stub_is_reported_as_typed_handler_error() {
+    // Replace the Add handler with `nop; jmp dispatcher` so lifting succeeds
+    // but the symbolic effect does not match any modeled VM operation.
+    let add_va = HANDLER_BASE + u64::from(ADD) * HANDLER_STRIDE;
+    let rel = (DISPATCHER as i64 - (add_va + 6) as i64) as i32;
+    let mut stub = vec![0x90, 0xE9];
+    stub.extend_from_slice(&rel.to_le_bytes());
+    let binary = synthetic_vm_with_override(&[RETURN], ADD, stub);
+    let err = analyze_vm_handlers(&binary, &VmDevirtConfig::default())
+        .expect_err("unrecognized handler must be typed error");
+    match err {
+        VmDevirtError::HandlerAnalysis { entry, reason } => {
+            assert_eq!(entry, add_va);
+            assert!(reason.contains("did not match"), "{reason}");
+        }
+        other => panic!("expected HandlerAnalysis, got {other:?}"),
+    }
+}
+
+#[test]
+fn handler_opcode_order_is_not_hardcoded() {
+    let reversed: Vec<u8> = (0..=CALL_REL).rev().collect();
+    let mut bytecode = Vec::new();
+    push_imm_with_map(&mut bytecode, &reversed, 20);
+    push_imm_with_map(&mut bytecode, &reversed, 22);
+    emit_opcode(&mut bytecode, &reversed, ADD);
+    emit_opcode(&mut bytecode, &reversed, RETURN);
+    let binary = synthetic_vm_with_spec(
+        &bytecode,
+        &VmContextLayout::default(),
+        &reversed,
+        OPERAND_WIDTH,
+        None,
+    );
+    let analysis = analyze_vm(&binary).unwrap().unwrap();
+    assert_eq!(
+        analysis.handlers[usize::from(opcode_for(&reversed, JUMP_REL))].op,
+        VmHandlerOp::JumpRel { width: 8 }
+    );
+    assert_eq!(
+        analysis.handlers[usize::from(opcode_for(&reversed, CALL_REL))].op,
+        VmHandlerOp::CallRel { width: 8 }
+    );
+    let (_, pcode) =
+        devirtualize_vm_bytecode(&binary, &analysis, BYTECODE_VA, &bytecode).expect("devirt");
+    let nir = render_vm_nir(&binary, &pcode, "vm_permuted", BYTECODE_VA).expect("NIR");
+    assert!(nir.contains("return 42"), "{nir}");
+}
+
+#[test]
+fn alternate_context_layout_is_discovered_from_config_not_hardcoded() {
+    let layout = VmContextLayout {
+        ctx_register: "RDI".to_string(),
+        vsp_offset: 0x18,
+        vip_offset: 0x08,
+        vreg_offset: 0x30,
+    };
+    let map = identity_opcode_map();
+    let mut bytecode = Vec::new();
+    push_imm_with_map(&mut bytecode, &map, 0x2f00);
+    push_imm_with_map(&mut bytecode, &map, 0x2a);
+    emit_opcode(&mut bytecode, &map, STORE64);
+    push_imm_with_map(&mut bytecode, &map, 0x2f00);
+    emit_opcode(&mut bytecode, &map, LOAD64);
+    emit_opcode(&mut bytecode, &map, RETURN);
+    let binary = synthetic_vm_with_spec(&bytecode, &layout, &map, OPERAND_WIDTH, None);
+    let config = VmDevirtConfig {
+        context: layout.clone(),
+        ..VmDevirtConfig::default()
+    };
+    let analysis = analyze_vm_handlers(&binary, &config)
+        .expect("analysis")
+        .expect("some analysis");
+    assert_eq!(analysis.context, layout);
+    let ops: Vec<VmHandlerOp> = analysis.handlers.iter().map(|handler| handler.op).collect();
+    assert_eq!(ops.len(), usize::from(CALL_REL) + 1);
+    assert!(ops.contains(&VmHandlerOp::JumpRel { width: 8 }));
+    assert!(ops.contains(&VmHandlerOp::JumpIfZeroRel { width: 8 }));
+    assert!(ops.contains(&VmHandlerOp::CallRel { width: 8 }));
+    let instructions = decode_vm_bytecode(&analysis, BYTECODE_VA, &bytecode).expect("decode");
+    let pcode = lower_vm_instructions_to_pcode(&binary, &instructions).expect("lower");
+    let nir = render_vm_nir(&binary, &pcode, "vm_alt_layout", BYTECODE_VA).expect("NIR");
+    assert!(nir.contains("return"), "{nir}");
+}
+
+#[derive(Clone, Copy)]
+enum RegisterTableTransform {
+    Bswap,
+    Ror22,
+    SubImm,
+    DirectJump,
+}
+
+fn encode_table_entry(transform: RegisterTableTransform, handler: u64) -> u64 {
+    match transform {
+        RegisterTableTransform::Bswap => handler.swap_bytes(),
+        RegisterTableTransform::Ror22 => handler.rotate_left(22),
+        RegisterTableTransform::SubImm => handler.wrapping_add(0x10),
+        RegisterTableTransform::DirectJump => handler,
+    }
+}
+
+/// Build a small register-base handler-table image in the shape of the real
+/// VMProtect 2 calc-jmp (`lea r12,[table]; mov rdx,[r12+rax*8]; transform;
+/// add rdx,reloc; jmp rdx`) without any protector-specific parser.
+fn synthetic_register_table_vm(transform: RegisterTableTransform) -> (LoadedBinary, u64, Vec<u64>) {
+    const CODE_VA: u64 = 0x1000;
+    const FETCH_VA: u64 = 0x1007;
+    const TABLE_VA: u64 = 0x1100;
+    let handlers = vec![0x1200u64, 0x1210, 0x1220, 0x1230];
+    let mut data = vec![0u8; 0x2000];
+    let mut code = Vec::new();
+    // lea r12, [rip + table - next]
+    code.extend_from_slice(&[0x4C, 0x8D, 0x25]);
+    let lea_disp = (TABLE_VA as i64 - (CODE_VA as i64 + 7)) as i32;
+    code.extend_from_slice(&lea_disp.to_le_bytes());
+    match transform {
+        RegisterTableTransform::Bswap => {
+            // mov rdx, [r12 + rax*8]; bswap rdx; add rdx, r13; jmp rdx
+            code.extend_from_slice(&[
+                0x49, 0x8B, 0x14, 0xC4, 0x48, 0x0F, 0xCA, 0x4C, 0x01, 0xEA, 0xFF, 0xE2,
+            ]);
+        }
+        RegisterTableTransform::Ror22 => {
+            // mov rdx, [r12 + rax*8]; ror rdx, 0x16; add rdx, r13; jmp rdx
+            code.extend_from_slice(&[
+                0x49, 0x8B, 0x14, 0xC4, 0x48, 0xC1, 0xCA, 0x16, 0x4C, 0x01, 0xEA, 0xFF, 0xE2,
+            ]);
+        }
+        RegisterTableTransform::SubImm => {
+            // mov rcx,[r12+rax*8]; sub rcx,0x10; add rcx,r13; jmp rcx
+            code.extend_from_slice(&[
+                0x49, 0x8B, 0x0C, 0xC4, 0x48, 0x81, 0xE9, 0x10, 0x00, 0x00, 0x00, 0x4C, 0x01, 0xE9,
+                0xFF, 0xE1,
+            ]);
+        }
+        RegisterTableTransform::DirectJump => {
+            // jmp qword ptr [r12 + rax*8]
+            code.extend_from_slice(&[0x41, 0xFF, 0x24, 0xC4]);
+        }
+    }
+    data[..code.len()].copy_from_slice(&code);
+    for (index, handler) in handlers.iter().enumerate() {
+        let raw = encode_table_entry(transform, *handler);
+        let at = (TABLE_VA - CODE_VA) as usize + index * 8;
+        data[at..at + 8].copy_from_slice(&raw.to_le_bytes());
+        let handler_at = (*handler - CODE_VA) as usize;
+        data[handler_at] = 0xC3;
+    }
+    let architecture = ArchitectureDescriptor {
+        processor: "x86".to_string(),
+        endian: "little".to_string(),
+        bitness: 64,
+        variant: "default".to_string(),
+        abi: None,
+        raw_machine: "x86-64".to_string(),
+    };
+    let mut binary = LoadedBinaryBuilder::new(
+        "synthetic-register-table".to_string(),
+        DataBuffer::Heap(data),
+    )
+    .format("PE64")
+    .is_64bit(true)
+    .image_base(0x1000)
+    .entry_point(CODE_VA)
+    .architecture(architecture)
+    .arch_spec("x86:LE:64:default")
+    .add_sections([section(".vmp0", CODE_VA, 0, 0x2000, true, false)])
+    .build()
+    .expect("build register-table VM image");
+    binary.vm_protection = Some(detect_vm_protection(&binary));
+    assert_eq!(FETCH_VA, CODE_VA + 7);
+    (binary, TABLE_VA, handlers)
+}
+
+#[test]
+fn register_base_table_fetch_resolves_base_transform_and_relocation_delta() {
+    for transform in [
+        RegisterTableTransform::Bswap,
+        RegisterTableTransform::Ror22,
+        RegisterTableTransform::SubImm,
+        RegisterTableTransform::DirectJump,
+    ] {
+        let (binary, expected_table, expected_handlers) = synthetic_register_table_vm(transform);
+        let layout = discover_handler_layout(&binary, &VmDevirtConfig::default())
+            .expect("layout discovery")
+            .expect("register-base layout");
+        assert_eq!(layout.handler_table, expected_table);
+        assert_eq!(layout.handler_entries, expected_handlers);
+        assert_eq!(layout.dispatcher_site, 0x1007);
+    }
+}
+
+fn emit_jmp_rel32(out: &mut Vec<u8>, from_va: u64, to_va: u64) {
+    let next = from_va + out.len() as u64 + 5;
+    let disp = (to_va as i64 - next as i64) as i32;
+    out.push(0xE9);
+    out.extend_from_slice(&disp.to_le_bytes());
+}
+
+fn build_register_vm_binary(
+    stubs: &[(u64, Vec<u8>)],
+    tail_va: u64,
+    tail_code: &[u8],
+) -> LoadedBinary {
+    const BASE_VA: u64 = 0x10000;
+    const SIZE: usize = 0x4000;
+    let mut data = vec![0u8; SIZE];
+    for (va, bytes) in stubs {
+        let off = (*va - BASE_VA) as usize;
+        data[off..off + bytes.len()].copy_from_slice(bytes);
+    }
+    let tail_off = (tail_va - BASE_VA) as usize;
+    data[tail_off..tail_off + tail_code.len()].copy_from_slice(tail_code);
+    let architecture = ArchitectureDescriptor {
+        processor: "x86".to_string(),
+        endian: "little".to_string(),
+        bitness: 64,
+        variant: "default".to_string(),
+        abi: None,
+        raw_machine: "x86-64".to_string(),
+    };
+    LoadedBinaryBuilder::new("synthetic-reg-vm".to_string(), DataBuffer::Heap(data))
+        .format("PE64")
+        .is_64bit(true)
+        .image_base(BASE_VA)
+        .entry_point(BASE_VA)
+        .architecture(architecture)
+        .arch_spec("x86:LE:64:default")
+        .add_sections([section(".vmp0", BASE_VA, 0, SIZE as u64, true, false)])
+        .build()
+        .expect("build register-VM test image")
+}
+
+#[test]
+fn register_vm_handlers_trace_jumps_partial_regs_and_shared_tail() {
+    const TAIL_VA: u64 = 0x12000;
+    const CHUNK_VA: u64 = 0x11800;
+
+    // Shared dispatch tail: mov al, [rsi]; mov rdx, [r12+rax*8]; jmp rdx
+    let tail_code = [0x8A, 0x06, 0x49, 0x8B, 0x14, 0xC4, 0xFF, 0xE2];
+
+    // Add64 split across a direct jump + pushfq; pop [rbp]
+    let h_add = 0x10100;
+    let mut add_bytes = vec![0x48, 0x8B, 0x45, 0x00, 0x48, 0x01, 0x45, 0x08]; // mov rax,[rbp]; add [rbp+8],rax
+    emit_jmp_rel32(&mut add_bytes, h_add, CHUNK_VA);
+    let mut add_chunk = vec![0x9C, 0x8F, 0x45, 0x00]; // pushfq; pop qword ptr [rbp]
+    emit_jmp_rel32(&mut add_chunk, CHUNK_VA, TAIL_VA);
+
+    // LoadReg8 -> 16-bit push: movzx eax,[rsi]; sub al,bl; inc rsi; mov al,[rax+rdi]; sub rbp,2; mov [rbp],ax
+    let h_load_reg = 0x10200;
+    let mut load_reg = vec![
+        0x0F, 0xB6, 0x06, // movzx eax, byte ptr [rsi]
+        0x28, 0xD8, // sub al, bl
+        0x48, 0xFF, 0xC6, // inc rsi
+        0x8A, 0x04, 0x38, // mov al, byte ptr [rax+rdi]
+        0x48, 0x83, 0xED, 0x02, // sub rbp, 2
+        0x66, 0x89, 0x45, 0x00, // mov word ptr [rbp], ax
+    ];
+    emit_jmp_rel32(&mut load_reg, h_load_reg, TAIL_VA);
+
+    // PushImm4 -> 8-bit push encrypted: mov eax,[rsi]; sub eax,ebx; add rsi,4; sub rbp,8; mov [rbp],rax
+    let h_push_imm = 0x10300;
+    let mut push_imm = vec![
+        0x8B, 0x06, // mov eax, dword ptr [rsi]
+        0x29, 0xD8, // sub eax, ebx
+        0x48, 0x83, 0xC6, 0x04, // add rsi, 4
+        0x48, 0x83, 0xED, 0x08, // sub rbp, 8
+        0x48, 0x89, 0x45, 0x00, // mov qword ptr [rbp], rax
+    ];
+    emit_jmp_rel32(&mut push_imm, h_push_imm, TAIL_VA);
+
+    // Read64: mov rax,[rbp]; mov rax,[rax]; mov [rbp],rax
+    let h_read = 0x10400;
+    let mut read_bytes = vec![
+        0x48, 0x8B, 0x45, 0x00, 0x48, 0x8B, 0x00, 0x48, 0x89, 0x45, 0x00,
+    ];
+    emit_jmp_rel32(&mut read_bytes, h_read, TAIL_VA);
+
+    // Write64: mov rax,[rbp]; mov rdx,[rbp+8]; add rbp,0x10; mov [rax],rdx
+    let h_write = 0x10500;
+    let mut write_bytes = vec![
+        0x48, 0x8B, 0x45, 0x00, 0x48, 0x8B, 0x55, 0x08, 0x48, 0x83, 0xC5, 0x10, 0x48, 0x89, 0x10,
+    ];
+    emit_jmp_rel32(&mut write_bytes, h_write, TAIL_VA);
+
+    // Jump with stray `test rsi, rsi` (negative control: must NOT become LoadFlags).
+    let h_jump = 0x10600;
+    let mut jump_bytes = vec![
+        0x48, 0x8B, 0x75, 0x00, // mov rsi, [rbp]
+        0x48, 0x83, 0xC5, 0x08, // add rbp, 8
+        0x48, 0x85, 0xF6, // test rsi, rsi
+    ];
+    emit_jmp_rel32(&mut jump_bytes, h_jump, TAIL_VA);
+
+    // Call with stray `test rdx, rdx` (must be Call, NOT LoadFlags).
+    let h_call = 0x10700;
+    let mut call_bytes = vec![
+        0x48, 0x8B, 0x55, 0x00, // mov rdx, [rbp]
+        0x48, 0x83, 0xC5, 0x08, // add rbp, 8
+        0x48, 0x85, 0xD2, // test rdx, rdx
+        0xFF, 0xD2, // call rdx
+    ];
+    emit_jmp_rel32(&mut call_bytes, h_call, TAIL_VA);
+
+    // LoadFlags: push qword ptr [rbp]; add rbp, 8; popfq
+    let h_lflags = 0x10800;
+    let mut lflags_bytes = vec![0xFF, 0x75, 0x00, 0x48, 0x83, 0xC5, 0x08, 0x9D];
+    emit_jmp_rel32(&mut lflags_bytes, h_lflags, TAIL_VA);
+
+    // Stray pop + test (negative control: must stay UNRESOLVED, NOT LoadFlags).
+    let h_unknown = 0x10900;
+    let mut unknown_bytes = vec![
+        0x48, 0x8B, 0x55, 0x00, // mov rdx, [rbp]
+        0x48, 0x83, 0xC5, 0x08, // add rbp, 8
+        0x48, 0x85, 0xD2, // test rdx, rdx
+    ];
+    emit_jmp_rel32(&mut unknown_bytes, h_unknown, TAIL_VA);
+
+    // Exit: ret
+    let h_exit = 0x10A00;
+    let exit_bytes = vec![0xC3];
+
+    let entries = vec![
+        h_add, h_load_reg, h_push_imm, h_read, h_write, h_jump, h_call, h_lflags, h_unknown, h_exit,
+    ];
+    let binary = build_register_vm_binary(
+        &[
+            (h_add, add_bytes),
+            (CHUNK_VA, add_chunk),
+            (h_load_reg, load_reg),
+            (h_push_imm, push_imm),
+            (h_read, read_bytes),
+            (h_write, write_bytes),
+            (h_jump, jump_bytes),
+            (h_call, call_bytes),
+            (h_lflags, lflags_bytes),
+            (h_unknown, unknown_bytes),
+            (h_exit, exit_bytes),
+        ],
+        TAIL_VA,
+        &tail_code,
+    );
+    let layout = VmHandlerLayout {
+        dispatcher_site: TAIL_VA + 2,
+        handler_table: 0x13000,
+        handler_entries: entries,
+        pointer_size: 8,
+    };
+    let analysis = analyze_register_vm_handlers(&binary, &layout, &VmRegisterLayout::default(), 16)
+        .expect("register handler analysis");
+    assert!(
+        analysis.shared_tails.contains(&TAIL_VA),
+        "expected shared tail {TAIL_VA:#x} in {:?}",
+        analysis.shared_tails
+    );
+    let op_of = |addr: u64| {
+        analysis
+            .unique_handlers
+            .iter()
+            .find(|h| h.entry == addr)
+            .expect("handler entry")
+            .op
+    };
+    assert_eq!(
+        op_of(h_add),
+        Some(VmRegisterHandlerOp::Add {
+            width: 8,
+            pushes_flags: true
+        })
+    );
+    assert_eq!(
+        op_of(h_load_reg),
+        Some(VmRegisterHandlerOp::LoadReg {
+            width: 1,
+            push_width: 2,
+            encrypted_index: true
+        })
+    );
+    assert_eq!(
+        op_of(h_push_imm),
+        Some(VmRegisterHandlerOp::PushImm {
+            operand_width: 4,
+            push_width: 8,
+            encrypted: true
+        })
+    );
+    assert_eq!(op_of(h_read), Some(VmRegisterHandlerOp::Read { width: 8 }));
+    assert_eq!(
+        op_of(h_write),
+        Some(VmRegisterHandlerOp::Write { width: 8 })
+    );
+    assert_eq!(op_of(h_jump), Some(VmRegisterHandlerOp::Jump));
+    assert_eq!(op_of(h_call), Some(VmRegisterHandlerOp::Call));
+    assert_eq!(op_of(h_lflags), Some(VmRegisterHandlerOp::LoadFlags));
+    assert_eq!(op_of(h_exit), Some(VmRegisterHandlerOp::Exit));
+    assert_eq!(op_of(h_unknown), None);
+    let unknown_entry = analysis
+        .unique_handlers
+        .iter()
+        .find(|h| h.entry == h_unknown)
+        .unwrap();
+    assert!(unknown_entry.reason.is_some());
+    assert_eq!(analysis.classified_count, 9);
+    assert_eq!(analysis.unresolved_count, 1);
+}
+
+#[test]
+fn register_vm_handler_layout_is_not_hardcoded_to_default_registers() {
+    const TAIL_VA: u64 = 0x12000;
+    // Shared tail: mov al, [r15]; mov rdx, [r12+rax*8]; jmp rdx
+    let tail_code = [0x41, 0x8A, 0x07, 0x49, 0x8B, 0x14, 0xC4, 0xFF, 0xE2];
+    // PushVsp64 using R14 as VSP: mov rax, r14; sub r14, 8; mov [r14], rax
+    let h_push_vsp = 0x10100;
+    let mut push_vsp = vec![
+        0x4C, 0x89, 0xF0, // mov rax, r14
+        0x49, 0x83, 0xEE, 0x08, // sub r14, 8
+        0x49, 0x89, 0x06, // mov [r14], rax
+    ];
+    emit_jmp_rel32(&mut push_vsp, h_push_vsp, TAIL_VA);
+    // Read64 using R14 as VSP: mov rax,[r14]; mov rax,[rax]; mov [r14],rax
+    let h_read = 0x10200;
+    let mut read_bytes = vec![
+        0x49, 0x8B, 0x06, // mov rax, [r14]
+        0x48, 0x8B, 0x00, // mov rax, [rax]
+        0x49, 0x89, 0x06, // mov [r14], rax
+    ];
+    emit_jmp_rel32(&mut read_bytes, h_read, TAIL_VA);
+    // Jump using R14 as VSP, R15 as VIP: mov r15,[r14]; add r14,8
+    let h_jump = 0x10300;
+    let mut jump_bytes = vec![
+        0x4D, 0x8B, 0x3E, // mov r15, [r14]
+        0x49, 0x83, 0xC6, 0x08, // add r14, 8
+    ];
+    emit_jmp_rel32(&mut jump_bytes, h_jump, TAIL_VA);
+
+    let binary = build_register_vm_binary(
+        &[
+            (h_push_vsp, push_vsp),
+            (h_read, read_bytes),
+            (h_jump, jump_bytes),
+        ],
+        TAIL_VA,
+        &tail_code,
+    );
+    let layout = VmHandlerLayout {
+        dispatcher_site: TAIL_VA + 3,
+        handler_table: 0x13000,
+        handler_entries: vec![h_push_vsp, h_read, h_jump],
+        pointer_size: 8,
+    };
+    let custom_regs = VmRegisterLayout {
+        vsp: "R14".to_string(),
+        vip: "R15".to_string(),
+        vreg: "R10".to_string(),
+        key: Some("R11".to_string()),
+        table_base: Some("R12".to_string()),
+        index: Some("RAX".to_string()),
+    };
+    let analysis = analyze_register_vm_handlers(&binary, &layout, &custom_regs, 16)
+        .expect("alternate register layout analysis");
+    assert_eq!(analysis.classified_count, 3);
+    assert_eq!(analysis.unresolved_count, 0);
+    assert_eq!(
+        analysis.unique_handlers[0].op,
+        Some(VmRegisterHandlerOp::PushVsp { width: 8 })
+    );
+    assert_eq!(
+        analysis.unique_handlers[1].op,
+        Some(VmRegisterHandlerOp::Read { width: 8 })
+    );
+    assert_eq!(
+        analysis.unique_handlers[2].op,
+        Some(VmRegisterHandlerOp::Jump)
+    );
+}
+
+#[test]
+fn opcode_fetch_and_operand_transform_decode_rolling_key_and_preserve_upper_key_bits() {
+    const BASE_VA: u64 = 0x10000;
+    const TAIL_VA: u64 = 0x12000;
+    const BYTECODE_VA: u64 = 0x13000;
+    const ENTRY_VA: u64 = 0x10800;
+
+    let rol8 = |x: u8, n: u32| x.rotate_left(n);
+    let dec_op = |raw: u8, bl: u8| rol8(!(raw.wrapping_add(bl)), 1) ^ 0x7b;
+    let enc_op = |op: u8, bl: u8| (!(op ^ 0x7b).rotate_right(1)).wrapping_sub(bl);
+
+    // Shared forward fetch tail with `rol al, 1` (tests exact CF bit tracking):
+    // mov al,[rsi]; add al,bl; not al; rol al,1; xor al,0x7b; lea rsi,[rsi+1];
+    // add bl,al; movzx rax,al; mov rdx,[r12+rax*8]; jmp rdx
+    let tail_code = [
+        0x8A, 0x06, // mov al, [rsi]
+        0x00, 0xD8, // add al, bl
+        0xF6, 0xD0, // not al
+        0xD0, 0xC0, // rol al, 1
+        0x34, 0x7B, // xor al, 0x7b
+        0x48, 0x8D, 0x76, 0x01, // lea rsi, [rsi + 1]
+        0x00, 0xC3, // add bl, al
+        0x48, 0x0F, 0xB6, 0xC0, // movzx rax, al
+        0x49, 0x8B, 0x14, 0xC4, // mov rdx, [r12 + rax*8]
+        0xFF, 0xE2, // jmp rdx
+    ];
+
+    // h0 (op=0x01): PushImm4->8 using `push rbx; sub dword [rsp], eax; pop rbx`
+    // (must preserve upper 32 bits of RBX = 0x1_0000_0000!).
+    let h_push4 = 0x10100;
+    let mut push4 = vec![
+        0x8B, 0x06, // mov eax, [rsi]
+        0x29, 0xD8, // sub eax, ebx
+        0x48, 0x83, 0xC6, 0x04, // add rsi, 4
+        0x53, // push rbx
+        0x29, 0x04, 0x24, // sub dword ptr [rsp], eax
+        0x5B, // pop rbx
+        0x48, 0x83, 0xED, 0x08, // sub rbp, 8
+        0x48, 0x89, 0x45, 0x00, // mov [rbp], rax
+    ];
+    emit_jmp_rel32(&mut push4, h_push4, TAIL_VA);
+
+    // h1 (op=0x02): PushImm8->8 using full 64-bit `add rax, rbx; add rbx, rax`
+    // (immediately sensitive to any corrupted upper 32 bits in RBX!).
+    let h_push8 = 0x10200;
+    let mut push8 = vec![
+        0x48, 0x8B, 0x06, // mov rax, [rsi]
+        0x48, 0x01, 0xD8, // add rax, rbx
+        0x48, 0x83, 0xC6, 0x08, // add rsi, 8
+        0x48, 0x01, 0xC3, // add rbx, rax
+        0x48, 0x83, 0xED, 0x08, // sub rbp, 8
+        0x48, 0x89, 0x45, 0x00, // mov [rbp], rax
+    ];
+    emit_jmp_rel32(&mut push8, h_push8, TAIL_VA);
+
+    // h2 (op=0x03): StoreReg8 with encrypted index (`xor al, bl; xor bl, al`)
+    let h_sreg8 = 0x10300;
+    let mut sreg8 = vec![
+        0x0F, 0xB6, 0x06, // movzx eax, byte ptr [rsi]
+        0x30, 0xD8, // xor al, bl
+        0x48, 0xFF, 0xC6, // inc rsi
+        0x30, 0xC3, // xor bl, al
+        0x48, 0x8B, 0x55, 0x00, // mov rdx, [rbp]
+        0x48, 0x83, 0xC5, 0x08, // add rbp, 8
+        0x48, 0x89, 0x14, 0x38, // mov [rax + rdi], rdx
+    ];
+    emit_jmp_rel32(&mut sreg8, h_sreg8, TAIL_VA);
+
+    // h3 (op=0x04): Exit
+    let h_exit = 0x10400;
+    let exit_code = vec![0xC3];
+
+    // Entry stub: movabs rsi, BYTECODE_VA; mov rbx, rsi; jmp TAIL_VA
+    // Use upper 32 bits = 0x1_0000_0000? Keep mapped BYTECODE_VA, then add upper tag
+    // via a high key register value `movabs rbx, 0x0000_0001_0001_3000`.
+    let key_init: u64 = 0x0000_0001_0000_0000 | BYTECODE_VA;
+    let mut entry_code = vec![0x48, 0xBE];
+    entry_code.extend_from_slice(&BYTECODE_VA.to_le_bytes());
+    entry_code.extend_from_slice(&[0x48, 0xBB]);
+    entry_code.extend_from_slice(&key_init.to_le_bytes());
+    emit_jmp_rel32(&mut entry_code, ENTRY_VA, TAIL_VA);
+
+    // Encode bytecode stream: PushImm4(0x11223344), PushImm8(0x01020304_05060708), StoreReg8(0x48), Exit
+    let mut bc = Vec::new();
+    let mut k = key_init;
+    let want_imm4 = 0x1122_3344u32;
+    let want_imm8 = 0x0102_0304_0506_0708u64;
+    let want_reg = 0x48u8;
+
+    let raw_op = enc_op(0x01, k as u8);
+    assert_eq!(dec_op(raw_op, k as u8), 0x01);
+    bc.push(raw_op);
+    k = (k & !0xFF) | u64::from((k as u8).wrapping_add(0x01));
+    let raw_imm4 = want_imm4.wrapping_add(k as u32);
+    bc.extend_from_slice(&raw_imm4.to_le_bytes());
+    // `sub dword [rsp], eax; pop rbx` preserves upper 32 bits of `k`.
+    k = (k & !0xFFFF_FFFF) | u64::from((k as u32).wrapping_sub(want_imm4));
+
+    let raw_op = enc_op(0x02, k as u8);
+    bc.push(raw_op);
+    k = (k & !0xFF) | u64::from((k as u8).wrapping_add(0x02));
+    let raw_imm8 = want_imm8.wrapping_sub(k);
+    bc.extend_from_slice(&raw_imm8.to_le_bytes());
+    k = k.wrapping_add(want_imm8);
+
+    let raw_op = enc_op(0x03, k as u8);
+    bc.push(raw_op);
+    k = (k & !0xFF) | u64::from((k as u8).wrapping_add(0x03));
+    let raw_reg = want_reg ^ (k as u8);
+    bc.push(raw_reg);
+    k = (k & !0xFF) | u64::from((k as u8) ^ want_reg);
+
+    let raw_op = enc_op(0x04, k as u8);
+    bc.push(raw_op);
+
+    let mut entries = vec![h_exit; 8];
+    entries[0x01] = h_push4;
+    entries[0x02] = h_push8;
+    entries[0x03] = h_sreg8;
+    entries[0x04] = h_exit;
+
+    let binary = build_register_vm_binary(
+        &[
+            (h_push4, push4),
+            (h_push8, push8),
+            (h_sreg8, sreg8),
+            (h_exit, exit_code),
+            (ENTRY_VA, entry_code),
+            (BYTECODE_VA, bc),
+        ],
+        TAIL_VA,
+        &tail_code,
+    );
+    let layout = VmHandlerLayout {
+        dispatcher_site: TAIL_VA + 20,
+        handler_table: BASE_VA + 0x3800,
+        handler_entries: entries,
+        pointer_size: 8,
+    };
+    let analysis = analyze_register_vm_handlers(&binary, &layout, &VmRegisterLayout::default(), 16)
+        .expect("register handler analysis");
+    let fetch = extract_opcode_fetch(&binary, &analysis).expect("extract opcode fetch");
+    assert_eq!(fetch.byte_offset, 0);
+    assert_eq!(fetch.vip_step, 1);
+    assert_eq!(fetch.key_write_width, 1);
+    assert!(fetch.opcode_expr.uses_key());
+
+    let entry = extract_vm_entry(&binary, &analysis, ENTRY_VA).expect("extract vm entry");
+    assert_eq!(entry.vip_start, BYTECODE_VA);
+    assert_eq!(entry.key_start, key_init);
+
+    let stream = decode_register_vm_bytecode(&binary, &analysis, &fetch, &entry, 16);
+    assert_eq!(stream.stop_reason, "exit");
+    assert_eq!(stream.instructions.len(), 4);
+    assert_eq!(stream.instructions[0].operand, Some(u64::from(want_imm4)));
+    // Upper 32 bits of key survived PushImm4->8; PushImm8->8 matches exactly.
+    assert_eq!(stream.instructions[1].operand, Some(want_imm8));
+    assert_eq!(stream.instructions[2].operand, Some(u64::from(want_reg)));
+    assert_eq!(stream.instructions[3].op, VmRegisterHandlerOp::Exit);
+}
+
+#[test]
+fn opcode_fetch_detects_backward_vip_stream() {
+    const TAIL_VA: u64 = 0x12000;
+    // Backward fetch: mov al,[rsi-1]; sub al,bl; lea rsi,[rsi-1]; xor bl,al;
+    // movzx rax,al; mov rdx,[r12+rax*8]; jmp rdx
+    let tail_code = [
+        0x8A, 0x46, 0xFF, // mov al, [rsi - 1]
+        0x28, 0xD8, // sub al, bl
+        0x48, 0x8D, 0x76, 0xFF, // lea rsi, [rsi - 1]
+        0x30, 0xC3, // xor bl, al
+        0x48, 0x0F, 0xB6, 0xC0, // movzx rax, al
+        0x49, 0x8B, 0x14, 0xC4, // mov rdx, [r12 + rax*8]
+        0xFF, 0xE2, // jmp rdx
+    ];
+    let h_exit = 0x10100;
+    let binary = build_register_vm_binary(&[(h_exit, vec![0xC3])], TAIL_VA, &tail_code);
+    let analysis = VmRegisterAnalysis {
+        layout: VmHandlerLayout {
+            dispatcher_site: TAIL_VA + 15,
+            handler_table: 0x13000,
+            handler_entries: vec![h_exit],
+            pointer_size: 8,
+        },
+        registers: VmRegisterLayout::default(),
+        unique_handlers: vec![],
+        classified_count: 0,
+        unresolved_count: 0,
+        shared_tails: vec![TAIL_VA],
+        limitations: vec![],
+    };
+    let fetch = extract_opcode_fetch(&binary, &analysis).expect("backward opcode fetch");
+    assert_eq!(fetch.byte_offset, -1);
+    assert_eq!(fetch.vip_step, -1);
+    assert_eq!(fetch.key_write_width, 1);
+    assert!(fetch.opcode_expr.uses_key());
+}
+
+#[test]
+fn trace_register_vm_cfg_resolves_branchless_select_and_lowers_pcode() {
+    const BASE_VA: u64 = 0x10000;
+    const ENTRY_VA: u64 = 0x10800;
+    const TAIL_VA: u64 = 0x12000;
+    const BLOCK0_VA: u64 = 0x13000;
+    const BLOCK_A_VA: u64 = 0x13100;
+    const BLOCK_B_VA: u64 = 0x13200;
+    const MASK: u32 = 0x55AA_3311;
+
+    let enc_op = |op: u8, bl: u8| op ^ bl;
+    // Simple rolling fetch: mov al,[rsi]; xor al,bl; lea rsi,[rsi+1]; add bl,al;
+    // movzx rax,al; mov rdx,[r12+rax*8]; jmp rdx
+    let tail_code = [
+        0x8A, 0x06, // mov al, [rsi]
+        0x30, 0xD8, // xor al, bl
+        0x48, 0x8D, 0x76, 0x01, // lea rsi, [rsi + 1]
+        0x00, 0xC3, // add bl, al
+        0x48, 0x0F, 0xB6, 0xC0, // movzx rax, al
+        0x49, 0x8B, 0x14, 0xC4, // mov rdx, [r12 + rax*8]
+        0xFF, 0xE2, // jmp rdx
+    ];
+
+    // h1: PushImm4->8 unencrypted (mov eax,[rsi]; add rsi,4; sub rbp,8; mov [rbp],rax)
+    let h_push4_8 = 0x10100;
+    let mut push4_8 = vec![
+        0x8B, 0x06, 0x48, 0x83, 0xC6, 0x04, 0x48, 0x83, 0xED, 0x08, 0x48, 0x89, 0x45, 0x00,
+    ];
+    emit_jmp_rel32(&mut push4_8, h_push4_8, TAIL_VA);
+
+    // h2: Xor4 (without flags): mov eax,[rbp]; xor [rbp+4],eax; add rbp,4
+    let h_xor4 = 0x10200;
+    let mut xor4 = vec![
+        0x8B, 0x45, 0x00, // mov eax, [rbp]
+        0x31, 0x45, 0x04, // xor [rbp + 4], eax
+        0x48, 0x83, 0xC5, 0x04, // add rbp, 4
+    ];
+    emit_jmp_rel32(&mut xor4, h_xor4, TAIL_VA);
+
+    // h3: PushVsp8
+    let h_push_vsp = 0x10300;
+    let mut push_vsp = vec![
+        0x48, 0x89, 0xE8, 0x48, 0x83, 0xED, 0x08, 0x48, 0x89, 0x45, 0x00,
+    ];
+    emit_jmp_rel32(&mut push_vsp, h_push_vsp, TAIL_VA);
+
+    // h4: Add8 (no flags): mov rax,[rbp]; add [rbp+8],rax; add rbp,8
+    let h_add8 = 0x10400;
+    let mut add8 = vec![
+        0x48, 0x8B, 0x45, 0x00, 0x48, 0x01, 0x45, 0x08, 0x48, 0x83, 0xC5, 0x08,
+    ];
+    emit_jmp_rel32(&mut add8, h_add8, TAIL_VA);
+
+    // h5: Read8
+    let h_read8 = 0x10500;
+    let mut read8 = vec![
+        0x48, 0x8B, 0x45, 0x00, 0x48, 0x8B, 0x00, 0x48, 0x89, 0x45, 0x00,
+    ];
+    emit_jmp_rel32(&mut read8, h_read8, TAIL_VA);
+
+    // h6: PushImm4->4 unencrypted
+    let h_push4_4 = 0x10600;
+    let mut push4_4 = vec![
+        0x8B, 0x06, 0x48, 0x83, 0xC6, 0x04, 0x48, 0x83, 0xED, 0x04, 0x89, 0x45, 0x00,
+    ];
+    emit_jmp_rel32(&mut push4_4, h_push4_4, TAIL_VA);
+
+    // h7: StoreReg4 (unencrypted offset): movzx eax,byte [rsi]; inc rsi; mov edx,[rbp]; add rbp,4; mov [rax+rdi],edx
+    let h_sreg4 = 0x10700;
+    let mut sreg4 = vec![
+        0x0F, 0xB6, 0x06, 0x48, 0xFF, 0xC6, 0x8B, 0x55, 0x00, 0x48, 0x83, 0xC5, 0x04, 0x89, 0x14,
+        0x38,
+    ];
+    emit_jmp_rel32(&mut sreg4, h_sreg4, TAIL_VA);
+
+    // h8: LoadReg8 (unencrypted offset): movzx eax,byte [rsi]; inc rsi; mov rdx,[rax+rdi]; sub rbp,8; mov [rbp],rdx
+    let h_lreg8 = 0x10880;
+    let mut lreg8 = vec![
+        0x0F, 0xB6, 0x06, 0x48, 0xFF, 0xC6, 0x48, 0x8B, 0x14, 0x38, 0x48, 0x83, 0xED, 0x08, 0x48,
+        0x89, 0x55, 0x00,
+    ];
+    emit_jmp_rel32(&mut lreg8, h_lreg8, TAIL_VA);
+
+    // h9: And8 (no flags): mov rax,[rbp]; and [rbp+8],rax; add rbp,8
+    let h_and8 = 0x10900;
+    let mut and8 = vec![
+        0x48, 0x8B, 0x45, 0x00, 0x48, 0x21, 0x45, 0x08, 0x48, 0x83, 0xC5, 0x08,
+    ];
+    emit_jmp_rel32(&mut and8, h_and8, TAIL_VA);
+
+    // h10: Jump: mov esi,dword [rbp]; add rbp,8; movabs rax,BASE_VA; add rsi,rax; mov rbx,rsi; jmp TAIL_VA
+    let h_jump = 0x10A00;
+    let mut jump = vec![0x8B, 0x75, 0x00, 0x48, 0x83, 0xC5, 0x08, 0x48, 0xB8];
+    jump.extend_from_slice(&BASE_VA.to_le_bytes());
+    jump.extend_from_slice(&[0x48, 0x01, 0xC6, 0x48, 0x89, 0xF3]);
+    emit_jmp_rel32(&mut jump, h_jump, TAIL_VA);
+
+    // h11: Exit
+    let h_exit = 0x10B00;
+    let exit_code = vec![0xC3];
+
+    let mut entry_code = vec![0x48, 0xBE];
+    entry_code.extend_from_slice(&BLOCK0_VA.to_le_bytes());
+    entry_code.extend_from_slice(&[0x48, 0x89, 0xF3]);
+    emit_jmp_rel32(&mut entry_code, ENTRY_VA, TAIL_VA);
+
+    // Encode block 0:
+    //   PushImm4->8 (off_b ^ MASK)   ; stack[-8]  = off_b ^ MASK
+    //   PushImm4->8 (off_a ^ MASK)   ; stack[-16] = off_a ^ MASK
+    //   PushVsp8                     ; stack[-24] = -16
+    //   LoadReg8(0x00)               ; cond leaf
+    //   PushImm4->8(8)               ; mask 0x8
+    //   And8                         ; (vreg[0] & 8) -> 0 or 8!
+    //   Add8                         ; -16 + (0 or 8)
+    //   Read8                        ; Select(cond, off_a ^ MASK, off_b ^ MASK)
+    //   PushImm4->4(MASK)
+    //   Xor4                         ; Select(cond, off_a, off_b) in low4, 0 in high4!
+    //   Jump                         ; resets key to target VIP!
+    let mut bc0 = Vec::new();
+    let mut k = BLOCK0_VA as u8;
+    let emit_op = |bc: &mut Vec<u8>, k: &mut u8, op: u8| {
+        bc.push(enc_op(op, *k));
+        *k = k.wrapping_add(op);
+    };
+    let off_a = (BLOCK_A_VA - BASE_VA) as u32;
+    let off_b = (BLOCK_B_VA - BASE_VA) as u32;
+    emit_op(&mut bc0, &mut k, 1);
+    bc0.extend_from_slice(&(off_b ^ MASK).to_le_bytes());
+    emit_op(&mut bc0, &mut k, 1);
+    bc0.extend_from_slice(&(off_a ^ MASK).to_le_bytes());
+    emit_op(&mut bc0, &mut k, 3);
+    emit_op(&mut bc0, &mut k, 8);
+    bc0.push(0x00);
+    emit_op(&mut bc0, &mut k, 1);
+    bc0.extend_from_slice(&8u32.to_le_bytes());
+    emit_op(&mut bc0, &mut k, 9);
+    emit_op(&mut bc0, &mut k, 4);
+    emit_op(&mut bc0, &mut k, 5);
+    emit_op(&mut bc0, &mut k, 6);
+    bc0.extend_from_slice(&MASK.to_le_bytes());
+    emit_op(&mut bc0, &mut k, 2);
+    emit_op(&mut bc0, &mut k, 10);
+
+    // Block A and Block B each encode a single Exit using their own reset VIP key!
+    let bc_a = vec![enc_op(11, BLOCK_A_VA as u8)];
+    let bc_b = vec![enc_op(11, BLOCK_B_VA as u8)];
+
+    let mut entries = vec![h_exit; 12];
+    entries[1] = h_push4_8;
+    entries[2] = h_xor4;
+    entries[3] = h_push_vsp;
+    entries[4] = h_add8;
+    entries[5] = h_read8;
+    entries[6] = h_push4_4;
+    entries[7] = h_sreg4;
+    entries[8] = h_lreg8;
+    entries[9] = h_and8;
+    entries[10] = h_jump;
+    entries[11] = h_exit;
+
+    let binary = build_register_vm_binary(
+        &[
+            (h_push4_8, push4_8),
+            (h_xor4, xor4),
+            (h_push_vsp, push_vsp),
+            (h_add8, add8),
+            (h_read8, read8),
+            (h_push4_4, push4_4),
+            (h_sreg4, sreg4),
+            (h_lreg8, lreg8),
+            (h_and8, and8),
+            (h_jump, jump),
+            (h_exit, exit_code),
+            (ENTRY_VA, entry_code),
+            (BLOCK0_VA, bc0),
+            (BLOCK_A_VA, bc_a),
+            (BLOCK_B_VA, bc_b),
+        ],
+        TAIL_VA,
+        &tail_code,
+    );
+    let layout = VmHandlerLayout {
+        dispatcher_site: TAIL_VA + 14,
+        handler_table: BASE_VA + 0x3800,
+        handler_entries: entries,
+        pointer_size: 8,
+    };
+    let analysis = analyze_register_vm_handlers(&binary, &layout, &VmRegisterLayout::default(), 16)
+        .expect("register handler analysis");
+    let fetch = extract_opcode_fetch(&binary, &analysis).expect("extract opcode fetch");
+    let entry = extract_vm_entry(&binary, &analysis, ENTRY_VA).expect("extract vm entry");
+    let cfg = trace_register_vm_cfg(&binary, &analysis, &fetch, &entry, 16, 64);
+
+    assert_eq!(
+        cfg.blocks.len(),
+        3,
+        "expected 3 blocks, got {:?}",
+        cfg.blocks
+    );
+    assert_eq!(cfg.blocks[0].successors, vec![BLOCK_A_VA, BLOCK_B_VA]);
+    assert!(matches!(
+        cfg.blocks[0].terminator,
+        VmBlockTerminator::CondBranch {
+            when_zero: BLOCK_A_VA,
+            when_nonzero: BLOCK_B_VA,
+            ..
+        }
+    ));
+    assert_eq!(cfg.blocks[1].start_vip, BLOCK_A_VA);
+    assert_eq!(cfg.blocks[1].terminator, VmBlockTerminator::Exit);
+    assert_eq!(cfg.blocks[2].start_vip, BLOCK_B_VA);
+    assert_eq!(cfg.blocks[2].terminator, VmBlockTerminator::Exit);
+
+    let pcode = lower_lifted_cfg_to_pcode(&cfg).expect("valid lowered p-code");
+    assert_eq!(pcode.blocks.len(), 3);
+    assert_eq!(pcode.blocks[0].successors, vec![1, 2]);
+}
+
+#[test]
+fn trace_register_vm_cfg_keeps_unresolvable_jump_as_dynamic() {
+    const BASE_VA: u64 = 0x10000;
+    const TAIL_VA: u64 = 0x12000;
+    const BLOCK0_VA: u64 = 0x13000;
+    const ENTRY_VA: u64 = 0x10800;
+
+    let tail_code = [
+        0x8A, 0x06, 0x48, 0x8D, 0x76, 0x01, 0x48, 0x0F, 0xB6, 0xC0, 0x49, 0x8B, 0x14, 0xC4, 0xFF,
+        0xE2,
+    ];
+    let h_jump = 0x10100;
+    let mut jump = vec![0x48, 0x8B, 0x75, 0x00, 0x48, 0x83, 0xC5, 0x08];
+    emit_jmp_rel32(&mut jump, h_jump, TAIL_VA);
+    let h_noop = 0x10200;
+    let mut noop = vec![0x48, 0x83, 0xC5, 0x08];
+    emit_jmp_rel32(&mut noop, h_noop, TAIL_VA);
+    let h_noop2 = 0x10280;
+    let mut noop2 = vec![0x48, 0x83, 0xC5, 0x10];
+    emit_jmp_rel32(&mut noop2, h_noop2, TAIL_VA);
+    let h_exit = 0x10300;
+    let mut entry_code = vec![0x48, 0xBE];
+    entry_code.extend_from_slice(&BLOCK0_VA.to_le_bytes());
+    emit_jmp_rel32(&mut entry_code, ENTRY_VA, TAIL_VA);
+
+    let binary = build_register_vm_binary(
+        &[
+            (h_jump, jump),
+            (h_noop, noop),
+            (h_noop2, noop2),
+            (h_exit, vec![0xC3]),
+            (ENTRY_VA, entry_code),
+            (BLOCK0_VA, vec![0x00]),
+        ],
+        TAIL_VA,
+        &tail_code,
+    );
+    let layout = VmHandlerLayout {
+        dispatcher_site: TAIL_VA + 10,
+        handler_table: BASE_VA + 0x3800,
+        handler_entries: vec![h_jump, h_noop, h_noop2, h_exit],
+        pointer_size: 8,
+    };
+    let analysis = analyze_register_vm_handlers(&binary, &layout, &VmRegisterLayout::default(), 16)
+        .expect("register handler analysis");
+    let fetch = extract_opcode_fetch(&binary, &analysis).expect("extract opcode fetch");
+    let entry = extract_vm_entry(&binary, &analysis, ENTRY_VA).expect("extract vm entry");
+    let cfg = trace_register_vm_cfg(&binary, &analysis, &fetch, &entry, 8, 16);
+    assert_eq!(cfg.blocks.len(), 1);
+    assert!(cfg.blocks[0].successors.is_empty());
+    assert!(matches!(
+        cfg.blocks[0].terminator,
+        VmBlockTerminator::DynamicJump { .. }
+    ));
+}

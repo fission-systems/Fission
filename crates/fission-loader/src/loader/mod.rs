@@ -110,6 +110,7 @@ impl LoadedBinary {
             identity::IdentityScanLimits::default(),
         ));
         binary.packing = Some(packers::detect_packing(&binary));
+        binary.vm_protection = Some(packers::detect_vm_protection(&binary));
         let format = binary.format.clone();
 
         if format.starts_with("PE") && binary.inner().pdb_debug_info.is_some() {

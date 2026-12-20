@@ -8,10 +8,15 @@
 
 pub mod detect;
 pub mod upx;
+pub mod vm;
 
 pub use detect::{
     PACKING_SCHEMA_VERSION, PackerIdentity, PackingReport, PackingSignal, PackingSignalKind,
     PackingVerdict, SectionEntropyFact, UnpackSupport, detect_packing,
+};
+pub use vm::{
+    HandlerPatternSite, HandlerSiteKind, VM_RECOGNITION_SCHEMA_VERSION, VirtualizedRange, VmFamily,
+    VmRecognitionReport, VmRecognitionVerdict, VmSignal, VmSignalKind, detect_vm_protection,
 };
 
 use serde::Serialize;
