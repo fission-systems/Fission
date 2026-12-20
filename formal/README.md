@@ -161,6 +161,38 @@ evidence. Promotion requires the same check on PRs and the merge queue,
 a publish dependency on `formal-observation` and release provenance binding
 the verified manifest. Production packages have no Lean dependency.
 
+## FVI-09 — Known Bits soundness
+
+[`Bits.infer_sound`](FissionFormal/Solver/KnownBits.lean) proves that the
+inferred masks contain the evaluation of every typed expression in every
+environment. A witness also proves that the zero and one masks are disjoint.
+The proof covers possible carry and borrow sets, low zeros of products,
+constant and symbolic shifts, mixed widths, slices, concatenation and Ite.
+A comparison node itself gets unknown bits. Its fold uses the operands'
+[proved signed and unsigned bounds](FissionFormal/Solver/Masks.lean).
+
+`Bits.analysis_sound` discharges the Known Bits premise of `pass_sound`
+with Range disabled. In particular, `Bits.pass_known_sound` states
+
+```lean
+(pass Bits.analysis e).eval ρ = e.eval ρ
+```
+
+The [transfer map](SOLVER_REWRITES.md#fvi-09-known-bits-producers)
+records the F2 scope. Rust represents 1–512 bits in eight limbs and
+publishes scalar bounds through 64 bits. The proofs use mathematical
+bitvectors. They assume faithful projection of limbs and typed operands.
+They do not verify the Rust code, mutable DAG cache, Range or combined
+reduction. `dag.facts` and `dag.opaque` stay open.
+
+Run `cargo xtask formal prove --replay` and
+`cargo test --locked -p fission-solver --lib known_bits` from the repository
+root. The Rust test enumerates all 120 legal masks of widths 1–4 and
+115,600 pairs of represented inputs across those widths. It checks six
+binary operations against integer results, rejects conflicting masks and
+checks same-width intersections exactly. These are separate implementation
+tests. The existing paired scalar suite still covers 23 rewrite IDs.
+
 ## Rust integration tests
 
 The Lean-backed tests are `#[ignore]`d so that a machine without Lean is
