@@ -6,11 +6,12 @@
 //! sequential path would build. The rows are therefore exactly the sequential
 //! rows; only the wall time changes. A row waits in a buffer until every
 //! earlier function has printed, so a long function holds back the lines after
-//! it but never reorders them.
+//! it but never reorders them. Workers claim at most a few functions per
+//! worker ahead of the next row to print, so the buffer stays bounded.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError, mpsc};
 
 use anyhow::Result;
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
@@ -88,21 +89,89 @@ fn sequential(
     Ok(())
 }
 
-/// The functions the workers share: the next one to claim, and whether an
-/// error ended the batch.
+/// Functions a worker may claim ahead of the next row to print, per worker.
+/// A buffered row is a few KB of JSON, so the buffer stays bounded by the
+/// worker count, not by the batch, while a slow function still lets the
+/// others work past it.
+const LEAD_PER_WORKER: usize = 8;
+
+/// Where the batch stands: the next function to claim and how many rows are
+/// already printed.
+struct Progress {
+    next: usize,
+    printed: usize,
+}
+
+/// The functions the workers share, and whether an error ended the batch.
 struct Queue<'a> {
     functions: &'a [FunctionInfo],
-    next: AtomicUsize,
+    lead: usize,
+    progress: Mutex<Progress>,
+    moved: Condvar,
     stop: AtomicBool,
 }
 
-impl Queue<'_> {
-    fn claim(&self) -> Option<(usize, &FunctionInfo)> {
-        if self.stop.load(Ordering::Relaxed) {
-            return None;
+impl<'a> Queue<'a> {
+    fn new(functions: &'a [FunctionInfo], jobs: usize) -> Self {
+        Self {
+            functions,
+            lead: jobs * LEAD_PER_WORKER,
+            progress: Mutex::new(Progress {
+                next: 0,
+                printed: 0,
+            }),
+            moved: Condvar::new(),
+            stop: AtomicBool::new(false),
         }
-        let index = self.next.fetch_add(1, Ordering::Relaxed);
-        self.functions.get(index).map(|func| (index, func))
+    }
+
+    /// The next function, once it is at most `lead` ahead of the rows printed.
+    /// The row that holds printing back was claimed earlier, so the wait ends.
+    fn claim(&self) -> Option<(usize, &'a FunctionInfo)> {
+        let mut progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
+        while !self.stopped() && progress.next < self.functions.len() {
+            if progress.next < progress.printed + self.lead {
+                let index = progress.next;
+                progress.next += 1;
+                return Some((index, &self.functions[index]));
+            }
+            progress = self
+                .moved
+                .wait(progress)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        None
+    }
+
+    /// Rows `0..printed` are out; workers may claim further ahead.
+    fn printed(&self, printed: usize) {
+        self.progress
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .printed = printed;
+        self.moved.notify_all();
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// End the batch: no worker claims another function.
+    fn halt(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.moved.notify_all();
+    }
+}
+
+/// Halts the batch if its worker unwinds, so the others do not wait for a row
+/// that will never arrive.
+struct HaltOnPanic<'q, 'a>(&'q Queue<'a>);
+
+impl Drop for HaltOnPanic<'_, '_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.halt();
+        }
     }
 }
 
@@ -118,11 +187,12 @@ fn work(
     let mut harness = verify_harness(args, || {
         load::load_execution_image(&args.binary, &args.load)
     });
+    let _halt = HaltOnPanic(queue);
     let mut mine = VerifyTotals::default();
     while let Some((index, func)) = queue.claim() {
         let row = verify_function_value(args, binary, facts, func, true, &mut harness, &mut mine);
         if row.is_err() {
-            queue.stop.store(true, Ordering::Relaxed);
+            queue.halt();
         }
         if rows.send((index, row)).is_err() {
             break;
@@ -166,11 +236,7 @@ fn parallel(
     jobs: usize,
     totals: &mut VerifyTotals,
 ) -> Result<()> {
-    let queue = Queue {
-        functions,
-        next: AtomicUsize::new(0),
-        stop: AtomicBool::new(false),
-    };
+    let queue = Queue::new(functions, jobs);
     let (sender, receiver) = mpsc::channel();
     let mut ordered = InOrder::default();
     let worker_totals = std::thread::scope(|scope| {
@@ -184,6 +250,7 @@ fn parallel(
         drop(sender);
         for (index, row) in receiver {
             ordered.push(index, row);
+            queue.printed(ordered.printed);
         }
         workers
             .into_iter()
@@ -198,4 +265,65 @@ fn parallel(
         totals.merge(mine);
     }
     ordered.error.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn functions(count: usize) -> Vec<FunctionInfo> {
+        (0..count)
+            .map(|index| FunctionInfo {
+                address: index as u64,
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn claims_stop_a_window_ahead_of_the_rows_printed_and_resume_when_one_prints() {
+        let functions = functions(20);
+        let queue = Queue::new(&functions, 1);
+        let window = queue.lead;
+        let (claimed, resumed) = std::thread::scope(|scope| {
+            let (sender, receiver) = mpsc::channel();
+            let queue = &queue;
+            let worker = scope.spawn(move || {
+                while let Some((index, _)) = queue.claim() {
+                    sender.send(index).unwrap();
+                }
+            });
+            let first: Vec<usize> = (0..window)
+                .map(|_| receiver.recv_timeout(Duration::from_secs(5)).unwrap())
+                .collect();
+            // Row 0 is still running: nothing past the window is claimed.
+            assert!(
+                receiver.recv_timeout(Duration::from_millis(200)).is_err(),
+                "a worker ran past the window while row 0 was unprinted"
+            );
+            queue.printed(1);
+            let next = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+            queue.halt();
+            worker.join().unwrap();
+            (first, next)
+        });
+        assert_eq!(claimed, (0..window).collect::<Vec<_>>());
+        assert_eq!(resumed, window);
+    }
+
+    #[test]
+    fn halting_wakes_a_worker_that_waits_for_the_window() {
+        let functions = functions(20);
+        let queue = Queue::new(&functions, 1);
+        for _ in 0..queue.lead {
+            assert!(queue.claim().is_some());
+        }
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| queue.claim().is_none());
+            std::thread::sleep(Duration::from_millis(100));
+            queue.halt();
+            assert!(waiting.join().unwrap());
+        });
+    }
 }
