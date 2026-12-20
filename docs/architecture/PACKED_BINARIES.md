@@ -191,8 +191,9 @@ Modules:
   and native-stack forwarding (`push`/`pop`/`pushfq`), preserves overlapping
   VSP-slot `not` writes, separates `Call`/`Jump`/`LoadFlags` (requiring >= 6
   flag registers written from `[VSP]` for `popfq`), and extracts
-  `VmJumpSemantics` (`vip_base`, `target_width`, `resets_key_to_vip`) and
-  `VmOperandTransform`.
+  `VmJumpSemantics` (`vip_base`, `target_width`, `resets_key_to_vip`),
+  `VmExitRegSlot` (`exit_registers` from final `[VSP + off]` pops, ignoring
+  overwritten dead pops and excluding `RIP`/`EIP`), and `VmOperandTransform`.
 - `bytecode.rs`: pure `VmExpr` transform compiler, `extract_opcode_fetch`
   (forward `+1` and backward `-1` VIP streams, exact `CF` tracking for
   `rol`/`ror`), `extract_vm_entry` (concrete entry-stub evaluator with
@@ -200,11 +201,15 @@ Modules:
 - `lift.rs`: byte-addressed symbolic VM stack/scratchpad lifter
   (`trace_register_vm_cfg`, `lower_lifted_cfg_to_pcode`) with partial-slot
   preservation, half-width slot composition, branchless stack-select recovery
-  (`Select` distribution across constant ops), `VmVregEffect` tracking, and
+  (`Select` distribution across constant ops), `FlagsOf` def-use propagation
+  (`ZF`/`SF` exact from result/width, `CF`/`OF` exact for `Add`/`Sub`/`And`/
+  `Or`/`Xor`), `VmVregEffect` and `VmExitRegEffect` tracking, live-in
+  `REGISTER_SPACE_ID` input slots (kept above native register offsets), and
   real `StackSym` -> `PcodeFunction` lowering (arithmetic/bitwise ops,
   `ZExt`/`SExt`/`SubPiece`, `Load`/`Store`, `Call`/`CallInd`, branchless
-  `Select` mux, `CondBranch`, and `DynamicJump` -> `BranchInd`) ready for
-  `render_vm_nir`.
+  `Select` mux, single-`CBranch` `CondBranch` aligned with Fission's
+  `blocks[bi + 1]` fallthrough edge, and `DynamicJump` -> `BranchInd`) ready
+  for `render_vm_nir`.
 
 ### Real-sample baseline (local, not committed)
 
@@ -229,15 +234,18 @@ the repository and never executed natively:
     `CondBranch` on `(Flags & 0x40) >> 3` -> `[0x140007cdf, 0x140007d6b]`
   - `0x140007cdf` (70 ins, key reset to `0x140007cdf`): `Exit`
   - `0x140007d6b` (115 ins, key reset to `0x140007d6b`): `Exit`
+  `analyze_register_vm_handlers` extracts all **16 restored registers** from
+  `vm_exit` (`0x140007081`: `R15`, `RFLAGS`, `R9`, `RCX`, `RSI`, `R8`, `R10`,
+  `R11`, `RAX`, `R12`, `R13`, `RBP`, `RBX`, `RDX`, `R14`, `RDI`), ignoring the
+  overwritten dead pops and excluding `RIP`. `FlagsOf` propagates the real
+  `TF` bit test (`EntryStack[24] & 0x100`) into `0x140007c17`'s `CondBranch`.
   `lower_lifted_cfg_to_pcode` emits a validated 3-block `PcodeFunction`
-  (**96 ops** total, lowering real `vreg_writes`, `IntAnd`/`IntRight`/
-  `IntEqual`/`CBranch`, and `Exit`). Running it through `render_vm_nir`
-  succeeds and currently folds to `return 0;` because virtual-register slots
-  still live in `UNIQUE_SPACE_ID` (unmapped to native `vm_exit` registers),
-  `Flags` is an opaque input, and neither exit block has `Store`/`Call`
-  side effects.
+  (**147 ops** total) and `render_vm_nir` now recovers a structured `if/else`
+  with distinct mapped `RAX` return expressions instead of collapsing to
+  `return 0;`.
 
-Limits: cross-block VM stack propagation, `Flags` def-use propagation, and
-mapping `vm_exit` virtual-register slots back to observable guest registers
-remain future work. VMProtect 3.7.2/3.12 and Themida still end in typed
-dispatch/table errors.
+Limits: cross-block VM stack and virtual-register propagation (so exit blocks
+still reference block-entry live-in slots rather than values written in the
+entry block), `AF`/`PF`/shift `CF`/`OF` flags, and shared-arm trampolines when
+neither `CondBranch` arm equals `blocks[bi + 1]` remain future work. VMProtect
+3.7.2/3.12 and Themida still end in typed dispatch/table errors.

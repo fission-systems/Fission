@@ -1769,12 +1769,14 @@ fn trace_register_vm_cfg_resolves_branchless_select_and_lowers_pcode() {
 
     let pcode = lower_lifted_cfg_to_pcode(&cfg).expect("valid lowered p-code");
     assert_eq!(pcode.blocks.len(), 3);
-    assert_eq!(pcode.blocks[0].successors, vec![1, 2]);
+    // Block 1 (`BLOCK_A_VA`, when_zero) is the fallthrough arm, so `CBranch`
+    // takes Block 2 (`BLOCK_B_VA`, when_nonzero) with `IntNotEqual`.
+    assert_eq!(pcode.blocks[0].successors, vec![2, 1]);
     let b0_ops = &pcode.blocks[0].ops;
-    let eq_op = b0_ops
+    let cmp_op = b0_ops
         .iter()
-        .find(|op| op.opcode == PcodeOpcode::IntEqual)
-        .expect("IntEqual for CondBranch");
+        .find(|op| op.opcode == PcodeOpcode::IntNotEqual)
+        .expect("IntNotEqual for flipped CondBranch");
     assert!(
         b0_ops.iter().any(|op| op.opcode == PcodeOpcode::IntAnd),
         "expected lowered IntAnd from condition expression, got {b0_ops:?}"
@@ -1783,11 +1785,11 @@ fn trace_register_vm_cfg_resolves_branchless_select_and_lowers_pcode() {
         .iter()
         .find(|op| op.opcode == PcodeOpcode::CBranch)
         .expect("CBranch terminator");
-    assert_eq!(cbranch.inputs[0].offset, BLOCK_A_VA);
+    assert_eq!(cbranch.inputs[0].offset, BLOCK_B_VA);
     assert_eq!(
-        eq_op.output.as_ref().map(|v| (v.space_id, v.offset)),
+        cmp_op.output.as_ref().map(|v| (v.space_id, v.offset)),
         Some((cbranch.inputs[1].space_id, cbranch.inputs[1].offset)),
-        "CBranch must consume the IntEqual result derived from the condition"
+        "CBranch must consume the predicate derived from the condition"
     );
     assert_eq!(
         b0_ops
@@ -1795,8 +1797,8 @@ fn trace_register_vm_cfg_resolves_branchless_select_and_lowers_pcode() {
             .find(|op| op.opcode == PcodeOpcode::IntAnd)
             .and_then(|op| op.output.as_ref())
             .map(|v| (v.space_id, v.offset)),
-        Some((eq_op.inputs[0].space_id, eq_op.inputs[0].offset)),
-        "IntEqual must compare the lowered condition expression, not a placeholder temp"
+        Some((cmp_op.inputs[0].space_id, cmp_op.inputs[0].offset)),
+        "CondBranch predicate must compare the lowered condition expression, not a placeholder temp"
     );
     let nir = render_vm_nir(&binary, &pcode, "vm_branchless_cfg", ENTRY_VA)
         .expect("render lowered CFG NIR");
@@ -1902,6 +1904,7 @@ fn lower_lifted_cfg_emits_vreg_store_call_and_select_ops() {
                     when_nonzero: Box::new(StackSym::Const { value: 22 }),
                 },
             }],
+            exit_writes: vec![],
             mem_writes: vec![VmMemEffect {
                 address: StackSym::Bin {
                     op: StackBinOp::Add,
@@ -1975,4 +1978,250 @@ fn lower_lifted_cfg_emits_vreg_store_call_and_select_ops() {
     let nir =
         render_vm_nir(&binary, &pcode, "vm_effects", 0x2000).expect("render synthetic effects");
     assert!(!nir.trim().is_empty(), "expected non-empty NIR output");
+}
+
+#[test]
+fn exit_handler_maps_native_registers_and_flags_def_use_propagates_to_condbranch() {
+    const BASE_VA: u64 = 0x10000;
+    const ENTRY_VA: u64 = 0x10800;
+    const TAIL_VA: u64 = 0x12000;
+    const BLOCK0_VA: u64 = 0x13000;
+    const BLOCK_NZ_VA: u64 = 0x13100;
+    const BLOCK_Z_VA: u64 = 0x13200;
+
+    // Fetch tail: mov al,[rsi]; lea rsi,[rsi+1]; movzx rax,al; mov rdx,[r12+rax*8]; jmp rdx
+    let tail_code = [
+        0x8A, 0x06, 0x48, 0x8D, 0x76, 0x01, 0x48, 0x0F, 0xB6, 0xC0, 0x49, 0x8B, 0x14, 0xC4, 0xFF,
+        0xE2,
+    ];
+    // h1: PushImm4->8 unencrypted
+    let h_push4_8 = 0x10100;
+    let mut push4_8 = vec![
+        0x8B, 0x06, 0x48, 0x83, 0xC6, 0x04, 0x48, 0x83, 0xED, 0x08, 0x48, 0x89, 0x45, 0x00,
+    ];
+    emit_jmp_rel32(&mut push4_8, h_push4_8, TAIL_VA);
+    // h2: And8 WITH pushfq (produces FlagsOf(And, 8, res, lhs, rhs))
+    let h_and8_f = 0x10200;
+    let mut and8_f = vec![
+        0x48, 0x8B, 0x45, 0x00, 0x48, 0x21, 0x45, 0x08, 0x48, 0x83, 0xC5, 0x08, 0x9C, 0x8F, 0x45,
+        0xF8, 0x48, 0x83, 0xED, 0x08,
+    ];
+    emit_jmp_rel32(&mut and8_f, h_and8_f, TAIL_VA);
+    // h3: And8 without flags
+    let h_and8 = 0x10300;
+    let mut and8 = vec![
+        0x48, 0x8B, 0x45, 0x00, 0x48, 0x21, 0x45, 0x08, 0x48, 0x83, 0xC5, 0x08,
+    ];
+    emit_jmp_rel32(&mut and8, h_and8, TAIL_VA);
+    // h4: Shr8 (without flags)
+    let h_shr8 = 0x10400;
+    let mut shr8 = vec![
+        0x48, 0x8B, 0x45, 0x00, 0x66, 0x8B, 0x4D, 0x08, 0x48, 0xD3, 0xE8, 0x48, 0x89, 0x45, 0x02,
+        0x48, 0x83, 0xC5, 0x02,
+    ];
+    emit_jmp_rel32(&mut shr8, h_shr8, TAIL_VA);
+    // h5: PushImm2->2 unencrypted
+    let h_push2_2 = 0x10500;
+    let mut push2_2 = vec![
+        0x66, 0x8B, 0x06, 0x48, 0x83, 0xC6, 0x02, 0x48, 0x83, 0xED, 0x02, 0x66, 0x89, 0x45, 0x00,
+    ];
+    emit_jmp_rel32(&mut push2_2, h_push2_2, TAIL_VA);
+    // h6: PushVsp8
+    let h_push_vsp = 0x10600;
+    let mut push_vsp = vec![
+        0x48, 0x89, 0xE8, 0x48, 0x83, 0xED, 0x08, 0x48, 0x89, 0x45, 0x00,
+    ];
+    emit_jmp_rel32(&mut push_vsp, h_push_vsp, TAIL_VA);
+    // h7: Add8 (no flags)
+    let h_add8 = 0x10700;
+    let mut add8 = vec![
+        0x48, 0x8B, 0x45, 0x00, 0x48, 0x01, 0x45, 0x08, 0x48, 0x83, 0xC5, 0x08,
+    ];
+    emit_jmp_rel32(&mut add8, h_add8, TAIL_VA);
+    // h8: Read8
+    let h_read8 = 0x10880;
+    let mut read8 = vec![
+        0x48, 0x8B, 0x45, 0x00, 0x48, 0x8B, 0x00, 0x48, 0x89, 0x45, 0x00,
+    ];
+    emit_jmp_rel32(&mut read8, h_read8, TAIL_VA);
+    // h9: LoadReg8 (unencrypted)
+    let h_lreg8 = 0x10900;
+    let mut lreg8 = vec![
+        0x0F, 0xB6, 0x06, 0x48, 0xFF, 0xC6, 0x48, 0x8B, 0x14, 0x38, 0x48, 0x83, 0xED, 0x08, 0x48,
+        0x89, 0x55, 0x00,
+    ];
+    emit_jmp_rel32(&mut lreg8, h_lreg8, TAIL_VA);
+    // h10: StoreReg8 (unencrypted)
+    let h_sreg8 = 0x10980;
+    let mut sreg8 = vec![
+        0x0F, 0xB6, 0x06, 0x48, 0xFF, 0xC6, 0x48, 0x8B, 0x55, 0x00, 0x48, 0x83, 0xC5, 0x08, 0x48,
+        0x89, 0x14, 0x38,
+    ];
+    emit_jmp_rel32(&mut sreg8, h_sreg8, TAIL_VA);
+    // h11: Jump (pop 8-byte VIP)
+    let h_jump = 0x10A00;
+    let mut jump = vec![0x48, 0x8B, 0x75, 0x00, 0x48, 0x83, 0xC5, 0x08];
+    emit_jmp_rel32(&mut jump, h_jump, TAIL_VA);
+    // h12: Exit with dead pop rcx overwritten by real pop rcx; pop rax; ret
+    let h_exit = 0x10A80;
+    let exit_code = vec![
+        0x48, 0x89, 0xEC, // mov rsp, rbp
+        0x59, // pop rcx (+0x00, overwritten below)
+        0x58, // pop rax (+0x08 -> RAX)
+        0x59, // pop rcx (+0x10 -> RCX)
+        0xC3, // ret
+    ];
+    let mut entry_code = vec![0x48, 0xBE];
+    entry_code.extend_from_slice(&BLOCK0_VA.to_le_bytes());
+    emit_jmp_rel32(&mut entry_code, ENTRY_VA, TAIL_VA);
+
+    // Block 0:
+    //   slot[+8] = BLOCK_Z_VA (when ZF=1 => delta=8!)
+    //   slot[+0] = BLOCK_NZ_VA (when ZF=0 => delta=0!)
+    //   flags = FlagsOf(And8, vreg[0] & 0x100)
+    //   delta = (flags & 0x40) >> 3  (0 when res!=0, 8 when res==0!)
+    //   Jump *(vsp + delta)
+    let mut bc0 = Vec::new();
+    bc0.push(1);
+    bc0.extend_from_slice(&(BLOCK_Z_VA as u32).to_le_bytes());
+    bc0.push(1);
+    bc0.extend_from_slice(&(BLOCK_NZ_VA as u32).to_le_bytes());
+    bc0.push(6); // PushVsp8 (base = -16)
+    bc0.push(10);
+    bc0.push(0x08); // StoreReg8(0x08) -> save base
+    bc0.push(1);
+    bc0.extend_from_slice(&0x100u32.to_le_bytes());
+    bc0.push(9);
+    bc0.push(0x00); // LoadReg8(0x00)
+    bc0.push(2); // And8 + pushfq -> FlagsOf(And, 8, vreg[0] & 0x100)
+    bc0.push(10);
+    bc0.push(0x10); // StoreReg8(0x10) -> save flags
+    bc0.push(10);
+    bc0.push(0x18); // pop result
+    bc0.push(5);
+    bc0.extend_from_slice(&3u16.to_le_bytes()); // PushImm2(3)
+    bc0.push(1);
+    bc0.extend_from_slice(&0x40u32.to_le_bytes()); // PushImm4->8(0x40)
+    bc0.push(9);
+    bc0.push(0x10); // LoadReg8(0x10) -> flags
+    bc0.push(3); // And8 -> flags & 0x40
+    bc0.push(4); // Shr8 -> (flags & 0x40) >> 3
+    bc0.push(9);
+    bc0.push(0x08); // LoadReg8(0x08) -> base
+    bc0.push(7); // Add8 -> base + delta
+    bc0.push(8); // Read8 -> Select(cond, BLOCK_NZ_VA, BLOCK_Z_VA)
+    bc0.push(11); // Jump
+
+    // Block NZ returns RAX = 1; Block Z returns RAX = 2 (at Exit, RAX is at [vsp + 8]).
+    let mut bc_nz = vec![1];
+    bc_nz.extend_from_slice(&0u32.to_le_bytes()); // +0x10 -> RCX
+    bc_nz.push(1);
+    bc_nz.extend_from_slice(&1u32.to_le_bytes()); // +0x08 -> RAX
+    bc_nz.push(1);
+    bc_nz.extend_from_slice(&0x99u32.to_le_bytes()); // +0x00 -> dead pop rcx
+    bc_nz.push(12); // Exit
+
+    let mut bc_z = vec![1];
+    bc_z.extend_from_slice(&0u32.to_le_bytes());
+    bc_z.push(1);
+    bc_z.extend_from_slice(&2u32.to_le_bytes());
+    bc_z.push(1);
+    bc_z.extend_from_slice(&0x88u32.to_le_bytes());
+    bc_z.push(12);
+
+    let mut entries = vec![h_exit; 13];
+    entries[1] = h_push4_8;
+    entries[2] = h_and8_f;
+    entries[3] = h_and8;
+    entries[4] = h_shr8;
+    entries[5] = h_push2_2;
+    entries[6] = h_push_vsp;
+    entries[7] = h_add8;
+    entries[8] = h_read8;
+    entries[9] = h_lreg8;
+    entries[10] = h_sreg8;
+    entries[11] = h_jump;
+    entries[12] = h_exit;
+
+    let binary = build_register_vm_binary(
+        &[
+            (h_push4_8, push4_8),
+            (h_and8_f, and8_f),
+            (h_and8, and8),
+            (h_shr8, shr8),
+            (h_push2_2, push2_2),
+            (h_push_vsp, push_vsp),
+            (h_add8, add8),
+            (h_read8, read8),
+            (h_lreg8, lreg8),
+            (h_sreg8, sreg8),
+            (h_jump, jump),
+            (h_exit, exit_code),
+            (ENTRY_VA, entry_code),
+            (BLOCK0_VA, bc0),
+            (BLOCK_NZ_VA, bc_nz),
+            (BLOCK_Z_VA, bc_z),
+        ],
+        TAIL_VA,
+        &tail_code,
+    );
+    let layout = VmHandlerLayout {
+        dispatcher_site: TAIL_VA + 10,
+        handler_table: BASE_VA + 0x3800,
+        handler_entries: entries,
+        pointer_size: 8,
+    };
+    let analysis = analyze_register_vm_handlers(&binary, &layout, &VmRegisterLayout::default(), 16)
+        .expect("register handler analysis");
+    let exit_handler = analysis
+        .unique_handlers
+        .iter()
+        .find(|h| h.entry == h_exit)
+        .expect("exit handler");
+    assert_eq!(exit_handler.op, Some(VmRegisterHandlerOp::Exit));
+    // Dead pop rcx at +0x00 must be ignored; real RAX=+0x08 and RCX=+0x10 kept.
+    let mapped: Vec<(&str, i64)> = exit_handler
+        .exit_registers
+        .iter()
+        .map(|s| (s.register.as_str(), s.stack_offset))
+        .collect();
+    assert_eq!(mapped, vec![("RAX", 0x08), ("RCX", 0x10)]);
+
+    let fetch = extract_opcode_fetch(&binary, &analysis).expect("extract opcode fetch");
+    let entry = extract_vm_entry(&binary, &analysis, ENTRY_VA).expect("extract vm entry");
+    let cfg = trace_register_vm_cfg(&binary, &analysis, &fetch, &entry, 16, 64);
+    assert_eq!(cfg.blocks.len(), 3);
+    match &cfg.blocks[0].terminator {
+        VmBlockTerminator::CondBranch {
+            cond,
+            when_zero,
+            when_nonzero,
+        } => {
+            // `delta == 0` means ZF == 0 => BLOCK_NZ_VA; `delta == 8` means ZF == 1 => BLOCK_Z_VA.
+            assert_eq!(*when_zero, BLOCK_NZ_VA);
+            assert_eq!(*when_nonzero, BLOCK_Z_VA);
+            assert!(
+                matches!(
+                    cond,
+                    StackSym::Bin { op: StackBinOp::Shr, lhs, .. }
+                        if matches!(
+                            lhs.as_ref(),
+                            StackSym::Bin { op: StackBinOp::And, lhs: a, rhs: b, .. }
+                                if matches!(a.as_ref(), StackSym::FlagsOf { op: StackBinOp::And, .. })
+                                    || matches!(b.as_ref(), StackSym::FlagsOf { op: StackBinOp::And, .. })
+                        )
+                ),
+                "expected FlagsOf def-use in CondBranch condition, got {cond:?}"
+            );
+        }
+        other => panic!("expected CondBranch, got {other:?}"),
+    }
+    let pcode = lower_lifted_cfg_to_pcode(&cfg).expect("lower cfg");
+    let nir = render_vm_nir(&binary, &pcode, "vm_exit_flags", ENTRY_VA).expect("render NIR");
+    // Because Exit writes observable RAX (1 vs 2) and FlagsOf lowers to a real
+    // `((vreg[0] & 0x100) == 0)` check, NIR must preserve both return values!
+    assert!(
+        nir.contains("return 1") && nir.contains("return 2"),
+        "expected distinct mapped RAX returns in NIR:\n{nir}"
+    );
 }

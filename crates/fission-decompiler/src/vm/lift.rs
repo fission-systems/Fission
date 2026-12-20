@@ -26,8 +26,11 @@ use super::reg_handler::{
     VmJumpSemantics, VmRegisterAnalysis, VmRegisterHandlerOp, VmRegisterHandlerSemantics,
 };
 
+// Rust-SLEIGH p-code space ids (see `fission-pcode-ir::space`):
+// unique/temporary 2, RAM 3, register 4.
 const UNIQUE_SPACE_ID: u64 = 2;
 const RAM_SPACE_ID: u64 = 3;
+const REGISTER_SPACE_ID: u64 = 4;
 const MAX_SIMPLIFY_DEPTH: usize = 48;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +74,16 @@ pub enum StackSym {
     },
     /// Opaque CPU flags qword pushed by arithmetic/logic handlers.
     Flags,
+    /// CPU flags derived from a lifted arithmetic/bitwise/shift operation.
+    /// `ZF` (`0x40`) and `SF` (`0x80`) are exact from `result`/`width`; `CF`
+    /// (`0x01`) and `OF` (`0x0800`) are exact for `Add`/`Sub`/`And`/`Or`/`Xor`.
+    FlagsOf {
+        op: StackBinOp,
+        width: u8,
+        result: Box<StackSym>,
+        lhs: Box<StackSym>,
+        rhs: Box<StackSym>,
+    },
     Not {
         width: u8,
         inner: Box<StackSym>,
@@ -408,6 +421,48 @@ fn sym_bin(op: StackBinOp, width: u8, a: StackSym, b: StackSym) -> StackSym {
     }
 }
 
+fn eval_flags_const(op: StackBinOp, width: u8, result: u64, lhs: u64, rhs: u64) -> u64 {
+    let mask = wmask(width);
+    let r = result & mask;
+    let a = lhs & mask;
+    let b = rhs & mask;
+    let sign_bit = if width == 0 {
+        0
+    } else {
+        1u64 << (u32::from(width.min(8)) * 8 - 1)
+    };
+    let mut flags = 0u64;
+    if r == 0 {
+        flags |= 0x40; // ZF
+    }
+    if sign_bit != 0 && (r & sign_bit) != 0 {
+        flags |= 0x80; // SF
+    }
+    match op {
+        StackBinOp::Add => {
+            if r < a {
+                flags |= 0x01; // CF
+            }
+            if sign_bit != 0 && ((a ^ r) & (b ^ r) & sign_bit) != 0 {
+                flags |= 0x0800; // OF
+            }
+        }
+        StackBinOp::Sub => {
+            if a < b {
+                flags |= 0x01; // CF
+            }
+            if sign_bit != 0 && ((a ^ b) & (a ^ r) & sign_bit) != 0 {
+                flags |= 0x0800; // OF
+            }
+        }
+        StackBinOp::And | StackBinOp::Or | StackBinOp::Xor => {
+            // CF and OF cleared by bitwise logical operations.
+        }
+        _ => {}
+    }
+    flags
+}
+
 /// Evaluate an expression assuming a single symbolic leaf takes values in
 /// `{0, u64::MAX}` (used to recover both offsets of a branchless stack-select
 /// read such as `*(vsp + ((flags & 0x40) >> 6) * 8)`).
@@ -418,6 +473,18 @@ fn eval_with_single_leaf(sym: &StackSym, leaf_val: u64, depth: usize) -> Option<
     Some(match sym {
         StackSym::Const { value } => *value,
         StackSym::Flags | StackSym::EntryStack { .. } | StackSym::EntryVreg { .. } => leaf_val,
+        StackSym::FlagsOf {
+            op,
+            width,
+            result,
+            lhs,
+            rhs,
+        } => {
+            let r = eval_with_single_leaf(result, leaf_val, depth + 1)?;
+            let a = eval_with_single_leaf(lhs, leaf_val, depth + 1)?;
+            let b = eval_with_single_leaf(rhs, leaf_val, depth + 1)?;
+            eval_flags_const(*op, *width, r, a, b)
+        }
         StackSym::VspOff { .. } | StackSym::Mem { .. } | StackSym::Select { .. } => return None,
         StackSym::Not { width, inner } => {
             (!eval_with_single_leaf(inner, leaf_val, depth + 1)?) & wmask(*width)
@@ -494,6 +561,16 @@ pub struct VmVregEffect {
     pub value: StackSym,
 }
 
+/// Native guest register write produced by an `Exit` handler's pops.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VmExitRegEffect {
+    pub register: String,
+    pub space_id: u64,
+    pub offset: u64,
+    pub size: u8,
+    pub value: StackSym,
+}
+
 /// Block terminator discovered by symbolic VM stack execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -525,6 +602,8 @@ pub struct VmLiftedBlock {
     pub instruction_count: usize,
     pub vsp_delta: i64,
     pub vreg_writes: Vec<VmVregEffect>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exit_writes: Vec<VmExitRegEffect>,
     pub mem_writes: Vec<VmMemEffect>,
     pub calls: Vec<StackSym>,
     pub terminator: VmBlockTerminator,
@@ -671,17 +750,27 @@ impl StackMachine {
             && d0 <= 64
             && d1 <= 64
         {
-            let off0 = base.saturating_add(d0 as i64);
-            let off1 = base.saturating_add(d1 as i64);
-            if off0 == off1 {
-                return self.read_stack(off0, width);
+            if d0 == d1 {
+                return self.read_stack(base.saturating_add(d0 as i64), width);
             }
-            let v0 = self.read_stack(off0, width);
-            let v1 = self.read_stack(off1, width);
-            if v0 == v1 {
-                return v0;
+            // Match `when_zero` strictly to the `delta == 0` offset (FlagsOf
+            // may map `leaf=0` to `ZF=1`, which yields the nonzero offset).
+            let (zero_d, nonzero_d) = if d0 == 0 {
+                (d0, d1)
+            } else if d1 == 0 {
+                (d1, d0)
+            } else {
+                return StackSym::Mem {
+                    addr: Box::new(addr),
+                    size: width,
+                };
+            };
+            let v_zero = self.read_stack(base.saturating_add(zero_d as i64), width);
+            let v_nonzero = self.read_stack(base.saturating_add(nonzero_d as i64), width);
+            if v_zero == v_nonzero {
+                return v_zero;
             }
-            return sym_select(delta, v0, v1);
+            return sym_select(delta, v_zero, v_nonzero);
         }
         StackSym::Mem {
             addr: Box::new(addr),
@@ -689,15 +778,35 @@ impl StackMachine {
         }
     }
 
+    fn push_flags_of(
+        &mut self,
+        op: StackBinOp,
+        width: u8,
+        result: StackSym,
+        lhs: StackSym,
+        rhs: StackSym,
+    ) {
+        self.push(
+            8,
+            StackSym::FlagsOf {
+                op,
+                width,
+                result: Box::new(result),
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+        );
+    }
+
     fn exec_binary(&mut self, op: StackBinOp, width: u8, pushes_flags: bool) {
         let lhs = self.read_stack(self.vsp, width);
         let rhs = self.read_stack(self.vsp.saturating_add(i64::from(width)), width);
-        let res = sym_bin(op, width, lhs, rhs);
+        let res = sym_bin(op, width, lhs.clone(), rhs.clone());
         let dst_off = self.vsp.saturating_add(i64::from(width));
-        self.write_stack(dst_off, width, res);
+        self.write_stack(dst_off, width, res.clone());
         self.vsp = dst_off;
         if pushes_flags {
-            self.push(8, StackSym::Flags);
+            self.push_flags_of(op, width, res, lhs, rhs);
         }
     }
 
@@ -772,11 +881,15 @@ impl StackMachine {
                 let a = self.read_stack(self.vsp, width);
                 let b = self.read_stack(self.vsp.saturating_add(i64::from(width)), width);
                 let lo = sym_bin(StackBinOp::Mul, width, a.clone(), b.clone());
-                let hi = sym_slice(sym_bin(StackBinOp::Mul, 8, a, b), width, width);
-                self.write_stack(self.vsp.saturating_add(i64::from(width)), width, lo);
+                let hi = sym_slice(
+                    sym_bin(StackBinOp::Mul, 8, a.clone(), b.clone()),
+                    width,
+                    width,
+                );
+                self.write_stack(self.vsp.saturating_add(i64::from(width)), width, lo.clone());
                 self.write_stack(self.vsp, width, hi);
                 if pushes_flags {
-                    self.push(8, StackSym::Flags);
+                    self.push_flags_of(StackBinOp::Mul, width, lo, a, b);
                 }
             }
             VmRegisterHandlerOp::Div {
@@ -800,11 +913,11 @@ impl StackMachine {
                 let a = self.read_stack(self.vsp, width);
                 let b = self.read_stack(self.vsp.saturating_add(i64::from(width)), width);
                 let q = sym_bin(div_op, width, a.clone(), b.clone());
-                let r = sym_bin(rem_op, width, a, b);
-                self.write_stack(self.vsp.saturating_add(i64::from(width)), width, q);
+                let r = sym_bin(rem_op, width, a.clone(), b.clone());
+                self.write_stack(self.vsp.saturating_add(i64::from(width)), width, q.clone());
                 self.write_stack(self.vsp, width, r);
                 if pushes_flags {
-                    self.push(8, StackSym::Flags);
+                    self.push_flags_of(div_op, width, q, a, b);
                 }
             }
             VmRegisterHandlerOp::And {
@@ -825,21 +938,18 @@ impl StackMachine {
             } => {
                 let lhs = self.read_stack(self.vsp, width);
                 let rhs = self.read_stack(self.vsp.saturating_add(i64::from(width)), width);
-                let res = if lhs == rhs {
-                    sym_not(lhs, width)
+                let na = sym_not(lhs, width);
+                let nb = sym_not(rhs, width);
+                let res = if na == nb {
+                    na.clone()
                 } else {
-                    sym_bin(
-                        StackBinOp::And,
-                        width,
-                        sym_not(lhs, width),
-                        sym_not(rhs, width),
-                    )
+                    sym_bin(StackBinOp::And, width, na.clone(), nb.clone())
                 };
                 let dst_off = self.vsp.saturating_add(i64::from(width));
-                self.write_stack(dst_off, width, res);
+                self.write_stack(dst_off, width, res.clone());
                 self.vsp = dst_off;
                 if pushes_flags {
-                    self.push(8, StackSym::Flags);
+                    self.push_flags_of(StackBinOp::And, width, res, na, nb);
                 }
             }
             VmRegisterHandlerOp::AndNot {
@@ -848,12 +958,13 @@ impl StackMachine {
             } => {
                 let lhs = self.read_stack(self.vsp, width);
                 let rhs = self.read_stack(self.vsp.saturating_add(i64::from(width)), width);
-                let res = sym_bin(StackBinOp::And, width, sym_not(lhs, width), rhs);
+                let na = sym_not(lhs, width);
+                let res = sym_bin(StackBinOp::And, width, na.clone(), rhs.clone());
                 let dst_off = self.vsp.saturating_add(i64::from(width));
-                self.write_stack(dst_off, width, res);
+                self.write_stack(dst_off, width, res.clone());
                 self.vsp = dst_off;
                 if pushes_flags {
-                    self.push(8, StackSym::Flags);
+                    self.push_flags_of(StackBinOp::And, width, res, na, rhs);
                 }
             }
             VmRegisterHandlerOp::Nor {
@@ -862,21 +973,18 @@ impl StackMachine {
             } => {
                 let lhs = self.read_stack(self.vsp, width);
                 let rhs = self.read_stack(self.vsp.saturating_add(i64::from(width)), width);
-                let res = if lhs == rhs {
-                    sym_not(lhs, width)
+                let na = sym_not(lhs, width);
+                let nb = sym_not(rhs, width);
+                let res = if na == nb {
+                    na.clone()
                 } else {
-                    sym_bin(
-                        StackBinOp::Or,
-                        width,
-                        sym_not(lhs, width),
-                        sym_not(rhs, width),
-                    )
+                    sym_bin(StackBinOp::Or, width, na.clone(), nb.clone())
                 };
                 let dst_off = self.vsp.saturating_add(i64::from(width));
-                self.write_stack(dst_off, width, res);
+                self.write_stack(dst_off, width, res.clone());
                 self.vsp = dst_off;
                 if pushes_flags {
-                    self.push(8, StackSym::Flags);
+                    self.push_flags_of(StackBinOp::Or, width, res, na, nb);
                 }
             }
             VmRegisterHandlerOp::Shl {
@@ -899,12 +1007,12 @@ impl StackMachine {
                 };
                 let lhs = self.read_stack(self.vsp, width);
                 let cnt = self.read_stack(self.vsp.saturating_add(i64::from(width)), 2);
-                let res = sym_bin(bin_op, width, lhs, cnt);
+                let res = sym_bin(bin_op, width, lhs.clone(), cnt.clone());
                 let dst_off = self.vsp.saturating_add(2);
-                self.write_stack(dst_off, width, res);
+                self.write_stack(dst_off, width, res.clone());
                 self.vsp = dst_off;
                 if pushes_flags {
-                    self.push(8, StackSym::Flags);
+                    self.push_flags_of(bin_op, width, res, lhs, cnt);
                 }
             }
             VmRegisterHandlerOp::Shld {
@@ -918,26 +1026,28 @@ impl StackMachine {
                 let a = self.read_stack(self.vsp, width);
                 let b = self.read_stack(self.vsp.saturating_add(i64::from(width)), width);
                 let cnt = self.read_stack(self.vsp.saturating_add(i64::from(width) * 2), 2);
-                let res = StackSym::Bin {
-                    op: if matches!(ins.op, VmRegisterHandlerOp::Shld { .. }) {
-                        StackBinOp::Shl
-                    } else {
-                        StackBinOp::Shr
-                    },
+                let shift_op = if matches!(ins.op, VmRegisterHandlerOp::Shld { .. }) {
+                    StackBinOp::Shl
+                } else {
+                    StackBinOp::Shr
+                };
+                let shift_rhs = StackSym::Bin {
+                    op: StackBinOp::Or,
                     width,
-                    lhs: Box::new(a),
-                    rhs: Box::new(StackSym::Bin {
-                        op: StackBinOp::Or,
-                        width,
-                        lhs: Box::new(b),
-                        rhs: Box::new(cnt),
-                    }),
+                    lhs: Box::new(b),
+                    rhs: Box::new(cnt),
+                };
+                let res = StackSym::Bin {
+                    op: shift_op,
+                    width,
+                    lhs: Box::new(a.clone()),
+                    rhs: Box::new(shift_rhs.clone()),
                 };
                 let dst_off = self.vsp.saturating_add(2);
-                self.write_stack(dst_off, width, res);
+                self.write_stack(dst_off, width, res.clone());
                 self.vsp = dst_off;
                 if pushes_flags {
-                    self.push(8, StackSym::Flags);
+                    self.push_flags_of(shift_op, width, res, a, shift_rhs);
                 }
             }
             VmRegisterHandlerOp::Read { width } => {
@@ -1085,10 +1195,26 @@ pub fn trace_register_vm_cfg(
         };
         let mut successors = Vec::new();
         let mut resets_key = false;
+        let mut exit_writes = Vec::new();
 
         for ins in &stream.instructions {
             match ins.op {
                 VmRegisterHandlerOp::Exit => {
+                    if let Some(handler) = by_addr.get(&ins.handler) {
+                        for slot in &handler.exit_registers {
+                            let value = machine.read_stack(
+                                machine.vsp.saturating_add(slot.stack_offset),
+                                slot.size,
+                            );
+                            exit_writes.push(VmExitRegEffect {
+                                register: slot.register.clone(),
+                                space_id: slot.space_id,
+                                offset: slot.offset,
+                                size: slot.size,
+                                value,
+                            });
+                        }
+                    }
                     terminator = VmBlockTerminator::Exit;
                     break;
                 }
@@ -1121,7 +1247,7 @@ pub fn trace_register_vm_cfg(
             .vregs
             .into_iter()
             .filter(|(offset, (size, val))| {
-                !matches!(val, StackSym::Flags)
+                !matches!(val, StackSym::Flags | StackSym::FlagsOf { .. })
                     && !matches!(
                         val,
                         StackSym::EntryVreg {
@@ -1143,6 +1269,7 @@ pub fn trace_register_vm_cfg(
             instruction_count: stream.instructions.len(),
             vsp_delta: machine.vsp,
             vreg_writes,
+            exit_writes,
             mem_writes: machine.mem_writes,
             calls: machine.calls,
             terminator,
@@ -1168,7 +1295,9 @@ fn make_vn(space_id: u64, offset: u64, size: u32) -> Varnode {
 }
 
 const MAX_LOWER_DEPTH: usize = 48;
-const FLAGS_SLOT_OFF: u64 = 0x00_0000;
+// Placed above real architecture register-file offsets (x86-64 occupies < 0x10_000)
+// so live-in VM state slots never collide with native guest registers in `exit_writes`.
+const FLAGS_SLOT_OFF: u64 = 0x08_0000;
 const VREG_SLOT_BASE: u64 = 0x10_0000;
 const STACK_SLOT_BASE: u64 = 0x20_0000;
 const VSPOFF_SLOT_BASE: u64 = 0x30_0000;
@@ -1238,10 +1367,18 @@ impl CfgPcodeLowerer {
         )
     }
 
+    fn entry_vreg_vn(offset: u64, size: u8) -> Varnode {
+        make_vn(
+            REGISTER_SPACE_ID,
+            VREG_SLOT_BASE.saturating_add(offset),
+            u32::from(size.max(1)),
+        )
+    }
+
     fn stack_vn(offset: i64, size: u8) -> Varnode {
         let bias = offset.wrapping_add(0x10000) as u64;
         make_vn(
-            UNIQUE_SPACE_ID,
+            REGISTER_SPACE_ID,
             STACK_SLOT_BASE.saturating_add(bias & 0xF_FFFF),
             u32::from(size.max(1)),
         )
@@ -1250,14 +1387,118 @@ impl CfgPcodeLowerer {
     fn vspoff_vn(offset: i64) -> Varnode {
         let bias = offset.wrapping_add(0x10000) as u64;
         make_vn(
-            UNIQUE_SPACE_ID,
+            REGISTER_SPACE_ID,
             VSPOFF_SLOT_BASE.saturating_add(bias & 0xF_FFFF),
             8,
         )
     }
 
     fn flags_vn() -> Varnode {
-        make_vn(UNIQUE_SPACE_ID, FLAGS_SLOT_OFF, 8)
+        make_vn(REGISTER_SPACE_ID, FLAGS_SLOT_OFF, 8)
+    }
+
+    fn lower_flags_of(
+        &mut self,
+        op: StackBinOp,
+        width: u8,
+        result: &StackSym,
+        lhs: &StackSym,
+        rhs: &StackSym,
+        depth: usize,
+    ) -> Varnode {
+        let w = u32::from(width.max(1));
+        let r = self.lower_sym(result, w, depth);
+        let r = self.coerce_size(r, w);
+        let zf = self.alloc_temp(1);
+        self.emit(
+            PcodeOpcode::IntEqual,
+            vec![r.clone(), Varnode::constant(0, w)],
+            Some(zf.clone()),
+        );
+        let zf_q = self.alloc_temp(8);
+        self.emit(PcodeOpcode::IntZExt, vec![zf], Some(zf_q.clone()));
+        let zf_bit = self.alloc_temp(8);
+        self.emit(
+            PcodeOpcode::IntLeft,
+            vec![zf_q, Varnode::constant(6, 4)],
+            Some(zf_bit.clone()),
+        );
+
+        let sf = self.alloc_temp(1);
+        self.emit(
+            PcodeOpcode::IntSLess,
+            vec![r.clone(), Varnode::constant(0, w)],
+            Some(sf.clone()),
+        );
+        let sf_q = self.alloc_temp(8);
+        self.emit(PcodeOpcode::IntZExt, vec![sf], Some(sf_q.clone()));
+        let sf_bit = self.alloc_temp(8);
+        self.emit(
+            PcodeOpcode::IntLeft,
+            vec![sf_q, Varnode::constant(7, 4)],
+            Some(sf_bit.clone()),
+        );
+
+        let mut flags = self.alloc_temp(8);
+        self.emit(
+            PcodeOpcode::IntOr,
+            vec![zf_bit, sf_bit],
+            Some(flags.clone()),
+        );
+
+        if matches!(op, StackBinOp::Add | StackBinOp::Sub) {
+            let a = self.lower_sym(lhs, w, depth);
+            let a = self.coerce_size(a, w);
+            let b = self.lower_sym(rhs, w, depth);
+            let b = self.coerce_size(b, w);
+            let cf = self.alloc_temp(1);
+            let (cf_lhs, cf_rhs) = if op == StackBinOp::Add {
+                (r.clone(), a.clone())
+            } else {
+                (a.clone(), b.clone())
+            };
+            self.emit(PcodeOpcode::IntLess, vec![cf_lhs, cf_rhs], Some(cf.clone()));
+            let cf_q = self.alloc_temp(8);
+            self.emit(PcodeOpcode::IntZExt, vec![cf], Some(cf_q.clone()));
+            let with_cf = self.alloc_temp(8);
+            self.emit(PcodeOpcode::IntOr, vec![flags, cf_q], Some(with_cf.clone()));
+            flags = with_cf;
+
+            // OF: Add => ((a^r)&(b^r)) <s 0; Sub => ((a^b)&(a^r)) <s 0.
+            let x1 = self.alloc_temp(w);
+            let x2 = self.alloc_temp(w);
+            if op == StackBinOp::Add {
+                self.emit(PcodeOpcode::IntXor, vec![a, r.clone()], Some(x1.clone()));
+                self.emit(PcodeOpcode::IntXor, vec![b, r], Some(x2.clone()));
+            } else {
+                self.emit(PcodeOpcode::IntXor, vec![a.clone(), b], Some(x1.clone()));
+                self.emit(PcodeOpcode::IntXor, vec![a, r], Some(x2.clone()));
+            }
+            let of_mask = self.alloc_temp(w);
+            self.emit(PcodeOpcode::IntAnd, vec![x1, x2], Some(of_mask.clone()));
+            let of = self.alloc_temp(1);
+            self.emit(
+                PcodeOpcode::IntSLess,
+                vec![of_mask, Varnode::constant(0, w)],
+                Some(of.clone()),
+            );
+            let of_q = self.alloc_temp(8);
+            self.emit(PcodeOpcode::IntZExt, vec![of], Some(of_q.clone()));
+            let of_bit = self.alloc_temp(8);
+            self.emit(
+                PcodeOpcode::IntLeft,
+                vec![of_q, Varnode::constant(11, 4)],
+                Some(of_bit.clone()),
+            );
+            let with_of = self.alloc_temp(8);
+            self.emit(
+                PcodeOpcode::IntOr,
+                vec![flags, of_bit],
+                Some(with_of.clone()),
+            );
+            flags = with_of;
+        }
+        flags
     }
 
     fn lower_sym(&mut self, sym: &StackSym, size_hint: u32, depth: usize) -> Varnode {
@@ -1266,10 +1507,17 @@ impl CfgPcodeLowerer {
         }
         match sym {
             StackSym::Const { value } => Varnode::constant(*value as i64, size_hint.max(1)),
-            StackSym::EntryVreg { offset, size } => Self::vreg_vn(*offset, *size),
+            StackSym::EntryVreg { offset, size } => Self::entry_vreg_vn(*offset, *size),
             StackSym::EntryStack { offset, size } => Self::stack_vn(*offset, *size),
             StackSym::VspOff { offset } => Self::vspoff_vn(*offset),
             StackSym::Flags => Self::flags_vn(),
+            StackSym::FlagsOf {
+                op,
+                width,
+                result,
+                lhs,
+                rhs,
+            } => self.lower_flags_of(*op, *width, result, lhs, rhs, depth + 1),
             StackSym::Not { width, inner } => {
                 let w = u32::from((*width).max(1));
                 let src = self.lower_sym(inner, w, depth + 1);
@@ -1322,6 +1570,69 @@ impl CfgPcodeLowerer {
                 rhs,
             } => {
                 let w = u32::from((*width).max(1));
+                // Fast path: `(FlagsOf(...) & 0x40)` / `0x80` lowers directly
+                // to the relevant ZF/SF predicate instead of packing all flags.
+                if *op == StackBinOp::And {
+                    let pair = match (lhs.as_ref(), rhs.as_ref()) {
+                        (f @ StackSym::FlagsOf { .. }, StackSym::Const { value })
+                        | (StackSym::Const { value }, f @ StackSym::FlagsOf { .. }) => {
+                            Some((f, *value))
+                        }
+                        _ => None,
+                    };
+                    if let Some((
+                        StackSym::FlagsOf {
+                            width: fw, result, ..
+                        },
+                        0x40,
+                    )) = pair
+                    {
+                        let fw_u32 = u32::from((*fw).max(1));
+                        let raw_r = self.lower_sym(result, fw_u32, depth + 1);
+                        let r = self.coerce_size(raw_r, fw_u32);
+                        let zf = self.alloc_temp(1);
+                        self.emit(
+                            PcodeOpcode::IntEqual,
+                            vec![r, Varnode::constant(0, fw_u32)],
+                            Some(zf.clone()),
+                        );
+                        let zf_w = self.alloc_temp(w);
+                        self.emit(PcodeOpcode::IntZExt, vec![zf], Some(zf_w.clone()));
+                        let out = self.alloc_temp(w);
+                        self.emit(
+                            PcodeOpcode::IntLeft,
+                            vec![zf_w, Varnode::constant(6, 4)],
+                            Some(out.clone()),
+                        );
+                        return out;
+                    }
+                    if let Some((
+                        StackSym::FlagsOf {
+                            width: fw, result, ..
+                        },
+                        0x80,
+                    )) = pair
+                    {
+                        let fw_u32 = u32::from((*fw).max(1));
+                        let raw_r = self.lower_sym(result, fw_u32, depth + 1);
+                        let r = self.coerce_size(raw_r, fw_u32);
+                        let sf = self.alloc_temp(1);
+                        self.emit(
+                            PcodeOpcode::IntSLess,
+                            vec![r, Varnode::constant(0, fw_u32)],
+                            Some(sf.clone()),
+                        );
+                        let sf_w = self.alloc_temp(w);
+                        self.emit(PcodeOpcode::IntZExt, vec![sf], Some(sf_w.clone()));
+                        let out = self.alloc_temp(w);
+                        self.emit(
+                            PcodeOpcode::IntLeft,
+                            vec![sf_w, Varnode::constant(7, 4)],
+                            Some(out.clone()),
+                        );
+                        return out;
+                    }
+                }
                 let raw_a = self.lower_sym(lhs, w, depth + 1);
                 let raw_b = self.lower_sym(rhs, w, depth + 1);
                 let is_shift = matches!(op, StackBinOp::Shl | StackBinOp::Shr | StackBinOp::Sar);
@@ -1468,6 +1779,13 @@ pub fn lower_lifted_cfg_to_pcode(cfg: &VmLiftedCfg) -> Result<PcodeFunction, Str
         let mut succ_indices = Vec::new();
         match &block.terminator {
             VmBlockTerminator::Exit => {
+                for effect in &block.exit_writes {
+                    let sz = u32::from(effect.size.max(1));
+                    let raw_val = lowerer.lower_sym(&effect.value, sz, 0);
+                    let val_vn = lowerer.coerce_size(raw_val, sz);
+                    let dst_vn = make_vn(effect.space_id, effect.offset, sz);
+                    lowerer.emit(PcodeOpcode::Copy, vec![val_vn], Some(dst_vn));
+                }
                 lowerer.emit(PcodeOpcode::Return, vec![Varnode::constant(0, 8)], None);
             }
             VmBlockTerminator::Jump { target } => {
@@ -1486,28 +1804,38 @@ pub fn lower_lifted_cfg_to_pcode(cfg: &VmLiftedCfg) -> Result<PcodeFunction, Str
                 when_nonzero,
             } => {
                 let cond_vn = lowerer.lower_sym(cond, 8, 0);
-                let is_zero = lowerer.alloc_temp(1);
+                let next_vip = cfg.blocks.get(bi + 1).map(|b| b.start_vip);
+                // Fission's CFG builder matches a `CBranch`'s taken target by
+                // address and treats `blocks[bi + 1]` as its fallthrough edge.
+                // Pick the taken arm that is NOT `blocks[bi + 1]` so both arms
+                // stay distinct and reachable.
+                let (taken_vip, fall_vip, negate) = if next_vip == Some(*when_zero) {
+                    (*when_nonzero, *when_zero, true)
+                } else {
+                    (*when_zero, *when_nonzero, false)
+                };
+                let cmp_op = if negate {
+                    PcodeOpcode::IntNotEqual
+                } else {
+                    PcodeOpcode::IntEqual
+                };
+                let pred = lowerer.alloc_temp(1);
                 lowerer.emit(
-                    PcodeOpcode::IntEqual,
+                    cmp_op,
                     vec![cond_vn.clone(), Varnode::constant(0, cond_vn.size)],
-                    Some(is_zero.clone()),
+                    Some(pred.clone()),
                 );
-                if let Some(&idx) = idx_by_vip.get(when_zero) {
+                if let Some(&idx) = idx_by_vip.get(&taken_vip) {
                     succ_indices.push(idx);
                 }
-                if let Some(&idx) = idx_by_vip.get(when_nonzero)
+                if let Some(&idx) = idx_by_vip.get(&fall_vip)
                     && !succ_indices.contains(&idx)
                 {
                     succ_indices.push(idx);
                 }
                 lowerer.emit(
                     PcodeOpcode::CBranch,
-                    vec![Varnode::constant(*when_zero as i64, 8), is_zero],
-                    None,
-                );
-                lowerer.emit(
-                    PcodeOpcode::Branch,
-                    vec![Varnode::constant(*when_nonzero as i64, 8)],
+                    vec![Varnode::constant(taken_vip as i64, 8), pred],
                     None,
                 );
             }

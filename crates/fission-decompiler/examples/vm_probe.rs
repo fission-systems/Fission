@@ -63,8 +63,22 @@ fn main() {
                         );
                         for h in &reg_analysis.unique_handlers {
                             if let Some(op) = h.op {
+                                let exit_info = if h.exit_registers.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(
+                                        " exit_regs={:?}",
+                                        h.exit_registers
+                                            .iter()
+                                            .map(|r| format!(
+                                                "{}:+{:#x}",
+                                                r.register, r.stack_offset
+                                            ))
+                                            .collect::<Vec<_>>()
+                                    )
+                                };
                                 println!(
-                                    "    {:#x}: {:?} (blocks={}, ops={}, tail={})",
+                                    "    {:#x}: {:?} (blocks={}, ops={}, tail={}){exit_info}",
                                     h.entry,
                                     op,
                                     h.blocks_traced,
@@ -156,12 +170,13 @@ fn main() {
                                             println!("  cfg: blocks={}", cfg.blocks.len());
                                             for b in &cfg.blocks {
                                                 println!(
-                                                    "    block {:#x} (key={:#x}, ins={}, vsp_delta={}, vregs={}, writes={}, calls={}): {:?} -> {:?}",
+                                                    "    block {:#x} (key={:#x}, ins={}, vsp_delta={}, vregs={}, exit={}, writes={}, calls={}): {:?} -> {:?}",
                                                     b.start_vip,
                                                     b.key_start,
                                                     b.instruction_count,
                                                     b.vsp_delta,
                                                     b.vreg_writes.len(),
+                                                    b.exit_writes.len(),
                                                     b.mem_writes.len(),
                                                     b.calls.len(),
                                                     b.terminator,

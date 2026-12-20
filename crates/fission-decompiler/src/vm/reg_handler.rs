@@ -163,6 +163,17 @@ pub enum VmRegisterHandlerOp {
     Exit,
 }
 
+/// Native guest register restored from the VM stack by an `Exit` handler.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VmExitRegSlot {
+    pub register: String,
+    pub space_id: u64,
+    pub offset: u64,
+    pub size: u8,
+    /// Byte offset from VSP at entry to the `Exit` handler.
+    pub stack_offset: i64,
+}
+
 /// Classification result for one unique handler entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VmRegisterHandlerSemantics {
@@ -173,6 +184,8 @@ pub struct VmRegisterHandlerSemantics {
     pub operand_transform: Option<super::bytecode::VmOperandTransform>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump_semantics: Option<VmJumpSemantics>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exit_registers: Vec<VmExitRegSlot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     pub blocks_traced: usize,
@@ -464,6 +477,7 @@ pub(super) struct RegInfo {
 pub(super) struct RegMapIndex {
     reg_space: Option<u64>,
     parents: BTreeMap<(u64, u64), u32>,
+    parent_names: BTreeMap<(u64, u64), String>,
     flag_keys: HashSet<(u64, u64)>,
     special: HashMap<String, (u64, u64)>,
 }
@@ -472,6 +486,7 @@ impl RegMapIndex {
     pub(super) fn from_map(map: &HashMap<String, (u64, u64, u32)>) -> Self {
         let mut reg_space = None;
         let mut parents: BTreeMap<(u64, u64), u32> = BTreeMap::new();
+        let mut parent_names: BTreeMap<(u64, u64), String> = BTreeMap::new();
         let mut flag_keys = HashSet::new();
         let mut special = HashMap::new();
         for (name, &(space, offset, size)) in map {
@@ -485,15 +500,20 @@ impl RegMapIndex {
             }
         }
         if let Some(rs) = reg_space {
-            for &(space, offset, size) in map.values() {
+            for (name, &(space, offset, size)) in map {
                 if space == rs && size == 8 {
                     parents.entry((space, offset)).or_insert(size);
+                    if !flag_keys.contains(&(space, offset)) {
+                        let upper = name.to_ascii_uppercase();
+                        parent_names.entry((space, offset)).or_insert(upper);
+                    }
                 }
             }
         }
         Self {
             reg_space,
             parents,
+            parent_names,
             flag_keys,
             special,
         }
@@ -1540,6 +1560,7 @@ fn analyze_one_handler(
             op: None,
             operand_transform: None,
             jump_semantics: None,
+            exit_registers: Vec::new(),
             reason: Some(format!(
                 "missing required registers ({}, {}, {}) in language register map",
                 registers.vsp, registers.vip, registers.vreg
@@ -1572,6 +1593,7 @@ fn analyze_one_handler(
                     op: None,
                     operand_transform: None,
                     jump_semantics: None,
+                    exit_registers: Vec::new(),
                     reason: Some(format!("lift failed at {cur_addr:#x}: {reason}")),
                     blocks_traced,
                     ops_inspected,
@@ -1667,11 +1689,17 @@ fn analyze_one_handler(
             } else {
                 None
             };
+            let exit_registers = if op == VmRegisterHandlerOp::Exit {
+                extract_exit_registers(&eval)
+            } else {
+                Vec::new()
+            };
             VmRegisterHandlerSemantics {
                 entry,
                 op: Some(op),
                 operand_transform,
                 jump_semantics,
+                exit_registers,
                 reason: None,
                 blocks_traced,
                 ops_inspected,
@@ -1683,12 +1711,45 @@ fn analyze_one_handler(
             op: None,
             operand_transform: None,
             jump_semantics: None,
+            exit_registers: Vec::new(),
             reason: Some(reason),
             blocks_traced,
             ops_inspected,
             hit_dispatch_tail,
         },
     }
+}
+
+fn extract_exit_registers(eval: &RegEvaluator<'_>) -> Vec<VmExitRegSlot> {
+    let mut slots = Vec::new();
+    for (&(space_id, offset), name) in &eval.index.parent_names {
+        // `ret` pops the return address into the instruction pointer; exclude it
+        // from the restored general-purpose register list.
+        if matches!(name.as_str(), "RIP" | "EIP") {
+            continue;
+        }
+        let Some(val) = eval.values.get(&(space_id, offset)) else {
+            continue;
+        };
+        if let Some((stack_offset, size)) = is_mem_from_vsp(val)
+            && stack_offset >= 0
+            && (1..=8).contains(&size)
+        {
+            slots.push(VmExitRegSlot {
+                register: name.clone(),
+                space_id,
+                offset,
+                size: size as u8,
+                stack_offset,
+            });
+        }
+    }
+    slots.sort_by(|a, b| {
+        a.stack_offset
+            .cmp(&b.stack_offset)
+            .then_with(|| a.register.cmp(&b.register))
+    });
+    slots
 }
 
 fn extract_jump_semantics(eval: &RegEvaluator<'_>) -> Option<VmJumpSemantics> {
