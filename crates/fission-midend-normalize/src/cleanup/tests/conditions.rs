@@ -277,12 +277,15 @@ fn zero_bound_fold_keeps_ordered_type_domain() {
         }),
         ty: NirType::Bool,
     };
+    // The folded zero keeps the original constant's width: `expr_type` of a bare
+    // `Var` is `Unknown`, which must not replace it.
     assert!(matches!(
         normalize_boolean_logic(&expr),
         Some(PreHirExpr::Binary {
             op: PreHirBinaryOp::Le,
+            rhs,
             ..
-        })
+        }) if *rhs == PreHirExpr::Const(0, float_ty.clone())
     ));
     let unsigned = PreHirExpr::Var("u".into());
     let expr = PreHirExpr::Binary {
@@ -300,8 +303,9 @@ fn zero_bound_fold_keeps_ordered_type_domain() {
         normalize_boolean_logic(&expr),
         Some(PreHirExpr::Binary {
             op: PreHirBinaryOp::Gt,
+            rhs,
             ..
-        })
+        }) if *rhs == PreHirExpr::Const(0, int(32))
     ));
 }
 

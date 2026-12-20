@@ -96,14 +96,14 @@ fn fold_zero_or_ordered_bound(expr: &PreHirExpr) -> Option<PreHirExpr> {
     else {
         return None;
     };
-    let (x, bound_op) = match (
+    let (x, bound_op, zero) = match (
         is_zero_test_of(lhs.as_ref()),
         ordered_zero_bound_of(rhs.as_ref()),
         is_zero_test_of(rhs.as_ref()),
         ordered_zero_bound_of(lhs.as_ref()),
     ) {
-        (Some(x), Some((op, y)), None, None) if x == y => (x, op),
-        (None, None, Some(y), Some((op, x))) if x == y => (y, op),
+        (Some(x), Some((op, y, zero)), None, None) if x == y => (x, op, zero),
+        (None, None, Some(y), Some((op, x, zero))) if x == y => (y, op, zero),
         _ => return None,
     };
     let op = match bound_op {
@@ -116,11 +116,10 @@ fn fold_zero_or_ordered_bound(expr: &PreHirExpr) -> Option<PreHirExpr> {
     if !ordered_zero_combine_supported(&x) || expr_has_side_effects(&x) || expr_reads_memory(&x) {
         return None;
     }
-    let ty = expr_type(&x);
     Some(PreHirExpr::Binary {
         op,
         lhs: Box::new(x),
-        rhs: Box::new(PreHirExpr::Const(0, ty)),
+        rhs: Box::new(zero),
         ty: NirType::Bool,
     })
 }
@@ -138,7 +137,7 @@ fn fold_nonzero_and_ordered_bound(expr: &PreHirExpr) -> Option<PreHirExpr> {
         return None;
     };
     for (test, bound) in [(lhs.as_ref(), rhs.as_ref()), (rhs.as_ref(), lhs.as_ref())] {
-        let Some((bound_op, x)) = ordered_zero_bound_of(bound) else {
+        let Some((bound_op, x, zero)) = ordered_zero_bound_of(bound) else {
             continue;
         };
         let op = match bound_op {
@@ -155,18 +154,20 @@ fn fold_nonzero_and_ordered_bound(expr: &PreHirExpr) -> Option<PreHirExpr> {
         {
             continue;
         }
-        let ty = expr_type(&x);
         return Some(PreHirExpr::Binary {
             op,
             lhs: Box::new(x),
-            rhs: Box::new(PreHirExpr::Const(0, ty)),
+            rhs: Box::new(zero),
             ty: NirType::Bool,
         });
     }
     None
 }
 
-fn ordered_zero_bound_of(expr: &PreHirExpr) -> Option<(PreHirBinaryOp, PreHirExpr)> {
+/// The ordered comparison against zero, as `(op, operand, zero)`; `zero` is the
+/// original constant so a fold keeps its width even when `expr_type(operand)`
+/// is `Unknown` (a bare `Var`).
+fn ordered_zero_bound_of(expr: &PreHirExpr) -> Option<(PreHirBinaryOp, PreHirExpr, PreHirExpr)> {
     let PreHirExpr::Binary {
         op:
             op @ (PreHirBinaryOp::Lt
@@ -187,7 +188,7 @@ fn ordered_zero_bound_of(expr: &PreHirExpr) -> Option<(PreHirBinaryOp, PreHirExp
     if !is_zero_const(rhs.as_ref()) {
         return None;
     }
-    Some((*op, (**lhs).clone()))
+    Some((*op, (**lhs).clone(), (**rhs).clone()))
 }
 
 fn ordered_zero_combine_supported(x: &PreHirExpr) -> bool {
