@@ -200,8 +200,11 @@ Modules:
 - `lift.rs`: byte-addressed symbolic VM stack/scratchpad lifter
   (`trace_register_vm_cfg`, `lower_lifted_cfg_to_pcode`) with partial-slot
   preservation, half-width slot composition, branchless stack-select recovery
-  (`Select` distribution across constant ops), and validated `PcodeFunction`
-  lowering.
+  (`Select` distribution across constant ops), `VmVregEffect` tracking, and
+  real `StackSym` -> `PcodeFunction` lowering (arithmetic/bitwise ops,
+  `ZExt`/`SExt`/`SubPiece`, `Load`/`Store`, `Call`/`CallInd`, branchless
+  `Select` mux, `CondBranch`, and `DynamicJump` -> `BranchInd`) ready for
+  `render_vm_nir`.
 
 ### Real-sample baseline (local, not committed)
 
@@ -226,9 +229,15 @@ the repository and never executed natively:
     `CondBranch` on `(Flags & 0x40) >> 3` -> `[0x140007cdf, 0x140007d6b]`
   - `0x140007cdf` (70 ins, key reset to `0x140007cdf`): `Exit`
   - `0x140007d6b` (115 ins, key reset to `0x140007d6b`): `Exit`
-  `lower_lifted_cfg_to_pcode` emits a validated 3-block `PcodeFunction`.
+  `lower_lifted_cfg_to_pcode` emits a validated 3-block `PcodeFunction`
+  (**96 ops** total, lowering real `vreg_writes`, `IntAnd`/`IntRight`/
+  `IntEqual`/`CBranch`, and `Exit`). Running it through `render_vm_nir`
+  succeeds and currently folds to `return 0;` because virtual-register slots
+  still live in `UNIQUE_SPACE_ID` (unmapped to native `vm_exit` registers),
+  `Flags` is an opaque input, and neither exit block has `Store`/`Call`
+  side effects.
 
-Limits: cross-block VM stack propagation and real condition-expression p-code
-lowering remain future work; `CondBranch` lowering currently uses a symbolic
-temp placeholder. VMProtect 3.7.2/3.12 and Themida still end in typed
+Limits: cross-block VM stack propagation, `Flags` def-use propagation, and
+mapping `vm_exit` virtual-register slots back to observable guest registers
+remain future work. VMProtect 3.7.2/3.12 and Themida still end in typed
 dispatch/table errors.

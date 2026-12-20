@@ -1,7 +1,7 @@
 use fission_decompiler::vm::{
     VmDevirtConfig, VmRegisterLayout, analyze_register_vm_handlers, analyze_vm_handlers,
     decode_register_vm_bytecode, discover_handler_layout, extract_opcode_fetch, extract_vm_entry,
-    lower_lifted_cfg_to_pcode, trace_register_vm_cfg,
+    lower_lifted_cfg_to_pcode, render_vm_nir, trace_register_vm_cfg,
 };
 use fission_loader::loader::LoadedBinary;
 
@@ -156,11 +156,12 @@ fn main() {
                                             println!("  cfg: blocks={}", cfg.blocks.len());
                                             for b in &cfg.blocks {
                                                 println!(
-                                                    "    block {:#x} (key={:#x}, ins={}, vsp_delta={}, writes={}, calls={}): {:?} -> {:?}",
+                                                    "    block {:#x} (key={:#x}, ins={}, vsp_delta={}, vregs={}, writes={}, calls={}): {:?} -> {:?}",
                                                     b.start_vip,
                                                     b.key_start,
                                                     b.instruction_count,
                                                     b.vsp_delta,
+                                                    b.vreg_writes.len(),
                                                     b.mem_writes.len(),
                                                     b.calls.len(),
                                                     b.terminator,
@@ -171,10 +172,28 @@ fn main() {
                                                 );
                                             }
                                             match lower_lifted_cfg_to_pcode(&cfg) {
-                                                Ok(pcode) => println!(
-                                                    "  lifted_pcode: valid blocks={}",
-                                                    pcode.blocks.len()
-                                                ),
+                                                Ok(pcode) => {
+                                                    let total_ops: usize = pcode
+                                                        .blocks
+                                                        .iter()
+                                                        .map(|b| b.ops.len())
+                                                        .sum();
+                                                    println!(
+                                                        "  lifted_pcode: valid blocks={} ops={total_ops}",
+                                                        pcode.blocks.len()
+                                                    );
+                                                    match render_vm_nir(
+                                                        &binary,
+                                                        &pcode,
+                                                        "vm_entry",
+                                                        entry_state.entry_stub,
+                                                    ) {
+                                                        Ok(nir) => {
+                                                            println!("  vm_nir:\n{nir}");
+                                                        }
+                                                        Err(e) => println!("  vm_nir error: {e}"),
+                                                    }
+                                                }
                                                 Err(e) => println!("  lifted_pcode error: {e}"),
                                             }
                                         }

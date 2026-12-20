@@ -30,7 +30,7 @@ pub use bytecode::{
     VmOperandTransform, decode_register_vm_bytecode, extract_opcode_fetch, extract_vm_entry,
 };
 pub use lift::{
-    StackBinOp, StackSym, VmBlockTerminator, VmLiftedBlock, VmLiftedCfg, VmMemEffect,
+    StackBinOp, StackSym, VmBlockTerminator, VmLiftedBlock, VmLiftedCfg, VmMemEffect, VmVregEffect,
     lower_lifted_cfg_to_pcode, trace_register_vm_cfg,
 };
 pub use lower::{

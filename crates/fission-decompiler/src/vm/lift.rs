@@ -486,6 +486,14 @@ pub struct VmMemEffect {
     pub value: StackSym,
 }
 
+/// Non-flag virtual-register write recorded while lifting a VM block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VmVregEffect {
+    pub offset: u64,
+    pub size: u8,
+    pub value: StackSym,
+}
+
 /// Block terminator discovered by symbolic VM stack execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -516,6 +524,7 @@ pub struct VmLiftedBlock {
     pub key_start: u64,
     pub instruction_count: usize,
     pub vsp_delta: i64,
+    pub vreg_writes: Vec<VmVregEffect>,
     pub mem_writes: Vec<VmMemEffect>,
     pub calls: Vec<StackSym>,
     pub terminator: VmBlockTerminator,
@@ -1108,11 +1117,32 @@ pub fn trace_register_vm_cfg(
             }
         }
 
+        let vreg_writes = machine
+            .vregs
+            .into_iter()
+            .filter(|(offset, (size, val))| {
+                !matches!(val, StackSym::Flags)
+                    && !matches!(
+                        val,
+                        StackSym::EntryVreg {
+                            offset: src_off,
+                            size: src_sz,
+                        } if src_off == offset && src_sz == size
+                    )
+            })
+            .map(|(offset, (size, value))| VmVregEffect {
+                offset,
+                size,
+                value,
+            })
+            .collect();
+
         blocks.push(VmLiftedBlock {
             start_vip: vip_start,
             key_start,
             instruction_count: stream.instructions.len(),
             vsp_delta: machine.vsp,
+            vreg_writes,
             mem_writes: machine.mem_writes,
             calls: machine.calls,
             terminator,
@@ -1137,8 +1167,250 @@ fn make_vn(space_id: u64, offset: u64, size: u32) -> Varnode {
     }
 }
 
+const MAX_LOWER_DEPTH: usize = 48;
+const FLAGS_SLOT_OFF: u64 = 0x00_0000;
+const VREG_SLOT_BASE: u64 = 0x10_0000;
+const STACK_SLOT_BASE: u64 = 0x20_0000;
+const VSPOFF_SLOT_BASE: u64 = 0x30_0000;
+const TEMP_SLOT_BASE: u64 = 0x40_0000;
+
+struct CfgPcodeLowerer {
+    ops: Vec<PcodeOp>,
+    op_addr: u64,
+    seq: u32,
+    next_temp: u64,
+}
+
+impl CfgPcodeLowerer {
+    fn new(start_addr: u64, seq: u32, next_temp: u64) -> Self {
+        Self {
+            ops: Vec::new(),
+            op_addr: start_addr,
+            seq,
+            next_temp,
+        }
+    }
+
+    fn alloc_temp(&mut self, size: u32) -> Varnode {
+        let off = self.next_temp;
+        self.next_temp = self.next_temp.saturating_add(0x10);
+        make_vn(UNIQUE_SPACE_ID, off, size.max(1))
+    }
+
+    fn emit(&mut self, opcode: PcodeOpcode, inputs: Vec<Varnode>, output: Option<Varnode>) {
+        self.ops.push(PcodeOp {
+            seq_num: self.seq,
+            opcode,
+            address: self.op_addr,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        });
+        self.seq = self.seq.saturating_add(1);
+    }
+
+    fn coerce_size(&mut self, vn: Varnode, target_size: u32) -> Varnode {
+        let target_size = target_size.max(1);
+        if vn.size == target_size {
+            return vn;
+        }
+        if vn.is_constant {
+            return Varnode::constant(vn.constant_val, target_size);
+        }
+        let out = self.alloc_temp(target_size);
+        if vn.size < target_size {
+            self.emit(PcodeOpcode::IntZExt, vec![vn], Some(out.clone()));
+        } else {
+            self.emit(
+                PcodeOpcode::SubPiece,
+                vec![vn, Varnode::constant(0, 4)],
+                Some(out.clone()),
+            );
+        }
+        out
+    }
+
+    fn vreg_vn(offset: u64, size: u8) -> Varnode {
+        make_vn(
+            UNIQUE_SPACE_ID,
+            VREG_SLOT_BASE.saturating_add(offset),
+            u32::from(size.max(1)),
+        )
+    }
+
+    fn stack_vn(offset: i64, size: u8) -> Varnode {
+        let bias = offset.wrapping_add(0x10000) as u64;
+        make_vn(
+            UNIQUE_SPACE_ID,
+            STACK_SLOT_BASE.saturating_add(bias & 0xF_FFFF),
+            u32::from(size.max(1)),
+        )
+    }
+
+    fn vspoff_vn(offset: i64) -> Varnode {
+        let bias = offset.wrapping_add(0x10000) as u64;
+        make_vn(
+            UNIQUE_SPACE_ID,
+            VSPOFF_SLOT_BASE.saturating_add(bias & 0xF_FFFF),
+            8,
+        )
+    }
+
+    fn flags_vn() -> Varnode {
+        make_vn(UNIQUE_SPACE_ID, FLAGS_SLOT_OFF, 8)
+    }
+
+    fn lower_sym(&mut self, sym: &StackSym, size_hint: u32, depth: usize) -> Varnode {
+        if depth > MAX_LOWER_DEPTH {
+            return self.alloc_temp(size_hint);
+        }
+        match sym {
+            StackSym::Const { value } => Varnode::constant(*value as i64, size_hint.max(1)),
+            StackSym::EntryVreg { offset, size } => Self::vreg_vn(*offset, *size),
+            StackSym::EntryStack { offset, size } => Self::stack_vn(*offset, *size),
+            StackSym::VspOff { offset } => Self::vspoff_vn(*offset),
+            StackSym::Flags => Self::flags_vn(),
+            StackSym::Not { width, inner } => {
+                let w = u32::from((*width).max(1));
+                let src = self.lower_sym(inner, w, depth + 1);
+                let out = self.alloc_temp(w);
+                self.emit(PcodeOpcode::IntNegate, vec![src], Some(out.clone()));
+                out
+            }
+            StackSym::Neg { width, inner } => {
+                let w = u32::from((*width).max(1));
+                let src = self.lower_sym(inner, w, depth + 1);
+                let out = self.alloc_temp(w);
+                self.emit(PcodeOpcode::Int2Comp, vec![src], Some(out.clone()));
+                out
+            }
+            StackSym::ZExt { src_width, inner } => {
+                let sw = u32::from((*src_width).max(1));
+                let src = self.lower_sym(inner, sw, depth + 1);
+                let dw = size_hint.max(sw).max(1);
+                let out = self.alloc_temp(dw);
+                self.emit(PcodeOpcode::IntZExt, vec![src], Some(out.clone()));
+                out
+            }
+            StackSym::SExt { src_width, inner } => {
+                let sw = u32::from((*src_width).max(1));
+                let src = self.lower_sym(inner, sw, depth + 1);
+                let dw = size_hint.max(sw).max(1);
+                let out = self.alloc_temp(dw);
+                self.emit(PcodeOpcode::IntSExt, vec![src], Some(out.clone()));
+                out
+            }
+            StackSym::Slice {
+                byte_offset,
+                width,
+                inner,
+            } => {
+                let w = u32::from((*width).max(1));
+                let src = self.lower_sym(inner, w.max(u32::from(*byte_offset) + w), depth + 1);
+                let out = self.alloc_temp(w);
+                self.emit(
+                    PcodeOpcode::SubPiece,
+                    vec![src, Varnode::constant(i64::from(*byte_offset), 4)],
+                    Some(out.clone()),
+                );
+                out
+            }
+            StackSym::Bin {
+                op,
+                width,
+                lhs,
+                rhs,
+            } => {
+                let w = u32::from((*width).max(1));
+                let raw_a = self.lower_sym(lhs, w, depth + 1);
+                let raw_b = self.lower_sym(rhs, w, depth + 1);
+                let is_shift = matches!(op, StackBinOp::Shl | StackBinOp::Shr | StackBinOp::Sar);
+                let a = self.coerce_size(raw_a, w);
+                let b = if is_shift {
+                    raw_b
+                } else {
+                    self.coerce_size(raw_b, w)
+                };
+                let opcode = match op {
+                    StackBinOp::Add => PcodeOpcode::IntAdd,
+                    StackBinOp::Sub => PcodeOpcode::IntSub,
+                    StackBinOp::Mul => PcodeOpcode::IntMult,
+                    StackBinOp::Div => PcodeOpcode::IntDiv,
+                    StackBinOp::Rem => PcodeOpcode::IntRem,
+                    StackBinOp::SDiv => PcodeOpcode::IntSDiv,
+                    StackBinOp::SRem => PcodeOpcode::IntSRem,
+                    StackBinOp::And => PcodeOpcode::IntAnd,
+                    StackBinOp::Or => PcodeOpcode::IntOr,
+                    StackBinOp::Xor => PcodeOpcode::IntXor,
+                    StackBinOp::Shl => PcodeOpcode::IntLeft,
+                    StackBinOp::Shr => PcodeOpcode::IntRight,
+                    StackBinOp::Sar => PcodeOpcode::IntSRight,
+                };
+                let out = self.alloc_temp(w);
+                self.emit(opcode, vec![a, b], Some(out.clone()));
+                out
+            }
+            StackSym::Mem { addr, size } => {
+                let addr_vn = self.lower_sym(addr, 8, depth + 1);
+                let out = self.alloc_temp(u32::from((*size).max(1)));
+                self.emit(
+                    PcodeOpcode::Load,
+                    vec![Varnode::constant(RAM_SPACE_ID as i64, 8), addr_vn],
+                    Some(out.clone()),
+                );
+                out
+            }
+            StackSym::Select {
+                cond,
+                when_zero,
+                when_nonzero,
+            } => {
+                // Branchless mux: `mask = -(cond == 0); out = (z & mask) | (nz & ~mask)`.
+                let w = size_hint.max(1);
+                let cond_vn = self.lower_sym(cond, 8, depth + 1);
+                let raw_z = self.lower_sym(when_zero, w, depth + 1);
+                let raw_nz = self.lower_sym(when_nonzero, w, depth + 1);
+                let z = self.coerce_size(raw_z, w);
+                let nz = self.coerce_size(raw_nz, w);
+                let is_zero = self.alloc_temp(1);
+                self.emit(
+                    PcodeOpcode::IntEqual,
+                    vec![cond_vn.clone(), Varnode::constant(0, cond_vn.size)],
+                    Some(is_zero.clone()),
+                );
+                let is_zero_w = self.alloc_temp(w);
+                self.emit(PcodeOpcode::IntZExt, vec![is_zero], Some(is_zero_w.clone()));
+                let z_mask = self.alloc_temp(w);
+                self.emit(
+                    PcodeOpcode::IntSub,
+                    vec![Varnode::constant(0, w), is_zero_w],
+                    Some(z_mask.clone()),
+                );
+                let nz_mask = self.alloc_temp(w);
+                self.emit(
+                    PcodeOpcode::IntNegate,
+                    vec![z_mask.clone()],
+                    Some(nz_mask.clone()),
+                );
+                let z_part = self.alloc_temp(w);
+                self.emit(PcodeOpcode::IntAnd, vec![z, z_mask], Some(z_part.clone()));
+                let nz_part = self.alloc_temp(w);
+                self.emit(
+                    PcodeOpcode::IntAnd,
+                    vec![nz, nz_mask],
+                    Some(nz_part.clone()),
+                );
+                let out = self.alloc_temp(w);
+                self.emit(PcodeOpcode::IntOr, vec![z_part, nz_part], Some(out.clone()));
+                out
+            }
+        }
+    }
+}
+
 /// Lower a lifted [`VmLiftedCfg`] to Fission's canonical `PcodeFunction`
-/// surface so it can be validated and rendered via [`super::render_vm_nir`].
+/// surface, lowering virtual-register effects, guest memory stores, calls, and
+/// branch conditions into real p-code ops ready for [`super::render_vm_nir`].
 pub fn lower_lifted_cfg_to_pcode(cfg: &VmLiftedCfg) -> Result<PcodeFunction, String> {
     if cfg.blocks.is_empty() {
         return Err("cannot lower an empty lifted VM CFG".to_string());
@@ -1150,64 +1422,75 @@ pub fn lower_lifted_cfg_to_pcode(cfg: &VmLiftedCfg) -> Result<PcodeFunction, Str
         .map(|(i, b)| (b.start_vip, i as u32))
         .collect();
     let mut blocks = Vec::with_capacity(cfg.blocks.len());
-    let mut next_temp = 0x100u64;
-    let mut alloc_temp = |size: u32| -> Varnode {
-        let off = next_temp;
-        next_temp += 0x10;
-        make_vn(UNIQUE_SPACE_ID, off, size)
-    };
+    let mut seq = 0u32;
+    let mut next_temp = TEMP_SLOT_BASE;
 
     for (bi, block) in cfg.blocks.iter().enumerate() {
-        let mut ops = Vec::new();
-        let mut op_addr = block.start_vip;
-        let mut seq = 0u32;
-        let mut push_op = |opcode: PcodeOpcode, inputs: Vec<Varnode>, output: Option<Varnode>| {
-            ops.push(PcodeOp {
-                seq_num: seq,
-                opcode,
-                address: op_addr,
-                output,
-                inputs,
-                asm_mnemonic: None,
-            });
-            seq += 1;
-            op_addr = op_addr.wrapping_add(1);
-        };
+        let mut lowerer = CfgPcodeLowerer::new(block.start_vip, seq, next_temp);
+
+        for effect in &block.vreg_writes {
+            let sz = u32::from(effect.size.max(1));
+            let raw_val = lowerer.lower_sym(&effect.value, sz, 0);
+            let val_vn = lowerer.coerce_size(raw_val, sz);
+            let dst_vn = CfgPcodeLowerer::vreg_vn(effect.offset, effect.size);
+            lowerer.emit(PcodeOpcode::Copy, vec![val_vn], Some(dst_vn));
+        }
+
+        for write in &block.mem_writes {
+            let raw_addr = lowerer.lower_sym(&write.address, 8, 0);
+            let addr_vn = lowerer.coerce_size(raw_addr, 8);
+            let sz = u32::from(write.size.max(1));
+            let raw_val = lowerer.lower_sym(&write.value, sz, 0);
+            let val_vn = lowerer.coerce_size(raw_val, sz);
+            lowerer.emit(
+                PcodeOpcode::Store,
+                vec![Varnode::constant(RAM_SPACE_ID as i64, 8), addr_vn, val_vn],
+                None,
+            );
+        }
 
         for call in &block.calls {
-            let target = match call {
-                StackSym::Const { value } => make_vn(RAM_SPACE_ID, *value, 8),
-                _ => alloc_temp(8),
-            };
-            push_op(PcodeOpcode::Call, vec![target], None);
+            match call {
+                StackSym::Const { value } => {
+                    lowerer.emit(
+                        PcodeOpcode::Call,
+                        vec![Varnode::constant(*value as i64, 8)],
+                        None,
+                    );
+                }
+                other => {
+                    let target_vn = lowerer.lower_sym(other, 8, 0);
+                    lowerer.emit(PcodeOpcode::CallInd, vec![target_vn], None);
+                }
+            }
         }
 
         let mut succ_indices = Vec::new();
         match &block.terminator {
             VmBlockTerminator::Exit => {
-                push_op(PcodeOpcode::Return, vec![Varnode::constant(0, 8)], None);
+                lowerer.emit(PcodeOpcode::Return, vec![Varnode::constant(0, 8)], None);
             }
             VmBlockTerminator::Jump { target } => {
                 if let Some(&idx) = idx_by_vip.get(target) {
                     succ_indices.push(idx);
                 }
-                push_op(
+                lowerer.emit(
                     PcodeOpcode::Branch,
-                    vec![make_vn(RAM_SPACE_ID, *target, 8)],
+                    vec![Varnode::constant(*target as i64, 8)],
                     None,
                 );
             }
             VmBlockTerminator::CondBranch {
+                cond,
                 when_zero,
                 when_nonzero,
-                ..
             } => {
-                let cond_raw = alloc_temp(8);
-                let cond_bit = alloc_temp(1);
-                push_op(
+                let cond_vn = lowerer.lower_sym(cond, 8, 0);
+                let is_zero = lowerer.alloc_temp(1);
+                lowerer.emit(
                     PcodeOpcode::IntEqual,
-                    vec![cond_raw, Varnode::constant(0, 8)],
-                    Some(cond_bit.clone()),
+                    vec![cond_vn.clone(), Varnode::constant(0, cond_vn.size)],
+                    Some(is_zero.clone()),
                 );
                 if let Some(&idx) = idx_by_vip.get(when_zero) {
                     succ_indices.push(idx);
@@ -1217,28 +1500,34 @@ pub fn lower_lifted_cfg_to_pcode(cfg: &VmLiftedCfg) -> Result<PcodeFunction, Str
                 {
                     succ_indices.push(idx);
                 }
-                push_op(
+                lowerer.emit(
                     PcodeOpcode::CBranch,
-                    vec![make_vn(RAM_SPACE_ID, *when_zero, 8), cond_bit],
+                    vec![Varnode::constant(*when_zero as i64, 8), is_zero],
                     None,
                 );
-                push_op(
+                lowerer.emit(
                     PcodeOpcode::Branch,
-                    vec![make_vn(RAM_SPACE_ID, *when_nonzero, 8)],
+                    vec![Varnode::constant(*when_nonzero as i64, 8)],
                     None,
                 );
             }
-            VmBlockTerminator::DynamicJump { .. } | VmBlockTerminator::Truncated { .. } => {
-                let dummy = alloc_temp(8);
-                push_op(PcodeOpcode::BranchInd, vec![dummy], None);
+            VmBlockTerminator::DynamicJump { target_expr } => {
+                let target_vn = lowerer.lower_sym(target_expr, 8, 0);
+                lowerer.emit(PcodeOpcode::BranchInd, vec![target_vn], None);
+            }
+            VmBlockTerminator::Truncated { .. } => {
+                let dummy = lowerer.alloc_temp(8);
+                lowerer.emit(PcodeOpcode::BranchInd, vec![dummy], None);
             }
         }
 
+        seq = lowerer.seq;
+        next_temp = lowerer.next_temp;
         blocks.push(PcodeBasicBlock {
             index: bi as u32,
             start_address: block.start_vip,
             successors: succ_indices,
-            ops,
+            ops: lowerer.ops,
         });
     }
 

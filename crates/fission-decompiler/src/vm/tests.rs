@@ -1770,6 +1770,41 @@ fn trace_register_vm_cfg_resolves_branchless_select_and_lowers_pcode() {
     let pcode = lower_lifted_cfg_to_pcode(&cfg).expect("valid lowered p-code");
     assert_eq!(pcode.blocks.len(), 3);
     assert_eq!(pcode.blocks[0].successors, vec![1, 2]);
+    let b0_ops = &pcode.blocks[0].ops;
+    let eq_op = b0_ops
+        .iter()
+        .find(|op| op.opcode == PcodeOpcode::IntEqual)
+        .expect("IntEqual for CondBranch");
+    assert!(
+        b0_ops.iter().any(|op| op.opcode == PcodeOpcode::IntAnd),
+        "expected lowered IntAnd from condition expression, got {b0_ops:?}"
+    );
+    let cbranch = b0_ops
+        .iter()
+        .find(|op| op.opcode == PcodeOpcode::CBranch)
+        .expect("CBranch terminator");
+    assert_eq!(cbranch.inputs[0].offset, BLOCK_A_VA);
+    assert_eq!(
+        eq_op.output.as_ref().map(|v| (v.space_id, v.offset)),
+        Some((cbranch.inputs[1].space_id, cbranch.inputs[1].offset)),
+        "CBranch must consume the IntEqual result derived from the condition"
+    );
+    assert_eq!(
+        b0_ops
+            .iter()
+            .find(|op| op.opcode == PcodeOpcode::IntAnd)
+            .and_then(|op| op.output.as_ref())
+            .map(|v| (v.space_id, v.offset)),
+        Some((eq_op.inputs[0].space_id, eq_op.inputs[0].offset)),
+        "IntEqual must compare the lowered condition expression, not a placeholder temp"
+    );
+    let nir = render_vm_nir(&binary, &pcode, "vm_branchless_cfg", ENTRY_VA)
+        .expect("render lowered CFG NIR");
+    assert!(!nir.trim().is_empty(), "expected non-empty NIR output");
+    assert!(
+        nir.contains("if (") || nir.contains("return"),
+        "expected structured control flow or return in NIR:\n{nir}"
+    );
 }
 
 #[test]
@@ -1826,4 +1861,118 @@ fn trace_register_vm_cfg_keeps_unresolvable_jump_as_dynamic() {
         cfg.blocks[0].terminator,
         VmBlockTerminator::DynamicJump { .. }
     ));
+    let pcode = lower_lifted_cfg_to_pcode(&cfg).expect("lower dynamic jump");
+    let bind = pcode.blocks[0]
+        .ops
+        .iter()
+        .find(|op| op.opcode == PcodeOpcode::BranchInd)
+        .expect("BranchInd terminator");
+    // EntryStack slot base (0x20_0000) is lower than temp base (0x40_0000);
+    // confirms DynamicJump lowered its target_expr rather than a dummy temp.
+    assert!(
+        (0x20_0000..0x30_0000).contains(&bind.inputs[0].offset),
+        "expected lowered target expression input, got {:?}",
+        bind.inputs[0]
+    );
+}
+
+#[test]
+fn lower_lifted_cfg_emits_vreg_store_call_and_select_ops() {
+    let cfg = VmLiftedCfg {
+        entry: VmEntryState {
+            entry_stub: 0x1000,
+            vip_start: 0x2000,
+            key_start: 0x2000,
+            table_base: None,
+            fetch_tail: None,
+            blocks_traced: 1,
+            ops_inspected: 0,
+        },
+        blocks: vec![VmLiftedBlock {
+            start_vip: 0x2000,
+            key_start: 0x2000,
+            instruction_count: 4,
+            vsp_delta: 0,
+            vreg_writes: vec![VmVregEffect {
+                offset: 0x10,
+                size: 8,
+                value: StackSym::Select {
+                    cond: Box::new(StackSym::EntryVreg { offset: 0, size: 4 }),
+                    when_zero: Box::new(StackSym::Const { value: 11 }),
+                    when_nonzero: Box::new(StackSym::Const { value: 22 }),
+                },
+            }],
+            mem_writes: vec![VmMemEffect {
+                address: StackSym::Bin {
+                    op: StackBinOp::Add,
+                    width: 8,
+                    lhs: Box::new(StackSym::EntryVreg {
+                        offset: 0x18,
+                        size: 8,
+                    }),
+                    rhs: Box::new(StackSym::Const { value: 8 }),
+                },
+                size: 4,
+                value: StackSym::Slice {
+                    byte_offset: 0,
+                    width: 4,
+                    inner: Box::new(StackSym::EntryStack { offset: 0, size: 8 }),
+                },
+            }],
+            calls: vec![
+                StackSym::Const { value: 0x4000 },
+                StackSym::Mem {
+                    addr: Box::new(StackSym::EntryVreg {
+                        offset: 0x20,
+                        size: 8,
+                    }),
+                    size: 8,
+                },
+            ],
+            terminator: VmBlockTerminator::Exit,
+            successors: vec![],
+        }],
+        limitations: vec![],
+    };
+    let pcode = lower_lifted_cfg_to_pcode(&cfg).expect("lower synthetic cfg");
+    let ops = &pcode.blocks[0].ops;
+    let opcodes: Vec<PcodeOpcode> = ops.iter().map(|op| op.opcode.clone()).collect();
+    for expected in [
+        PcodeOpcode::IntEqual,
+        PcodeOpcode::IntZExt,
+        PcodeOpcode::IntSub,
+        PcodeOpcode::IntNegate,
+        PcodeOpcode::IntAnd,
+        PcodeOpcode::IntOr,
+        PcodeOpcode::Copy,
+        PcodeOpcode::IntAdd,
+        PcodeOpcode::SubPiece,
+        PcodeOpcode::Store,
+        PcodeOpcode::Call,
+        PcodeOpcode::Load,
+        PcodeOpcode::CallInd,
+        PcodeOpcode::Return,
+    ] {
+        assert!(
+            opcodes.contains(&expected),
+            "missing expected opcode {expected:?} in {opcodes:?}"
+        );
+    }
+    let direct_call = ops
+        .iter()
+        .find(|op| op.opcode == PcodeOpcode::Call)
+        .unwrap();
+    assert_eq!(direct_call.inputs[0].offset, 0x4000);
+    let select_eq = ops
+        .iter()
+        .find(|op| op.opcode == PcodeOpcode::IntEqual)
+        .unwrap();
+    assert_eq!(
+        select_eq.inputs[0].size, select_eq.inputs[1].size,
+        "IntEqual operand widths must match after coercion"
+    );
+    let binary = synthetic_vm(&[RETURN]);
+    let nir =
+        render_vm_nir(&binary, &pcode, "vm_effects", 0x2000).expect("render synthetic effects");
+    assert!(!nir.trim().is_empty(), "expected non-empty NIR output");
 }
