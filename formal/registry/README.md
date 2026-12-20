@@ -64,7 +64,7 @@ of the proven population. The denominator covers only this solver inventory.
 | F4, F5 | Reserved for implementation refinement and composition. Neither is awarded |
 
 The checked-in inventory expands to 221 targets including DAG and pass
-obligations. Of 219 modeled targets, 57 consume Known Bits or Range
+obligations. Of 220 modeled targets, 57 consume Known Bits or Range
 facts under explicit assumptions. These equations require sound facts.
 Sixteen `transfer.*` entries cover the Known Bits model, including
 the scalar pass with Range disabled. The 22 `interval.*` entries cover
@@ -74,8 +74,10 @@ the separate modular equation preprocessing model and scoped equalities.
 The 21 `circuit.*` entries cover AIG construction, Boolean lowering,
 Tseitin encoding, projection and a hinted RUP model. They have paired
 `circuit-v1/` tests. Transfer, interval and equation claims remain unpaired.
-Production reduction and caching remain open under `dag.facts`. Division and remainder consumers also leave reachability open.
-`dag.opaque` is unsupported. Cache theorems apply to abstract root aliases.
+`dag.facts` covers the typed canonical cache and its reduction step at F2.
+The production representation and the reachability of division and
+remainder consumers remain open.
+`dag.opaque` is unsupported. `dag.lookup` covers abstract root aliases.
 `pass.materialize` covers the structural tree model with analyses disabled.
 The combined bundle covers 23 scalar IDs and 21 circuit IDs. The four
 budget controls give no F3 credit. Replay requires scalar hits and near

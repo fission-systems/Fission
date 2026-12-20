@@ -479,6 +479,10 @@ and dispatches, and never changes the run's result.
 ## Release process
 
 The maintainer reviews and merges one Release PR; the workflows do the rest.
+`cargo xtask release status --tag vX.Y.Z` (`scripts/release/release_flow.py`)
+reports which step is next and prints its command. It mirrors the gates of
+`release-tag.yml`, only reads through `gh api`, and never dispatches, tags,
+merges or publishes; every step below stays a maintainer action.
 
 1. **Prepare.** Actions, **Prepare Release PR**, on main, with `version`
    (`vX.Y.Z`) and optionally `ref` (default main HEAD):

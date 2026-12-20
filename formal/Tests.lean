@@ -3,6 +3,7 @@ import Tests.Foundation
 import Tests.Solver
 import Tests.Structural
 import Tests.KnownBits
+import Tests.DAGCache
 import Tests.Range
 import Tests.Equations
 import Tests.Circuit

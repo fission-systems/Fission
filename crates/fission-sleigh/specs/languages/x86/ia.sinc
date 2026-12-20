@@ -102,7 +102,7 @@ define register offset=0x1170 size=10  [ ST7 ];
 # NOTE: The upper 16-bits of the x87 ST registers go unused in MMX.
 # These upper 16-bits should be set to all ones by any MMX instruction, which correspond to the 
 # floating-point representation of NaNs or infinities.  
-# Although not currently modeled, the 2-byte ST0h..ST7h registers are provided for that purpose.
+# ST0h..ST7h overlap the exponent/sign of the logical ST views.
                                                                
 define register offset=0x1100 size=8   [ MM0 _ MM1 _ MM2 _ MM3 _ MM4 _ MM5 _ MM6 _ MM7 _ ];
 define register offset=0x1100 size=4   [
@@ -577,6 +577,8 @@ define token modrm (8)
   mmxreg        = (3,5)
   mmxreg1       = (3,5)
   mmxreg2       = (0,2)
+  mmxhigh       = (3,5)
+  mmxhigh2      = (0,2)
   xmmmod        = (6,7)
   xmmreg        = (3,5)
   ymmreg        = (3,5)
@@ -713,6 +715,7 @@ attach variables creg  [ CR0 _ CR2 CR3 CR4 _ _ _ ];
 attach values ss  [ 1 2 4 8];
 
 attach variables [ mmxreg mmxreg1 mmxreg2 ] [ MM0 MM1 MM2 MM3 MM4 MM5 MM6 MM7 ];
+attach variables [ mmxhigh mmxhigh2 ] [ ST0h ST1h ST2h ST3h ST4h ST5h ST6h ST7h ];
 
 attach variables [ xmmreg xmmreg1 xmmreg2 xmm_vsib ] [ XMM0 XMM1 XMM2 XMM3 XMM4 XMM5 XMM6 XMM7 ];
 
@@ -2309,6 +2312,16 @@ macro fpop() {
 }
 
 define pcodeop x87CheckPending;
+
+# MMX names physical slots. Rotate logical ST views back to TOP=0 before
+# consuming MMX operands; every MMX destination writes its upper word.
+macro mmx_enter() {
+    x87CheckPending();
+    fsettop(0:2);
+    FPUTagWord = 0;
+}
+
+
 
 macro fgettag(index, result) {
     local shift:2 = ((((FPUStatusWord >> 11) + index) & 7) << 1);
@@ -8044,7 +8057,7 @@ define pcodeop divps;
     XmmReg1[0,32] = XmmReg1[0,32] f/ XmmReg2[0,32];
 }
 
-:EMMS                     is vexMode=0 &  byte=0x0F; byte=0x77 { FPUTagWord = 0xFFFF; }
+:EMMS                     is vexMode=0 &  byte=0x0F; byte=0x77 { x87CheckPending(); fsettop(0:2); FPUTagWord = 0xFFFF; }
 
 :HADDPD        XmmReg, m128        is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0x7C; m128 & XmmReg ...
 {
@@ -8249,13 +8262,13 @@ define pcodeop minps;
     XmmReg2[96,32] = XmmReg1[96,32];
 }
 
-:MOVD         mmxreg, rm32   is vexMode=0 &  mandover=0 & byte=0x0F; byte=0x6E; rm32 & mmxreg ...                    { mmxreg = zext(rm32); }
-:MOVD         rm32, mmxreg   is vexMode=0 &  rexWprefix=0 & mandover=0 & byte=0x0F; byte=0x7E; rm32 & check_rm32_dest ... & mmxreg ...                    { rm32 = mmxreg(0); build check_rm32_dest; }
+:MOVD         mmxreg, rm32   is vexMode=0 &  mandover=0 & byte=0x0F; byte=0x6E; rm32 & mmxreg ... & mmxhigh ...                    { mmx_enter(); mmxreg = zext(rm32);  mmxhigh = 0xffff; }
+:MOVD         rm32, mmxreg   is vexMode=0 &  rexWprefix=0 & mandover=0 & byte=0x0F; byte=0x7E; rm32 & check_rm32_dest ... & mmxreg ...                    { mmx_enter(); rm32 = mmxreg(0); build check_rm32_dest; }
 :MOVD         XmmReg, rm32   is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0x6E; rm32 & XmmReg ...         { XmmReg = zext(rm32); }
 :MOVD         rm32, XmmReg   is vexMode=0 &  $(PRE_66) & rexWprefix=0 & byte=0x0F; byte=0x7E; rm32 & check_rm32_dest ... & XmmReg ...         { rm32 = XmmReg(0); build check_rm32_dest; }
 @ifdef IA64
-:MOVQ         mmxreg, rm64   is $(LONGMODE_ON) & vexMode=0 &  opsize=2 & mandover=0 & byte=0x0F; byte=0x6E; rm64 & mmxreg ...         { mmxreg = rm64; }
-:MOVQ         rm64, mmxreg   is $(LONGMODE_ON) & vexMode=0 &  opsize=2 & mandover=0 & byte=0x0F; byte=0x7E; rm64 & mmxreg ...         { rm64 = mmxreg; }
+:MOVQ         mmxreg, rm64   is $(LONGMODE_ON) & vexMode=0 &  opsize=2 & mandover=0 & byte=0x0F; byte=0x6E; rm64 & mmxreg ... & mmxhigh ...         { mmx_enter(); mmxreg = rm64;  mmxhigh = 0xffff; }
+:MOVQ         rm64, mmxreg   is $(LONGMODE_ON) & vexMode=0 &  opsize=2 & mandover=0 & byte=0x0F; byte=0x7E; rm64 & mmxreg ...         { mmx_enter(); rm64 = mmxreg; }
 :MOVQ         XmmReg, rm64   is $(LONGMODE_ON) & vexMode=0 &  opsize=2 & $(PRE_66) & byte=0x0F; byte=0x6E; rm64 & XmmReg ...         { XmmReg = zext(rm64); }
 :MOVQ         rm64, XmmReg   is $(LONGMODE_ON) & vexMode=0 &  opsize=2 & $(PRE_66) & byte=0x0F; byte=0x7E; rm64 & XmmReg ...         { rm64 = XmmReg(0); }
 @endif
@@ -8343,7 +8356,7 @@ define pcodeop movdir64b;
 # TODO: this vexMode=0 & is potentially wrong
 
 define pcodeop movdq2q;
-:MOVDQ2Q      mmxreg2, XmmReg1    is vexMode=0 &  $(PRE_F2) & byte=0x0F; byte=0xD6; XmmReg1 & mmxreg2 { mmxreg2 = movdq2q(mmxreg2, XmmReg1); }
+:MOVDQ2Q      mmxreg2, XmmReg1    is vexMode=0 &  $(PRE_F2) & byte=0x0F; byte=0xD6; XmmReg1 & mmxreg2 & mmxhigh2 { mmx_enter(); mmxreg2 = XmmReg1[0,64];  mmxhigh2 = 0xffff; }
 
 :MOVHLPS      XmmReg1, XmmReg2    is vexMode=0 &  mandover=0 & byte=0x0F; byte=0x12; xmmmod=3 & XmmReg1 & XmmReg2 { XmmReg1[0,64] = XmmReg2[64,64]; }
 
@@ -8371,7 +8384,7 @@ define pcodeop movmskpd;
 define pcodeop movmskps;
 :MOVMSKPS     Reg32, XmmReg2      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0x50; XmmReg2 & Reg32 & check_Reg32_dest { Reg32 = movmskps(Reg32, XmmReg2); build check_Reg32_dest; }
 
-:MOVNTQ       m64, mmxreg      is vexMode=0 & mandover=0 & byte=0x0F; byte=0xE7; mmxreg ... & m64   { m64 = mmxreg; }
+:MOVNTQ       m64, mmxreg      is vexMode=0 & mandover=0 & byte=0x0F; byte=0xE7; mmxreg ... & m64   { mmx_enter(); m64 = mmxreg; }
 
 :MOVNTDQ      m128, XmmReg     is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0xE7; XmmReg ... & m128  { m128 = XmmReg; }
 
@@ -8379,10 +8392,10 @@ define pcodeop movmskps;
 
 :MOVNTPS      m128, XmmReg     is vexMode=0 &  mandover=0 & byte=0x0F; byte=0x2B; XmmReg ... & m128 { m128 = XmmReg; }
 
-:MOVQ         mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0x6F; mmxreg ... & m64                   { mmxreg = m64; }
-:MOVQ         mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0x6F; mmxmod = 3 & mmxreg1 & mmxreg2     { mmxreg1 = mmxreg2; }
-:MOVQ         m64, mmxreg      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0x7F; mmxreg ... & m64                   { m64 = mmxreg; }
-:MOVQ         mmxreg2, mmxreg1 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0x7F; mmxmod = 3 & mmxreg1 & mmxreg2     { mmxreg2 = mmxreg1; }
+:MOVQ         mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0x6F; mmxreg ... & mmxhigh ... & m64                   { mmx_enter(); mmxreg = m64;  mmxhigh = 0xffff; }
+:MOVQ         mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0x6F; mmxmod = 3 & mmxreg1 & mmxhigh & mmxreg2     { mmx_enter(); mmxreg1 = mmxreg2;  mmxhigh = 0xffff; }
+:MOVQ         m64, mmxreg      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0x7F; mmxreg ... & m64                   { mmx_enter(); m64 = mmxreg; }
+:MOVQ         mmxreg2, mmxreg1 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0x7F; mmxmod = 3 & mmxreg1 & mmxreg2 & mmxhigh2     { mmx_enter(); mmxreg2 = mmxreg1;  mmxhigh2 = 0xffff; }
 
 :MOVQ         XmmReg, m64      is vexMode=0 &  $(PRE_F3) & byte=0x0F; byte=0x7E; XmmReg ... & m64
 {
@@ -8406,6 +8419,7 @@ define pcodeop movmskps;
 
 :MOVQ2DQ      XmmReg, mmxreg2  is vexMode=0 &  $(PRE_F3) & byte=0x0F; byte=0xD6; XmmReg & mmxreg2
 {
+    mmx_enter();
     XmmReg = zext(mmxreg2);
 # may need to model x87 FPU state changes too ?????
 }
@@ -8740,8 +8754,9 @@ define pcodeop pabsd;
 :PABSD         XmmReg, m128     is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0x38; byte=0x1e; XmmReg ... & m128              { XmmReg=pabsd(XmmReg,m128); }
 :PABSD         XmmReg1, XmmReg2 is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0x38; byte=0x1e; xmmmod = 3 & XmmReg1 & XmmReg2 { XmmReg1=pabsd(XmmReg1,XmmReg2); }
 
-:PADDB          mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFC; mmxreg ... & m64
+:PADDB          mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFC; mmxreg ... & mmxhigh ... & m64
 {
+    mmx_enter();
     local m:8 = m64;
     mmxreg[0,8] = mmxreg[0,8] + m[0,8];
     mmxreg[8,8] = mmxreg[8,8] + m[8,8];
@@ -8751,10 +8766,12 @@ define pcodeop pabsd;
     mmxreg[40,8] = mmxreg[40,8] + m[40,8];
     mmxreg[48,8] = mmxreg[48,8] + m[48,8];
     mmxreg[56,8] = mmxreg[56,8] + m[56,8];
+    mmxhigh = 0xffff;
 }
 
-:PADDB          mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFC; mmxmod = 3 & mmxreg1 & mmxreg2
+:PADDB          mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFC; mmxmod = 3 & mmxreg1 & mmxhigh & mmxreg2
 {
+    mmx_enter();
     mmxreg1[0,8] = mmxreg1[0,8] + mmxreg2[0,8];
     mmxreg1[8,8] = mmxreg1[8,8] + mmxreg2[8,8];
     mmxreg1[16,8] = mmxreg1[16,8] + mmxreg2[16,8];
@@ -8763,36 +8780,45 @@ define pcodeop pabsd;
     mmxreg1[40,8] = mmxreg1[40,8] + mmxreg2[40,8];
     mmxreg1[48,8] = mmxreg1[48,8] + mmxreg2[48,8];
     mmxreg1[56,8] = mmxreg1[56,8] + mmxreg2[56,8];
+    mmxhigh = 0xffff;
 }
 
-:PADDW          mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFD; mmxreg ... & m64
+:PADDW          mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFD; mmxreg ... & mmxhigh ... & m64
 {
+    mmx_enter();
     local m:8 = m64;
     mmxreg[0,16] = mmxreg[0,16] + m[0,16];
     mmxreg[16,16] = mmxreg[16,16] + m[16,16];
     mmxreg[32,16] = mmxreg[32,16] + m[32,16];
     mmxreg[48,16] = mmxreg[48,16] + m[48,16];
+    mmxhigh = 0xffff;
 }
 
-:PADDW          mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFD; mmxmod = 3 & mmxreg1 & mmxreg2
+:PADDW          mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFD; mmxmod = 3 & mmxreg1 & mmxhigh & mmxreg2
 {
+    mmx_enter();
     mmxreg1[0,16] = mmxreg1[0,16] + mmxreg2[0,16];
     mmxreg1[16,16] = mmxreg1[16,16] + mmxreg2[16,16];
     mmxreg1[32,16] = mmxreg1[32,16] + mmxreg2[32,16];
     mmxreg1[48,16] = mmxreg1[48,16] + mmxreg2[48,16];
+    mmxhigh = 0xffff;
 }
 
-:PADDD          mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFE; mmxreg ... & m64
+:PADDD          mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFE; mmxreg ... & mmxhigh ... & m64
 {
+    mmx_enter();
     local m:8 = m64;
     mmxreg[0,32] = mmxreg[0,32] + m[0,32];
     mmxreg[32,32] = mmxreg[32,32] + m[32,32];
+    mmxhigh = 0xffff;
 }
 
-:PADDD          mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFE; mmxmod = 3 & mmxreg1 & mmxreg2
+:PADDD          mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFE; mmxmod = 3 & mmxreg1 & mmxhigh & mmxreg2
 {
+    mmx_enter();
     mmxreg1[0,32] = mmxreg1[0,32] + mmxreg2[0,32];
     mmxreg1[32,32] = mmxreg1[32,32] + mmxreg2[32,32];
+    mmxhigh = 0xffff;
 }
 
 :PADDB          XmmReg, m128      is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0xFC; m128 & XmmReg ...
@@ -8900,14 +8926,18 @@ define pcodeop pabsd;
     XmmReg1[96,32] = XmmReg1[96,32] + XmmReg2[96,32];
 }
 
-:PADDQ          mmxreg, m64       is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xD4; mmxreg ... & m64
+:PADDQ          mmxreg, m64       is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xD4; mmxreg ... & mmxhigh ... & m64
 {
+    mmx_enter();
     mmxreg = mmxreg + m64;
+    mmxhigh = 0xffff;
 }
 
-:PADDQ          mmxreg1, mmxreg2  is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xD4; mmxmod = 3 & mmxreg1 & mmxreg2
+:PADDQ          mmxreg1, mmxreg2  is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xD4; mmxmod = 3 & mmxreg1 & mmxhigh & mmxreg2
 {
+    mmx_enter();
     mmxreg1 = mmxreg1 + mmxreg2;
+    mmxhigh = 0xffff;
 }
 
 :PADDQ          XmmReg, m128      is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0xD4; m128 & XmmReg ...
@@ -8965,13 +8995,13 @@ define pcodeop paddusw;
     XmmReg1 = temp:16;
 }
 
-:PAND           mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xDB; mmxreg ... & m64	{ mmxreg = mmxreg & m64; }
-:PAND           mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xDB; mmxmod = 3 & mmxreg1 & mmxreg2	{ mmxreg1 = mmxreg1 & mmxreg2; }
+:PAND           mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xDB; mmxreg ... & mmxhigh ... & m64	{ mmx_enter(); mmxreg = mmxreg & m64;  mmxhigh = 0xffff; }
+:PAND           mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xDB; mmxmod = 3 & mmxreg1 & mmxhigh & mmxreg2	{ mmx_enter(); mmxreg1 = mmxreg1 & mmxreg2;  mmxhigh = 0xffff; }
 :PAND           XmmReg, m128     is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0xDB; XmmReg ... & m128	{ XmmReg = XmmReg & m128; }
 :PAND           XmmReg1, XmmReg2 is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0xDB; xmmmod = 3 & XmmReg1 & XmmReg2	{ XmmReg1 = XmmReg1 & XmmReg2; }
 
-:PANDN          mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xDF; mmxreg ... & m64				{ mmxreg = ~mmxreg & m64; }
-:PANDN          mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xDF; mmxmod = 3 & mmxreg1 & mmxreg2	{ mmxreg1 = ~mmxreg1 & mmxreg2; }
+:PANDN          mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xDF; mmxreg ... & mmxhigh ... & m64				{ mmx_enter(); mmxreg = ~mmxreg & m64;  mmxhigh = 0xffff; }
+:PANDN          mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xDF; mmxmod = 3 & mmxreg1 & mmxhigh & mmxreg2	{ mmx_enter(); mmxreg1 = ~mmxreg1 & mmxreg2;  mmxhigh = 0xffff; }
 :PANDN          XmmReg, m128     is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0xDF; XmmReg ... & m128			    { XmmReg = ~XmmReg & m128; }
 :PANDN          XmmReg1, XmmReg2 is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0xDF; xmmmod = 3 & XmmReg1 & XmmReg2	{ XmmReg1 = ~XmmReg1 & XmmReg2; }
 
@@ -9733,8 +9763,8 @@ define pcodeop pmulhw;
     XmmReg1[64,64] = c * d;
 }
 
-:POR            mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xEB; mmxreg ... & m64				{ mmxreg = mmxreg | m64; }
-:POR            mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xEB; mmxmod = 3 & mmxreg1 & mmxreg2	{ mmxreg1 = mmxreg1 | mmxreg2; }
+:POR            mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xEB; mmxreg ... & mmxhigh ... & m64				{ mmx_enter(); mmxreg = mmxreg | m64;  mmxhigh = 0xffff; }
+:POR            mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xEB; mmxmod = 3 & mmxreg1 & mmxhigh & mmxreg2	{ mmx_enter(); mmxreg1 = mmxreg1 | mmxreg2;  mmxhigh = 0xffff; }
 :POR            XmmReg, m128     is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0xEB; XmmReg ... & m128			    { XmmReg = XmmReg | m128; }
 :POR            XmmReg1, XmmReg2 is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0xEB; xmmmod = 3 & XmmReg1 & XmmReg2	{ XmmReg1 = XmmReg1 | XmmReg2; }
 
@@ -10099,8 +10129,9 @@ define pcodeop psraw;
     XmmReg2[64,64] = XmmReg2[64,64] >> imm8;
 }
 
-:PSUBB           mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xF8; mmxreg ... & m64 ...
+:PSUBB           mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xF8; mmxreg ... & mmxhigh ... & m64 ...
 {
+    mmx_enter();
     local m:8 = m64;
     mmxreg[0,8]  = mmxreg[0,8]  - m[0,8];
     mmxreg[8,8]  = mmxreg[8,8]  - m[8,8];
@@ -10110,10 +10141,12 @@ define pcodeop psraw;
     mmxreg[40,8] = mmxreg[40,8] - m[40,8];
     mmxreg[48,8] = mmxreg[48,8] - m[48,8];
     mmxreg[56,8] = mmxreg[56,8] - m[56,8];
+    mmxhigh = 0xffff;
 }
 
-:PSUBB           mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xF8; mmxmod = 3 & mmxreg1 & mmxreg2
+:PSUBB           mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xF8; mmxmod = 3 & mmxreg1 & mmxhigh & mmxreg2
 {
+    mmx_enter();
     mmxreg1[0,8] =  mmxreg1[0,8] -  mmxreg2[0,8];
     mmxreg1[8,8] =  mmxreg1[8,8] -  mmxreg2[8,8];
     mmxreg1[16,8] = mmxreg1[16,8] - mmxreg2[16,8];
@@ -10122,40 +10155,49 @@ define pcodeop psraw;
     mmxreg1[40,8] = mmxreg1[40,8] - mmxreg2[40,8];
     mmxreg1[48,8] = mmxreg1[48,8] - mmxreg2[48,8];
     mmxreg1[56,8] = mmxreg1[56,8] - mmxreg2[56,8];
+    mmxhigh = 0xffff;
 }
                     
-:PSUBW           mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xF9; mmxreg ... & m64
+:PSUBW           mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xF9; mmxreg ... & mmxhigh ... & m64
 {
+    mmx_enter();
     local m:8 = m64;
     mmxreg[0,16] = mmxreg[0,16] - m[0,16];
     mmxreg[16,16] = mmxreg[16,16] - m[16,16];
     mmxreg[32,16] = mmxreg[32,16] - m[32,16];
     mmxreg[48,16] = mmxreg[48,16] - m[48,16];
+    mmxhigh = 0xffff;
 }
 
-:PSUBW           mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xF9; mmxmod = 3 & mmxreg1 & mmxreg2
+:PSUBW           mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xF9; mmxmod = 3 & mmxreg1 & mmxhigh & mmxreg2
 {
+    mmx_enter();
     mmxreg1[0,16] = mmxreg1[0,16] - mmxreg2[0,16];
     mmxreg1[16,16] = mmxreg1[16,16] - mmxreg2[16,16];
     mmxreg1[32,16] = mmxreg1[32,16] - mmxreg2[32,16];
     mmxreg1[48,16] = mmxreg1[48,16] - mmxreg2[48,16];
+    mmxhigh = 0xffff;
 }
                     
-:PSUBD           mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFA; mmxreg ... & m64 ...
+:PSUBD           mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFA; mmxreg ... & mmxhigh ... & m64 ...
 {
+    mmx_enter();
 	local m:8 = m64;
 	mmxreg[0,32] = mmxreg[0,32] - m[0,32];
 	mmxreg[32,32] = mmxreg[32,32] - m[32,32];
+    mmxhigh = 0xffff;
 }
 
-:PSUBD           mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFA; mmxmod = 3 & mmxreg1 & mmxreg2
+:PSUBD           mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFA; mmxmod = 3 & mmxreg1 & mmxhigh & mmxreg2
 {
+    mmx_enter();
 	mmxreg1[0,32] = mmxreg1[0,32] - mmxreg2[0,32];
 	mmxreg1[32,32] = mmxreg1[32,32] - mmxreg2[32,32];
+    mmxhigh = 0xffff;
 }
 
-:PSUBQ           mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFB; mmxreg ... & m64 ...			{ mmxreg = mmxreg - m64; }
-:PSUBQ           mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFB; mmxmod = 3 & mmxreg1 & mmxreg2		{ mmxreg1 = mmxreg1 - mmxreg2; }
+:PSUBQ           mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFB; mmxreg ... & mmxhigh ... & m64 ...			{ mmx_enter(); mmxreg = mmxreg - m64;  mmxhigh = 0xffff; }
+:PSUBQ           mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xFB; mmxmod = 3 & mmxreg1 & mmxhigh & mmxreg2		{ mmx_enter(); mmxreg1 = mmxreg1 - mmxreg2;  mmxhigh = 0xffff; }
 :PSUBQ           XmmReg, m128      is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0xFB; XmmReg ... & m128 ...
 {
 	local m:16 = m128;
@@ -10573,8 +10615,8 @@ define pcodeop punpcklqdq;
 #   XmmReg1[0,64] = XmmReg1[0,64]; superfluous
 }
 
-:PXOR            mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xEF; mmxreg ... & m64 { mmxreg = mmxreg ^ m64; }
-:PXOR            mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xEF; mmxmod = 3 & mmxreg1 & mmxreg2		{ mmxreg1 = mmxreg1 ^ mmxreg2; }
+:PXOR            mmxreg, m64      is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xEF; mmxreg ... & mmxhigh ... & m64 { mmx_enter(); mmxreg = mmxreg ^ m64;  mmxhigh = 0xffff; }
+:PXOR            mmxreg1, mmxreg2 is vexMode=0 &  mandover=0 & byte=0x0F; byte=0xEF; mmxmod = 3 & mmxreg1 & mmxhigh & mmxreg2		{ mmx_enter(); mmxreg1 = mmxreg1 ^ mmxreg2;  mmxhigh = 0xffff; }
 :PXOR            XmmReg, m128     is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0xEF; XmmReg ... & m128 { XmmReg = XmmReg ^ m128; }
 :PXOR            XmmReg1, XmmReg2 is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0xEF; xmmmod = 3 & XmmReg1 & XmmReg2	{ XmmReg1 = XmmReg1 ^ XmmReg2; }
 

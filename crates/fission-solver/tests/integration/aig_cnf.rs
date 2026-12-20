@@ -97,21 +97,36 @@ fn check_word(x: u32, y: u32, carry: u32) {
     pin(&mut cnf, &[cin], carry);
     aig.to_cnf(&mut cnf);
     let chosen = if carry == 1 { x == y } else { (x ^ y) & 2 != 0 };
-    for correct in [true, false] {
-        // Assert through the original variable map before loading each query.
-        let base = cnf.clauses.len();
-        pin(&mut cnf, &sum, x + y + carry);
-        pin(&mut cnf, &[eq], u32::from(x == y));
-        pin(&mut cnf, &[select], u32::from(chosen == correct));
-        let mut sat = SatSolver::new();
-        let loaded = cnf.clauses.iter().all(|c| sat.add_clause(c.0.clone()));
+    assert_eq!(sum.len(), 3);
+    let mut outputs = sum;
+    outputs.extend([eq, xor, select]);
+    let expected = ((x + y + carry) & 7)
+        | (u32::from(x == y) << 3)
+        | (u32::from((x ^ y) & 2 != 0) << 4)
+        | (u32::from(chosen) << 5);
+
+    // The expected tuple must have a model. Each opposite bit must be
+    // impossible even with all the other outputs left unconstrained.
+    let base = cnf.clauses.len();
+    pin(&mut cnf, &outputs, expected);
+    assert_eq!(solve(&cnf), Some(true), "x={x} y={y} carry={carry}");
+    for (i, &output) in outputs.iter().enumerate() {
         cnf.clauses.truncate(base);
-        let verdict = if loaded {
-            sat.solve_limited(None, &[])
-        } else {
-            Some(false)
-        };
-        assert_eq!(verdict, Some(correct), "x={x} y={y} carry={carry}");
+        pin(&mut cnf, &[output], (expected >> i) ^ 1);
+        assert_eq!(
+            solve(&cnf),
+            Some(false),
+            "wrong output bit {i} for x={x} y={y} carry={carry}"
+        );
+    }
+}
+
+fn solve(cnf: &CnfBuilder) -> Option<bool> {
+    let mut sat = SatSolver::new();
+    if cnf.clauses.iter().all(|c| sat.add_clause(c.0.clone())) {
+        sat.solve_limited(None, &[])
+    } else {
+        Some(false)
     }
 }
 
