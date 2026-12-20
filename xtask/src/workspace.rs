@@ -109,61 +109,83 @@ fn list<'a>(value: &'a Json, key: &str) -> Result<&'a [Json], String> {
         .ok_or_else(|| format!("metadata is missing {key:?}"))
 }
 
-/// Workspace members and the path dependencies between them.
-fn graph(data: &Json, root: &Path) -> Result<(Members, Vec<Edge>), String> {
+type Packages<'a> = BTreeMap<String, &'a Json>;
+type Directories = BTreeMap<PathBuf, String>;
+
+/// The `packages` entries whose id is a workspace member, by name.
+fn workspace_packages(data: &Json) -> Result<Packages<'_>, String> {
     let ids: BTreeSet<&str> = list(data, "workspace_members")?
         .iter()
         .filter_map(Json::as_str)
         .collect();
-    let mut packages = BTreeMap::new();
+    let mut packages = Packages::new();
     for package in list(data, "packages")? {
-        if ids.contains(text(package, "id")?) {
+        let member = ids.contains(text(package, "id")?);
+        if member {
             packages.insert(text(package, "name")?.to_string(), package);
         }
     }
     if packages.len() != ids.len() {
         return Err("workspace member identities are missing or ambiguous".into());
     }
-    let mut directories = BTreeMap::new();
+    Ok(packages)
+}
+
+/// A member's directory, resolved, and its row in the catalog.
+fn member_of(name: &str, package: &Json, root: &Path) -> Result<(PathBuf, Member), String> {
+    let directory = resolve(Path::new(text(package, "manifest_path")?))
+        .parent()
+        .ok_or("manifest has no directory")?
+        .to_path_buf();
+    let relative = directory
+        .strip_prefix(root)
+        .map_err(|_| format!("{name} is outside the checkout"))?;
+    let path = relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/");
+    let version = text(package, "version")?.to_string();
+    Ok((directory, Member { path, version }))
+}
+
+/// The edges from one package to other workspace members, by local path.
+fn package_edges(
+    name: &str,
+    package: &Json,
+    directories: &Directories,
+) -> Result<Vec<Edge>, String> {
+    let edge = |dependency: &Json| {
+        let path = dependency.get("path").and_then(Json::as_str)?;
+        let to = directories.get(&resolve(Path::new(path)))?;
+        Some(Edge {
+            from: name.to_string(),
+            to: to.clone(),
+            kind: optional_text(dependency, "kind").unwrap_or_else(|| "normal".into()),
+            target: optional_text(dependency, "target"),
+            rename: optional_text(dependency, "rename"),
+            optional: matches!(dependency.get("optional"), Some(Json::Bool(true))),
+        })
+    };
+    Ok(list(package, "dependencies")?
+        .iter()
+        .filter_map(edge)
+        .collect())
+}
+
+/// Workspace members and the path dependencies between them.
+fn graph(data: &Json, root: &Path) -> Result<(Members, Vec<Edge>), String> {
+    let packages = workspace_packages(data)?;
+    let mut directories = Directories::new();
     let mut members = Members::new();
     for (name, package) in &packages {
-        let directory = resolve(Path::new(text(package, "manifest_path")?))
-            .parent()
-            .ok_or("manifest has no directory")?
-            .to_path_buf();
-        let relative = directory
-            .strip_prefix(root)
-            .map_err(|_| format!("{name} is outside the checkout"))?;
-        members.insert(
-            name.clone(),
-            Member {
-                path: relative
-                    .components()
-                    .map(|part| part.as_os_str().to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join("/"),
-                version: text(package, "version")?.to_string(),
-            },
-        );
+        let (directory, member) = member_of(name, package, root)?;
+        members.insert(name.clone(), member);
         directories.insert(directory, name.clone());
     }
     let mut edges = Vec::new();
     for (name, package) in &packages {
-        for dependency in list(package, "dependencies")? {
-            let target = dependency
-                .get("path")
-                .and_then(Json::as_str)
-                .and_then(|path| directories.get(&resolve(Path::new(path))));
-            let Some(target) = target else { continue };
-            edges.push(Edge {
-                from: name.clone(),
-                to: target.clone(),
-                kind: optional_text(dependency, "kind").unwrap_or_else(|| "normal".into()),
-                target: optional_text(dependency, "target"),
-                rename: optional_text(dependency, "rename"),
-                optional: matches!(dependency.get("optional"), Some(Json::Bool(true))),
-            });
-        }
+        edges.extend(package_edges(name, package, &directories)?);
     }
     edges.sort_by_key(|e| {
         (
@@ -178,26 +200,28 @@ fn graph(data: &Json, root: &Path) -> Result<(Members, Vec<Edge>), String> {
     Ok((members, edges))
 }
 
-/// Every package reachable from `start` (excluding it), following edges in
-/// either direction. Cycles are legitimate (dev dependencies).
-fn closure(start: &str, edges: &[Edge], reverse: bool) -> Vec<String> {
+fn adjacency(edges: &[Edge], reverse: bool) -> BTreeMap<&str, BTreeSet<&str>> {
     let mut adjacent: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for edge in edges {
-        let (a, b) = if reverse {
-            (&edge.to, &edge.from)
-        } else {
-            (&edge.from, &edge.to)
+        let (a, b) = match reverse {
+            true => (&edge.to, &edge.from),
+            false => (&edge.from, &edge.to),
         };
         adjacent.entry(a).or_default().insert(b);
     }
+    adjacent
+}
+
+/// Every package reachable from `start` (excluding it), following edges in
+/// either direction. Cycles are legitimate (dev dependencies).
+fn closure(start: &str, edges: &[Edge], reverse: bool) -> Vec<String> {
+    let adjacent = adjacency(edges, reverse);
     let mut seen = BTreeSet::from([start]);
     let mut pending = vec![start];
     while let Some(package) = pending.pop() {
-        for &neighbor in adjacent.get(package).into_iter().flatten() {
-            if seen.insert(neighbor) {
-                pending.push(neighbor);
-            }
-        }
+        let neighbors = adjacent.get(package).into_iter().flatten();
+        let fresh: Vec<&str> = neighbors.copied().filter(|n| seen.insert(n)).collect();
+        pending.extend(fresh);
     }
     seen.remove(start);
     seen.into_iter().map(str::to_string).collect()

@@ -27,6 +27,27 @@ struct Args {
     switches: Vec<String>,
 }
 
+/// How one command-line word is read.
+enum Word<'a> {
+    Switch(&'a str),
+    Valued(&'a str, Option<String>),
+    Unknown,
+    Positional,
+}
+
+fn classify<'a>(arg: &'a str, valued: &[&str], switches: &[&str]) -> Word<'a> {
+    let (name, inline) = option_name(arg);
+    if switches.contains(&name) && inline.is_none() {
+        Word::Switch(name)
+    } else if valued.contains(&name) {
+        Word::Valued(name, inline)
+    } else if arg.starts_with("--") {
+        Word::Unknown
+    } else {
+        Word::Positional
+    }
+}
+
 /// Parses `args`; `valued` take a value, `switches` do not. Repeats and
 /// unknown options are errors.
 fn split_args(args: &[String], valued: &[&str], switches: &[&str]) -> Result<Args, String> {
@@ -37,22 +58,14 @@ fn split_args(args: &[String], valued: &[&str], switches: &[&str]) -> Result<Arg
     };
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
-        let (name, inline) = option_name(arg);
-        if switches.contains(&name) && inline.is_none() {
-            parsed.switches.push(name.to_string());
-        } else if valued.contains(&name) {
-            let value = match inline {
-                Some(value) => value,
-                None => iter
-                    .next()
-                    .cloned()
-                    .ok_or(format!("{name} needs a value"))?,
-            };
-            parsed.set(name, value)?;
-        } else if arg.starts_with("--") {
-            return Err(format!("unrecognized option {arg}"));
-        } else {
-            parsed.positional.push(arg.clone());
+        match classify(arg, valued, switches) {
+            Word::Switch(name) => parsed.switches.push(name.to_string()),
+            Word::Valued(name, inline) => {
+                let value = inline.or_else(|| iter.next().cloned());
+                parsed.set(name, value.ok_or(format!("{name} needs a value"))?)?;
+            }
+            Word::Unknown => return Err(format!("unrecognized option {arg}")),
+            Word::Positional => parsed.positional.push(arg.clone()),
         }
     }
     Ok(parsed)
