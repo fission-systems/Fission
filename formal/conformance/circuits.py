@@ -78,7 +78,8 @@ def reference(case):
 
 
 def gate_reference(op, a, b):
-    x, y, c, d, e = ((a >> i) & 1 for i in range(5))
+    wires = tuple((a >> i) & 1 for i in range(5))
+    x, y, c = wires[:3]
     if op == "and":
         left, right = divmod(b, 6)
         value = signed(left, x, y) & signed(right, x, y)
@@ -93,13 +94,20 @@ def gate_reference(op, a, b):
         return 3, first + 2 * second + 4 * (b == 0)
     if op == "project":
         return 2, first + 2 * (first & c)
+    return 1, predicate(op, wires, b)
+
+
+def predicate(op, wires, b):
+    """Truth table for one-bit observations, including candidate gate values."""
+    x, y, c, d, e = wires
+    first = x & (1 - y)
     if op in ("polarity", "assert"):
-        return 1, signed(b, x, y) ^ int(op == "polarity")
-    return 1, int({
+        return signed(b, x, y) ^ int(op == "polarity")
+    return int({
         "or": x | y, "xor": x ^ y, "mux": y if x else c,
         "rename": (x if b < 2 else y) ^ (b & 1),
         "gate": c == ((x ^ (b & 1)) & (y ^ (b >> 1))),
         "delta": e == d & c, "graph": d == first and e == first & c,
         "sat": (first & c) ^ b, "query": x & y & ((x ^ y) ^ b),
-        "unit": a != b, "proof": b == 0, "refute": b == 1,
+        "unit": x != b, "proof": b == 0, "refute": b == 1,
     }[op])
