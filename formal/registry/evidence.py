@@ -130,3 +130,25 @@ def changed_inputs(report, meta, lean, timeout):
     expected = dict(tools=tools, **{k: meta[k] for k in
                                    ("source_revision", "source_sha256", "semantics_version")})
     return [k for k, v in expected.items() if scalar.canonical(report[k]) != scalar.canonical(v)]
+
+
+def retry(args, previous):
+    """Only a new execution may discharge a failed base. Saved bundles are for replay."""
+    require(previous["status"] in ("failed", "timeout", "tool_error"), "expected failed base")
+    require(args.evidence is None, "cannot replay saved evidence for a rerun")
+    seed = previous["report"].get("seed", 504)
+    require(type(seed) is int and 0 <= seed < 2**64, "invalid rerun seed")
+    out = args.retry_output
+    out.mkdir(parents=True, exist_ok=False)
+    key = fingerprint(previous)
+    record = dict(status="error", stage="startup", seed=seed, rerun_of=key)
+    try:
+        scalar.run(out.resolve(), seed, args.timeout, record)
+    except subprocess.TimeoutExpired as error:
+        record.update(status="timeout", error=str(error))
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        record.update(status="error", error=str(error))
+    with (out / "report.json").open("x") as stream:
+        stream.write(scalar.canonical(record))
+    args.evidence = out
+    return key
