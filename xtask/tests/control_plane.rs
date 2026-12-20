@@ -164,6 +164,28 @@ fn formal_startup_error_identifies_the_operation() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn formal_rejects_silent_helper_even_on_success() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = TestDirectory::new();
+    let python = temp.0.join("python3");
+    std::fs::write(&python, "#!/bin/sh\nexit \"$HELPER_CODE\"\n").unwrap();
+    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for code in ["0", "1", "2"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .env("PATH", &temp.0)
+            .env("HELPER_CODE", code)
+            .args(["formal", "prove", "--json"])
+            .output()
+            .expect("run silent helper");
+        assert_eq!(output.status.code(), Some(2));
+        let message = String::from_utf8(output.stdout).unwrap();
+        assert!(message.contains("tool_error"), "{message}");
+        assert!(message.contains(r#""command": "prove""#), "{message}");
+    }
+}
+
 #[test]
 fn formal_dispatch_preserves_structured_argument_errors() {
     // Invalid options exercise the real adapter without invoking Lean or Cargo.
