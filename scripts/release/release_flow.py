@@ -177,11 +177,15 @@ def collect_merge_side(api, repo, facts):
     facts.notes_todos = count_todos(api, repo, facts.tag, sha)
 
 
+def is_open(pr):
+    return pr is not None and pr.state == "open" and not pr.merged
+
+
 def collect(api, repo, tag):
     facts = Facts(tag=tag, pr=find_pr(api, repo, tag))
-    if facts.pr and not facts.pr.merged and facts.pr.state == "open":
+    if is_open(facts.pr):
         collect_pr_side(api, repo, facts)
-    if facts.pr and facts.pr.merged:
+    elif facts.pr and facts.pr.merged:
         collect_merge_side(api, repo, facts)
     collect_publication(api, repo, tag, facts)
     return facts
