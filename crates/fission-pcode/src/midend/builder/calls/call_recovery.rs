@@ -1058,7 +1058,16 @@ impl<'a> PreviewBuilder<'a> {
                     continue;
                 }
                 if matches!(prev.opcode, PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd) {
-                    return resolve_add_op_stack_address(this, prev);
+                    // Read the add's inputs where the add reads them: ARM
+                    // `strd r2, r3, [sp]` stores the second word through
+                    // `tmp = tmp + 4`, and at the store `tmp` already holds
+                    // the sum, so resolving it there adds the 4 twice.
+                    let add_site = LoweringSite {
+                        block_idx: block.index as usize,
+                        op_idx: prev_idx,
+                    };
+                    return this
+                        .with_lowering_site(add_site, |at| resolve_add_op_stack_address(at, prev));
                 }
             }
             this.resolve_stack_address(ptr)
@@ -1115,9 +1124,10 @@ impl<'a> PreviewBuilder<'a> {
         if !self.options.is_64bit && self.x86_32_stack_call_args_enabled() {
             return self.recover_x86_32_stack_args_from_block(block, call_idx);
         }
-        if !self.options.is_64bit {
-            return Ok(Vec::new());
-        }
+        // Every other convention, 32- or 64-bit, numbers its stack arguments
+        // from the cspec's stack parameter base; without one, none are read.
+        let call_pushes_return_address =
+            self.options.calling_convention.call_pushes_return_address();
 
         let scan_end = call_idx.min(block.ops.len());
         let call_address = block.ops.get(call_idx).map(|op| op.address);
@@ -1144,7 +1154,10 @@ impl<'a> PreviewBuilder<'a> {
             // appends the return address to every call site's arguments, which the
             // arguments' own stores (always at earlier instructions) never displace.
             // The x86-32 path below already skips these; the 64-bit one did not.
-            if Some(prev.address) == call_address {
+            // A call that pushes nothing (ARM `bl`, MIPS `jal`) has no such
+            // store, and one at its address is an argument: SLEIGH lowers a
+            // MIPS delay-slot instruction inside the `jal` it follows.
+            if call_pushes_return_address && Some(prev.address) == call_address {
                 continue;
             }
             if prev.opcode != PcodeOpcode::Store || prev.inputs.len() < 3 {
@@ -1167,6 +1180,20 @@ impl<'a> PreviewBuilder<'a> {
                         .last()
                         .is_some_and(|saved| this.stores_an_entry_register_value(saved))
             }) {
+                continue;
+            }
+            // A save need not be a push: AArch64 `stp x29, x30, [sp]` and
+            // `stp x19, x20, [sp, #0x10]` write the slots an outgoing stack
+            // argument would use, and no instruction moves the stack pointer
+            // by the saved width. The value still gives it away: a
+            // callee-saved register's entry value is the caller's. Only the
+            // cspec's preserved set says which registers those are; without
+            // it the store stays a candidate argument.
+            if !self.options.cspec_unaffected_offsets.is_empty()
+                && self.with_lowering_site(site, |this| {
+                    this.stores_callee_saved_entry_value(block, prev_idx)
+                })
+            {
                 continue;
             }
             let stack_address = self.with_lowering_site(site, |this| {
@@ -1460,18 +1487,20 @@ impl<'a> PreviewBuilder<'a> {
         {
             return false;
         }
-        let Some(value) = block.ops.get(push_idx).and_then(|op| op.inputs.last()) else {
+        if block
+            .ops
+            .get(push_idx)
+            .and_then(|op| op.inputs.last())
+            .is_none()
+        {
             return false;
-        };
+        }
         let site = LoweringSite {
             block_idx: block.index as usize,
             op_idx: push_idx,
         };
         let saved = self.with_lowering_site(site, |this| {
-            this.entry_register_origin(value).is_some_and(|origin| {
-                this.is_callee_saved_register_varnode(&origin)
-                    && !this.register_written_on_a_path_to(block, push_idx, &origin)
-            })
+            this.stores_callee_saved_entry_value(block, push_idx)
         });
         !saved
     }
@@ -1765,7 +1794,6 @@ impl<'a> PreviewBuilder<'a> {
             // name. (A summary's `max_arity` is no ceiling here: a summary
             // that is not locked is a lower bound or a hint.)
             while let Some(&last) = stores.last() {
-                let store = &block.ops[last];
                 let site = LoweringSite {
                     block_idx: block.index as usize,
                     op_idx: last,
@@ -1774,14 +1802,7 @@ impl<'a> PreviewBuilder<'a> {
                 // question: a callee-saved register still holding the
                 // caller's value is not one C source can pass.
                 let padding = self.with_lowering_site(site, |this| {
-                    store
-                        .inputs
-                        .last()
-                        .and_then(|saved| this.entry_register_origin(saved))
-                        .is_some_and(|origin| {
-                            this.is_callee_saved_register_varnode(&origin)
-                                && !this.register_written_on_a_path_to(block, last, &origin)
-                        })
+                    this.stores_callee_saved_entry_value(block, last)
                 });
                 if !padding {
                     break;
@@ -3010,13 +3031,7 @@ impl<'a> PreviewBuilder<'a> {
                 op_idx,
             };
             let pad = self.with_lowering_site(site, |this| {
-                op.inputs
-                    .last()
-                    .and_then(|saved| this.entry_register_origin(saved))
-                    .is_some_and(|origin| {
-                        this.is_callee_saved_register_varnode(&origin)
-                            && !this.register_written_on_a_path_to(block, op_idx, &origin)
-                    })
+                this.stores_callee_saved_entry_value(block, op_idx)
             });
             if pad {
                 return true;
@@ -3653,6 +3668,28 @@ impl<'a> PreviewBuilder<'a> {
     /// function has written yet: the value it held on entry.
     fn stores_an_entry_register_value(&self, value: &Varnode) -> bool {
         self.entry_register_origin(value).is_some()
+    }
+
+    /// Whether the store at op `store_idx` of `block` writes a callee-saved
+    /// register's entry value: through copies, the value the register
+    /// entered with, and nothing on a path to the store writes it first.
+    /// That value is the caller's, which no C source can pass, so the store
+    /// is a register save wherever it lands. Read at the store's lowering
+    /// site.
+    fn stores_callee_saved_entry_value(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        store_idx: usize,
+    ) -> bool {
+        block
+            .ops
+            .get(store_idx)
+            .and_then(|op| op.inputs.last())
+            .and_then(|saved| self.entry_register_origin(saved))
+            .is_some_and(|origin| {
+                self.is_callee_saved_register_varnode(&origin)
+                    && !self.register_written_on_a_path_to(block, store_idx, &origin)
+            })
     }
 
     /// Whether an op on some path from the function's entry to op `op_idx` of
@@ -4411,9 +4448,16 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         let contiguous_reg_count = recovered.iter().take_while(|expr| expr.is_some()).count();
+        // The cspec numbers stack slot `k` as argument `param_count + k`: a
+        // stack argument follows every register slot. While one is empty,
+        // a store at the call's stack pointer is a local the caller keeps
+        // there (`str r3, [sp]` before `bl g_strfreev` with only `r0` set
+        // printed `g_strfreev(r0, local)`), never an argument. x86-32 reads
+        // its pushed arguments on its own path.
         let stack_args = if exact_slots
             .as_ref()
             .is_some_and(|exact| exact.register_only)
+            || (contiguous_reg_count < param_count && !self.x86_32_stack_call_args_enabled())
         {
             Vec::new()
         } else {

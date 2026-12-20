@@ -247,8 +247,12 @@ impl AbiState {
             .hw_name_at(offset, self.register_namer().param_slot_size())
     }
 
+    /// Outgoing stack-argument slot for a store `offset` bytes above the
+    /// stack pointer a call starts with, from the cspec's stack parameter
+    /// base and `extrapop`; `None` without a cspec base. x86-32 arguments
+    /// belong to `recover_x86_32_stack_args_from_block` instead.
     pub(crate) fn stack_argument_index(&self, offset: i64) -> Option<usize> {
-        if !self.is_64bit {
+        if self.abi == CallingConvention::X86_32 || self.pointer_size == 0 {
             return None;
         }
         let base = self.cspec_stack_arg_base?;
