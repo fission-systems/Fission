@@ -2,8 +2,8 @@
 
 use crate::json::Json;
 use crate::{
-    agent_evidence, bench, cleanup, delivery, developer, lifecycle, preflight, qualification,
-    remote, semantic_fuzz, workspace,
+    agent_evidence, bench, cleanup, delivery, developer, formal, lifecycle, preflight,
+    qualification, remote, semantic_fuzz, workspace,
 };
 use std::fs::{self, File};
 use std::path::Path;
@@ -18,6 +18,7 @@ enum Route {
     Cleanup,
     Developer,
     Delivery,
+    Formal,
     Lifecycle,
     Preflight,
     Qualification,
@@ -117,6 +118,12 @@ const COMMANDS: &[Spec] = &[
     ),
     spec!("doctor", "doctor", "read_only", Developer),
     spec!(
+        "formal",
+        "formal <check|prove|conformance|audit|coverage|impact|report> [OPTIONS]",
+        "local_checks",
+        Formal
+    ),
+    spec!(
         "impact",
         "impact [--base REF] [--json]",
         "read_only",
@@ -131,7 +138,7 @@ const COMMANDS: &[Spec] = &[
     spec!("plan", "plan -- COMMAND [ARGS...]", "read_only", Plan),
     spec!(
         "preflight",
-        "preflight [--plan] [--fast] [--full] [--base REF]",
+        "preflight [--plan] [--worktree] [--fast] [--full] [--base REF] [--json] [--quiet] [--only NAMES] [--skip NAMES]",
         "conditional",
         Preflight
     ),
@@ -211,7 +218,12 @@ const PREFLIGHT_HELP: &str = r#"preflight:
 Runs the CI Fast Gate checks for the commits on this branch, with CI's own
 commands (scripts/ci/*.sh, scripts/check/*.sh and the workflow files).
 
-  --plan       print selected checks without executing them
+  --plan       print selected checks without executing them (--list is the same)
+  --worktree   also select from staged, unstaged and untracked changes (not
+               only commits), to ask which packages the work in progress
+               affects; `preflight --plan --worktree --json` lists them. The
+               targeted-tests check reads commits only, so it is left out
+               (listed under `omitted`). Not with --full
   --fast       skip nextest, doctests and optional-feature suites
   --full       check the whole workspace, as a workflow_dispatch run does
                (clippy uses the --workspace command main pushes run)
@@ -219,7 +231,19 @@ commands (scripts/ci/*.sh, scripts/check/*.sh and the workflow files).
   --release    test in the release profile
   --base REF   compare against REF instead of origin/main (no fetch is done)
 
-In execution mode every selected check runs; exit status is non-zero on failure.
+For agents and scripts:
+  --quiet      capture each check's output; print only a failing check's last
+               60 lines
+  --json       one JSON report on stdout (checks, results, output_tail of each
+               failure, not_run_locally, omitted); progress goes to stderr.
+               Implies --quiet. `complete: false` means --only, --skip or
+               --fast left planned checks out, so `ok` covers only the rest.
+               With --plan it is a machine-readable plan (`plan_only: true`)
+  --only A,B   run only these checks (names from --plan); --skip A,B leaves
+               them out. An empty list or a name not in the plan is an error
+
+In execution mode every selected check runs. Exit status: 0 all selected checks
+passed, 1 a check failed, 2 usage or CI drift error.
 Plan mode prints the checks but does not validate them."#;
 
 const CLEANUP_HELP: &str = r#"cleanup:
@@ -238,7 +262,10 @@ merged or whose PR is merged/closed. Read-only unless --apply is given.
                          (default ~/fission-benchmark); --no-hints skips it
 
 Never removed: the main checkout, a worktree that is dirty, has commits on
-no remote ref, is locked, or is a process's cwd; a build dir a process uses."#;
+no remote ref, is locked, or is a process's cwd; a build dir a process uses.
+With --apply, processes are scanned again right before removal: anything a
+process started using since the report is skipped, and a failed scan removes
+nothing."#;
 
 const REMOTE_HELP: &str = r#"remote:
 Runs `cargo <arguments>` on a GitHub-hosted runner (.github/workflows/remote.yml)
@@ -251,6 +278,14 @@ untouched. Needs `gh` signed in with permission to dispatch workflows.
   --artifact PATH  also bring back PATH (relative to the checkout) into
                    target/remote/<run>/files; repeatable
   --keep           keep the remote/<sha> branch
+  --allow-sensitive  publish even if the snapshot holds what looks like a
+                   secret. The repository is public, so before pushing, the
+                   files and lines the snapshot changes against HEAD are
+                   checked for new .env, key and credential files and for
+                   high-confidence tokens (private-key blocks, GitHub, AWS,
+                   Anthropic, Google, Slack); it names file and kind, never
+                   the value, and refuses. A guard against accidents, not a
+                   secret scanner: ignore such files in .gitignore
 
 Options go before the cargo arguments; everything from the first argument
 that is not one of them (or after `--`) is cargo's.
@@ -489,6 +524,7 @@ fn command_help(spec: &Spec) -> ExitCode {
         Route::Cleanup => println!("{CLEANUP_HELP}"),
         Route::Remote => println!("{REMOTE_HELP}"),
         Route::Bench => println!("{}", bench::USAGE),
+        Route::Formal => println!("See xtask/FORMAL.md for options, evidence and exit codes."),
         Route::SemanticFuzz => println!("{}", semantic_fuzz::USAGE),
         _ => {}
     }
@@ -530,6 +566,7 @@ pub fn dispatch(args: &[String]) -> ExitCode {
             _ => invalid("usage: cargo xtask ci <check | diagnose --log FILE>"),
         },
         Route::Bench => bench::dispatch(rest),
+        Route::Formal => formal::run(rest),
         Route::Developer => developer::dispatch(name, rest),
         Route::Workspace => workspace::run(name, rest),
         Route::Delivery => delivery::run(name, rest),
@@ -573,7 +610,7 @@ mod tests {
             assert!(spec.usage.starts_with(spec.name));
             assert!(find(spec.name).is_some());
         }
-        assert_eq!(COMMANDS.len(), 33);
+        assert_eq!(COMMANDS.len(), 34);
     }
 
     #[test]
@@ -589,6 +626,7 @@ mod tests {
         assert!(recordable("preflight", &["--plan".into()]));
         assert!(recordable("bench", &["validate".into()]));
         assert!(!recordable("bench", &[]));
+        assert!(!recordable("formal", &["check".into()]));
         assert!(!recordable("remote", &[]));
         assert!(!recordable("cleanup", &["--apply".into()]));
         assert!(!recordable("dist", &["pack".into()]));

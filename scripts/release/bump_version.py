@@ -18,6 +18,8 @@ second time. Stdlib only.
 from __future__ import annotations
 
 import argparse
+import json
+import runpy
 import re
 import sys
 from pathlib import Path
@@ -89,10 +91,46 @@ def add_nav_entry(mkdocs: Path, version: str) -> None:
     raise SystemExit("bump_version: no 'Fission X.Y.Z: changelog/...' entry in mkdocs.yml")
 
 
+def formal_update(root: Path):
+    """Carry an existing review through this version edit only.
+
+    Use the tools checkout's inventory. Never execute code from a candidate.
+    An already stale review stays stale for the observational workflow.
+    """
+    path = root / "formal/registry/review.json"
+    if not path.exists():
+        return None
+    module = Path(__file__).resolve().parents[2] / "formal/conformance/source_inputs.py"
+    inventory = runpy.run_path(str(module))
+    snapshot, digest = inventory["snapshot"], inventory["fingerprint"]
+    before = snapshot(root)
+    text = path.read_text(encoding="utf-8")
+    old = digest(before)
+    if json.loads(text)["source_sha256"] != old:
+        print("Formal review already stale. No digest update.", file=sys.stderr)
+        return None
+
+    def finish():
+        after = snapshot(root)
+        other = before.keys() | after.keys()
+        other -= {"Cargo.lock", "crates/fission-solver/Cargo.toml"}
+        if any(before.get(k) != after.get(k) for k in other):
+            raise SystemExit("formal inputs changed during the bump")
+        if path.read_text(encoding="utf-8") != text:
+            raise SystemExit("formal review changed during the bump")
+        field = f'"source_sha256": "{old}"'
+        if text.count(field) != 1:
+            raise SystemExit("unexpected formal review format")
+        path.write_text(text.replace(field, f'"source_sha256": "{digest(after)}"'), encoding="utf-8")
+
+    return finish
+
+
 def bump(root: Path, version: str) -> list[str]:
     version = version.removeprefix("v")
     if not SEMVER_RE.match(version):
         raise SystemExit(f"bump_version: {version!r} is not a SemVer version")
+    finish = formal_update(root)
     names = {set_package_version(m / "Cargo.toml", version) for m in members(root)}
     locked = set_lock_versions(root / "Cargo.lock", names, version)
     if locked != len(names):
@@ -101,6 +139,8 @@ def bump(root: Path, version: str) -> list[str]:
         )
     if (root / "mkdocs.yml").is_file():
         add_nav_entry(root / "mkdocs.yml", version)
+    if finish:
+        finish()
     return sorted(names)
 
 
