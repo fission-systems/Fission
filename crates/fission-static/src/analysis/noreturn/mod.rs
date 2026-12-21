@@ -155,6 +155,22 @@ pub(crate) fn no_return_functions_with_seeds(
     seeds: Option<&mut DecodeSeeds>,
     reuse: Option<&mut InstructionReuse>,
 ) -> BTreeSet<u64> {
+    no_return_functions_in(fission_core::analysis_cache::active(), binary, seeds, reuse)
+}
+
+/// Namespace and payload layout of the set kept between processes.
+const PERSISTED: (&str, u32) = ("no-return-functions", 1);
+
+/// [`no_return_functions_with_seeds`] against a given persistent store.
+///
+/// A set read from the store is a warm hit like one from the in-process
+/// cache: nothing is lifted, and `seeds` and `reuse` stay empty.
+fn no_return_functions_in(
+    store: Option<std::sync::Arc<fission_core::analysis_cache::Store>>,
+    binary: &LoadedBinary,
+    seeds: Option<&mut DecodeSeeds>,
+    reuse: Option<&mut InstructionReuse>,
+) -> BTreeSet<u64> {
     let key = noreturn_cache_key(binary);
     // Warm hits intentionally skip transient `seeds` capture (FID preparation
     // only reuses leftover traces from a cold noreturn sweep; see
@@ -169,7 +185,28 @@ pub(crate) fn no_return_functions_with_seeds(
         return cached.set.clone();
     }
 
-    let set = compute_no_return_functions(binary, seeds, reuse);
+    let entry = store.and_then(|store| {
+        crate::analysis::persisted::slot_in(store, binary, PERSISTED.0, PERSISTED.1)
+    });
+    let restored = entry.as_ref().and_then(|entry| {
+        entry.load(|input| {
+            Some(
+                crate::analysis::persisted::decode_addresses(input)?
+                    .into_iter()
+                    .collect::<BTreeSet<u64>>(),
+            )
+        })
+    });
+    let set = match restored {
+        Some(set) => set,
+        None => {
+            let set = compute_no_return_functions(binary, seeds, reuse);
+            if let Some(entry) = &entry {
+                entry.store(|out| crate::analysis::persisted::encode_addresses(out, set.iter()));
+            }
+            set
+        }
+    };
 
     if let Ok(mut cache) = noreturn_cache().lock() {
         cache.put(
@@ -1201,5 +1238,96 @@ mod tests {
         assert!(worklist_set.contains(&0x400));
         assert!(!worklist_set.contains(&0x500));
         assert!(!worklist_set.contains(&0x700));
+    }
+
+    /// `wrapper` calls `abort` and nothing else, so it does not return
+    /// either; `plain` returns.
+    fn abort_wrapper_program(label: &str) -> LoadedBinary {
+        use fission_loader::loader::{DataBuffer, FunctionInfo, LoadedBinaryBuilder, SectionInfo};
+        let base = 0x401000u64;
+        let abort = base + 0x40;
+        let mut bytes = vec![0x90u8; 0x80];
+        // wrapper: call abort
+        bytes[0] = 0xe8;
+        bytes[1..5].copy_from_slice(&((abort as i64 - base as i64 - 5) as i32).to_le_bytes());
+        // plain: ret
+        bytes[0x10] = 0xc3;
+        let function = |name: &str, address: u64, size: u64| FunctionInfo {
+            name: name.into(),
+            address,
+            size,
+            ..Default::default()
+        };
+        let mut binary =
+            LoadedBinaryBuilder::new("abort-wrapper.elf".into(), DataBuffer::Heap(bytes))
+                .format("ELF")
+                .arch_spec("x86:LE:64:default")
+                .is_64bit(true)
+                .image_base(0x400000)
+                .add_section(SectionInfo {
+                    name: ".text".into(),
+                    virtual_address: base,
+                    virtual_size: 0x80,
+                    file_offset: 0,
+                    file_size: 0x80,
+                    is_executable: true,
+                    is_readable: true,
+                    is_writable: false,
+                })
+                .add_function(function("wrapper", base, 5))
+                .add_function(function("plain", base + 0x10, 1))
+                .add_function(function("abort", abort, 1))
+                .build()
+                .expect("fixture");
+        binary.hash = label.into();
+        binary
+    }
+
+    #[test]
+    fn the_no_return_set_is_restored_for_the_same_program_state_only() {
+        use crate::analysis::persisted::{encode_addresses, slot_in, test_support::temp_store};
+
+        let label = "persisted-no-return-fixture";
+        let computed = no_return_functions_in(None, &abort_wrapper_program(label), None, None);
+        assert!(computed.contains(&0x401040), "abort is no-return by name");
+
+        let (_dir, store) = temp_store();
+        let first = abort_wrapper_program(label);
+        assert_eq!(
+            no_return_functions_in(Some(store.clone()), &first, None, None),
+            computed
+        );
+        assert_eq!(store.counters().stores, 1);
+
+        // Replace the stored set with one no computation would produce, so a
+        // set read from the store cannot be mistaken for a recomputed one.
+        let mut planted = computed.clone();
+        planted.insert(0xdead_0000);
+        slot_in(store.clone(), &first, PERSISTED.0, PERSISTED.1)
+            .expect("slot")
+            .store(|out| encode_addresses(out, planted.iter()));
+
+        // A fresh load of the same program, as another process holds it.
+        let second = abort_wrapper_program(label);
+        let hits = store.counters().hits;
+        assert_eq!(
+            no_return_functions_in(Some(store.clone()), &second, None, None),
+            planted,
+            "read from the store, not computed"
+        );
+        assert_eq!(store.counters().hits, hits + 1);
+
+        // One more function: another program state, so another entry.
+        let mut grown = abort_wrapper_program(label);
+        grown.functions.push(fission_loader::loader::FunctionInfo {
+            name: "later".into(),
+            address: 0x401020,
+            size: 1,
+            ..Default::default()
+        });
+        grown.rebuild_function_indices();
+        let fresh = no_return_functions_in(Some(store.clone()), &grown, None, None);
+        assert!(!fresh.contains(&0xdead_0000));
+        assert_eq!(fresh, computed);
     }
 }

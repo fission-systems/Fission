@@ -172,11 +172,8 @@ fn with_control_flow_facts_and_seeds<R>(
 
     let cached = slot.get_or_init(|| {
         let storage = binary.storage_token();
-        let frontend = binary
-            .load_spec()
-            .and_then(|load_spec| RuntimeSleighFrontend::new_for_load_spec(load_spec).ok());
         CachedControlFlowFacts {
-            facts: ControlFlowFacts::assemble_with_seeds(binary, frontend.as_ref(), seeds),
+            facts: assemble_or_restore(fission_core::analysis_cache::active(), binary, seeds),
             storage,
         }
     });
@@ -186,7 +183,74 @@ fn with_control_flow_facts_and_seeds<R>(
     })
 }
 
+/// Namespace and payload layout of the facts kept between processes.
+const PERSISTED: (&str, u32) = ("control-flow-facts", 1);
+
+/// The facts for `binary`: read from `store` when it holds them for this
+/// exact program state, assembled (and then stored) otherwise.
+///
+/// Facts read from the store are a warm hit: nothing is decoded, so `seeds`
+/// stays empty, as it does when the in-process cache answers.
+fn assemble_or_restore(
+    store: Option<std::sync::Arc<fission_core::analysis_cache::Store>>,
+    binary: &LoadedBinary,
+    seeds: Option<&mut DecodeSeeds>,
+) -> ControlFlowFacts {
+    let entry = store.and_then(|store| {
+        crate::analysis::persisted::slot_in(store, binary, PERSISTED.0, PERSISTED.1)
+    });
+    if let Some(facts) = entry
+        .as_ref()
+        .and_then(|entry| entry.load(ControlFlowFacts::decode))
+    {
+        return facts;
+    }
+    let frontend = binary
+        .load_spec()
+        .and_then(|load_spec| RuntimeSleighFrontend::new_for_load_spec(load_spec).ok());
+    let facts = ControlFlowFacts::assemble_with_seeds(binary, frontend.as_ref(), seeds);
+    if let Some(entry) = &entry {
+        entry.store(|out| facts.encode(out));
+    }
+    facts
+}
+
 impl ControlFlowFacts {
+    fn encode(&self, out: &mut fission_core::analysis_cache::Encoder) {
+        use crate::analysis::persisted::{encode_addresses, encode_pairs};
+        let Self {
+            label_leaders,
+            flow_edges,
+            indirect_targets,
+            noreturn_callsites,
+            function_extents,
+            lsda_landing_pads,
+        } = self;
+        encode_addresses(out, label_leaders.iter());
+        encode_pairs(out, flow_edges);
+        encode_addresses(out, indirect_targets.iter());
+        encode_addresses(out, noreturn_callsites.iter());
+        let mut extents: Vec<(u64, u64)> = function_extents
+            .iter()
+            .map(|(entry, end)| (*entry, *end))
+            .collect();
+        extents.sort_unstable();
+        encode_pairs(out, &extents);
+        encode_addresses(out, lsda_landing_pads.iter());
+    }
+
+    fn decode(input: &mut fission_core::analysis_cache::Decoder<'_>) -> Option<Self> {
+        use crate::analysis::persisted::{decode_addresses, decode_pairs};
+        Some(Self {
+            label_leaders: decode_addresses(input)?,
+            flow_edges: decode_pairs(input)?,
+            indirect_targets: decode_addresses(input)?,
+            noreturn_callsites: decode_addresses(input)?,
+            function_extents: decode_pairs(input)?.into_iter().collect(),
+            lsda_landing_pads: decode_addresses(input)?,
+        })
+    }
+
     pub fn assemble(binary: &LoadedBinary, frontend: Option<&RuntimeSleighFrontend>) -> Self {
         Self::assemble_with_seeds(binary, frontend, None)
     }
@@ -946,6 +1010,118 @@ mod tests {
                 .unwrap();
         binary.hash = hash.into();
         binary
+    }
+
+    #[test]
+    fn facts_are_restored_for_the_same_program_state_only() {
+        use crate::analysis::persisted::{slot_in, test_support::temp_store};
+
+        let label = "persisted-facts-fixture";
+        let (_dir, store) = temp_store();
+        let first = seed_fixture(label);
+        let assembled = assemble_or_restore(Some(store.clone()), &first, None);
+        let frontend = first
+            .load_spec()
+            .and_then(|load_spec| RuntimeSleighFrontend::new_for_load_spec(load_spec).ok());
+        assert_eq!(
+            assembled,
+            ControlFlowFacts::assemble(&first, frontend.as_ref())
+        );
+        assert_eq!(store.counters().stores, 1);
+
+        // Replace the stored facts with ones no assembly would produce, so a
+        // restore cannot be mistaken for a second assembly.
+        let mut planted = assembled.clone();
+        planted.label_leaders.push(0xdead_0000);
+        planted.function_extents.insert(0xdead_0000, 0xdead_0010);
+        slot_in(store.clone(), &first, PERSISTED.0, PERSISTED.1)
+            .expect("slot")
+            .store(|out| planted.encode(out));
+
+        // A fresh load of the same program, as another process holds it.
+        let second = seed_fixture(label);
+        let mut seeds = DecodeSeeds::new();
+        assert_eq!(
+            assemble_or_restore(Some(store.clone()), &second, Some(&mut seeds)),
+            planted,
+            "read from the store, not assembled"
+        );
+        assert!(seeds.is_empty(), "a restore decodes nothing");
+
+        // One more function: another program state, so its own assembly.
+        let mut grown = seed_fixture(label);
+        grown.functions.push(FunctionInfo {
+            name: "later".into(),
+            address: 0x401010,
+            size: 4,
+            ..Default::default()
+        });
+        grown.rebuild_function_indices();
+        let fresh = assemble_or_restore(Some(store.clone()), &grown, None);
+        assert!(!fresh.label_leaders.contains(&0xdead_0000));
+        assert!(fresh.function_extents.contains_key(&0x401010));
+
+        // No store: assembled every time, and equal to the first assembly.
+        assert_eq!(
+            assemble_or_restore(None, &seed_fixture(label), None),
+            assembled
+        );
+    }
+
+    #[test]
+    fn the_facts_codec_round_trips_and_rejects_truncation() {
+        let facts = ControlFlowFacts {
+            label_leaders: vec![0x1000, 0x1010, 0x2000],
+            flow_edges: vec![(0x1000, 0x1010), (0x1010, 0x3000)],
+            indirect_targets: vec![0x1020],
+            noreturn_callsites: vec![0x1008],
+            function_extents: HashMap::from([(0x1000, 0x1100), (0x2000, 0x2040)]),
+            lsda_landing_pads: vec![0x1050],
+        };
+        let mut out = fission_core::analysis_cache::Encoder::new();
+        facts.encode(&mut out);
+        let payload = out.finish();
+        let mut input = fission_core::analysis_cache::Decoder::new(&payload);
+        assert_eq!(ControlFlowFacts::decode(&mut input), Some(facts.clone()));
+        assert_eq!(input.finish(), Some(()));
+        for len in 0..payload.len() {
+            let mut input = fission_core::analysis_cache::Decoder::new(&payload[..len]);
+            assert_eq!(
+                ControlFlowFacts::decode(&mut input),
+                None,
+                "prefix of {len} bytes"
+            );
+        }
+    }
+
+    /// The same facts encode to the same bytes whatever order the extent map
+    /// iterates in: two maps built separately hash their keys differently.
+    #[test]
+    fn the_facts_encoding_does_not_follow_map_order() {
+        let extents: Vec<(u64, u64)> = (0..64u64)
+            .map(|index| (0x1000 + index * 0x40, 0x1020 + index * 0x40))
+            .collect();
+        let encoded = |function_extents: HashMap<u64, u64>| {
+            let facts = ControlFlowFacts {
+                label_leaders: vec![0x1000],
+                flow_edges: Vec::new(),
+                indirect_targets: Vec::new(),
+                noreturn_callsites: Vec::new(),
+                function_extents,
+                lsda_landing_pads: Vec::new(),
+            };
+            let mut out = fission_core::analysis_cache::Encoder::new();
+            facts.encode(&mut out);
+            out.finish()
+        };
+        let forward: HashMap<u64, u64> = extents.iter().copied().collect();
+        let backward: HashMap<u64, u64> = extents.iter().rev().copied().collect();
+        assert_ne!(
+            forward.keys().collect::<Vec<_>>(),
+            backward.keys().collect::<Vec<_>>(),
+            "the two maps iterate differently, or this test shows nothing"
+        );
+        assert_eq!(encoded(forward), encoded(backward));
     }
 
     fn pointer_table_fixture(is_64bit: bool, table: Vec<u8>) -> LoadedBinary {

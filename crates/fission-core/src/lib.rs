@@ -39,6 +39,11 @@ pub mod resource_manifest {
     pub use crate::core::resource_manifest::*;
 }
 
+/// Persistent cache for derived analysis results ([`crate::core::analysis_cache`]).
+pub mod analysis_cache {
+    pub use crate::core::analysis_cache::*;
+}
+
 /// Resource files read from disk or from memory ([`crate::core::resource_fs`]).
 pub mod resource_fs {
     pub use crate::core::resource_fs::*;

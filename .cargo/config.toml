@@ -32,3 +32,9 @@ rustflags = [
 [env]
 # Enable colored output in CI
 CARGO_TERM_COLOR = "always"
+# Whatever cargo runs here (tests, benches, `cargo run`, xtask) analyses with
+# the persistent analysis cache off (docs/ANALYSIS_CACHE.md): a test has to
+# exercise the analysis, and nothing a test does may read or write the
+# developer's cache directory. A value already in the environment wins, and a
+# test of the cache itself removes the variable for the process it spawns.
+FISSION_BENCHMARK_NO_CACHE = "1"
