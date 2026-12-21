@@ -42,14 +42,7 @@ impl<'a> PreviewBuilder<'a> {
             .inputs
             .iter()
             .position(|input| VarnodeKey::from(input) == key)?;
-        let pieces = self.scalar_ssa.operation_inputs.get(&SsaUseSite {
-            block: u32::try_from(block_idx).ok()?,
-            op: u32::try_from(site.op_idx).ok()?,
-            input: u32::try_from(input_idx).ok()?,
-        })?;
-        let [piece] = pieces.as_slice() else {
-            return None;
-        };
+        let piece = self.sole_input_piece(block_idx, site.op_idx, input_idx)?;
         let value = self.scalar_ssa.value(piece.value)?;
         (piece.byte_offset == 0
             && value.storage.space_id == vn.space_id

@@ -480,6 +480,7 @@ impl<'a> PreviewBuilder<'a> {
             ),
             register_param_consumed_cache: std::cell::RefCell::new(HashMap::default()),
             register_param_use_index: std::cell::OnceCell::new(),
+            sole_input_pieces: Default::default(),
             x86_32_call_sights_cache: std::cell::OnceCell::new(),
             entry_arity,
             declared_variadic_fixed_arity,

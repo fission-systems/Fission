@@ -232,6 +232,10 @@ pub(crate) struct PreviewBuilder<'a> {
     /// first use.
     pub(crate) register_param_use_index:
         std::cell::OnceCell<std::rc::Rc<super::memory::param_width_evidence::SsaUseIndex>>,
+    /// `scalar_ssa.operation_inputs` laid out by position, for the inputs
+    /// that read one whole value; built on first use and shared by forks.
+    pub(in crate::midend::builder) sole_input_pieces:
+        std::rc::Rc<std::cell::OnceCell<super::ssa_input_pieces::SoleInputPieces>>,
     /// What each call's callee can be handed of this function's stack, for
     /// the x86-32 argument walk; built on first use.
     pub(crate) x86_32_call_sights_cache:
