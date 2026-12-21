@@ -7046,6 +7046,55 @@ fn ppc32_mr_frame_pointer_load_binds_param_9() {
     assert!(code.contains("param_9"), "{code}");
 }
 
+/// The big-endian twin of `ppc32_mr_frame_pointer_load_binds_param_9`: the
+/// callee reads only the low byte of its ninth argument, `lbz r3, 27(r31)`,
+/// the last byte of the word slot 8 above the entry stack pointer.
+#[test]
+fn ppc32_be_byte_load_binds_param_9() {
+    let mut options = preview_options_for(CallingConvention::PowerPc32);
+    options.is_big_endian = true;
+    let (r1, r3, r31, lr) = (reg(0x04, 4), reg(0x0c, 4), reg(0x7c, 4), reg(0x1020, 4));
+    let chain = uniq(0x1a300, 4);
+    let byte = uniq(0x200, 1);
+    let ops = vec![
+        frame_op(
+            0x1000,
+            PcodeOpcode::IntAdd,
+            Some(chain.clone()),
+            vec![r1.clone(), cst(-16, 4)],
+        ),
+        frame_op(
+            0x1000,
+            PcodeOpcode::Store,
+            None,
+            vec![cst(3, 8), chain.clone(), r1.clone()],
+        ),
+        frame_op(0x1000, PcodeOpcode::Copy, Some(r1.clone()), vec![chain]),
+        frame_op(
+            0x1004,
+            PcodeOpcode::IntOr,
+            Some(r31.clone()),
+            vec![r1.clone(), r1],
+        ),
+        frame_op(
+            0x1008,
+            PcodeOpcode::IntAdd,
+            Some(uniq(0x100, 4)),
+            vec![r31, cst(27, 4)],
+        ),
+        frame_op(
+            0x1008,
+            PcodeOpcode::Load,
+            Some(byte.clone()),
+            vec![cst(3, 8), uniq(0x100, 4)],
+        ),
+        frame_op(0x1008, PcodeOpcode::IntZExt, Some(r3), vec![byte]),
+        frame_op(0x100c, PcodeOpcode::Return, None, vec![lr]),
+    ];
+    let code = render_one_block(&options, ops);
+    assert!(code.contains("param_9"), "{code}");
+}
+
 /// `push ebp; mov ebp, esp; mov eax, [ebp+8]`: the first cdecl argument,
 /// the frame the old `"ebp" | "rbp"` name lists recognized.
 #[test]
