@@ -2378,7 +2378,7 @@ fn normalize_condition_expr_after_value_normalization(expr: &mut PreHirExpr) {
     // `canonicalize_condition_expr` pattern).
     normalize_condition_logical_operands(expr);
     loop {
-        let next = canonicalize_condition_expr(expr);
+        let next = normalize_boolean_logic(expr).or_else(|| canonicalize_condition_expr(expr));
         match next {
             Some(next_expr) if next_expr != *expr => {
                 *expr = next_expr;

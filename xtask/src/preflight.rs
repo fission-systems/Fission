@@ -54,9 +54,13 @@ pub const FEATURE_SUITES: [(&str, &str, &str); 4] = [
 /// CI jobs `change_plan.py` can select that preflight does not reproduce,
 /// with the reason. Listed after the table so a green preflight is not read
 /// as a green CI.
-const NOT_LOCAL: [(&str, &str); 21] = [
+const NOT_LOCAL: [(&str, &str); 22] = [
     ("run_doc_checks", "Documentation examples and schemas"),
     ("run_replay_checks", "Native fixture replay and Python port"),
+    (
+        "run_sleigh_series",
+        "SLEIGH patch series replay (`cargo xtask sleigh-patches replay`; needs full history)",
+    ),
     ("run_security", "Security Check (cargo deny / audit)"),
     ("run_actionlint", "actionlint + zizmor"),
     ("run_debugger_tests", "Native Debugger Tests (Linux)"),
