@@ -1,0 +1,194 @@
+# FCS coverage extension: per-edge returns, `switch`, loops
+
+Status: **proposal; nothing implemented.** Owner decisions are listed in
+section 7. Builds on `docs/proposals/2026-12-19-fcs-p0a-formal-spec.md` (the
+spec; section numbers below without a file are that spec's) and
+`docs/proposals/2026-12-20-fcs-selection-on-ties.md`.
+
+## 0. Why, and what "replace" has to mean
+
+The owner's goal is that FCS replaces the existing structuring. Today it cannot
+even be compared on most functions. Asked on 6,897 functions of the twelve
+x86-64 binaries (spec §12 item 15, part 4; measured), FCS gave these reasons
+for not being taken (the rows sum to 6,896):
+
+| First decline reason | Functions | Share |
+|---|---:|---:|
+| tie the baseline wins (`worse on []`) and other quality rejects | 1,829 | 26.5% |
+| unsupported terminator (`switch`, indirect) | 1,617 | 23.4% |
+| a shared `Return` carries a value | 1,377 | 20.0% |
+| cyclic (loops) | 1,376 | 20.0% |
+| too many blocks | 372 | 5.4% |
+| Exact budget exhausted | 289 | 4.2% |
+| virtual or irreducible | 36 | 0.5% |
+
+The ties are the selection proposal's subject: now that both downstream
+order dependences that blocked it are fixed (arm-order proposal stage 1,
+return-variable proposal), stage 2 there can run. This proposal is about the
+three grammar limits: 4,370 functions, 63.4% of the requests.
+
+A driver replaces another only when, on the same functions:
+
+1. **correctness**: no `equivalent` -> `diverged` against the existing driver
+   under `verify --tier ground-truth`, on the twelve binaries and then the whole
+   M1 corpus (any one stops it, and is traced to its owner before going on);
+2. **coverage**: it commits a body wherever the existing driver does, or
+   declines to exactly the existing driver's output (FCS already declines that
+   way);
+3. **quality**: whole-M1-corpus FreshBench numbers no worse in total
+   distance, with gotos and line counts reported next to them. No claim from
+   the sample set.
+
+Only the owner flips the default, on that evidence. This proposal does not
+change any default.
+
+## 1. Stage 0: measure what each limit really blocks (before any grammar work)
+
+The table counts the *first* reason in the host's check order (static
+admission, then terminators, then cycles, then return joins, then budget). A
+function with a loop and a `switch` counts under `switch`. So no row says how
+many functions an extension would admit.
+
+- Change: `FISSION_PREVIEW_DIAG=1` prints every reason that applies, not the
+  first (`[DIAG] FCS reasons: switch,cyclic,...`). Diagnostics only; no output
+  change, checked by output hashes on the twelve binaries.
+- Result wanted: for each subset of {switch, return value, cyclic, size,
+  budget}, how many functions are blocked by exactly that subset. That orders
+  the stages by functions admitted per unit of risk, not by the first-reason
+  table. The order below is the expected one and is revised if stage 0 says
+  otherwise.
+
+## 2. Stage 1: per-edge `return` (the shared `Return` that carries a value)
+
+**What blocks it.** A `Return` block `j` with two or more predecessors whose
+value the host recovers per incoming edge
+(`lower_return_join_expr_for_predecessor`): the predecessor's body does not
+carry the value, so a single opaque `return` for all edges dropped the
+post-call computation (measured, spec §12 item 15). The adapter declines these
+(`ReturnJoinCarriesValue`).
+
+**Grammar.** A new exit for an edge into such a `j`: `Exit::ReturnAt(e)`, read
+"this edge returns, with the value the host recovers for `e`". `j` is then not
+owned by a region on that path; every edge into `j` is realized either by a
+`ReturnAt` or by reaching the one region that owns `j` (`Return(j)`), never
+both kinds for the same edge.
+
+**Cost.** A `ReturnAt` is not a goto: `G` is unchanged. It duplicates `j`'s
+statements (`D` counts duplicated statements, spec §6), so a derivation that
+keeps a shared `Return` reached by fallthrough is cheaper when it exists. This
+mirrors the existing drivers' per-edge `return` and `tail_dup` (spec §12 item
+9), so the comparison stays fair.
+
+**Checker clause (new, independent of the planner).** For every `ReturnAt(e)`
+emitted, the statement is exactly the host's per-edge recovery for `e`, read
+in the same isolated lowering. For every edge into `j` exactly one realization
+exists.
+
+**Tests (written first, each must fail on a deliberately broken emitter).**
+- T-14 (spec) with the value: a diamond into a `Return` whose two edges carry
+  different values (`return a` / `return b + 1`); both values survive.
+- A `Return` reached by three edges, one of them by fallthrough: one
+  `Return(j)` and two `ReturnAt`.
+- A broken emitter that reuses one edge's value for another: the checker
+  rejects it.
+
+**Stop gate.** Forced FCS arm against the control on the twelve binaries:
+`verify` on every function whose output differs; any `equivalent` ->
+`diverged` stops the stage.
+
+## 3. Stage 2: `switch`
+
+**What blocks it.** A5 declines a `Switch` terminator because nested `if`s
+would lose the recovered `switch` (`structuring_quality.rs` records the three
+tests that caught it), and A6 declines active switch targets.
+
+**Grammar.** `Region::Switch { block, cases, default }`: each case is an `Arm`
+(nested region or transfer) for one target block, with the case values taken
+from the host's resolved jump table, never recomputed. P1 limits:
+
+- one arm per distinct target block; cases sharing a target share the arm;
+- no fallthrough from one case into the next: a case that ends where another
+  begins is realized by a goto to that case (priced as a goto), so the first
+  version cannot be wrong about C fallthrough;
+- an indirect jump with no resolved table stays declined.
+
+**Cost.** A `switch` is one decision: `h` grows by one for its arms, as for a
+`Conditional`. Gotos are counted the same way.
+
+**Checker clause.** The case-value-to-target map of the emitted `switch` equals
+the host's table exactly (values, targets, default); each target is entered
+only through its case label.
+
+**Tests.** A dense `switch` with a default; two values sharing a target; a case
+that continues into another (goto, not fallthrough); a broken emitter that
+swaps two targets (rejected).
+
+**Stop gate.** As stage 1, plus: no function where the control printed a
+`switch` loses it (counted on the text; the spec's forced-mode result lost two).
+
+## 4. Stage 3: loops
+
+This is the largest change and the one most likely to fail; it comes last so
+that stages 1 and 2 are measured on their own.
+
+**Domain.** Reducible loops only (one header dominating the body); an
+irreducible region stays declined (A2). Nested loops are handled innermost
+first.
+
+**Construction.** For one loop: remove its back edges, plan the body as the
+acyclic problem FCS already solves, with two virtual targets, `continue`
+(back edge) and `break` (an exit to the loop's follow block). Exits to any other
+block are gotos. Then collapse the loop into one node of the enclosing CFG and
+plan that. The loop's statement form is `while (1) { body }`; recognizing
+`while (c)`, `do { } while (c)` and `for` stays with the existing normalize
+passes that already do it (`dowhile_decrement_condition_norm`,
+`loop_condition_*`, `iv_recovery`), so FCS does not grow a second copy of that
+policy.
+
+**The hard part: loop-carried values.** The contract T (spec §1.1) puts SSA
+edge copies on edges (`append_ssa_edge_copies`). On a back edge they must be
+emitted before the `continue`, on an exit edge before the `break` or goto, and
+the spec's loop-exit edge-sensitivity note in `while_loop.rs` is still only read
+from a comment. Before any grammar code: a test on the production-state
+builder (as T-11b did for the diamond) that captures a two-variable swap loop
+and checks the copies land on the right edges in both capture orders.
+
+**Checker clauses.** Every back edge is a `continue` of its own loop or a
+goto; every exit is a `break` of the innermost loop it leaves, or a goto; the
+per-edge copy table of each realized edge equals the host's.
+
+**Tests.** A counted loop; a loop with two exits; a nested loop with a `break`
+out of the inner one only; a swap loop (copies on the back edge); a broken
+emitter that drops a back-edge copy (rejected).
+
+**Stop gate.** As stage 1, and the budget: the per-loop chart runs under the
+same shared work counter, and a function whose planning exceeds it is declined
+(`Inconclusive`), never partly emitted.
+
+## 5. What is deliberately left out
+
+- Irreducible control flow, exception landing pads, unresolved indirect jumps:
+  stay declined, so the existing driver keeps them.
+- `switch` fallthrough as C fallthrough (P1 uses a goto).
+- Any change to selection: a body is taken only under the existing
+  `FISSION_FCS` / `FISSION_FCS_TIES` / `FORCE` flags.
+
+## 6. Measurement plan, per stage
+
+1. Unit and integration tests of the stage, each with its negative control.
+2. Twelve binaries, three arms (control, tie, forced): output hashes, then
+   `verify --tier ground-truth --runs 32` on every function whose output
+   differs from the control. Report checked runs next to each verdict.
+3. Sample set: go/stop only.
+4. Whole M1 corpus, off the shared machine, only for a quality claim (the
+   CI change for passing the FCS flags is a separate, outward-facing step).
+
+## 7. Owner decisions needed
+
+1. The order (stage 0 first, then per-edge return, `switch`, loops), or a
+   different one.
+2. Stage 1: whether duplicating a `Return`'s statements per edge is acceptable
+   output (the existing drivers already do it).
+3. Stage 2: `switch` fallthrough realized as a goto in P1.
+4. Stage 3: loops as `while (1)` with shape recovery left to normalize, rather
+   than FCS choosing `while`/`do`/`for` itself.
