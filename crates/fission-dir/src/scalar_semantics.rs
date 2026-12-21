@@ -29,6 +29,23 @@
 //! only on the low result bits of the operands, so this equals computing at
 //! any wider width and truncating.)
 //!
+//! # Division and remainder (`Div`, `Mod`) -- by a literal only
+//!
+//! Both operands are brought to `W = max(left bits, right bits)`, each
+//! extended by its own signedness, and the operation is **signed when the
+//! result type is signed** (`Sdiv`/`Srem`, truncating toward zero, the
+//! remainder following the dividend) and unsigned otherwise. The quotient or
+//! remainder is then converted to the result type like any operand. The
+//! concrete tier traps on a zero divisor and the solver's division is total,
+//! and a signed `MIN / -1` overflows, so only a literal divisor that is
+//! neither zero nor (for a signed operation) minus one is lowered: for it the
+//! two evaluators agree on every input. The node must also be what the
+//! printed C computes, so `W` and the signedness must be the ones C's usual
+//! arithmetic conversions give the printed operands (a literal is typed by its
+//! printed value, an 8- or 16-bit operand is promoted to `int`), and a
+//! literal must print with the value the node holds; otherwise the lowering
+//! refuses, as the concrete tier does.
+//!
 //! # Comparisons and logical operators
 //!
 //! Comparisons convert both operands to the wider of the two operand widths
@@ -80,9 +97,9 @@
 //!
 //! # Not modelled (refused explicitly at the symbolic tier)
 //!
-//! `Div`/`Mod` (the concrete tier traps on a zero divisor; the solver's
-//! division is total), floats, aggregates, widths outside 1..=64, stores,
-//! calls other than the intrinsics above, and loops. Pointers and memory
+//! `Div`/`Mod` by anything but a literal (see above), floats, aggregates,
+//! widths outside 1..=64, stores, calls other than the intrinsics above, and
+//! loops. Pointers and memory
 //! reads only with a pointer width (see `lower_sym::SharedMemory`).
 
 use fission_solver::ast::SymExpr;
