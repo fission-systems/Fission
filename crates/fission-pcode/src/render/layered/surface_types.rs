@@ -11,8 +11,9 @@ use super::*;
 /// without the name meaning anything the recovered type did not already say --
 /// same width, same stride, same arithmetic. Names the aggregate typedefs or C
 /// itself already provide are left alone, and a name the C implementation
-/// provides never gets here: its bindings are declared with their recovered
-/// type instead ([`c_surface_type_name`]), because the output cannot define it.
+/// provides never gets here: its spelling carries its definition in place of
+/// the name instead ([`c_surface_type_name`]), because the output cannot
+/// define it.
 pub(super) fn collect_undefined_surface_types(
     hir: &HirFunction,
     options: &MlilPreviewOptions,
@@ -25,18 +26,20 @@ pub(super) fn collect_undefined_surface_types(
     // The return type is not a binding, and leaving it out left every name
     // that only ever appears there undefined: `BOOL __dyn_tls_dtor(...)` with
     // no `BOOL`. Debug info supplies plenty of those.
-    let return_surface = c_surface_type_name(hir.surface_return_type_name.as_deref())
-        .map(|name| (name, &hir.return_type));
+    let return_surface =
+        c_surface_type_name(hir.surface_return_type_name.as_deref(), &hir.return_type)
+            .map(|name| (name, &hir.return_type));
     let bindings = hir
         .params
         .iter()
         .chain(hir.locals.iter())
         .filter_map(|binding| {
-            c_surface_type_name(binding.surface_type_name.as_deref())
+            c_surface_type_name(binding.surface_type_name.as_deref(), &binding.ty)
                 .map(|name| (name, &binding.ty))
         })
         .chain(return_surface);
     for (surface, ty) in bindings {
+        let surface = surface.as_ref();
         let Some(base) = surface_type_alias_name(surface) else {
             continue;
         };
@@ -224,37 +227,39 @@ mod tests {
     }
 
     #[test]
-    fn names_the_c_library_defines_are_declared_with_the_recovered_type() {
+    fn names_the_c_library_defines_are_spelled_by_their_definitions() {
         let rendered = render_hir_function_with_global_decls(
             &function_with_library_spellings(),
             &MlilPreviewOptions::default(),
         );
         // No `typedef int __pid_t;` or `typedef uchar wchar_t;` to contradict
-        // the headers, and no use of those names left undefined; `HWND`,
-        // which no header the output includes defines, keeps its typedef.
+        // the headers: each spelling holds what that typedef would have said.
+        // `HWND`, which no header the output includes defines, keeps its own.
         assert_eq!(
             rendered,
             "typedef unsigned char uchar;\n\
              typedef unsigned long long HWND;\n\
              \n\
-             long long probe(int pid, uchar * text, HWND window)\n\
+             long long probe(int pid, const uchar * text, HWND window)\n\
              {\n    return pid;\n}\n"
         );
     }
 
     #[test]
-    fn a_dropped_pointer_spelling_does_not_make_an_integer_print_as_a_pointer() {
-        // The spelling says pointer, the recovered type says integer. The
-        // declaration follows the recovered type, so the operand is an
-        // integer to C and needs no cast to take part in `&`.
+    fn a_pointer_spelling_stays_a_pointer_when_its_name_is_replaced() {
+        // The spelling says pointer, the recovered type says integer; a
+        // prototype's `wchar_t *` over a 32-bit value is the measured case.
+        // The declaration keeps the spelling's pointer, as `wchar_t *` with
+        // `typedef uint wchar_t;` did, and the operand is a pointer to C, so
+        // `&` needs it as an integer.
         let function = HirFunction {
             name: "low_bits".into(),
-            params: vec![binding("offset", int(64, true), "__off_t *", 0)],
+            params: vec![binding("text", int(32, false), "wchar_t *", 0)],
             return_type: int(64, true),
             body: vec![HirStmt::Return(
                 Some(HirExpr::Binary {
                     op: HirBinaryOp::And,
-                    lhs: Box::new(HirExpr::Var("offset".into())),
+                    lhs: Box::new(HirExpr::Var("text".into())),
                     rhs: Box::new(HirExpr::Const(7, int(64, true))),
                     ty: int(64, true),
                 }),
@@ -265,10 +270,13 @@ mod tests {
         let rendered =
             render_hir_function_with_global_decls(&function, &MlilPreviewOptions::default());
         assert!(
-            rendered.contains("long long low_bits(long long offset)"),
+            rendered.contains("long long low_bits(uint * text)"),
             "{rendered}"
         );
-        assert!(rendered.contains("return offset & 7;"), "{rendered}");
+        assert!(
+            rendered.contains("(unsigned long long)text & 7"),
+            "{rendered}"
+        );
     }
 
     #[test]
@@ -308,6 +316,35 @@ mod tests {
     }
 
     #[test]
+    fn an_array_declared_from_its_recovered_type_is_not_a_pointer_to_c() {
+        // `wchar_t *[4]` has no definition for its element, so the binding is
+        // declared from its recovered type, and the stars in the spelling no
+        // longer describe what C sees.
+        let function = HirFunction {
+            name: "low_bits".into(),
+            params: vec![binding("table", int(64, true), "wchar_t *[4]", 0)],
+            return_type: int(64, true),
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: HirBinaryOp::And,
+                    lhs: Box::new(HirExpr::Var("table".into())),
+                    rhs: Box::new(HirExpr::Const(7, int(64, true))),
+                    ty: int(64, true),
+                }),
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+        let rendered =
+            render_hir_function_with_global_decls(&function, &MlilPreviewOptions::default());
+        assert!(
+            rendered.contains("long long low_bits(long long table)"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("return table & 7;"), "{rendered}");
+    }
+
+    #[test]
     fn variables_beside_the_code_spell_what_the_code_declares() {
         let function = function_with_library_spellings();
         let names = AggregateVariantScope::enter(Default::default());
@@ -315,7 +352,7 @@ mod tests {
             .into_iter()
             .map(|variable| variable.type_name)
             .collect();
-        assert_eq!(types, ["int", "uchar *", "HWND"]);
+        assert_eq!(types, ["int", "const uchar *", "HWND"]);
         assert_eq!(
             crate::render::recovered_return_type(&function, &names),
             "long long"

@@ -3,16 +3,17 @@
 
 use super::*;
 use fission_midend_core::ir::StructField;
+use std::borrow::Cow;
 
 pub(super) fn print_binding_type(binding: &NirBinding) -> String {
-    c_surface_type_name(binding.surface_type_name.as_deref())
+    c_surface_type_name(binding.surface_type_name.as_deref(), &binding.ty)
         .filter(|surface| surface_type_is_definable(surface, &binding.ty))
-        .map_or_else(|| print_type(&binding.ty), str::to_string)
+        .map_or_else(|| print_type(&binding.ty), Cow::into_owned)
 }
 
 pub(super) fn print_binding_declaration(binding: &NirBinding) -> String {
-    let surface = c_surface_type_name(binding.surface_type_name.as_deref());
-    if let Some((base, suffix)) = surface_array_declarator(surface) {
+    let surface = c_surface_type_name(binding.surface_type_name.as_deref(), &binding.ty);
+    if let Some((base, suffix)) = surface_array_declarator(surface.as_deref()) {
         return format!("{base} {}{suffix}", binding.name);
     }
     format!("{} {}", print_binding_type(binding), binding.name)
@@ -134,20 +135,46 @@ pub(super) fn is_self_describing_c_type(base: &str) -> bool {
         })
 }
 
-/// A debug-info type spelling as the C output can carry it.
+/// A type spelling for a value of recovered type `ty`, as the C output can
+/// carry it.
 ///
-/// The output defines each name it keeps from the type it recovered
-/// ([`surface_type_definition_source`]), which only works for a name nothing
-/// else defines. `None` for one the C implementation provides
-/// ([`is_implementation_type_name`]): the headers the output includes would
-/// define it too, with the platform's type, and the output's own
-/// definition would contradict theirs, or replace the recovered one if left
-/// out. The binding is then declared with its recovered type.
-pub(crate) fn c_surface_type_name(surface: Option<&str>) -> Option<&str> {
-    surface.filter(|surface| {
-        let declared = surface_array_declarator(Some(surface)).map_or(*surface, |(base, _)| base);
-        surface_type_alias_name(declared).is_none_or(|name| !is_implementation_type_name(name))
-    })
+/// The output defines each name a spelling keeps from the type it recovered
+/// (`typedef <definition> <name>;`, see [`surface_type_definition_source`]),
+/// which only works for a name nothing else defines. A name the C
+/// implementation provides ([`is_implementation_type_name`]) is defined by
+/// the headers the output includes as well, with the platform's type, and
+/// the two definitions conflict. For one of those the spelling carries the
+/// definition in place of the name: `const wchar_t *` over a recovered
+/// `uchar *` becomes `const uchar *`, the type the typedef would have
+/// given it. An array of one has no definition to put there and is `None`,
+/// declared from its recovered type.
+pub(crate) fn c_surface_type_name<'a>(
+    surface: Option<&'a str>,
+    ty: &NirType,
+) -> Option<Cow<'a, str>> {
+    let surface = surface?;
+    let declared = surface_array_declarator(Some(surface)).map_or(surface, |(base, _)| base);
+    let Some(name) =
+        surface_type_alias_name(declared).filter(|name| is_implementation_type_name(name))
+    else {
+        return Some(Cow::Borrowed(surface));
+    };
+    if declared != surface {
+        return None;
+    }
+    let definition = print_type(surface_type_definition_source(surface, ty)?);
+    let mut range = None;
+    crate::render::visit_c_identifiers(surface, |start, end, word| {
+        if word == name && range.is_none() {
+            range = Some((start, end));
+        }
+    });
+    let (start, end) = range?;
+    Some(Cow::Owned(format!(
+        "{}{definition}{}",
+        &surface[..start],
+        &surface[end..]
+    )))
 }
 
 /// Whether the C implementation provides the type name `name` (#2781).
@@ -504,15 +531,31 @@ mod implementation_type_name_tests {
     }
 
     #[test]
-    fn a_surface_naming_an_implementation_type_is_not_carried() {
-        for surface in ["__off_t", "const __pid_t *", "wchar_t[16]", "fpos_t **"] {
-            assert_eq!(c_surface_type_name(Some(surface)), None, "{surface}");
-        }
-        // Two words name a tag, not a typedef the output would write.
+    fn a_surface_naming_an_implementation_type_carries_its_definition() {
+        let int = |bits, signed| NirType::Int { bits, signed };
+        let ptr = |ty| NirType::Ptr(Box::new(ty));
+        let carried = |surface, ty: &NirType| c_surface_type_name(Some(surface), ty);
+        // What `typedef <definition> <name>;` would have made of it.
+        assert_eq!(
+            carried("__off_t", &int(64, true)).as_deref(),
+            Some("long long")
+        );
+        assert_eq!(
+            carried("const __pid_t *", &ptr(int(32, true))).as_deref(),
+            Some("const int *")
+        );
+        // The spelling's stars stay even where the recovered type has none.
+        assert_eq!(
+            carried("wchar_t*", &int(32, false)).as_deref(),
+            Some("uint*")
+        );
+        // An array element has no definition source.
+        assert_eq!(carried("wchar_t[16]", &int(8, false)), None);
+        // Everything else is carried as it is, one-word tags included.
         for surface in ["const tm *", "HWND", "size_t", "struct __locale_struct *"] {
-            assert_eq!(c_surface_type_name(Some(surface)), Some(surface));
+            assert_eq!(carried(surface, &int(32, true)).as_deref(), Some(surface));
         }
-        assert_eq!(c_surface_type_name(None), None);
+        assert_eq!(c_surface_type_name(None, &int(32, true)), None);
     }
 }
 
