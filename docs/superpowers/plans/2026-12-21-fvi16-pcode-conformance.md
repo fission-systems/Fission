@@ -40,8 +40,8 @@ pointers decimal. Output: `id completed stop hex,...` with `stop` one of
 
 **Files:** Modify `crates/fission-emulator/src/pcode/eval.rs` (`write_varnode_u64` and its unit tests).
 
-- [ ] Test `big_endian_write_ends_at_the_top_of_a_space`: COPY of `0x1122334455667788` to the last eight bytes of register and RAM space reads back big-endian. It panics before the fix with `attempt to add with overflow`.
-- [ ] Compute the offset as `vn.offset + (u64::from(vn.size) - size as u64)`.
+- [x] Test `big_endian_write_ends_at_the_top_of_a_space`: COPY of `0x1122334455667788` to the last eight bytes of register and RAM space reads back big-endian. It panics before the fix with `attempt to add with overflow`.
+- [x] Compute the offset as `vn.offset + (u64::from(vn.size) - size as u64)`.
 
 ### Task 2: First refused byte and observation in Lean
 
@@ -49,7 +49,7 @@ pointers decimal. Output: `id completed stop hex,...` with `stop` one of
 
 **Produces:** `refused : Layout → Access → Loc → Nat → Option Nat`, `Outcome {state, completed, stop, refused}`, `observe : Layout → State → List Instr → Outcome`, theorems `refused_spec`, `check_denied`, `observe_run`, `observe_prefix`, `observe_complete`, `observe_refused`.
 
-- [ ] State and prove the six theorems. Add boundary examples in the test module. `lake build` passes with the namespace audit.
+- [x] State and prove the six theorems. Add boundary examples in the test module. `lake build` passes with the namespace audit.
 
 ### Task 3: Vectors, oracle and controls
 
@@ -57,25 +57,25 @@ pointers decimal. Output: `id completed stop hex,...` with `stop` one of
 
 **Produces:** `generate(seed) -> list[Program]`, `Program.wire(i) -> str`, `simulate(program, mutant=None) -> (completed, stop, windows)`, `claims_of(program) -> set[str]`.
 
-- [ ] Tests: same seed reproduces, different seed differs, every operation × width × byte order appears, every claim has success and, where it has faults, refused rows, each mutant is told apart.
+- [x] Tests: same seed reproduces, different seed differs, every operation × width × byte order appears, every claim has success and, where it has faults, refused rows, each mutant is told apart.
 
 ### Task 4: Rust and Lean adapters
 
 **Files:** Create `crates/fission-emulator/tests/integration/formal_pcode.rs`, `formal/conformance/PCodeObserve.lean`. Modify `tests/integration/main.rs`.
 
-- [ ] Rust `observe(line)` runs `Emulator::interpret_translation_block` and, separately, `Evaluator::step` per operation. Both must agree, and a refused step must leave the whole `MachineState` equal.
-- [ ] Rust tests: fixed smoke lines, the documented differences, and the ignored exporter `export_pcode_vectors` reading `FISSION_FVI_DIR`.
+- [x] Rust `observe(line)` runs `Emulator::interpret_translation_block` and, separately, `Evaluator::step` per operation. Both must agree, and a refused step must leave the whole `MachineState` equal.
+- [x] Rust tests: fixed smoke lines, the documented differences, and the ignored exporter `export_pcode_programs` reading `FISSION_FVI_DIR`.
 
 ### Task 5: Runner and reviewed claims
 
 **Files:** Create `formal/conformance/pcode_run.py`, `formal/conformance/PCodeTheorems.lean`, `formal/conformance/pcode_claims.json`. Test in `test_pcode.py`.
 
-- [ ] `run(output, seed, timeout, report)` as in `run.py`. A changed theorem statement gives status `stale` and writes `proposed_claims.json`. Levels appear only in a passing report.
+- [x] `run(output, seed, timeout, report)` as in `run.py`. A changed theorem statement gives status `stale` and writes `proposed_claims.json`. Levels appear only in a passing report.
 
 ### Task 6: xtask, CI and guides
 
 **Files:** Modify `xtask/formal.py`, `xtask/src/formal.rs`, `xtask/test_formal.py`, `scripts/ci/formal.sh`, `scripts/ci/test_formal_ci.py`, `formal/README.md`, `formal/conformance/README.md`, `xtask/FORMAL.md`, `formal/registry/review.json` (source digest only).
 
-- [ ] `cargo xtask formal conformance --suite pcode`. CI runs it when formal or emulator inputs changed, when the diff is unknown, and always on nightly and release.
-- [ ] Refresh the solver source digest and confirm targets and theorems are unchanged.
-- [ ] Full run, one hand mutation per side, preflight, push, draft PR.
+- [x] `cargo xtask formal conformance --suite pcode`. CI runs it when formal or emulator inputs changed, when the diff is unknown, and always on nightly and release.
+- [x] Refresh the solver source digest and confirm targets and theorems are unchanged.
+- [ ] Full run, hand mutations on both sides, preflight, push, draft PR.
