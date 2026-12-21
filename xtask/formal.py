@@ -187,11 +187,13 @@ class Incomplete(Exception):
 def replay(timeout):
     lake = os.environ.get("FISSION_LAKE", "lake")
     modules = []
-    for family in ("Foundation", "Solver"):
+    for family in ("Foundation", "Solver", "PCode"):
         directory = FORMAL / "FissionFormal" / family
         sources = sorted(directory.glob("*.lean"))
         if not sources:
             raise Incomplete(f"empty {family} replay")
+        if family == "PCode":
+            sources.insert(0, directory.with_suffix(".lean"))
         for path in sources:
             name = ".".join(path.relative_to(FORMAL).with_suffix("").parts)
             evidence.capture([lake, "env", "leanchecker", name], timeout, FORMAL)
