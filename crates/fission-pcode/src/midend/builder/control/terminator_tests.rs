@@ -3326,3 +3326,194 @@ fn post_decrement_branch_without_a_view_reads_the_snapshot() {
         );
     }
 }
+
+/// A RISC-V32 function that sets a1..a5 from a0 and jumps through `t1`,
+/// `jr ((t1_base + (0 << 12)) + lo) & ~1`, where `lo` would make the target
+/// `callee6`'s entry if `t1_base` were the jump's own address.
+fn render_riscv32_jump_through_t1(t1_base: impl FnOnce(&[u64]) -> Varnode) -> String {
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: false,
+        is_big_endian: false,
+        pointer_size: 4,
+        format: "ELF".to_string(),
+        image_base: 0,
+        sections: vec![(0x0f00, 0x2000)],
+        region_linearize_structuring: false,
+        force_linear_structuring: false,
+        conservative_irreducible_fallback: false,
+        structuring_engine: StructuringEngineKind::GraphCollapseV1,
+        calling_convention: CallingConvention::RiscV32,
+        ..Default::default()
+    });
+    let register = |offset: u64| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let temp = |offset: u64| Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_UNIQUE_SPACE_ID,
+        offset,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let op = |seq_num: u32,
+              address: u64,
+              opcode: PcodeOpcode,
+              output: Option<Varnode>,
+              inputs: Vec<Varnode>| PcodeOp {
+        seq_num,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let params = options
+        .cspec_param_offsets
+        .clone()
+        .expect("the RISC-V cspec lists its argument registers");
+    let a0 = register(params[0]);
+    let t1 = register(0x2018);
+    let callee = 0x0f00_u64;
+    let auipc = 0x1014_u64;
+    // a1..a5 = a0 + 1..5, as `call6(x)` sets up `callee6(x, x + 1, ..., x + 5)`.
+    let mut ops: Vec<PcodeOp> = (1..6)
+        .map(|k| {
+            op(
+                k as u32 - 1,
+                0x1000 + 4 * (k as u64 - 1),
+                PcodeOpcode::IntAdd,
+                Some(register(params[k])),
+                vec![a0.clone(), Varnode::constant(k as i64, 4)],
+            )
+        })
+        .collect();
+    ops.extend([
+        op(
+            5,
+            auipc,
+            PcodeOpcode::IntLeft,
+            Some(temp(0xc00)),
+            vec![Varnode::constant(0, 4), Varnode::constant(0xc, 4)],
+        ),
+        op(
+            6,
+            auipc,
+            PcodeOpcode::IntAdd,
+            Some(t1.clone()),
+            vec![temp(0xc00), t1_base(&params)],
+        ),
+        op(
+            7,
+            auipc + 4,
+            PcodeOpcode::Copy,
+            Some(temp(0x800)),
+            vec![Varnode::constant(callee as i64 - auipc as i64, 4)],
+        ),
+        op(
+            8,
+            auipc + 4,
+            PcodeOpcode::IntAdd,
+            Some(temp(0x4400)),
+            vec![t1, temp(0x800)],
+        ),
+        op(
+            9,
+            auipc + 4,
+            PcodeOpcode::IntNegate,
+            Some(temp(0x4500)),
+            vec![Varnode::constant(1, 4)],
+        ),
+        op(
+            10,
+            auipc + 4,
+            PcodeOpcode::IntAnd,
+            Some(temp(0x4700)),
+            vec![temp(0x4400), temp(0x4500)],
+        ),
+        op(
+            11,
+            auipc + 4,
+            PcodeOpcode::BranchInd,
+            None,
+            vec![temp(0x4700)],
+        ),
+    ]);
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops,
+        }],
+    };
+    let mut context = crate::midend::PreviewTypeContext::default();
+    context.call_target_refs.insert(
+        callee,
+        crate::midend::CallTargetRef {
+            address: Some(callee),
+            symbol: "callee6".to_string(),
+            provenance: crate::midend::CallTargetProvenance::Direct,
+            edge_kind: crate::midend::CallEdgeKind::Direct,
+            confidence: 100,
+        },
+    );
+    // The facts layer proves from `callee6`'s body that it reads a0..a5; the
+    // caller passes its own a0 through unchanged.
+    context.call_prototype_summaries.insert(
+        "callee6".to_string(),
+        fission_midend_core::ir::NirCallPrototypeSummary {
+            min_arity: 6,
+            max_arity: 6,
+            locked_exact_arity: Some(6),
+            ..Default::default()
+        },
+    );
+
+    crate::midend::render_mechanical_preview_with_context(
+        &pcode,
+        "call6",
+        0x1000,
+        &options,
+        Some(&context),
+    )
+    .expect("preview render")
+}
+
+/// RISC-V's `tail callee` is `auipc t1, hi; jr lo(t1)`: an indirect jump
+/// whose target the jump's own instruction computes from constants,
+/// `((hi << 12) + pc + lo) & ~1`. It leaves the function for a known entry,
+/// so it is a tail call with the arguments set before it, as a direct
+/// `jmp callee` is, not an opaque `__fission_branchind`.
+#[test]
+fn pc_relative_indirect_jump_to_a_known_entry_is_a_tail_call_with_its_args() {
+    let code = render_riscv32_jump_through_t1(|_| Varnode::constant(0x1014, 4));
+
+    assert!(!code.contains("__fission_branchind"), "{code}");
+    let call = code
+        .lines()
+        .find(|line| line.contains("callee6(") && !line.starts_with("extern "))
+        .unwrap_or_else(|| panic!("no call to callee6:\n{code}"));
+    assert!(call.trim_start().starts_with("return callee6("), "{code}");
+    assert_eq!(call.matches(',').count(), 5, "six arguments:\n{code}");
+}
+
+/// The same jump through a base the function received (`a6`, never written
+/// here) has no constant target: it is not read as a call to whatever entry a
+/// guessed base would reach.
+#[test]
+fn indirect_jump_through_an_incoming_register_is_not_folded_into_a_call() {
+    let code = render_riscv32_jump_through_t1(|params| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: params[6],
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    });
+
+    assert!(!code.contains("return callee6("), "{code}");
+}

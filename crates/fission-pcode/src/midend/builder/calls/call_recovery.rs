@@ -3833,7 +3833,7 @@ impl<'a> PreviewBuilder<'a> {
         call_idx: usize,
         param_count: usize,
     ) -> Option<ExactRegisterSlots> {
-        let summary = self.exact_call_prototype_summary(block.ops.get(call_idx)?)?;
+        let summary = self.exact_call_prototype_summary_at(block, call_idx)?;
         // The named parameters of a variadic declaration are as certain as an
         // exact arity: `open(const char *, int, ...)` reads `rdi` and `esi` at
         // every call, whatever follows in the variadic tail.
@@ -3917,17 +3917,42 @@ impl<'a> PreviewBuilder<'a> {
             // lookup `recover_known_external_tail_call_expr` uses.
             PcodeOpcode::Branch => {
                 let address = self.branch_target_address(op.inputs.first()?)?;
-                if self.address_to_index.contains_key(&address) {
-                    return None;
-                }
-                sanitize_c_identifier(&crate::midend::support::resolve_call_target_address(
-                    address,
-                    self.type_context,
-                )?)
+                self.external_jump_target_name(address)?
             }
             _ => return None,
         };
         self.type_context?.call_prototype_summaries.get(&target)
+    }
+
+    /// [`Self::exact_call_prototype_summary`] for the op at `call_idx`, which
+    /// also reads a jump whose target its own instruction computes from
+    /// constants (RISC-V `auipc` + `jr`) as the tail call `jmp f` is.
+    fn exact_call_prototype_summary_at(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+    ) -> Option<&'a fission_midend_core::ir::NirCallPrototypeSummary> {
+        let op = block.ops.get(call_idx)?;
+        if op.opcode != PcodeOpcode::BranchInd {
+            return self.exact_call_prototype_summary(op);
+        }
+        let jump = LoweringSite {
+            block_idx: block.index as usize,
+            op_idx: call_idx,
+        };
+        let address = self.constant_branch_target_address(op.inputs.first()?, jump)?;
+        let target = self.external_jump_target_name(address)?;
+        self.type_context?.call_prototype_summaries.get(&target)
+    }
+
+    /// The name of the function a jump out of this function to `address`
+    /// enters, when that address has a known identity.
+    fn external_jump_target_name(&self, address: u64) -> Option<String> {
+        if self.address_to_index.contains_key(&address) {
+            return None;
+        }
+        crate::midend::support::resolve_call_target_address(address, self.type_context)
+            .map(|name| sanitize_c_identifier(&name))
     }
 
     /// An exact callee declaration can prove that an ABI register is read by

@@ -320,6 +320,19 @@ impl<'a> PreviewBuilder<'a> {
         switch_var: &Varnode,
         switch_expr: &PreHirExpr,
     ) -> Option<PreHirExpr> {
+        // A jump whose target its own instruction computes from constants
+        // (RISC-V `auipc` + `jr`) is a direct jump, and one out of the
+        // function to a known entry is a tail call like `jmp f`.
+        let jump = LoweringSite {
+            block_idx: block.index as usize,
+            op_idx: term_idx,
+        };
+        if let Some(target_addr) = self.constant_branch_target_address(switch_var, jump)
+            && let Some(expr) =
+                self.recover_external_tail_call_expr_at(block_idx, block, term_idx, target_addr)
+        {
+            return Some(expr);
+        }
         if let Some(target_expr) =
             self.recover_branchind_callable_target(block.index as usize, term_idx, switch_var)
         {
@@ -430,6 +443,18 @@ impl<'a> PreviewBuilder<'a> {
         target_vn: &Varnode,
     ) -> Option<PreHirExpr> {
         let target_addr = self.branch_target_address(target_vn)?;
+        self.recover_external_tail_call_expr_at(block_idx, block, term_idx, target_addr)
+    }
+
+    /// A jump to `target_addr`, outside this function, as a tail call to the
+    /// function there, when that address has a known identity.
+    fn recover_external_tail_call_expr_at(
+        &mut self,
+        block_idx: usize,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+        target_addr: u64,
+    ) -> Option<PreHirExpr> {
         if self.address_to_index.contains_key(&target_addr) {
             return None;
         }
