@@ -129,7 +129,7 @@ class ChangePlanTests(unittest.TestCase):
 
     def test_sweep_changes_run_the_sweep_smoke_before_merge(self):
         for path in (".github/workflows/freshbench-sweep.yml", "scripts/ci/freshbench_sweep.py",
-                     "scripts/ci/freshbench_corpus.py"):
+                     "scripts/ci/freshbench_sweep_costs.json", "scripts/ci/freshbench_corpus.py"):
             self.assertTrue(plan([path], "pull_request")[1]["run_sweep_smoke"], path)
             self.assertTrue(plan([path], "merge_group")[1]["run_sweep_smoke"], path)
             self.assertFalse(plan([path], "push")[1]["run_sweep_smoke"], path)
@@ -174,6 +174,12 @@ class ChangePlanTests(unittest.TestCase):
         self.assertTrue(plan(["crates/fission-quotient/src/report.rs"], "pull_request")[1]["run_doc_checks"])
         self.assertTrue(plan(["crates/fission-dir/src/eval.rs"], "pull_request")[1]["run_replay_checks"])
         self.assertFalse(plan(["docs/CLI.md"], "merge_group")[1]["run_replay_checks"])
+
+    def test_sleigh_patch_series_is_replayed_for_spec_and_script_edits(self):
+        for path in ("crates/fission-sleigh/specs/languages/x86/ia.sinc", "scripts/sleigh/patches.toml"):
+            self.assertTrue(plan([path], "pull_request")[1]["run_sleigh_series"], path)
+        self.assertFalse(plan(["crates/fission-cli/src/main.rs"], "pull_request")[1]["run_sleigh_series"])
+        self.assertFalse(plan(["docs/CLI.md"], "merge_group")[1]["run_sleigh_series"])
 
     def test_stacked_pr_merge_group_and_rename_use_event_shas(self):
         with tempfile.TemporaryDirectory() as temp:

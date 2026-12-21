@@ -388,10 +388,29 @@ The corpus is FreshBench M1 ([`sjkim1127/freshbench-v2`](https://huggingface.co/
 revision `15b6f2c52c379cf9361f22edaa75886602e5e1ff`). Its manifest comes from
 [fission-systems/freshbench](https://github.com/fission-systems/freshbench)
 at the commit pinned in `scripts/ci/freshbench_corpus.py`, checked against the
-published hash. Every downloaded file is checked against the manifest. Each shard
-downloads one build: stripped and unstripped binaries, targets and the project's
-preprocessed sources. Binaries stay non-executable and are only decompiled;
-the grader reads the unstripped copies separately.
+published hash. Every downloaded file is checked against the manifest.
+Binaries stay non-executable and are only decompiled; the grader reads the
+unstripped copies separately.
+
+The sweep is cut so that its slowest shard, not the number of builds, sets
+the wall time. `freshbench_sweep.py plan` reads
+`scripts/ci/freshbench_sweep_costs.json`, the measured decompile wall of every
+binary and score time of every build (regenerate it with
+`freshbench_sweep.py costs` from `freshbench-runs` artifacts; only the plan
+reads it, so a stale file costs time, never rows). A build whose estimate
+would hold up the night is split into pieces: disjoint sets of its binaries,
+balanced over the two binaries `sweep run` decompiles at once, until one
+binary is the limit. Pieces of one architecture are packed into shards
+(`--shards`, 56 by default), longest first, all started together. A shard
+stages a corpus view for each piece: hard links to the store and a
+`targets.json` cut to the piece's binaries, so the pinned `freshbench` sweeps
+and scores exactly those. The report job joins the pieces back into one run
+per build (`merge`) and refuses a build whose pieces are missing, were cut
+differently, swept another corpus, CLI, scorer or label, or do not add up to
+the build's whole corpus id; that id is computed the way `freshbench` computes
+it, so the merged run diffs against an unsplit one. Only `fission_cli` is
+built (`--bin`), and the scorer's own threads are no longer capped: the CLI's
+decompile threads are set per binary by `sweep run`.
 
 Hugging Face meters anonymous `resolve` requests per client address (3000 per
 300 s, announced in the `RateLimit` response header), and a shard reads about
@@ -410,10 +429,12 @@ records the scorer id and refuses to compare runs scored differently. Move
 Every job that scores installs it through `.github/actions/freshbench-scorer`,
 which caches the install by pinned commit and `rustc -vV`.
 
-Each shard starts from the `runs/score-cache.jsonl` its build left in the
-last sweep of the same branch (an artifact per build and scorer pin, kept 35
-days; not the Actions cache, which evicts it within hours; the smoke starts
-cold). `freshbench` keys every
+Each piece starts from the `runs/score-cache.jsonl` its build left in the
+last sweep of the same branch, or of main when the branch has none (one
+artifact per scorer pin, `freshbench-score-cache-<pin>`, holding every build's
+file, kept 35 days; not the Actions cache, which evicts it within hours; the
+smoke starts cold). The report job unions what the pieces scored into the next
+night's artifact. `freshbench` keys every
 score by all of its inputs, the scorer's source hash included, so a cached
 score is the one the row would get again, and a night scores only the
 outputs that changed. Only a scheduled or dispatched run of
@@ -421,15 +442,14 @@ outputs that changed. Only a scheduled or dispatched run of
 supplies the file (`score-cache-runs`); a pull request, a fork's `main`
 included, can upload an artifact by that name. The file only grows, by the
 rows re-scored each night, until a new scorer pin starts a new one.
-Shards start longest first (`SHARD_MINUTES` in
-`freshbench_sweep.py`, measured job times); a new build starts before them.
 
 `scripts/ci/freshbench_sweep.py report`:
 - reports each build and the total: rows, perfect count next to distance,
   scored rows, perfect types, failed tool calls and CPU time;
 - runs `sweep diff` against the latest passing main sweep's runs;
-- blocks on a missing shard or on a row that had output on that baseline and
-  has none now. Score deltas are observational.
+- blocks on a missing build (a piece that failed or did not merge, named with
+  the reason) or on a row that had output on that baseline and has none now.
+  Score deltas are observational.
 
 A complete passing run with a new scorer or corpus establishes the next
 baseline. See [the benchmark guide](BENCHMARK_FRESHBENCH.md).
@@ -479,6 +499,10 @@ and dispatches, and never changes the run's result.
 ## Release process
 
 The maintainer reviews and merges one Release PR; the workflows do the rest.
+`cargo xtask release status --tag vX.Y.Z` (`scripts/release/release_flow.py`)
+reports which step is next and prints its command. It mirrors the gates of
+`release-tag.yml`, only reads through `gh api`, and never dispatches, tags,
+merges or publishes; every step below stays a maintainer action.
 
 1. **Prepare.** Actions, **Prepare Release PR**, on main, with `version`
    (`vX.Y.Z`) and optionally `ref` (default main HEAD):

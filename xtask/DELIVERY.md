@@ -1,7 +1,9 @@
 # Delivery tooling
 
 Commands reuse the repository's existing documentation, packaging and coverage
-checks. Python 3.12+ and the existing development toolchain are required. No new
+checks. The commands are Rust (standard library only; SHA-256 is built in).
+`docs check` and `coverage summary` run repository Python scripts, so they need
+Python 3 (3.12+ for the CI checkers); `resources` and `dist` do not. No new
 Rust or Python package dependencies are introduced.
 
 | Command | Purpose |

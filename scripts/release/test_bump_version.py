@@ -1,3 +1,5 @@
+import json
+import runpy
 import tempfile
 import unittest
 from pathlib import Path
@@ -98,6 +100,45 @@ class BumpTests(unittest.TestCase):
         first = self.snapshot()
         bump_version.bump(self.root, "0.5.0")
         self.assertEqual(self.snapshot(), first)
+
+    def formal_fixture(self):
+        manifest = self.root / "crates/fission-solver/Cargo.toml"
+        manifest.parent.mkdir()
+        manifest.write_text(CRATE_TOML.format(name="fission-solver"))
+        workspace = self.root / "Cargo.toml"
+        workspace.write_text(ROOT_TOML.replace("crates/a", "crates/fission-solver"))
+        (self.root / "Cargo.lock").write_text(LOCK.replace('name = "a"', 'name = "fission-solver"'))
+        path = self.root / "formal/registry/review.json"
+        path.parent.mkdir(parents=True)
+        for name in ("lakefile.toml", "lake-manifest.json", "lean-toolchain"):
+            (self.root / "formal" / name).write_text("fixture")
+        inventory = runpy.run_path(str(Path(__file__).resolve().parents[2]
+                                       / "formal/conformance/source_inputs.py"))
+
+        def digest():
+            return inventory["fingerprint"](inventory["snapshot"](self.root))
+
+        path.write_text(json.dumps({"source_sha256": digest(), "targets": {"rule": "same"}}))
+        return path, digest
+
+    def test_version_edit_carries_only_current_source_digest(self):
+        path, digest = self.formal_fixture()
+        before = path.read_text()
+        old = digest()
+        bump_version.bump(self.root, "0.5.0")
+        self.assertNotEqual(old, digest())
+        self.assertEqual(path.read_text(), before.replace(old, digest()))
+        first = self.snapshot()
+        bump_version.bump(self.root, "0.5.0")
+        self.assertEqual(first, self.snapshot())
+
+    def test_stale_review_remains_stale(self):
+        path, digest = self.formal_fixture()
+        before = path.read_text()
+        (self.root / "formal/Model.lean").write_text("changed")
+        bump_version.bump(self.root, "0.5.0")
+        self.assertEqual(path.read_text(), before)
+        self.assertNotEqual(json.loads(before)["source_sha256"], digest())
 
     def test_rejects_a_version_that_is_not_semver(self):
         with self.assertRaises(SystemExit):

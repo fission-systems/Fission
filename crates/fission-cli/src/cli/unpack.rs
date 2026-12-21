@@ -87,6 +87,6 @@ pub(crate) fn load_analysed(path: &Path) -> Result<LoadedBinary> {
     let (bytes, unpacked_from) = unpack_for_analysis(bytes, path);
     let mut binary = LoadedBinary::from_bytes(bytes, path.to_string_lossy().to_string())
         .with_context(|| format!("failed to parse binary at {}", path.display()))?;
-    binary.unpacked_from = unpacked_from;
+    binary.unpacked_from = unpacked_from.map(std::sync::Arc::new);
     Ok(binary)
 }
