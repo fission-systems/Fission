@@ -1,0 +1,287 @@
+use super::*;
+
+#[cfg(test)]
+mod thread_context_tests {
+    use super::*;
+    use crate::pcode::PcodeFunction;
+
+    #[test]
+    fn teb_fields_require_the_windows_segment_base() {
+        let pcode = PcodeFunction { blocks: vec![] };
+        for (format, abi, size, expected) in [
+            ("ELF64", CallingConvention::SystemVAmd64, 8, [false, false]),
+            ("ELF32", CallingConvention::X86_32, 4, [false, false]),
+            ("PE", CallingConvention::WindowsX64, 8, [false, true]),
+            ("PE", CallingConvention::X86_32, 4, [true, false]),
+        ] {
+            let fs = 0x110;
+            let gs = fs + u64::from(size);
+            let options = NirRenderOptions {
+                format: format.into(),
+                calling_convention: abi,
+                pointer_size: size,
+                is_64bit: size == 8,
+                sla_register_map: Some(
+                    [
+                        ((fs, size), "FS_OFFSET".into()),
+                        ((gs, size), "GS_OFFSET".into()),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+                ..NirRenderOptions::default()
+            };
+            let builder = PreviewBuilder::new(&pcode, &options, None);
+            let actual = [fs, gs].map(|offset| {
+                builder
+                    .try_teb_field_var(&Varnode {
+                        space_id: fission_pcode_ir::space::REGISTER_SPACE_ID,
+                        offset,
+                        size,
+                        is_constant: false,
+                        constant_val: 0,
+                    })
+                    .is_some()
+            });
+            assert_eq!(actual, expected, "{format} / {abi:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod slot_param_name_tests {
+    use super::is_slot_param_name;
+
+    #[test]
+    fn only_decimal_param_names_are_slot_indexed() {
+        assert!(is_slot_param_name("param_10"));
+        assert!(is_slot_param_name("param_1"));
+        assert!(!is_slot_param_name("param_18"));
+        assert!(!is_slot_param_name("param_0"));
+        assert!(!is_slot_param_name("param_1c"));
+        assert!(!is_slot_param_name("param_10_3"));
+        assert!(!is_slot_param_name("param_"));
+        assert!(!is_slot_param_name("local_10"));
+    }
+
+    /// The builder, not just the helper: a stack slot local at hex offset
+    /// 0x10 (`rbp+0x10`, no parameter classification) must never be named
+    /// `param_10`, which is the tenth parameter's name. Without the
+    /// reservation both exist in one function and the body redeclares it.
+    #[test]
+    fn builder_never_names_a_slot_local_after_a_slot_indexed_param() {
+        use crate::midend::builder::*;
+        use crate::pcode::PcodeFunction;
+        let pcode = PcodeFunction { blocks: vec![] };
+        let options = NirRenderOptions::default();
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        let (name, _) = builder
+            .ensure_stack_slot_binding(StackBase::Rbp, 0x10, NirType::Unknown)
+            .expect("slot binding");
+        assert_ne!(name, "param_10", "slot local took a parameter's name");
+        assert!(name.starts_with("param_10_"), "unexpected name {name}");
+    }
+}
+
+#[cfg(test)]
+mod incoming_stack_param_bounds_tests {
+    use super::*;
+
+    #[test]
+    fn large_aligned_frame_access_does_not_allocate_formal_parameter_holes() {
+        let pcode = PcodeFunction { blocks: vec![] };
+        let options = MlilPreviewOptions {
+            is_64bit: false,
+            pointer_size: 4,
+            calling_convention: CallingConvention::X86_32,
+            ..Default::default()
+        };
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.entry_frame_pointer_established = true;
+        let ty = type_from_size(4, false);
+        let offset = 0x1_0008;
+        let binding = builder.ensure_stack_slot_binding(StackBase::Rbp, offset, ty);
+        assert!(binding.is_some());
+        assert!(builder.params.is_empty());
+        assert!(builder.locals.contains_key(&offset));
+    }
+}
+
+#[cfg(test)]
+mod signed_global_displacement_tests {
+    use super::*;
+
+    fn resolve_global(opcode: PcodeOpcode, inputs: Vec<Varnode>) -> Option<u64> {
+        let target = Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x100,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![crate::pcode::PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: Vec::new(),
+                ops: vec![PcodeOp {
+                    seq_num: 0,
+                    opcode,
+                    address: 0x1000,
+                    output: Some(target.clone()),
+                    inputs,
+                    asm_mnemonic: None,
+                }],
+            }],
+        };
+        let options = MlilPreviewOptions::default();
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.resolve_global_address(&target, 16)
+    }
+
+    #[test]
+    fn global_address_arithmetic_sign_extends_width_four_offsets() {
+        let base = Varnode::constant(0x4000_0000, 4);
+        let negative = Varnode::constant(0xffff_fbd4, 4);
+        assert_eq!(
+            resolve_global(PcodeOpcode::IntAdd, vec![base.clone(), negative.clone()]),
+            Some(0x3fff_fbd4)
+        );
+        assert_eq!(
+            resolve_global(PcodeOpcode::IntSub, vec![base.clone(), negative]),
+            Some(0x4000_042c)
+        );
+        assert_eq!(
+            resolve_global(
+                PcodeOpcode::PtrAdd,
+                vec![base, Varnode::constant(-1, 4), Varnode::constant(4, 4)],
+            ),
+            Some(0x3fff_fffc)
+        );
+    }
+
+    #[test]
+    fn relocated_pointer_retains_negative_width_four_byte_offset() {
+        let base = 0x0040_1000_u64;
+        let target = Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x100,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![crate::pcode::PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: Vec::new(),
+                ops: vec![PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::IntAdd,
+                    address: 0x1000,
+                    output: Some(target.clone()),
+                    inputs: vec![
+                        Varnode::constant(base as i64, 4),
+                        Varnode::constant(0xffff_fbd4, 4),
+                    ],
+                    asm_mnemonic: None,
+                }],
+            }],
+        };
+        let mut options = MlilPreviewOptions::default();
+        options
+            .relocation_names
+            .insert(base, "global_object".to_string());
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+
+        assert_eq!(
+            builder.resolve_relocated_pointer(&target, 16),
+            Some(ResolvedGlobalPointer {
+                name: "global_object".to_string(),
+                byte_offset: -0x42c,
+                global_size: None,
+            })
+        );
+    }
+
+    #[test]
+    fn relocated_pointer_signed_displacements_cover_sub_and_scaled_add() {
+        fn resolve(opcode: PcodeOpcode, inputs: Vec<Varnode>, base: u64) -> Option<i64> {
+            let target = Varnode {
+                space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+                offset: 0x100,
+                size: 4,
+                is_constant: false,
+                constant_val: 0,
+            };
+            let pcode = PcodeFunction {
+                blocks: vec![crate::pcode::PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: Vec::new(),
+                    ops: vec![PcodeOp {
+                        seq_num: 0,
+                        opcode,
+                        address: 0x1000,
+                        output: Some(target.clone()),
+                        inputs,
+                        asm_mnemonic: None,
+                    }],
+                }],
+            };
+            let mut options = MlilPreviewOptions::default();
+            options
+                .relocation_names
+                .insert(base, "global_object".to_string());
+            let builder = PreviewBuilder::new(&pcode, &options, None);
+            builder
+                .resolve_relocated_pointer(&target, 16)
+                .map(|pointer| pointer.byte_offset)
+        }
+
+        let base = 0x0040_1000_u64;
+        let negative = Varnode::constant(0xffff_fbd4, 4);
+        assert_eq!(
+            resolve(
+                PcodeOpcode::IntSub,
+                vec![Varnode::constant(base as i64, 4), negative.clone()],
+                base,
+            ),
+            Some(0x42c)
+        );
+        assert_eq!(
+            resolve(
+                PcodeOpcode::PtrSub,
+                vec![Varnode::constant(base as i64, 4), negative],
+                base,
+            ),
+            Some(-0x42c)
+        );
+        assert_eq!(
+            resolve(
+                PcodeOpcode::PtrAdd,
+                vec![
+                    Varnode::constant(base as i64, 4),
+                    Varnode::constant(-1, 4),
+                    Varnode::constant(16, 4),
+                ],
+                base,
+            ),
+            Some(-16)
+        );
+    }
+
+    #[test]
+    fn global_ptr_sub_sign_extends_width_four_negative_displacement() {
+        assert_eq!(
+            resolve_global(
+                PcodeOpcode::PtrSub,
+                vec![
+                    Varnode::constant(0x4000_0000, 4),
+                    Varnode::constant(0xffff_fbd4, 4),
+                ],
+            ),
+            Some(0x3fff_fbd4)
+        );
+    }
+}
