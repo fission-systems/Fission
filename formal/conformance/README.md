@@ -118,7 +118,64 @@ common fragment with canonical clauses and a final empty addition.
 They provide no claim about arbitrary hints, general RAT, certificate
 parsing, unrestricted SymExpr lowering or implementation refinement.
 
+## FVI-16 P-code execution
+
+```bash
+python3 formal/conformance/pcode_run.py --output target/pcode-504 --seed 504
+```
+
+The options and exit codes are those of `run.py`. Exit 4 means a theorem
+statement differs from the reviewed one. The run then writes
+`proposed_claims.json`. Review its diff before copying it over
+[pcode_claims.json](pcode_claims.json).
+
+Four evaluators, two of them in Rust, answer each program:
+
+- [Python](pcode_vectors.py) creates the programs and computes the expected
+  answer with integers and byte dictionaries.
+- [The Rust test](../../crates/fission-emulator/tests/integration/formal_pcode.rs)
+  runs `Emulator::interpret_translation_block`, the path guest code takes,
+  and `Evaluator::step` one op at a time. It fails unless both give the same
+  answer, and unless a refused op leaves the whole machine state as it was.
+- [Lean](PCodeObserve.lean) runs `observe` on the FVI-15 model.
+
+An answer is the number of completed ops, `ok` or the first refused address
+with its access, and every byte of the observed windows. The runner accepts
+one well-formed answer per program in order. It requires a passing program
+for each claim and for each operation, width and byte order. It also requires
+the programs to detect seven errors planted in the oracle, such as ignored
+byte order, an unchecked last byte or a store that is partly written.
+
+| Family | Programs per seed | Scope |
+| --- | ---: | --- |
+| value | 640 | Each operation and operand kind at widths 1–8, both byte orders |
+| round_trip | 64 | STORE then LOAD of the same word |
+| overlap | 768 | Every offset at which destination and input share a byte |
+| page | 4,400 | Every split of an access over two pages, under all 25 pairs of permissions or missing pages |
+| edge | 64 | The last bytes of each space |
+| random | 1,024 | Two to eight ops over shared windows |
+
+The F3 claims cover widths of 1–8 bytes, register, temporary and constant
+operands, constant RAM addresses, and page permissions that are enforced and
+fixed for the run. A register or temporary operand lies on one side of the
+emulator's flat stores (32 KiB and 2 MiB). Everything else is unclaimed. In
+particular these known differences are excluded, and a
+[Rust test](../../crates/fission-emulator/tests/integration/formal_pcode.rs)
+pins the emulator's side of them:
+
+| Outside the domain | Lean model | Emulator |
+| --- | --- | --- |
+| Width 0, or above 8 | Stops with `invalidWidth` | Executes |
+| Access past 2^64 | Stops with `overflow` | Wraps to address 0, or reports an unmapped page when permissions are enforced |
+| Operand across the end of a flat store | One byte space | Kept apart from the flat store, so a narrower read does not see it |
+
+`report.json` lists `levels` only after a pass on a tree without uncommitted
+changes, because a level belongs to one revision.
+
 ## Evidence contract
+
+This section describes the scalar and circuit runner.
+
 
 - `vectors.jsonl` contains one sorted-key record per case, with version,
   source revision and content digest, seed, operation and target rule,

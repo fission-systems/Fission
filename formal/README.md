@@ -329,20 +329,38 @@ Width validation precedes source reads (left to right), then destination
 validation. Each access checks the end-exclusive bound against 2^64 before
 permissions. Denial identifies the requested range by its base and mode.
 A fault commits no part of that instruction. Unsupported instructions stop
-separately. This atomic policy is a model assumption.
+separately. FVI-16 compares this atomic policy with the emulator.
 
-Compare [operand evaluation](../crates/fission-emulator/src/pcode/eval.rs)
-and [state access](../crates/fission-emulator/src/pcode/state.rs) in future
-Rust conformance work. Lazy mapping, partial writes on page faults, shadow
-state, architecture-specific register effects, wide values, control flow,
-intrinsics, traps, decoding and lifting are outside this contract. The
-[examples](Tests/PCodeExecution.lean) exercise the Lean model only.
-The solver registry denominator and F3 population exclude these claims.
+Lazy mapping, shadow state, architecture-specific register effects, wide
+values, control flow, intrinsics, traps, decoding and lifting are outside
+this contract. The [examples](Tests/PCodeExecution.lean) exercise the Lean
+model only. The solver registry denominator and F3 population exclude
+these claims.
 
 Run `lake build` here and `cargo xtask formal prove --replay` at the root.
 The strict namespace audit runs during build and live inspection.
 Lean's `leanchecker` rechecks PCode and its execution modules. The
 independent comparator backends below cover generated challenges only.
+
+## FVI-16 — P-code conformance
+
+[Observe](FissionFormal/PCode/Observe.lean) states what a run exposes: final
+bytes, the number of completed instructions, the stop and the first refused
+byte. All results below are F2.
+
+| Theorem | Guarantee |
+| --- | --- |
+| `refused_spec` | The reported address is in the range, refused, and every earlier byte of the range is allowed. |
+| `check_denied` | A check denies exactly when the range ends by 2^64 and has a refused byte. |
+| `observe_run` | State and stop are those of `run`. |
+| `observe_prefix`, `observe_complete` | The final state is what the completed prefix computes alone. Without a stop every instruction completed. |
+| `observe_refused` | Every denied run reports such an address. |
+
+The [P-code runner](conformance/README.md#fvi-16-p-code-execution) executes
+this model and the emulator on the same programs. A passing run on a clean
+revision gives nine named claims F3 for the domain listed there. They live
+in [their own list](conformance/pcode_claims.json). Nothing here is F4: no
+theorem relates the Rust source to the model.
 
 ## Rust integration tests
 

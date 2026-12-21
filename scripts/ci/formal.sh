@@ -80,6 +80,13 @@ else
     measure scalar "${formal[@]}" conformance --output "$out/scalar" --json > "$out/check.json"
 fi
 measure prove "${formal[@]}" prove "${replay[@]}" --json > "$out/prove.json"
+pcode=(conformance --output "$out/pcode" --suite pcode --timeout 1200 --json)
+if [[ "$SUITE" == candidate ]]; then
+    # Unrelated changes skip the emulator build. An unavailable diff never does.
+    pcode+=(--base "$BASE")
+fi
+measure pcode "${formal[@]}" "${pcode[@]}" > "$out/pcode.json"
+jq -r '"P-code conformance \(.status): \(.reason)"' "$out/pcode.json" >> "$summary"
 evidence=()
 if [[ -d "$out/scalar" ]]; then
     evidence=(--evidence "$out/scalar")
@@ -96,9 +103,11 @@ if [[ "$SUITE" == release ]]; then
         cd "$repeat"
         unset CARGO_TARGET_DIR
         "${formal[@]}" conformance --output "$out/scalar" --json > /dev/null
+        "${formal[@]}" "${pcode[@]}" > /dev/null
         "${formal[@]}" report --evidence "$out/scalar" --json
     ) > "$out/repeat.json"
     cmp "$out/report.json" "$out/repeat.json"
     cmp "$out/scalar/results.jsonl" "$repeat/$out/scalar/results.jsonl"
+    cmp "$out/pcode/results.jsonl" "$repeat/$out/pcode/results.jsonl"
 fi
 [[ "$missing_base" == 0 ]]

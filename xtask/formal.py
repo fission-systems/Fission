@@ -20,6 +20,7 @@ try:
     import catalog
     import check
     import evidence
+    import pcode_run
 except ImportError as error:
     BACKEND_ERROR = str(error)
 else:
@@ -44,11 +45,13 @@ def parse(argv):
     parser.add_argument("command", choices=OPERATIONS)
     parser.add_argument("--json", action="store_true", help="emit a single versioned object")
     parser.add_argument("--timeout", type=int, default=300, help="seconds per external command")
-    parser.add_argument("--base", help="impact or check: compare to a local Git ref")
+    parser.add_argument("--suite", choices=("solver", "pcode"), default="solver",
+                        help="conformance: which comparison to run")
+    parser.add_argument("--base", help="impact, check or the pcode suite: compare to a local Git ref")
     parser.add_argument("--base-report", type=Path, help="compare with a prior full report")
     parser.add_argument("--evidence", type=Path, help="replay a scalar evidence directory")
-    parser.add_argument("--output", type=Path, help="new scalar directory for conformance or check --base")
-    parser.add_argument("--seed", type=int, help="u64 scalar seed (default 504)")
+    parser.add_argument("--output", type=Path, help="new directory for conformance or check --base")
+    parser.add_argument("--seed", type=int, help="u64 seed (default 504)")
     parser.add_argument("--replay", action="store_true", help="prove: run Lean's leanchecker")
     args = parser.parse_args(argv)
     validate_options(args, parser)
@@ -62,12 +65,14 @@ def validate_options(args, parser):
     validate_base(args, parser)
     if args.replay and args.command != "prove":
         parser.error("--replay requires prove")
+    if args.suite == "pcode" and (args.command != "conformance" or args.base_report):
+        parser.error("--suite pcode requires conformance and takes no registry report")
 
 
 def validate_base(args, parser):
-    accepts_base = args.command in ("check", "impact")
+    accepts_base = args.command in ("check", "impact") or args.suite == "pcode"
     if args.base is not None and not all((args.base, accepts_base)):
-        parser.error("--base requires check or impact and a nonempty ref")
+        parser.error("--base requires check, impact or the pcode suite and a nonempty ref")
     if args.command == "impact" and any((args.evidence, args.base_report)):
         parser.error("impact takes a Git base only")
 
@@ -87,11 +92,18 @@ def scalar_defaults(args, parser):
     if args.seed is None:
         args.seed = 504
     if args.output is None:
-        args.output = ROOT / "target" / "formal" / f"scalar-{args.seed}"
+        name = "scalar" if args.suite == "solver" else args.suite
+        args.output = ROOT / "target" / "formal" / f"{name}-{args.seed}"
     if not 0 <= args.seed < 2**64:
         parser.error("expected a u64 seed")
 
 
+SHARED_PATHS = ["formal", "crates/fission-solver", "Cargo.toml", "Cargo.lock", ".cargo",
+                "rust-toolchain", "rust-toolchain.toml", "xtask", ".github/workflows"]
+# The interpreter and its operand types. The emulator's other dependencies load
+# and decode binaries, which no compared program does. Nightly runs regardless.
+PCODE_PATHS = [*SHARED_PATHS, "crates/fission-emulator", "crates/fission-pcode-ir",
+               "scripts/ci/formal.sh"]
 TARGET_FILES = {"formal/registry/rules.tsv", "formal/registry/review.json"}
 
 
@@ -134,43 +146,54 @@ def reviewed_inputs(git, base, targets, timeout):
     return previous, current
 
 
+UNAVAILABLE = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError)
+
+
+def changed_files(git, ref, head, paths):
+    """The merge base with `ref` and every path changed since, uncommitted work included."""
+    commit = git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").strip()
+    base = git("merge-base", commit, head).strip()
+    if not base:
+        raise ValueError("no merge base")
+    files = set()
+    for command in (("diff", "--no-renames", "--name-only", "-z", base),
+                    ("ls-files", "--others", "--exclude-standard", "-z")):
+        files.update(filter(None, git(*command, "--", *paths).split("\0")))
+    return base, files
+
+
+def local_git(timeout):
+    def git(*args):
+        return catalog.scalar.command(["git", *args], ROOT, timeout, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE).decode()
+    return git
+
+
 def impact(ref, timeout):
     targets = catalog.load()
     catalog.require(targets, "empty inventory")
     head = evidence.capture(["git", "rev-parse", "HEAD"], timeout)
-    paths = ["formal", "crates/fission-solver", "Cargo.toml", "Cargo.lock", ".cargo",
-             "rust-toolchain", "rust-toolchain.toml", "xtask", ".github/workflows"]
-
-    def git(*args):
-        return catalog.scalar.command(["git", *args], ROOT, timeout, stdout=subprocess.PIPE,
-                                      stderr=subprocess.PIPE).decode()
-
+    git = local_git(timeout)
     base, files = None, set()
     try:
-        commit = git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").strip()
-        base = git("merge-base", commit, head).strip()
-        if not base:
-            raise ValueError("no merge base")
-        for command in (("diff", "--no-renames", "--name-only", "-z", base),
-                        ("ls-files", "--others", "--exclude-standard", "-z")):
-            files.update(filter(None, git(*command, "--", *paths).split("\0")))
+        base, files = changed_files(git, ref, head, SHARED_PATHS)
         previous, current = {}, {}
         if files and files <= TARGET_FILES:
             previous, current = reviewed_inputs(git, base, targets, timeout)
         selected, reason = select(targets, files, previous, current)
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as exc:
+    except UNAVAILABLE as exc:
         selected = set(targets)
         reason = "impact unavailable, full fallback (" + type(exc).__name__ + ")"
     return dict(base=ref, merge_base=base, source_revision=head, changed_files=sorted(files),
                 selected=sorted(selected), full=len(selected) == len(targets), reason=reason)
 
 
-def run_scalar(out, seed, timeout):
-    """Preserve FVI-05's native artifacts, including interrupted attempts."""
+def run_suite(runner, out, seed, timeout):
+    """Preserve a runner's native artifacts, including interrupted attempts."""
     out.mkdir(parents=True, exist_ok=False)
     record = {"status": "error", "stage": "startup"}
     try:
-        catalog.scalar.run(out.resolve(), seed, timeout, record)
+        runner(out.resolve(), seed, timeout, record)
     except subprocess.TimeoutExpired as error:
         record.update(status="timeout", error=str(error))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
@@ -178,6 +201,28 @@ def run_scalar(out, seed, timeout):
     with (out / "report.json").open("x") as stream:
         stream.write(catalog.scalar.canonical(record))
     return record
+
+
+def pcode(args):
+    """The P-code claims have their own list and never enter the solver registry."""
+    if args.base is not None:
+        git = local_git(args.timeout)
+        try:
+            head = git("rev-parse", "HEAD").strip()
+            base, files = changed_files(git, args.base, head, PCODE_PATHS)
+        except UNAVAILABLE:
+            files = None  # An unknown diff never excuses the run.
+        if files == set():
+            return dict(status="not_required", suite="pcode", source_revision=head,
+                        merge_base=base, reason="no P-code input changed, nothing was compared"), 0
+    result = run_suite(pcode_run.run, args.output, args.seed, args.timeout)
+    state, code = {"pass": ("passed", 0), **FAILURES}[result["status"]]
+    record = dict(status=state, suite="pcode", pcode=result, artifact=str(args.output))
+    if "source_revision" in result:
+        record["source_revision"] = result["source_revision"]
+    record["reason"] = result.get("error") or "{} mismatches in {} programs, {} claims at F3".format(
+        result["mismatches"], result["count"], len(result.get("levels", ())))
+    return record, code
 
 
 class Incomplete(Exception):
@@ -219,13 +264,15 @@ def needs_scalar(command, plan):
 
 
 def execute(args):
+    if args.suite == "pcode":
+        return pcode(args)
     plan = None
     if args.command == "impact":
         return dict(status="planned", **impact(args.base or "origin/main", args.timeout)), 0
     if args.base is not None:
         plan = impact(args.base, args.timeout)
     if needs_scalar(args.command, plan):
-        result = run_scalar(args.output, args.seed, args.timeout)
+        result = run_suite(catalog.scalar.run, args.output, args.seed, args.timeout)
         if result["status"] != "pass":
             return scalar_failure(result, plan)
         args.evidence = args.output
@@ -233,9 +280,12 @@ def execute(args):
     return verify(args, plan)
 
 
+FAILURES = {"error": ("tool_error", 2), "timeout": ("timeout", 3), "fail": ("failed", 1),
+            "stale": ("stale", 4)}
+
+
 def scalar_failure(result, plan):
-    state, code = {"error": ("tool_error", 2), "timeout": ("timeout", 3),
-                   "fail": ("failed", 1)}[result["status"]]
+    state, code = FAILURES[result["status"]]
     return dict(status=state, scalar=result, impact=plan,
                 reason=result.get("error", "scalar mismatch")), code
 
