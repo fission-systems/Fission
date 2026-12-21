@@ -231,3 +231,21 @@ fn rounds_that_keep_changing_types_all_run() {
     }
     assert_eq!(rounds, 3);
 }
+
+#[test]
+fn the_readers_of_a_round_share_one_walk_for_address_contributors() {
+    use crate::types::type_infer::CONTRIBUTOR_WALKS;
+
+    // `param_2` is the only pointer parameter from the first round to the
+    // last. Each round asks for its address contributors twice, to merge the
+    // constraints and to restore `acc`, and the body is walked for them once.
+    for (cursor_ty, expected_rounds) in [(ptr(NirType::Unknown), 1), (NirType::Unknown, 2)] {
+        let mut func = reused_allocation_register(cursor_ty);
+        let before = CONTRIBUTOR_WALKS.get();
+
+        let (_, rounds) = use_driven_type_infer_rounds(&mut func);
+
+        assert_eq!(rounds, expected_rounds);
+        assert_eq!(CONTRIBUTOR_WALKS.get() - before, 1);
+    }
+}

@@ -43,6 +43,7 @@ mod tests;
 use crate::HashMap;
 use crate::analysis::defuse::DefinitionDependencyMap;
 use crate::prelude::*;
+use crate::types::type_infer::PointerParamAddressContributors;
 use alias_constraints::propagate_logical_shift_constraints_through_aliases;
 use binding_roles::{
     BindingUseRole, collect_binding_use_roles, restore_scalar_only_pointer_locals,
@@ -214,40 +215,21 @@ fn use_driven_type_infer_rounds(func: &mut PreHirFunction) -> (bool, usize) {
     let scalar_induction = super::type_infer::scalar_induction_evidence(func);
     let mut flow_changed = false;
     let mut any_round_changed = false;
-    let mut prev_pointer_roots: Option<crate::HashSet<String>> = None;
-    let mut cached_address_contributors: Option<HashMap<String, NirType>> = None;
+    // The address contributors of the pointer parameters last asked about.
+    // No step of a round rewrites a statement, so one holder serves every
+    // round, and inside a round both of its readers: the constraint merge
+    // and the scalar-only restore.
+    let mut pointer_param_contributors = PointerParamAddressContributors::default();
     // One round. It reads the binding types, the return type and the facts
-    // built above, and writes nothing but those types; the two caches hold
-    // the address contributors of the pointer parameters last seen.
+    // built above, and writes nothing but those types.
     let run_round = |func: &mut PreHirFunction,
-                     prev_pointer_roots: &mut Option<crate::HashSet<String>>,
-                     cached_address_contributors: &mut Option<HashMap<String, NirType>>|
+                     pointer_param_contributors: &mut PointerParamAddressContributors|
      -> RoundOutcome {
         let current_flow_changed =
             super::type_flow::apply_type_flow_pass_with_graph(func, &flow_graph);
         let mut constraints: HashMap<String, Vec<UseConstraint>> = HashMap::default();
         let known_binding_types = collect_known_binding_types(func);
-        let pointer_roots: crate::HashSet<String> = func
-            .params
-            .iter()
-            .filter_map(|binding| {
-                matches!(binding.ty, NirType::Ptr(_)).then_some(binding.name.clone())
-            })
-            .collect();
-        let address_contributors: &HashMap<String, NirType> =
-            if prev_pointer_roots.as_ref() == Some(&pointer_roots) {
-                cached_address_contributors
-                    .as_ref()
-                    .expect("cached address contributors present")
-            } else {
-                let computed = if pointer_roots.is_empty() {
-                    HashMap::default()
-                } else {
-                    dependencies.address_contributors(&func.body, &pointer_roots)
-                };
-                *prev_pointer_roots = Some(pointer_roots);
-                &*cached_address_contributors.insert(computed)
-            };
+        let address_contributors = pointer_param_contributors.of(func, &dependencies);
         collect_constraints(
             &func.body,
             &func.return_type,
@@ -304,6 +286,7 @@ fn use_driven_type_infer_rounds(func: &mut PreHirFunction) -> (bool, usize) {
             &roles,
             &dependencies,
             &scalar_induction,
+            pointer_param_contributors,
         );
         round_changed |= narrow_byte_index_accumulators(func);
         RoundOutcome {
@@ -316,11 +299,7 @@ fn use_driven_type_infer_rounds(func: &mut PreHirFunction) -> (bool, usize) {
     // Iterate to convergence (alias chains may require multiple rounds).
     for _ in 0..4 {
         rounds += 1;
-        let round = run_round(
-            func,
-            &mut prev_pointer_roots,
-            &mut cached_address_contributors,
-        );
+        let round = run_round(func, &mut pointer_param_contributors);
         flow_changed |= round.flow_changed;
         any_round_changed |= round.changed;
         if !round.changed {
@@ -337,11 +316,7 @@ fn use_driven_type_infer_rounds(func: &mut PreHirFunction) -> (bool, usize) {
             debug_assert!(
                 {
                     let mut replayed = func.clone();
-                    let again = run_round(
-                        &mut replayed,
-                        &mut prev_pointer_roots.clone(),
-                        &mut cached_address_contributors.clone(),
-                    );
+                    let again = run_round(&mut replayed, &mut pointer_param_contributors.clone());
                     again == round && replayed == *func
                 },
                 "a round that ends on its starting types must repeat itself"

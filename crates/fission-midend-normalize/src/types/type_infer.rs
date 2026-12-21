@@ -26,6 +26,8 @@ use crate::{HashMap, HashSet};
 mod return_type;
 
 mod pointer_roles;
+#[cfg(test)]
+pub(super) use pointer_roles::CONTRIBUTOR_WALKS;
 use pointer_roles::{
     BodyFacts, apply_address_contributor_param_pointer_types,
     apply_pointer_compare_peer_override_for_locals,
@@ -33,9 +35,10 @@ use pointer_roles::{
     promote_signed_neutral_word_load_pointees, rewrite_scalar_zero_alias_assignments,
 };
 pub(super) use pointer_roles::{
-    ScalarInductionEvidence, collect_offset_temp_bases, pointer_compare_peer_promotions,
-    pointer_compare_peer_promotions_with_evidence, scalar_induction_evidence,
-    transitive_address_pointer_locals, transitive_address_pointer_locals_with_dependencies,
+    PointerParamAddressContributors, ScalarInductionEvidence, collect_offset_temp_bases,
+    pointer_compare_peer_promotions, pointer_compare_peer_promotions_with_evidence,
+    scalar_induction_evidence, transitive_address_pointer_locals,
+    transitive_address_pointer_locals_among, transitive_address_pointer_locals_with_dependencies,
     transitive_address_pointer_locals_with_evidence,
 };
 /// Collect the first assignment expression type for each named variable in the

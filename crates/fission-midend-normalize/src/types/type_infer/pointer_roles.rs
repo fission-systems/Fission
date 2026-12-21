@@ -303,28 +303,89 @@ pub(crate) fn transitive_address_pointer_locals_with_evidence(
     dependencies: &DefinitionDependencyMap,
     scalar_induction: &ScalarInductionEvidence,
 ) -> HashMap<String, NirType> {
-    let pointer_roots: HashSet<String> = func
-        .params
-        .iter()
-        .filter(|binding| matches!(binding.ty, NirType::Ptr(_)))
-        .map(|binding| binding.name.clone())
-        .collect();
+    let pointer_roots = pointer_param_roots(func);
     if pointer_roots.is_empty() {
         return HashMap::default();
     }
+    transitive_address_pointer_locals_among(
+        func,
+        &dependencies.address_contributors(&func.body, &pointer_roots),
+        scalar_induction,
+    )
+}
+
+/// The parameters typed as pointers: the roots address provenance is traced
+/// to.
+fn pointer_param_roots(func: &PreHirFunction) -> HashSet<String> {
+    func.params
+        .iter()
+        .filter(|binding| matches!(binding.ty, NirType::Ptr(_)))
+        .map(|binding| binding.name.clone())
+        .collect()
+}
+
+/// The locals that take a pointer type from `contributors`, the address
+/// contributors of the function's pointer parameters.
+pub(crate) fn transitive_address_pointer_locals_among(
+    func: &PreHirFunction,
+    contributors: &HashMap<String, NirType>,
+    scalar_induction: &ScalarInductionEvidence,
+) -> HashMap<String, NirType> {
     let local_names: HashSet<&str> = func
         .locals
         .iter()
         .map(|binding| binding.name.as_str())
         .collect();
-    dependencies
-        .address_contributors(&func.body, &pointer_roots)
-        .into_iter()
+    contributors
+        .iter()
         .filter(|(name, _)| {
             local_names.contains(name.as_str()) && !scalar_induction.preserves_scalar_role(name)
         })
-        .map(|(name, pointee)| (name, NirType::Ptr(Box::new(pointee))))
+        .map(|(name, pointee)| (name.clone(), NirType::Ptr(Box::new(pointee.clone()))))
         .collect()
+}
+
+/// The address contributors of a function's pointer parameters, kept between
+/// the questions of a caller that rewrites binding types and no statement.
+///
+/// They are a function of the body and of which parameters are pointers, so
+/// one holder serves one body: whoever rewrites a statement starts another.
+#[derive(Clone, Default)]
+pub(crate) struct PointerParamAddressContributors {
+    pointer_roots: Option<HashSet<String>>,
+    contributors: HashMap<String, NirType>,
+}
+
+impl PointerParamAddressContributors {
+    /// The address contributors of the parameters `func` types as pointers
+    /// now. The body is walked only when they are not the parameters last
+    /// asked about.
+    pub(crate) fn of(
+        &mut self,
+        func: &PreHirFunction,
+        dependencies: &DefinitionDependencyMap,
+    ) -> &HashMap<String, NirType> {
+        let pointer_roots = pointer_param_roots(func);
+        if self.pointer_roots.as_ref() != Some(&pointer_roots) {
+            self.contributors = if pointer_roots.is_empty() {
+                HashMap::default()
+            } else {
+                #[cfg(test)]
+                CONTRIBUTOR_WALKS.set(CONTRIBUTOR_WALKS.get() + 1);
+                dependencies.address_contributors(&func.body, &pointer_roots)
+            };
+            self.pointer_roots = Some(pointer_roots);
+        }
+        &self.contributors
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many bodies this thread walked for a
+    /// [`PointerParamAddressContributors`].
+    pub(crate) static CONTRIBUTOR_WALKS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 pub(super) fn apply_transitive_address_pointer_override_for_locals(

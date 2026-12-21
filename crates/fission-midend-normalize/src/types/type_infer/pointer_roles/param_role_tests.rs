@@ -1,7 +1,9 @@
 //! The parameter roles the promotion collects are the ones the demotion uses
-//! when nothing they read has moved in between, and only then. Beside that,
-//! the rules of the classification its shortcuts must not move: what makes a
-//! parameter scalar, and which bindings keep a scalar role.
+//! when nothing they read has moved in between, and only then; the address
+//! contributors kept for a function's pointer parameters are the ones of the
+//! parameters asked about. Beside that, the rules of the classification its
+//! shortcuts must not move: what makes a parameter scalar, and which bindings
+//! keep a scalar role.
 
 use super::*;
 use std::rc::Rc;
@@ -607,4 +609,144 @@ fn a_negated_counter_stepped_downwards_keeps_a_scalar_role() {
     for name in ["p0", "v"] {
         assert!(!evidence.preserves_scalar_role(name), "{name}");
     }
+}
+
+/// `i = -n; i = i - 1; i = p0 + 8; q = i; v = *q`: a register that counts
+/// down on one path and holds an address inside the pointer parameter on
+/// another, dereferenced through a copy.
+fn counter_register_holding_an_address() -> PreHirFunction {
+    let word = |value: i64| PreHirExpr::Const(value, uint(64));
+    PreHirFunction {
+        name: "counter_register_holding_an_address".to_owned(),
+        params: vec![
+            binding("p0", ptr(uint(32)), NirBindingOrigin::ParamIndex(0)),
+            binding("n", uint(64), NirBindingOrigin::ParamIndex(1)),
+        ],
+        locals: ["i", "q", "v"]
+            .iter()
+            .map(|name| binding(name, uint(64), NirBindingOrigin::Temp))
+            .collect(),
+        body: vec![
+            assign(
+                "i",
+                PreHirExpr::Unary {
+                    op: PreHirUnaryOp::Neg,
+                    expr: Box::new(var("n")),
+                    ty: uint(64),
+                },
+            ),
+            assign(
+                "i",
+                binary(PreHirBinaryOp::Sub, var("i"), word(1), uint(64)),
+            ),
+            assign(
+                "i",
+                binary(PreHirBinaryOp::Add, var("p0"), word(8), uint(64)),
+            ),
+            assign("q", var("i")),
+            assign("v", load(var("q"), uint(32))),
+        ],
+        is_64bit: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn address_provenance_types_the_locals_that_keep_no_scalar_role() {
+    let func = counter_register_holding_an_address();
+    let dependencies = DefinitionDependencyMap::build(&func.body);
+    // The dereferenced copy, the register it copies and the parameter are
+    // all on the path the address came by.
+    let contributors = dependencies.address_contributors(&func.body, &pointer_param_roots(&func));
+    let mut on_the_path: Vec<&str> = contributors.keys().map(String::as_str).collect();
+    on_the_path.sort_unstable();
+    assert_eq!(on_the_path, ["i", "p0", "q"]);
+
+    let scalar_induction = scalar_induction_evidence(&func);
+    assert!(scalar_induction.preserves_scalar_role("i"));
+    assert!(!scalar_induction.preserves_scalar_role("q"), "dereferenced");
+    // Of the three, the parameter is no local and the counter keeps its role.
+    assert_eq!(
+        transitive_address_pointer_locals_with_evidence(&func, &dependencies, &scalar_induction),
+        HashMap::from_iter([("q".to_owned(), ptr(uint(32)))])
+    );
+}
+
+fn contributor_walks(run: impl FnOnce()) -> usize {
+    let before = CONTRIBUTOR_WALKS.get();
+    run();
+    CONTRIBUTOR_WALKS.get() - before
+}
+
+#[test]
+fn kept_address_contributors_are_those_of_the_pointer_parameters_asked_about() {
+    let mut walked = 0usize;
+    let mut kept = 0usize;
+    let mut answers_with_a_local = 0usize;
+    let mut answers_that_moved = 0usize;
+    for seed in 0..3000u64 {
+        let func = generated_function(seed);
+        let dependencies = DefinitionDependencyMap::build(&func.body);
+        let scalar_induction = scalar_induction_evidence(&func);
+        // The same body under other parameter types: every type moved to the
+        // next parameter (as many pointers, other names), and every
+        // parameter's pointer-ness inverted.
+        let types: Vec<NirType> = func.params.iter().map(|param| param.ty.clone()).collect();
+        let mut rotated = func.clone();
+        for (index, param) in rotated.params.iter_mut().enumerate() {
+            param.ty = types[(index + 1) % types.len()].clone();
+        }
+        let mut inverted = func.clone();
+        for param in &mut inverted.params {
+            param.ty = if matches!(param.ty, NirType::Ptr(_)) {
+                uint(64)
+            } else {
+                ptr(uint(8))
+            };
+        }
+
+        let mut holder = PointerParamAddressContributors::default();
+        let mut asked_before: Option<HashSet<String>> = None;
+        let mut previous_answer: Option<HashMap<String, NirType>> = None;
+        for variant in [&func, &func, &rotated, &inverted, &inverted, &func] {
+            let pointer_params = pointer_param_roots(variant);
+            let mut answer = HashMap::default();
+            let walks = contributor_walks(|| {
+                answer = transitive_address_pointer_locals_among(
+                    variant,
+                    holder.of(variant, &dependencies),
+                    &scalar_induction,
+                );
+            });
+            assert_eq!(
+                answer,
+                transitive_address_pointer_locals_with_evidence(
+                    variant,
+                    &dependencies,
+                    &scalar_induction
+                ),
+                "seed {seed}"
+            );
+            // The body is walked for a set of pointer parameters that is not
+            // the one last asked about, and for no other question.
+            let new_question =
+                !pointer_params.is_empty() && asked_before.as_ref() != Some(&pointer_params);
+            assert_eq!(walks, usize::from(new_question), "seed {seed}");
+            walked += walks;
+            kept += usize::from(!new_question && !pointer_params.is_empty());
+            answers_with_a_local += usize::from(!answer.is_empty());
+            answers_that_moved += usize::from(
+                previous_answer
+                    .as_ref()
+                    .is_some_and(|previous| *previous != answer),
+            );
+            previous_answer = Some(answer);
+            asked_before = Some(pointer_params);
+        }
+    }
+    assert!(
+        walked > 4500 && kept > 2500 && answers_with_a_local > 2000 && answers_that_moved > 1200,
+        "the generated functions no longer exercise the holder: walked {walked}, kept {kept}, \
+         answers_with_a_local {answers_with_a_local}, answers_that_moved {answers_that_moved}"
+    );
 }
