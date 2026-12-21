@@ -1,14 +1,27 @@
 name: LLVM IR version matrix
 
 # Draft, non-required observational check for the experimental LLVM IR output
-# (ADR 0035). Manual dispatch only until the pinned toolchains and runtime have
-# been observed; promoting it to a scheduled or pre-merge lane is a separate
-# decision. Each matrix job runs scripts/ci/llvm_ir_version_matrix.py against
-# one pinned LLVM toolchain installed by setup-llvm-ir-oracles. The LLVM tools
-# are external oracles only: they verify module syntax/typing, not semantic
-# equivalence to the binary.
+# (ADR 0035). Runs on pull requests that touch the LLVM IR target or its
+# verifier, and on manual dispatch. Each matrix job runs
+# scripts/ci/llvm_ir_version_matrix.py against one pinned LLVM toolchain
+# installed by setup-llvm-ir-oracles. The LLVM tools are external oracles
+# only: they verify module syntax/typing, not semantic equivalence to the
+# binary.
 
 on:
+  pull_request:
+    paths:
+      - "crates/fission-pcode/src/render/lang/llvm.rs"
+      - "crates/fission-pcode/src/render/lang/llvm_tests.rs"
+      - "crates/fission-pcode/src/render/lang/mod.rs"
+      - "crates/fission-midend-core/src/ir/options.rs"
+      - "crates/fission-cli/src/cli/args/decomp.rs"
+      - "crates/fission-cli/src/cli/oneshot/rust_decomp/**"
+      - "crates/fission-cli/src/cli/mcp/tools.rs"
+      - "crates/fission-cli/tests/integration/llvm_ir_cli.rs"
+      - "scripts/ci/llvm_ir_version_matrix.py"
+      - ".github/actions/setup-llvm-ir-oracles/**"
+      - ".github/workflows/llvm-ir-versions.yml"
   workflow_dispatch:
 
 permissions:
