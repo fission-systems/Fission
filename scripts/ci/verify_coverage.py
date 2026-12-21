@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -71,3 +73,35 @@ def sample_binaries(entries: list[dict], root: Path, budget: int) -> list[Sample
     binaries.sort(key=lambda b: b.path)
     corpus.fetch_all([stripped[b.path] for b in binaries], root)
     return binaries
+
+
+def run_binary(cli: Path, sample: SampleBinary, root: Path, out: Path, *, tier: str, runs: int | None,
+               seed: int | None, timeout: int, resource_root: Path | None) -> dict:
+    """Run `verify` on the sample functions of one binary and write its result
+    in `verify_gate.py`'s layout: `<slug>.verify.jsonl`, `<slug>.stderr` and
+    `<slug>.meta.json`. A timeout is recorded, not raised: the functions of a
+    binary that timed out still count, as `absent`."""
+    addresses = out / f"{sample.slug}.addresses.txt"
+    requested = [f"0x{address:x}" for address in sample.addresses]
+    addresses.write_text("".join(f"{a}\n" for a in requested))
+    command = [str(cli)] + (["--resource-root", str(resource_root)] if resource_root else [])
+    command += ["verify", str(root / "m1" / sample.path), "--addresses-file", str(addresses),
+                "--tier", tier, "--json"]
+    if runs is not None:
+        command += ["--runs", str(runs)]
+    if seed is not None:
+        command += ["--seed", str(seed)]
+    exit_code, timed_out = None, False
+    start = time.monotonic()
+    with (out / f"{sample.slug}.verify.jsonl").open("wb") as stdout, \
+            (out / f"{sample.slug}.stderr").open("wb") as stderr:
+        try:
+            exit_code = subprocess.run(command, stdout=stdout, stderr=stderr, timeout=timeout, check=False,
+                                       env=corpus.telemetry_free_env()).returncode
+        except subprocess.TimeoutExpired:
+            timed_out = True
+    meta = {"binary": sample.path, "arch": sample.arch, "compiler": sample.compiler, "config": sample.config,
+            "tier": tier, "runs": runs, "seed": seed, "requested": requested, "exit_code": exit_code,
+            "timed_out": timed_out, "seconds": round(time.monotonic() - start, 2)}
+    (out / f"{sample.slug}.meta.json").write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n")
+    return meta
