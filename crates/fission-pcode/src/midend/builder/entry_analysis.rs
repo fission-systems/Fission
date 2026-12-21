@@ -238,7 +238,7 @@ pub(super) fn infer_entry_stack_layout_with_namer(
             // `ret` pops, not what the callee's does. Without this every
             // later site of the block resolved a step below the slot the
             // instruction names.
-            let probe_size = (!options.is_64bit
+            let probe_size = (options.calling_convention == CallingConvention::X86_32
                 && matches!(op.opcode, PcodeOpcode::Call)
                 && probe_calls.contains(&op.address))
             .then(|| {
@@ -392,14 +392,15 @@ pub(super) fn infer_entry_stack_layout_with_namer(
 /// and x86_64) always uses the already-handled `___chkstk_ms`
 /// convention instead, never this one -- ported directly from Ghidra's
 /// own cspec rather than a fixture-verified derivation like every
-/// other rule in this file. Gated to 32-bit only, matching that this
-/// callfixup exists solely in `x86win.cspec`, not `x86-64-win.cspec`.
+/// other rule in this file. Gated to the i386 convention, matching that
+/// this callfixup exists solely in `x86win.cspec`, not `x86-64-win.cspec`
+/// nor any other processor's cspec.
 fn alloca_probe_call_addresses(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
     type_context: Option<&PreviewTypeContext>,
 ) -> HashSet<u64> {
-    if options.is_64bit {
+    if options.calling_convention != CallingConvention::X86_32 {
         return HashSet::default();
     }
     alloca_probe_fixup_call_addresses(pcode, options, type_context)
@@ -458,6 +459,8 @@ fn alloca_probe_fixup_call_addresses(
     // (e.g. a synthetic `MlilPreviewOptions`/`NirRenderOptions` built
     // directly in a unit test, never routed through `apply_spec_overrides`)
     // -- keeps those tests behavior-identical without needing cspec loading.
+    // It names x86 Windows routines, so it stands in for an x86 cspec only:
+    // another processor's empty list means it has no probe.
     const FALLBACK_CHKSTK32_TARGETS: &[&str] = &[
         "chkstk",
         "alloca_probe",
@@ -465,6 +468,9 @@ fn alloca_probe_fixup_call_addresses(
         "alloca_probe_16",
     ];
     let chkstk32_targets: Vec<&str> = if options.cspec_alloca_probe_targets.is_empty() {
+        if !options.calling_convention.is_x86() {
+            return HashSet::default();
+        }
         FALLBACK_CHKSTK32_TARGETS.to_vec()
     } else {
         options
@@ -3962,5 +3968,53 @@ mod tests {
         assert_eq!(frame_size, 4);
         assert!(established);
         assert_eq!(bias, 0);
+    }
+
+    /// `__chkstk` and `__alloca_probe` are the x86 Windows probes (the
+    /// `x86win.cspec` callfixup): their size in `eax` and their net effect on
+    /// the stack pointer are x86 facts. An ARM32 call to a routine of that
+    /// name is an ordinary call, and the ARM cspec lists no probe.
+    #[test]
+    fn alloca_probe_is_not_assumed_on_arm32() {
+        let mut options = MlilPreviewOptions {
+            is_64bit: false,
+            pointer_size: 4,
+            format: "ELF".to_string(),
+            calling_convention: CallingConvention::Arm32,
+            ..Default::default()
+        };
+        apply_preview_cspec(&mut options);
+        options
+            .relocation_names
+            .insert(0x1001, "__chkstk".to_string());
+        let function = pcode(vec![
+            op(0, PcodeOpcode::Copy, Some(reg(0, 4)), vec![imm(0x2000, 4)]),
+            op(1, PcodeOpcode::Call, None, vec![imm(0x2000, 4)]),
+            op(2, PcodeOpcode::Return, None, vec![reg(0x58, 4)]),
+        ]);
+        assert!(alloca_probe_call_addresses(&function, &options, None).is_empty());
+        assert!(alloca_probe_fixup_call_addresses(&function, &options, None).is_empty());
+    }
+
+    /// Control: the same call under the i386 convention is the probe.
+    #[test]
+    fn alloca_probe_is_found_on_x86_32() {
+        let mut options = MlilPreviewOptions {
+            is_64bit: false,
+            pointer_size: 4,
+            format: "PE".to_string(),
+            calling_convention: CallingConvention::X86_32,
+            ..Default::default()
+        };
+        apply_preview_cspec(&mut options);
+        options
+            .relocation_names
+            .insert(0x1001, "__chkstk".to_string());
+        let function = pcode(vec![
+            op(0, PcodeOpcode::Copy, Some(reg(0, 4)), vec![imm(0x2000, 4)]),
+            op(1, PcodeOpcode::Call, None, vec![imm(0x2000, 4)]),
+            op(2, PcodeOpcode::Return, None, vec![reg(0x58, 4)]),
+        ]);
+        assert!(alloca_probe_call_addresses(&function, &options, None).contains(&0x1001));
     }
 }

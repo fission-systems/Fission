@@ -60,12 +60,37 @@ const REG_AMD64: &[&str] = &[
     "r14w", "r15w", "r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d",
 ];
 
+/// The CodeView register numbering of an image's machine. CodeView numbers
+/// registers per machine (`CV_CPU_TYPE_e`), and this crate carries Ghidra's
+/// i386 and AMD64 tables only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CodeViewRegisters {
+    X86,
+    Amd64,
+}
+
+impl CodeViewRegisters {
+    /// The numbering for an image of the Ghidra language `language` and
+    /// width, or `None` for a machine whose numbering this crate does not
+    /// carry (ARM, ARM64, ...): its registers stay unnamed rather than take
+    /// the x86 name at the same number.
+    pub(super) fn for_language(language: &str, is_64bit: bool) -> Option<Self> {
+        language
+            .to_ascii_uppercase()
+            .starts_with("X86:")
+            .then_some(if is_64bit { Self::Amd64 } else { Self::X86 })
+    }
+}
+
 /// Resolves a raw CodeView register number to a lowercase Ghidra-style
 /// register name, or `None` for `CV_REG_NONE` (0) or an unassigned/reserved
 /// number (Ghidra's own table has gaps -- `"???"` entries -- reflecting
 /// register numbers CodeView reserves but no compiler emits).
-pub(super) fn register_name(is_64bit: bool, register: u16) -> Option<&'static str> {
-    let table = if is_64bit { REG_AMD64 } else { REG_X86 };
+pub(super) fn register_name(registers: CodeViewRegisters, register: u16) -> Option<&'static str> {
+    let table = match registers {
+        CodeViewRegisters::X86 => REG_X86,
+        CodeViewRegisters::Amd64 => REG_AMD64,
+    };
     let name = *table.get(usize::from(register))?;
     (name != "None" && name != "???").then_some(name)
 }
@@ -83,15 +108,19 @@ pub(super) fn register_name(is_64bit: bool, register: u16) -> Option<&'static st
 /// register's resolved name. Index 2 (`FramePtr`) intentionally resolves to
 /// `"fbp"` on x64, not `"rbp"` -- that's genuinely what
 /// [`REG_AMD64`]/Ghidra's own table calls that CodeView register number.
-pub(super) fn frame_ptr_register_name(is_64bit: bool, encoded: u8) -> Option<&'static str> {
-    match (is_64bit, encoded) {
+pub(super) fn frame_ptr_register_name(
+    registers: CodeViewRegisters,
+    encoded: u8,
+) -> Option<&'static str> {
+    use CodeViewRegisters::{Amd64, X86};
+    match (registers, encoded) {
         (_, 0) => None,            // None: no frame pointer omission info
-        (true, 1) => Some("rsp"),  // StackPtr
-        (true, 2) => Some("fbp"),  // FramePtr (RBP, named "fbp" in Ghidra's table)
-        (true, 3) => Some("r13"),  // BasePtr
-        (false, 1) => None,        // StackPtr (VFRAME): not a real, comparable GPR
-        (false, 2) => Some("ebp"), // FramePtr
-        (false, 3) => Some("ebx"), // BasePtr
+        (Amd64, 1) => Some("rsp"), // StackPtr
+        (Amd64, 2) => Some("fbp"), // FramePtr (RBP, named "fbp" in Ghidra's table)
+        (Amd64, 3) => Some("r13"), // BasePtr
+        (X86, 1) => None,          // StackPtr (VFRAME): not a real, comparable GPR
+        (X86, 2) => Some("ebp"),   // FramePtr
+        (X86, 3) => Some("ebx"),   // BasePtr
         _ => None,
     }
 }
@@ -115,12 +144,32 @@ mod tests {
 
     #[test]
     fn register_name_resolves_known_gprs() {
-        assert_eq!(register_name(false, 17), Some("eax"));
-        assert_eq!(register_name(false, 22), Some("ebp"));
-        assert_eq!(register_name(true, 328), Some("rax"));
-        assert_eq!(register_name(true, 335), Some("rsp"));
-        assert_eq!(register_name(true, 341), Some("r13"));
-        assert_eq!(register_name(true, 0), None);
-        assert_eq!(register_name(true, 34), None); // a "???" gap
+        assert_eq!(register_name(CodeViewRegisters::X86, 17), Some("eax"));
+        assert_eq!(register_name(CodeViewRegisters::X86, 22), Some("ebp"));
+        assert_eq!(register_name(CodeViewRegisters::Amd64, 328), Some("rax"));
+        assert_eq!(register_name(CodeViewRegisters::Amd64, 335), Some("rsp"));
+        assert_eq!(register_name(CodeViewRegisters::Amd64, 341), Some("r13"));
+        assert_eq!(register_name(CodeViewRegisters::Amd64, 0), None);
+        assert_eq!(register_name(CodeViewRegisters::Amd64, 34), None); // a "???" gap
+    }
+
+    /// CodeView numbers registers per machine, and this crate carries the
+    /// i386 and AMD64 numberings only. An ARM64 or ARM PE's register-located
+    /// symbols get no register set, not the AMD64 one at the same width.
+    #[test]
+    fn arm64_pe_pdb_registers_are_not_decoded_as_amd64() {
+        assert_eq!(
+            CodeViewRegisters::for_language("AARCH64:LE:64:v8A", true),
+            None
+        );
+        assert_eq!(CodeViewRegisters::for_language("ARM:LE:32:v8", false), None);
+        assert_eq!(
+            CodeViewRegisters::for_language("x86:LE:64:default", true),
+            Some(CodeViewRegisters::Amd64)
+        );
+        assert_eq!(
+            CodeViewRegisters::for_language("x86:LE:32:default", false),
+            Some(CodeViewRegisters::X86)
+        );
     }
 }

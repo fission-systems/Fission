@@ -5,7 +5,6 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
 pub enum CallingConvention {
     /// Windows x64 fastcall: first four integer args in RCX, RDX, R8, R9.
-    #[default]
     WindowsX64,
     /// System V AMD64 ABI (Linux / macOS): first six integer args in RDI, RSI, RDX, RCX, R8, R9.
     SystemVAmd64,
@@ -32,10 +31,24 @@ pub enum CallingConvention {
     /// RISC-V 64-bit ELF ABI (LP64/LP64D): integer args in a0-a7, return in a0-a1.
     RiscV64,
     /// Non-x86 target without a dedicated hardcoded ABI table (relies on `.cspec` + `.sla`).
+    /// Also the default: a convention nobody chose has no ABI table.
+    #[default]
     Generic,
 }
 
 impl CallingConvention {
+    /// Whether this is one of the x86 conventions, the only ones whose
+    /// register names and lifter conventions (`X86_REG_BASE` UNIQUE-space
+    /// registers, `eax` probe sizes, CodeView numbering) apply.
+    pub fn is_x86(self) -> bool {
+        matches!(
+            self,
+            CallingConvention::WindowsX64
+                | CallingConvention::SystemVAmd64
+                | CallingConvention::X86_32
+        )
+    }
+
     /// The register-space `(space_id-relative) offset` of this convention's
     /// native stack-pointer register (RSP/ESP or architectural equivalent),
     /// independent of any per-function cspec/prototype data. Mirrors the
@@ -191,5 +204,30 @@ mod tests {
                 .callee_saved_register_names()
                 .is_empty()
         );
+    }
+
+    /// A convention nobody chose is "no ABI table", not Windows x64.
+    #[test]
+    fn the_default_convention_is_generic() {
+        assert_eq!(CallingConvention::default(), CallingConvention::Generic);
+    }
+
+    #[test]
+    fn only_the_three_x86_conventions_are_x86() {
+        for cc in [
+            CallingConvention::WindowsX64,
+            CallingConvention::SystemVAmd64,
+            CallingConvention::X86_32,
+        ] {
+            assert!(cc.is_x86(), "{cc:?}");
+        }
+        for cc in [
+            CallingConvention::AArch64,
+            CallingConvention::Arm32,
+            CallingConvention::Mips32,
+            CallingConvention::Generic,
+        ] {
+            assert!(!cc.is_x86(), "{cc:?}");
+        }
     }
 }

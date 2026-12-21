@@ -109,7 +109,9 @@ impl<'a> PreviewBuilder<'a> {
                 .gpr_family_index_at(key.offset, key.size);
         }
         if is_unique_space_id(key.space_id) {
-            let name = crate::arch::x86::unique_x86_register_name(key.offset, key.size)?;
+            let name = self
+                .register_namer()
+                .x86_unique_register_name(key.offset, key.size)?;
             return crate::arch::x86::x86_gpr_family_index(name);
         }
         None

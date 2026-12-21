@@ -1649,7 +1649,10 @@ mod tests {
     /// else: every query a builder makes must answer as a fresh walk does.
     #[test]
     fn kept_ranges_answer_as_a_fresh_walk_does() {
-        let options = MlilPreviewOptions::default();
+        let options = MlilPreviewOptions {
+            calling_convention: crate::midend::support::CallingConvention::WindowsX64,
+            ..MlilPreviewOptions::default()
+        };
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
         let mut some = 0usize;
         let mut clipped_by_budget = 0usize;
@@ -1750,7 +1753,10 @@ mod tests {
     #[test]
     fn a_stack_pointer_chain_through_joins_is_walked_once() {
         const JOINS: usize = 14;
-        let options = MlilPreviewOptions::default();
+        let options = MlilPreviewOptions {
+            calling_convention: crate::midend::support::CallingConvention::WindowsX64,
+            ..MlilPreviewOptions::default()
+        };
         let sp = stack_pointer(&options);
         let mut blocks = vec![Vec::new()];
         let mut successors = vec![vec![1, 2]];
@@ -1822,7 +1828,10 @@ mod tests {
     /// that memory SSA then rejected, and the whole function lost its output.
     #[test]
     fn a_write_behind_a_same_block_skip_proves_no_later_address() {
-        let options = MlilPreviewOptions::default();
+        let options = MlilPreviewOptions {
+            calling_convention: crate::midend::support::CallingConvention::WindowsX64,
+            ..MlilPreviewOptions::default()
+        };
         let r0 = register(0);
         let condition = unique(0x100, 1);
         let address = unique(0x108, 8);
@@ -1885,7 +1894,10 @@ mod tests {
     /// and whose target is the next block.
     #[test]
     fn a_write_behind_a_same_block_skip_proves_nothing_through_a_join() {
-        let options = MlilPreviewOptions::default();
+        let options = MlilPreviewOptions {
+            calling_convention: crate::midend::support::CallingConvention::WindowsX64,
+            ..MlilPreviewOptions::default()
+        };
         let r0 = register(0);
         let condition = unique(0x100, 1);
         let address = unique(0x108, 8);

@@ -1862,7 +1862,10 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         if ptr.space_id == UNIQUE_SPACE_ID
-            && crate::arch::x86::unique_x86_register_name(ptr.offset, ptr.size).is_some()
+            && self
+                .register_namer()
+                .x86_unique_register_name(ptr.offset, ptr.size)
+                .is_some()
         {
             return if self.is_stack_pointer_operand(ptr) {
                 self.rsp_register_space_offset_at(use_site)

@@ -1,4 +1,3 @@
-use crate::arch::x86::unique_x86_register_name;
 use crate::midend::cspec::{RegisterNamer, register_namer_for_abi};
 
 use super::support::{StackBase, is_register_varnode};
@@ -202,18 +201,15 @@ impl AbiState {
                 .iter()
                 .position(|&off| off == vn.offset)
                 .or_else(|| {
-                    (!matches!(
-                        self.abi,
-                        CallingConvention::WindowsX64
-                            | CallingConvention::SystemVAmd64
-                            | CallingConvention::X86_32
-                    ))
-                    .then(|| self.register_namer().integer_param_slot_for_varnode(vn))
-                    .flatten()
+                    (!self.abi.is_x86())
+                        .then(|| self.register_namer().integer_param_slot_for_varnode(vn))
+                        .flatten()
                 });
         }
         if vn.space_id == UNIQUE_SPACE_ID
-            && let Some(name) = unique_x86_register_name(vn.offset, vn.size)
+            && let Some(name) = self
+                .register_namer()
+                .x86_unique_register_name(vn.offset, vn.size)
         {
             return self.param_slot_for_name(name);
         }

@@ -46,7 +46,9 @@ impl<'a> PreviewBuilder<'a> {
             return Some(param);
         }
         if vn.space_id == UNIQUE_SPACE_ID {
-            return crate::arch::x86::unique_x86_register_name(vn.offset, vn.size)
+            return self
+                .register_namer()
+                .x86_unique_register_name(vn.offset, vn.size)
                 .map(str::to_string);
         }
         if is_register_varnode(vn) {
@@ -4754,7 +4756,8 @@ pub(in crate::midend::builder) fn is_callee_saved_register(
     let reg_name = if is_register_varnode(vn) {
         namer.hw_name_at(vn.offset, vn.size).unwrap_or_default()
     } else if vn.space_id == UNIQUE_SPACE_ID {
-        crate::arch::x86::unique_x86_register_name(vn.offset, vn.size)
+        namer
+            .x86_unique_register_name(vn.offset, vn.size)
             .map(str::to_string)
             .unwrap_or_default()
     } else {

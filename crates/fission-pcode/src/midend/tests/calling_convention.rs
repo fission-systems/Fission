@@ -7473,3 +7473,18 @@ fn builder_lists_the_low_part_views_of_the_return_register() {
         "{names:?}"
     );
 }
+
+/// A UNIQUE-space varnode at the x86 lifter's `eax` offset is the x86 return
+/// register only under an x86 convention; on MIPS it is a temporary.
+#[test]
+fn unique_space_temp_is_not_a_return_register_on_mips() {
+    let eax_slot = uniq(crate::arch::x86::X86_REG_BASE, 4);
+    assert!(is_primary_return_for_abi(
+        &eax_slot,
+        CallingConvention::X86_32
+    ));
+    assert!(!is_primary_return_for_abi(
+        &eax_slot,
+        CallingConvention::Mips32
+    ));
+}

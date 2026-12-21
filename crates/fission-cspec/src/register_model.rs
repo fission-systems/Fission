@@ -13,7 +13,8 @@ use super::ldefs::global_language_slaspec_index;
 use super::slaspec_parse::{ParsedRegister, parse_registers_from_slaspec};
 use fission_core::CallingConvention;
 use fission_pcode_ir::arch::x86::{
-    X86_REG_BASE, unique_x86_register_name, x86_register_space_flag_name,
+    X86_REG_BASE, unique_x86_is_frame_pointer, unique_x86_is_stack_pointer,
+    unique_x86_register_name, x86_register_space_flag_name,
 };
 use fission_pcode_ir::pcode::Varnode;
 use fission_pcode_ir::space::{
@@ -719,6 +720,29 @@ impl RegisterNamer {
         self.hw_name_at(offset, size)
     }
 
+    /// The x86 name of a register the x86 lifter placed in the UNIQUE space
+    /// (from `X86_REG_BASE`), under an x86 convention only: another ISA's
+    /// UNIQUE varnodes at those offsets are ordinary temporaries.
+    pub fn x86_unique_register_name(&self, offset: u64, size: u32) -> Option<&'static str> {
+        if self.abi.is_x86() {
+            unique_x86_register_name(offset, size)
+        } else {
+            None
+        }
+    }
+
+    /// Whether a UNIQUE-space varnode is the x86 lifter's stack pointer; see
+    /// [`Self::x86_unique_register_name`].
+    pub fn is_x86_unique_stack_pointer(&self, offset: u64, size: u32) -> bool {
+        self.abi.is_x86() && unique_x86_is_stack_pointer(offset, size)
+    }
+
+    /// Whether a UNIQUE-space varnode is the x86 lifter's frame pointer; see
+    /// [`Self::x86_unique_register_name`].
+    pub fn is_x86_unique_frame_pointer(&self, offset: u64, size: u32) -> bool {
+        self.abi.is_x86() && unique_x86_is_frame_pointer(offset, size)
+    }
+
     /// Returns the hardware register name for `vn`, if it is recognized.
     pub fn hw_name(&self, vn: &Varnode) -> Option<String> {
         self.hw_name_cow(vn).map(Cow::into_owned)
@@ -727,12 +751,7 @@ impl RegisterNamer {
     /// Returns the hardware register name for `vn` as a borrowed or owned string.
     pub fn hw_name_cow(&self, vn: &Varnode) -> Option<Cow<'_, str>> {
         if vn.space_id == UNIQUE_SPACE_ID {
-            if matches!(
-                self.abi,
-                CallingConvention::WindowsX64
-                    | CallingConvention::SystemVAmd64
-                    | CallingConvention::X86_32
-            ) {
+            if self.abi.is_x86() {
                 if let Some(name) = unique_x86_register_name(vn.offset, vn.size) {
                     return Some(Cow::Borrowed(name));
                 }
@@ -1235,7 +1254,8 @@ impl RegisterNamer {
     /// Returns whether `vn` belongs to the ABI's primary return carrier.
     pub fn is_primary_return_register(&self, vn: &Varnode) -> bool {
         if vn.space_id == UNIQUE_SPACE_ID {
-            return unique_x86_register_name(vn.offset, vn.size)
+            return self
+                .x86_unique_register_name(vn.offset, vn.size)
                 .is_some_and(|n| n == "rax" || n == "eax");
         }
         if !is_register_space_id(vn.space_id) {
