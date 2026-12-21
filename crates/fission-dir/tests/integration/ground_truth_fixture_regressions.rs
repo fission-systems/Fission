@@ -10,7 +10,9 @@
 //! runs; every run that did execute must agree.
 
 use fission_dir::report::VerifyOutcome;
-use fission_dir::{EmulatorHarness, Grounding, RunPlan, check_ground_truth_report, decompile_one};
+use fission_dir::{
+    CallOutcome, EmulatorHarness, Grounding, RunPlan, check_ground_truth_report, decompile_one,
+};
 use fission_loader::loader::LoadedBinary;
 use fission_static::analysis::decomp::facts::FactStore;
 use std::path::PathBuf;
@@ -320,7 +322,7 @@ fn zero_extension_before_an_arithmetic_shift_is_kept() {
 #[test]
 fn shared_scan_exit_returns_the_pointer_it_found() {
     let (outcome, checked, planned) = ground_truth_at(
-        "../../fission-emulator/testdata/x64_static_printf_malloc.elf",
+        "../../fission-emulator/fixtures/x64_static_printf_malloc.elf",
         0x1006560,
     );
     assert!(
@@ -331,4 +333,61 @@ fn shared_scan_exit_returns_the_pointer_it_found() {
         "memchr: {outcome:?} ({checked}/{planned} runs)"
     );
     assert!(checked > 0, "memchr: no run executed ({checked}/{planned})");
+}
+
+/// Dynamic ELF32 fixtures (x86-32 PIE/non-PIE and ARM32/Thumb) reach both the
+/// call harness and ground truth instead of failing at the ELF loader. `add1`
+/// must prove equivalent; the PLT-importing `say` and relocated-static `main`
+/// exercise the 32-bit HLE trampoline range and 32-bit REL relocations.
+#[test]
+fn elf32_dynamic_fixtures_reach_call_and_ground_truth() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fission-emulator/fixtures");
+    for name in [
+        "x86_32_dyn_pie.elf",
+        "x86_32_dyn_nopie.elf",
+        "arm32_dyn_arm.elf",
+        "arm32_dyn_thumb.elf",
+    ] {
+        let path = dir.join(name);
+        let binary = LoadedBinary::from_file(&path).unwrap_or_else(|e| panic!("{name}: load: {e}"));
+        let address = |function: &str| {
+            binary
+                .functions
+                .iter()
+                .find(|f| f.name == function)
+                .unwrap_or_else(|| panic!("{name}: no function `{function}`"))
+                .address
+        };
+        let add1 = address("add1");
+        let (outcome, checked, planned) = ground_truth_at_path(&path, add1);
+        assert!(
+            matches!(outcome, VerifyOutcome::Equivalent { checked } if checked > 0),
+            "{name}: add1 expected Equivalent, got {outcome:?} ({checked}/{planned} runs)"
+        );
+        let mut harness = EmulatorHarness::build(&path, Some(STEP_BUDGET))
+            .unwrap_or_else(|e| panic!("{name}: harness: {e}"));
+        let call = harness
+            .call(add1, &[41])
+            .unwrap_or_else(|e| panic!("{name}: call add1: {e}"));
+        assert!(
+            matches!(call, CallOutcome::Returned(42)),
+            "{name}: add1(41) -> {call:?}"
+        );
+        let say = address("say");
+        let call = harness
+            .call(say, &[])
+            .unwrap_or_else(|e| panic!("{name}: call say: {e}"));
+        assert!(
+            matches!(call, CallOutcome::Returned(3)),
+            "{name}: say() -> {call:?}"
+        );
+        let main = address("main");
+        let call = harness
+            .call(main, &[])
+            .unwrap_or_else(|e| panic!("{name}: call main: {e}"));
+        assert!(
+            matches!(call, CallOutcome::Returned(4)),
+            "{name}: main() -> {call:?}"
+        );
+    }
 }

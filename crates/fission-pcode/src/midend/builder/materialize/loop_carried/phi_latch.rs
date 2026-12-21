@@ -215,6 +215,12 @@ impl<'a> PreviewBuilder<'a> {
         {
             return None;
         }
+        // A wider seed definition whose other lane is independently accessed
+        // (for example a 64-bit pair `R17R16` while `R17` is also its own
+        // 32-bit register) is not this lane's binding.
+        if self.wider_output_has_independent_lane_access(definition_output, output) {
+            return None;
+        }
         let name = self.loop_phi_entry_binding_name(
             fission_midend_core::ir::SsaOpSite {
                 block: definition.block_idx as u32,
@@ -243,6 +249,27 @@ impl<'a> PreviewBuilder<'a> {
         );
         if let Some(name) = self.explicit_merge_bindings.get(&merge_key).cloned()
             && self.temps.contains_key(&name)
+        {
+            return Some(name);
+        }
+
+        // A definition that lives in a same-block-forward predication body
+        // (ARM `movlt r0,#0`) is conditional; the value reaching the loop on
+        // the skipped path is the entry register, already emitted under its
+        // entry-owned parameter/carrier name. Bind the loop carrier to that
+        // name instead of minting an uninitialized temp for the guarded write.
+        if self
+            .pcode
+            .blocks
+            .get(definition.block as usize)
+            .is_some_and(|block| {
+                self.op_is_inside_same_block_forward_cmov_body(block, definition.op as usize)
+            })
+            && let Some(name) = self.same_block_cmov_entry_register_binding_name_at(
+                definition.block as usize,
+                definition.op as usize,
+                definition_output,
+            )
         {
             return Some(name);
         }

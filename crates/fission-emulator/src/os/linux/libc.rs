@@ -1,8 +1,173 @@
 use crate::core::Emulator;
+use crate::observe::ShadowMode;
 use crate::os::env::HleResult;
 use crate::os::procedure::SimProcedure;
 use crate::os::vfs::VfsOpenAccess;
 use anyhow::Result;
+use fission_solver::SymExpr;
+
+/// Upper bound on bytes scanned when building a symbolic return value for
+/// string/compare HLE calls. Beyond this the call stays concrete rather than
+/// inventing a large expression.
+const SYMBOLIC_STRING_SCAN_LIMIT: u64 = 4096;
+
+fn symbolic_shadow_mode(emu: &Emulator) -> bool {
+    matches!(emu.shadow_mode(), ShadowMode::Symbolic)
+}
+
+fn concrete_guest_byte(emu: &Emulator, addr: u64) -> u8 {
+    emu.state
+        .read_space_readonly(emu.state.ram_space(), addr, 1)
+        .map_or(0, |bytes| bytes[0])
+}
+
+fn resize_symbolic_bv(expr: SymExpr, width: u32) -> SymExpr {
+    let width = width.max(1);
+    let current = expr.get_bit_width();
+    if current == width {
+        expr
+    } else if current < width {
+        SymExpr::Concat(
+            Box::new(SymExpr::new_const(0, width - current)),
+            Box::new(expr),
+        )
+    } else {
+        SymExpr::Extract {
+            expr: Box::new(expr),
+            lsb: 0,
+            size: width,
+        }
+    }
+}
+
+pub(crate) fn write_symbolic_or_concrete_return(
+    emu: &mut Emulator,
+    concrete: u64,
+    symbolic: Option<SymExpr>,
+) -> Result<()> {
+    match symbolic {
+        Some(expr) => emu.write_return_val_symbolic(concrete, expr),
+        None => emu.write_return_val(concrete),
+    }
+}
+
+pub(crate) fn symbolic_compare(
+    emu: &mut Emulator,
+    a: u64,
+    b: u64,
+    limit: Option<u64>,
+    stop_at_nul: bool,
+) -> Option<SymExpr> {
+    if !symbolic_shadow_mode(emu) {
+        return None;
+    }
+    if limit.is_some_and(|n| n > SYMBOLIC_STRING_SCAN_LIMIT) {
+        return None;
+    }
+    let max = limit.unwrap_or(SYMBOLIC_STRING_SCAN_LIMIT);
+    if max == 0 {
+        return None;
+    }
+    let mut pairs = Vec::new();
+    let mut any_symbolic = false;
+    let mut terminated = false;
+    for i in 0..max {
+        let addr_a = a.wrapping_add(i);
+        let addr_b = b.wrapping_add(i);
+        let ba = concrete_guest_byte(emu, addr_a);
+        let bb = concrete_guest_byte(emu, addr_b);
+        let sha = symbolic_shadow_mode(emu)
+            .then(|| emu.state.get_shadow_memory(emu.state.ram_space(), addr_a))
+            .flatten();
+        let shb = symbolic_shadow_mode(emu)
+            .then(|| emu.state.get_shadow_memory(emu.state.ram_space(), addr_b))
+            .flatten();
+        if sha.is_some() || shb.is_some() {
+            any_symbolic = true;
+        }
+        pairs.push((ba, sha, bb, shb));
+        if stop_at_nul && ba == 0 && bb == 0 {
+            terminated = true;
+            break;
+        }
+    }
+    if stop_at_nul && limit.is_none() && !terminated {
+        return None;
+    }
+    if !any_symbolic {
+        return None;
+    }
+    let width = u32::from(emu.arch.pointer_size) * 8;
+    let byte_expr = |concrete: u8, shadow: Option<u32>| -> SymExpr {
+        shadow
+            .and_then(|node| emu.solver.nodes().get(&node).cloned())
+            .map(|expr| resize_symbolic_bv(expr, 8))
+            .unwrap_or_else(|| SymExpr::new_const(u64::from(concrete), 8))
+    };
+    let mut result = SymExpr::new_const(0, width);
+    for (ba, sha, bb, shb) in pairs.into_iter().rev() {
+        let ea = byte_expr(ba, sha);
+        let eb = byte_expr(bb, shb);
+        let equal = SymExpr::new_eq(ea.clone(), eb.clone());
+        let diff = SymExpr::new_sub(resize_symbolic_bv(ea, width), resize_symbolic_bv(eb, width));
+        result = SymExpr::Ite {
+            cond: Box::new(equal),
+            t: Box::new(result),
+            f: Box::new(diff),
+        };
+    }
+    Some(result)
+}
+
+pub(crate) fn symbolic_strlen(emu: &mut Emulator, s: u64) -> Option<SymExpr> {
+    if !symbolic_shadow_mode(emu) {
+        return None;
+    }
+    let ram = emu.state.ram_space();
+    let mut bytes = Vec::new();
+    let mut any_symbolic = false;
+    for i in 0..SYMBOLIC_STRING_SCAN_LIMIT {
+        let addr = s.wrapping_add(i);
+        let byte = concrete_guest_byte(emu, addr);
+        let shadow = emu.state.get_shadow_memory(ram, addr);
+        if byte == 0 {
+            // If the terminator itself is symbolic the string may continue
+            // past this byte; stay concrete instead of guessing a length.
+            if shadow.is_some() {
+                return None;
+            }
+            break;
+        }
+        if shadow.is_some() {
+            any_symbolic = true;
+        }
+        bytes.push((byte, shadow));
+        if i + 1 == SYMBOLIC_STRING_SCAN_LIMIT {
+            return None;
+        }
+    }
+    if !any_symbolic {
+        return None;
+    }
+    let width = u32::from(emu.arch.pointer_size) * 8;
+    let mut alive = SymExpr::new_const(1, 1);
+    let mut length = SymExpr::new_const(0, width);
+    for (byte, shadow) in bytes {
+        let eb = shadow
+            .and_then(|node| emu.solver.nodes().get(&node).cloned())
+            .map(|expr| resize_symbolic_bv(expr, 8))
+            .unwrap_or_else(|| SymExpr::new_const(u64::from(byte), 8));
+        let nonzero = SymExpr::new_neq(eb, SymExpr::new_const(0, 8));
+        alive = SymExpr::new_and(alive, nonzero);
+        let one_if_alive = SymExpr::Ite {
+            cond: Box::new(alive.clone()),
+            t: Box::new(SymExpr::new_const(1, width)),
+            f: Box::new(SymExpr::new_const(0, width)),
+        };
+        length = SymExpr::new_add(length, one_if_alive);
+    }
+    Some(length)
+}
 
 pub struct Malloc;
 impl SimProcedure for Malloc {
@@ -51,7 +216,8 @@ impl SimProcedure for Strlen {
         let s = emu.read_arg(0).unwrap_or(0);
         let n = c_strlen(emu, s, 1 << 20);
         tracing::info!("SimProcedure: strlen(0x{:X}) -> {}", s, n);
-        emu.write_return_val(n)?;
+        let symbolic = symbolic_strlen(emu, s);
+        write_symbolic_or_concrete_return(emu, n, symbolic)?;
         Ok(HleResult::Continue)
     }
 }
@@ -63,7 +229,8 @@ impl SimProcedure for Strcmp {
         let b = emu.read_arg(1).unwrap_or(0);
         let r = c_strcmp(emu, a, b, None);
         tracing::info!("SimProcedure: strcmp(0x{:X}, 0x{:X}) -> {}", a, b, r);
-        emu.write_return_val(r as u64)?;
+        let symbolic = symbolic_compare(emu, a, b, None, true);
+        write_symbolic_or_concrete_return(emu, r as u64, symbolic)?;
         Ok(HleResult::Continue)
     }
 }
@@ -73,8 +240,8 @@ impl SimProcedure for Strncmp {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let a = emu.read_arg(0).unwrap_or(0);
         let b = emu.read_arg(1).unwrap_or(0);
-        let n = emu.read_arg(2).unwrap_or(0) as usize;
-        let r = c_strcmp(emu, a, b, Some(n));
+        let n = emu.read_arg(2).unwrap_or(0);
+        let r = c_strcmp(emu, a, b, Some(n as usize));
         tracing::info!(
             "SimProcedure: strncmp(0x{:X}, 0x{:X}, {}) -> {}",
             a,
@@ -82,7 +249,8 @@ impl SimProcedure for Strncmp {
             n,
             r
         );
-        emu.write_return_val(r as u64)?;
+        let symbolic = symbolic_compare(emu, a, b, Some(n), true);
+        write_symbolic_or_concrete_return(emu, r as u64, symbolic)?;
         Ok(HleResult::Continue)
     }
 }
@@ -104,7 +272,8 @@ impl SimProcedure for Memcmp {
         let n = emu.read_arg(2).unwrap_or(0);
         let r = c_memcmp(emu, a, b, n)?;
         tracing::info!("SimProcedure: memcmp(0x{:X}, 0x{:X}, {}) -> {}", a, b, n, r);
-        emu.write_return_val(r as u64)?;
+        let symbolic = symbolic_compare(emu, a, b, Some(n), false);
+        write_symbolic_or_concrete_return(emu, r as u64, symbolic)?;
         Ok(HleResult::Continue)
     }
 }
@@ -1459,7 +1628,7 @@ mod tests {
 
     fn tiny_emu() -> Emulator {
         let path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/linux_x64_hello_sys.elf");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux_x64_hello_sys.elf");
         let binary = LoadedBinary::from_file(&path).expect("fixture");
         let mut state = MachineState::new();
         let _ = crate::os::linux::loader::load_elf(&mut state, &binary);
@@ -1933,7 +2102,7 @@ mod tests {
 
     #[test]
     fn errno_cell_address_survives_runtime_state_restore() {
-        use crate::sym::state::GuestRuntimeState;
+        use crate::concolic::GuestRuntimeState;
         let mut emu = tiny_emu();
         let before = GuestRuntimeState::capture(&mut emu).unwrap();
         assert_eq!(before.errno_cell, None);
@@ -1997,7 +2166,7 @@ mod tests {
     }
 
     fn guard_emu() -> Emulator {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/linux_hle_guard.elf");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux_hle_guard.elf");
         let binary = LoadedBinary::from_file(&path).unwrap();
         let mut state = MachineState::new();
         let info = crate::os::linux::loader::load_elf(&mut state, &binary).unwrap();
@@ -2530,5 +2699,79 @@ mod tests {
         );
         assert!(emu.stdin_buffer.is_none());
         assert_eq!(emu.symbolic_stdin_bytes, 0);
+    }
+
+    #[test]
+    fn symbolic_strcmp_strlen_and_strcpy_carry_shadow_and_models() {
+        let mut emu = tiny_emu();
+        let base = text_region(&mut emu);
+        put(&mut emu, base, b"abc\0");
+        put(&mut emu, base + 0x20, b"axc\0");
+        emu.set_shadow_mode(ShadowMode::Symbolic);
+        assert_eq!(emu.symbolize_range(base, 3, "stdin"), 3);
+        let return_reg = emu.arch.cc.return_reg();
+        let (reg_space, reg_off, _) = emu.register_location(return_reg).unwrap();
+
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", base + 0x20).unwrap();
+        Strcmp.run(&mut emu).unwrap();
+        let ret_node = emu
+            .state
+            .get_shadow_memory(reg_space, reg_off)
+            .expect("strcmp return must be symbolic");
+        let ret_expr = emu.solver.nodes().get(&ret_node).unwrap().clone();
+        let width = u32::from(emu.arch.pointer_size) * 8;
+        emu.solver.clear_assertions();
+        emu.solver
+            .try_assert(SymExpr::new_eq(ret_expr, SymExpr::new_const(0, width)))
+            .unwrap();
+        assert!(matches!(
+            emu.solver.check_sat_with_oracle(None, &[]),
+            Ok(fission_solver::SatResult::Sat)
+        ));
+        let second_var = emu
+            .state
+            .get_shadow_memory(emu.state.ram_space(), base + 1)
+            .expect("second stdin byte");
+        assert_eq!(
+            emu.solver.get_value(second_var),
+            Some(u64::from(b'x')),
+            "equality forces the differing byte to 'x'"
+        );
+
+        // strlen over a two-byte symbolic string.
+        put(&mut emu, base + 0x40, b"AB\0");
+        assert_eq!(emu.symbolize_range(base + 0x40, 2, "stdin"), 2);
+        emu.write_register_u64("RDI", base + 0x40).unwrap();
+        Strlen.run(&mut emu).unwrap();
+        let len_node = emu
+            .state
+            .get_shadow_memory(reg_space, reg_off)
+            .expect("strlen return must be symbolic");
+        let len_expr = emu.solver.nodes().get(&len_node).unwrap().clone();
+        emu.solver.clear_assertions();
+        emu.solver
+            .try_assert(SymExpr::new_eq(len_expr, SymExpr::new_const(1, width)))
+            .unwrap();
+        assert!(matches!(
+            emu.solver.check_sat_with_oracle(None, &[]),
+            Ok(fission_solver::SatResult::Sat)
+        ));
+
+        // strcpy copies per-byte shadow with the data.
+        let dest = base + 0x80;
+        emu.write_register_u64("RDI", dest).unwrap();
+        emu.write_register_u64("RSI", base + 0x40).unwrap();
+        Strcpy.run(&mut emu).unwrap();
+        let ram = emu.state.ram_space();
+        assert_eq!(
+            emu.state.get_shadow_memory(ram, dest),
+            Some(
+                emu.state
+                    .get_shadow_memory(ram, base + 0x40)
+                    .expect("source shadow")
+            )
+        );
+        assert!(emu.state.get_shadow_memory(ram, dest).is_some());
     }
 }

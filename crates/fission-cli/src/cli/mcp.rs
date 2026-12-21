@@ -537,11 +537,17 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
             let explore = args.flag("sym_explore")?;
             let find = args.string("find")?;
             let avoid = args.strings("avoid")?;
+            let sym_argv = args.flag("sym_argv")?;
+            let sym_ranges = args.strings("sym_ranges")?;
             if !explore
-                && (find.is_some() || !avoid.is_empty() || args.integer("sym_max_steps")?.is_some())
+                && (find.is_some()
+                    || !avoid.is_empty()
+                    || args.integer("sym_max_steps")?.is_some()
+                    || sym_argv
+                    || !sym_ranges.is_empty())
             {
                 return Err(invalid(
-                    "`find`, `avoid` and `sym_max_steps` need `sym_explore`",
+                    "`find`, `avoid`, `sym_max_steps`, `sym_argv` and `sym_ranges` need `sym_explore`",
                 ));
             }
             if find.is_none() && !avoid.is_empty() {
@@ -553,6 +559,8 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
             push_string(&mut argv, &args, "find", "find")?;
             push_each(&mut argv, &args, "avoid", "avoid")?;
             push_integer(&mut argv, &args, "sym_max_steps", "sym-max-steps")?;
+            push_flag(&mut argv, &args, "sym_argv", "sym-argv")?;
+            push_each(&mut argv, &args, "sym_ranges", "sym-range")?;
             guest_argv = args
                 .strings("args")?
                 .into_iter()

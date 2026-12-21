@@ -298,6 +298,7 @@ mod tests {
             sla_uniqmask: 0,
             sla_alignment: 1,
             sla_context_flow_mask: Vec::new(),
+            sla_register_names: Vec::new(),
             userops: std::sync::Arc::new(BTreeMap::new()),
             fast_spaces: Default::default(),
         }

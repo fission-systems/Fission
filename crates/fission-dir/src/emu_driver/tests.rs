@@ -150,7 +150,7 @@ fn a_call_does_not_see_the_time_stamp_reads_of_the_call_before() {
 fn install_scratch_expands_or_rewrites_when_buffer_grows() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/win_x64_write.exe"
+        "/../fission-emulator/fixtures/win_x64_write.exe"
     );
     let mut harness = EmulatorHarness::build(std::path::Path::new(path), Some(1000))
         .expect("build harness from fixture");
@@ -288,7 +288,7 @@ fn read_pointer_needs_every_byte_and_respects_width() {
 fn repeated_call_stubbed_reuses_hot_block_cache() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/win_x64_write.exe"
+        "/../fission-emulator/fixtures/win_x64_write.exe"
     );
     let binary = fission_loader::loader::LoadedBinary::from_file(std::path::Path::new(path))
         .expect("load win_x64_write");
@@ -461,4 +461,53 @@ fn elf32_promoted_architectures_build_emulator_harness() {
         "{outcome:?}"
     );
     assert_eq!(harness.emu.read_register_u64("r5").unwrap(), 0x122d);
+}
+
+/// A call's delay-slot instruction runs before the stub reads arguments:
+/// clang puts argument setup in the MIPS `jal` delay slot (`li a0, 7`), and
+/// the stub at the call site would otherwise see the caller's old `a0`.
+#[test]
+fn stubbed_call_executes_its_delay_slot_before_reading_arguments() {
+    // 0x1000: jal 0x2000
+    // 0x1004: addiu a0, zero, 7   (delay slot)
+    // 0x1008: jr ra
+    // 0x100c: nop                 (delay slot)
+    let code: Vec<u8> = [0x0c00_0800u32, 0x2404_0007, 0x03e0_0008, 0]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    let binary = fission_loader::loader::LoadedBinaryBuilder::new(
+        "raw.bin".into(),
+        fission_loader::loader::DataBuffer::Heap(code.clone()),
+    )
+    .format("Raw Binary")
+    .is_64bit(false)
+    .image_base(0x1000)
+    .entry_point(0x1000)
+    .add_section(fission_loader::loader::SectionInfo {
+        name: ".text".into(),
+        virtual_address: 0x1000,
+        virtual_size: 0x1000,
+        file_offset: 0,
+        file_size: code.len() as u64,
+        is_executable: true,
+        is_readable: true,
+        is_writable: false,
+    })
+    .arch_spec("MIPS:LE:32:default")
+    .build()
+    .expect("build raw MIPS binary");
+    let flow = crate::call_sites(&binary, 0x1000).expect("decode MIPS call_sites");
+    assert_eq!(flow.delay_slots.get(&0x1000), Some(&(0x1004, 0x1008)));
+    let mut harness = EmulatorHarness::from_binary(binary, Some(256)).expect("harness");
+    let run = harness
+        .call_stubbed(0x1000, &[1], &flow, &|_| 0x2a)
+        .expect("call_stubbed");
+    assert_eq!(
+        run.calls.first().map(|call| call.args[0]),
+        Some(7),
+        "stub must observe a0 after the jal delay-slot addiu: {:?} (flow delay slots {:?})",
+        run.calls,
+        flow.delay_slots
+    );
 }

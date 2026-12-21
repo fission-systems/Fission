@@ -213,6 +213,447 @@ fn main() {
         black_box(verdict);
     });
 
+    // Thirty repeated checks of one nontrivial query: the incremental runner
+    // reuses the solver when the assertion list extends, so this tracks the
+    // cost of keeping lowered clauses warm across check-sat commands.
+    let mut incremental_script = String::from(
+        "(declare-const x (_ BitVec 16))(declare-const y (_ BitVec 16))
+         (assert (bvult x #x1000))
+         (assert (= (bvadd x y) #x1234))
+         (assert (distinct x y))\n",
+    );
+    for _ in 0..30 {
+        incremental_script.push_str("(check-sat)\n");
+    }
+    measure("smtlib_run_script_incremental_30_checks", 20, || {
+        let out = fission_solver::smtlib::run_script(black_box(&incremental_script))
+            .expect("the incremental script runs");
+        assert!(out.iter().all(|line| line == "sat"));
+        black_box(out.len());
+    });
+
+    // A raw word-level formula whose constant-condition ite has a large dead
+    // branch; word-level simplification should lower only the live branch.
+    let sx = SymExpr::new_var("sx", 8);
+    let sy = SymExpr::new_var("sy", 8);
+    let live = SymExpr::Eq(
+        Box::new(SymExpr::Add(
+            Box::new(sx.clone()),
+            Box::new(SymExpr::new_const(1, 8)),
+        )),
+        Box::new(SymExpr::new_const(3, 8)),
+    );
+    let mut dead = sy.clone();
+    for i in 0..32 {
+        dead = SymExpr::Xor(
+            Box::new(SymExpr::Add(
+                Box::new(dead),
+                Box::new(SymExpr::new_const(i, 8)),
+            )),
+            Box::new(sx.clone()),
+        );
+    }
+    let dead = SymExpr::Eq(Box::new(dead), Box::new(SymExpr::new_const(7, 8)));
+    let simplifiable = SymExpr::Ite {
+        cond: Box::new(SymExpr::Const { val: 1, size: 1 }),
+        t: Box::new(live),
+        f: Box::new(dead),
+    };
+    measure("solver_check_sat_simplifiable_8bit", 500, || {
+        let mut solver = Solver::new();
+        solver.assert(simplifiable.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+
+    // Re-lowering the same formula on one persistent backend hits the
+    // expression DAG's cached canonical aliases instead of re-running rules.
+    let mut cached_bv = fission_solver::theory::bitvector::BvTheorySolver::new();
+    let mut cached_sat = SatSolver::new();
+    let _ = cached_bv.lower_to_literal(black_box(&simplifiable), &mut cached_sat);
+    measure("bv_lower_cached_simplifiable_8bit", 5_000, || {
+        let lowered = cached_bv.lower_to_literal(black_box(&simplifiable), &mut cached_sat);
+        black_box(lowered);
+    });
+
+    // Known-bits A/B on a query whose Ite condition is impossible from the
+    // AND mask alone: with analysis the Ite selects the multiply arm before
+    // AIG lowering; without it the add arm and mux are built too.
+    let kbx = SymExpr::new_var("kbx", 8);
+    let kby = SymExpr::new_var("kby", 8);
+    let kb_ite = SymExpr::Ite {
+        cond: Box::new(SymExpr::Eq(
+            Box::new(SymExpr::And(
+                Box::new(kbx.clone()),
+                Box::new(SymExpr::new_const(0x0f, 8)),
+            )),
+            Box::new(SymExpr::new_const(0x80, 8)),
+        )),
+        t: Box::new(SymExpr::Add(Box::new(kbx.clone()), Box::new(kby.clone()))),
+        f: Box::new(SymExpr::Mul(Box::new(kbx.clone()), Box::new(kby.clone()))),
+    };
+    let kb_query = SymExpr::Eq(Box::new(kb_ite), Box::new(SymExpr::new_const(42, 8)));
+    measure("known_bits_on_solver_8bit", 100, || {
+        let mut solver = Solver::new();
+        solver.assert(kb_query.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+    measure("known_bits_off_solver_8bit", 100, || {
+        let mut solver = Solver::with_known_bits_enabled(false);
+        solver.assert(kb_query.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+
+    // Range A/B: Neq is provably true only from the wrapped range of
+    // (or(x, 250) + 5), so the Ite collapses to the multiply arm when range
+    // analysis is enabled.
+    let rgx = SymExpr::new_var("rgx", 8);
+    let rgy = SymExpr::new_var("rgy", 8);
+    let range_condition = SymExpr::Neq(
+        Box::new(SymExpr::Add(
+            Box::new(SymExpr::Or(
+                Box::new(rgx.clone()),
+                Box::new(SymExpr::new_const(250, 8)),
+            )),
+            Box::new(SymExpr::new_const(5, 8)),
+        )),
+        Box::new(SymExpr::new_const(5, 8)),
+    );
+    let range_query = SymExpr::Eq(
+        Box::new(SymExpr::Ite {
+            cond: Box::new(range_condition),
+            t: Box::new(SymExpr::Mul(Box::new(rgx.clone()), Box::new(rgy.clone()))),
+            f: Box::new(SymExpr::Add(Box::new(rgx), Box::new(rgy))),
+        }),
+        Box::new(SymExpr::new_const(42, 8)),
+    );
+    measure("range_on_solver_8bit", 100, || {
+        let mut solver = Solver::with_abstract_analysis(true, true);
+        solver.assert(range_query.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+    measure("range_off_solver_8bit", 100, || {
+        let mut solver = Solver::with_abstract_analysis(true, false);
+        solver.assert(range_query.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+
+    // Adaptive lowering A/B: multiply by 255 modulo 2^16. The affine pilot
+    // still scales by 255 with eight shift-add partials when adaptive lowering
+    // is off; adaptive lowering strength-reduces it to one subtracter.
+    let adx = SymExpr::new_var("adx", 16);
+    let ady = SymExpr::new_var("ady", 16);
+    let ad_lower_query = SymExpr::Eq(
+        Box::new(SymExpr::Mul(
+            Box::new(adx.clone()),
+            Box::new(SymExpr::new_const(255, 16)),
+        )),
+        Box::new(ady),
+    );
+    let ad_solver_query = SymExpr::Eq(
+        Box::new(SymExpr::Mul(
+            Box::new(adx),
+            Box::new(SymExpr::new_const(255, 16)),
+        )),
+        Box::new(SymExpr::new_const(42, 16)),
+    );
+    measure("adaptive_lowering_on_16bit", 200, || {
+        let mut aig = AigManager::new();
+        let bits = aig.lower_expr(&ad_lower_query);
+        assert_eq!(bits.len(), 1);
+        black_box((
+            bits,
+            aig.node_count(),
+            aig.lowering_stats().adaptive_lowering_hits,
+        ));
+    });
+    measure("adaptive_lowering_off_16bit", 200, || {
+        let mut aig = AigManager::new();
+        assert!(aig.set_adaptive_lowering_enabled(false));
+        let bits = aig.lower_expr(&ad_lower_query);
+        assert_eq!(bits.len(), 1);
+        black_box((
+            bits,
+            aig.node_count(),
+            aig.lowering_stats().adaptive_lowering_hits,
+        ));
+    });
+    measure_alloc("adaptive_lowering_on_alloc", 200, || {
+        let mut aig = AigManager::new();
+        let bits = aig.lower_expr(&ad_lower_query);
+        black_box((bits, aig.node_count()));
+    });
+    measure_alloc("adaptive_lowering_off_alloc", 200, || {
+        let mut aig = AigManager::new();
+        assert!(aig.set_adaptive_lowering_enabled(false));
+        let bits = aig.lower_expr(&ad_lower_query);
+        black_box((bits, aig.node_count()));
+    });
+    measure("adaptive_solver_on_16bit", 100, || {
+        let mut solver = Solver::new();
+        solver.assert(ad_solver_query.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+    measure("adaptive_solver_off_16bit", 100, || {
+        let mut solver = Solver::with_adaptive_lowering_enabled(false);
+        solver.assert(ad_solver_query.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+
+    // Adaptive P1: constant-divisor division lowers the restoring divider to
+    // the divisor's effective remainder width; demand-driven lowering builds
+    // only the extracted low byte of an addition.
+    let ddx = SymExpr::new_var("ddx", 16);
+    let ddy = SymExpr::new_var("ddy", 16);
+    let division_lower_query = SymExpr::Eq(
+        Box::new(SymExpr::Udiv(
+            Box::new(ddx.clone()),
+            Box::new(SymExpr::new_const(10, 16)),
+        )),
+        Box::new(ddy),
+    );
+    let division_solver_query = SymExpr::Eq(
+        Box::new(SymExpr::Udiv(
+            Box::new(ddx),
+            Box::new(SymExpr::new_const(10, 16)),
+        )),
+        Box::new(SymExpr::new_const(42, 16)),
+    );
+    let dmx = SymExpr::new_var("dmx", 16);
+    let dmy = SymExpr::new_var("dmy", 16);
+    let demand_query = SymExpr::Eq(
+        Box::new(SymExpr::Extract {
+            expr: Box::new(SymExpr::Add(Box::new(dmx), Box::new(dmy))),
+            lsb: 0,
+            size: 8,
+        }),
+        Box::new(SymExpr::new_const(42, 8)),
+    );
+    let rmx = SymExpr::new_var("rmx", 32);
+    let rmy = SymExpr::new_var("rmy", 32);
+    let range_mul_query = SymExpr::Mul(
+        Box::new(SymExpr::And(
+            Box::new(rmx),
+            Box::new(SymExpr::new_const(0xff, 32)),
+        )),
+        Box::new(SymExpr::And(
+            Box::new(rmy),
+            Box::new(SymExpr::new_const(0xff, 32)),
+        )),
+    );
+    measure("p1_range_mul_on_32bit", 100, || {
+        let mut aig = AigManager::new();
+        let bits = aig.lower_expr(&range_mul_query);
+        assert_eq!(bits.len(), 32);
+        black_box((
+            bits,
+            aig.node_count(),
+            aig.lowering_stats().skipped_partial_products,
+        ));
+    });
+    measure("p1_range_mul_off_32bit", 100, || {
+        let mut aig = AigManager::new();
+        assert!(aig.set_adaptive_lowering_enabled(false));
+        let bits = aig.lower_expr(&range_mul_query);
+        assert_eq!(bits.len(), 32);
+        black_box((bits, aig.node_count()));
+    });
+    measure("p1_division_on_16bit", 100, || {
+        let mut aig = AigManager::new();
+        let bits = aig.lower_expr(&division_lower_query);
+        assert_eq!(bits.len(), 1);
+        black_box((
+            bits,
+            aig.node_count(),
+            aig.lowering_stats().constant_divisions,
+        ));
+    });
+    measure("p1_division_off_16bit", 100, || {
+        let mut aig = AigManager::new();
+        assert!(aig.set_adaptive_lowering_enabled(false));
+        let bits = aig.lower_expr(&division_lower_query);
+        assert_eq!(bits.len(), 1);
+        black_box((
+            bits,
+            aig.node_count(),
+            aig.lowering_stats().constant_divisions,
+        ));
+    });
+    measure_alloc("p1_division_on_alloc", 100, || {
+        let mut aig = AigManager::new();
+        let bits = aig.lower_expr(&division_lower_query);
+        black_box((bits, aig.node_count()));
+    });
+    measure_alloc("p1_division_off_alloc", 100, || {
+        let mut aig = AigManager::new();
+        assert!(aig.set_adaptive_lowering_enabled(false));
+        let bits = aig.lower_expr(&division_lower_query);
+        black_box((bits, aig.node_count()));
+    });
+    measure("p1_division_solver_on_16bit", 50, || {
+        let mut solver = Solver::new();
+        solver.assert(division_solver_query.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+    measure("p1_division_solver_off_16bit", 50, || {
+        let mut solver = Solver::with_adaptive_lowering_enabled(false);
+        solver.assert(division_solver_query.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+    measure("p1_demand_on_16bit", 200, || {
+        let mut aig = AigManager::new();
+        let bits = aig.lower_expr(&demand_query);
+        assert_eq!(bits.len(), 1);
+        black_box((
+            bits,
+            aig.node_count(),
+            aig.lowering_stats().partial_lowerings,
+        ));
+    });
+    measure("p1_demand_off_16bit", 200, || {
+        let mut aig = AigManager::new();
+        assert!(aig.set_adaptive_lowering_enabled(false));
+        let bits = aig.lower_expr(&demand_query);
+        assert_eq!(bits.len(), 1);
+        black_box((bits, aig.node_count()));
+    });
+    measure_alloc("p1_demand_on_alloc", 200, || {
+        let mut aig = AigManager::new();
+        let bits = aig.lower_expr(&demand_query);
+        black_box((bits, aig.node_count()));
+    });
+    measure_alloc("p1_demand_off_alloc", 200, || {
+        let mut aig = AigManager::new();
+        assert!(aig.set_adaptive_lowering_enabled(false));
+        let bits = aig.lower_expr(&demand_query);
+        black_box((bits, aig.node_count()));
+    });
+    measure("p1_demand_solver_on_16bit", 100, || {
+        let mut solver = Solver::new();
+        solver.assert(demand_query.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+    measure("p1_demand_solver_off_16bit", 100, || {
+        let mut solver = Solver::with_adaptive_lowering_enabled(false);
+        solver.assert(demand_query.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+
+    // Word-level equation solving: normalize/solve modular linear equations
+    // before bit-blasting (odd inverse, gcd low-bit solution, multi-variable
+    // elimination) instead of lowering the multiplication/subtraction circuit.
+    let eqx = SymExpr::new_var("eqx", 32);
+    let eqy = SymExpr::new_var("eqy", 32);
+    let eq_odd = SymExpr::Eq(
+        Box::new(SymExpr::Mul(
+            Box::new(SymExpr::new_const(3, 32)),
+            Box::new(eqx.clone()),
+        )),
+        Box::new(SymExpr::new_const(15, 32)),
+    );
+    let eq_even = SymExpr::Eq(
+        Box::new(SymExpr::Mul(
+            Box::new(SymExpr::new_const(2, 32)),
+            Box::new(eqx.clone()),
+        )),
+        Box::new(SymExpr::new_const(6, 32)),
+    );
+    let eq_system = [
+        SymExpr::Eq(
+            Box::new(SymExpr::Add(Box::new(eqx.clone()), Box::new(eqy.clone()))),
+            Box::new(SymExpr::new_const(7, 32)),
+        ),
+        SymExpr::Eq(
+            Box::new(SymExpr::Add(
+                Box::new(SymExpr::Mul(
+                    Box::new(SymExpr::new_const(2, 32)),
+                    Box::new(eqx),
+                )),
+                Box::new(eqy),
+            )),
+            Box::new(SymExpr::new_const(9, 32)),
+        ),
+    ];
+    measure("equation_odd_on_solver_32bit", 100, || {
+        let mut solver = Solver::new();
+        solver.assert(eq_odd.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((
+            verdict,
+            solver.bv_theory().aig.node_count(),
+            solver.equation_stats().equations_normalized,
+        ));
+    });
+    measure("equation_odd_off_solver_32bit", 100, || {
+        let mut solver = Solver::with_equation_solving_enabled(false);
+        solver.assert(eq_odd.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+    measure("equation_even_on_solver_32bit", 100, || {
+        let mut solver = Solver::new();
+        solver.assert(eq_even.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((
+            verdict,
+            solver.bv_theory().aig.node_count(),
+            solver.equation_stats().equations_normalized,
+        ));
+    });
+    measure("equation_even_off_solver_32bit", 100, || {
+        let mut solver = Solver::with_equation_solving_enabled(false);
+        solver.assert(eq_even.clone());
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+    measure("equation_system_on_solver_32bit", 100, || {
+        let mut solver = Solver::new();
+        for assertion in &eq_system {
+            solver.assert(assertion.clone());
+        }
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((
+            verdict,
+            solver.bv_theory().aig.node_count(),
+            solver.equation_stats().solved_variables,
+        ));
+    });
+    measure("equation_system_off_solver_32bit", 100, || {
+        let mut solver = Solver::with_equation_solving_enabled(false);
+        for assertion in &eq_system {
+            solver.assert(assertion.clone());
+        }
+        let verdict = solver.check_sat().expect("query solves");
+        assert_eq!(verdict, SatResult::Sat);
+        black_box((verdict, solver.bv_theory().aig.node_count()));
+    });
+
     // A tiny direct CDCL problem: 8 variables, a satisfiable chain of binary
     // clauses plus a 3-clause contradiction only when the last unit is added.
     let clauses: Vec<Vec<Lit>> = vec![

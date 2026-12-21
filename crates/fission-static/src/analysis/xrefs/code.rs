@@ -5,6 +5,7 @@ use fission_sleigh::runtime::{
     DecodedFlowKind, DecodedInstruction, DecodedReferenceKind, InstructionReuse,
     PackedContextOverride, RuntimeSleighFrontend,
 };
+use rustc_hash::FxHashSet;
 
 /// What the executable-section scan covered.
 #[derive(Debug, Default)]
@@ -39,7 +40,7 @@ pub(in crate::analysis) fn visit_code_flow_xrefs_reusing(
     mut visit: impl FnMut(Xref),
 ) {
     scan_executable_code_reusing(binary, frontend, reuse, |instruction| {
-        visit_instruction_xrefs(&instruction, None, &mut visit);
+        visit_instruction_xrefs(&instruction, None, None, &mut visit);
     });
 }
 
@@ -137,14 +138,44 @@ fn decode_code(
     sweep.instructions.into_iter().for_each(visit);
 }
 
+/// A `call` whose destination is the next instruction.
+///
+/// The x86 spec lifts `call +0` as a branch so the get-PC idiom
+/// (`call .+5; pop reg`) is not read as a call. That is right for the idiom and
+/// wrong when the next instruction is the entry of a real function (a call
+/// to a cold or noreturn callee laid out right behind its caller): the flow is
+/// then a call. A known function entry at the fall-through address is the
+/// evidence that tells the two apart; without `entries` the lifted flow stands.
+fn is_call_to_function_behind(
+    instruction: &DecodedInstruction,
+    entries: Option<&FxHashSet<u64>>,
+) -> bool {
+    instruction.flow_kind == DecodedFlowKind::Jump
+        && instruction.mnemonic.eq_ignore_ascii_case("call")
+        && instruction.address.checked_add(instruction.length as u64) == instruction.direct_target
+        && instruction
+            .direct_target
+            .is_some_and(|t| entries.is_some_and(|e| e.contains(&t)))
+}
+
 pub(super) fn visit_instruction_xrefs(
     instruction: &DecodedInstruction,
     mapped: Option<&[(u64, u64)]>,
+    entries: Option<&FxHashSet<u64>>,
     mut visit: impl FnMut(Xref),
 ) {
+    let call_behind = is_call_to_function_behind(instruction, entries);
+    let flow_kind = if call_behind {
+        DecodedFlowKind::Call
+    } else {
+        instruction.flow_kind
+    };
     let mut emitted_direct_target = false;
     for reference in &instruction.references {
-        let xref_type = xref_type_from_sleigh_kind(reference.kind);
+        let mut xref_type = xref_type_from_sleigh_kind(reference.kind);
+        if call_behind && xref_type == XrefType::Jump {
+            xref_type = XrefType::Call;
+        }
         let is_flow = matches!(xref_type, XrefType::Call | XrefType::Jump);
         // Keep data references into any mapped section, including .rodata and .data.
         if !is_flow
@@ -163,14 +194,14 @@ pub(super) fn visit_instruction_xrefs(
             xref_type,
             operand_index: usize_to_operand_index(reference.operand_index),
             sleigh_kind: Some(reference.kind),
-            flow_kind: is_flow.then_some(instruction.flow_kind),
+            flow_kind: is_flow.then_some(flow_kind),
         });
     }
 
     if let Some(target) = instruction.direct_target
         && !emitted_direct_target
     {
-        let xref_type = match instruction.flow_kind {
+        let xref_type = match flow_kind {
             DecodedFlowKind::Call => XrefType::Call,
             DecodedFlowKind::Jump | DecodedFlowKind::ConditionalJump => XrefType::Jump,
             _ => return,
@@ -181,7 +212,7 @@ pub(super) fn visit_instruction_xrefs(
             xref_type,
             operand_index: OPERAND_INDEX_MNEMONIC,
             sleigh_kind: None,
-            flow_kind: Some(instruction.flow_kind),
+            flow_kind: Some(flow_kind),
         });
     }
 }
@@ -200,4 +231,60 @@ fn xref_type_from_sleigh_kind(kind: DecodedReferenceKind) -> XrefType {
 #[inline]
 fn usize_to_operand_index(op: usize) -> i32 {
     i32::try_from(op).unwrap_or(i32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call_to_next(mnemonic: &str, flow: DecodedFlowKind) -> DecodedInstruction {
+        DecodedInstruction {
+            address: 0x1180,
+            bytes: vec![0xe8, 0, 0, 0, 0],
+            length: 5,
+            mnemonic: mnemonic.to_string(),
+            operands_text: "0x1185".to_string(),
+            flow_kind: flow,
+            direct_target: Some(0x1185),
+            references: vec![sleigh_ref(0x1185)],
+            pending_context_commits: Vec::new(),
+            deferred_call_prefix: false,
+        }
+    }
+
+    fn sleigh_ref(target: u64) -> fission_sleigh::runtime::DecodedReference {
+        fission_sleigh::runtime::DecodedReference {
+            target,
+            kind: DecodedReferenceKind::BranchTarget,
+            operand_index: 0,
+        }
+    }
+
+    fn collect(i: &DecodedInstruction, entries: Option<&FxHashSet<u64>>) -> Vec<Xref> {
+        let mut out = Vec::new();
+        visit_instruction_xrefs(i, None, entries, |x| out.push(x));
+        out
+    }
+
+    #[test]
+    fn call_to_next_instruction_is_a_call_when_a_function_starts_there() {
+        let entries: FxHashSet<u64> = [0x1185].into_iter().collect();
+        let xs = collect(&call_to_next("CALL", DecodedFlowKind::Jump), Some(&entries));
+        assert_eq!(xs.len(), 1);
+        assert_eq!(xs[0].xref_type, XrefType::Call);
+        assert_eq!(xs[0].flow_kind, Some(DecodedFlowKind::Call));
+    }
+
+    #[test]
+    fn call_to_next_instruction_stays_a_jump_for_the_get_pc_idiom() {
+        let entries: FxHashSet<u64> = [0x2000].into_iter().collect();
+        for e in [Some(&entries), None] {
+            let xs = collect(&call_to_next("CALL", DecodedFlowKind::Jump), e);
+            assert_eq!(xs[0].xref_type, XrefType::Jump);
+        }
+        // A plain jump to the next function is not a call.
+        let entries: FxHashSet<u64> = [0x1185].into_iter().collect();
+        let xs = collect(&call_to_next("JMP", DecodedFlowKind::Jump), Some(&entries));
+        assert_eq!(xs[0].xref_type, XrefType::Jump);
+    }
 }

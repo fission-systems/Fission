@@ -74,6 +74,19 @@ pub struct Evaluator<'a> {
     /// there, a taint set id was read as a solver node: a store through a
     /// tainted pointer panicked looking it up.
     pub track_shadow: bool,
+    /// The program's constant pool, which `CPOOLREF` is answered from
+    /// (ADR 0030). `None` for a caller with no program: every `CPOOLREF` is
+    /// then unresolved.
+    pub cpool: Option<CpoolContext<'a>>,
+}
+
+/// What `CPOOLREF` needs of the loaded program: the SLEIGH language (whose
+/// tag numbers the op uses) and the loader's pool records.
+#[derive(Debug, Clone, Copy)]
+pub struct CpoolContext<'a> {
+    pub language_id: &'a str,
+    /// In `LoadedBinary::pool_records` order (sorted by `(space, token)`).
+    pub records: &'a [fission_loader::loader::PoolRecord],
 }
 
 impl<'a> Evaluator<'a> {
@@ -89,6 +102,7 @@ impl<'a> Evaluator<'a> {
             trunc_overflow: crate::arch::TruncOverflow::default(),
             float_arithmetic: crate::arch::FloatArithmetic::default(),
             track_shadow: true,
+            cpool: None,
         }
     }
 
@@ -118,6 +132,11 @@ impl<'a> Evaluator<'a> {
 
     pub fn with_float_arithmetic(mut self, arithmetic: crate::arch::FloatArithmetic) -> Self {
         self.float_arithmetic = arithmetic;
+        self
+    }
+
+    pub fn with_cpool(mut self, cpool: Option<CpoolContext<'a>>) -> Self {
+        self.cpool = cpool;
         self
     }
 
@@ -1273,14 +1292,23 @@ impl<'a> Evaluator<'a> {
                 }
             }
             PcodeOpcode::CPoolRef => {
-                // Constant pool reference — return 0 (stub; real JVM analysis
-                // unsupported). A stub is not semantics: count it, so a run
-                // that went through one says so.
-                tracing::warn!("CPOOLREF not supported; returning 0");
-                self.unimplemented = Some(op.opcode);
-                if let Some(out) = &op.output {
-                    let out = out.clone();
-                    self.write_varnode_u64(&out, 0)?;
+                // `out = cpool(ref, token, TAG)` (ADR 0030). With a constant
+                // `ref` the answer is the declared pool entry, returned as its
+                // opaque nonzero handle (never an address, never a fabricated
+                // `0`). With a runtime `ref` the value depends on the run, and
+                // an entry the pool does not hold has no value; both are left
+                // unwritten and counted, so a run that went through one says
+                // so rather than carrying a made-up number.
+                let handle = self.cpool_handle(op)?;
+                match (handle, op.output.as_ref()) {
+                    (Some(handle), Some(out)) if handle <= size_mask_u64(out.size) => {
+                        let out = out.clone();
+                        self.write_varnode_u64(&out, handle)?;
+                    }
+                    _ => {
+                        tracing::debug!("CPOOLREF left unresolved");
+                        self.unimplemented = Some(op.opcode);
+                    }
                 }
             }
             PcodeOpcode::New => {
@@ -1323,6 +1351,29 @@ impl<'a> Evaluator<'a> {
             }
         }
         Ok(StepResult::Next)
+    }
+
+    /// The handle `op` (a `CPOOLREF`) resolves to, or `None` when the pool
+    /// does not answer it.
+    fn cpool_handle(&mut self, op: &PcodeOp) -> Result<Option<u64>> {
+        use fission_loader::loader::cpool::{CpoolOutcome, resolve_cpool};
+        let Some(ctx) = self.cpool else {
+            return Ok(None);
+        };
+        let [reference, token, tag] = op.inputs.as_slice() else {
+            return Ok(None);
+        };
+        let (reference, token, tag) = (
+            self.read_varnode_u64(reference)?,
+            self.read_varnode_u64(token)?,
+            self.read_varnode_u64(tag)?,
+        );
+        Ok(
+            match resolve_cpool(ctx.language_id, ctx.records, reference, token, tag) {
+                CpoolOutcome::Entry { handle, .. } => Some(handle),
+                CpoolOutcome::RuntimeDependent { .. } | CpoolOutcome::Unresolved(_) => None,
+            },
+        )
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -1461,11 +1512,28 @@ impl<'a> Evaluator<'a> {
                     let src = Format::from_size(in_size).expect("validated FP source format");
                     softfloat::convert_with_context(src, fmt, a, &mut ctx)
                 }
-                FloatUnOp::Int2Float => softfloat::int_to_float_with_context(
-                    fmt,
-                    sign_extend(a as u64, in_size),
-                    &mut ctx,
-                ),
+                FloatUnOp::Int2Float => {
+                    if in_size <= 8 {
+                        softfloat::int_to_float_with_context(
+                            fmt,
+                            sign_extend(a as u64, in_size),
+                            &mut ctx,
+                        )
+                    } else {
+                        // Ghidra spells unsigned 64-bit -> float as
+                        // `zext:9` followed by `int2float`; keep the value's
+                        // full 72+ bit signed width instead of truncating to
+                        // the low 64 bits (AArch64 UCVTF Xd, #1799).
+                        let bits = (in_size as u32).saturating_mul(8).min(128);
+                        let value = if bits >= 128 {
+                            a as i128
+                        } else {
+                            let shift = 128 - bits;
+                            ((a << shift) as i128) >> shift
+                        };
+                        softfloat::int128_to_float_with_context(fmt, value, &mut ctx)
+                    }
+                }
                 _ => anyhow::bail!("unsupported FP environment unary operation {fop:?}"),
             };
             if env.registers == FpRegisters::X87Store {

@@ -7,7 +7,7 @@ use std::process::Command;
 fn fixture() -> PathBuf {
     PathBuf::from(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/x64_static_printf_malloc.elf"
+        "/../fission-emulator/fixtures/x64_static_printf_malloc.elf"
     ))
 }
 

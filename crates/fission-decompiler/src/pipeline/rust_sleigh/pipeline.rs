@@ -186,6 +186,9 @@ pub fn decompile_with_rust_sleigh_with_facts(
             ))
         });
     check_pipeline_cancellation("before_setup", stage_timeout)?;
+    if let Some(refusal) = crate::rust_sleigh::language_support::refusal_for(binary) {
+        return Err(refusal);
+    }
 
     let entry_address = binary
         .function_at(address)

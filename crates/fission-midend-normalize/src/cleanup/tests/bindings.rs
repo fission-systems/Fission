@@ -28,6 +28,7 @@ fn constant_ptr_recovery_recovers_symbolic_addresses() {
         name: "test_constant_ptr".to_string(),
         int_param_offsets: Vec::new(),
         float_param_offsets: Vec::new(),
+        float_param_regs: Vec::new(),
         float_shares_int_slots: false,
         body: vec![
             // Exact match
@@ -115,6 +116,50 @@ fn rescue_undeclared_bindings_declares_stack_local_names() {
         "local_0 must be declared: {:?}",
         func.locals
     );
+}
+
+/// Slot surfacing moves `*(fs_offset + 40)` out of the body into the
+/// initializer of `slot_28`, so the body names `fs_offset` no more. A name
+/// only an initializer uses is still used: left undeclared, the tree reads a
+/// variable nothing defines (`hir: interp: read of undeclared variable`).
+#[test]
+fn rescue_undeclared_bindings_declares_a_thread_pointer_only_an_initializer_reads() {
+    let ulong = || NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let slot = PreHirBinding {
+        name: "slot_28".to_string(),
+        ty: NirType::Ptr(Box::new(ulong())),
+        surface_type_name: None,
+        origin: None,
+        initializer: Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: Box::new(PreHirExpr::Var("fs_offset".to_string())),
+            rhs: Box::new(PreHirExpr::Const(40, ulong())),
+            ty: ulong(),
+        }),
+    };
+    let mut func = PreHirFunction {
+        name: "f".to_string(),
+        is_64bit: true,
+        locals: vec![slot],
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::Var("slot_28".to_string())),
+                ty: ulong(),
+            }),
+            Default::default(),
+        )],
+        ..Default::default()
+    };
+    assert!(rescue_undeclared_bindings(&mut func));
+    let declared = func
+        .locals
+        .iter()
+        .find(|binding| binding.name == "fs_offset")
+        .unwrap_or_else(|| panic!("fs_offset must be declared: {:?}", func.locals));
+    assert_eq!(declared.ty, ulong(), "an address is pointer-sized");
 }
 
 /// `rl_point` is a global and `rbx` a register. The register test admits

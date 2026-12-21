@@ -48,6 +48,17 @@ pub struct FunctionsResponse {
     pub analyzing: bool,
 }
 
+/// How a [`CallGraphEdge`] transfers control.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallGraphEdgeKind {
+    /// A call instruction.
+    #[default]
+    Call,
+    /// An unconditional jump to the entry of another function.
+    TailCall,
+}
+
 /// An edge in the call graph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallGraphEdge {
@@ -61,6 +72,9 @@ pub struct CallGraphEdge {
     /// Whether the call is indirect.
     #[serde(default)]
     pub is_indirect: bool,
+    /// Call or tail call; absent in older payloads, which only had calls.
+    #[serde(default)]
+    pub kind: CallGraphEdgeKind,
 }
 
 /// A function in the call graph.
@@ -270,6 +284,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn edge_kind_defaults_to_call_and_serializes_snake_case() {
+        let old: CallGraphEdge =
+            serde_json::from_str(r#"{"caller_addr":1,"callee_addr":2}"#).unwrap();
+        assert_eq!(old.kind, CallGraphEdgeKind::Call);
+        let tail = CallGraphEdge {
+            kind: CallGraphEdgeKind::TailCall,
+            ..old
+        };
+        let json = serde_json::to_value(&tail).unwrap();
+        assert_eq!(json["kind"], "tail_call");
+    }
+
+    #[test]
     fn callgraph_contract_includes_edges_and_roundtrips() {
         let resp = CallGraphResponse {
             nodes: vec![
@@ -291,6 +318,7 @@ mod tests {
                 callee_addr: 0x2000,
                 call_site: 0x1020,
                 is_indirect: false,
+                kind: Default::default(),
             }],
             total_call_sites: 1,
         };

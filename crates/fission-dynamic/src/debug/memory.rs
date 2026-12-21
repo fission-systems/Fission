@@ -2242,7 +2242,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "interactive_runtime"))]
     #[test]
     fn native_self_process_read_and_sparse_capture_distinguish_zeros_holes_and_denied_pages() {
         unsafe extern "C" {

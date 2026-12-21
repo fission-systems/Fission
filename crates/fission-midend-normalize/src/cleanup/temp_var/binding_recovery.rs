@@ -26,6 +26,12 @@ fn is_rescue_candidate_name(name: &str) -> bool {
         // names in the body without a binding; keep declaration closure
         // aligned with the same stable hardware-name grammar.
         true
+    } else if matches!(name, "fs_offset" | "gs_offset") {
+        // The thread-pointer segment base, which the body reads as a plain
+        // variable (`*(fs_offset + 40)`, the stack canary). It is not a
+        // register the `r`/`e` test below admits, so a body that reads it only
+        // through a surfaced slot alias used a name nothing declared.
+        true
     } else if name.starts_with('r') || name.starts_with('e') {
         name != "reg" && name != "rsp" && name != "rbp" && name != "esp" && name != "ebp"
     } else {
@@ -72,6 +78,14 @@ pub fn rescue_undeclared_bindings(func: &mut PreHirFunction) -> bool {
     // Collect every variable name that appears anywhere in the body.
     let mut body_names: HashSet<String> = HashSet::default();
     collect_all_body_names_stmts(&func.body, &mut body_names);
+    // A local's initializer is code too: slot surfacing moves the body's
+    // `*(fs_offset + 40)` into `slot_28 = fs_offset + 40`, after which the
+    // body no longer names `fs_offset` at all.
+    for binding in func.locals.iter().chain(func.params.iter()) {
+        if let Some(initializer) = &binding.initializer {
+            collect_all_body_names_expr(initializer, &mut body_names);
+        }
+    }
 
     // Find undeclared names and try to infer their type from the first
     // assignment RHS in the body. Sort before appending so rescuing multiple
@@ -109,6 +123,12 @@ pub fn rescue_undeclared_bindings(func: &mut PreHirFunction) -> bool {
             "cf" | "pf" | "af" | "zf" | "sf" | "of" | "df" | "if_"
         ) {
             NirType::Bool
+        } else if matches!(name.as_str(), "fs_offset" | "gs_offset") {
+            // An address: as wide as a pointer, whatever the body does with it.
+            NirType::Int {
+                bits: if func.is_64bit { 64 } else { 32 },
+                signed: false,
+            }
         } else {
             infer_type_from_first_assign(&func.body, &name)
         };

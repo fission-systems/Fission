@@ -94,3 +94,7 @@ Reject a proposed fix if it:
 - increases owner-to-owner dependency debt without justification,
 - claims success from one targeted test only,
 - copies reference implementation code instead of cleanroom reasoning.
+
+## Bug Reports
+
+If Fission itself misbehaves (crash, failed decode/lift, wrong output), report it like a game bug report and open a PR (or issue) with the exact command, input/arch, and expected vs actual result: <https://github.com/fission-systems/Fission/pulls>.

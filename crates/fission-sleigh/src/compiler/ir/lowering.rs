@@ -106,6 +106,7 @@ pub fn compile_frontend(
         sla_uniqmask: 0,
         sla_alignment: 1,
         sla_context_flow_mask: Vec::new(),
+        sla_register_names: Vec::new(),
         userops: std::sync::Arc::new(BTreeMap::new()),
         fast_spaces: Default::default(),
     })
@@ -222,6 +223,34 @@ pub fn default_context_from_sla_and_pspec(
     infer_default_context_from_pspec(entry_spec, processor_spec, &field_info)
 }
 
+/// Default context of one language variant, from its own `.pspec`, resolved
+/// against a built frontend's context fields.
+///
+/// Several `.ldefs` languages share one `.slaspec` and differ only in their
+/// processor spec (x86 32-bit, 16-bit protected and Real Mode are one
+/// `x86.sla`), so the entry's frontend carries a single default context. A
+/// variant whose `.pspec` is not the entry's gets its own, from this.
+pub fn default_context_from_layout_and_pspec(
+    entry_spec: &Path,
+    processor_spec: &Path,
+    context_fields: &[CompiledContextField],
+) -> Result<PackedContextOverride> {
+    let field_info: BTreeMap<String, FieldBitRange> = context_fields
+        .iter()
+        .map(|field| {
+            (
+                field.name.clone(),
+                FieldBitRange {
+                    bit_offset: field.bit_offset,
+                    bit_width: field.bit_width,
+                    kind: FieldKind::Context,
+                },
+            )
+        })
+        .collect();
+    infer_default_context_from_pspec(entry_spec, Some(processor_spec), &field_info)
+}
+
 pub fn build_frontend_from_sla_native_model(
     compiled: &mut CompiledFrontend,
     library: &CompiledSlaTemplateLibrary,
@@ -258,6 +287,26 @@ pub fn build_frontend_from_sla_native_model(
         .zip(noflow_override.mask().words().iter())
         .map(|(&f, &nf)| f & !nf)
         .collect();
+    compiled.sla_register_names = {
+        let mut names: Vec<(u64, u64, u32, std::sync::Arc<str>)> = library
+            .register_map
+            .iter()
+            .filter(|(_, varnode)| varnode.space.index == library.register_space_index)
+            .map(|(name, varnode)| {
+                (
+                    varnode.space.index,
+                    varnode.offset,
+                    varnode.size,
+                    std::sync::Arc::from(name.as_str()),
+                )
+            })
+            .collect();
+        names.sort();
+        names.dedup_by(|later, earlier| {
+            (later.0, later.1, later.2) == (earlier.0, earlier.1, earlier.2)
+        });
+        names
+    };
     compiled.userops = std::sync::Arc::new(library.userops.clone());
     // Once a packaged .sla library is available, runtime execution must be
     // driven by that constructor identity domain only.
@@ -347,23 +396,48 @@ fn executable_constructor_from_sla_template(
     display_template.constructor_hash = signature_hash;
 
     let mut decode_steps = Vec::new();
-    let template_has_own_pcode = sla_template
-        .constructor_template
-        .ops
+    let main_ops = &sla_template.constructor_template.ops;
+    let has_non_build_pcode = main_ops
         .iter()
-        .any(|op| op.opcode != CompiledOpTplOpcode::Build)
+        .any(|op| op.opcode != CompiledOpTplOpcode::Build);
+    // A flow-through wrapper whose only template content is the auto-inserted
+    // BUILD of the operand its display aliases has no p-code of its own and can
+    // be replaced by that operand's decoded state. Any additional BUILD is real
+    // p-code: Hexagon's `EndPacket: EndOfLoop is ... & CrossBuild & EndOfLoop
+    // { build CrossBuild; build EndOfLoop; }` forwards its display to
+    // EndOfLoop but must still emit CrossBuild, so replacing it with EndOfLoop
+    // dropped every FLOW section from Hexagon execute packets.
+    let builds_beyond_flowthru = main_ops.iter().any(|op| {
+        if op.opcode != CompiledOpTplOpcode::Build {
+            return false;
+        }
+        let operand_index = op.inputs.first().and_then(|input| {
+            let CompiledVarnodeTpl::Varnode { offset, .. } = input else {
+                return None;
+            };
+            let CompiledConstTpl::Real { value } = offset.as_ref() else {
+                return None;
+            };
+            usize::try_from(*value).ok()
+        });
+        sla_template.flowthru_operand_index != operand_index
+    });
+    let template_has_own_pcode = has_non_build_pcode
         // Constructors with an explicit `export` handle (for example VAX
         // `R1_1: M1_1 is M1_1 { export *:1 M1_1; }` or Rabbit `mAbs2`) must
         // materialize their own exported `HandleTpl` rather than letting the
         // child subtable replace them.
         || sla_template.constructor_template.result.is_some()
+        || main_ops.len() > 1
+        || builds_beyond_flowthru
+        // A replaced wrapper's deferred `globalset` commits (e.g. Hexagon's
+        // phase-0 `packetOffset` propagation to `inst_next`) would be lost with
+        // its ConstructState, so such a wrapper must stay in the parse tree.
+        || !sla_template.context_commits.is_empty()
         || sla_template.named_templates.iter().any(|template| {
-            template.as_ref().is_some_and(|template| {
-                template
-                    .ops
-                    .iter()
-                    .any(|op| op.opcode != CompiledOpTplOpcode::Build)
-            })
+            template
+                .as_ref()
+                .is_some_and(|template| !template.ops.is_empty())
         });
     if !template_has_own_pcode {
         if let Some(flowthru_operand_index) = sla_template.flowthru_operand_index {

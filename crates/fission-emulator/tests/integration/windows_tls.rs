@@ -153,14 +153,14 @@ fn check_single_thread_tls_reuse(testdata_rel: &str, sentinel: u64) {
 
 #[test]
 fn single_thread_tls_index_reuse_clears_slot_and_direct_teb_read() {
-    check_single_thread_tls_reuse("testdata/win_x64_exit.exe", 0xDEAD_BEEF_CAFE_BABE);
-    check_single_thread_tls_reuse("testdata/x86_control_flow.exe", 0xDEAD_BEEF);
+    check_single_thread_tls_reuse("fixtures/win_x64_exit.exe", 0xDEAD_BEEF_CAFE_BABE);
+    check_single_thread_tls_reuse("fixtures/x86_control_flow.exe", 0xDEAD_BEEF);
 }
 
 #[test]
 fn multi_thread_tls_reuse_clears_runnable_suspended_and_waiting_threads_and_starts_new_threads_zeroed()
  {
-    let mut emu = windows_emulator("testdata/win_x64_exit.exe");
+    let mut emu = windows_emulator("fixtures/win_x64_exit.exe");
     let main_teb = emu.gs_base;
 
     dispatch(&mut emu, "CreateEventA", &[0, 1, 0, 0], MAIN_RETURN);
@@ -326,7 +326,7 @@ fn multi_thread_tls_reuse_clears_runnable_suspended_and_waiting_threads_and_star
 
 #[test]
 fn tls_get_value_clears_last_error_on_success_and_reports_invalid_indices() {
-    let mut emu = windows_emulator("testdata/win_x64_exit.exe");
+    let mut emu = windows_emulator("fixtures/win_x64_exit.exe");
 
     dispatch(&mut emu, "TlsAlloc", &[], MAIN_RETURN);
     let idx = ret(&mut emu);
@@ -395,7 +395,7 @@ fn successful_tls_get_clears_only_the_calling_threads_last_error() {
     const WORKER_ERROR: u64 = 0x5678;
     const WORKER_RETURN: u64 = 0x1400_0400;
 
-    for fixture in ["testdata/win_x64_exit.exe", "testdata/x86_control_flow.exe"] {
+    for fixture in ["fixtures/win_x64_exit.exe", "fixtures/x86_control_flow.exe"] {
         let mut emu = windows_emulator(fixture);
         let main_teb = current_teb(&emu);
         dispatch(&mut emu, "TlsAlloc", &[], MAIN_RETURN);
@@ -445,7 +445,7 @@ fn successful_tls_get_clears_only_the_calling_threads_last_error() {
 
 #[test]
 fn tls_alloc_memory_fault_does_not_publish_index_with_stale_slots() {
-    let mut emu = windows_emulator("testdata/win_x64_exit.exe");
+    let mut emu = windows_emulator("fixtures/win_x64_exit.exe");
     emu.state.enforce_page_faults = true;
     let main_teb = emu.gs_base;
 

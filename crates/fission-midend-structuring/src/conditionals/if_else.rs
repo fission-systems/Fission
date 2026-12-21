@@ -7,7 +7,7 @@ use crate::cfg_analysis::{CommonPostdominator, ImmPostDomTree};
 use crate::host::{StructuredChildMap, StructuringHost};
 use crate::linear_types::{LinearExit, LoweredTerminator};
 use crate::regions::RegionProof;
-use crate::sese_driver::build_sese_region_body_for_members;
+use crate::sese_driver::build_sese_region_body_for_arm;
 use fission_midend_core::ir::MlilPreviewError;
 use fission_midend_prehir::PreHirStmt;
 use fission_midend_prehir::util::negate_expr;
@@ -275,8 +275,15 @@ pub fn lower_virtual_exit_if_else_committed(
             return Ok(None);
         };
         let members: HashSet<usize> = arm.members.iter().copied().collect();
+        // An arm that would let a block leave it by running into a later block
+        // of the same arm is not a candidate; the conditional stays unstructured
+        // instead of printing a join that one path never reaches.
         let (body, achieved_exit, extra_members) =
-            build_sese_region_body_for_members(host, arm.entry, scan_end, child_map, &members)?;
+            match build_sese_region_body_for_arm(host, arm.entry, scan_end, child_map, &members) {
+                Ok(built) => built,
+                Err(MlilPreviewError::UnsupportedCfgRegionShape) => return Ok(None),
+                Err(err) => return Err(err),
+            };
         if achieved_exit != scan_end || extra_members.iter().any(|member| !members.contains(member))
         {
             return Ok(None);
