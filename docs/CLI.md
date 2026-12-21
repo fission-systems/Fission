@@ -1062,7 +1062,17 @@ only, and one JSON evidence file with no coordination between concurrent
 fission_cli verify ./a.out --addr 0x1139 --tier ground-truth --json
 fission_cli verify ./a.out --all --tier ground-truth > verify.jsonl
 fission_cli verify ./a.out --addresses-file addrs.txt --tier ground-truth > verify.jsonl
+fission_cli verify ./a.out --all --jobs 8 > verify.jsonl
 ```
+
+A batch verifies several functions at once: `--jobs N` workers, by default
+the available cores up to 4 (`--jobs 1` verifies one at a time). Each worker
+decompiles and verifies whole functions with an emulator of its own, and the
+rows print in function order, so the output and the stderr summary are the
+same for any `--jobs`; only the wall time changes. A function that runs
+every sample into the step budget still takes as long as before, since one
+function is not split across workers. `--mutate` and `--cross-check-oracle`
+run on one thread.
 
 The ground-truth tier interprets the tree the pseudocode was printed from and
 calls the same function in the emulator, with the same arguments, the same
@@ -1480,6 +1490,14 @@ in the envelope's `warnings`. The JSON rows and the exit code are unchanged.
 A binary that marks no section executable (a raw image or format without
 section permissions) is not checked, and an address in no section at all is
 still a failed row.
+
+JSON rows answer the address the caller requested. When a request resolves to
+a function whose entry address differs -- an ARM Thumb request carrying its
+low mode bit (`0x...1` for a function whose entry is `0x...0`), or an address
+inside a function instead of at its entry -- `address` is the requested
+address and `canonical_address` gives the function entry address. The
+`canonical_address` field is omitted when the two are equal, so exact entry
+requests and `--all` rows keep their existing shape.
 
 ### Main options
 

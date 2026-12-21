@@ -246,6 +246,10 @@ impl<'a> PreviewBuilder<'a> {
                     visiting.remove(&pred_idx);
                     return false;
                 }
+                if self.wider_output_has_independent_lane_access(pred_output, output) {
+                    visiting.remove(&pred_idx);
+                    return false;
+                }
 
                 if let Some(name) = self
                     .materialized_vns

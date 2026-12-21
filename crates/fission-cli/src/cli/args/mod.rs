@@ -1106,6 +1106,15 @@ pub struct VerifyArgs {
     #[arg(long)]
     pub json: bool,
 
+    /// Functions verified at once in a batch (`--all`, `--addresses-file`).
+    /// Each worker decompiles and verifies whole functions with an emulator
+    /// of its own, and the output keeps the function order, so the result
+    /// does not depend on this number. Default: the available cores, at most
+    /// 4. `1` verifies one function at a time. `--mutate` and
+    /// `--cross-check-oracle` always do.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(std::num::NonZeroUsize))]
+    pub jobs: Option<std::num::NonZeroUsize>,
+
     /// The global load flags, copied in by the canonical parser (never a
     /// flag of this command's own).
     #[arg(skip)]
@@ -1813,7 +1822,7 @@ struct TypesArgs {
     binary: PathBuf,
 
     /// Only types from this analysis (`cpp_rtti`, `dwarf`, `pdb`, `go`,
-    /// `rust_vtable`, `objc`, `swift`, `pe_header`, `elf_header`, `te_header`)
+    /// `rust_vtable`, `objc`, `swift`, `pe_header`, `elf_header`, `te_header`, `mz_header`)
     #[arg(long, value_name = "SOURCE")]
     source: Option<String>,
 

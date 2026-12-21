@@ -64,6 +64,7 @@ nav:
   - Project Map: PROJECT_MAP.md
   - CLI Guide: CLI.md
   - Architecture: architecture/ARCHITECTURE.md
+  - Cross-architecture qualification: architecture/CROSS_ARCHITECTURE_QUALIFICATION.md
   - Benchmarks:
     - FreshBench: BENCHMARK_FRESHBENCH.md
     - Microbenchmarks: BENCHMARK_MICRO.md

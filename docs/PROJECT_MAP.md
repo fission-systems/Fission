@@ -27,6 +27,8 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | `crates/fission-dir` | Internal verification tool: checks the printed output against the p-code with the emulator and solver (`verify`, `call`); not an output surface (ADR 0021). The retired DIR-product native reconstructor and `DirPipeline` were removed (#2380); `product.rs` now holds the verification contract (`PcodeFoundation`, `ValidationVerdict`, `AssuranceReport`) |
 | `crates/fission-quotient` | Experimental WBCQ prototype (RFC #1093): minimal observable state machines of P-code slices, learned against the emulator and certified by the solver; reached only through the experimental `fission_cli quotient` |
 | [`crates/fission-signatures`](https://github.com/fission-systems/Fission/tree/main/crates/fission-signatures) | Signature datasets / lookup |
+| `crates/fission-resources` | The resource files compiled into `fission_cli` (type libraries, ordinals, DIE signatures, function-start patterns, Ghidra data) and their byte lookup; an on-disk bundle still takes precedence (ADR 0022; manifest: [RESOURCES.md](RESOURCES.md)) |
+| `crates/fission-knowledge` | Consumer boundary for the Fission Knowledge Base (FKB) resolver from `fission-systems/fission-data`: loads a verified FPK2 generation, resolves function candidates, type layouts and prototypes for Linux x86-64 ELF64 C targets only (fail closed), and emits `knowledge_provenance` records |
 | [`crates/fission-static`](https://github.com/fission-systems/Fission/tree/main/crates/fission-static) | Static facts, orchestration helpers, analysis services (`analysis`, `utils`) |
 | [`crates/fission-dynamic`](https://github.com/fission-systems/Fission/tree/main/crates/fission-dynamic) | Dynamic analysis support |
 | [`crates/fission-emulator`](https://github.com/fission-systems/Fission/tree/main/crates/fission-emulator) | P-code execution engine, OS high-level emulation and full guest-state checkpoints (`ConcolicPathState`); backs the execution differential |
@@ -56,7 +58,7 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | [`scripts/`](https://github.com/fission-systems/Fission/tree/main/scripts) | Benchmark/test helpers (`scripts/quality`, `scripts/ci`, `scripts/release`, `scripts/test`) |
 | [`skills/`](https://github.com/fission-systems/Fission/tree/main/skills) | Agent usage skill, embedded in and printed by `fission_cli skill` |
 | `vendor/` (local) | Optional reference trees described in [`THIRD_PARTY.md`](https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md); gitignored, never committed |
-| [`xtask/`](https://github.com/fission-systems/Fission/tree/main/xtask) | `cargo xtask preflight` (the CI Fast Gate checks, run locally), `cleanup`, `remote` |
+| [`xtask/`](https://github.com/fission-systems/Fission/tree/main/xtask) | `cargo xtask preflight` (CI Fast Gate), `doctor`, `tidy`, `release check`, `cleanup`, `remote`; see [developer tasks](https://github.com/fission-systems/Fission/blob/main/xtask/README.md) |
 | [`.github/workflows/`](https://github.com/fission-systems/Fission/tree/main/.github/workflows) | CI/CD: `ci.yml` (L0), `ci-heavy.yml` (L1), `release-e2e.yml` (L2), `release-tag.yml`, `cd.yml` (L3), `reusable-*.yml` |
 
 ## Where to read next

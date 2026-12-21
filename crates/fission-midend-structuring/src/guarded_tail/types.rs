@@ -324,5 +324,12 @@ pub struct NestedBoundaryPairTrace {
 pub struct GuardedTailRewriteResult {
     pub stmts: Vec<PreHirStmt>,
     pub unresolved_join_refs: usize,
+    /// Every path through the sequence jumped to the join, so nothing after
+    /// the sequence runs on any of them.
     pub exits_to_join: bool,
+    /// Some paths jumped to the join and others did not. A jump to the join
+    /// is rewritten into running off the end of `stmts`, which is the join
+    /// only when nothing follows `stmts`: anything that does follow runs on
+    /// the paths that jumped as well.
+    pub exits_on_some_paths: bool,
 }
