@@ -84,7 +84,7 @@ failed).
 - **Ground-truth denominators**: across ground-truth `equivalent` rows, the
   count at full runs, the count below, and the minimum checked/planned.
 - **Splits**: all rows, then by architecture, compiler and optimization
-  level, all read from the build name.
+  level, all read from the corpus manifest's entry for the binary.
 - **Reasons**: the 15 most common non-equivalent reason keys per tier, the
   keys `verify` already prints.
 
@@ -108,8 +108,9 @@ Every count is printed with its denominator.
   binaries at a time, with telemetry off (`freshbench_corpus.telemetry_free_env()`).
   For each binary it writes `<slug>.verify.jsonl`, `<slug>.meta.json` and
   `<slug>.stderr` in the layout `verify_gate.py` reads. The run's own
-  `meta.json` records the CLI sha256, commit, corpus revision, seed, runs and
-  tier.
+  `run.json` records the CLI sha256, commit, corpus revision, seed, runs and
+  tier. It is not named `*.meta.json`: `verify_gate.load_results` reads every
+  file with that suffix as a binary's result.
 - `verify_coverage.py report --out <dir> [--json]` prints the definitions
   above.
 - The base-vs-head comparison is `verify_gate.py delta --base A --head B`,
