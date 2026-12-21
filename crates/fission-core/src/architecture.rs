@@ -317,9 +317,17 @@ impl OpinionDatabase {
         let mut opinion_files = ghidra.files_with_extension("opinion");
         let specs_root = sleigh_specs_root();
         let languages_root = specs_root.join("languages");
-        let ldefs_paths = collect_files_with_extension(&languages_root, "ldefs");
-        let extra_opinions =
-            collect_extra_executable_opinion_files(&specs_root, &languages_root, &opinion_files);
+        // One walk of the spec tree for both kinds of file: it holds some two
+        // thousand entries, and every command that loads a program starts
+        // here.
+        let [ldefs_paths, spec_opinions] =
+            collect_files_with_extensions(&languages_root, ["ldefs", "opinion"]);
+        let extra_opinions = extra_executable_opinion_files(
+            &specs_root,
+            &languages_root,
+            &opinion_files,
+            spec_opinions,
+        );
         opinion_files.extend(extra_opinions.into_iter().map(ResourceFile::File));
         Self::load_from(
             &ghidra.describe(),
@@ -1251,10 +1259,14 @@ pub fn preferred_compiler_spec_id(language_id: &str) -> Option<String> {
     lang.compiler_ids.first().cloned()
 }
 
-fn collect_extra_executable_opinion_files(
+/// The `.opinion` files of the spec tree (`spec_opinions`, as the one walk of
+/// `languages_root` found them) that the Ghidra data does not already supply
+/// and that belong to a promoted imported processor.
+fn extra_executable_opinion_files(
     specs_root: &Path,
     languages_root: &Path,
     base_opinions: &[ResourceFile],
+    spec_opinions: Vec<PathBuf>,
 ) -> Vec<PathBuf> {
     let covered: HashSet<String> = base_opinions
         .iter()
@@ -1263,7 +1275,7 @@ fn collect_extra_executable_opinion_files(
     let Some(allowed) = executable_candidate_processors(specs_root) else {
         return Vec::new();
     };
-    collect_files_with_extension(languages_root, "opinion")
+    spec_opinions
         .into_iter()
         .filter(|path| {
             let Some(proc_name) = path
@@ -1326,30 +1338,37 @@ fn executable_candidate_processors(specs_root: &Path) -> Option<HashSet<String>>
     )
 }
 
-fn collect_files_with_extension(root: &Path, extension: &str) -> Vec<PathBuf> {
-    let mut out = Vec::new();
+/// Every file under `root` whose extension is one of `extensions`, as one
+/// list per extension in path order, from a single walk of the tree. Hidden
+/// entries are left out, files and directories alike.
+fn collect_files_with_extensions<const N: usize>(
+    root: &Path,
+    extensions: [&str; N],
+) -> [Vec<PathBuf>; N] {
+    let mut out: [Vec<PathBuf>; N] = std::array::from_fn(|_| Vec::new());
     let mut stack = vec![root.to_path_buf()];
-    while let Some(path) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&path) else {
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir_kinds(&dir) else {
             continue;
         };
-        for path in entries {
+        for (path, is_dir) in entries {
             if is_hidden_or_appledouble_file(&path) {
                 continue;
             }
-            if fs::is_dir(&path) {
+            if is_dir {
                 stack.push(path);
-            } else if path
+            } else if let Some(wanted) = path
                 .extension()
                 .and_then(|ext| ext.to_str())
-                .map(|ext| ext == extension)
-                .unwrap_or(false)
+                .and_then(|ext| extensions.iter().position(|wanted| *wanted == ext))
             {
-                out.push(path);
+                out[wanted].push(path);
             }
         }
     }
-    out.sort();
+    for files in &mut out {
+        files.sort();
+    }
     out
 }
 
@@ -1478,9 +1497,9 @@ mod tests {
         // would unpack the embedded tree into the user's cache.
         let checkout = crate::core::utils::find_workspace_root("FISSION_ROOT").expect("checkout");
         let opinions = GhidraData::Embedded.files_with_extension("opinion");
-        let ldefs = collect_files_with_extension(
+        let [ldefs] = collect_files_with_extensions(
             &checkout.join("crates/fission-sleigh/specs/languages"),
-            "ldefs",
+            ["ldefs"],
         );
         assert!(!opinions.is_empty() && !ldefs.is_empty());
         let scratch = fission_util::tempdir::tempdir().expect("tempdir");
@@ -1551,8 +1570,84 @@ mod tests {
         fs::write(&appledouble, "\u{fffd}").expect("write appledouble");
 
         assert_eq!(
-            collect_files_with_extension(dir.path(), "opinion"),
-            vec![visible]
+            collect_files_with_extensions(dir.path(), ["opinion"]),
+            [vec![visible]]
+        );
+    }
+
+    /// Make `link` a symbolic link to the directory `target`. Whether it was
+    /// made: only where a test may create one without a privilege.
+    fn link_to_directory(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).expect("symlink");
+            true
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (target, link);
+            false
+        }
+    }
+
+    /// One walk for several extensions finds, for each, the files a walk of
+    /// its own would: at any depth, through a link to a directory, without
+    /// the hidden entries, and without the files of the other extensions.
+    #[test]
+    fn one_walk_collects_the_files_of_every_extension_asked_for() {
+        let dir = fission_util::tempdir::tempdir().expect("tempdir");
+        let outside = fission_util::tempdir::tempdir().expect("tempdir");
+        let root = dir.path();
+        for sub in ["x86/data", "ARM", ".git", "empty"] {
+            std::fs::create_dir_all(root.join(sub)).expect("mkdir");
+        }
+        for file in [
+            "x86/x86.ldefs",
+            "x86/x86.opinion",
+            "x86/x86.slaspec",
+            "x86/data/deep.ldefs",
+            "x86/noext",
+            "ARM/ARM.ldefs",
+            "ARM/ARM.opinion",
+            "ARM/._ARM.opinion",
+            ".git/hidden.ldefs",
+            "top.opinion",
+            // A name, not an extension.
+            "ldefs",
+        ] {
+            std::fs::write(root.join(file), "").expect("write");
+        }
+        let mut expected_ldefs = vec![
+            root.join("ARM/ARM.ldefs"),
+            root.join("x86/data/deep.ldefs"),
+            root.join("x86/x86.ldefs"),
+        ];
+        std::fs::write(outside.path().join("linked.ldefs"), "").expect("write");
+        if link_to_directory(outside.path(), &root.join("link")) {
+            expected_ldefs.push(root.join("link/linked.ldefs"));
+            expected_ldefs.sort();
+        }
+        let expected_opinions = vec![
+            root.join("ARM/ARM.opinion"),
+            root.join("top.opinion"),
+            root.join("x86/x86.opinion"),
+        ];
+
+        let [ldefs, opinions] = collect_files_with_extensions(root, ["ldefs", "opinion"]);
+        assert_eq!(ldefs, expected_ldefs);
+        assert_eq!(opinions, expected_opinions);
+        // Each list is the answer for its extension wherever it is asked.
+        let [opinions_first, ldefs_second] =
+            collect_files_with_extensions(root, ["opinion", "ldefs"]);
+        assert_eq!(opinions_first, expected_opinions);
+        assert_eq!(ldefs_second, expected_ldefs);
+        assert_eq!(
+            collect_files_with_extensions(root, ["ldefs"]),
+            [expected_ldefs]
+        );
+        assert_eq!(
+            collect_files_with_extensions(&root.join("missing"), ["ldefs", "opinion"]),
+            [Vec::<PathBuf>::new(), Vec::new()]
         );
     }
 
