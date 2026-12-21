@@ -3762,7 +3762,16 @@ only, and one JSON evidence file with no coordination between concurrent
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-41-1"><a id="__codelineno-41-1" name="__codelineno-41-1" href="#__codelineno-41-1"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--addr<span class="w"> </span>0x1139<span class="w"> </span>--tier<span class="w"> </span>ground-truth<span class="w"> </span>--json
 </span><span id="__span-41-2"><a id="__codelineno-41-2" name="__codelineno-41-2" href="#__codelineno-41-2"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--all<span class="w"> </span>--tier<span class="w"> </span>ground-truth<span class="w"> </span>&gt;<span class="w"> </span>verify.jsonl
 </span><span id="__span-41-3"><a id="__codelineno-41-3" name="__codelineno-41-3" href="#__codelineno-41-3"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--addresses-file<span class="w"> </span>addrs.txt<span class="w"> </span>--tier<span class="w"> </span>ground-truth<span class="w"> </span>&gt;<span class="w"> </span>verify.jsonl
+</span><span id="__span-41-4"><a id="__codelineno-41-4" name="__codelineno-41-4" href="#__codelineno-41-4"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--all<span class="w"> </span>--jobs<span class="w"> </span><span class="m">8</span><span class="w"> </span>&gt;<span class="w"> </span>verify.jsonl
 </span></code></pre></div>
+<p>A batch verifies several functions at once: <code>--jobs N</code> workers, by default
+the available cores up to 4 (<code>--jobs 1</code> verifies one at a time). Each worker
+decompiles and verifies whole functions with an emulator of its own, and the
+rows print in function order, so the output and the stderr summary are the
+same for any <code>--jobs</code>; only the wall time changes. A function that runs
+every sample into the step budget still takes as long as before, since one
+function is not split across workers. <code>--mutate</code> and <code>--cross-check-oracle</code>
+run on one thread.</p>
 <p>The ground-truth tier interprets the tree the pseudocode was printed from and
 calls the same function in the emulator, with the same arguments, the same
 memory and the same values returned from every call it makes, then compares:</p>
