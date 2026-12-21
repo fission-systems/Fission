@@ -16,6 +16,7 @@ mod merge_policy;
 mod merge_scans;
 mod no_consumer;
 mod partial_gpr;
+mod reaching_use;
 mod register_join;
 mod replacement_plan;
 mod same_block;
@@ -32,6 +33,7 @@ pub(in crate::midend::builder) use self::contracts::MaterializeOwnerRepartition;
 use self::contracts::*;
 pub(in crate::midend::builder) use self::loop_carried::{BlockKeyScan, LoopCarriedDefinitionProof};
 pub(in crate::midend::builder) use self::no_consumer::{OutsideUseSummary, SpaceOpIndex};
+pub(in crate::midend::builder) use self::reaching_use::{KeyBlockEvents, ReachingUseIndex};
 use self::scans::DefinitionReachesReturnProof;
 
 pub(in crate::midend::builder) struct SameBlockRegisterJoinProof {

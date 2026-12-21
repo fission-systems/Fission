@@ -529,6 +529,8 @@ impl<'a> PreviewBuilder<'a> {
             register_namer_cache: std::cell::OnceCell::from(register_namer),
             incidental_copy_rotation_cache: std::cell::OnceCell::new(),
             block_redefinition_index: Default::default(),
+            key_block_events: Default::default(),
+            reaching_use_index: Default::default(),
             alias_writer_index: Default::default(),
             outside_use_index: Default::default(),
             addr_seq_index: Default::default(),

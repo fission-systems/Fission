@@ -35,6 +35,7 @@ impl<'a, 'b> NirFunc<'a, 'b> {
     pub(crate) fn successors_mut(&mut self) -> &mut Vec<Vec<usize>> {
         self.cfg_version += 1;
         self.ir_version += 1;
+        self.builder.successors_changed();
         &mut self.builder.successors
     }
 

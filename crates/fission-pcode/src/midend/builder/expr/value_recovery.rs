@@ -1430,10 +1430,7 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
 
-            valid
-                && self
-                    .first_reaching_output_use_after_block_exit(block_idx, definition_idx, value)
-                    .is_none()
+            valid && !self.output_use_reaches_after_block_exit(block_idx, definition_idx, value)
         });
         active.remove(&state);
         result
@@ -1480,10 +1477,7 @@ impl<'a> PreviewBuilder<'a> {
                     break;
                 }
             }
-            valid
-                && self
-                    .first_reaching_output_use_after_block_exit(block_idx, definition_idx, value)
-                    .is_none()
+            valid && !self.output_use_reaches_after_block_exit(block_idx, definition_idx, value)
         });
         active.remove(&state);
         result

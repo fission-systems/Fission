@@ -78,6 +78,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         &self.predecessors
     }
     fn successors_mut(&mut self) -> &mut Vec<Vec<usize>> {
+        self.successors_changed();
         &mut self.successors
     }
     fn predecessors_mut(&mut self) -> &mut Vec<Vec<usize>> {
@@ -93,9 +94,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         &mut self.cfg_facts
     }
     fn refresh_cfg_fact_cache(&mut self) {
-        let facts = CfgFactCache::analyze(&self.successors, &self.predecessors);
-        self.dom_tree = facts.dominators().clone();
-        self.cfg_facts = facts;
+        PreviewBuilder::refresh_cfg_fact_cache(self)
     }
     fn dom_tree(&self) -> &DomTree {
         &self.dom_tree

@@ -397,6 +397,18 @@ pub(crate) struct PreviewBuilder<'a> {
     pub(in crate::midend::builder) outside_use_index: std::rc::Rc<
         RefCell<BuilderCacheMap<VarnodeKey, std::rc::Rc<super::materialize::OutsideUseSummary>>>,
     >,
+    /// Per storage key, what each block does with it first and where it
+    /// overwrites it last (`KeyBlockEvents`). Depends only on `pcode`; trial
+    /// forks share the map.
+    pub(in crate::midend::builder) key_block_events: std::rc::Rc<
+        RefCell<BuilderCacheMap<VarnodeKey, std::rc::Rc<super::materialize::KeyBlockEvents>>>,
+    >,
+    /// Per storage key, the blocks a value of it is live into over the
+    /// current `successors`. Trial forks share the index until one of them
+    /// edits its successor lists, and `successors_changed` gives that one an
+    /// empty index.
+    pub(in crate::midend::builder) reaching_use_index:
+        std::rc::Rc<super::materialize::ReachingUseIndex>,
     /// Deterministic proxy for `SESE_REGION_PROOF_BUDGET_MS`: counts
     /// `sese_region_proof_budget_exceeded()` calls since the last
     /// `reset_sese_region_proof_budget()` instead of measuring wall-clock
