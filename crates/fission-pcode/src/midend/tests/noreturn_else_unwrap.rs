@@ -16,31 +16,40 @@ const GUARD: u64 = 0x7100;
 const WORK: u64 = 0x7200;
 const TAIL: u64 = 0x7300;
 
-fn op(
-    seq: u32,
-    address: u64,
-    opcode: PcodeOpcode,
-    output: Option<Varnode>,
-    inputs: Vec<Varnode>,
-) -> PcodeOp {
+/// An op not yet placed: [`block`] gives it its address and sequence number.
+fn op(opcode: PcodeOpcode, output: Option<Varnode>, inputs: Vec<Varnode>) -> PcodeOp {
     PcodeOp {
-        seq_num: seq,
+        seq_num: 0,
         opcode,
-        address,
+        address: 0,
         output,
         inputs,
         asm_mnemonic: None,
     }
 }
 
-fn call(seq: u32, address: u64, target: u64) -> PcodeOp {
-    op(
-        seq,
-        address,
-        PcodeOpcode::Call,
-        None,
-        vec![cst(target as i64, 8)],
-    )
+fn call(target: u64) -> PcodeOp {
+    op(PcodeOpcode::Call, None, vec![cst(target as i64, 8)])
+}
+
+/// Block `index` at `start`, its ops at that address and numbered after
+/// every op of the blocks before it.
+fn block(index: u32, start: u64, ops: Vec<PcodeOp>) -> PcodeBasicBlock {
+    let ops = ops
+        .into_iter()
+        .zip(index * 8..)
+        .map(|(op, seq_num)| PcodeOp {
+            seq_num,
+            address: start,
+            ..op
+        })
+        .collect();
+    PcodeBasicBlock {
+        index,
+        start_address: start,
+        successors: vec![],
+        ops,
+    }
 }
 
 /// `if (flag) guard_fn(); else work_fn(); tail_fn(); return;` -- the two
@@ -50,20 +59,13 @@ fn guard_or_work_then_tail() -> PcodeFunction {
     let work_arm = BASE + 0x10;
     let join = BASE + 0x18;
     let exit = BASE + 0x20;
-    let block = |index: u32, start_address: u64, ops: Vec<PcodeOp>| PcodeBasicBlock {
-        index,
-        start_address,
-        successors: vec![],
-        ops,
-    };
+    let ret_address = uniq(0x100, 8);
     PcodeFunction {
         blocks: vec![
             block(
                 0,
                 BASE,
                 vec![op(
-                    0,
-                    BASE,
                     PcodeOpcode::CBranch,
                     None,
                     vec![cst(work_arm as i64, 8), reg(0x206, 1)],
@@ -73,30 +75,22 @@ fn guard_or_work_then_tail() -> PcodeFunction {
                 1,
                 guard_arm,
                 vec![
-                    call(1, guard_arm, GUARD),
-                    op(
-                        2,
-                        guard_arm,
-                        PcodeOpcode::Branch,
-                        None,
-                        vec![cst(join as i64, 8)],
-                    ),
+                    call(GUARD),
+                    op(PcodeOpcode::Branch, None, vec![cst(join as i64, 8)]),
                 ],
             ),
-            block(2, work_arm, vec![call(3, work_arm, WORK)]),
-            block(3, join, vec![call(4, join, TAIL)]),
+            block(2, work_arm, vec![call(WORK)]),
+            block(3, join, vec![call(TAIL)]),
             block(
                 4,
                 exit,
                 vec![
                     op(
-                        5,
-                        exit,
                         PcodeOpcode::Load,
-                        Some(uniq(0x100, 8)),
+                        Some(ret_address.clone()),
                         vec![cst(3, 8), reg(0x20, 8)],
                     ),
-                    op(6, exit, PcodeOpcode::Return, None, vec![uniq(0x100, 8)]),
+                    op(PcodeOpcode::Return, None, vec![ret_address]),
                 ],
             ),
         ],
