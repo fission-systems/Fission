@@ -13,6 +13,7 @@
 //! A new file here must be declared below; `every_file_is_a_module` fails
 //! when one is not, so a test cannot be silently left out.
 
+mod aarch64_isa_semantics;
 // Shared by `corpus_dev_sweep` and `hle_coverage_smoke`; declared once here so
 // the binary loads it once (clippy::duplicate_mod).
 #[path = "../common/hle_coverage.rs"]
@@ -22,22 +23,26 @@ mod behavior_observation_fidelity;
 mod breakpoints;
 mod call_stack;
 mod compress_debug;
-mod concolic_state_isolation;
 mod const_space_load;
+mod context_commits;
+mod context_flow;
 mod corpus_dev_sweep;
 mod cortex_m_system_registers;
 mod coverage_fidelity;
+mod cpool_handle;
 mod cpuid_userop;
 mod diag_alloc_meta;
 mod diag_expand_stall;
 mod diag_livelock;
 mod diag_sections;
 mod direct_memory_observation;
+mod elf32_dyn;
 mod float_varnodes;
 mod format_c;
 mod from_image;
 mod fuzz_support;
 mod guest_faults;
+mod hexagon_packet_window;
 mod hle_coverage_smoke;
 mod hle_runtime_guard;
 mod imported_elf_oracles;
@@ -48,6 +53,7 @@ mod interpreter_golden;
 mod interpreter_shadow;
 mod intra_instruction_branch;
 mod jvm_dalvik_machine;
+mod linux_32bit_user_mode;
 mod linux_guest_tasks;
 mod linux_libc_compare;
 mod linux_libc_files;
@@ -58,7 +64,6 @@ mod metrics_unit;
 mod mini_dynlink_closure;
 mod observe_coverage;
 mod observe_indirect;
-mod path_sat_prune;
 mod rdtsc_userop;
 mod reference_conformance;
 mod reverse_continue;
@@ -74,6 +79,7 @@ mod smoke_linux_hello;
 mod smoke_pe_exit;
 mod smoke_printf_malloc;
 mod snapshot_validation;
+mod sparc_window_semantics;
 mod srd_semantic_replay;
 mod static_crt_profile;
 mod symbolic_in_place;
@@ -82,6 +88,8 @@ mod taint_through_memory;
 mod threaded_runs;
 mod throughput_bench;
 mod translation_coverage;
+mod ttd_host_files;
+mod ttd_launch_manifest;
 mod ttd_stdin_replay;
 mod ttd_sym_unit;
 mod ttd_travel;

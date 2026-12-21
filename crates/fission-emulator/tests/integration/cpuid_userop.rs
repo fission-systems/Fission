@@ -193,7 +193,7 @@ fn two_answers_do_not_share_one_buffer() {
 /// static glibc program faulted in start-up from its second execution on.
 #[test]
 fn a_checkpoint_restore_takes_the_answer_page_and_its_cursor_back_together() {
-    use fission_emulator::sym::ConcolicPathState;
+    use fission_emulator::ConcolicPathState;
     let mut emu = emulator();
     let before_any_answer = ConcolicPathState::capture(&emu).expect("checkpoint");
     let first = cpuid(&mut emu, "cpuid_basic_info", 0);

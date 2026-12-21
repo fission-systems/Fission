@@ -137,8 +137,9 @@ pub use sese_discovery::{
 };
 pub use sese_driver::{
     ACTIVE_COLLAPSE_RULES, CollapseCandidate, CollapseRule, IDEAL_COLLAPSE_RULES,
-    apply_collapse_rule, build_sese_region_body, build_sese_region_body_for_members,
-    reconstruct_sese_final_body, reconstruct_sese_final_body_for_members,
+    apply_collapse_rule, build_sese_region_body, build_sese_region_body_for_arm,
+    build_sese_region_body_for_members, reconstruct_sese_final_body,
+    reconstruct_sese_final_body_for_members,
 };
 pub use switch::{SWITCH_CHAIN_PARSE_BUDGET_MAX, canonicalize_switch_target, try_lower_switch};
 

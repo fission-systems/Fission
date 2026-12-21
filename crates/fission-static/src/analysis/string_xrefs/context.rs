@@ -183,7 +183,7 @@ mod tests {
             },
         );
         let index = builder.finish();
-        let graph = CallGraph::build_from_xref_index(&binary.functions, &index, 0x40);
+        let graph = CallGraph::build_from_binary_index(&binary, &index, 0x40);
         let context = string_reference_context(&binary, &index, &graph, 0x4000, 4);
         assert_eq!(context.references.len(), 1);
         assert_eq!(context.references[0].source.address, 0x2010);
@@ -225,7 +225,7 @@ mod tests {
             },
         );
         let index = builder.finish();
-        let graph = CallGraph::build_from_xref_index(&binary.functions, &index, 0x40);
+        let graph = CallGraph::build_from_binary_index(&binary, &index, 0x40);
         let context = string_reference_context(&binary, &index, &graph, 0x4000, 4);
         assert_eq!(context.references.len(), 1);
         assert!(context.functions.is_empty());

@@ -1,9 +1,11 @@
 name: Setup Utils
-description: "Verify the versioned utils/ tree is present and complete"
+description: "Verify the committed resource sources are present and install the pinned FID packs"
 
-# `utils/` is committed, so a checkout already has it and there is nothing to
-# fetch. Until v0.2.2 this downloaded an `assets-v*` bundle over the checkout,
-# which meant CI ran against a tree no one could inspect from the repository:
+# The resources are committed (crates/fission-sleigh/specs,
+# crates/fission-resources/data), so a checkout already has them and there is
+# nothing to fetch. `utils/` itself is no longer tracked (ADR 0032).
+# Until v0.2.2 this downloaded an `assets-v*` bundle over the checkout, which
+# meant CI ran against a tree no one could inspect from the repository:
 # assets-v3 held 1,048 of 3,468 files, missing signatures/ and die/ entirely,
 # while its own inventory reported 3,468.
 #
@@ -14,16 +16,10 @@ description: "Verify the versioned utils/ tree is present and complete"
 runs:
   using: "composite"
   steps:
-    - name: Verify utils/ tree
+    - name: Verify committed resources
       shell: bash
       run: |
         set -euo pipefail
-        test -d utils || {
-          echo "ERROR: utils/ is missing. It is committed to the repository —"
-          echo "a checkout should have it. Check for a sparse or filtered clone."
-          exit 1
-        }
-
         # Each of these is loaded by a different part of the pipeline, so one
         # missing means a specific capability is silently degraded rather than
         # the tree being wholly absent.
@@ -42,9 +38,10 @@ runs:
         test "${die_packed}" -eq 1 || {
           echo "ERROR: expected crates/fission-resources/data/signatures/die/detect-it-easy/die_signatures.fpk, found ${die_packed}"; exit 1; }
 
-    # FID databases are not in the repository (ADR 0022). They are installed
-    # from fission-systems/fission-data, pinned in resources.lock, into the
-    # per-user bundle every fission_cli and test binary on this runner finds.
+    # FID databases are not in the repository (ADR 0022). They are an optional
+    # resource pinned in resources.lock (the default install skips them), so CI
+    # names fid to install it into the per-user bundle every fission_cli and
+    # test binary on this runner finds.
     # The archive is cached by the lock's hash; saved only from main or a PR
     # (a merge-queue ref is deleted after the merge, nothing could restore it).
     - name: Restore the FID archive
@@ -58,13 +55,13 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        FISSION_RESOURCES_CACHE="$HOME/.fission-resources-cache" sh scripts/install-resources.sh
+        FISSION_RESOURCES_CACHE="$HOME/.fission-resources-cache" sh scripts/install-resources.sh fid
     - name: Install FID databases (Windows)
       if: runner.os == 'Windows'
       shell: pwsh
       run: |
         $env:FISSION_RESOURCES_CACHE = Join-Path $HOME '.fission-resources-cache'
-        ./scripts/install-resources.ps1
+        ./scripts/install-resources.ps1 fid
     - name: Check the installed FID databases
       shell: bash
       run: |

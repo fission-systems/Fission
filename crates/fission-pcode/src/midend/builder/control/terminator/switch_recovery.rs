@@ -218,12 +218,12 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     pub(super) fn infer_branch_target_address_one_step(&self, vn: &Varnode) -> Option<u64> {
-        if let Some(addr) = branch_target_address(vn) {
+        if let Some(addr) = self.branch_target_address(vn) {
             return Some(addr);
         }
 
         let peeled = self.peel_passthrough_varnode(vn);
-        if let Some(addr) = branch_target_address(&peeled) {
+        if let Some(addr) = self.branch_target_address(&peeled) {
             return Some(addr);
         }
 
@@ -250,7 +250,7 @@ impl<'a> PreviewBuilder<'a> {
             _ => return None,
         };
 
-        let base_addr = branch_target_address(&self.peel_passthrough_varnode(base_vn))?;
+        let base_addr = self.branch_target_address(&self.peel_passthrough_varnode(base_vn))?;
         let base = i128::from(base_addr);
         let delta = i128::from(delta);
         let value = match opcode {
@@ -2150,7 +2150,9 @@ mod tests {
         let options = crate::midend::builder::MlilPreviewOptions::default();
         let builder = PreviewBuilder::new(&pcode, &options, None);
         let base = Varnode {
-            space_id: 1,
+            // A code/data address space, not a register: branch-target
+            // classification rejects register varnodes explicitly.
+            space_id: 0,
             offset: 0x0040_1000,
             size: 4,
             is_constant: false,

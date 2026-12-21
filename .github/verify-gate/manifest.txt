@@ -28,11 +28,10 @@ crates/fission-dir/fixtures/metamorphic_host_gcc13_x64_o2.elf x86_64
 crates/fission-dir/fixtures/metamorphic_host_gcc13_x64_layout.elf x86_64
 
 # Return-width and HLE-guard shapes (sources: fission-dir/fixtures/return_width_fixture.c,
-# fission-emulator/fixtures/src/linux_hle_guard.S). Both are small and both mix
-# equivalents with one live divergence, so the gate protects six functions that
-# verify today and pins the two it does not: return_width_x64_o2 has 5
-# equivalent / 1 diverged / 2 inconclusive of 8 functions in 3 s, and
-# linux_hle_guard has 1 equivalent / 1 diverged / 2 unsupported of 4 in 1 s.
+# fission-emulator/fixtures/src/linux_hle_guard.S). Both are small and both
+# verify without a baseline entry: return_width_x64_o2 has 6 equivalent / 2
+# inconclusive of 8 functions in 3 s, and linux_hle_guard has 2 equivalent / 2
+# unsupported of 4 in 1 s.
 crates/fission-dir/fixtures/return_width_x64_o2.elf x86_64 tier=ground-truth
 crates/fission-emulator/fixtures/linux_hle_guard.elf x86_64 tier=ground-truth
 
