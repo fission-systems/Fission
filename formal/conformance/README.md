@@ -1,4 +1,4 @@
-# FVI-05 — Scalar conformance, version 1
+# FVI-05 and FVI-14 — Scalar and circuit conformance, version 1
 
 Run from the repository root with Python 3.10+, Git, the Rust workspace
 toolchain and Lake for the version pinned in `formal/lean-toolchain`.
@@ -22,8 +22,9 @@ no passing evidence. The runner does not modify the verification registry.
 ## What the adapters observe
 
 1. [vectors.py](vectors.py) creates canonical JSON Lines and a compact
-   projection for the two backends. Neither receives the expected answer,
-   expected rule or variable bindings. The independent oracle uses Python
+   projection for the two backends. They receive operations and inputs only.
+   Circuit operations identify a fixture. Scalar match labels and bindings
+   stay in the runner. The independent oracle uses Python
    integers, two's-complement conversion and shifts bounded before evaluation.
 2. [The Rust test](../../crates/fission-solver/src/simplify/conformance.rs)
    builds raw nodes, preserving repeated variable identity. It calls
@@ -77,17 +78,58 @@ remain outside this run. The theorem field identifies related model
 evidence. A theorem about a successful match alone says nothing about
 the completeness of the guard. The comparisons cannot establish F4/F5.
 
+## FVI-14 circuit observations
+
+The same runner appends 1,064 circuit observations to 15,581 scalar rows.
+[Python](circuits.py) creates the inputs and calculates expected values
+with Boolean and integer operations. [Rust](../../crates/fission-solver/src/simplify/conformance/circuits.rs)
+calls production code inside the existing test-only exporter.
+[Lean](../Tests/CircuitObserve.lean) executes the FVI-12 definitions.
+All three must agree. There is no Lean dependency in a Rust build.
+
+Circuit wire operations use `circuit.<suffix>`. For fixed circuits, both
+width fields are 1. The last two fields are the assignment mask and
+fixture selector. Input bits are little endian. In the table, x, y, c,
+d and e are bits 0–4. A signed token is twice the node ID plus inversion.
+ID zero denotes false. Observations are packed low bit first.
+
+| Suffix | Domain and observable |
+| --- | --- |
+| polarity, assert | Flip a token or evaluate its assertion for all tokens 0–5 and all assignments of x,y. Includes both constants. |
+| and | Every ordered pair of these tokens, selector 6 × left + right. Return truth followed by the folded or newly allocated token. |
+| sharing | Build x AND NOT y and request the reversed pair with x optionally inverted. Return both values and whether the ID was reused. |
+| or, xor, mux, adder | Truth tables for x OR y, x XOR y, if x then y else c, and the two-bit sum x + y + c. |
+| equal, ripple | Width fields u,v describe words a and the low v bits of b. Bit v of b holds carry for ripple. All input pairs at widths 1–3, both carries, then boundary and seeded pairs at 4/8, 8/4 and 8/8. Compare zero-extended equality or the low max(u,v) sum bits. |
+| blast, query | Lower two shared outputs x AND y and x XOR y. Compare both bits or assert both with optional inversion of the second. |
+| rename, gate | Map sparse AIG IDs 9 and 2 to CNF IDs 1 and 2 and read both polarities. Check the three gate clauses for every input sign and assignment, including the auxiliary bit. |
+| delta, graph | Let d = x AND NOT y and e = d AND c. Check all 32 assignments against just the new clauses or all definitions. Repeated emission must preserve the prefix and clause count. |
+| project, sat | For each input triple compare reconstructed d,e with model bits, or check existence of an extension satisfying either polarity of e. Lean enumerates witnesses. Rust pins inputs and calls the SAT solver. |
+| unit | Empty-clause RUP check on x iff y under all four unit pairs. Explicit Lean hints follow the corresponding direction of implication. |
+| proof | Derive a unit from a binary clause and the negated second literal, then delete the binary clause. Check contradiction, deletion of the derived unit and omission of the final empty clause for both signs. |
+| refute | Assert x AND y and either sign of one input. Require SAT or certified UNSAT. On refutation, check all five clauses under the input permutation, no assumptions and exactly the empty-clause addition. Lean checks that step on the compiled roots. |
+
+The `observation` shape carries an actual value, including zero. Every
+circuit ID requires both a nonzero observation in `hits` and a zero in
+`circuit_zero`. Scalar-only `near_misses` retain their original meaning.
+A false checker result means the attempted proof did not establish a
+contradiction. Inconclusive solver verdicts, inexact projections, parser
+errors and resource failures cannot pass. The checker fixtures cover a
+common fragment with canonical clauses and a final empty addition.
+They provide no claim about arbitrary hints, general RAT, certificate
+parsing, unrestricted SymExpr lowering or implementation refinement.
+
 ## Evidence contract
 
 - `vectors.jsonl` contains one sorted-key record per case, with version,
   source revision and content digest, seed, operation and target rule,
-  theorem, BV input widths, raw 16-digit hex payloads or variables,
-  bindings, and the expected recipe. Output hex uses the result width
+  theorem, inputs and expected result. Scalar inputs include BV widths,
+  raw 16-digit hex payloads or variables and bindings. Circuit inputs
+  encode the fields described above. Output hex uses the result width
   rounded up to a nibble. Row IDs are zero-based.
 - `input.txt` lines contain `id opcode widthA widthB a b`. Each operand
   is a decimal u64, x or y. The budget family uses `budget_add`.
   `rust.txt` and `lean.txt` contain `id ruleSuffix shape width payload`.
-  Misses use `- miss 0 0`. Nonliteral recipes reserve zero for payload.
+  Misses use `- miss 0 0`. Scalar aliases reserve zero for payload.
 - `results.jsonl` adds independent Rust and Lean observations and status.
   `failures.jsonl` retains each discrepancy with its complete vector.
 - `report.json` records tool versions, stage, status, populations and

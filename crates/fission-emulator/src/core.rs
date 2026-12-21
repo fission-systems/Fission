@@ -1155,14 +1155,16 @@ impl Emulator {
     /// `None` means the architecture's number has no counterpart -- an honest
     /// "unknown syscall", and better than translating it into an unrelated one.
     pub fn syscall_number(&mut self) -> Option<u64> {
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
+        let abi = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch)?;
         let raw = self.read_register_u64(abi.number).unwrap_or(0);
         abi.canonical_number(raw)
     }
 
     /// The raw number the guest put in the number register, for reporting.
     pub fn raw_syscall_number(&mut self) -> u64 {
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
+        let Some(abi) = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch) else {
+            return 0;
+        };
         self.read_register_u64(abi.number).unwrap_or(0)
     }
 
@@ -1172,7 +1174,9 @@ impl Emulator {
     /// architecture's *call* registers. x86-64 passes the fourth argument in
     /// `R10` here and `RCX` there, because `syscall` clobbers `RCX`.
     pub fn syscall_arg(&mut self, n: usize) -> u64 {
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
+        let Some(abi) = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch) else {
+            return 0;
+        };
         abi.args
             .get(n)
             .and_then(|reg| self.read_register_u64(reg).ok())
@@ -1190,7 +1194,14 @@ impl Emulator {
 
     /// Where a syscall's result goes.
     pub fn set_syscall_return(&mut self, value: u64) -> Result<()> {
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
+        let abi = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch).ok_or_else(
+            || {
+                anyhow::anyhow!(
+                    "no Linux syscall ABI registered for architecture `{}`",
+                    self.arch.name
+                )
+            },
+        )?;
         self.write_register_u64(abi.result, value)
     }
 
@@ -2461,7 +2472,9 @@ impl Emulator {
         if self.observers.is_empty() {
             return;
         }
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
+        let Some(abi) = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch) else {
+            return;
+        };
         let ret = self.read_register_u64(abi.result).ok();
         let errno = ret.and_then(|value| {
             crate::os::linux::decode_linux_syscall_errno(value, self.arch.pointer_size)

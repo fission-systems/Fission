@@ -1140,3 +1140,197 @@ fn a_narrowing_conversion_into_bool_is_refused_not_decided() {
         SymbolicOutcome::Equivalent
     );
 }
+
+// ---------------------------------------------------------------------------
+// Division and remainder by a literal.
+// ---------------------------------------------------------------------------
+
+/// The concrete evaluator's answer, or its refusal.
+fn try_concrete_hir(expr: &HirExpr, params: &[NirBinding], args: &[u64]) -> Result<u64, String> {
+    let bits = bits_of(&type_of(expr, params));
+    let eval_args: Vec<i64> = args.iter().map(|&a| a as i64).collect();
+    interpret_hir(
+        &[HirStmt::Return(Some(expr.clone()), Default::default())],
+        params,
+        &[],
+        &eval_args,
+    )
+    .map_err(|e| e.to_string())
+    .map(|v| (v.expect("value") as u64) & mask(bits))
+}
+
+/// Every width the concrete tier's `divmod_operand_type` models, plus the odd
+/// ones it refuses (the symbolic tier must refuse them too).
+const DIV_WIDTHS: [u32; 6] = [8, 16, 32, 64, 7, 31];
+
+/// A literal divisor of any width/signedness, edge values weighted.
+fn literal_divisor(rng: &mut Rng) -> HirExpr {
+    let ty = int(*rng.pick(&DIV_WIDTHS), rng.chance(1, 2));
+    let bits = bits_of(&ty);
+    let raw = if rng.chance(3, 4) {
+        *rng.pick(&boundary_values(bits))
+    } else {
+        rng.next() & mask(bits)
+    };
+    HirExpr::Const(raw as i64, ty)
+}
+
+/// Whenever the symbolic tier accepts a `Div`/`Mod` by a literal, the
+/// concrete tier accepts it too and both give the same bits on every
+/// boundary and random input -- for PreHIR and HIR, signed and unsigned,
+/// every operand/divisor/result width pairing, and the solver agrees with the
+/// pinned concrete value. A refusal is never wrong; a divergence or a
+/// concrete refusal behind a symbolic acceptance is.
+#[test]
+fn division_by_a_literal_agrees_with_the_concrete_tier() {
+    let mut rng = Rng(0x5EED_D1F0_0000_0003);
+    let (mut accepted, mut refused, mut evaluations, mut solver_checks) = (0, 0, 0, 0);
+    for round in 0..20_000 {
+        let params = {
+            let bits = *rng.pick(&DIV_WIDTHS);
+            vec![NirBinding {
+                name: "p0".into(),
+                ty: int(bits, rng.chance(1, 2)),
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::ParamIndex(0)),
+                initializer: None,
+            }]
+        };
+        let op = *rng.pick(&[HirBinaryOp::Div, HirBinaryOp::Mod]);
+        let lhs = if rng.chance(1, 4) {
+            // A literal dividend, to cover constant-constant nodes.
+            literal_divisor(&mut rng)
+        } else {
+            HirExpr::Var("p0".into())
+        };
+        let expr = HirExpr::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(literal_divisor(&mut rng)),
+            ty: int(*rng.pick(&DIV_WIDTHS), rng.chance(1, 2)),
+        };
+        let lowered = match lower_both(&expr, &params) {
+            Ok(lowered) => lowered,
+            Err(_) => {
+                refused += 1;
+                continue;
+            }
+        };
+        accepted += 1;
+        let bits = bits_of(&type_of(&expr, &params));
+        assert_eq!(lowered.hir.get_bit_width(), bits, "{expr:?}");
+        let pre_expr = to_prehir(&expr);
+        let pre_params = pre_params(&params);
+        let tuples = input_tuples(&mut rng, &params, 8);
+        for args in &tuples {
+            evaluations += 1;
+            let concrete = try_concrete_hir(&expr, &params, args).unwrap_or_else(|why| {
+                panic!(
+                    "symbolic accepted what the concrete tier refuses ({why}): {expr:?} on {args:?}"
+                )
+            });
+            let symbolic = sym_value(&lowered.hir, &lowered.ids, args);
+            let symbolic_pre = sym_value(&lowered.prehir, &lowered.ids, args);
+            let concrete_pre = concrete_prehir(&pre_expr, &pre_params, args, bits);
+            assert!(
+                concrete == symbolic && concrete == symbolic_pre && concrete == concrete_pre,
+                "division disagrees on {args:?} (param {:?}):\n  expr {expr:?}\n  concrete HIR \
+                 0x{concrete:x}, PreHIR 0x{concrete_pre:x}; symbolic HIR 0x{symbolic:x}, PreHIR \
+                 0x{symbolic_pre:x}",
+                params[0].ty
+            );
+        }
+        if round % 15 == 0 {
+            for args in tuples.iter().take(3) {
+                solver_checks += 1;
+                let expected = try_concrete_hir(&expr, &params, args).expect("checked above");
+                let mut solver = Solver::new();
+                for (var, &val) in lowered.vars.iter().zip(args) {
+                    let w = var.get_bit_width();
+                    solver.assert(SymExpr::new_eq(
+                        var.clone(),
+                        SymExpr::Const {
+                            val: val & mask(w),
+                            size: w,
+                        },
+                    ));
+                }
+                solver.assert(SymExpr::new_neq(
+                    lowered.hir.clone(),
+                    SymExpr::Const {
+                        val: expected,
+                        size: bits,
+                    },
+                ));
+                assert_eq!(
+                    solver.check_sat().expect("solver runs"),
+                    SatResult::Unsat,
+                    "solver disagrees with concrete 0x{expected:x} on {args:?} for {expr:?}"
+                );
+            }
+        }
+    }
+    // Non-vacuity: a good share of the generated nodes must have been decided
+    // (and the odd-width and zero/-1 ones refused).
+    assert!(accepted >= 1500, "accepted {accepted}, refused {refused}");
+    assert!(refused >= 1500, "accepted {accepted}, refused {refused}");
+    assert!(evaluations >= 20_000, "{evaluations}");
+    assert!(solver_checks >= 300, "{solver_checks}");
+}
+
+/// A divisor that is not a literal stays refused: the concrete tier traps on
+/// zero and the solver's division is total, so the two would disagree.
+#[test]
+fn division_by_a_variable_or_by_zero_or_minus_one_is_refused() {
+    let params = [param("x", int(32, true), 0), param("d", int(32, true), 1)];
+    let by_var = bin(HirBinaryOp::Div, var("x"), var("d"), int(32, true));
+    assert!(lower_both(&by_var, &params).is_err());
+    // The refusal says what stopped the tier, not "see debug logs".
+    match outcome(&params, &by_var, by_var.clone()) {
+        SymbolicOutcome::Unsupported(crate::report::UnsupportedReason::Lowering(why)) => {
+            assert!(why.contains("not a literal"), "{why}");
+            assert!(why.starts_with("PreHIR side"), "{why}");
+        }
+        other => panic!("expected a named lowering refusal, got {other:?}"),
+    }
+    let by_zero = bin(
+        HirBinaryOp::Div,
+        var("x"),
+        HirExpr::Const(0, int(32, true)),
+        int(32, true),
+    );
+    assert!(lower_both(&by_zero, &params).is_err());
+    let by_minus_one = bin(
+        HirBinaryOp::Mod,
+        var("x"),
+        HirExpr::Const(-1, int(32, true)),
+        int(32, true),
+    );
+    assert!(lower_both(&by_minus_one, &params).is_err());
+    // An unsigned `% 4` is decided, and equal to the mask it is printed as.
+    let uparams = [param("x", int(32, false), 0)];
+    let rem = bin(
+        HirBinaryOp::Mod,
+        var("x"),
+        HirExpr::Const(4, int(32, false)),
+        int(32, false),
+    );
+    let masked = bin(
+        HirBinaryOp::And,
+        var("x"),
+        HirExpr::Const(3, int(32, false)),
+        int(32, false),
+    );
+    assert_eq!(outcome(&uparams, &rem, masked), SymbolicOutcome::Equivalent);
+    // A wrong mask is a real counterexample, not a refusal.
+    let wrong = bin(
+        HirBinaryOp::And,
+        var("x"),
+        HirExpr::Const(7, int(32, false)),
+        int(32, false),
+    );
+    assert!(matches!(
+        outcome(&uparams, &rem, wrong),
+        SymbolicOutcome::Diverged(_)
+    ));
+}
