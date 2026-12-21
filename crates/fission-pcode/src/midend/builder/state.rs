@@ -413,6 +413,11 @@ pub(crate) struct PreviewBuilder<'a> {
     /// empty index.
     pub(in crate::midend::builder) reaching_use_index:
         std::rc::Rc<super::materialize::ReachingUseIndex>,
+    /// Per block, the shortest forward distance to it from every block that
+    /// reaches it over the current `successors`. Shared and dropped as
+    /// `reaching_use_index` is.
+    pub(in crate::midend::builder) forward_distances:
+        std::rc::Rc<super::materialize::ForwardDistances>,
     /// Deterministic proxy for `SESE_REGION_PROOF_BUDGET_MS`: counts
     /// `sese_region_proof_budget_exceeded()` calls since the last
     /// `reset_sese_region_proof_budget()` instead of measuring wall-clock
@@ -489,7 +494,10 @@ pub(crate) struct PreviewBuilder<'a> {
     /// `lower_varnode_inner` was entered more than 14 million times and the
     /// function never finished, holding 1.4GB.
     pub(crate) varnode_lowering_work: u64,
-    pub(crate) phi_operand_values: Option<std::collections::HashSet<SsaValueId>>,
+    /// The SSA values that are an operand of a phi some real op reads,
+    /// directly or through other phis (`output_is_read_by_phi`). Read off the
+    /// scalar SSA alone, so every fork of a builder shares the one set.
+    pub(crate) phi_operand_values: std::rc::Rc<std::cell::OnceCell<BuilderCacheSet<SsaValueId>>>,
     /// Def sites whose SSA value is read more than `MAX_IMPLIED_REF` times.
     ///
     /// Ghidra's `ActionMarkExplicit` runs as a pass *before* printing

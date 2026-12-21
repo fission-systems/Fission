@@ -31,6 +31,7 @@ pub(crate) use instruction_loops::InstructionLoop;
 
 pub(in crate::midend::builder) use self::contracts::MaterializeOwnerRepartition;
 use self::contracts::*;
+pub(in crate::midend::builder) use self::cross_block::ForwardDistances;
 pub(in crate::midend::builder) use self::loop_carried::{BlockKeyScan, LoopCarriedDefinitionProof};
 pub(in crate::midend::builder) use self::no_consumer::{OutsideUseSummary, SpaceOpIndex};
 pub(in crate::midend::builder) use self::reaching_use::{KeyBlockEvents, ReachingUseIndex};
@@ -939,63 +940,13 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    fn output_is_read_by_phi(&mut self, block_idx: Option<usize>, op_idx: usize) -> bool {
+    fn output_is_read_by_phi(&self, block_idx: Option<usize>, op_idx: usize) -> bool {
         let Some(block_idx) = block_idx else {
             return false;
         };
-        if self.phi_operand_values.is_none() {
-            // Only phis whose own output is actually consumed. Ghidra places
-            // `MULTIEQUAL` on a liveness-pruned frontier, so a value that dies
-            // at the merge is never a phi operand there; ours places one for
-            // every storage crossing the merge, so a pure branch condition --
-            // read by its own CBranch and dead after -- looks like a phi
-            // operand and would be forced explicit for nothing, which costs
-            // short-circuit folding.
-            // A phi is *needed* when a real op reads its output, or when a
-            // needed phi has it as an operand. Seeded from real reads and run
-            // to a fixpoint: counting phi operands as "consumed" up front lets
-            // a dead phi keep another dead phi alive, which is how a pure
-            // branch condition kept looking live.
-            let mut needed: std::collections::HashSet<SsaValueId> =
-                std::collections::HashSet::new();
-            for pieces in self.scalar_ssa.operation_inputs.values() {
-                for piece in pieces {
-                    needed.insert(piece.value);
-                }
-            }
-            loop {
-                let mut grew = false;
-                for phis in self.scalar_ssa.phis.values() {
-                    for phi in phis {
-                        if !needed.contains(&phi.output) {
-                            continue;
-                        }
-                        for operand in &phi.operands {
-                            grew |= needed.insert(operand.value);
-                        }
-                    }
-                }
-                if !grew {
-                    break;
-                }
-            }
-            let mut set = std::collections::HashSet::new();
-
-            for phis in self.scalar_ssa.phis.values() {
-                for phi in phis {
-                    if !needed.contains(&phi.output) {
-                        continue;
-                    }
-                    for operand in &phi.operands {
-                        set.insert(operand.value);
-                    }
-                }
-            }
-            self.phi_operand_values = Some(set);
-        }
-        let Some(values) = self.phi_operand_values.as_ref() else {
-            return false;
-        };
+        let values = self
+            .phi_operand_values
+            .get_or_init(|| Self::operands_of_needed_phis(&self.scalar_ssa));
         if values.is_empty() {
             return false;
         }
@@ -1007,6 +958,59 @@ impl<'a> PreviewBuilder<'a> {
             .operation_outputs
             .get(&key)
             .is_some_and(|pieces| pieces.iter().any(|piece| values.contains(&piece.value)))
+    }
+
+    /// The operands of the phis whose own output is actually consumed.
+    ///
+    /// Ghidra places `MULTIEQUAL` on a liveness-pruned frontier, so a value
+    /// that dies at the merge is never a phi operand there; ours places one
+    /// for every storage crossing the merge, so a pure branch condition --
+    /// read by its own CBranch and dead after -- looks like a phi operand and
+    /// would be forced explicit for nothing, which costs short-circuit
+    /// folding.
+    ///
+    /// A phi is *needed* when a real op reads its output, or when a needed
+    /// phi has it as an operand. Seeded from real reads and run to a
+    /// fixpoint: counting phi operands as "consumed" up front lets a dead phi
+    /// keep another dead phi alive, which is how a pure branch condition kept
+    /// looking live.
+    pub(in crate::midend::builder) fn operands_of_needed_phis(
+        ssa: &NirScalarSsa,
+    ) -> rustc_hash::FxHashSet<SsaValueId> {
+        let mut needed = rustc_hash::FxHashSet::default();
+        for pieces in ssa.operation_inputs.values() {
+            for piece in pieces {
+                needed.insert(piece.value);
+            }
+        }
+        loop {
+            let mut grew = false;
+            for phis in ssa.phis.values() {
+                for phi in phis {
+                    if !needed.contains(&phi.output) {
+                        continue;
+                    }
+                    for operand in &phi.operands {
+                        grew |= needed.insert(operand.value);
+                    }
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        let mut operands = rustc_hash::FxHashSet::default();
+        for phis in ssa.phis.values() {
+            for phi in phis {
+                if !needed.contains(&phi.output) {
+                    continue;
+                }
+                for operand in &phi.operands {
+                    operands.insert(operand.value);
+                }
+            }
+        }
+        operands
     }
 
     /// Ghidra's `max_implied_ref` (`architecture.cc`: "2 is best"). A value

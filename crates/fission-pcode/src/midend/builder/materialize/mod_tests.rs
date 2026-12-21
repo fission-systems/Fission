@@ -10021,3 +10021,110 @@ fn a_frame_walk_answer_reached_by_cutting_a_path_is_not_kept() {
         );
     });
 }
+
+/// The values that are an operand of a phi some real op reads, directly or
+/// through other phis, found from the reads outward: a value is wanted when
+/// an op reads it, and the operands of the phi that defines a wanted value
+/// are wanted too.
+fn operands_of_phis_reached_from_reads(
+    ssa: &NirScalarSsa,
+) -> std::collections::BTreeSet<SsaValueId> {
+    let phi_of: std::collections::BTreeMap<SsaValueId, &fission_midend_core::ir::NirPhiNode> = ssa
+        .phis
+        .values()
+        .flatten()
+        .map(|phi| (phi.output, phi))
+        .collect();
+    let mut wanted: Vec<SsaValueId> = ssa
+        .operation_inputs
+        .values()
+        .flatten()
+        .map(|piece| piece.value)
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut operands = std::collections::BTreeSet::new();
+    while let Some(value) = wanted.pop() {
+        if !seen.insert(value) {
+            continue;
+        }
+        if let Some(phi) = phi_of.get(&value) {
+            for operand in &phi.operands {
+                operands.insert(operand.value);
+                wanted.push(operand.value);
+            }
+        }
+    }
+    operands
+}
+
+/// Whether a definition is read by a phi is answered from one set per
+/// function: the operands of the phis whose output is consumed, and not
+/// those of a phi nothing reads.
+#[test]
+fn a_definition_is_read_by_a_phi_when_a_consumed_phi_has_it_as_an_operand() {
+    let options = MlilPreviewOptions::default();
+    let (mut read, mut not_read, mut only_by_a_dead_phi, mut no_output) = (0, 0, 0, 0);
+    for seed in 0..300u64 {
+        let pcode = crate::midend::builder::ssa_test_support::random_function(seed);
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        let ssa = std::rc::Rc::clone(&builder.scalar_ssa);
+        let expected = operands_of_phis_reached_from_reads(&ssa);
+        let every_operand: std::collections::BTreeSet<SsaValueId> = ssa
+            .phis
+            .values()
+            .flatten()
+            .flat_map(|phi| phi.operands.iter().map(|operand| operand.value))
+            .collect();
+        assert_eq!(
+            PreviewBuilder::operands_of_needed_phis(&ssa)
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>(),
+            expected,
+            "seed {seed}"
+        );
+        // A fork reads the set its origin found.
+        let fork = builder.clone();
+        assert!(std::rc::Rc::ptr_eq(
+            &builder.phi_operand_values,
+            &fork.phi_operand_values
+        ));
+        for (block_idx, block) in pcode.blocks.iter().enumerate() {
+            for op_idx in 0..block.ops.len() {
+                let site = fission_midend_core::ir::SsaOpSite {
+                    block: block_idx as u32,
+                    op: op_idx as u32,
+                };
+                let pieces = ssa.operation_outputs.get(&site);
+                let wanted = pieces.is_some_and(|pieces| {
+                    pieces.iter().any(|piece| expected.contains(&piece.value))
+                });
+                assert_eq!(
+                    builder.output_is_read_by_phi(Some(block_idx), op_idx),
+                    wanted,
+                    "seed {seed}, block {block_idx} op {op_idx}"
+                );
+                assert_eq!(fork.output_is_read_by_phi(Some(block_idx), op_idx), wanted);
+                match pieces {
+                    None => no_output += 1,
+                    Some(_) if wanted => read += 1,
+                    Some(pieces) => {
+                        not_read += 1;
+                        only_by_a_dead_phi += usize::from(
+                            pieces
+                                .iter()
+                                .any(|piece| every_operand.contains(&piece.value)),
+                        );
+                    }
+                }
+            }
+        }
+        assert!(!builder.output_is_read_by_phi(None, 0));
+        assert!(fork.phi_operand_values.get().is_some());
+    }
+    assert!(
+        read > 500 && not_read > 1600 && only_by_a_dead_phi > 370 && no_output > 1600,
+        "the generated functions must hold every case: {read} read by a phi, {not_read} not, \
+         {only_by_a_dead_phi} an operand of phis nothing reads, {no_output} ops without an \
+         output"
+    );
+}

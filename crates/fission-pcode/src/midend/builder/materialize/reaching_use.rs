@@ -126,7 +126,7 @@ struct KeyReach {
 
 /// The reverse of a builder's successor lists.
 #[derive(Debug)]
-struct Predecessors {
+pub(super) struct Predecessors {
     /// `sources[starts[b]..starts[b + 1]]` are the blocks with an edge to `b`.
     starts: Vec<usize>,
     sources: Vec<usize>,
@@ -136,15 +136,20 @@ impl Predecessors {
     /// `None` when a list belongs to, or names, a block that is not one of
     /// the `block_count` p-code blocks: a copy made by node splitting.
     fn of_successors(successors: &[Vec<usize>], block_count: usize) -> Option<Self> {
-        if successors.len() > block_count {
-            return None;
-        }
+        let within = successors.len() <= block_count
+            && successors
+                .iter()
+                .flatten()
+                .all(|&target| target < block_count);
+        within.then(|| Self::within(successors, block_count))
+    }
+
+    /// The edges into each of the first `block_count` blocks, sources
+    /// ascending. An edge into a block beyond them is left out.
+    pub(super) fn within(successors: &[Vec<usize>], block_count: usize) -> Self {
         let mut starts = vec![0usize; block_count + 1];
-        for targets in successors {
-            for &target in targets {
-                if target >= block_count {
-                    return None;
-                }
+        for &target in successors.iter().flatten() {
+            if target < block_count {
                 starts[target + 1] += 1;
             }
         }
@@ -155,14 +160,16 @@ impl Predecessors {
         let mut sources = vec![0usize; starts[block_count]];
         for (source, targets) in successors.iter().enumerate() {
             for &target in targets {
-                sources[next[target]] = source;
-                next[target] += 1;
+                if target < block_count {
+                    sources[next[target]] = source;
+                    next[target] += 1;
+                }
             }
         }
-        Some(Self { starts, sources })
+        Self { starts, sources }
     }
 
-    fn of(&self, block: usize) -> &[usize] {
+    pub(super) fn of(&self, block: usize) -> &[usize] {
         &self.sources[self.starts[block]..self.starts[block + 1]]
     }
 }
@@ -239,6 +246,7 @@ impl<'a> PreviewBuilder<'a> {
     /// mutable access to them, or replaces them, calls this.
     pub(crate) fn successors_changed(&mut self) {
         self.reaching_use_index = Default::default();
+        self.forward_distances = Default::default();
     }
 
     fn key_block_events(&self, key: &VarnodeKey) -> Rc<KeyBlockEvents> {

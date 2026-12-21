@@ -532,6 +532,7 @@ impl<'a> PreviewBuilder<'a> {
             block_redefinition_index: Default::default(),
             key_block_events: Default::default(),
             reaching_use_index: Default::default(),
+            forward_distances: Default::default(),
             alias_writer_index: Default::default(),
             outside_use_index: Default::default(),
             addr_seq_index: Default::default(),
@@ -550,7 +551,7 @@ impl<'a> PreviewBuilder<'a> {
             active_loop_heads: Vec::new(),
             varnode_redirect_depth: 0,
             varnode_lowering_work: 0,
-            phi_operand_values: None,
+            phi_operand_values: Default::default(),
             explicit_def_sites: None,
             diamond_select_depth: 0,
         };

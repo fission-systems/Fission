@@ -31,10 +31,10 @@ pub(in crate::midend::builder) struct BlockKeyScan {
 
 /// Which blocks one loop body holds. `LoopBody::body` is a list, and a walk
 /// that asks it about every block it reaches reads the whole list each time.
-struct BodyMembership(Vec<bool>);
+pub(super) struct BodyMembership(Vec<bool>);
 
 impl BodyMembership {
-    fn new(body: &[usize]) -> Self {
+    pub(super) fn new(body: &[usize]) -> Self {
         let mut member = vec![false; body.iter().max().map_or(0, |last| last + 1)];
         for &block_idx in body {
             member[block_idx] = true;
@@ -42,7 +42,7 @@ impl BodyMembership {
         Self(member)
     }
 
-    fn contains(&self, block_idx: usize) -> bool {
+    pub(super) fn contains(&self, block_idx: usize) -> bool {
         self.0.get(block_idx).copied().unwrap_or(false)
     }
 }

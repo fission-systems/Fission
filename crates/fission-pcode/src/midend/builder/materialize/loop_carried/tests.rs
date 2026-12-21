@@ -2644,3 +2644,212 @@ fn a_definition_carried_to_no_loop_head_is_one_the_latch_naming_skips() {
          {skipped} skipped"
     );
 }
+
+/// `loop_head_phi_latch_binding_name_of` as it was when it copied every loop
+/// body around the definition and every phi of its head, and split each
+/// phi's operands by walking the body's block list.
+fn latch_binding_name_by_copies(
+    builder: &mut PreviewBuilder,
+    block_idx: usize,
+    pieces: &[fission_midend_core::ir::SsaAccessPiece],
+    looked_at: &mut usize,
+) -> Option<String> {
+    let mut chosen: Option<String> = None;
+    let loop_bodies = builder
+        .loop_bodies
+        .iter()
+        .filter(|loop_body| loop_body.body.contains(&block_idx))
+        .cloned()
+        .collect::<Vec<_>>();
+    for loop_body in loop_bodies {
+        let Some(phis) = builder
+            .scalar_ssa
+            .phis
+            .get(&(loop_body.head as u32))
+            .cloned()
+        else {
+            continue;
+        };
+        for phi in phis {
+            let (latch, entry): (Vec<&fission_midend_core::ir::SsaPhiOperand>, Vec<_>) = phi
+                .operands
+                .iter()
+                .partition(|operand| loop_body.body.contains(&(operand.predecessor as usize)));
+            let carried_by_this_definition = latch
+                .iter()
+                .any(|operand| pieces.iter().any(|piece| piece.value == operand.value));
+            if entry.is_empty() || !carried_by_this_definition {
+                continue;
+            }
+            let storage_varnode = Varnode {
+                space_id: phi.storage.space_id,
+                offset: phi.storage.offset,
+                size: phi.storage.size,
+                is_constant: false,
+                constant_val: 0,
+            };
+            let head_key = VarnodeKey::from(&storage_varnode);
+            if !builder.loop_phi_output_read_before_redefinition(&loop_body, &head_key) {
+                continue;
+            }
+            *looked_at += 1;
+            let mut names = BTreeSet::new();
+            for operand in entry {
+                let value = builder.scalar_ssa.value(operand.value)?;
+                let fission_midend_core::ir::SsaValueDefinition::Operation(definition) =
+                    value.definition
+                else {
+                    return None;
+                };
+                let definition_op = builder
+                    .pcode
+                    .blocks
+                    .get(definition.block as usize)?
+                    .ops
+                    .get(definition.op as usize)?
+                    .clone();
+                let definition_output = definition_op.output.as_ref()?.clone();
+                let name = builder.loop_phi_entry_binding_name(
+                    definition,
+                    &definition_op,
+                    &definition_output,
+                )?;
+                names.insert(name.clone());
+            }
+            let mut names = names.into_iter();
+            let (Some(name), None) = (names.next(), names.next()) else {
+                return None;
+            };
+            if !PreviewBuilder::is_threadable_scalar_temp_name(&name) {
+                return None;
+            }
+            if chosen.as_ref().is_some_and(|previous| *previous != name) {
+                return None;
+            }
+            chosen = Some(name);
+        }
+    }
+    chosen.filter(|name| builder.temps.get(name.as_str()).is_some())
+}
+
+/// Finding the phis first and naming from them after gives the name, and
+/// leaves the builder, as naming phi by phi over copies did.
+#[test]
+fn the_latch_name_found_without_copies_is_the_one_found_with_them() {
+    let options = MlilPreviewOptions::default();
+    let (mut named, mut unnamed, mut looked_at, mut several, mut changed) = (0, 0, 0, 0, 0);
+    let mut outside_its_loops = 0;
+    for seed in 0..600u64 {
+        let pcode = crate::midend::builder::ssa_test_support::random_function(seed);
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        let ssa = std::rc::Rc::clone(&builder.scalar_ssa);
+        for (site, pieces) in &ssa.operation_outputs {
+            let block_idx = site.block as usize;
+            let (mut with_copies, mut without) = (builder.clone(), builder.clone());
+            let mut phis = 0;
+            let expected =
+                latch_binding_name_by_copies(&mut with_copies, block_idx, pieces, &mut phis);
+            let name = without.loop_head_phi_latch_binding_name_of(block_idx, pieces);
+            assert_eq!(name, expected, "seed {seed}, definition {site:?}");
+            assert_eq!(
+                (
+                    &without.temps,
+                    &without.params,
+                    &*without.materialized_vns,
+                    &without.explicit_merge_bindings
+                ),
+                (
+                    &with_copies.temps,
+                    &with_copies.params,
+                    &*with_copies.materialized_vns,
+                    &with_copies.explicit_merge_bindings
+                ),
+                "seed {seed}, definition {site:?}: the builders differ after naming"
+            );
+            assert_eq!(
+                builder.definition_is_carried_to_a_loop_head(block_idx, pieces),
+                carried_to_a_loop_head_by_lists(&builder, block_idx, pieces),
+                "seed {seed}, definition {site:?}"
+            );
+            looked_at += phis;
+            several += usize::from(phis > 1);
+            if phis == 0 {
+                continue;
+            }
+            named += usize::from(name.is_some());
+            unnamed += usize::from(name.is_none());
+            changed += usize::from(
+                without.temps != builder.temps
+                    || without.explicit_merge_bindings != builder.explicit_merge_bindings,
+            );
+            // The same pieces asked about as if another block wrote them: a
+            // loop that does not hold that block is not looked at, whatever
+            // its phis carry.
+            for elsewhere in (0..pcode.blocks.len()).filter(|other| *other != block_idx) {
+                let (mut with_copies, mut without) = (builder.clone(), builder.clone());
+                let mut phis_elsewhere = 0;
+                let expected = latch_binding_name_by_copies(
+                    &mut with_copies,
+                    elsewhere,
+                    pieces,
+                    &mut phis_elsewhere,
+                );
+                assert_eq!(
+                    without.loop_head_phi_latch_binding_name_of(elsewhere, pieces),
+                    expected,
+                    "seed {seed}, definition {site:?} asked about from block {elsewhere}"
+                );
+                assert_eq!(
+                    (&without.temps, &without.explicit_merge_bindings),
+                    (&with_copies.temps, &with_copies.explicit_merge_bindings),
+                    "seed {seed}, definition {site:?} asked about from block {elsewhere}"
+                );
+                assert_eq!(
+                    builder.definition_is_carried_to_a_loop_head(elsewhere, pieces),
+                    carried_to_a_loop_head_by_lists(&builder, elsewhere, pieces),
+                    "seed {seed}, definition {site:?} asked about from block {elsewhere}"
+                );
+                outside_its_loops += usize::from(phis_elsewhere < phis);
+            }
+        }
+    }
+    assert!(
+        named > 80
+            && unnamed > 450
+            && looked_at > 600
+            && several > 30
+            && changed > 170
+            && outside_its_loops > 1000,
+        "the generated functions must hold every case: {named} named, {unnamed} carried and \
+         not named, {looked_at} phis named from ({several} definitions with several), \
+         {changed} namings that changed the builder, {outside_its_loops} asked about from a \
+         block outside a loop that carries them"
+    );
+}
+
+/// `definition_is_carried_to_a_loop_head` as it was when it asked the body's
+/// block list about every operand.
+fn carried_to_a_loop_head_by_lists(
+    builder: &PreviewBuilder,
+    block_idx: usize,
+    pieces: &[fission_midend_core::ir::SsaAccessPiece],
+) -> bool {
+    builder.loop_bodies.iter().any(|loop_body| {
+        loop_body.body.contains(&block_idx)
+            && builder
+                .scalar_ssa
+                .phis
+                .get(&(loop_body.head as u32))
+                .is_some_and(|phis| {
+                    phis.iter().any(|phi| {
+                        let in_body = |operand: &fission_midend_core::ir::SsaPhiOperand| {
+                            loop_body.body.contains(&(operand.predecessor as usize))
+                        };
+                        phi.operands.iter().any(|operand| {
+                            pieces.iter().any(|piece| piece.value == operand.value)
+                                && in_body(operand)
+                        }) && phi.operands.iter().any(|operand| !in_body(operand))
+                    })
+                })
+    })
+}
