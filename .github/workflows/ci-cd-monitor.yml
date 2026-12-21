@@ -6,6 +6,11 @@ on:
     - cron: "0 9 * * 1"
   workflow_dispatch:
 
+# One weekly report at a time; a dispatch during a run waits.
+concurrency:
+  group: ci-cd-monitor
+  cancel-in-progress: false
+
 permissions:
   contents: read
   actions: read

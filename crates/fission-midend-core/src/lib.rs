@@ -39,7 +39,7 @@ pub use ir::*;
 /// Switch fallthrough sentinel used by structuring and print.
 pub use labels::SWITCH_FALLTHROUGH_SENTINEL;
 
-pub use abi_param::{AbiState, float_param_bits_for_name};
+pub use abi_param::{AbiState, FloatParamReg, float_param_bits_for_name};
 pub use fission_core::CallingConvention;
 /// Pure HIR helpers.
 pub use util::{

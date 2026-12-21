@@ -511,7 +511,7 @@ pub(crate) fn load_program(request: &LoadRequest<'_>) -> Result<Loaded> {
         }
     };
 
-    binary.unpacked_from = unpacked_from;
+    binary.unpacked_from = unpacked_from.map(std::sync::Arc::new);
 
     // A raw image and a format that took the language at load time already
     // carry it, with their own provenance; relabelling would overwrite that.

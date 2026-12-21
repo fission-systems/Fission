@@ -1126,7 +1126,13 @@ impl Emulator {
         // nonsense -- ARM has an encoding for nearly every word, so it would
         // not even fail. Leaving the mode alone when the answer is unknown is
         // the only safe direction.
-        let Ok(raw) = self.read_register_u64("ISAModeSwitch") else {
+        // The runtime `.sla` register map names the byte `TB`; the cspec
+        // exposes it to loaders/ABI code as `ISAModeSwitch`. Accept either
+        // name so an architecture that lacks the register stays inert.
+        let Ok(raw) = self
+            .read_register_u64("ISAModeSwitch")
+            .or_else(|_| self.read_register_u64("TB"))
+        else {
             return;
         };
         let Some(wanted) = self.sleigh.isa_mode_override(raw != 0) else {
@@ -1149,14 +1155,16 @@ impl Emulator {
     /// `None` means the architecture's number has no counterpart -- an honest
     /// "unknown syscall", and better than translating it into an unrelated one.
     pub fn syscall_number(&mut self) -> Option<u64> {
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
+        let abi = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch)?;
         let raw = self.read_register_u64(abi.number).unwrap_or(0);
         abi.canonical_number(raw)
     }
 
     /// The raw number the guest put in the number register, for reporting.
     pub fn raw_syscall_number(&mut self) -> u64 {
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
+        let Some(abi) = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch) else {
+            return 0;
+        };
         self.read_register_u64(abi.number).unwrap_or(0)
     }
 
@@ -1166,7 +1174,9 @@ impl Emulator {
     /// architecture's *call* registers. x86-64 passes the fourth argument in
     /// `R10` here and `RCX` there, because `syscall` clobbers `RCX`.
     pub fn syscall_arg(&mut self, n: usize) -> u64 {
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
+        let Some(abi) = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch) else {
+            return 0;
+        };
         abi.args
             .get(n)
             .and_then(|reg| self.read_register_u64(reg).ok())
@@ -1184,7 +1194,14 @@ impl Emulator {
 
     /// Where a syscall's result goes.
     pub fn set_syscall_return(&mut self, value: u64) -> Result<()> {
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
+        let abi = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch).ok_or_else(
+            || {
+                anyhow::anyhow!(
+                    "no Linux syscall ABI registered for architecture `{}`",
+                    self.arch.name
+                )
+            },
+        )?;
         self.write_register_u64(abi.result, value)
     }
 
@@ -1314,12 +1331,21 @@ impl Emulator {
     }
 
     fn write_arg0_signo(&mut self, signo: u64) -> Result<()> {
-        // Best-effort: use arch calling convention first integer arg register.
+        // Best-effort: use arch calling convention first integer arg register,
+        // or the stack slot above the pushed return address for cdecl
+        // (x86-32), where the handler reads its signo argument from the stack.
         let regs = self.arch.cc.arg_regs();
         if let Some(reg) = regs.first() {
             self.write_register_u64(reg, signo)?;
+            return Ok(());
         }
-        Ok(())
+        let sp = self.read_stack_pointer();
+        let slot = sp.wrapping_add(self.arch.cc.stack_arg_offset(0));
+        let width = usize::from(self.arch.pointer_size).min(8);
+        let bytes =
+            crate::pcode::state::encode_u64(signo, width, self.state.spaces_layout.big_endian);
+        let ram = self.state.ram_space();
+        self.state.write_space(ram, slot, &bytes[..width])
     }
 
     /// Register a dynamic-analysis watcher.
@@ -2446,7 +2472,9 @@ impl Emulator {
         if self.observers.is_empty() {
             return;
         }
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
+        let Some(abi) = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch) else {
+            return;
+        };
         let ret = self.read_register_u64(abi.result).ok();
         let errno = ret.and_then(|value| {
             crate::os::linux::decode_linux_syscall_errno(value, self.arch.pointer_size)
@@ -2598,6 +2626,38 @@ impl Emulator {
         }
 
         result
+    }
+
+    /// Align an entry address carrying a language's low-bit code-mode marker
+    /// (ARM/Thumb's bit 0) and select that decode mode.
+    ///
+    /// `call --addr 0x2061d` on a Thumb function passes the ABI's odd address
+    /// the way `bx`/`blx` would; decoding from the odd address itself reads
+    /// the wrong bytes. A language without a low-bit mode returns the address
+    /// unchanged.
+    pub fn normalize_low_bit_code_entry(&mut self, address: u64) -> u64 {
+        let low_bit = address & 1 == 1;
+        let wants_low = low_bit || self.binary.decodes_in_low_bit_mode(address);
+        let Some(low_mode) = self.sleigh.low_bit_code_mode_override() else {
+            return if low_bit { address } else { address };
+        };
+        let mode = if wants_low {
+            low_mode
+        } else {
+            let Some(arm_mode) = self.sleigh.isa_mode_override(false) else {
+                return if low_bit { address & !1 } else { address };
+            };
+            arm_mode
+        };
+        let merged = match self.decode_context {
+            Some(base) => base.merge_override(mode),
+            None => mode,
+        };
+        if self.decode_context != Some(merged) {
+            self.decode_context = Some(merged);
+            self.block_cache.flush_all();
+        }
+        if low_bit { address & !1 } else { address }
     }
 
     /// Override the SLEIGH decode context used for subsequent instructions.

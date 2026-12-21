@@ -30,6 +30,24 @@ pub(super) fn sext_i128(val: u64, bits: u32) -> i128 {
     }
 }
 
+/// SMT-LIB `bvsdiv` at `width` bits: truncating toward zero, `x / 0` is all
+/// ones for a non-negative `x` and 1 for a negative one, `MIN / -1` wraps.
+fn sdiv_bv(l: u64, r: u64, width: u32) -> u64 {
+    let (l, r) = (sext_i128(l, width), sext_i128(r, width));
+    match (r, l < 0) {
+        (0, true) => 1,
+        (0, false) => mask_bv(width),
+        _ => (l / r) as u64,
+    }
+}
+
+/// SMT-LIB `bvsrem` at `width` bits: the remainder follows the dividend and
+/// `x % 0` is `x`.
+fn srem_bv(l: u64, r: u64, width: u32) -> u64 {
+    let (l, r) = (sext_i128(l, width), sext_i128(r, width));
+    if r == 0 { l as u64 } else { (l % r) as u64 }
+}
+
 pub(super) fn as_math_int(raw: u64, bits: u32, signed: bool) -> i128 {
     if signed {
         sext_i128(raw, bits)
@@ -81,6 +99,8 @@ pub(crate) fn eval_sym_bv(expr: &SymExpr, env: &HashMap<SymNodeId, u64>) -> Resu
             let r = eval_sym_bv(b, env)?;
             if r == 0 { l } else { l % r }
         }
+        SymExpr::Sdiv(a, b) => sdiv_bv(eval_sym_bv(a, env)?, eval_sym_bv(b, env)?, width),
+        SymExpr::Srem(a, b) => srem_bv(eval_sym_bv(a, env)?, eval_sym_bv(b, env)?, width),
         SymExpr::And(a, b) => eval_sym_bv(a, env)? & eval_sym_bv(b, env)?,
         SymExpr::Or(a, b) => eval_sym_bv(a, env)? | eval_sym_bv(b, env)?,
         SymExpr::Xor(a, b) => eval_sym_bv(a, env)? ^ eval_sym_bv(b, env)?,
