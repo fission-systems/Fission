@@ -11,6 +11,35 @@ full M1 runs with the same corpus id and scorer for quality claims. The
 when a `--builds` / `--only` slice is useful. CI's scheduled sweeps are
 described in [CI and release gates](CI_RELEASE_GATES.md).
 
+## Verify coverage
+
+How much of what Fission prints `fission_cli verify` can decide at all, on the
+functions of the per-PR FreshBench sample (the units
+`scripts/ci/output_diff.py` chooses; ADR 0021, roadmap item 5):
+
+```bash
+python3 scripts/ci/verify_coverage.py run --cli <fission_cli> --root <corpus cache> --out <dir>
+python3 scripts/ci/verify_coverage.py report --out <dir> [--json]
+python3 scripts/ci/verify_gate.py delta --base <dir> --head <dir>   # two runs, per function
+```
+
+- **Per tier:** each `verify` category, and the decided share
+  (`equivalent` + `diverged`) over every requested function. A function whose
+  binary crashed or timed out is `absent`, never dropped from the denominator.
+- **Strongest verdict per function:** `diverged` (any tier), `proved`
+  (symbolic), `sampled` (ground truth, every planned run checked),
+  `sampled_thin` (fewer runs checked), `concrete_only` (blind to a bug PreHIR
+  and HIR share), `refused`.
+- Splits by architecture, compiler and optimization level, and the most
+  common reasons a tier did not say `equivalent`.
+
+A `diverged` there is untriaged until someone classifies it: the oracle has
+produced false verdicts before. A claim that coverage improved cites the
+verify-gate mutation kill rate (`verify --mutate`) next to it, because a
+weaker oracle also decides more. The ground-truth tier emulates the corpus
+functions; none runs natively. Run the whole sample on the Azure VM or a
+GitHub runner, not on the shared Mac.
+
 ## Decompiler telemetry
 
 [`NirBuildStats`](https://github.com/fission-systems/Fission/blob/main/crates/fission-midend-core/src/ir/build_stats.rs)

@@ -16,10 +16,13 @@ a gate, and a `diverged` here is untriaged until someone classifies it.
 
 from __future__ import annotations
 
+import argparse
 import collections
+import concurrent.futures
 import json
 import re
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +37,7 @@ REPORT_CATEGORIES = (*CATEGORIES, "absent")
 STRONGEST = ("diverged", "proved", "sampled", "sampled_thin", "concrete_only", "refused")
 TIER_ARGS = {"all": TIERS, "concrete": ("concrete",), "ground-truth": ("ground_truth",), "symbolic": ("symbolic",)}
 SPLITS = ("arch", "compiler", "config")
+REPO_ROOT = Path(__file__).resolve().parents[2]
 TOP_REASONS = 15
 
 
@@ -350,3 +354,86 @@ def render(summary: dict) -> str:
         lines += [f"- `{binary}`: {'; '.join(messages)}" for binary, messages in summary["problems"].items()]
     lines += ["", "A `diverged` here is untriaged: the oracle has produced false verdicts before."]
     return "\n".join(lines) + "\n"
+
+
+def _git(*args: str) -> str:
+    return subprocess.run(["git", "-C", str(REPO_ROOT), *args], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    samples = sample_binaries(corpus.manifest(args.root), args.root, args.budget)
+    args.out.mkdir(parents=True, exist_ok=True)
+    run = {"cli_sha256": corpus.digest(args.cli), "commit": _git("rev-parse", "HEAD"),
+           "dirty": bool(_git("status", "--porcelain")), "corpus_revision": corpus.REVISION,
+           "freshbench_commit": corpus.FRESHBENCH_COMMIT, "budget": args.budget, "tier": args.tier,
+           "runs": args.runs, "seed": args.seed, "timeout": args.timeout,
+           "units": sorted({"/".join(sample.path.split("/")[1:3]) for sample in samples})}
+    # Not `*.meta.json`: verify_gate.load_results reads those as binaries.
+    (args.out / "run.json").write_text(json.dumps(run, indent=2, sort_keys=True) + "\n")
+    print(f"{len(samples)} binaries, {sum(len(s.addresses) for s in samples)} functions", flush=True)
+    failed = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        futures = [pool.submit(run_binary, args.cli, sample, args.root, args.out, tier=args.tier, runs=args.runs,
+                               seed=args.seed, timeout=args.timeout, resource_root=args.resource_root)
+                   for sample in samples]
+        for future in concurrent.futures.as_completed(futures):
+            meta = future.result()
+            print(f"{meta['seconds']:8.1f} s  {len(meta['requested']):4d} functions  "
+                  f"exit {meta['exit_code']}  {meta['binary']}", flush=True)
+            if meta["timed_out"] or meta["exit_code"] != 0:
+                failed += 1
+                print(f"::warning::verify {'timed out' if meta['timed_out'] else 'failed'} on {meta['binary']}; "
+                      "its functions count as absent", flush=True)
+    return 1 if failed else 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    if not args.out.is_dir():
+        raise FileNotFoundError(f"{args.out} is not a result directory")
+    rows, problems = load_rows(args.out)
+    run_path = args.out / "run.json"
+    run = json.loads(run_path.read_text()) if run_path.exists() else {}
+    if not run:
+        problems = {**problems, "<run>": ["no run.json"]}
+    summary = summarize(rows, problems, run)
+    if args.json:
+        print(json.dumps(summary, indent=2, sort_keys=True))
+    else:
+        print(render(summary), end="")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    run = sub.add_parser("run", help="verify every sample function")
+    run.add_argument("--cli", type=Path, required=True)
+    run.add_argument("--root", type=Path, required=True, help="corpus cache; files land under <root>/m1/")
+    run.add_argument("--out", type=Path, required=True)
+    run.add_argument("--budget", type=int, default=output_diff.BUDGET,
+                     help="sample size, as output_diff.py chooses it (default: %(default)s functions)")
+    run.add_argument("--tier", choices=sorted(TIER_ARGS), default="all")
+    run.add_argument("--runs", type=int, help="ground-truth runs per function (default: the CLI's)")
+    run.add_argument("--seed", type=int, help="ground-truth seed (default: the CLI's)")
+    run.add_argument("--jobs", type=int, default=2, help="binaries verified at once")
+    run.add_argument("--timeout", type=int, default=1800, help="seconds per binary")
+    run.add_argument("--resource-root", type=Path, help="the CLI's --resource-root (default: its own lookup)")
+    run.set_defaults(func=cmd_run)
+
+    report = sub.add_parser("report", help="coverage numbers for a result directory")
+    report.add_argument("--out", type=Path, required=True)
+    report.add_argument("--json", action="store_true")
+    report.set_defaults(func=cmd_report)
+
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except (OSError, ValueError) as err:
+        print(f"::error::{err}")
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -3,6 +3,7 @@
 directory: no corpus file is read and nothing is downloaded."""
 
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -224,6 +225,51 @@ class ReportTests(TempDirTest):
         self.assertEqual(json.dumps(summary, sort_keys=True),
                          json.dumps(vc.summarize(list(reversed(rows)), {}, {"commit": "c"}), sort_keys=True))
         self.assertIn("1 / 3 (33.3%)", vc.render(summary))
+
+
+class MainTests(TempDirTest):
+    def setUp(self):
+        super().setUp()
+        self.out = self.tmp / "out"
+        self.out.mkdir()
+        (self.out / "run.json").write_text(json.dumps({"commit": "c", "tier": "all"}))
+        write_result(self.out, "a", ["0x10", "0x20"], [full_record("0x10"), full_record("0x20")])
+
+    def test_report_prints_tables(self):
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            self.assertEqual(vc.main(["report", "--out", str(self.out)]), 0)
+        self.assertIn("| tier |", stdout.getvalue())
+
+    def test_report_json_is_the_summary(self):
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            vc.main(["report", "--out", str(self.out), "--json"])
+        summary = json.loads(stdout.getvalue())
+        self.assertEqual(summary["rows"], 2)
+        self.assertEqual(summary["run"]["commit"], "c")
+
+    def test_run_writes_run_json_and_one_result_per_binary(self):
+        root = self.tmp / "data"
+        fields = {"project": "p", "arch": "x86_64", "compiler": "gcc", "config": "O2"}
+        targets = {"project": "p", "binaries": {"b": {"functions": [{"name": "f", "address": 0x10}]}}}
+        entries = [write_entry(root, "truth/gcc-O2/p/targets.json", json.dumps(targets).encode(),
+                               kind="ground_truth", **fields),
+                   write_entry(root, "stripped/gcc-O2/p/b", b"ELF", kind="stripped", **fields)]
+        cli = fake_cli(self.tmp / "bin", ECHO_BODY)
+        out = self.tmp / "run-out"
+        with mock.patch.object(vc.corpus, "manifest", return_value=entries), \
+                mock.patch("sys.stdout", new_callable=io.StringIO):
+            status = vc.main(["run", "--cli", str(cli), "--root", str(root), "--out", str(out), "--tier", "concrete"])
+        self.assertEqual(status, 0)
+        run = json.loads((out / "run.json").read_text())
+        self.assertEqual((run["tier"], run["units"]), ("concrete", ["gcc-O2/p"]))
+        self.assertEqual(run["cli_sha256"], hashlib.sha256(cli.read_bytes()).hexdigest())
+        rows, problems = vc.load_rows(out)
+        self.assertEqual([(r.address, r.tiers["concrete"].category) for r in rows], [(0x10, "equivalent")])
+        self.assertEqual(problems, {})
+
+    def test_missing_out_is_a_usage_error(self):
+        with mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(vc.main(["report", "--out", str(self.tmp / "nope")]), 2)
 
 
 if __name__ == "__main__":
