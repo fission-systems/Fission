@@ -46,8 +46,8 @@ pub(crate) fn type_byte_size(ty: &NirType) -> Option<u32> {
 
 /// Return the byte width of a primitive pointee spelled in a surface
 /// declaration. Named library types intentionally return `None`: their
-/// definition may be supplied by the project prelude and the recovered
-/// internal type remains the authority for those accesses.
+/// definition may come from a header or the output's type declarations, and
+/// the recovered internal type remains the authority for those accesses.
 pub(super) fn surface_pointee_byte_size(declaration: &str) -> Option<u32> {
     let (base, stars) = declaration.split_once('*')?;
     if stars.contains('*') {
