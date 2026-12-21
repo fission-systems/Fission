@@ -663,13 +663,133 @@ macro_rules! define_lower_sym {
                         cmp(r, r_signed, r_bits)?,
                     ))),
                     $BinaryOp::Div | $BinaryOp::Mod => {
-                        return Err(LowerSymError::UnsupportedConstruct(
-                            "lower_sym: Div/Mod not supported at the symbolic tier -- the \
-                             concrete tier traps on a zero divisor and the solver's division is \
-                             total, see crate::scalar_semantics"
-                                .to_string(),
-                        ));
+                        let signed_op = is_signed(ty);
+                        let common_bits = cmp_bits;
+                        // The divisor must be a literal that is neither zero
+                        // nor (for a signed operation) minus one. The concrete
+                        // tier traps on a zero divisor and the solver's
+                        // division is total, and `MIN / -1` overflows; with a
+                        // literal neither can occur, so the two agree on
+                        // every input. Anything else is refused, as before.
+                        let divisor = printed_literal(rhs)
+                            .and_then(|_| {
+                                held_literal(&r, env, &r_ty, r_signed, common_bits)
+                            })
+                            .ok_or_else(|| {
+                                LowerSymError::UnsupportedConstruct(
+                                    "lower_sym: Div/Mod by a value that is not a literal -- the \
+                                     concrete tier traps on a zero divisor and the solver's \
+                                     division is total, see crate::scalar_semantics"
+                                        .to_string(),
+                                )
+                            })?;
+                        let all_ones = crate::scalar_semantics::mask(common_bits);
+                        if divisor == 0 || (signed_op && divisor == all_ones) {
+                            return Err(LowerSymError::UnsupportedConstruct(
+                                "lower_sym: Div/Mod by a literal zero (a trap) or, signed, minus \
+                                 one (an overflow) -- refused"
+                                    .to_string(),
+                            ));
+                        }
+                        // The node's (width, signedness) must be the one C's
+                        // usual arithmetic conversions give the printed
+                        // operands; otherwise the printed code does not mean
+                        // this node, and the concrete tier refuses it too.
+                        let c_type = |expr: &$Expr, ty: &NirType| match printed_literal(expr) {
+                            Some(value) => crate::eval::printed_const_type(value),
+                            None => ty.clone(),
+                        };
+                        // A literal the printer writes with another value than
+                        // the node holds (a sign bit alone in an odd width, a
+                        // value read through a narrower type) divides by
+                        // something else in the printed code.
+                        let reads_as_held = |expr: &$Expr, lowered: &SymExpr, ty: &NirType, signed: bool| {
+                            match printed_literal(expr) {
+                                None => true,
+                                Some(printed) => held_literal(lowered, env, ty, signed, common_bits)
+                                    .is_some_and(|held| {
+                                        (printed as u64 & crate::scalar_semantics::mask(common_bits))
+                                            == held
+                                    }),
+                            }
+                        };
+                        if !reads_as_held(lhs, &l, &l_ty, l_signed)
+                            || !reads_as_held(rhs, &r, &r_ty, r_signed)
+                        {
+                            return Err(LowerSymError::UnsupportedConstruct(
+                                "lower_sym: Div/Mod by a literal the printer writes with a \
+                                 different value than the node holds -- refused"
+                                    .to_string(),
+                            ));
+                        }
+                        let c_conversion = crate::eval::divmod_operand_type(
+                            &c_type(lhs, &l_ty),
+                            &c_type(rhs, &r_ty),
+                        );
+                        if c_conversion != Some((common_bits, signed_op)) || !matches!(ty, NirType::Int { .. }) {
+                            return Err(LowerSymError::UnsupportedConstruct(
+                                "lower_sym: Div/Mod whose printed operand conversions differ \
+                                 from the node's width and signedness -- refused"
+                                    .to_string(),
+                            ));
+                        }
+                        // Both operands meet at `common_bits`, each extended
+                        // by its own signedness; the operation is signed or
+                        // unsigned as the *result* type says (the contract
+                        // the concrete interpreter implements); the quotient
+                        // or remainder is then converted to the result type.
+                        let a = cmp(l, l_signed, l_bits)?;
+                        let b = SymExpr::Const { val: divisor, size: common_bits };
+                        let out = match (op, signed_op) {
+                            ($BinaryOp::Div, false) => SymExpr::Udiv(Box::new(a), Box::new(b)),
+                            ($BinaryOp::Div, true) => SymExpr::Sdiv(Box::new(a), Box::new(b)),
+                            (_, false) => SymExpr::Urem(Box::new(a), Box::new(b)),
+                            (_, true) => SymExpr::Srem(Box::new(a), Box::new(b)),
+                        };
+                        convert_bits(out, common_bits, signed_op, ty, env)?
                     }
+                })
+            }
+
+            /// The literal `expr` as the printer reads it, if it is one: a
+            /// constant, or a cast of a constant to its own type.
+            fn printed_literal(expr: &$Expr) -> Option<i64> {
+                match expr {
+                    $Expr::Const(value, ty @ NirType::Int { .. }) => {
+                        Some(crate::eval::printed_const(*value, ty))
+                    }
+                    $Expr::Cast { ty, expr } => match &**expr {
+                        $Expr::Const(_, inner) if inner == ty => printed_literal(expr),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            }
+
+            /// The value of the constant `lowered` at `common_bits`, extended
+            /// by its own signedness as the concrete tier holds it, or `None`
+            /// when it is not a plain constant of `ty`'s width.
+            fn held_literal(
+                lowered: &SymExpr,
+                env: &SymEnv,
+                ty: &NirType,
+                signed: bool,
+                common_bits: u32,
+            ) -> Option<u64> {
+                let SymExpr::Const { val, size } = lowered else {
+                    return None;
+                };
+                let own_bits = checked_ty(ty, env).ok()?.0;
+                if *size != own_bits || *size > common_bits {
+                    return None;
+                }
+                let own_mask = crate::scalar_semantics::mask(*size);
+                let raw = *val & own_mask;
+                let negative = signed && raw & (1u64 << (*size - 1)) != 0;
+                Some(if negative {
+                    raw | (crate::scalar_semantics::mask(common_bits) & !own_mask)
+                } else {
+                    raw
                 })
             }
 

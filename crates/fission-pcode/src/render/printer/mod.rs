@@ -33,11 +33,15 @@ use types::*;
 pub(super) use calls::call_argument_type;
 pub(crate) use plain::{print_expr, print_stmt};
 pub(crate) use types::{
-    AggregateShapeKey, AggregateVariantScope, AggregateVariantTable, aggregate_shape_key,
-    aggregate_variant_of, aggregate_variant_type_name, print_type, surface_type_definition_source,
+    AggregateShapeKey, AggregateVariantScope, AggregateVariantTable, C_TYPE_KEYWORDS,
+    aggregate_shape_key, aggregate_variant_of, aggregate_variant_type_name, c_surface_type_name,
+    is_output_declared_type, print_type, surface_type_alias_name, surface_type_definition_source,
     type_byte_size,
 };
-pub use types::{aggregate_type_name, is_aggregate_type_name};
+pub use types::{
+    OUTPUT_TYPE_DECLARATIONS, OutputTypeDeclaration, aggregate_type_name, is_aggregate_type_name,
+    output_type_declaration_line,
+};
 
 struct LineTrace<'a> {
     definitions: &'a HashMap<String, u64>,
@@ -270,8 +274,7 @@ impl<'a> PrintCtx<'a> {
             var_types.insert(b.name.as_str(), &b.ty);
             decl_type_text.insert(b.name.as_str(), print_binding_type(b));
             if matches!(b.ty, NirType::Ptr(_))
-                || b.surface_type_name
-                    .as_deref()
+                || c_surface_type_name(b.surface_type_name.as_deref(), &b.ty)
                     .is_some_and(|surface| surface.contains('*'))
             {
                 pointer_decl_names.insert(b.name.as_str());
@@ -674,9 +677,10 @@ pub fn print_unknown_arity_extern(return_type: &str, name: &str) -> String {
 /// One spelling for the printer and for the structured `return_type` a
 /// consumer reads beside the code, so the two cannot drift apart.
 pub(crate) fn printed_return_type_name(func: &HirFunction) -> String {
-    func.surface_return_type_name
-        .clone()
-        .unwrap_or_else(|| print_return_type(&func.return_type))
+    c_surface_type_name(func.surface_return_type_name.as_deref(), &func.return_type).map_or_else(
+        || print_return_type(&func.return_type),
+        std::borrow::Cow::into_owned,
+    )
 }
 
 fn print_hir_function_impl(func: &HirFunction, ctx: PrintCtx<'_>) -> String {
