@@ -538,8 +538,8 @@ def run_shard(entries: list[dict], pieces_wanted: list[dict], data: Path, view: 
             keep.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(cache, keep)
             t2 = time.monotonic()
-            failed += [f"{name} {track}" for track in
-                       tracks.run_tracks(view / "m1", runs / build, build, freshbench, cli, image, run=run)]
+            failed += [f"{name} {track}" for track in tracks.run_tracks(
+                tracks.Piece(view / "m1", runs / build, build), tracks.Tools(freshbench, cli, image), run=run)]
             print(f"{name}: boundaries{' and recompilation' if image else ''} in {time.monotonic() - t2:.0f} s.",
                   flush=True)
             if summary:
@@ -963,7 +963,7 @@ def _cmd_recompile_image(args) -> int:
 
 
 def _cmd_site(args) -> int:
-    text = tracks.site(args.freshbench, args.data, args.input, args.out, args.work, args.run_ref,
+    text = tracks.site(tracks.SiteJob(args.freshbench, args.data, args.input, args.out, args.work, args.run_ref),
                        fetch_or_annotate)
     print(text)
     _append(os.environ.get("GITHUB_STEP_SUMMARY"), text)
