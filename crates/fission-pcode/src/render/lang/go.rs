@@ -1309,30 +1309,31 @@ fn untyped_float(value: FloatBits) -> bool {
 /// package names the output uses are reserved (`ident`), so no local
 /// shadows one.
 fn names_package(body: &str, package: &str) -> bool {
+    #[derive(Clone, Copy)]
+    enum Scan {
+        Code,
+        String,
+        Escape,
+        Comment,
+    }
     let needle = format!("{package}.");
     let bytes = body.as_bytes();
-    let mut index = 0;
+    let mut scan = Scan::Code;
     let mut after_ident = false;
-    let mut in_string = false;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if in_string {
-            match byte {
-                b'\\' => index += 1,
-                b'"' => in_string = false,
-                _ => {}
+    for (index, &byte) in bytes.iter().enumerate() {
+        scan = match (scan, byte) {
+            (Scan::Escape, _) => Scan::String,
+            (Scan::String, b'\\') => Scan::Escape,
+            (Scan::String, b'"') | (Scan::Comment, b'\n') => Scan::Code,
+            (Scan::String | Scan::Comment, _) => scan,
+            (Scan::Code, b'"') => Scan::String,
+            (Scan::Code, b'/') if bytes[index..].starts_with(b"//") => Scan::Comment,
+            (Scan::Code, _) if !after_ident && bytes[index..].starts_with(needle.as_bytes()) => {
+                return true;
             }
-        } else if byte == b'"' {
-            in_string = true;
-        } else if bytes[index..].starts_with(b"//") {
-            while index < bytes.len() && bytes[index] != b'\n' {
-                index += 1;
-            }
-        } else if !after_ident && bytes[index..].starts_with(needle.as_bytes()) {
-            return true;
-        }
-        after_ident = !in_string && (byte.is_ascii_alphanumeric() || byte == b'_');
-        index += 1;
+            (Scan::Code, _) => Scan::Code,
+        };
+        after_ident = byte.is_ascii_alphanumeric() || byte == b'_';
     }
     false
 }
