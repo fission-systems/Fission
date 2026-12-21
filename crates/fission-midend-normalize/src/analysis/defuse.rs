@@ -2340,6 +2340,7 @@ mod tests {
             calling_convention: Default::default(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             is_64bit: true,
             is_big_endian: false,

@@ -555,10 +555,18 @@ impl OsEnvironment for LinuxEnv {
             // using the generic table translates into it. A number with no
             // counterpart stays raw and is reported unknown -- see
             // `syscall_conv` for why inventing one would be worse.
+            let Some(abi) = syscall_conv::SyscallAbi::try_for_arch(&emu.arch) else {
+                let arch_name = emu.arch.name;
+                tracing::warn!("No Linux syscall ABI registered for `{arch_name}`");
+                emu.metrics
+                    .note_hle_miss(&format!("syscall_abi:{arch_name}"));
+                return Ok(HleResult::Unimplemented(format!(
+                    "Linux syscall ABI for `{arch_name}`"
+                )));
+            };
             let raw_num = emu.raw_syscall_number();
             emu.metrics.note_guest_syscall(raw_num);
-            let canonical = emu.syscall_number();
-            let abi = syscall_conv::SyscallAbi::for_arch(&emu.arch);
+            let canonical = abi.canonical_number(raw_num);
             let guest_abi = abi.abi_name();
             let task_id = emu.current_tid;
             let args = emu.syscall_args();
@@ -567,7 +575,7 @@ impl OsEnvironment for LinuxEnv {
             } else {
                 emu.pc
             };
-            let spec = canonical.and_then(syscall_abi::spec);
+            let spec = syscall_abi::spec_for_abi(&abi, raw_num);
             let event_id = if !emu.observers.is_empty() {
                 let id = emu.next_behavior_event_id();
                 let detail = spec
@@ -731,8 +739,13 @@ impl OsEnvironment for LinuxEnv {
 
         // After main returns into our synthetic stub: exit code is in the ABI return register.
         if func_name == "__fission_post_main_exit" {
-            let ret_reg = syscall_conv::SyscallAbi::for_arch(&emu.arch).result;
-            let code = emu.read_register_u64(ret_reg).unwrap_or(0) as u32;
+            let Some(abi) = syscall_conv::SyscallAbi::try_for_arch(&emu.arch) else {
+                return Ok(HleResult::Unimplemented(format!(
+                    "Linux return ABI for `{}`",
+                    emu.arch.name
+                )));
+            };
+            let code = emu.read_register_u64(abi.result).unwrap_or(0) as u32;
             tracing::info!("post-main exit stub: code={}", code);
             return Ok(HleResult::Halt(code));
         }
@@ -927,7 +940,10 @@ fn check_syscall_taint(emu: &mut Emulator, number: u64) {
     // The registers this guest passes syscall arguments in. They were
     // x86-64's by name, which on any other architecture do not exist: every
     // argument read as zero, so nothing was ever reported.
-    let regs = syscall_conv::SyscallAbi::for_arch(&emu.arch).args;
+    let Some(abi) = syscall_conv::SyscallAbi::try_for_arch(&emu.arch) else {
+        return;
+    };
+    let regs = abi.args;
     let args = emu.syscall_args();
 
     for (index, reg) in regs.iter().enumerate() {
@@ -980,7 +996,9 @@ fn taint_syscall_output(emu: &mut Emulator, number: u64) {
         318 => (0, true),
         _ => return,
     };
-    let abi = syscall_conv::SyscallAbi::for_arch(&emu.arch);
+    let Some(abi) = syscall_conv::SyscallAbi::try_for_arch(&emu.arch) else {
+        return;
+    };
     let Ok(addr) = emu.read_register_u64(abi.args[buf_arg]) else {
         return;
     };
