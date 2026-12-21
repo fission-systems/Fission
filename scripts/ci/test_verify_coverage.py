@@ -117,7 +117,8 @@ class RunTests(TempDirTest):
 
     def run_binary(self, cli: Path | None = None, **options) -> dict:
         """run_binary on the sample; `options` override the RunConfig's."""
-        options = {"tier": "all", "runs": None, "seed": None, "timeout": 30, "resource_root": None, **options}
+        options = {"tier": "all", "runs": None, "seed": None, "timeout": 30, "resource_root": None,
+                   "sleigh_cache": self.tmp / "sleigh-cache", **options}
         return vc.run_binary(self.sample, vc.RunConfig(cli or self.cli, self.root, self.out, **options))
 
     def test_writes_the_gate_layout_and_passes_flags(self):
@@ -139,20 +140,27 @@ class RunTests(TempDirTest):
         written = json.loads((self.out / f"{self.sample.slug}.meta.json").read_text())
         self.assertEqual(written["timed_out"], True)
 
+    def test_sleigh_cache_is_the_configured_one(self):
+        # The frontend cache is keyed by spec, not by code version: a shared one
+        # would let this CLI decode with frontends another build compiled.
+        with mock.patch.dict(os.environ, {"FISSION_SLEIGH_CACHE_DIR": str(self.tmp / "shared")}):
+            self.run_binary()
+        self.assertEqual(self.recorded()["env"]["FISSION_SLEIGH_CACHE_DIR"], str(self.tmp / "sleigh-cache"))
+
     def test_telemetry_is_off(self):
         with mock.patch.dict(os.environ, {"SENTRY_DSN": "https://x@sentry.invalid/1"}):
             self.run_binary()
         self.assertNotIn("SENTRY_DSN", self.recorded()["env"])
 
 
-def row(address: int = 0x10, binary: str = "a", **tiers) -> "vc.Row":
+def row(address: int = 0x10, binary: str = "a", band: str | None = None, **tiers) -> "vc.Row":
     """A Row whose unnamed tiers are `unsupported`. A tuple names
-    (category, checked, planned)."""
+    (category, checked, planned); `band` is the symbolic assurance band."""
     results = {}
     for tier in verify_gate.TIERS:
         value = tiers.get(tier, "unsupported")
         category, checked, planned = value if isinstance(value, tuple) else (value, None, None)
-        results[tier] = vc.TierResult(category, "", checked, planned)
+        results[tier] = vc.TierResult(category, "", checked, planned, band if tier == "symbolic" else None)
     return vc.Row(binary, address, "x86_64", "gcc", "O2", results)
 
 
@@ -191,8 +199,13 @@ class ReportTests(TempDirTest):
         # The symbolic tier proves PreHIR equal to HIR; only ground truth checks
         # against the oracle (ADR 0021), so a sampled ground truth outranks it.
         self.assertEqual(vc.strongest(row(symbolic=eq, ground_truth=(eq, 256, 256))), "sampled")
-        self.assertEqual(vc.strongest(row(symbolic=eq, ground_truth="suspect")), "prehir_hir_proved")
-        self.assertEqual(vc.strongest(row(symbolic=eq)), "prehir_hir_proved")
+        self.assertEqual(vc.strongest(row(symbolic=eq, ground_truth="suspect", band="proven")), "prehir_hir_proved")
+        self.assertEqual(vc.strongest(row(symbolic=eq, band="proven")), "prehir_hir_proved")
+        # verify also says `equivalent` for proofs that rest on assumptions or
+        # bounded paths; only the `proven` band holds for every input.
+        self.assertEqual(vc.strongest(row(symbolic=eq, band="conditionally_proven")), "prehir_hir_conditional")
+        self.assertEqual(vc.strongest(row(symbolic=eq, band="path_validated", concrete=eq)), "prehir_hir_conditional")
+        self.assertEqual(vc.strongest(row(symbolic=eq)), "prehir_hir_conditional")
         self.assertEqual(vc.strongest(row(ground_truth=(eq, 256, 256))), "sampled")
         self.assertEqual(vc.strongest(row(ground_truth=(eq, 2, 256))), "sampled_thin")
         self.assertEqual(vc.strongest(row(ground_truth=(eq, None, None))), "sampled_thin")
@@ -235,12 +248,24 @@ class ReportTests(TempDirTest):
         self.assertEqual(json.dumps(summary, sort_keys=True),
                          json.dumps(vc.summarize(list(reversed(rows)), {}, {"commit": "c"}), sort_keys=True))
         self.assertIn("1 / 3 (33.3%)", vc.render(summary))
+        self.assertIn("| 2 / 3 (66.7%) | (unsupported) |", vc.render(summary))
 
     def test_ground_truth_runs_show_planned_and_fewest_checked(self):
         rows = [row(0x10, ground_truth=("equivalent", 4, 4)), row(0x20, ground_truth=("equivalent", 256, 256))]
         runs = vc.summarize(rows, {}, {})["ground_truth_runs"]
         self.assertEqual((runs["planned"], runs["checked_min"]), ({"4": 1, "256": 1}, 4))
         self.assertIn("planned runs per function", vc.render(vc.summarize(rows, {}, {})))
+
+    def test_symbolic_band_is_read_and_counted(self):
+        record = full_record("0x10", "inconclusive")
+        record["symbolic"] = {"category": "equivalent", "reason": "",
+                              "assurance": {"band": "conditionally_proven", "assumptions": [{"kind": "k"}]}}
+        write_result(self.tmp, result_meta("a", ["0x10"]), [record])
+        rows, problems = vc.load_rows(self.tmp)
+        self.assertEqual((vc.strongest(rows[0]), problems), ("prehir_hir_conditional", {}))
+        summary = vc.summarize(rows, problems, {})
+        self.assertEqual(summary["symbolic_bands"], {"conditionally_proven": 1})
+        self.assertIn("by assurance band: conditionally_proven on 1", vc.render(summary))
 
     def test_binary_without_result_counts_as_absent(self):
         run = {"tier": "all", "binaries": {
@@ -293,10 +318,15 @@ class MainTests(TempDirTest):
                    write_entry(root, "stripped/gcc-O2/p/b", b"ELF", kind="stripped", **fields)]
         cli = fake_cli(self.tmp / "bin", ECHO_BODY)
         out = self.tmp / "run-out"
+        shared = str(self.tmp / "shared-sleigh-cache")
         with mock.patch.object(vc.corpus, "manifest", return_value=entries), \
+                mock.patch.dict(os.environ, {"FISSION_SLEIGH_CACHE_DIR": shared}), \
                 mock.patch("sys.stdout", new_callable=io.StringIO):
             status = vc.main(["run", "--cli", str(cli), "--root", str(root), "--out", str(out), "--tier", "concrete"])
         self.assertEqual(status, 0)
+        cache = json.loads((cli.parent / "argv.json").read_text())["env"]["FISSION_SLEIGH_CACHE_DIR"]
+        self.assertNotEqual(cache, shared)
+        self.assertIn("verify-coverage-sleigh-cache-", cache)
         run = json.loads((out / "run.json").read_text())
         self.assertEqual((run["tier"], run["units"]), ("concrete", ["gcc-O2/p"]))
         self.assertEqual(run["cli_sha256"], hashlib.sha256(cli.read_bytes()).hexdigest())

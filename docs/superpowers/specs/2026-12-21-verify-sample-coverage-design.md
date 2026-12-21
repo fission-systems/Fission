@@ -77,17 +77,24 @@ failed).
   1. `diverged`: any tier diverged;
   2. `sampled`: ground-truth `equivalent` with checked runs = planned runs;
   3. `sampled_thin`: ground-truth `equivalent` with fewer checked runs than planned;
-  4. `prehir_hir_proved`: symbolic `equivalent`. It holds for every input,
-     but it compares PreHIR with HIR and never consults the oracle (ADR 0021),
-     so it ranks below a sampled ground truth. (Corrected in review: the first
-     draft ranked it first, as `proved`.);
-  5. `concrete_only`: only the concrete tier said `equivalent`. That tier is
+  4. `prehir_hir_proved`: symbolic `equivalent` in the `proven` assurance
+     band. It holds for every input, but it compares PreHIR with HIR and never
+     consults the oracle (ADR 0021), so it ranks below a sampled ground truth.
+     (Corrected in review: the first draft ranked it first, as `proved`.);
+  5. `prehir_hir_conditional`: symbolic `equivalent` in any other band
+     (`conditionally_proven`, `path_validated`, `trace_validated`,
+     `unverified`, or none given). It rests on assumptions, bounded paths or
+     traces. (Added in review: the first version called every symbolic
+     `equivalent` proved.);
+  6. `concrete_only`: only the concrete tier said `equivalent`. That tier is
      also blind to a bug PreHIR and HIR share, and samples few inputs, so this
      is the weakest verdict;
-  6. `refused`: no tier decided.
+  7. `refused`: no tier decided.
 - **Ground-truth denominators**: across ground-truth `equivalent` rows, the
   count at full runs, the count below, the planned runs per function and the
   fewest runs checked.
+- **Symbolic assurance bands**: across symbolic `equivalent` rows, the count
+  per band (`symbolic.assurance.band`).
 - **What counts**: the binaries and addresses `run` lists in `run.json`
   before it starts. A listed binary with no result is `absent`; a result the
   run did not list is left out.
@@ -113,7 +120,10 @@ Every count is printed with its denominator.
   binaries and `targets.json` with `freshbench_corpus`, and writes one
   addresses file per stripped binary from its targets. It then runs
   `fission_cli verify <stripped> --addresses-file <file>` per binary, a few
-  binaries at a time, with telemetry off (`freshbench_corpus.telemetry_free_env()`).
+  binaries at a time, with telemetry off (`freshbench_corpus.telemetry_free_env()`)
+  and a SLEIGH frontend cache of the run's own (`FISSION_SLEIGH_CACHE_DIR`): that
+  cache is keyed by spec, not by code version, so a shared one could let a CLI
+  decode with frontends another build compiled, as `output_diff.py` notes.
   For each binary it writes `<slug>.verify.jsonl`, `<slug>.meta.json` and
   `<slug>.stderr` in the layout `verify_gate.py` reads. The run's own
   `run.json` records the CLI sha256, commit, corpus revision, seed, runs and

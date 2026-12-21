@@ -21,8 +21,10 @@ import collections
 import concurrent.futures
 import json
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,7 +36,11 @@ from verify_gate import CATEGORIES, TIERS
 # `verify`'s categories, plus one for a requested function with no result.
 REPORT_CATEGORIES = (*CATEGORIES, "absent")
 # The strongest verdict per function, strongest first (see `strongest`).
-STRONGEST = ("diverged", "sampled", "sampled_thin", "prehir_hir_proved", "concrete_only", "refused")
+STRONGEST = ("diverged", "sampled", "sampled_thin", "prehir_hir_proved", "prehir_hir_conditional", "concrete_only",
+             "refused")
+# The symbolic tier's assurance bands, strongest first
+# (`AssuranceBand` in crates/fission-dir/src/product.rs). `none`: no band given.
+SYMBOLIC_BANDS = ("proven", "conditionally_proven", "path_validated", "trace_validated", "unverified", "none")
 TIER_ARGS = {"all": TIERS, "concrete": ("concrete",), "ground-truth": ("ground_truth",), "symbolic": ("symbolic",)}
 SPLITS = ("arch", "compiler", "config")
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -102,10 +108,19 @@ class RunConfig:
     seed: int | None  # None: the CLI's default
     timeout: int  # seconds per binary
     resource_root: Path | None  # None: the CLI's own lookup
+    # The run's own SLEIGH frontend cache. That cache is keyed by spec, not by
+    # code version, so a shared one would let this CLI decode with frontends
+    # another build compiled (output_diff.py keeps base and head apart too).
+    sleigh_cache: Path
 
     @classmethod
-    def from_args(cls, args: argparse.Namespace) -> RunConfig:
-        return cls(args.cli, args.root, args.out, args.tier, args.runs, args.seed, args.timeout, args.resource_root)
+    def from_args(cls, args: argparse.Namespace, sleigh_cache: Path) -> RunConfig:
+        return cls(args.cli, args.root, args.out, args.tier, args.runs, args.seed, args.timeout, args.resource_root,
+                   sleigh_cache)
+
+    def env(self) -> dict[str, str]:
+        """The environment `verify` runs in: telemetry off, this run's cache."""
+        return {**corpus.telemetry_free_env(), "FISSION_SLEIGH_CACHE_DIR": str(self.sleigh_cache)}
 
     def command(self, sample: SampleBinary, addresses: Path) -> list[str]:
         """The `verify` command line for the functions listed in `addresses`."""
@@ -135,7 +150,7 @@ def run_binary(sample: SampleBinary, config: RunConfig) -> dict:
         try:
             exit_code = subprocess.run(config.command(sample, addresses), stdout=stdout, stderr=stderr,
                                        timeout=config.timeout, check=False,
-                                       env=corpus.telemetry_free_env()).returncode
+                                       env=config.env()).returncode
         except subprocess.TimeoutExpired:
             timed_out = True
     meta = {"binary": sample.path, "arch": sample.arch, "compiler": sample.compiler, "config": sample.config,
@@ -151,6 +166,7 @@ class TierResult:
     reason: str
     checked: int | None  # ground-truth runs checked; None for the other tiers
     planned: int | None  # ground-truth runs planned; None for the other tiers
+    band: str | None = None  # symbolic assurance band; None for the other tiers or when verify gave none
 
     @property
     def all_runs_checked(self) -> bool:
@@ -196,12 +212,22 @@ def selected_tiers(tier_arg: str) -> tuple[str, ...]:
     return TIER_ARGS[tier_arg]
 
 
+def _symbolic_band(result: dict) -> str | None:
+    """The assurance band `verify` gives a symbolic result: whether an
+    `equivalent` holds for every input or rests on assumptions or bounds."""
+    assurance = result.get("assurance")
+    band = assurance.get("band") if isinstance(assurance, dict) else None
+    return band if isinstance(band, str) else None
+
+
 def _tier_result(tier: str, result: dict) -> TierResult:
-    checked = planned = None
+    checked = planned = band = None
     if tier == "ground_truth":
         denominators = result.get("denominators") or {}
         checked, planned = denominators.get("checked_runs"), denominators.get("planned_runs")
-    return TierResult(result["category"], str(result.get("reason") or ""), checked, planned)
+    if tier == "symbolic":
+        band = _symbolic_band(result)
+    return TierResult(result["category"], str(result.get("reason") or ""), checked, planned, band)
 
 
 ABSENT = TierResult("absent", "", None, None)
@@ -362,19 +388,36 @@ def strongest(row: Row) -> str:
     0021), so its `equivalent` comes next; without full denominators it is
     thin, because fewer runs checked than planned is weaker evidence. The
     symbolic and concrete tiers compare PreHIR with HIR and are blind to a
-    bug both share: a symbolic proof holds for every input but never consults
-    the oracle, and a concrete `equivalent` alone is the weakest verdict."""
-    category = {tier: result.category for tier, result in row.tiers.items()}
-    if "diverged" in category.values():
+    bug both share. A symbolic `equivalent` is a proof for every input only in
+    the `proven` assurance band; in any other band it rests on assumptions,
+    bounded paths or traces, so it ranks below. Neither consults the oracle,
+    and a concrete `equivalent` alone is the weakest verdict."""
+    if any(result.category == "diverged" for result in row.tiers.values()):
         return "diverged"
-    ground_truth = row.tiers.get("ground_truth")
-    if ground_truth is not None and ground_truth.category == "equivalent":
-        return "sampled" if ground_truth.all_runs_checked else "sampled_thin"
-    if category.get("symbolic") == "equivalent":
-        return "prehir_hir_proved"
-    if category.get("concrete") == "equivalent":
-        return "concrete_only"
-    return "refused"
+    for verdict in (_ground_truth_verdict(row), _symbolic_verdict(row)):
+        if verdict is not None:
+            return verdict
+    return "concrete_only" if _equivalent(row, "concrete") else "refused"
+
+
+def _equivalent(row: Row, tier: str) -> TierResult | None:
+    """The tier's result when it said `equivalent`, else None."""
+    result = row.tiers.get(tier)
+    return result if result is not None and result.category == "equivalent" else None
+
+
+def _ground_truth_verdict(row: Row) -> str | None:
+    result = _equivalent(row, "ground_truth")
+    if result is None:
+        return None
+    return "sampled" if result.all_runs_checked else "sampled_thin"
+
+
+def _symbolic_verdict(row: Row) -> str | None:
+    result = _equivalent(row, "symbolic")
+    if result is None:
+        return None
+    return "prehir_hir_proved" if result.band == "proven" else "prehir_hir_conditional"
 
 
 def _verdicts(rows: list[Row]) -> dict[str, int]:
@@ -405,13 +448,19 @@ def _top_reasons(results: list[TierResult]) -> list[list]:
 
 def _ground_truth_runs(rows: list[Row]) -> dict:
     """How many runs backed each ground-truth `equivalent`."""
-    ground_truth = [row.tiers["ground_truth"] for row in rows
-                    if "ground_truth" in row.tiers and row.tiers["ground_truth"].category == "equivalent"]
+    ground_truth = [result for result in (_equivalent(row, "ground_truth") for row in rows) if result is not None]
     full = sum(g.all_runs_checked for g in ground_truth)
     planned = collections.Counter("unknown" if g.planned is None else str(g.planned) for g in ground_truth)
     checked = [g.checked for g in ground_truth if g.checked is not None]
     return {"equivalent": len(ground_truth), "full": full, "thin": len(ground_truth) - full,
             "planned": dict(planned), "checked_min": min(checked) if checked else None}
+
+
+def _symbolic_bands(rows: list[Row]) -> dict[str, int]:
+    """The assurance bands of the symbolic `equivalent` results."""
+    bands = collections.Counter(result.band or "none"
+                                for result in (_equivalent(row, "symbolic") for row in rows) if result is not None)
+    return dict(sorted(bands.items()))
 
 
 def _splits(rows: list[Row], tiers: list[str]) -> dict:
@@ -443,6 +492,7 @@ def summarize(rows: list[Row], problems: dict[str, list[str]], run: dict) -> dic
         "tiers": {tier: _tier_counts(tier_results) for tier, tier_results in results.items()},
         "strongest": _verdicts(rows),
         "ground_truth_runs": _ground_truth_runs(rows),
+        "symbolic_bands": _symbolic_bands(rows),
         "splits": _splits(rows, list(results)),
         "reasons": {tier: _top_reasons(tier_results) for tier, tier_results in results.items()},
         "problems": {binary: list(messages) for binary, messages in sorted(problems.items())},
@@ -498,6 +548,22 @@ def _render_ground_truth_runs(summary: dict) -> list[str]:
     return lines
 
 
+def _band_order(item: tuple[str, int]) -> tuple[int, str]:
+    """Known bands strongest first, then any other band verify prints."""
+    band = item[0]
+    return (SYMBOLIC_BANDS.index(band) if band in SYMBOLIC_BANDS else len(SYMBOLIC_BANDS), band)
+
+
+def _render_symbolic_bands(summary: dict) -> list[str]:
+    bands = summary["symbolic_bands"]
+    if not bands:
+        return []
+    by_band = sorted(bands.items(), key=_band_order)
+    return ["", f"Symbolic `equivalent`: {sum(bands.values())} functions; by assurance band: "
+                + ", ".join(f"{band} on {n}" for band, n in by_band)
+                + ". Only `proven` holds for every input; the others count as `prehir_hir_conditional`."]
+
+
 def _render_splits(summary: dict) -> list[str]:
     lines = []
     for dimension, groups in summary["splits"].items():
@@ -510,10 +576,11 @@ def _render_splits(summary: dict) -> list[str]:
 
 
 def _render_reasons(summary: dict) -> list[str]:
+    total = summary["rows"]
     lines = ["", "### Most common non-equivalent reasons"]
     for tier, reasons in summary["reasons"].items():
         lines += ["", f"{tier}:", "", "| functions | reason |", "|---:|---|"]
-        lines += [f"| {n} | {key} |" for key, n in reasons]
+        lines += [f"| {_share(n, total)} | {key} |" for key, n in reasons]
     return lines
 
 
@@ -524,8 +591,8 @@ def _render_problems(summary: dict) -> list[str]:
             *(f"- `{binary}`: {'; '.join(messages)}" for binary, messages in summary["problems"].items())]
 
 
-RENDER_SECTIONS = (_render_header, _render_tiers, _render_strongest, _render_ground_truth_runs, _render_splits,
-                   _render_reasons, _render_problems)
+RENDER_SECTIONS = (_render_header, _render_tiers, _render_strongest, _render_ground_truth_runs,
+                   _render_symbolic_bands, _render_splits, _render_reasons, _render_problems)
 
 
 def render(summary: dict) -> str:
@@ -580,7 +647,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     # Not `*.meta.json`: verify_gate.load_results reads those as binaries.
     (args.out / "run.json").write_text(json.dumps(_run_record(args, samples), indent=2, sort_keys=True) + "\n")
     print(f"{len(samples)} binaries, {sum(len(s.addresses) for s in samples)} functions", flush=True)
-    failed = sum(not _print_result(meta) for meta in _run_all(samples, RunConfig.from_args(args), args.jobs))
+    sleigh_cache = Path(tempfile.mkdtemp(prefix="verify-coverage-sleigh-cache-"))
+    try:
+        config = RunConfig.from_args(args, sleigh_cache)
+        failed = sum(not _print_result(meta) for meta in _run_all(samples, config, args.jobs))
+    finally:
+        shutil.rmtree(sleigh_cache, ignore_errors=True)
     return 1 if failed else 0
 
 
