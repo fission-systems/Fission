@@ -21,10 +21,19 @@
 //! - all arithmetic is wrapping (no `nsw`/`nuw`), so LLVM's optimizer is not
 //!   handed undefined-behavior assumptions the C print does not make;
 //! - shifts are guarded for counts >= the width, matching the other emitters'
-//!   p-code semantics rather than C's undefined shift behavior.
+//!   p-code semantics rather than C's undefined shift behavior;
+//! - `va_start` lowers to a declared external `fission_va_start(ptr)` helper
+//!   (like the Go/Rust emitters), never a version-mangled LLVM intrinsic.
 //!
 //! Nothing is duplicated or reordered: each call, load and store appears once,
 //! in the order the C print has it.
+//!
+//! Version policy (ADR 0035): the module header names the dialect
+//! [`LLVM_IR_DIALECT`] and the lowest LLVM major version that parses it
+//! ([`LLVM_IR_MINIMUM_LLVM`], opaque pointers). Only the common subset in the
+//! ADR is emitted, and the external version-matrix script checks the text
+//! with each supported toolchain; the emitter never detects or adapts to a
+//! local LLVM version, so output stays deterministic.
 
 use super::super::{HirExpr, HirFunction, HirLValue, HirUnaryOp, MlilPreviewOptions, NirType};
 use super::common::{self, Prepared, decode_string_literal};
@@ -33,6 +42,11 @@ use super::types::{Arith, Scalar, TypeEnv, arith, bits_view, promote, wrap_const
 use super::walk::{Stmt, lower};
 use fission_midend_core::ir::HirBinaryOp;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// Dialect name in the emitted module header (ADR 0035).
+pub(crate) const LLVM_IR_DIALECT: &str = "opaque-ptr-v1";
+/// Lowest LLVM major version that parses this dialect (opaque pointers).
+pub(crate) const LLVM_IR_MINIMUM_LLVM: u32 = 15;
 
 /// Print `hir_tree` (after presentation) as textual LLVM IR.
 pub(super) fn render(hir_tree: &HirFunction, options: &MlilPreviewOptions) -> String {
@@ -79,9 +93,7 @@ struct LlvmEmitter<'a> {
     current: usize,
     next_temp: u32,
     next_expr_block: u32,
-    used_va_start_intrinsic: bool,
     used_va_start_extern: bool,
-    used_helpers: BTreeSet<String>,
 }
 
 impl<'a> LlvmEmitter<'a> {
@@ -176,9 +188,7 @@ impl<'a> LlvmEmitter<'a> {
             current: 0,
             next_temp: 0,
             next_expr_block: 0,
-            used_va_start_intrinsic: false,
             used_va_start_extern: false,
-            used_helpers: BTreeSet::new(),
         };
         emitter.emit_function();
         emitter
@@ -289,6 +299,9 @@ impl<'a> LlvmEmitter<'a> {
         out.push_str(
             "; Syntax-only view of the final HIR tree; not a semantic-equivalence claim.\n",
         );
+        out.push_str(&format!(
+            "; fission llvm-ir dialect: {LLVM_IR_DIALECT} (minimum LLVM {LLVM_IR_MINIMUM_LLVM}, opaque pointers)\n"
+        ));
         out.push_str("source_filename = \"fission\"\n");
         let endian = if self.function.is_big_endian {
             "E"
@@ -359,18 +372,12 @@ impl<'a> LlvmEmitter<'a> {
                 comment_text(name)
             ));
         }
-        if self.used_va_start_intrinsic {
-            out.push_str("declare void @llvm.va_start.p0(ptr)\n");
-        }
         if self.used_va_start_extern {
             out.push_str("declare void @fission_va_start(ptr)\n");
         }
 
         out.push('\n');
         out.push_str(&self.function_text());
-        for helper in &self.used_helpers {
-            out.push_str(&format!("{helper}\n"));
-        }
         out
     }
 
@@ -543,13 +550,11 @@ impl<'a> LlvmEmitter<'a> {
             Stmt::VaStart { va_list, .. } => {
                 let ap = self.expr(va_list);
                 let ap = self.conv(ap, Scalar::Ptr { stride: 1 });
-                if self.function.variadic_fixed_arity.is_some() {
-                    self.used_va_start_intrinsic = true;
-                    self.emit(format!("call void @llvm.va_start.p0(ptr {})", ap.operand));
-                } else {
-                    self.used_va_start_extern = true;
-                    self.emit(format!("call void @fission_va_start(ptr {})", ap.operand));
-                }
+                // The helper is a declared external symbol like the Go/Rust
+                // emitters' `fission_va_start`; this avoids LLVM's
+                // version-mangled va_start intrinsic names.
+                self.used_va_start_extern = true;
+                self.emit(format!("call void @fission_va_start(ptr {})", ap.operand));
             }
             Stmt::StrayJump(what) => {
                 self.comment(&format!(

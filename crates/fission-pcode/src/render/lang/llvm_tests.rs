@@ -5,6 +5,7 @@ use super::super::{
     NirBindingOrigin, NirType,
 };
 use super::OutputLanguage;
+use super::llvm::{LLVM_IR_DIALECT, LLVM_IR_MINIMUM_LLVM};
 use super::render_final_surface;
 use std::collections::HashMap;
 
@@ -70,6 +71,39 @@ fn the_llvm_ir_backend_is_selected_and_prints_a_module() {
     assert!(text.contains("define i32 @fn.f(i32 %a0) {"), "{text}");
     assert!(text.contains("store i32 %a0, ptr %v.n"), "{text}");
     assert!(text.contains("ret i32"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "; fission llvm-ir dialect: {LLVM_IR_DIALECT} (minimum LLVM {LLVM_IR_MINIMUM_LLVM}, opaque pointers)"
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn va_start_uses_the_external_helper_not_an_llvm_intrinsic() {
+    let function = custom_function(
+        int(32, true),
+        vec![binding("ap", NirType::Ptr(Box::new(NirType::Unknown)))],
+        vec![
+            HirStmt::VaStart {
+                va_list: HirExpr::AddressOfLocal("ap".into()),
+                last_named_param: "n".into(),
+            },
+            HirStmt::Return(Some(k32(0)), Default::default()),
+        ],
+    );
+    let mut function = function;
+    function.variadic_fixed_arity = Some(1);
+    let text = llvm_of(&function);
+    assert!(
+        text.contains("declare void @fission_va_start(ptr)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("call void @fission_va_start(ptr %v.ap)"),
+        "{text}"
+    );
+    assert!(!text.contains("llvm.va_start"), "{text}");
 }
 
 #[test]

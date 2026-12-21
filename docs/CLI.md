@@ -1591,13 +1591,21 @@ Locals are entry-block `alloca`s, control flow is explicit basic blocks, `?:`
 and `&&`/`||` preserve short-circuit evaluation by branching, arithmetic is
 wrapping (no `nsw`/`nuw`), shifts are guarded for counts at or past the width,
 and vector-typed functions are refused. In text mode everything that is not
-the printed module (errors, prehir, banners) is a `;` comment. Verify the
-module with LLVM's own tools (an LLVM toolchain with opaque pointers, such as
-18 or 22):
+the printed module (errors, prehir, banners) is a `;` comment. The module
+header names its dialect and minimum version
+(`; fission llvm-ir dialect: opaque-ptr-v1 (minimum LLVM 15, opaque pointers)`).
+The emitter prints one conservative common subset rather than adapting to a
+local LLVM version; `va_start` lowers to a declared external
+`fission_va_start(ptr)` helper, as in the Go and Rust outputs, not a
+version-specific LLVM intrinsic. Verify the module with LLVM's own tools (an
+LLVM toolchain with opaque pointers, such as 18 or 22):
 
 ```bash
 fission_cli decomp app.exe --addr 0x140001000 --lang llvm-ir --no-header > f.ll
 llvm-as f.ll -o /dev/null && opt -passes=verify -disable-output f.ll
+# version matrix over several installed toolchains:
+python3 scripts/ci/llvm_ir_version_matrix.py --cli target/debug/fission_cli \
+  --llvm-bin /opt/homebrew/opt/llvm/bin
 ```
 
 ```bash

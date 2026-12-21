@@ -1,0 +1,66 @@
+name: LLVM IR version matrix
+
+# Draft, non-required observational check for the experimental LLVM IR output
+# (ADR 0035). Manual dispatch only until the pinned toolchains and runtime have
+# been observed; promoting it to a scheduled or pre-merge lane is a separate
+# decision. Each matrix job runs scripts/ci/llvm_ir_version_matrix.py against
+# one pinned LLVM toolchain installed by setup-llvm-ir-oracles. The LLVM tools
+# are external oracles only: they verify module syntax/typing, not semantic
+# equivalence to the binary.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: llvm-ir-versions-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  matrix:
+    name: LLVM IR verifier (LLVM ${{ matrix.llvm }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        llvm: ["18", "20", "22"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: llvm-ir-versions-${{ matrix.llvm }}
+      - name: Install pinned LLVM ${{ matrix.llvm }} toolchain
+        id: oracles
+        uses: ./.github/actions/setup-llvm-ir-oracles
+        with:
+          version: ${{ matrix.llvm }}
+      - name: Build fission_cli
+        shell: bash
+        run: cargo build --locked -p fission-cli
+      - name: Verify emitted IR across fixtures
+        shell: bash
+        env:
+          LLVM_BIN: ${{ steps.oracles.outputs.llvm-bin }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/llvm_ir_version_matrix.py \
+            --cli target/debug/fission_cli \
+            --llvm-bin "$LLVM_BIN" 2>&1 | tee llvm-ir-matrix.log
+      - name: Summarize
+        if: always()
+        shell: bash
+        run: |
+          { echo '### LLVM IR version matrix'; echo '```'; cat llvm-ir-matrix.log || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
