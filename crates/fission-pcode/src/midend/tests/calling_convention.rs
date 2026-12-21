@@ -7453,3 +7453,23 @@ fn builder_leaves_subregister_views_out_of_the_preserved_set() {
         );
     }
 }
+
+/// x86-64 returns in `rax`; a body names the register by the width it
+/// writes (`eax`, `ax`, `al`). Each low part is a return-value name; `ah`
+/// is not the low part.
+#[test]
+fn builder_lists_the_low_part_views_of_the_return_register() {
+    let options = preview_options_for(CallingConvention::SystemVAmd64);
+    let namer = crate::midend::cspec::RegisterNamer::from_options(&options);
+    let names = crate::midend::builder::abi_register_names(&namer, &options);
+    for view in ["rax", "eax", "ax", "al"] {
+        assert!(
+            names.return_values.iter().any(|name| name == view),
+            "{view}: {names:?}"
+        );
+    }
+    assert!(
+        !names.return_values.iter().any(|name| name == "ah"),
+        "{names:?}"
+    );
+}

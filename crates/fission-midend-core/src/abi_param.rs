@@ -30,10 +30,19 @@ pub struct AbiRegisterNames {
 impl AbiRegisterNames {
     /// Whether `name` is in the preserved set, compared without case.
     pub fn is_preserved(&self, name: &str) -> bool {
-        self.preserved
-            .iter()
-            .any(|preserved| preserved.eq_ignore_ascii_case(name))
+        contains_name(&self.preserved, name)
     }
+
+    /// Whether `name` is the stack pointer or the frame pointer, compared
+    /// without case.
+    pub fn is_stack_or_frame_pointer(&self, name: &str) -> bool {
+        contains_name(&self.stack_pointer, name) || contains_name(&self.frame_pointer, name)
+    }
+}
+
+/// Whether `list` holds `name`, compared without case.
+pub fn contains_name(list: &[String], name: &str) -> bool {
+    list.iter().any(|listed| listed.eq_ignore_ascii_case(name))
 }
 
 /// Minimal ABI view for param-register naming.

@@ -1827,11 +1827,25 @@ pub(crate) fn abi_register_names(
             })
         })
     });
-    let return_values = namer
-        .return_registers()
-        .iter()
-        .filter_map(|register| namer.hw_name(register))
-        .collect();
+    // A body names a return register by the width it writes: x86-64 `rax`
+    // also returns through `eax`, `ax` and `al`, its low parts.
+    let mut return_values = Vec::new();
+    for register in namer.return_registers() {
+        return_values.extend(namer.hw_name(&register));
+        let Some(model) = namer.model.as_ref() else {
+            continue;
+        };
+        let mut width = register.size / 2;
+        while width > 0 {
+            let offset = if options.is_big_endian {
+                register.offset + u64::from(register.size - width)
+            } else {
+                register.offset
+            };
+            return_values.extend(model.exact_name_for(offset, width).map(str::to_owned));
+            width /= 2;
+        }
+    }
     fission_midend_core::AbiRegisterNames {
         preserved: finish(preserved),
         stack_pointer: finish(stack_pointer),
