@@ -35,7 +35,7 @@ pub struct PackedScorePolicy {
     pub entropy_section_cap: usize,
     /// Score bump applied when a packer is present.
     pub packer_present_bump: f32,
-    /// Score bump applied when an overlay is present.
+    /// Score bump applied when unmapped trailing bytes (an overlay) are present.
     pub overlay_bump: f32,
     /// Deduction applied when the entry point is inside the text section.
     pub deduction_entry_in_text_section: f32,
@@ -71,7 +71,7 @@ impl PackedScorePolicy {
 pub struct AuxiliaryEvidenceThresholds {
     /// Import symbol count at or above which the import table is considered rich.
     pub import_table_rich_symbol_count: usize,
-    /// Score cap for weak signals.
+    /// Highest score a Low-confidence detection may have and still count as a weak signal.
     pub weak_signal_score_cap: u32,
 }
 
