@@ -110,12 +110,10 @@ impl ThreadContext {
     }
 
     fn set_syscall_result(&mut self, emu: &Emulator, value: u64) -> bool {
-        set_context_register(
-            emu,
-            &mut self.registers,
-            SyscallAbi::for_arch(&emu.arch).result,
-            value,
-        )
+        let Some(abi) = SyscallAbi::try_for_arch(&emu.arch) else {
+            return false;
+        };
+        set_context_register(emu, &mut self.registers, abi.result, value)
     }
 }
 

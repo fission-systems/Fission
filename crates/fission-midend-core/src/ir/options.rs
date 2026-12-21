@@ -263,6 +263,10 @@ pub struct NirRenderOptions {
     /// here names the same parameter slot as index i in `cspec_param_offsets`.
     #[serde(default)]
     pub cspec_float_param_offsets: Option<Vec<u64>>,
+    /// `.cspec`/`.sla`-resolved register aliases and widths per float/vector
+    /// parameter slot, parallel to `cspec_float_param_offsets`.
+    #[serde(default)]
+    pub cspec_float_param_regs: Option<Vec<Vec<crate::FloatParamReg>>>,
     /// True when the prototype's `<group>` elements pair each float parameter
     /// register with an integer one, making the two offset lists alternatives
     /// for one slot (Win64) rather than independent sequences (SysV).
@@ -960,6 +964,7 @@ impl NirRenderOptions {
             userops: HashMap::new(),
             cspec_param_offsets: None,
             cspec_float_param_offsets: None,
+            cspec_float_param_regs: None,
             cspec_float_shares_int_slots: false,
             cspec_stack_arg_base: None,
             cspec_stack_pointer_offset: None,

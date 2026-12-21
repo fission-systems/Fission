@@ -5,6 +5,14 @@
 
 use fission_core::CallingConvention;
 
+/// Register spelling and bit width for one `.cspec`/`.sla`-resolved float or
+/// vector parameter slot alias.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct FloatParamReg {
+    pub name: String,
+    pub bits: u32,
+}
+
 /// A scalar float parameter carrier in an independent-bank ABI.
 ///
 /// `offset` is the REGISTER-space low-address byte of the carrier's byte range
@@ -31,8 +39,12 @@ pub struct AbiState {
     pub stack_frame_size: i64,
     pub cspec_param_offsets: Option<Vec<u64>>,
     /// Float parameter register offsets, parallel to `cspec_param_offsets`
-    /// when `float_shares_int_slots` (Win64's `<group>` pairing).
+    /// when `float_shares_int_slots` (e.g. Win64/Alpha/MIPS64 `<group>` pairing).
     pub cspec_float_param_offsets: Option<Vec<u64>>,
+    /// `.cspec`/`.sla`-resolved register aliases and widths per float/vector slot.
+    /// When present, slot matching and bit-width lookup use this table directly
+    /// for every architecture instead of the legacy x86-only XMM offset fallback.
+    pub cspec_float_param_regs: Option<Vec<Vec<FloatParamReg>>>,
     /// True when float slot i and integer slot i are the same C parameter.
     pub float_shares_int_slots: bool,
     pub cspec_stack_arg_base: Option<i64>,
@@ -54,6 +66,7 @@ impl AbiState {
             stack_frame_size,
             cspec_param_offsets: None,
             cspec_float_param_offsets: None,
+            cspec_float_param_regs: None,
             float_shares_int_slots: false,
             cspec_stack_arg_base: None,
             cspec_extrapop: None,
@@ -77,6 +90,7 @@ impl AbiState {
             stack_frame_size,
             cspec_param_offsets,
             cspec_float_param_offsets: None,
+            cspec_float_param_regs: None,
             float_shares_int_slots: false,
             cspec_stack_arg_base,
             cspec_extrapop,
@@ -161,16 +175,33 @@ impl AbiState {
         self
     }
 
-    /// Hardware names of the float register that can carry parameter `slot`.
+    /// Supply `.cspec`/`.sla`-resolved register aliases and bit widths per
+    /// float/vector parameter slot so slot matching works for every ISA.
+    pub fn with_float_param_regs(mut self, regs: Option<Vec<Vec<FloatParamReg>>>) -> Self {
+        self.cspec_float_param_regs = regs;
+        self
+    }
+
+    /// Hardware names of the float/vector register that can carry parameter `slot`.
     ///
     /// Only answers when the prototype pairs the classes slot-for-slot -- the
-    /// Win64 `<group>` shape, where the first parameter is `XMM0_Qa` if it is
-    /// floating point and `RCX` otherwise. Under SysV the two classes advance
-    /// independent counters, so a float register's index is *not* its C
-    /// parameter position and there is nothing to answer here.
+    /// `<group>` shape (Win64, Alpha, MIPS64, ...), where slot `i` can arrive
+    /// in either the float or integer register. Under independent-counter ABIs
+    /// (SysV, AArch64, LoongArch, ...), a float register's index is *not* its
+    /// C parameter position and there is nothing to answer here.
     pub fn float_param_hw_names(&self, slot: usize) -> Vec<String> {
         if !self.float_shares_int_slots {
             return Vec::new();
+        }
+        if let Some(regs) = self
+            .cspec_float_param_regs
+            .as_deref()
+            .filter(|r| !r.is_empty())
+        {
+            return regs
+                .get(slot)
+                .map(|aliases| aliases.iter().map(|r| r.name.clone()).collect())
+                .unwrap_or_default();
         }
         let Some(offset) = self
             .cspec_float_param_offsets
@@ -188,12 +219,45 @@ impl AbiState {
         if !self.float_shares_int_slots {
             return None;
         }
+        if let Some(regs) = self
+            .cspec_float_param_regs
+            .as_deref()
+            .filter(|r| !r.is_empty())
+        {
+            return regs.iter().position(|aliases| {
+                aliases
+                    .iter()
+                    .any(|candidate| candidate.name.eq_ignore_ascii_case(name))
+            });
+        }
         let offsets = self.cspec_float_param_offsets.as_deref()?;
         offsets.iter().position(|&off| {
             float_hw_names_for_offset(self.abi, off, self.pointer_size)
                 .iter()
                 .any(|candidate| candidate.eq_ignore_ascii_case(name))
         })
+    }
+
+    /// Bit width of the float/vector parameter register spelled `name`,
+    /// resolved from `.cspec`/`.sla` data when present, falling back to the
+    /// legacy x86 XMM `_Qa`/`_Da` naming helper otherwise.
+    pub fn float_param_bits_for_name(&self, name: &str) -> Option<u32> {
+        if let Some(regs) = self
+            .cspec_float_param_regs
+            .as_deref()
+            .filter(|r| !r.is_empty())
+        {
+            for aliases in regs {
+                if let Some(reg) = aliases
+                    .iter()
+                    .find(|candidate| candidate.name.eq_ignore_ascii_case(name))
+                {
+                    return Some(reg.bits);
+                }
+            }
+            return None;
+        }
+        float_param_bits_for_name(name)
     }
 
     /// Resolve a scalar floating-point register name to its independent-bank
@@ -587,6 +651,59 @@ mod tests {
         assert!(float_hw_names_for_offset(CallingConvention::LoongArch64, 0x1200, 8).is_empty());
         assert!(!float_hw_names_for_offset(CallingConvention::WindowsX64, 0x1200, 8).is_empty());
         assert!(!float_hw_names_for_offset(CallingConvention::SystemVAmd64, 0x1200, 8).is_empty());
+    }
+
+    #[test]
+    fn cspec_float_param_regs_work_for_non_x86_abis() {
+        let mips64 = AbiState::new(CallingConvention::Mips64, true, 8, 0)
+            .with_float_params(Some(vec![0x1060, 0x1068]), true)
+            .with_float_param_regs(Some(vec![
+                vec![
+                    FloatParamReg {
+                        name: "f12".to_string(),
+                        bits: 64,
+                    },
+                    FloatParamReg {
+                        name: "f12_s".to_string(),
+                        bits: 32,
+                    },
+                ],
+                vec![FloatParamReg {
+                    name: "f14".to_string(),
+                    bits: 64,
+                }],
+            ]));
+        assert_eq!(mips64.float_param_slot_for_name("F12"), Some(0));
+        assert_eq!(mips64.float_param_slot_for_name("f12_s"), Some(0));
+        assert_eq!(mips64.float_param_slot_for_name("f14"), Some(1));
+        assert_eq!(mips64.float_param_slot_for_name("f16"), None);
+        assert_eq!(mips64.float_param_bits_for_name("f12"), Some(64));
+        assert_eq!(mips64.float_param_bits_for_name("f12_s"), Some(32));
+        assert_eq!(mips64.float_param_hw_names(0), vec!["f12", "f12_s"]);
+
+        // Independent-counter ABIs (no <group>) still refuse positional lookup,
+        // while bit-width lookup works from cspec metadata.
+        let aarch64 = AbiState::new(CallingConvention::AArch64, true, 8, 0)
+            .with_float_params(Some(vec![0x4400]), false)
+            .with_float_param_regs(Some(vec![vec![
+                FloatParamReg {
+                    name: "q0".to_string(),
+                    bits: 128,
+                },
+                FloatParamReg {
+                    name: "d0".to_string(),
+                    bits: 64,
+                },
+                FloatParamReg {
+                    name: "s0".to_string(),
+                    bits: 32,
+                },
+            ]]));
+        assert_eq!(aarch64.float_param_slot_for_name("d0"), None);
+        assert!(aarch64.float_param_hw_names(0).is_empty());
+        assert_eq!(aarch64.float_param_bits_for_name("s0"), Some(32));
+        assert_eq!(aarch64.float_param_bits_for_name("d0"), Some(64));
+        assert_eq!(aarch64.float_param_bits_for_name("q0"), Some(128));
     }
 
     #[test]
