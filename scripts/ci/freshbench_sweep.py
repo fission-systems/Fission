@@ -149,9 +149,15 @@ def build_cost(costs: dict, build: str) -> dict:
 
 
 def build_work(cost: dict) -> float:
-    """Seconds one runner spends on a whole build inside `sweep run`: its
-    binaries' decompile wall time, SLOTS at once, and its scoring."""
-    return cost["binary_s"] / SLOTS + cost["score_s"]
+    """Seconds one runner spends on a whole build: its binaries' decompile
+    wall time, SLOTS at once, its scoring and its other tracks."""
+    return cost["binary_s"] / SLOTS + after_decompile(cost)
+
+
+def after_decompile(cost: dict) -> float:
+    """A build's seconds past decompiling, split evenly over its pieces: the
+    scoring and the other tracks (none in a table measured before them)."""
+    return cost["score_s"] + cost.get("tracks_s", 0.0)
 
 
 def piece_id(build: str, part: int, parts: int) -> str:
@@ -185,9 +191,9 @@ def pieces(names: list[str], costs: dict, shards: int) -> list[dict]:
     out = []
     for b in names:
         cost = build_cost(costs, b)
-        items = plan_items(cost)
+        items, rest = plan_items(cost), after_decompile(cost)
         n, loads = 1, slot_loads(items, 1)
-        while n < MAX_PARTS and max(loads) + cost["score_s"] / n > target * PIECE_SHARE:
+        while n < MAX_PARTS and max(loads) + rest / n > target * PIECE_SHARE:
             more = slot_loads(items, n + 1)
             # Down to its slowest binaries, another piece only adds overhead.
             if max(more) > 0.95 * max(loads):
@@ -195,7 +201,7 @@ def pieces(names: list[str], costs: dict, shards: int) -> list[dict]:
             n, loads = n + 1, more
         for k, decompile in enumerate(loads, 1):
             out.append({"build": b, "part": k, "parts": n,
-                        "estimate_s": round(decompile + cost["score_s"] / n + PIECE_S, 1)})
+                        "estimate_s": round(decompile + rest / n + PIECE_S, 1)})
     return out
 
 
@@ -279,25 +285,32 @@ def costs_from_runs(runs: list[Path], heavy_s: float = None) -> dict:
     heavy_s = HEAVY_S if heavy_s is None else heavy_s
     wall: dict[str, dict[tuple[str, str], tuple[float, int]]] = {}
     score: dict[str, float] = {}
+    track: dict[str, float] = {}
     for meta_path in (m for run in runs for m in sorted(run.glob("*/meta.json"))):
         build = meta_path.parent.name
         meta = json.loads(meta_path.read_text())
         # A merged run has one session per shard: their scoring adds up.
         score[build] = max(score.get(build, 0.0), sum(s["score_wall_s"] for s in meta["sessions"]))
+        timed = meta_path.parent / tracks.TIMING_FILE
+        if timed.exists():
+            track[build] = max(track.get(build, 0.0), sum(json.loads(timed.read_text()).values()))
         bins = wall.setdefault(build, {})
         for t in map(json.loads, _jsonl(meta_path.parent / "timing.jsonl")):
             key = (t["project"], t["binary"])
             bins[key] = (max(bins.get(key, (0.0, 0))[0], t["wall_s"]), t["functions"])
-    return {build: _build_costs(bins, score[build], heavy_s) for build, bins in sorted(wall.items())}
+    return {build: _build_costs(bins, (score[build], track.get(build, 0.0)), heavy_s)
+            for build, bins in sorted(wall.items())}
 
 
-def _build_costs(bins: dict[tuple[str, str], tuple[float, int]], score_s: float, heavy_s: float) -> dict:
+def _build_costs(bins: dict[tuple[str, str], tuple[float, int]], after: tuple[float, float], heavy_s: float) -> dict:
+    """`after`: the build's scoring and other tracks' seconds."""
     light = [(w, f) for w, f in bins.values() if w < heavy_s]
     return {
         "binary_s": round(sum(w for w, _ in bins.values()), 1),
         "binaries": len(bins),
         "max_s": round(max(w for w, _ in bins.values()), 1),
-        "score_s": round(score_s, 1),
+        "score_s": round(after[0], 1),
+        "tracks_s": round(after[1], 1),
         "per_function_s": round(sum(w for w, _ in light) / max(1, sum(f for _, f in light)), 4),
         "heavy": {f"{p}/{b}": round(w, 1) for (p, b), (w, _) in sorted(bins.items()) if w >= heavy_s},
     }
@@ -505,14 +518,16 @@ def run_shard(entries: list[dict], pieces_wanted: list[dict], data: Path, view: 
               freshbench: Path, cli: Path, repo: Path, score_base: Path, only: str | None = None,
               run=subprocess.run, image: str | None = None) -> list[str]:
     """Stage and `sweep run` each piece of one shard, one after another (each
-    with the runner to itself, as a one-build shard had it), then run its
-    boundary track and, given FreshBench's build image, its recompilation
-    (freshbench_tracks.run_tracks). A piece's run goes to
-    `<out>/runs/<piece>/<build>/` and its score cache, the one the build
-    left in the last sweep plus what this piece scored, to
+    with the runner to itself, as a one-build shard had it), and run its
+    boundary track; then, given FreshBench's build image, recompile every
+    piece's outputs (freshbench_tracks). A piece's run goes to
+    `<out>/runs/<piece>/<build>/`, its corpus view, once swept, to
+    `<view>/pieces/<piece>/m1`, and its score cache, the one the build left
+    in the last sweep plus what this piece scored, to
     `<out>/score-cache/<piece>/<build>.jsonl`. A piece that fails does not
     stop the others. Returns the failed pieces and tracks."""
-    failed = []
+    failed, swept = [], []
+    tools = tracks.Tools(freshbench, cli, image)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     for piece in pieces_wanted:
         build, part, parts = piece["build"], piece["part"], piece["parts"]
@@ -537,11 +552,14 @@ def run_shard(entries: list[dict], pieces_wanted: list[dict], data: Path, view: 
             keep = out / "score-cache" / name / f"{build}.jsonl"
             keep.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(cache, keep)
-            t2 = time.monotonic()
-            failed += [f"{name} {track}" for track in tracks.run_tracks(
-                tracks.Piece(view / "m1", runs / build, build), tracks.Tools(freshbench, cli, image), run=run)]
-            print(f"{name}: boundaries{' and recompilation' if image else ''} in {time.monotonic() - t2:.0f} s.",
-                  flush=True)
+            # The next piece is staged at view/m1 (every run records that
+            # path); this one's view moves aside for its tracks.
+            kept = view / "pieces" / name / "m1"
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(view / "m1", kept)
+            done = tracks.Piece(kept, runs / build, build)
+            failed += [f"{name} {track}" for track in tracks.run_boundaries(done, tools, run=run)]
+            swept.append((name, done))
             if summary:
                 text = run([str(freshbench), "sweep", "report", str(runs / build)], capture_output=True, text=True,
                            env=corpus.telemetry_free_env()).stdout
@@ -550,6 +568,8 @@ def run_shard(entries: list[dict], pieces_wanted: list[dict], data: Path, view: 
         except (subprocess.CalledProcessError, SystemExit, OSError) as err:
             print(f"::error title=FreshBench piece {name} failed::{err}", flush=True)
             failed.append(name)
+    for name, done in swept:
+        failed += [f"{name} {track}" for track in tracks.run_recompile(done, tools, run=run)]
     return failed
 
 

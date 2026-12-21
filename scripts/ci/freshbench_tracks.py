@@ -3,7 +3,10 @@
 
 `freshbench sweep run` decompiles given function starts and scores the
 output. FreshBench's site also reports two tracks the sweep does not run,
-and a shard runs both on each piece's corpus view right after `sweep run`:
+and a shard runs both on each piece's corpus view: the boundary track right
+after the piece's `sweep run`, recompilation once every piece of the shard
+has decompiled (by then FreshBench's build image has had the most time to
+download):
 
 * Function boundaries (`freshbench boundaries`): the tool lists the
   functions it finds in each stripped binary, given no addresses, once as
@@ -17,6 +20,9 @@ and a shard runs both on each piece's corpus view right after `sweep run`:
   FreshBench's build image, the one the corpus was built in. Its lines go to
   `<run>/rows/fission.recompile.jsonl`, the side file `freshbench report`
   attaches to the rows whose output text they recompiled.
+
+Each piece records how long its tracks took in `<run>/tracks_timing.json`;
+merged, a build's total is what the shard plan counts as its tracks' cost.
 
 `merge_tracks` joins a build's pieces and keeps a track only when it covers
 exactly the build: a boundary row for every binary in both variants, a
@@ -47,6 +53,9 @@ import freshbench_corpus as corpus
 TOOL = "fission"
 VARIANTS = ("as-built", "no-unwind")
 RECOMPILE_FILE = f"{TOOL}.recompile.jsonl"
+# Seconds each track took on a piece (recompilation without the wait for the
+# build image), in the piece's run directory and, summed, the merged build's.
+TIMING_FILE = "tracks_timing.json"
 # Binaries `freshbench boundaries` lists at once on a 4-core runner.
 BOUNDARY_JOBS = 4
 # Where the freshbench binary is mounted in the build image.
@@ -130,6 +139,13 @@ def recompile_command(tools: Tools, piece: Piece) -> list[str]:
             "--out", str(out_dir / RECOMPILE_FILE)]
 
 
+def _note_time(piece: Piece, track: str, seconds: float) -> None:
+    path = piece.run_dir / TIMING_FILE
+    times = json.loads(path.read_text()) if path.exists() else {}
+    times[track] = round(seconds, 1)
+    path.write_text(json.dumps(times, indent=1, sort_keys=True) + "\n")
+
+
 def _boundaries(piece: Piece, tools: Tools, variant: str, run) -> bool:
     t0 = time.monotonic()
     try:
@@ -138,6 +154,7 @@ def _boundaries(piece: Piece, tools: Tools, variant: str, run) -> bool:
         print(f"::error title=FreshBench boundaries {variant} failed::{piece.build}: {err}", flush=True)
         (piece.run_dir / "boundaries" / f"{variant}.jsonl").unlink(missing_ok=True)
         return False
+    _note_time(piece, f"boundaries {variant}", time.monotonic() - t0)
     print(f"{piece.build}: boundaries {variant} in {time.monotonic() - t0:.0f} s", flush=True)
     return True
 
@@ -156,19 +173,22 @@ def _recompile(piece: Piece, tools: Tools, run) -> bool:
         print(f"::error title=FreshBench recompile failed::{piece.build}: {err}", flush=True)
         (piece.run_dir / "rows" / RECOMPILE_FILE).unlink(missing_ok=True)
         return False
+    _note_time(piece, "recompile", time.monotonic() - t1)
     print(f"{piece.build}: waited {t1 - t0:.0f} s for the build image, recompiled {records} records in "
           f"{time.monotonic() - t1:.0f} s", flush=True)
     return True
 
 
-def run_tracks(piece: Piece, tools: Tools, run=subprocess.run) -> list[str]:
-    """Run the boundary track (both variants) and, with an image, the
-    recompilation of one piece. Returns the tracks that failed; a failed
-    track leaves no file behind."""
-    failed = [f"boundaries {v}" for v in VARIANTS if not _boundaries(piece, tools, v, run)]
-    if tools.image is not None and not _recompile(piece, tools, run):
-        failed.append("recompile")
-    return failed
+def run_boundaries(piece: Piece, tools: Tools, run=subprocess.run) -> list[str]:
+    """Run the boundary track of one piece, both variants. Returns the
+    variants that failed; a failed one leaves no file behind."""
+    return [f"boundaries {v}" for v in VARIANTS if not _boundaries(piece, tools, v, run)]
+
+
+def run_recompile(piece: Piece, tools: Tools, run=subprocess.run) -> list[str]:
+    """Recompile one piece's outputs, given a build image (none: nothing to
+    do). Returns ["recompile"] when it failed, leaving no file behind."""
+    return [] if tools.image is None or _recompile(piece, tools, run) else ["recompile"]
 
 
 # --- merging a build's pieces ---------------------------------------------------
@@ -217,11 +237,25 @@ def _recompile_problem(shards: list[tuple[dict, Path]]) -> tuple[list[str], str]
     return lines, ""
 
 
+def merge_times(shards: list[tuple[dict, Path]], out: Path) -> dict[str, float]:
+    """Sum the pieces' track times into `out/tracks_timing.json`, for the
+    tracks every piece timed (a track some piece lacks would undercount the
+    build). Returns the sums."""
+    times = [json.loads(p.read_text()) if (p := d / TIMING_FILE).exists() else {} for _, d in shards]
+    common = set.intersection(*(set(t) for t in times)) if times else set()
+    total = {track: round(sum(t[track] for t in times), 1) for track in sorted(common)}
+    if total:
+        (out / TIMING_FILE).write_text(json.dumps(total, indent=1, sort_keys=True) + "\n")
+    return total
+
+
 def merge_tracks(shards: list[tuple[dict, Path]], out: Path) -> dict[str, str]:
     """Join the tracks of one build's pieces (already merged as one run in
     `out`) into `out/boundaries/<variant>.jsonl` and `out/rows/
-    fission.recompile.jsonl`. A track that does not cover exactly the build
-    is left out. Returns the tracks left out, and why."""
+    fission.recompile.jsonl`, and their times (merge_times). A track that
+    does not cover exactly the build is left out. Returns the tracks left
+    out, and why."""
+    merge_times(shards, out)
     problems = {}
     for variant in VARIANTS:
         lines, why = _boundaries_problem(shards, variant)

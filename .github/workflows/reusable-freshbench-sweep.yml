@@ -218,17 +218,15 @@ jobs:
           persist-credentials: false
       # `freshbench recompile` compiles each output with its build's own
       # compiler, in the image FreshBench built the corpus in (ci/pins.env at
-      # the pinned commit, 6.9 GB compressed). It downloads in the background
-      # while the shard decompiles, after the preinstalled SDKs the sweep never
-      # uses make room for it; recompilation waits for it.
+      # the pinned commit, 6.9 GB compressed, 13 GB on disk; the runner had
+      # 85 GB free in run 50699854898). It downloads in the background while
+      # the shard decompiles; recompilation, after every piece, waits for it.
       - name: Start fetching FreshBench's build image
         run: |
           set -euo pipefail
           image="$(python3 scripts/ci/freshbench_sweep.py recompile-image)"
           echo "FRESHBENCH_IMAGE=$image" >> "$GITHUB_ENV"
           fetch_image() {
-            df -h /
-            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
             df -h /
             local start
             start=$(date +%s)
@@ -311,6 +309,7 @@ jobs:
             shard/runs/*/*/shard.json
             shard/runs/*/*/boundaries/*.jsonl
             shard/runs/*/*/rows/*.jsonl
+            shard/runs/*/*/tracks_timing.json
           if-no-files-found: error
           retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

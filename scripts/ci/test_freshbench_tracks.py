@@ -112,6 +112,29 @@ class PieceTests(unittest.TestCase):
             self.assertFalse((build / "rows").exists())
             self.assertTrue((build / "boundaries" / "no-unwind.jsonl").exists())
 
+    def test_recompilation_waits_for_every_piece_and_reads_each_pieces_own_view(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = logged_sweep(Path(tmp))
+            swept = [i for i, c in enumerate(log) if c[1:3] == ["sweep", "run"]]
+            docker = [i for i, c in enumerate(log) if c[:2] == ["docker", "run"]]
+            self.assertLess(max(swept), min(docker))
+            roots = [after(log[i], "recompile") for i in docker]
+            self.assertEqual(roots, [str((Path(tmp) / "view" / "pieces" / freshbench_sweep.piece_id("gcc-O2", k, 2)
+                                          / "m1").resolve()) for k in (1, 2)])
+
+    def test_the_recompile_time_leaves_out_the_wait_for_the_image(self):
+        now = [0.0]
+
+        def slow_pull(command, **kwargs):
+            if command[:2] == ["docker", "pull"]:
+                now[0] += 100.0
+            return fake.fake_sweep_run(command, **kwargs)
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(freshbench_tracks.time, "monotonic", side_effect=lambda: now[0]):
+            out, _ = sweep(Path(tmp), 1, run=slow_pull)
+            times = json.loads((out / "runs" / "gcc-O2" / "gcc-O2" / "tracks_timing.json").read_text())
+        self.assertEqual(times["recompile"], 0.0)
+
     def test_a_failed_track_is_reported_and_leaves_no_file(self):
         def fails_no_unwind(command, **kwargs):
             if command[1:2] == ["boundaries"] and "no-unwind" in command:
@@ -173,6 +196,27 @@ class MergeTests(unittest.TestCase):
             build, left_out = merged(out, tmp / "merged")
             self.assertIn("not one per output", left_out["recompile"])
             self.assertFalse((build / "rows").exists())
+
+
+    def test_track_times_add_up_over_the_pieces(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, dirs = self.pieces(tmp)
+            times = [json.loads((d / "tracks_timing.json").read_text()) for d in dirs]
+            self.assertEqual([sorted(t) for t in times], [["boundaries as-built", "boundaries no-unwind", "recompile"]] * 2)
+            build, _ = merged(out, tmp / "merged")
+            self.assertEqual(json.loads((build / "tracks_timing.json").read_text()),
+                             {k: round(times[0][k] + times[1][k], 1) for k in times[0]})
+
+    def test_a_track_some_piece_did_not_time_is_not_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, dirs = self.pieces(tmp)
+            path = dirs[0] / "tracks_timing.json"
+            path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "recompile"}))
+            build, _ = merged(out, tmp / "merged")
+            self.assertEqual(sorted(json.loads((build / "tracks_timing.json").read_text())),
+                             ["boundaries as-built", "boundaries no-unwind"])
 
 
 class SmokeTests(unittest.TestCase):

@@ -236,6 +236,19 @@ class PlanTests(unittest.TestCase):
         pieces = freshbench_sweep.pieces(["gcc-O2"], {"gcc-O2": c}, shards=40)
         self.assertLessEqual(len(pieces), 2)
 
+    def test_the_other_tracks_count_toward_a_pieces_estimate_and_its_cutting(self):
+        c = cost(binary_s=400, max_s=10, score_s=20, binaries=40)
+        rest = {"gcc-O2": c, "gcc-O0": cost(binary_s=400, max_s=10, score_s=20, binaries=40)}
+        without = freshbench_sweep.pieces(["gcc-O2", "gcc-O0"], rest, shards=4)
+        rest["gcc-O2"] = {**c, "tracks_s": 600.0}
+        with_tracks = [p for p in freshbench_sweep.pieces(["gcc-O2", "gcc-O0"], rest, shards=4)
+                       if p["build"] == "gcc-O2"]
+        self.assertGreater(len(with_tracks), len([p for p in without if p["build"] == "gcc-O2"]))
+        n = len(with_tracks)
+        decompile = freshbench_sweep.slot_loads(freshbench_sweep.plan_items(c), n)
+        self.assertEqual([p["estimate_s"] for p in with_tracks],
+                         [round(d + (20 + 600.0) / n + freshbench_sweep.PIECE_S, 1) for d in decompile])
+
     def test_a_piece_is_as_slow_as_its_busiest_slot(self):
         loads = freshbench_sweep.slot_loads([300, 300, 100, 100, 100, 100], 2)
         self.assertEqual(loads, [300, 200])
@@ -590,11 +603,13 @@ class CostTests(unittest.TestCase):
                 d = tmp / run / "gcc-O2"
                 d.mkdir(parents=True)
                 (d / "meta.json").write_text(json.dumps({"sessions": [{"score_wall_s": score / 2}] * 2}))
+                if run == "r2":  # measured before the other tracks ran: r1 has no times
+                    (d / "tracks_timing.json").write_text(json.dumps({"boundaries as-built": 7.5, "recompile": 4.5}))
                 (d / "timing.jsonl").write_text("".join(
                     json.dumps({"project": "p", "binary": b, "functions": 10, "wall_s": w}) + "\n"
                     for b, w in walls.items()))
             c = freshbench_sweep.costs_from_runs([tmp / "r1", tmp / "r2"])["gcc-O2"]
-        self.assertEqual(c, {"binary_s": 54.0, "binaries": 3, "max_s": 50.0, "score_s": 30.0,
+        self.assertEqual(c, {"binary_s": 54.0, "binaries": 3, "max_s": 50.0, "score_s": 30.0, "tracks_s": 12.0,
                              "per_function_s": 0.2, "heavy": {"p/y": 50.0}})
 
     def test_the_committed_costs_cover_every_m1_build(self):
