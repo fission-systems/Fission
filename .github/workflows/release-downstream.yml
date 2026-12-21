@@ -14,6 +14,7 @@ name: Release downstream
 #   orca          fission-systems/orca-fission        mirror.yml          Orca plugin mirror and vX.Y.Z tag
 #   scoop         fission-systems/scoop-bucket        update.yml          Scoop manifest, after a Windows install
 #   asdf          fission-systems/asdf-fission        test.yml            asdf install on 4 hosts
+#   mcp-registry  fission-systems/fission-mcp-registry publish.yml        MCP Registry entry for fission-mcp.mcpb
 #
 # This workflow is separate from the release on purpose: a target that fails
 # here leaves the published release as it is, and is retried alone (Run
@@ -47,7 +48,7 @@ on:
         required: true
         type: string
       targets:
-        description: "all, or a comma list of: studio,homebrew,homepage,profile,vscode,setup-action,integrations,orca,scoop,asdf"
+        description: "all, or a comma list of: studio,homebrew,homepage,profile,vscode,setup-action,integrations,orca,scoop,asdf,mcp-registry"
         required: false
         default: all
         type: string
@@ -61,6 +62,11 @@ on:
         required: false
         default: false
         type: boolean
+
+# One run per release at a time and never cancelled half way: it publishes.
+concurrency:
+  group: release-downstream-${{ inputs.tag || github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -134,7 +140,7 @@ jobs:
             --tag "$TAG" --release-json "$RELEASE_JSON" --targets "$TARGETS" \
             --out plan.json ${flags[@]+"${flags[@]}"}
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: downstream-plan
           path: plan.json
@@ -197,7 +203,7 @@ jobs:
           python3 scripts/release/downstream.py dispatch --target "$TARGET" --tag "$TAG" --sha "$SHA" \
             --request-id "$REQUEST_ID" --out "result-${TARGET}.json" ${flags[@]+"${flags[@]}"}
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: downstream-result-${{ matrix.target }}

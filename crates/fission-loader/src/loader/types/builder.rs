@@ -1,6 +1,6 @@
 use super::{
     ArchitectureDescriptor, BinaryLoadSpec, FunctionInfo, LoadedBinary, LoadedBinaryBuilder,
-    LoadedBinaryInner, LoaderSymbolInfo, PdbDebugInfo, SectionInfo,
+    LoadedBinaryInner, LoaderSymbolInfo, PdbDebugInfo, PoolRecord, SectionInfo,
 };
 use crate::loader::strings::scan_ascii_strings_from_sections;
 use crate::prelude::*;
@@ -29,6 +29,7 @@ impl LoadedBinaryBuilder {
             global_symbol_sizes: std::collections::HashMap::new(),
             loader_symbols: Vec::new(),
             relocation_symbols: std::collections::HashMap::new(),
+            pool_records: Vec::new(),
             pdb_debug_info: None,
             relocations: Vec::new(),
             rich_header_records: None,
@@ -147,6 +148,11 @@ impl LoadedBinaryBuilder {
         symbols: std::collections::HashMap<u64, String>,
     ) -> Self {
         self.relocation_symbols.extend(symbols);
+        self
+    }
+
+    pub fn add_pool_records(mut self, records: impl IntoIterator<Item = PoolRecord>) -> Self {
+        self.pool_records.extend(records);
         self
     }
 
@@ -315,6 +321,10 @@ impl LoadedBinaryBuilder {
             relocation_symbols.insert(addr, demangled);
         }
 
+        let mut pool_records = self.pool_records;
+        pool_records.sort_by(|a, b| (a.space, a.token).cmp(&(b.space, b.token)));
+        pool_records.dedup_by(|a, b| a.space == b.space && a.token == b.token);
+
         let string_map = scan_ascii_strings_from_sections(self.data.as_slice(), &sections);
 
         let mut cfg_label_leaders = self.cfg_label_leaders;
@@ -347,6 +357,7 @@ impl LoadedBinaryBuilder {
             user_breakpoints: Vec::new(),
             user_watchpoints: Vec::new(),
             relocation_symbols,
+            pool_records,
             function_addr_index,
             function_name_index,
             functions_sorted: true,

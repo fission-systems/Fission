@@ -4,7 +4,7 @@ pub mod discovery;
 mod equivalence;
 mod frontend_cache;
 mod ir;
-pub use ir::default_context_from_sla_and_pspec;
+pub use ir::{default_context_from_layout_and_pspec, default_context_from_sla_and_pspec};
 mod policy;
 mod preprocessor;
 pub mod sla;
@@ -544,7 +544,7 @@ fn discover_all_entry_specs_uncached() -> Result<Vec<EntrySpec>> {
 ///
 /// The runtime's frontend artifact (`runtime::frontend_artifact`) holds the
 /// same bincode data and keys itself by this constant too.
-pub const FRONTEND_CACHE_LAYOUT: u32 = 9;
+pub const FRONTEND_CACHE_LAYOUT: u32 = 13;
 
 pub fn compile_frontend_for_entry_spec(entry_spec: &Path) -> Result<CompiledFrontend> {
     let sla = discovery::require_packaged_sla_image_for_entry_spec(entry_spec)?;
@@ -854,6 +854,50 @@ pub fn processor_spec_for_entry_spec(entry_spec: &Path) -> Result<Option<PathBuf
         let sibling = entry_spec.with_extension("pspec");
         rfs::exists(&sibling).then_some(sibling)
     }))
+}
+
+/// The `.pspec` that `.ldefs` gives the language `language_id` of `entry_spec`,
+/// where `entry_spec` is the entry that language is compiled from.
+///
+/// Distinct from [`processor_spec_for_entry_spec`]: languages that share one
+/// `.slaspec` (x86 32-bit, 16-bit protected, Real Mode) have several
+/// processor specs and an entry has none of its own to name, so the entry's
+/// lookup falls back to the file beside the `.slaspec`.
+pub fn processor_spec_for_language_id(
+    entry_spec: &Path,
+    language_id: &str,
+) -> Result<Option<PathBuf>> {
+    let arch = infer_arch_from_entry_spec(entry_spec)?;
+    let entry_id = entry_id_from_path(entry_spec)?;
+    let arch_root = spec_root_for_arch(&arch);
+    for path in rfs::read_dir(&arch_root)
+        .with_context(|| format!("read processor root {}", arch_root.display()))?
+    {
+        let is_ldefs = !is_hidden_or_appledouble_path(&path)
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext == "ldefs");
+        if !is_ldefs {
+            continue;
+        }
+        let contents = rfs::read_to_string(&path)
+            .with_context(|| format!("read ldefs file {}", path.display()))?;
+        for attrs in parse_ldefs_language_attrs(&contents, "language") {
+            let compiled_from_entry = attrs
+                .get("slafile")
+                .and_then(|slafile| Path::new(slafile).file_stem())
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| stem == entry_id);
+            let is_language = attrs
+                .get("id")
+                .is_some_and(|id| id.eq_ignore_ascii_case(language_id));
+            if compiled_from_entry && is_language {
+                return Ok(attrs.get("processorspec").map(|name| arch_root.join(name)));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Build `entry_spec`'s frontend from its `.slaspec` alone, for tests: Fission's
@@ -1551,9 +1595,9 @@ mod tests {
         let imported = manifest
             .entries
             .iter()
-            .find(|entry| entry.processor == "A29K" && entry.entry_id == "a29k_be")
-            .expect("imported A29K manifest entry");
-        assert_eq!(imported.runtime_status, "registered_compile_only");
+            .find(|entry| entry.processor == "C7x" && entry.entry_id == "c7120")
+            .expect("imported C7x c7120 manifest entry");
+        assert_eq!(imported.runtime_status, "executable_candidate");
     }
 
     #[test]

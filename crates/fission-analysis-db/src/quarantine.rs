@@ -118,6 +118,7 @@ pub(super) fn publish_quarantining_rows(
     let mut functions = Rejections::new();
     let mut symbols = Rejections::new();
     let mut relocations = Rejections::new();
+    let mut constant_pool = Rejections::new();
     for issue in report.issues {
         let (rejections, index) = match &issue {
             SnapshotIntegrityIssue::AddressRangeOverflow { table, index, .. }
@@ -127,6 +128,7 @@ pub(super) fn publish_quarantining_rows(
                     SnapshotTable::Functions => &mut functions,
                     SnapshotTable::Symbols => &mut symbols,
                     SnapshotTable::Relocations => &mut relocations,
+                    SnapshotTable::ConstantPool => &mut constant_pool,
                 },
                 *index,
             ),
@@ -216,6 +218,11 @@ pub(super) fn publish_quarantining_rows(
         (row.symbol_name.clone(), row.address)
     });
 
+    report_rows(SnapshotTable::ConstantPool, &constant_pool, &|index| {
+        let row = &builder.constant_pool[index];
+        (row.name.clone(), 0)
+    });
+
     let block_ids = retain_and_renumber(&mut builder.memory_blocks, &blocks, |row, id| {
         row.id = super::MemoryBlockId(id)
     });
@@ -227,6 +234,9 @@ pub(super) fn publish_quarantining_rows(
     });
     retain_and_renumber(&mut builder.relocations, &relocations, |row, id| {
         row.id = super::RelocationId(id)
+    });
+    retain_and_renumber(&mut builder.constant_pool, &constant_pool, |row, id| {
+        row.id = super::ConstantPoolId(id)
     });
     // Every surviving foreign key names a surviving row (dangling and
     // rejected targets were rejected above), so the remap is total; were it

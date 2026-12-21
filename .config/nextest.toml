@@ -35,6 +35,16 @@ filter = """
 """
 priority = 100
 
+# The fission-solver proofs of the signed division and remainder rules
+# (fission-midend-normalize, tests/integration/invariants.rs) take 31 s and
+# 30 s locally as single tests, 79 s on a pull-request runner, and passed
+# 120 s twice in the merge queue. They are split by width; start them first
+# and give each part 240 s.
+[[profile.default.overrides]]
+filter = "package(fission-midend-normalize) & test(/^invariants::div_mod_signed_/)"
+priority = 100
+slow-timeout = { period = "120s", terminate-after = 2 }
+
 # CI runs select this profile (NEXTEST_PROFILE=ci in reusable-run-tests.yml):
 # the default profile plus a JUnit report at target/nextest/ci/junit.xml.
 # The report records a test that failed and then passed on a retry as a

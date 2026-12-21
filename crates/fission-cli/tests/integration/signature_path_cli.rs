@@ -26,7 +26,15 @@ fn json(output: &Output) -> Value {
 fn resources_status_reports_each_signature_path_and_its_databases() {
     let dir = std::env::temp_dir().join(format!("fission-sigpath-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
-    for name in ["one.fn.fpk", "one.lib.fpk", "two.fidbf", "readme.txt"] {
+    for name in [
+        "one.fn.fpk",
+        "one.lib.fpk",
+        "two.fidbf",
+        "readme.txt",
+        "a.sig",
+        "B.SIG",
+        "notes.sig.txt",
+    ] {
         std::fs::write(dir.join(name), b"x").expect("write");
     }
     let path = dir.to_str().expect("utf-8");
@@ -38,6 +46,8 @@ fn resources_status_reports_each_signature_path_and_its_databases() {
     assert_eq!(entry["path"], path);
     assert_eq!(entry["exists"], true);
     assert_eq!(entry["fid_databases"], 2);
+    // `.sig` is matched by extension without regard to case; `notes.sig.txt` is not one.
+    assert_eq!(entry["flirt_signatures"], 2);
 
     // The same directory through the environment.
     let via_env = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
@@ -69,12 +79,12 @@ fn a_missing_signature_path_fails_with_input_not_found_and_exit_3() {
 
 /// `fid build` writes a database `--signature-path` finds unchanged: built
 /// from a two-member static library, it names the library code linked into a
-/// stripped program (`crates/fission-decompiler/testdata/build_fid_fixtures.sh`).
+/// stripped program (`crates/fission-decompiler/fixtures/build_fid_fixtures.sh`).
 #[test]
 fn fid_build_writes_a_database_the_signature_path_uses() {
     let root = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-decompiler/testdata"
+        "/../fission-decompiler/fixtures"
     );
     let dir = std::env::temp_dir().join(format!("fission-fid-build-cli-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

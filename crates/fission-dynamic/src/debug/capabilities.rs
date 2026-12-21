@@ -23,6 +23,9 @@ pub enum DebugBackendKind {
     MacOsNative,
     /// Feature-gated Win32 native debugger.
     WindowsNative,
+    /// Pure-Rust gdb Remote Serial Protocol (`gdb-remote://`) client.
+    #[serde(rename = "gdb_remote")]
+    GdbRemote,
     /// A third-party backend that has not declared its identity.
     Unknown,
 }
@@ -136,11 +139,21 @@ pub enum DebugOperation {
     ModuleExports,
     /// Enumerate imports from a target module.
     ModuleImports,
+    /// List the live calls (the call stack) of a stopped target.
+    Backtrace,
+    /// Run backwards to the last write to a watched range.
+    ReverseContinue,
+    /// Read what the target wrote to its standard output and error.
+    Output,
+    /// List the target's memory mappings.
+    Maps,
+    /// Set memory breakpoints (watches) over an address range.
+    MemBp,
 }
 
 impl DebugOperation {
     /// Every operation in its stable serialized order.
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 44] = [
         Self::ProcessEnumeration,
         Self::Launch,
         Self::Attach,
@@ -180,6 +193,11 @@ impl DebugOperation {
         Self::ThreadSwitch,
         Self::ModuleExports,
         Self::ModuleImports,
+        Self::Backtrace,
+        Self::ReverseContinue,
+        Self::Output,
+        Self::Maps,
+        Self::MemBp,
     ];
 }
 

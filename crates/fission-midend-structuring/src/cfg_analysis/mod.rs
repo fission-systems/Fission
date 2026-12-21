@@ -6,9 +6,8 @@ mod follow;
 mod goto_selector;
 mod postdom;
 mod scc;
-// tests re-enabled after build_predecessor helpers land in this crate
-// #[cfg(test)]
-// mod tests;
+#[cfg(test)]
+mod tests;
 mod trace_dag;
 pub mod util;
 

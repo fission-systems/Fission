@@ -1,4 +1,5 @@
 use super::*;
+use crate::product::AssuranceBand;
 
 fn audit_with(escaped: Vec<EscapedFramePointer>) -> FrameExclusionAudit {
     let spec = FrameExclusionSpec::from_abi(0x7fff_0000, 8, false, 8, 6, &[]);
@@ -334,6 +335,7 @@ fn declared_compare(calls: &[CallEvent], machine: &[ObservedCall]) -> Option<Str
         &BTreeSet::new(),
         &mut None,
         &mut None,
+        &mut None,
     )
 }
 
@@ -353,7 +355,8 @@ fn an_argument_at_a_recovered_prototype_is_a_suspect() {
             &none,
             &BTreeSet::new(),
             &mut None,
-            &mut suspect
+            &mut suspect,
+            &mut None,
         ),
         None
     );
@@ -367,7 +370,8 @@ fn an_argument_at_a_recovered_prototype_is_a_suspect() {
             &none,
             &BTreeSet::new(),
             &mut None,
-            &mut suspect
+            &mut suspect,
+            &mut None,
         )
         .is_some_and(|d| d.contains("missing from the tree"))
     );
@@ -389,6 +393,7 @@ fn an_unmatched_repeat_of_a_tail_jump_is_unknown() {
             &BTreeSet::new(),
             &tail_jumps,
             &mut unresolved,
+            &mut None,
             &mut None,
         ),
         None
@@ -450,17 +455,40 @@ fn matching_calls_agree_and_register_garbage_above_the_width_is_ignored() {
 }
 
 #[test]
-fn a_32_bit_argument_extended_to_64_by_the_tree_is_the_same_argument() {
+fn a_32_bit_argument_extended_to_64_is_strict_for_declared_and_uncertain_for_recovered() {
     // `read(-1, ..)`: the tree's int argument sign-extended, the machine's
-    // `mov edi, -1` zero-extended.
+    // `mov edi, -1` zero-extended. A declared prototype is compared strictly
+    // at its declared 64-bit width, so the two are not treated as equal.
     let tree = [CallEvent {
         arg_bits: vec![64],
         ..event(0x10, &[-1])
     }];
+    assert!(declared_compare(&tree, &[observed(0x10, &[0xffff_ffff])]).is_some());
+
+    // For a recovered prototype the ABI width-extension allowance still
+    // matches, but the match is explicitly recorded as uncertain rather than
+    // silently treated as typed agreement.
+    let mut uncertainty = None;
     assert_eq!(
-        declared_compare(&tree, &[observed(0x10, &[0xffff_ffff])]),
+        compare_calls(
+            "hir",
+            &tree,
+            &[observed(0x10, &[0xffff_ffff])],
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &mut None,
+            &mut None,
+            &mut uncertainty,
+        ),
         None
     );
+    assert!(
+        uncertainty
+            .as_deref()
+            .is_some_and(|u| u.contains("recovered-prototype ABI extension allowance")),
+        "{uncertainty:?}"
+    );
+
     // A different low half is still a different argument, and a 64-bit
     // value the machine really passed in full is compared in full.
     assert!(declared_compare(&tree, &[observed(0x10, &[0xffff_fffe])]).is_some());
@@ -553,4 +581,208 @@ fn ground_truth_report_projects_to_trace_validated_never_proven() {
     );
     assert_eq!(report.native_admissible_agreements(), 4);
     assert_eq!(report.synthetic_agreements(), 12);
+}
+
+const FOUNDATION_FOR_REPORT_TESTS: FoundationIdentity = FoundationIdentity {
+    model_version: 1,
+    function_address: 0x1000,
+    block_count: 1,
+    op_count: 2,
+    digest: 0x1234,
+};
+
+fn concrete_report_with(
+    outcome: VerifyOutcome,
+    denominators: GroundTruthDenominators,
+    unresolved_effects: Vec<UnresolvedEffect>,
+) -> GroundTruthReport {
+    GroundTruthReport {
+        outcome,
+        policy: InitialStatePolicy::synthetic_default(),
+        observation_scope: ConcreteObservationScope::for_function(32, true),
+        denominators,
+        assumptions: Vec::new(),
+        unresolved_effects,
+        witnesses: Vec::new(),
+    }
+}
+
+#[test]
+fn concrete_scope_projection_preserves_bits_callee_saved_and_comparison_policies() {
+    let concrete = ConcreteObservationScope::for_function(32, false);
+    let projected = concrete.to_product_scope();
+    assert_eq!(projected.return_value, false);
+    assert_eq!(projected.return_bits, Some(32));
+    assert_eq!(projected.exit_kind, concrete.exit_kind_checked);
+    assert_eq!(projected.callee_saved, concrete.callee_saved_checked);
+    assert_eq!(
+        projected.memory_comparison,
+        Some(concrete.memory_comparison)
+    );
+    assert_eq!(projected.call_comparison, Some(concrete.call_comparison));
+    assert_eq!(projected.traps, concrete.traps_and_faults_checked);
+    assert_eq!(projected.unsupported_effects, concrete.unsupported_effects);
+
+    // F-015: the final-state memory policy and its order limitation are
+    // explicit in the projected contract, not hidden in prose.
+    assert!(
+        !concrete
+            .memory_comparison
+            .observes_intermediate_store_order()
+    );
+    assert!(
+        projected
+            .unsupported_effects
+            .iter()
+            .any(|effect| effect.contains("intermediate store ordering")),
+        "{:?}",
+        projected.unsupported_effects
+    );
+}
+
+#[test]
+fn relation_report_separates_hir_agreement_from_prehir_skip_and_cross_stage_loss() {
+    let skipped = concrete_report_with(
+        VerifyOutcome::Equivalent { checked: 16 },
+        GroundTruthDenominators {
+            planned_runs: 16,
+            attempted_runs: 16,
+            checked_runs: 16,
+            agreed_runs: 16,
+            native_admissible_runs: 4,
+            synthetic_model_runs: 12,
+            prehir_skipped_runs: 4,
+            ..GroundTruthDenominators::default()
+        },
+        vec![UnresolvedEffect {
+            kind: UnresolvedEffectKind::Other,
+            description: "PreHIR could not evaluate 4 of 16 runs".to_string(),
+        }],
+    );
+    let relations = skipped.relation_report();
+    assert_eq!(
+        relations.machine_to_hir,
+        GroundTruthRelationVerdict::Equivalent { checked: 16 }
+    );
+    assert!(matches!(
+        relations.machine_to_prehir,
+        GroundTruthRelationVerdict::Inconclusive { checked: 12, .. }
+    ));
+    assert!(matches!(
+        relations.prehir_to_hir,
+        GroundTruthRelationVerdict::Inconclusive { checked: 12, .. }
+    ));
+
+    // HIR agrees with the machine, PreHIR does not: the layer of loss is
+    // PreHIR, and Machine<->HIR remains Equivalent.
+    let diverged = concrete_report_with(
+        VerifyOutcome::Diverged(vec![Divergence {
+            run: Some(0),
+            args: vec![1],
+            prehir_result: Some(5),
+            hir_result: Some(7),
+            emulator_result: Some(7),
+            detail: None,
+        }]),
+        GroundTruthDenominators {
+            planned_runs: 1,
+            attempted_runs: 1,
+            checked_runs: 1,
+            diverged_runs: 1,
+            ..GroundTruthDenominators::default()
+        },
+        Vec::new(),
+    );
+    let relations = diverged.relation_report();
+    assert_eq!(
+        relations.machine_to_hir,
+        GroundTruthRelationVerdict::Equivalent { checked: 1 }
+    );
+    assert_eq!(
+        relations.machine_to_prehir,
+        GroundTruthRelationVerdict::Diverged {
+            witnessed: 1,
+            checked: 1
+        }
+    );
+    assert_eq!(
+        relations.prehir_to_hir,
+        GroundTruthRelationVerdict::Diverged {
+            witnessed: 1,
+            checked: 1
+        }
+    );
+}
+
+#[test]
+fn sampling_evidence_summary_separates_native_and_synthetic_agreement() {
+    let base_denoms = GroundTruthDenominators {
+        planned_runs: 16,
+        attempted_runs: 16,
+        checked_runs: 16,
+        agreed_runs: 16,
+        native_admissible_runs: 0,
+        synthetic_model_runs: 16,
+        ..GroundTruthDenominators::default()
+    };
+    let synthetic = concrete_report_with(
+        VerifyOutcome::Equivalent { checked: 16 },
+        base_denoms,
+        Vec::new(),
+    );
+    let summary = synthetic.sampling_evidence_summary();
+    assert_eq!(summary.native_admissible_agreements, 0);
+    assert_eq!(summary.synthetic_model_agreements, 16);
+    assert_eq!(summary.class, SamplingEvidenceClass::SyntheticModelOnly);
+    let assurance = synthetic
+        .to_assurance_report(FOUNDATION_FOR_REPORT_TESTS)
+        .expect("assurance projection");
+    assert_eq!(assurance.band(), AssuranceBand::TraceValidated);
+    assert!(
+        assurance
+            .evidence()
+            .unresolved_effects
+            .iter()
+            .any(|effect| {
+                effect.description.contains("SyntheticModel execution")
+                    && effect.description.contains("not native-admissible")
+            })
+    );
+
+    let native = concrete_report_with(
+        VerifyOutcome::Equivalent { checked: 16 },
+        GroundTruthDenominators {
+            native_admissible_runs: 16,
+            synthetic_model_runs: 0,
+            ..base_denoms
+        },
+        Vec::new(),
+    );
+    assert_eq!(
+        native.sampling_evidence_summary().class,
+        SamplingEvidenceClass::NativeAdmissibleOnly
+    );
+    assert!(
+        native
+            .to_assurance_report(FOUNDATION_FOR_REPORT_TESTS)
+            .expect("assurance projection")
+            .evidence()
+            .unresolved_effects
+            .iter()
+            .all(|effect| !effect.description.contains("SyntheticModel execution"))
+    );
+
+    let mixed = concrete_report_with(
+        VerifyOutcome::Equivalent { checked: 16 },
+        GroundTruthDenominators {
+            native_admissible_runs: 4,
+            synthetic_model_runs: 12,
+            ..base_denoms
+        },
+        Vec::new(),
+    );
+    assert_eq!(
+        mixed.sampling_evidence_summary().class,
+        SamplingEvidenceClass::Mixed
+    );
 }

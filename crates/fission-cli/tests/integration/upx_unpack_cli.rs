@@ -4,7 +4,7 @@
 use serde_json::Value;
 use std::process::{Command, Output};
 
-const FIXTURES: &str = "crates/fission-loader/tests/fixtures/upx";
+const FIXTURES: &str = "crates/fission-loader/fixtures/upx";
 
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fission_cli"))

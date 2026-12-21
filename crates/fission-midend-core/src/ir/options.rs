@@ -17,11 +17,12 @@ pub enum OutputLanguage {
     C,
     Go,
     Rust,
+    Python,
 }
 
 impl OutputLanguage {
     /// Every language, in the order the CLI lists them.
-    pub const ALL: [Self; 3] = [Self::C, Self::Go, Self::Rust];
+    pub const ALL: [Self; 4] = [Self::C, Self::Go, Self::Rust, Self::Python];
 
     /// The spelling the CLI flag and the JSON contract use.
     pub fn as_str(self) -> &'static str {
@@ -29,6 +30,7 @@ impl OutputLanguage {
             Self::C => "c",
             Self::Go => "go",
             Self::Rust => "rust",
+            Self::Python => "python",
         }
     }
 
@@ -261,6 +263,10 @@ pub struct NirRenderOptions {
     /// here names the same parameter slot as index i in `cspec_param_offsets`.
     #[serde(default)]
     pub cspec_float_param_offsets: Option<Vec<u64>>,
+    /// `.cspec`/`.sla`-resolved register aliases and widths per float/vector
+    /// parameter slot, parallel to `cspec_float_param_offsets`.
+    #[serde(default)]
+    pub cspec_float_param_regs: Option<Vec<Vec<crate::FloatParamReg>>>,
     /// True when the prototype's `<group>` elements pair each float parameter
     /// register with an integer one, making the two offset lists alternatives
     /// for one slot (Win64) rather than independent sequences (SysV).
@@ -362,12 +368,15 @@ pub struct NirRenderOptions {
     #[serde(default, skip)]
     pub pspec_incidental_copy_registers: std::collections::HashSet<String>,
 
-    /// Userop names whose `.cspec` `<callotherfixup>` has an empty body.
+    /// Userop names whose `.cspec` `<callotherfixup>` has no modeled effect
+    /// (empty/comment-only body, or only identity register copies).
     ///
     /// Ghidra's contract: the fixup body is what the decompiler sees in place
-    /// of the CALLOTHER, so an empty body means the op has no effect the
-    /// decompiler models. x86 declares `x87CheckPending` (delivery of a
-    /// pending unmasked x87 exception, which the emulator still executes).
+    /// of the CALLOTHER, so an empty body or `r0 = r0;` means the op has no
+    /// effect the decompiler models. x86 declares `x87CheckPending`
+    /// (delivery of a pending unmasked x87 exception) and ARM/MIPS declare
+    /// `setISAMode` (decoder-only mode switch); the emulator still executes
+    /// them.
     #[serde(default, skip)]
     pub cspec_callother_noops: std::collections::HashSet<String>,
     /// `.cspec` `<fission_register_state><entry>`: `(register, mask, value)`
@@ -583,7 +592,45 @@ pub struct NirPointerTypeAlias {
     pub pointer_depth: u8,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// One source-attributed event emitted from the actual NIR/HIR hint
+/// application point.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NirKnowledgeApplication {
+    /// Stable source knowledge id (for FKB, the layout entity id).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub knowledge_id: String,
+    /// Application site: `param_name`, `param_type`, `return_type`,
+    /// `struct_field`, or `struct_promotion`.
+    pub location: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameter_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_offset: Option<u32>,
+}
+
+/// Per-field source identities carried alongside merged function hints.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NirHintSourceTags {
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub param_names: HashMap<usize, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub param_type_names: HashMap<usize, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_type_name: Option<String>,
+}
+
+impl NirHintSourceTags {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.param_names.is_empty()
+            && self.param_type_names.is_empty()
+            && self.return_type_name.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NirHintStats {
     pub explicit_param_name_hits: usize,
     pub explicit_local_name_hits: usize,
@@ -605,6 +652,10 @@ pub struct NirHintStats {
     /// Register-resident DWARF locals (`register_local_names`) renamed onto
     /// their matching Fission binding.
     pub explicit_register_local_name_hits: usize,
+    /// Source-attributed hint applications recorded at the actual NIR/HIR
+    /// application sites.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub knowledge_applications: Vec<NirKnowledgeApplication>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -677,6 +728,9 @@ pub struct NirFunctionHints {
     /// offset agrees on one nonempty type; conflicting register reuse stays
     /// untyped instead of leaking one scope's declaration into another.
     pub register_local_type_names: HashMap<u64, String>,
+    /// Source identities for fields that came from a traceable provider.
+    #[serde(default, skip_serializing_if = "NirHintSourceTags::is_empty")]
+    pub knowledge_sources: NirHintSourceTags,
 }
 
 /// One field of a struct/union/class type known from debug info (DWARF or
@@ -704,6 +758,8 @@ pub struct NirStructTypeHint {
     pub name: String,
     pub size: u32,
     pub fields: Vec<NirStructFieldHint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_id: Option<String>,
 }
 
 impl NirRenderOptions {
@@ -860,17 +916,21 @@ impl NirRenderOptions {
             } else {
                 CallingConvention::X86_32
             }
-        } else if fission_core::architecture::is_promoted_imported_language(sleigh_language) {
-            // The imported processors promoted out of compile-only have no
-            // ABI table of their own here and rely on their `.cspec`. Every
-            // other language without a table above (SPARC, Hexagon, ...) keeps
-            // the format's x86-64 fallback it had before them; moving those
-            // needs a before/after `decomp`/`verify` measurement of its own.
-            CallingConvention::Generic
-        } else if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
-            CallingConvention::SystemVAmd64
         } else {
-            CallingConvention::WindowsX64
+            // Non-x86 architectures without a dedicated CallingConvention arm
+            // (SPARC, 68000, SuperH, PA-RISC, AVR, Z80, Hexagon, promoted
+            // imported processors, ...) rely on their own `.cspec` and `.sla`
+            // instead of silently inheriting an x86-64 ABI table.
+            CallingConvention::Generic
+        };
+
+        let pointer_size = if binary.is_64bit {
+            8
+        } else {
+            match binary.architecture.as_ref().map(|a| a.bitness) {
+                Some(16) => 2,
+                _ => 4,
+            }
         };
 
         let options = Self {
@@ -878,7 +938,7 @@ impl NirRenderOptions {
             is_64bit: binary.is_64bit,
             is_data_ref_origin: false,
             is_big_endian: !binary.is_little_endian(),
-            pointer_size: if binary.is_64bit { 8 } else { 4 },
+            pointer_size,
             format: binary.format.clone(),
             image_base: inner.image_base,
             sections,
@@ -897,6 +957,7 @@ impl NirRenderOptions {
             userops: HashMap::new(),
             cspec_param_offsets: None,
             cspec_float_param_offsets: None,
+            cspec_float_param_regs: None,
             cspec_float_shares_int_slots: false,
             cspec_stack_arg_base: None,
             cspec_stack_pointer_offset: None,
@@ -1089,6 +1150,11 @@ pub enum MlilPreviewError {
     UnsupportedCfgIndirectCallRegion,
     #[error("unsupported pcode pattern: {0}")]
     UnsupportedPattern(&'static str),
+    /// The requested output language cannot print this function (a CPython
+    /// nesting limit, a type the language has no form for). The lift is
+    /// fine, so nothing retries or re-lifts on it.
+    #[error("{0}")]
+    OutputLanguageRefused(&'static str),
     #[error("value lowering failed")]
     LoweringFailed,
     #[error("not a function (orphan block detected)")]
@@ -1617,7 +1683,7 @@ mod resource_limits_tests {
     }
 
     #[test]
-    fn from_loaded_binary_uses_generic_cc_only_for_promoted_imported_processors() {
+    fn from_loaded_binary_uses_generic_cc_for_cspec_driven_languages() {
         use fission_core::architecture::{ArchitectureDescriptor, BinaryLoadSpec};
         use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
 
@@ -1670,6 +1736,14 @@ mod resource_limits_tests {
             ("PRU:LE:32:v4", false, false),
             ("M32R:BE:32:default", false, true),
             ("SPU:BE:32:default", false, true),
+            ("ARC:LE:32:ARCv2", false, false),
+            ("ARC:BE:32:ARCv2", false, true),
+            ("ARC:LE:32:ARCompact", false, false),
+            ("ARC:BE:32:ARCompact", false, true),
+            ("nanoMIPS:LE:32:default", false, false),
+            ("nanoMIPS:BE:32:default", false, true),
+            ("PDP-11:LE:16:default", false, false),
+            ("Hexagon:LE:32:default", false, false),
             // Promoted siblings, each listed in `executable-imported-entries.txt`.
             ("MMIX:BE:64:default", true, true),
             ("21264:LE:64:nt", true, false),
@@ -1681,6 +1755,24 @@ mod resource_limits_tests {
             ("CSKY:BE:32:v2", false, true),
             ("PRU:LE:32:v0", false, false),
             ("RL78:LE:16:S2", false, false),
+            ("DSP56300:LE:24:modulo", false, false),
+            ("F32:LE:64:default", true, false),
+            ("SH5:LE:64:SHmedia", true, false),
+            ("TMS320C2x:LE:16:default", false, false),
+            ("TMS320C5x:BE:16:default", false, true),
+            ("TMS320C5x:LE:16:default", false, false),
+            ("TMS320c24x:BE:16:default", false, true),
+            ("teak:LE:16:default", false, false),
+            ("teak:LE:16:modulo", false, false),
+            ("C7x:LE:64:C7120", false, false),
+            ("C7x:LE:64:C7504", false, false),
+            ("C7x:LE:64:C7524", false, false),
+            ("DSP56000:BE:16:DSP56156", false, true),
+            ("KVX:LE:64:kv3-2", true, false),
+            ("NS32016:LE:32:NS32532", false, false),
+            ("propeller2:LE:32:default", false, false),
+            ("S1C33:LE:32:default", false, false),
+            ("tms34020:LE:32:default", false, false),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(options.language_id.as_deref(), Some(lang_id));
@@ -1700,21 +1792,18 @@ mod resource_limits_tests {
             CallingConvention::RiscV32
         );
 
-        // Languages without a dedicated ABI table above (and not promoted
-        // imported processors) keep the format's fallback.
+        // Languages without a dedicated ABI table above no longer fall back to
+        // x86-64; they use `Generic` so their own `.cspec` and `.sla` govern.
         for (lang_id, is_64bit, is_be) in [
             ("sparc:BE:64:default", true, true),
-            ("Hexagon:LE:32:default", false, false),
-            // Imported but still compile-only: no oracle has checked them.
-            ("PDP-11:LE:16:default", false, false),
-            // Siblings of a promoted entry that no oracle has run.
             ("sh2:BE:32:default", false, true),
-            ("ARC:LE:32:ARCv2", false, false),
+            ("68000:BE:32:default", false, true),
+            ("pa-risc:BE:32:default", false, true),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(
                 options.calling_convention,
-                CallingConvention::SystemVAmd64,
+                CallingConvention::Generic,
                 "{lang_id}"
             );
         }

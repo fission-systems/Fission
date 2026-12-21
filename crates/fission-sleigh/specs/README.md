@@ -39,9 +39,9 @@ Two policy files decide it, and manifest generation writes `runtime_status` from
 - `compile-only-processors.txt`: imported processors none of whose entries has an oracle.
 - `executable-imported-entries.txt`: the entries, as `<processor>/<entry_id>`, that an oracle in
   `crates/fission-emulator/tests/integration/imported_elf_oracles.rs` runs, each with its test.
-  Promotion is per entry: the other entries of a listed processor stay compile-only. 119 entries
-  across 51 processors are listed (see the file for the exact rows); the manifest has 269
-  `executable_candidate` and 125 `registered_compile_only` entries. Some promoted entries have no
+  Promotion is per entry: the other entries of a listed processor stay compile-only. 244 entries
+  across 138 processors are listed (see the file for the exact rows); the manifest has 394
+  `executable_candidate` and 0 `registered_compile_only` entries. Some promoted entries have no
   loader opinion path and are reached only by naming the language explicitly (for example Alpha
   NT/VMS siblings, AMDGPU wave64 variants, PRU revisions V0-V3, xCORE XS1/XS2, and several raw
   bytecode/firmware targets).
@@ -135,12 +135,17 @@ and logged here.
 | 2026-12-04 | none | The `.sla` files left the repository; the digests are unchanged | ADR 0022 step 2 |
 | 2026-12-05 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Dedicated `MSR NZCV, Xt` and `MRS Xt, NZCV` constructors reading/writing `NG`/`ZR`/`CY`/`OV` (#1794) | #1872 |
 | 2026-12-06 | `x86/x86`, `x86/x86-64` | MXCSR rounding and integer indefinite for VEX `VCVT*` (`avx.sinc`) and MMX `CVT*PI` (`ia.sinc`) (#1396); control: unchanged source reproduced both pinned digests first | #1631 |
+| 2026-12-06 | `Loongarch/loongarch{32,64}_f{32,64}`, `PowerPC/ppc_64_{le,be}` | Fix LoongArch rotate/64-bit imm shift/`bstrins`; add Power ISA `isel` to `ppc_64_{le,be}` | #1921 |
 | 2026-12-07 | `ARM/ARM6_{le,be}`, `ARM/ARM7_{le,be}`, `ARM/ARM8_{le,be}`, `ARM/ARM8m_{le,be}` | ARM32 `VCVT` float-to-integer constructors select the architectural saturating result instead of a raw `FLOAT_TRUNC` (F6.1.61) | #1996 |
 | 2026-12-07 | `PowerPC/ppc_32_*` (10), `PowerPC/ppc_64_*` (8) | PowerPC `fctid[z]`/`fctiw[z]` select the saturating result and a NaN's most negative value instead of a raw `FLOAT_TRUNC` | #1996 |
 | 2026-12-07 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Fused single-rounding `NEON_fpmuladd`/`NEON_fpmulsub` for scalar `FMADD`/`FMSUB`/`FNMADD`/`FNMSUB` and vector/by-element `FMLA`/`FMLS` (`AARCH64neon.sinc`, `AARCH64instructions.sinc`); control: unchanged source reproduced all 381 digests first | #1072 |
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 physical tag fields, logical ST rotation and TOP/status preservation; unchanged source reproduced both pinned streams before recompilation | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-arithmetic-control-context...feat/x87-physical-stack-state) |
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 checked simple pushes and register/extended stores, deferred pending-stack-fault checks; both previous streams reproduced before modification | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-physical-stack-state...feat/x87-stack-fault-delivery) |
+| 2026-12-10 | `x86/x86`, `x86/x86-64` | MMX physical alias entry and destination high words for moves and basic packed integer arithmetic, EMMS | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-fxsave-fxrstor...feat/x87-mmx-alias) |
 | 2026-12-16 | `x86/x86`, `x86/x86-64` | x87 tag of a stored value written as `zext(!valid) * (2 - zext(zero))` instead of `2 - 2*zext(valid) - zext(zero)`: equal for every value (valid and zero exclude each other), but visibly never 3 (empty) to the decompiler's non-relational analysis; both previous streams reproduced before modification | #2301 |
+| 2026-12-16 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | AArch64 vector/FP fixes for BIF/BIT/BSL 64-bit zeroing, SABD `.4S` lane 2, FMOV half immediate and GPR↔H bit moves, FCVTXN round-to-odd, FJCVTZS NZCV, BFCVT/BFCVTN/BFCVTN2 BFloat16, and RMIF flag preservation (#1793, #1796–#1800, #1871); control: unchanged source reproduced all three pinned AARCH64 digests first | #2568 |
+| 2026-12-16 | `x86/x86`, `x86/x86-64` | VEX.128 scalar FP arithmetic (`VADDSD`/`VADDSS`/`VMULSD`/`VMULSS`/`VSUBSD`/`VSUBSS`) now keeps SRC1 bits 127:64 (SD) / 127:32 (SS) per SDM Vol. 2A instead of zeroing them through a scalar `zext` (#1807); control: unchanged source reproduced both pinned x86 digests first | #2568 |
+| 2026-12-17 | `Sparc/SparcV9_32`, `Sparc/SparcV9_64` | `save` spills `l2` from `l3` and `restore` reloads `l7` from `l6`'s slot, corrupting callee-saved `%l2`/`%l7` across register-window rotation | CAQP |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -164,6 +169,21 @@ host `log` of macOS, which rounds `ln(5/13)` one ulp differently, an exact entro
 `languages/` is upstream `Ghidra/Processors/<P>/data/languages/` verbatim (without the
 `.sla` files), except for the following. Re-apply them when upgrading;
 each is recorded in `MANIFEST.sha256.json` (`source_path`).
+
+The re-apply scripts form one ordered series, `scripts/sleigh/patches.toml`, run by
+`cargo xtask sleigh-patches` (`scripts/sleigh/patch_series.py`). `apply` runs it in place on
+a languages tree: on a fresh upstream tree when upgrading, then recompile and update the
+digests as above. `replay` is the check: it applies the series to the pristine upstream
+snapshot in git history (the parent of the first script's commit, named in `patches.toml`)
+and requires the checked-in `languages/` back byte for byte, with every script a no-op on a
+second run right after the first (a later patch may rewrite what an earlier one matched, so
+the scripts are idempotent at their place in the series, not on the final tree). CI runs it
+(`SLEIGH patch series replay`) for any change under `specs/` or `scripts/sleigh/`. A new
+deviation adds its `apply_*.py` at the end of `patches.toml`; an edit made by hand to a spec
+file without a script fails `replay`. Two companion scripts record edits that belong to a
+deviation below but have no constructor text of their own: `apply_aarch64_fpmuladd_pcodeops.py`
+(the `NEON_fpmuladd`/`NEON_fpmulsub` `define pcodeop`s) and `apply_x86_x87_cspec_facts.py`
+(the `x86/*.cspec` additions).
 
 - `ARM/{ARMt,ARMtTHUMB,ARMt_v6,ARMt_v45,ARMCortex,ARM_v45}.pspec`: `ISAModeSwitch` and
   `TB` are marked `hidden="true"`, so decoder-only interworking state never surfaces as
@@ -271,7 +291,23 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   single-rounding IEEE-754 `mul_add` per lane. The vector rewrite also replaces upstream's
   wrong 32-bit lane widths on `.4H`/`.8H` `FMLA`/`FMLS` with `2:1` half-precision lanes and
   fixes vector `.2D` `FMLS` reading `Rd` instead of `Rm` as the second factor. Re-apply with
-  `scripts/sleigh/apply_aarch64_fpmuladd_fused.py`.
+  `scripts/sleigh/apply_aarch64_fpmuladd_fused.py` (the two `define pcodeop`s in
+  `AARCH64instructions.sinc` come from `apply_aarch64_fpmuladd_pcodeops.py`).
+- `AARCH64/AARCH64neon.sinc` and `AARCH64/AARCH64instructions.sinc` (and the three
+  `AARCH64*` digests in `compiled.sha256`): vector/FP fixes from the Apple M4 native
+  differential — `BIF`/`BIT`/`BSL` 64-bit (`.8B`) forms zero bits 127:64 (`zext_zd`) (#1793);
+  `SABD .4S` lane 2 reads `TMPQ2[64,32]` instead of `[94,32]` (#1800); `FMOV` vector
+  `.4H`/`.8H` immediate uses the half-precision immediate expansion `NeonImm_fmov16`, and
+  `FMOV` `W/X`↔`H` moves copy bits with `zext`/slice rather than `float2float` (#1799);
+  `FCVTXN`/`FCVTXN2` use `NEON_fcvtxn` round-to-odd (#1797); `FJCVTZS` uses
+  `NEON_fjcvtzs` and writes NZCV (`'0':Z:'00'`) (#1798); `BFCVT`/`BFCVTN`/`BFCVTN2` use
+  BFloat16 `NEON_bfcvt`/`NEON_bfcvtn` with the operand roles fixed and write the `.4H`
+  destination (#1796); and `RMIF`'s `set_NZCV` preserves each unselected flag instead of
+  copying `NG` into ZR/CY/OV (#1871). Scalar `UCVTF Xn` forms that pass through
+  `zext:9`/`int2float` keep the input's full signed width in the interpreter (#1800).
+  Evidence: Apple M4 Pro `native_differential` curated/directed cases and the
+  `aarch64_isa_semantics` integration tests. Re-apply with
+  `scripts/sleigh/apply_aarch64_vector_fp_fixes.py`.
 - `AARCH64/AARCH64neon.sinc` (and the three compiled `AARCH64*.sla`): the scalar
   `FMAX`/`FMIN`/`FMAXNM`/`FMINNM` (H, S, D) follow FPMax/FPMin/FPMaxNum/FPMinNum. Upstream
   copied Rn into Rd before comparing, so with Rd = Rm (`fmax d0, d1, d0`) the result was
@@ -344,6 +380,12 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   on waiting instructions (not FN forms). Re-apply with
   `scripts/sleigh/apply_x86_x87_stack_faults.py` after the stack-state script.
   Arithmetic empty operands, composite pushes and narrow stores are not yet covered.
+- `x86/ia.sinc` (both x86 entries): MMX physical alias entry for MOVD/MOVQ,
+  MOVNTQ, MOVQ2DQ/MOVDQ2Q and basic packed add/subtract/bitwise operations.
+  Entry rotates ST views to TOP=0, sets all physical tags valid, and writes
+  0xffff into the destination high word; EMMS rotates to TOP=0 and empties tags.
+  Re-apply using `scripts/sleigh/apply_x86_x87_mmx_alias.py` after stack faults.
+  Remaining MMX and 3DNow constructors and exact memory-fault ordering are not covered.
 - `x86/*.cspec` (all ten): two Fission additions read by `fission-cspec` for the decompiler;
   the lifted p-code and every digest are unchanged. A `<callotherfixup
   targetop="x87CheckPending">` with an empty body: Ghidra's contract, the decompiler sees
@@ -351,7 +393,8 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   element (Fission's own, not a Ghidra element) with the x87 state the calling convention
   fixes: an empty stack with TOP 0 on entry, and after a call an empty stack or one or two
   return values (ST0, or ST0 and ST1). The decompiler proves the stack-fault checks above
-  from it (`KnownBitsAnalysis` in `fission-pcode-ir`).
+  from it (`KnownBitsAnalysis` in `fission-pcode-ir`). Re-apply with
+  `scripts/sleigh/apply_x86_x87_cspec_facts.py`.
 - `x86/ia.sinc` (and the compiled `x86.sla`, `x86-64.sla`): `0x90` is a NOP, and `F3 90`
   PAUSE, only when REX.B is 0; with REX.B it is `xchg r8d, eax` (`90+rd`), and REX.W/R/X
   alone no longer turn it into a 32-bit `xchg eax, eax` that clears RAX[63:32] (#1059). A
@@ -391,6 +434,13 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   after the destination. It now requires `mod=3` (`Rmr64`); memory forms use the `rm32`
   constructor (SDM Vol. 2A: `EXTRACTPS reg/m32, xmm1, imm8`). Evidence: the x86-64 native
   differential (#1355). Re-apply with `scripts/sleigh/apply_x86_extractps_memory_form.py`.
+- `x86/avx.sinc` (and the compiled `x86.sla`, `x86-64.sla`): the VEX.128 scalar
+  `VADDSD`/`VADDSS`/`VMULSD`/`VMULSS`/`VSUBSD`/`VSUBSS` constructors wrote only the
+  scalar result and zero-extended it into the whole destination, dropping SRC1 bits
+  127:64 (SD) or 127:32 (SS). SDM Vol. 2A gives `DEST[127:64] := SRC1[127:64]` (or
+  `127:32` for SS) and zeroes bits above 128; they now copy those lanes from `vexVVVV`
+  (#1807; evidence: x86-64 native differential and the `vector_userops` integration
+  test). Re-apply with `scripts/sleigh/apply_x86_vex_scalar_preserve.py`.
 - `AARCH64/AARCH64sve.sinc`, `AARCH64sve2.sinc` (new), `AARCH64base.sinc` and the three
   `AARCH64*.slaspec` (and the three compiled `AARCH64*.sla`), from comparing Kuna's fixes
   with the Arm ARM. SVE cannot run on the Apple M-series host of the native differential
@@ -463,6 +513,33 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   `crates/fission-sleigh/tests/integration/x86_kuna_parity.rs` (each test fails on the
   released `.sla`); 2,000,000 random strings per mode (x86-64 and x86-32) lifted with
   both specs differ only in the instructions above. Re-apply with `scripts/sleigh/apply_x86_kuna_parity.py`.
+- `Loongarch/{loongarch32_instructions,loongarch64_instructions}.sinc` (and the four
+  compiled `Loongarch/*.sla`): (1) `rotr.w`, `rotri.w`, `rotr.d` and `rotri.d` now use
+  logical right shift (`>>`) and bitwise OR (`|`) instead of arithmetic right shift (`s>>`)
+  and `+`, which corrupted MSB=1 operands. (2) `slli.d`, `srai.d` and `srli.d` mask the
+  6-bit shift immediate with `& 0x3f` instead of `& 0x1f`, fixing 32..63-bit immediate shifts.
+  (3) `bstrins.w` and `bstrins.d` insert `(RJ & mask) << lsb` into `RD[msb:lsb]` instead of
+  upstream's `bstrpick` copy-paste that read `[msb:lsb]` into `RD[len-1:0]`. Evidence: the
+  LoongArch Reference Manual Vol. 1 v1.10, 2.2.2.1-2.2.2.4 (`ROTR`/`ROTRI` rotate the 32- or
+  64-bit value; the `.D` immediate shifts take a 6-bit `ui6`) and 2.2.3.8 (`BSTRINS.{W/D}`
+  replace `rd[msb:lsb]` with the low bits of `rj`), and Fission's emulator on raw blobs
+  (`fission_cli call`): `rotri.w` of `0x80000001` by 1 gives `0xffffffffc0000000` (upstream:
+  `0x40000000`), `srli.d` of `1<<63` by 37 gives `0x4000000` (upstream shifted by 5),
+  `bstrins.d a0, a1, 15, 8` with `a1 = 0xab` gives `0x111111111111ab11` (upstream cleared
+  `a0[7:0]` instead). Re-apply with `scripts/sleigh/apply_loongarch_rotate_shift_bitfield_fixes.py`.
+- `Loongarch/loongarch.dwarf` (new) and the four `<language>` entries of `Loongarch/loongarch.ldefs`:
+  upstream Ghidra 12.2 ships no DWARF register mapping for LoongArch, so DWARF-described
+  LoongArch binaries had no DWARF-to-register table. The file maps the LoongArch ELF psABI's
+  DWARF numbering (0-31 the integer registers `zero`..`s8`, 32-63 `fa0`..`fs7`, CFA `sp` + 0)
+  and each language names it with `<external_name tool="DWARF.register.mapping.file"/>`.
+  No `.slaspec` changes, so `compiled.sha256` is unchanged. Re-apply with
+  `scripts/sleigh/apply_loongarch_dwarf_register_mapping.py`.
+- `PowerPC/ppc_64_{le,be}.slaspec` (and compiled `PowerPC/ppc_64_{le,be}.sla`): include the
+  Power ISA `isel` constructor (identical to `quicciii.sinc`, which upstream includes only in
+  `ppc_64_isa_*`) so default 64-bit PowerPC ELF selection decodes `clang -O2` `iselgt`
+  instructions instead of failing with `DecodeNoMatch`. Evidence: Fission's emulator on a raw
+  `cmpd r4, r5; iselgt r3, r4, r5; blr` blob returns the larger of `r4` and `r5` (7 for 7/3,
+  9 for 2/9). Re-apply with `scripts/sleigh/apply_ppc64_isel.py`.
 - `ARM/ARMv8.sinc` and `ARM/ARMneon.sinc` (and the eight `ARM6`/`ARM7`/`ARM8`/`ARM8m` digests in
   `compiled.sha256`; `ARM4`/`ARM5` have no VFP): the `vcvt.{u32,s32}.{f32,f64}` constructors
   (`ARMv8.sinc`) and `vcvt<r>.s32.{f16,f32}` (`ARMneon.sinc`) select the result of Arm ARM F6.1.61
@@ -495,6 +572,12 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   the `z` forms only. Not changed: `fctidu[z]`/`fctiwu[z]` (`FPRC.sinc`), whose out-of-range arithmetic is
   wrong (fission-systems/Fission#2009). Evidence: `float_varnodes::ppc_fcti_*` (emulator; the
   first fails with the upstream spec). Re-apply with `scripts/sleigh/apply_ppc_fcti_guards.py`.
+- `Sparc/SparcV9.sinc` (and the compiled `Sparc/SparcV9_{32,64}`): the `save` macro spills
+  local slot `+2` from `%l3` instead of `%l2`, and `restore` reloads `%l7` from `%l6`'s local
+  slot (`+6`) instead of its own (`+7`). A plain SPARC leaf using `save`/`ret`/`restore` therefore
+  returns with `%l2`/`%l7` changed (callee-saved ABI violation; see the emulator test
+  `sparc_window_semantics::save_and_restore_preserve_callee_saved_locals`). Re-apply with
+  `scripts/sleigh/apply_sparcv9_window_local_registers.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

@@ -405,14 +405,16 @@ AArch64 natively.**
     extraction, on x86-64 Linux, macOS on both arches, and Windows, must be
     byte-identical afterwards. Only the new additive fields may appear.
   - Live suites, unchanged and green:
-    - Linux `linux_debug_launch` (premerge, `reusable-premerge.yml:48`);
-    - macOS `macos_live` (`scripts/macos/run-live-debugger-tests.sh`; manual,
-      since it needs a signed binary);
-    - Windows `windows_live` for x64 and WOW64, and `debug_session_cli`
-      `windows_native_*` (`ci-heavy.yml:95-104`);
+    - Linux `compatibility::linux_debug_launch` (premerge,
+      `reusable-premerge.yml:48`);
+    - macOS `compatibility::macos_live`
+      (`scripts/macos/run-live-debugger-tests.sh`; manual, since it needs a
+      signed binary);
+    - Windows `compatibility::windows_live` for x64 and WOW64, and
+      fission-cli's `compatibility` `windows_native_*` (`ci-heavy.yml:95-104`);
     - `cargo nextest run -p fission-dynamic --features interactive_runtime`.
-  - A new premerge job runs `linux_debug_launch` on a GitHub `ubuntu-24.04-arm`
-    runner.
+  - A new premerge job runs `compatibility::linux_debug_launch` on a GitHub
+    `ubuntu-24.04-arm` runner.
   - The Android target is compile-checked only. That is stated, not claimed
     as tested.
   - A negative control: set one row's `pc_advance` wrong and watch a live

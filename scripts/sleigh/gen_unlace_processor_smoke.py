@@ -8,7 +8,7 @@ UNLACE_CHECKOUT is a checkout of coleleavitt/unlace whose
 commit d508b6c0c2fc5419b73e4b12c302378ce6160b34, the snapshot the SLEIGH specs
 were imported from). The script refuses any other blob.
 
-It writes crates/fission-sleigh/testdata/unlace_processors/:
+It writes crates/fission-sleigh/fixtures/unlace_processors/:
 
 - rows.json: one row per (Unlace function, language). A row whose language
   Fission has carries the Fission language id, the load base, the address and
@@ -35,7 +35,7 @@ PINNED_COMMIT = "d508b6c0c2fc5419b73e4b12c302378ce6160b34"
 PINNED_BLOB = "d63e0f979ebbbb3bff365de2911503f999c4e8d4"
 UPSTREAM = "crates/unlace-cli/tests/processors.toml"
 MANIFEST = "crates/fission-sleigh/specs/ghidra_language_manifest.json"
-OUT = "crates/fission-sleigh/testdata/unlace_processors"
+OUT = "crates/fission-sleigh/fixtures/unlace_processors"
 HAND_FIELDS = ("xfail", "emulate")
 SOURCE_SUFFIXES = (".s", ".S", ".c", ".cl", ".ll", ".asm")
 # Processors the spec import left out on licence grounds (specs/README.md).

@@ -56,7 +56,7 @@ impl FissionMachine {
     /// scratch buffer and the code page, at the addresses the native side uses.
     pub fn new(isa: &Isa, fixture: &str, buf_addr: u64, code_addr: u64, code_len: usize) -> Self {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata")
+            .join("fixtures")
             .join(fixture);
         let binary = LoadedBinary::from_file(&path).expect("load fixture");
         let load_spec = binary.load_spec().expect("load spec").clone();
@@ -255,7 +255,9 @@ impl FissionMachine {
                         "left the instruction for {t:#x}"
                     )));
                 }
-                Ok(InterpExit::Halt) => return Err(FissionFail::Unmodeled("halt".into())),
+                Ok(InterpExit::Halt | InterpExit::PrefixCall(_)) => {
+                    return Err(FissionFail::Unmodeled("halt".into()));
+                }
                 Err(e) => {
                     let msg = format!("{e:#}");
                     let lower = msg.to_ascii_lowercase();

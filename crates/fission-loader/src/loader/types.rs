@@ -187,7 +187,7 @@ pub struct InferredTypeInfo {
     pub kind: String,
     /// Which analysis recovered it: `cpp_rtti`, `dwarf`, `pdb`, `go`,
     /// `rust_vtable`, `objc`, `swift`, `pe_header`, `elf_header`,
-    /// `te_header`, or `user_sidecar`. Two analyses can name the same kind
+    /// `te_header`, `mz_header`, or `user_sidecar`. Two analyses can name the same kind
     /// (`Struct` from Go and from Swift), so the kind alone cannot say how
     /// far to trust a type.
     pub source: String,
@@ -411,6 +411,119 @@ pub struct LoaderSymbolInfo {
     pub origin: String,
 }
 
+/// The index space a constant-pool token is looked up in. A class file has
+/// one pool; a DEX file has one table per kind of item, so the same number
+/// means a different thing in each (`string_ids[3]` is not `method_ids[3]`).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Archive,
+    Deserialize,
+    Serialize,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PoolSpace {
+    /// The `constant_pool` of a Java class file.
+    ClassFilePool,
+    DexStrings,
+    DexTypes,
+    DexFields,
+    DexMethods,
+}
+
+/// What a constant-pool entry is. The names are the format's own; no mapping
+/// to a SLEIGH `cpool` tag is made here (that table belongs to the language).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Archive,
+    Deserialize,
+    Serialize,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PoolKind {
+    /// `CONSTANT_Class`, or a DEX `type_ids` item.
+    Class,
+    /// `CONSTANT_Fieldref`, or a DEX `field_ids` item.
+    Field,
+    /// `CONSTANT_Methodref`, or a DEX `method_ids` item.
+    Method,
+    /// `CONSTANT_InterfaceMethodref`.
+    InterfaceMethod,
+    /// `CONSTANT_String`, or a DEX `string_ids` item.
+    String,
+    Integer,
+    Long,
+    Float,
+    Double,
+    MethodHandle,
+    MethodType,
+    /// `CONSTANT_Dynamic`.
+    Dynamic,
+    /// `CONSTANT_InvokeDynamic`.
+    InvokeDynamic,
+}
+
+/// A literal a pool entry holds. Floating-point values are kept as their bit
+/// patterns so a NaN payload survives and the type stays `Eq`.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Archive,
+    Deserialize,
+    Serialize,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PoolConstant {
+    Int(i32),
+    Long(i64),
+    Float(u32),
+    Double(u64),
+    /// The full text; the display form in `relocation_symbols` truncates.
+    String(String),
+}
+
+/// One constant-pool entry that an instruction refers to, as the file stores
+/// it: the typed counterpart of the text in `relocation_symbols`.
+///
+/// Names and descriptors are the raw strings of the file (`java/io/PrintStream`,
+/// `(Ljava/lang/String;)V`, `Ljava/lang/String;`), not the dotted display
+/// form, so a record can be compared with `javap -v` / `dexdump` unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
+pub struct PoolRecord {
+    pub space: PoolSpace,
+    /// The index an instruction carries (`ldc #5`, `invoke-static meth@12`).
+    pub token: u32,
+    pub kind: PoolKind,
+    /// Declaring class (member kinds only).
+    pub owner: Option<String>,
+    /// Member name, or a class name / descriptor for `Class`.
+    pub name: Option<String>,
+    /// Member descriptor: field type, or method `(params)return`.
+    pub descriptor: Option<String>,
+    pub value: Option<PoolConstant>,
+}
+
 #[derive(Debug, Clone, Archive, Deserialize, Serialize)]
 pub struct PdbDebugInfo {
     pub path_hint: Option<String>,
@@ -494,6 +607,9 @@ pub struct LoadedBinaryInner {
     pub user_watchpoints: Vec<UserWatchpoint>,
     /// Relocation use-site mapping (instruction/data address -> referenced symbol name).
     pub relocation_symbols: std::collections::HashMap<u64, String>,
+    /// Constant-pool entries (class file, DEX) that instructions refer to,
+    /// ordered by `(space, token)`. Empty for every other format.
+    pub pool_records: Vec<PoolRecord>,
     /// Index of functions by address for O(1) lookup
     pub function_addr_index: std::collections::HashMap<u64, usize>,
     /// Index of functions by name for O(1) lookup
@@ -527,24 +643,19 @@ pub struct LoadedBinaryInner {
     pub low_bit_mode_starts: Vec<u64>,
 }
 
-/// Parsed binary information with O(1) clone via Arc.
+/// Parsed binary information with O(1), allocation-free cloning.
 ///
-/// This wrapper provides Copy-on-Write semantics:
-/// - Clone is O(1) - only increments Arc reference count
-/// - Modifications use `Arc::make_mut` to clone only when needed
-/// - All fields are accessed through the inner Arc
+/// Every field is an `Arc` or an optional `Arc`. Cloning the wrapper increments
+/// a fixed number of reference counts, independent of image and metadata sizes.
+/// Writers replace handles or use `Arc::make_mut` for copy-on-write isolation.
+/// This guarantee does not extend to mutations of shared metadata.
 #[derive(Debug, Clone)]
 pub struct LoadedBinary {
     inner: Arc<LoadedBinaryInner>,
     /// DWARF debug information for functions (params, locals, return types).
     /// Keyed by function address for O(1) lookup during post-processing.
-    /// Not serialized — rebuilt on each load from debug sections. `Arc`-
-    /// wrapped (unlike most fields here, restored to the type's own "O(1)
-    /// clone" contract for this field) so `FactStore::try_from_program` can
-    /// share the same allocation instead of deep-cloning it -- a session
-    /// holds both a `LoadedBinary` and a `FactStore` built from it for its
-    /// entire lifetime, so an independent copy here is pure standing
-    /// duplication, not a one-off cost.
+    /// Not serialized — rebuilt on each load from debug sections. Shared
+    /// with `FactStore::try_from_program` rather than duplicating the table.
     pub dwarf_functions: Arc<std::collections::HashMap<u64, DwarfFunctionInfo>>,
     /// Named DWARF function-pointer typedefs, keyed by source alias.
     /// Not serialized: these are rebuilt from debug sections on each load and
@@ -559,30 +670,31 @@ pub struct LoadedBinary {
     /// available. `Arc`-wrapped for the same reason as `dwarf_functions`.
     pub pdb_functions: Arc<std::collections::HashMap<u64, PdbFunctionInfo>>,
     /// Structured compiler/packer/language hints with evidence (not an rkyv snapshot field).
-    pub identity_report: Option<super::identity::BinaryIdentityReport>,
+    pub identity_report: Option<Arc<super::identity::BinaryIdentityReport>>,
     /// Packed-binary detection fact for these bytes (see `loader::packers`).
     /// Not serialized; recomputed on each load.
-    pub packing: Option<super::packers::PackingReport>,
+    pub packing: Option<Arc<super::packers::PackingReport>>,
     /// Set when these bytes are not the input file but an image Fission
     /// derived from it by static unpacking. Not serialized.
-    pub unpacked_from: Option<super::packers::UnpackProvenance>,
+    pub unpacked_from: Option<Arc<super::packers::UnpackProvenance>>,
     /// Go compiler version string detected from the `.go.buildinfo` section (e.g. `"go1.22.3"`).
     /// Not serialized — populated by `GoAnalyzer::detect_go_version` during post-load.
-    pub go_version: Option<String>,
+    pub go_version: Option<Arc<str>>,
     /// Ambiguous loader-derived function entries awaiting SLEIGH/static proof.
     /// Not serialized because they are inexpensive format facts rebuilt on load.
-    pub function_candidates: Vec<FunctionCandidateInfo>,
+    pub function_candidates: Arc<Vec<FunctionCandidateInfo>>,
     /// `.debug_line` address-to-source-line matrix, sorted ascending by
     /// `address` (required by [`LoadedBinary::line_for_address`]'s binary
     /// search). Not serialized — rebuilt on each load from debug sections.
-    pub dwarf_lines: Vec<DwarfLineRow>,
+    /// Shared across clones without copying the rows or their file names.
+    pub dwarf_lines: Arc<Vec<DwarfLineRow>>,
     /// GCC/Itanium-style C++ exception-handling tables, keyed by the
     /// covered function's start address. Not serialized — rebuilt on each
     /// load. Populated from ELF's `.eh_frame`/`.gcc_except_table` (see
     /// `elf::lsda::analyze_eh_lsda`) or, for a mingw-w64-`g++`-compiled PE,
     /// from `.pdata`/`.xdata` (see `pe::seh::analyze_seh_lsda`) — both
     /// produce the same [`super::gcc_lsda::LsdaInfo`] shape.
-    pub eh_lsda: std::collections::HashMap<u64, super::gcc_lsda::LsdaInfo>,
+    pub eh_lsda: Arc<std::collections::HashMap<u64, super::gcc_lsda::LsdaInfo>>,
     /// A separately-loaded companion binary holding this binary's *real*
     /// DWARF sections, resolved via `.gnu_debuglink`/`.note.gnu.build-id`
     /// when this binary is itself stripped of debug info (the standard
@@ -590,8 +702,9 @@ pub struct LoadedBinary {
     /// `objcopy --only-keep-debug` workflow). Not serialized — rebuilt on
     /// each load. See `dwarf::external::resolve_external_debug_binary`;
     /// `DwarfAnalyzer` prefers this binary's sections/bytes over the
-    /// primary binary's own (empty) debug sections when present.
-    pub external_debug_binary: Option<Box<LoadedBinary>>,
+    /// primary binary's own (empty) debug sections when present. Clones
+    /// share the companion rather than recursively cloning its metadata.
+    pub external_debug_binary: Option<Arc<LoadedBinary>>,
 }
 
 impl LoadedBinary {
@@ -607,9 +720,9 @@ impl LoadedBinary {
             packing: None,
             unpacked_from: None,
             go_version: None,
-            function_candidates: Vec::new(),
-            dwarf_lines: Vec::new(),
-            eh_lsda: std::collections::HashMap::new(),
+            function_candidates: Arc::new(Vec::new()),
+            dwarf_lines: Arc::new(Vec::new()),
+            eh_lsda: Arc::new(std::collections::HashMap::new()),
             external_debug_binary: None,
         }
     }
@@ -797,6 +910,7 @@ pub struct LoadedBinaryBuilder {
     global_symbol_sizes: std::collections::HashMap<u64, u64>,
     loader_symbols: Vec<LoaderSymbolInfo>,
     relocation_symbols: std::collections::HashMap<u64, String>,
+    pool_records: Vec<PoolRecord>,
     pdb_debug_info: Option<PdbDebugInfo>,
     relocations: Vec<RelocationEntry>,
     rich_header_records: Option<Vec<RichHeaderRecord>>,

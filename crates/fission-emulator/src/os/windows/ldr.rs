@@ -75,6 +75,42 @@ const DLLS: [DllSpec; 3] = [
     },
 ];
 
+/// `name` without a trailing `suffix`, compared ASCII case-insensitively.
+///
+/// Guest names are decoded from UTF-16, so the split point can fall inside a
+/// multi-byte character; a checked split never panics on it.
+pub(super) fn strip_suffix_ignore_ascii_case<'a>(name: &'a str, suffix: &str) -> Option<&'a str> {
+    let split = name.len().checked_sub(suffix.len())?;
+    let (stem, tail) = (name.get(..split)?, name.get(split..)?);
+    tail.eq_ignore_ascii_case(suffix).then_some(stem)
+}
+
+/// Return the mapped PE image base for a DLL installed by [`install`], or
+/// `None` if the module is not mapped in guest memory.
+///
+/// Matches Windows loader lookup conventions: strips directory prefixes,
+/// compares ASCII case-insensitively, and accepts names without `.dll`.
+pub(super) fn module_base(name: &str, is_64bit: bool) -> Option<u64> {
+    let base = name.rsplit(['\\', '/']).next().unwrap_or(name).trim();
+    if base.is_empty() {
+        return None;
+    }
+    let stem = strip_suffix_ignore_ascii_case(base, ".dll").unwrap_or(base);
+    DLLS.iter()
+        .find(|spec| {
+            let spec_stem = strip_suffix_ignore_ascii_case(spec.name, ".dll").unwrap_or(spec.name);
+            stem.eq_ignore_ascii_case(spec_stem)
+        })
+        .map(|spec| if is_64bit { spec.base_64 } else { spec.base_32 })
+}
+
+/// Return the mapped module base that contains `address`, if any.
+pub(super) fn module_containing(address: u64, is_64bit: bool) -> Option<u64> {
+    DLLS.iter()
+        .map(|spec| if is_64bit { spec.base_64 } else { spec.base_32 })
+        .find(|&base| address >= base && address < base.saturating_add(IMAGE_SPAN))
+}
+
 /// The Win32 half of what `hle.rs` models, plus the calls that anti-analysis
 /// and loader code look up by name.
 const KERNEL32_EXPORTS: &[&str] = &[
@@ -465,7 +501,6 @@ pub fn install(
     exe_name: &str,
     imports: &mut ImportTable,
 ) -> Result<()> {
-    let ram = state.ram_space();
     let (ldr_at, peb_at) = if is_64bit {
         (LDR_DATA_64, PEB_ADDR_64)
     } else {
@@ -493,7 +528,7 @@ pub fn install(
             prot::VALID | prot::READ | prot::EXEC,
             false,
         );
-        state.write_space(ram, base, &image)?;
+        state.write_ram_unwatched(base, &image)?;
         modules.push(ModuleEntry {
             base,
             entry_point: 0,
@@ -529,13 +564,9 @@ pub fn install(
     let entries_at = ldr_at + 0x100;
     let strings_at = ldr_at + 0x1000;
 
-    state.write_space(ram, ldr_at, &ldr_len.to_le_bytes())?;
-    state.write_space(ram, ldr_at + 4, &[1])?; // Initialized
-    state.write_space(
-        ram,
-        peb_at + if is_64bit { 0x18 } else { 0x0C },
-        &word(ldr_at),
-    )?;
+    state.write_ram_unwatched(ldr_at, &ldr_len.to_le_bytes())?;
+    state.write_ram_unwatched(ldr_at + 4, &[1])?; // Initialized
+    state.write_ram_unwatched(peb_at + if is_64bit { 0x18 } else { 0x0C }, &word(ldr_at))?;
 
     let mut string_cursor = strings_at;
     for (i, module) in modules.iter().enumerate() {
@@ -543,25 +574,25 @@ pub fn install(
         let mut write_unicode = |state: &mut MachineState, field: u64, text: &str| -> Result<()> {
             let bytes = utf16le(text);
             let at = string_cursor;
-            state.write_space(ram, at, &bytes)?;
+            state.write_ram_unwatched(at, &bytes)?;
             string_cursor += (bytes.len() as u64 + 2 + 7) & !7;
             let mut us = Vec::new();
             us.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
             us.extend_from_slice(&(bytes.len() as u16 + 2).to_le_bytes());
             us.resize(ptr, 0);
             us.extend_from_slice(&word(at));
-            state.write_space(ram, entry + field, &us)
+            state.write_ram_unwatched(entry + field, &us)
         };
         write_unicode(state, full_off, &module.full_name)?;
         write_unicode(state, base_off, &module.base_name)?;
-        state.write_space(ram, entry + dll_base, &word(module.base))?;
-        state.write_space(ram, entry + entry_off, &word(module.entry_point))?;
-        state.write_space(ram, entry + size_off, &(module.size as u32).to_le_bytes())?;
+        state.write_ram_unwatched(entry + dll_base, &word(module.base))?;
+        state.write_ram_unwatched(entry + entry_off, &word(module.entry_point))?;
+        state.write_ram_unwatched(entry + size_off, &(module.size as u32).to_le_bytes())?;
         // LDRP_IMAGE_DLL | LDRP_ENTRY_PROCESSED, as for a loaded DLL; the
         // executable carries only the processed bit.
         let flags: u32 = if i == 0 { 0x0000_4000 } else { 0x0000_4004 };
-        state.write_space(ram, entry + flags_off, &flags.to_le_bytes())?;
-        state.write_space(ram, entry + flags_off + 4, &0xFFFFu16.to_le_bytes())?; // LoadCount
+        state.write_ram_unwatched(entry + flags_off, &flags.to_le_bytes())?;
+        state.write_ram_unwatched(entry + flags_off + 4, &0xFFFFu16.to_le_bytes())?; // LoadCount
     }
 
     // Link every entry into the three lists. The executable is on the load and
@@ -569,12 +600,12 @@ pub fn install(
     let link_list = |state: &mut MachineState, head: u64, members: &[u64]| -> Result<()> {
         let mut prev = head;
         for &member in members {
-            state.write_space(ram, prev, &word(member))?; // prev.Flink
-            state.write_space(ram, member + ptr as u64, &word(prev))?; // member.Blink
+            state.write_ram_unwatched(prev, &word(member))?; // prev.Flink
+            state.write_ram_unwatched(member + ptr as u64, &word(prev))?; // member.Blink
             prev = member;
         }
-        state.write_space(ram, prev, &word(head))?; // last.Flink
-        state.write_space(ram, head + ptr as u64, &word(prev)) // head.Blink
+        state.write_ram_unwatched(prev, &word(head))?; // last.Flink
+        state.write_ram_unwatched(head + ptr as u64, &word(prev)) // head.Blink
     };
     let entry_at = |i: usize| entries_at + i as u64 * entry_stride;
     let load: Vec<u64> = (0..modules.len()).map(entry_at).collect();
@@ -762,5 +793,29 @@ mod tests {
             }
             previous = Some(name);
         }
+    }
+
+    #[test]
+    fn module_base_resolves_mapped_dlls_case_insensitively_and_rejects_unknown() {
+        assert_eq!(module_base("kernel32.dll", true), Some(KERNEL32_64));
+        assert_eq!(module_base("KERNEL32", true), Some(KERNEL32_64));
+        assert_eq!(
+            module_base("C:\\Windows\\System32\\NtDll.Dll", true),
+            Some(NTDLL_64)
+        );
+        assert_eq!(
+            module_base("c:/windows/syswow64/kernelbase.dll", false),
+            Some(KERNELBASE_32)
+        );
+        assert_eq!(module_base("user32.dll", true), None);
+        assert_eq!(module_base("", true), None);
+        // A multi-byte name whose last four bytes split a character.
+        assert_eq!(module_base("中文", true), None);
+        assert_eq!(module_base("中文.dll", true), None);
+        assert_eq!(
+            module_containing(KERNEL32_64 + 0x3c, true),
+            Some(KERNEL32_64)
+        );
+        assert_eq!(module_containing(0x1000_0000, true), None);
     }
 }

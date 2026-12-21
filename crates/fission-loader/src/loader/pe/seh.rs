@@ -235,7 +235,7 @@ mod tests {
     #[test]
     fn analyze_seh_lsda_finds_guarded_landing_pad() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_seh_guarded_test.exe");
+            .join("fixtures/x64_seh_guarded_test.exe");
         let binary = LoadedBinary::from_file(&path).expect("load SEH test PE");
 
         // `LoadedBinary::from_file` must already have run the analyzer
@@ -244,7 +244,7 @@ mod tests {
         assert_eq!(binary.eh_lsda.len(), 2, "{:#x?}", binary.eh_lsda);
 
         let table = analyze_seh_lsda(&binary);
-        assert_eq!(table, binary.eh_lsda);
+        assert_eq!(&table, binary.eh_lsda.as_ref());
 
         let guarded = &table[&0x1400014c9];
         assert_eq!(guarded.lp_start, 0x1400014c9); // LPStart omitted
@@ -265,7 +265,7 @@ mod tests {
     #[test]
     fn analyze_seh_lsda_recovers_handlers_when_unwind_info_is_in_rdata_without_xdata() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_seh_guarded_test.exe");
+            .join("fixtures/x64_seh_guarded_test.exe");
         let mut binary = LoadedBinary::from_file(&path).expect("load SEH test PE");
 
         // Simulate toolchains (MSVC / lld-link / MinGW) that do not create a separate .xdata

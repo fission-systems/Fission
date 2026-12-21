@@ -64,14 +64,14 @@ fn build_tool_definitions() -> Vec<Value> {
         json!({
             "name": "decompile",
             "title": "Decompile a function",
-            "description": "Decompile one function to C (or Go/Rust with `lang`). Give exactly one of `address` (the function's entry) or `name` (exact, as list_functions prints it). The result item has `code`, `variables`, `line_mappings` (printed line to instruction addresses), `globals`, `frame` and `declared_callees`; a failed item has `error` and `fell_back: true`. The output is an estimate: confirm answer-critical details with verify.",
+            "description": "Decompile one function to C (or Go/Rust/Python with `lang`). Give exactly one of `address` (the function's entry) or `name` (exact, as list_functions prints it). The result item has `code`, `variables`, `line_mappings` (printed line to instruction addresses), `globals`, `frame` and `declared_callees`; a failed item has `error` and `fell_back: true`. The output is an estimate: confirm answer-critical details with verify.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "binary": binary,
                     "address": { "type": "string", "description": ADDRESS_DESCRIPTION },
                     "name": { "type": "string", "description": "Exact function name, as list_functions prints it" },
-                    "lang": { "type": "string", "enum": ["c", "go", "rust"], "description": "Output language (default: c)" },
+                    "lang": { "type": "string", "enum": ["c", "go", "rust", "python"], "description": "Output language (default: c)" },
                     "timeout_ms": { "type": "integer", "minimum": 1, "description": "Time limit for this function; a function that hits it fails with function_timeout" }
                 },
                 "required": ["binary"],
@@ -423,7 +423,7 @@ fn more_tool_definitions(binary: &Value, read_only: &Value) -> Vec<Value> {
                 (
                     "source",
                     text_property(
-                        "Only types from this analysis: cpp_rtti, dwarf, pdb, go, rust_vtable, objc, swift, pe_header, elf_header, te_header",
+                        "Only types from this analysis: cpp_rtti, dwarf, pdb, go, rust_vtable, objc, swift, pe_header, elf_header, te_header, mz_header",
                     ),
                 ),
                 (
@@ -753,6 +753,19 @@ fn more_tool_definitions(binary: &Value, read_only: &Value) -> Vec<Value> {
                         "With sym_explore: rounds of stepping every live path (default 64)",
                         1,
                         Some(MAX_SANDBOX_SYM_STEPS),
+                    ),
+                ),
+                (
+                    "sym_argv",
+                    flag_property(
+                        "With sym_explore: treat Linux ELF argv[1..] strings as symbolic",
+                    ),
+                ),
+                (
+                    "sym_ranges",
+                    list_property(
+                        "With sym_explore: guest memory ranges ADDR:SIZE to mark symbolic",
+                        16,
                     ),
                 ),
             ],

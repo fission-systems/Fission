@@ -5,11 +5,12 @@ use super::closure::{
     load_shared_libraries_with_paths,
 };
 use super::elf_read::{collect_global_symbols, parse_dt_needed};
-use super::elf_tables::apply_rela_aarch64;
+use super::elf_tables::{apply_rela_aarch64, apply_rela_loongarch64, apply_rela_riscv64};
+use super::elf32::{EM_386, EM_ARM, apply_main_fixups_elf32};
 use super::mapping::map_interpreter;
 use super::options::{
-    DEFAULT_INTERP_BASE, DYNLINK_OPTIONS, DynlinkInfo, DynlinkMode, EM_AARCH64, EM_X86_64,
-    PT_DYNAMIC, PT_INTERP, env_flag, lazy_bind_enabled,
+    DEFAULT_INTERP_BASE, DYNLINK_OPTIONS, DynlinkInfo, DynlinkMode, EM_AARCH64, EM_LOONGARCH,
+    EM_RISCV, EM_X86_64, PT_DYNAMIC, PT_INTERP, env_flag, lazy_bind_enabled,
 };
 use crate::pcode::state::MachineState;
 use anyhow::{Context, Result};
@@ -31,25 +32,41 @@ pub(super) const STB_GLOBAL: u8 = 1;
 pub(super) const STB_WEAK: u8 = 2;
 pub(super) const SHN_UNDEF: u16 = 0;
 
-/// Read PT_INTERP path from raw ELF bytes (64-bit LE).
+/// Read PT_INTERP path from raw ELF bytes (ELF32 or ELF64, little-endian).
 pub fn parse_pt_interp(data: &[u8]) -> Option<String> {
-    if data.len() < 64 || data[0..4] != [0x7f, b'E', b'L', b'F'] {
+    if data.len() < 52 || data[0..4] != [0x7f, b'E', b'L', b'F'] || data[5] != 1 {
         return None;
     }
-    let is_64 = data[4] == 2;
-    let is_le = data[5] == 1;
-    if !is_64 || !is_le {
-        return None;
-    }
-    let phoff = usize::try_from(u64::from_le_bytes(data[32..40].try_into().ok()?)).ok()?;
-    let phentsize = usize::from(u16::from_le_bytes(data[54..56].try_into().ok()?));
-    let phnum = usize::from(u16::from_le_bytes(data[56..58].try_into().ok()?));
-    if phentsize < 56 {
+    let (phoff, phentsize, phnum, header_size, offset_at, filesz_at) = match data[4] {
+        2 => {
+            if data.len() < 64 {
+                return None;
+            }
+            (
+                usize::try_from(u64::from_le_bytes(data[32..40].try_into().ok()?)).ok()?,
+                usize::from(u16::from_le_bytes(data[54..56].try_into().ok()?)),
+                usize::from(u16::from_le_bytes(data[56..58].try_into().ok()?)),
+                56usize,
+                8usize,
+                32usize,
+            )
+        }
+        1 => (
+            u32::from_le_bytes(data[28..32].try_into().ok()?) as usize,
+            usize::from(u16::from_le_bytes(data[42..44].try_into().ok()?)),
+            usize::from(u16::from_le_bytes(data[44..46].try_into().ok()?)),
+            32usize,
+            4usize,
+            16usize,
+        ),
+        _ => return None,
+    };
+    if phentsize < header_size {
         return None;
     }
     for i in 0..phnum {
         let off = phoff.checked_add(i.checked_mul(phentsize)?)?;
-        let Some(end) = off.checked_add(56) else {
+        let Some(end) = off.checked_add(header_size) else {
             return None;
         };
         if end > data.len() {
@@ -59,12 +76,18 @@ pub fn parse_pt_interp(data: &[u8]) -> Option<String> {
         if p_type != PT_INTERP {
             continue;
         }
-        let p_offset =
-            usize::try_from(u64::from_le_bytes(data[off + 8..off + 16].try_into().ok()?)).ok()?;
-        let p_filesz = usize::try_from(u64::from_le_bytes(
-            data[off + 32..off + 40].try_into().ok()?,
-        ))
-        .ok()?;
+        let field = |at: usize| -> Option<usize> {
+            if data[4] == 2 {
+                usize::try_from(u64::from_le_bytes(
+                    data[off + at..off + at + 8].try_into().ok()?,
+                ))
+                .ok()
+            } else {
+                Some(u32::from_le_bytes(data[off + at..off + at + 4].try_into().ok()?) as usize)
+            }
+        };
+        let p_offset = field(offset_at)?;
+        let p_filesz = field(filesz_at)?;
         let Some(file_end) = p_offset.checked_add(p_filesz) else {
             return None;
         };
@@ -117,7 +140,13 @@ pub fn should_skip_got_hle(binary: &LoadedBinary) -> bool {
     if !dynlink_enabled() {
         return false;
     }
-    let Some(gpath) = parse_pt_interp(binary.inner().data.as_slice()) else {
+    // Interpreter mapping is ELF64-only: the host loader is mapped by the
+    // ELF64 segment mapper and there is no 32-bit interpreter path yet.
+    let data = binary.inner().data.as_slice();
+    if data.len() < 5 || data[4] != 2 {
+        return false;
+    }
+    let Some(gpath) = parse_pt_interp(data) else {
         return false;
     };
     host_interp_candidate(&gpath).is_some()
@@ -139,11 +168,24 @@ pub fn prepare_dynlink_with_search_paths(
     binary: &LoadedBinary,
     search_paths: &[PathBuf],
 ) -> Result<DynlinkInfo> {
+    let mut info = prepare_dynlink_inner(state, binary, search_paths)?;
+    // The options as they stood while this launch decided, not as they are
+    // when somebody asks later: the environment can change under a process.
+    info.host_interpreter_requested = dynlink_enabled();
+    info.lazy_bind = super::options::lazy_bind_enabled();
+    Ok(info)
+}
+
+fn prepare_dynlink_inner(
+    state: &mut MachineState,
+    binary: &LoadedBinary,
+    search_paths: &[PathBuf],
+) -> Result<DynlinkInfo> {
     let data = binary.inner().data.as_slice();
     let main_entry = binary.inner().entry_point;
     let interp = parse_pt_interp(data);
     let has_got = !binary.inner().iat_symbols.is_empty();
-    let has_dynamic = elf64_has_pt_dynamic(data)?;
+    let has_dynamic = elf_has_pt_dynamic(data)?;
 
     if interp.is_none() && !has_got && !has_dynamic {
         return Ok(DynlinkInfo {
@@ -153,14 +195,59 @@ pub fn prepare_dynlink_with_search_paths(
         });
     }
 
-    let machine = elf64_machine(data)?;
-    match machine {
-        EM_X86_64 => prepare_dynlink_x86_64(state, binary, interp, has_got, search_paths),
-        EM_AARCH64 => prepare_dynlink_aarch64(state, binary, interp),
-        other => anyhow::bail!(
-            "unsupported ELF e_machine {other} in dynamic-link path (expected x86-64 ({EM_X86_64}) or AArch64 ({EM_AARCH64}))"
+    let class = elf_class(data)?;
+    let machine = elf_machine(data)?;
+    match (class, machine) {
+        (2, EM_X86_64) => prepare_dynlink_x86_64(state, binary, interp, has_got, search_paths),
+        (2, EM_AARCH64) => prepare_dynlink_elf64_hle(state, binary, interp, EM_AARCH64, "AArch64"),
+        (2, EM_RISCV) => prepare_dynlink_elf64_hle(state, binary, interp, EM_RISCV, "RISC-V64"),
+        (2, EM_LOONGARCH) => {
+            prepare_dynlink_elf64_hle(state, binary, interp, EM_LOONGARCH, "LoongArch64")
+        }
+        (1, EM_386) | (1, EM_ARM) => prepare_dynlink_elf32(state, binary, interp),
+        (class, other) => anyhow::bail!(
+            "unsupported ELF class {class} e_machine {other} in dynamic-link path (expected ELF64 x86-64 ({EM_X86_64})/AArch64 ({EM_AARCH64})/RISC-V ({EM_RISCV})/LoongArch ({EM_LOONGARCH}) or ELF32 i386 ({EM_386})/ARM ({EM_ARM}))"
         ),
     }
+}
+
+fn prepare_dynlink_elf32(
+    state: &mut MachineState,
+    binary: &LoadedBinary,
+    guest_interp: Option<String>,
+) -> Result<DynlinkInfo> {
+    if dynlink_enabled() && guest_interp.is_some() {
+        anyhow::bail!(
+            "ELF32 PT_INTERP execution is not supported; unset FISSION_ENABLE_DYNLINK to use the documented ELF32 HLE GOT path"
+        );
+    }
+    let (fixups, stats) = apply_main_fixups_elf32(state, binary)?;
+    tracing::info!(
+        "ELF32 HLE dynlink: relative={} absolute={} jump_slot={} glob_dat={} unresolved={} other={}",
+        stats.relative,
+        stats.absolute,
+        stats.jump_slot,
+        stats.glob_dat,
+        stats.unresolved,
+        stats.other
+    );
+    Ok(DynlinkInfo {
+        mode: DynlinkMode::HleGot,
+        interp_path: guest_interp,
+        host_interp_path: None,
+        interp_base: 0,
+        interp_entry: 0,
+        main_entry: binary.inner().entry_point,
+        loaded_libs: Vec::new(),
+        loaded_lib_identities: Vec::new(),
+        hle_modeled_libs: fixups.hle_modeled_libs,
+        cycles_detected: Vec::new(),
+        symbol_conflicts: Vec::new(),
+        bind_now: !lazy_bind_enabled(),
+        global_symbols: fixups.globals,
+        closure_error: None,
+        ..Default::default()
+    })
 }
 
 fn prepare_dynlink_x86_64(
@@ -187,6 +274,7 @@ fn prepare_dynlink_x86_64(
                             mode: DynlinkMode::Interpreter,
                             interp_path: guest_interp,
                             host_interp_path: Some(host.display().to_string()),
+                            host_interp_blake3: Some(mapped.blake3),
                             interp_base: mapped.base,
                             interp_entry: mapped.entry,
                             main_entry,
@@ -261,6 +349,7 @@ fn prepare_dynlink_x86_64(
                 bind_now: shared.bind_now_applied && !lazy_bind_enabled(),
                 global_symbols: shared.globals,
                 closure_error: None,
+                ..Default::default()
             });
         }
     }
@@ -280,17 +369,20 @@ fn prepare_dynlink_x86_64(
         bind_now: false,
         global_symbols: shared.globals,
         closure_error,
+        ..Default::default()
     })
 }
 
-fn prepare_dynlink_aarch64(
+fn prepare_dynlink_elf64_hle(
     state: &mut MachineState,
     binary: &LoadedBinary,
     guest_interp: Option<String>,
+    machine: u16,
+    label: &str,
 ) -> Result<DynlinkInfo> {
     if dynlink_enabled() && guest_interp.is_some() {
         anyhow::bail!(
-            "AArch64 PT_INTERP execution is not supported; unset FISSION_ENABLE_DYNLINK to use the documented AArch64 HLE GOT path"
+            "{label} PT_INTERP execution is not supported; unset FISSION_ENABLE_DYNLINK to use the documented {label} HLE GOT path"
         );
     }
 
@@ -298,11 +390,20 @@ fn prepare_dynlink_aarch64(
     // currently has no load bias to add. Imports not defined by the main image
     // are left for LinuxEnv::patch_imports to bind to HLE trampolines.
     let globals = collect_global_symbols(binary.inner().data.as_slice(), 0);
-    let stats = apply_rela_aarch64(state, binary.inner().data.as_slice(), 0, |name| {
-        globals.get(name).copied()
-    })?;
+    let stats = match machine {
+        EM_AARCH64 => apply_rela_aarch64(state, binary.inner().data.as_slice(), 0, |name| {
+            globals.get(name).copied()
+        })?,
+        EM_RISCV => apply_rela_riscv64(state, binary.inner().data.as_slice(), 0, |name| {
+            globals.get(name).copied()
+        })?,
+        EM_LOONGARCH => apply_rela_loongarch64(state, binary.inner().data.as_slice(), 0, |name| {
+            globals.get(name).copied()
+        })?,
+        other => anyhow::bail!("unexpected ELF64 HLE machine {other}"),
+    };
     tracing::info!(
-        "AArch64 HLE dynlink: relative={} jump_slot={} glob_dat={} unresolved={}",
+        "{label} HLE dynlink: relative={} jump_slot={} glob_dat={} unresolved={}",
         stats.relative,
         stats.jump_slot,
         stats.glob_dat,
@@ -323,6 +424,27 @@ fn prepare_dynlink_aarch64(
     })
 }
 
+pub(super) fn elf_class(data: &[u8]) -> Result<u8> {
+    if data.len() < 52 || data[0..4] != [0x7f, b'E', b'L', b'F'] {
+        anyhow::bail!("dynamic-link input is not an ELF image");
+    }
+    if data[5] != 1 {
+        anyhow::bail!("dynamic-link path supports little-endian images only");
+    }
+    match data[4] {
+        1 | 2 => Ok(data[4]),
+        other => anyhow::bail!("unsupported ELF class {other} in dynamic-link path"),
+    }
+}
+
+pub(super) fn elf_machine(data: &[u8]) -> Result<u16> {
+    let class = elf_class(data)?;
+    if class == 2 && data.len() < 64 {
+        anyhow::bail!("dynamic-link input is not an ELF64 image");
+    }
+    Ok(u16::from_le_bytes([data[18], data[19]]))
+}
+
 pub(super) fn elf64_machine(data: &[u8]) -> Result<u16> {
     if data.len() < 64 || data[0..4] != [0x7f, b'E', b'L', b'F'] {
         anyhow::bail!("dynamic-link input is not an ELF64 image");
@@ -333,20 +455,39 @@ pub(super) fn elf64_machine(data: &[u8]) -> Result<u16> {
     Ok(u16::from_le_bytes([data[18], data[19]]))
 }
 
-pub(super) fn elf64_has_pt_dynamic(data: &[u8]) -> Result<bool> {
-    if data.len() < 64 || data[0..4] != [0x7f, b'E', b'L', b'F'] || data[4] != 2 || data[5] != 1 {
-        // ELF32 and non-ELF images have separate/no current dynamic-link path.
+pub(super) fn elf_has_pt_dynamic(data: &[u8]) -> Result<bool> {
+    if data.len() < 52 || data[0..4] != [0x7f, b'E', b'L', b'F'] || data[5] != 1 {
         return Ok(false);
     }
-    let phoff = super::elf_read::le_u64(data, 32)
-        .and_then(|v| usize::try_from(v).ok())
-        .context("program-header offset too large")?;
-    let phentsize = usize::from(super::elf_read::le_u16(data, 54).context("truncated ELF header")?);
-    let phnum = usize::from(super::elf_read::le_u16(data, 56).context("truncated ELF header")?);
+    let (phoff, phentsize, phnum, header_size) = match data[4] {
+        2 => {
+            if data.len() < 64 {
+                return Ok(false);
+            }
+            let phoff = super::elf_read::le_u64(data, 32)
+                .and_then(|v| usize::try_from(v).ok())
+                .context("program-header offset too large")?;
+            (
+                phoff,
+                usize::from(super::elf_read::le_u16(data, 54).context("truncated ELF header")?),
+                usize::from(super::elf_read::le_u16(data, 56).context("truncated ELF header")?),
+                56usize,
+            )
+        }
+        1 => (
+            super::elf_read::le_u32(data, 28)
+                .map(|v| v as usize)
+                .context("truncated ELF header")?,
+            usize::from(super::elf_read::le_u16(data, 42).context("truncated ELF header")?),
+            usize::from(super::elf_read::le_u16(data, 44).context("truncated ELF header")?),
+            32usize,
+        ),
+        _ => return Ok(false),
+    };
     if phnum == 0 {
         return Ok(false);
     }
-    if phentsize < 56 {
+    if phentsize < header_size {
         anyhow::bail!("invalid ELF program-header size {phentsize}");
     }
     for i in 0..phnum {
@@ -362,4 +503,8 @@ pub(super) fn elf64_has_pt_dynamic(data: &[u8]) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+pub(super) fn elf64_has_pt_dynamic(data: &[u8]) -> Result<bool> {
+    elf_has_pt_dynamic(data)
 }

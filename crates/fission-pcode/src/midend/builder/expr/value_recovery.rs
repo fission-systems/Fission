@@ -58,6 +58,13 @@ impl<'a> PreviewBuilder<'a> {
             .then_some(value.id)
     }
 
+    /// Whether the block lies in a loop body.
+    pub(in crate::midend::builder) fn block_is_in_loop(&self, block_idx: usize) -> bool {
+        self.loop_bodies
+            .iter()
+            .any(|loop_body| loop_body.body.contains(&block_idx))
+    }
+
     /// Whether `definition` is the only write of `vn`'s storage that reaches
     /// `use_site`.
     ///
@@ -81,7 +88,40 @@ impl<'a> PreviewBuilder<'a> {
         let definition_block = self.pcode_block_idx(definition.block_idx);
         let use_block = self.pcode_block_idx(use_site.block_idx);
         if definition_block == use_block {
-            return true;
+            // A write the block's own conditional jump can skip (a cmov body)
+            // reaches a use past the skipped span on one path only: the
+            // other carries whatever the register held before.
+            // A block inside a loop keeps the loop-carried naming, which
+            // already gives the register one variable across the guard.
+            return self.block_is_in_loop(definition_block)
+                || !self
+                    .pcode
+                    .blocks
+                    .get(definition_block)
+                    .is_some_and(|block| {
+                        self.same_block_forward_cmov_spans(block).iter().any(
+                            |&(branch_idx, target)| {
+                                branch_idx < definition.op_idx
+                                    && definition.op_idx < target
+                                    && target <= use_site.op_idx
+                            },
+                        )
+                    });
+        }
+        // A guarded write (`cmov`'s copy behind a forward branch inside its
+        // own block) is skipped on the path where the branch is taken, and
+        // scalar SSA places no phi for that path: the block's other exit
+        // still carries the value from before. It reaches every later block
+        // together with that value, never alone.
+        if self
+            .pcode
+            .blocks
+            .get(definition.block_idx)
+            .is_some_and(|block| {
+                self.op_is_inside_same_block_forward_cmov_body(block, definition.op_idx)
+            })
+        {
+            return false;
         }
         let vn_end = vn.offset.saturating_add(u64::from(vn.size));
         let merges_in_space = |phis: &[NirPhiNode], space_id: u64| {

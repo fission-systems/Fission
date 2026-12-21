@@ -6,17 +6,20 @@
 //! now `<file>::<test>` in the binary `integration`; nextest still runs each
 //! test in a process of its own.
 //!
-//! Kept as binaries of their own: `forensic_provenance_memory`, `linux_debug_launch`, `macos_live`.
-//! Each is run by name (`--test`), installs a global allocator, or changes
-//! the process environment in a way other tests must not share.
+//! Kept as binaries of their own: `invariants` (installs a counting global
+//! allocator) and `compatibility` (the live debugger on each host, which CI
+//! selects by name).
 //!
 //! A new file here must be declared below; `every_file_is_a_module` fails
 //! when one is not, so a test cannot be silently left out.
 
 mod debug_capabilities;
+mod dependency_boundary;
 mod emulator_debug_session;
+mod emulator_stdin;
 mod event_bus;
 mod forensic_memory_evidence;
+mod gdb_remote;
 mod live_acquisition_epochs;
 mod windows_pe_session;
 

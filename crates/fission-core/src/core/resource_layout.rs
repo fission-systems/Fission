@@ -41,7 +41,7 @@ pub enum ResourceKind {
     SourceFidbJava,
     /// `.gdt` archives, read by the extractors under `scripts/`.
     SourceGdt,
-    /// `*_ordinals.json`, read by `scripts/pack_ordinals.py`.
+    /// `*_ordinals.json`, read by `repack_signatures pack-ordinals`.
     SourceOrdinals,
     /// `go1.X.json` and `*_signatures.txt`, read by their packers.
     SourceTypeinfo,

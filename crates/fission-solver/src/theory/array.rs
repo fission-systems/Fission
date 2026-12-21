@@ -101,7 +101,10 @@ pub(crate) fn has_supported_scalar_array_sort(array: &SymExpr) -> bool {
 fn push_children<'a>(expr: &'a SymExpr, stack: &mut Vec<&'a SymExpr>) {
     match expr {
         SymExpr::Const { .. } | SymExpr::Var { .. } => {}
-        SymExpr::FpEval { mode, a, b, .. } => {
+        SymExpr::FpEval { mode, a, b, c, .. } => {
+            if let Some(c) = c {
+                stack.push(c.as_ref());
+            }
             if let Some(b) = b {
                 stack.push(b.as_ref());
             }
@@ -469,6 +472,7 @@ impl ArrayTheory {
 
 /// A ground array equation translated to a fresh Boolean indicator and a
 /// fresh extensionality witness. Neither is an SMT-LIB user declaration.
+#[derive(Clone)]
 pub(crate) struct GroundArrayEquality {
     left: SymExpr,
     right: SymExpr,

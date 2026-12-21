@@ -21,7 +21,7 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-SOURCE = REPO / "crates/fission-dir/testdata/replay_fixture.c"
+SOURCE = REPO / "crates/fission-dir/fixtures/replay_fixture.c"
 FLAGS = [
     "-O1",
     "-static",

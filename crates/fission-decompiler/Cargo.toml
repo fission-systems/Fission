@@ -6,7 +6,7 @@ authors = ["Fission Dev Team"]
 description = "Fission decompilation orchestration (routing, workers, Rust-Sleigh bridge)"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["decompiler", "reverse-engineering", "ghidra"]
 categories = ["development-tools::debugging"]
 
@@ -27,6 +27,7 @@ fission-midend-core = { path = "../fission-midend-core" }
 fission-midend-normalize = { path = "../fission-midend-normalize" }
 fission-midend-structuring = { path = "../fission-midend-structuring" }
 fission-signatures = { path = "../fission-signatures" }
+fission-knowledge = { path = "../fission-knowledge" }
 fission-static = { path = "../fission-static" }
 fission-sleigh = { path = "../fission-sleigh" }
 rayon = "1.10"
@@ -54,7 +55,7 @@ windows-sys = { version = "0.61", features = [
 fission-loader = { path = "../fission-loader" }
 
 [[bench]]
-name = "decompiler_bench"
+name = "throughput"
 harness = false
 
 [lints]

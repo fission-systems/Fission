@@ -72,6 +72,27 @@ fn op(
 }
 
 #[test]
+fn trailing_short_instruction_decision_probe_zero_fills_past_the_slice() {
+    let frontend = RuntimeSleighFrontend::new_for_language("StarCore:LE:32:SC140").unwrap();
+    // `RTS` is a 16-bit instruction at the end of the image. The StarCore
+    // decision tree still probes bit 24 before the leaf pattern is checked.
+    let decoded = frontend
+        .decode_single_no_pcode(&[0x71, 0x9f], 0x24, None)
+        .expect("RTS decodes at the end of the byte slice");
+    assert_eq!(decoded.instruction_text(), "rts");
+    assert_eq!(decoded.length, 2);
+
+    // A longer instruction whose remaining bytes are absent must not decode
+    // from the zero-filled probe bytes.
+    assert!(
+        frontend
+            .decode_single_no_pcode(&[0xff, 0x2b], 0x1e, None)
+            .is_err(),
+        "truncated BSR must not decode on zero padding"
+    );
+}
+
+#[test]
 fn runtime_instruction_address_advance_fails_on_overflow() {
     assert_eq!(checked_instruction_fallthrough(0x1000, 4).unwrap(), 0x1004);
     assert!(checked_instruction_fallthrough(u64::MAX, 1).is_err());
@@ -172,8 +193,8 @@ fn runtime_registry_covers_all_ghidra_processors() {
         .filter(|frontend| frontend.status == RuntimeFrontendStatus::ExecutableCandidate)
         .count();
     let compile_only = registry.frontends().len() - executable_candidates;
-    assert_eq!(executable_candidates, 269);
-    assert_eq!(compile_only, 125);
+    assert_eq!(executable_candidates, 394);
+    assert_eq!(compile_only, 0);
 
     for language_id in [
         "s390x:BE:64:default",
@@ -297,6 +318,140 @@ fn runtime_registry_covers_all_ghidra_processors() {
         "spc700:LE:16:default",
         "moxie:BE:32:default",
         "moxie:LE:32:default",
+        "SAM88RCRI:BE:16:default",
+        "SAM8:BE:16:default",
+        "SCMP:LE:16:default",
+        "78K0:LE:16:default",
+        "78K0S:LE:16:default",
+        "KCPSM3:BE:24:default",
+        "KCPSM6:BE:24:default",
+        "LC8670:LE:8:VMU",
+        "LC8670:LE:8:VMU-dynamic",
+        "Z8001:BE:32:segmented",
+        "Z8002:BE:16:default",
+        "HuC6280:LE:16:default",
+        "MELPS740:LE:16:default",
+        "MELPS740:LE:16:muldiv",
+        "MELPS740:LE:16:wit",
+        "ST72:BE:16:default",
+        "ST7:BE:16:default",
+        "STM8:BE:16:default",
+        "STM8:BE:24:default",
+        "KONAMI:BE:16:default",
+        "S1C6200:BE:16:default",
+        "TLCS90:LE:16:default",
+        "XaviX:LE:24:default",
+        "Z380:LE:32:default",
+        "F2MC:LE:24:default",
+        "M7700:LE:24:default",
+        "M7900:LE:24:DPR4",
+        "M7900:LE:24:default",
+        "ST9:BE:16:default",
+        "ST9:BE:24:ST9+",
+        "F8:BE:16:F3850",
+        "F8:BE:16:F3870",
+        "F8:BE:16:MK3870",
+        "F8:BE:16:MK3873",
+        "F8:BE:16:default",
+        "TLCS900H:LE:32:default",
+        "uPD7810:LE:16:default",
+        "upd78:LE:16:default",
+        "TLCS870:LE:16:default",
+        "TLCS870C:LE:16:default",
+        "TMS320C1x:BE:16:default",
+        "TMS320C1x:LE:16:default",
+        "propeller:LE:16:default",
+        "H8500:BE:16:minimum",
+        "H8500:BE:24:maximum",
+        "S12Z:BE:24:default",
+        "SuperFX:LE:24:default",
+        "XA:LE:24:default",
+        "XA:LE:24:page0",
+        "Cortus:LE:32:APS3",
+        "FR:BE:32:default",
+        "epiphany:LE:32:default",
+        "ft32:LE:32:default",
+        "Nova:BE:16:default",
+        "a29k:BE:32:default",
+        "a29k:LE:32:default",
+        "topsm:LE:16:default",
+        "88000:BE:32:default",
+        "MeP:BE:32:default",
+        "MeP:LE:32:default",
+        "ST20:LE:32:default",
+        "iq2000:BE:32:default",
+        "PDP-11:LE:16:default",
+        "uPD7725:LE:16:default",
+        "uPD96050:LE:16:default",
+        "visium:BE:32:default",
+        "KR1878:LE:16:default",
+        "MN102:BE:24:default",
+        "ROMP:BE:32:default",
+        "clipper:LE:32:default",
+        "ADSP218x:BE:16:default",
+        "C7x:LE:64:C7100",
+        "CIL:LE:64:default",
+        "DSP56000:BE:16:default",
+        "DSP56300:LE:24:default",
+        "ESR-L:LE:20:default",
+        "FRV:BE:32:default",
+        "JavaCard:BE:16:3.1",
+        "q32s:LE:32:default",
+        "KVX:LE:64:kv3-1",
+        "68HC16:BE:24:cpu16",
+        "68HC16:BE:24:default",
+        "68HC16:BE:24:JTEC",
+        "META:LE:32:default",
+        "MULTOS:BE:16:MEL",
+        "ND100:BE:16:default",
+        "NFP:LE:32:ME28",
+        "NS32016:LE:32:default",
+        "PIC-16:LE:16:PIC-16F153xx",
+        "PXF:BE:16:NSE-100",
+        "R32C:LE:32:default",
+        "F32:BE:64:default",
+        "S1C17:LE:24:default",
+        "SH5:BE:64:SHmedia",
+        "SHARC:BE:32:214xx",
+        "8051:BE:24:si4440",
+        "StarCore:LE:32:SC140",
+        "TILEGX:LE:64:default",
+        "TILEPRO:LE:32:default",
+        "TMS320c24x:LE:16:default",
+        "TMS320C2x:BE:16:default",
+        "TMS320C3x:LE:32:default",
+        "TMS320C54x:BE:16:default",
+        "tms34010:LE:32:default",
+        "oakdsp:LE:16:default",
+        "oakdsp:LE:16:modulo",
+        "V60:LE:32:default",
+        "V8Ignition:LE:32:13.6",
+        "WE32100:BE:32:default",
+        "unsp:LE:16:default",
+        "ARC:BE:32:ARCompact",
+        "ARC:LE:32:ARCompact",
+        "ARC:BE:32:ARCv2",
+        "ARC:LE:32:ARCv2",
+        "nanoMIPS:BE:32:default",
+        "nanoMIPS:LE:32:default",
+        "DSP56300:LE:24:modulo",
+        "F32:LE:64:default",
+        "SH5:LE:64:SHmedia",
+        "TMS320C2x:LE:16:default",
+        "TMS320C5x:BE:16:default",
+        "TMS320C5x:LE:16:default",
+        "TMS320c24x:BE:16:default",
+        "teak:LE:16:default",
+        "teak:LE:16:modulo",
+        "C7x:LE:64:C7120",
+        "C7x:LE:64:C7504",
+        "C7x:LE:64:C7524",
+        "DSP56000:BE:16:DSP56156",
+        "KVX:LE:64:kv3-2",
+        "NS32016:LE:32:NS32532",
+        "propeller2:LE:32:default",
+        "S1C33:LE:32:default",
+        "tms34020:LE:32:default",
     ] {
         let frontend = RuntimeSleighFrontend::new_for_language(language_id)
             .unwrap_or_else(|e| panic!("expected promoted language {language_id}: {e}"));
@@ -307,27 +462,10 @@ fn runtime_registry_covers_all_ghidra_processors() {
         );
     }
 
-    for compile_only_id in [
-        "CIL:LE:64:default",
-        // Kept compile-only without a committed oracle.
-        "STM8:BE:16:default",
-        "PDP-11:LE:16:default",
-        // No provenance in the Unlace snapshot (PROVENANCE.md): stays
-        // compile-only whatever the oracle shows.
-        "ARC:LE:32:ARCv2",
-        "ARC:BE:32:ARCompact",
-    ] {
-        let entry = registry
-            .frontends()
-            .iter()
-            .find(|entry| entry.language_ids.iter().any(|id| id == compile_only_id))
-            .unwrap_or_else(|| panic!("expected compile-only entry for {compile_only_id}"));
-        assert_eq!(
-            entry.status,
-            RuntimeFrontendStatus::RegisteredCompileOnly,
-            "{compile_only_id} must remain RegisteredCompileOnly"
-        );
-    }
+    assert!(registry
+        .frontends()
+        .iter()
+        .all(|entry| entry.status == RuntimeFrontendStatus::ExecutableCandidate));
 }
 
 #[test]
@@ -1442,6 +1580,61 @@ fn mips32_be_branch_reports_its_delay_slot_bytes() {
     assert_eq!(details.delay_slot_bytes, 0);
 }
 
+/// A delayed instruction's `inst_next` is the address after its delay slot
+/// (Ghidra `ParserContext::naddr`), not the delay-slot instruction itself.
+#[test]
+fn mips_jal_links_past_its_delay_slot() {
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("MIPS:LE:32:default").expect("MIPS32 LE runtime");
+    // jal 0x100020 ; addiu a2, a2, 1 (delay slot)
+    let words: [u32; 2] = [0x0c04_0008, 0x24c6_0001];
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let (ops, _, _) = frontend
+        .decode_and_lift_with_context_override(&bytes, 0x100000, None)
+        .expect("MIPS jal lifts");
+    assert!(
+        ops.iter().any(|op| {
+            op.opcode == PcodeOpcode::Copy
+                && op.inputs.len() == 1
+                && op.inputs[0] == Varnode::constant(0x100008, 4)
+        }),
+        "jal must link to the instruction after its delay slot (0x100008): {ops:?}"
+    );
+}
+
+/// SPARC spells a call as `call target; if (didrestore == 0) goto inst_next;
+/// return [o7]`. Even though a guarded RETURN is the strongest flow op, the
+/// instruction is a call with fall-through after its delay slot: decoding a
+/// function does not stop at it.
+#[test]
+fn sparc_call_is_a_call_whose_fallthrough_is_past_the_delay_slot() {
+    let frontend = RuntimeSleighFrontend::new_for_language("sparc:BE:64:default")
+        .expect("SPARC V9 64 runtime");
+    // call 0x100020 ; nop (delay slot) ; add %o1, %o0, %o0
+    let words: [u32; 3] = [0x4000_0008, 0x0100_0000, 0x9002_4008];
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+    let decoded = frontend
+        .decode_window(&bytes, 0x100000, 1)
+        .expect("SPARC call decodes");
+    assert_eq!(
+        decoded[0].flow_kind,
+        crate::runtime::DecodedFlowKind::Call,
+        "{:?}",
+        decoded[0]
+    );
+    let func = frontend
+        .lift_raw_pcode_function(&bytes, 0x100000)
+        .expect("SPARC call lifts");
+    assert!(
+        func.blocks
+            .iter()
+            .flat_map(|block| block.ops.iter())
+            .any(|op| op.address == 0x100008),
+        "fallthrough after the call's delay slot must be decoded: {:?}",
+        func.blocks
+    );
+}
+
 #[test]
 fn mips32_be_lifts_addu_from_spec_template() {
     let frontend =
@@ -1932,6 +2125,35 @@ fn dalvik_base_lifts_nop_from_spec_template() {
             .decode_and_lift_with_len(&bytes, 0x0000)
             .unwrap_or_else(|e| panic!("{language} NOP lift: {e}"));
         assert!(len > 0, "{language} lift length must be positive");
+    }
+}
+
+/// A Dalvik register operand computes its offset (`reg = (n * 4) + 0x1000;
+/// export *[register]:4 reg`) and displays that number. The listing names the
+/// register, as the exported varnode does in Ghidra and as `dexdump` writes it.
+///
+/// Oracle: `dexdump -d` of `hello_038.dex` for the methods `add` (`add-int/2addr
+/// v0, v1`, `return v0`) and `loop`, whose bytes are used here.
+#[test]
+fn dalvik_register_operands_display_their_register_names() {
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("Dalvik:LE:32:DEX_Oreo").expect("Dalvik frontend");
+    for (bytes, text) in [
+        (&[0xb0u8, 0x10][..], "add_int_2addr v0,v1"),
+        (&[0x0f, 0x00][..], "return v0"),
+        (&[0x01, 0x01][..], "move v1,v0"),
+        (&[0x12, 0x22][..], "const_4 v2,0x2"),
+        (&[0xb0, 0x21][..], "add_int_2addr v1,v2"),
+        (&[0xd8, 0x00, 0x00, 0x01][..], "add_int_lit8 v0,v0,0x1"),
+    ] {
+        let (decoded, _, _, _) = frontend
+            .decode_instruction_and_lift_with_context_override(bytes, 0x1000, None)
+            .unwrap_or_else(|e| panic!("{bytes:02x?}: {e:#}"));
+        assert_eq!(
+            format!("{} {}", decoded.mnemonic, decoded.operands_text),
+            text,
+            "{bytes:02x?}"
+        );
     }
 }
 
@@ -2510,74 +2732,73 @@ fn cfg_blocks_split_nonconstant_direct_branch_target() {
     assert_eq!(blocks[0].successors, vec![1, 2]);
 }
 
+/// Decode continues past a call whose target is not known to be no-return,
+/// and a block entry hint at the instruction after the call starts a block
+/// there.
+///
+/// The shape is a MinGW `WinMainCRTStartup`: the call into the CRT body
+/// exits the process in practice, but nothing in the decode context says
+/// so, and dropping the fallthrough loses the epilogue. A call alone does
+/// not end a block; on a real image the leader after it comes from the
+/// loader's block entry hints (`cfg_block_entry_hints_in_range`), which the
+/// second lift supplies. Bytes checked against llvm-mc.
 #[test]
-#[ignore]
-fn winmain_crt_startup_lift_includes_call_fallthrough() {
-    use fission_loader::loader::LoadedBinary;
-    use std::path::Path;
-
-    let binary_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../benchmark")
-        .join(format!(
-            "binary/x86-64/window/small/binary/c/test_functions.ex{}",
-            "e"
-        ));
-    let binary = LoadedBinary::from_file(&binary_path).expect("load binary");
-    let load_spec = binary.load_spec().expect("load spec");
-    let frontends =
-        RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(load_spec).expect("frontends");
-    let frontend = frontends.first().expect("frontend");
-    let entry = 0x1400013e0u64;
-    let max_bytes = {
-        let inner = binary.inner();
-        let mut next = entry.saturating_add(256 * 1024);
-        for info in &inner.functions {
-            if info.address > entry && info.address < next {
-                next = info.address;
-            }
-        }
-        next.saturating_sub(entry) as usize
+fn lift_keeps_the_fallthrough_after_a_call_not_known_to_be_noreturn() {
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("x86-64").expect("x86-64 runtime frontend");
+    let entry = 0x1000u64;
+    let bytes = [
+        0x48, 0x83, 0xec, 0x28, // 0x1000: sub rsp, 0x28
+        0xe8, 0xf7, 0x00, 0x00, 0x00, // 0x1004: call 0x1100
+        0x90, // 0x1009: nop
+        0x48, 0x83, 0xc4, 0x28, // 0x100a: add rsp, 0x28
+        0xc3, // 0x100e: ret
+    ];
+    let after_call = 0x1009u64;
+    let lift = |memory_context: &DecodeMemoryContext| {
+        frontend
+            .lift_raw_pcode_function_with_context_and_memory_context(
+                &bytes,
+                entry,
+                DecodeContract::decomp_function(512),
+                memory_context,
+                None,
+            )
+            .expect("lift")
     };
-    let bytes = binary.view_bytes(entry, max_bytes).expect("bytes");
-    let memory_context = DecodeMemoryContext {
-        block_entry_hints: binary
-            .cfg_block_entry_hints_in_range(entry, entry.saturating_add(max_bytes as u64)),
-        ..DecodeMemoryContext::default()
-    };
-    let lifted = frontend
-        .lift_raw_pcode_function_with_context_and_memory_context(
-            bytes,
-            entry,
-            DecodeContract::decomp_function(512),
-            &memory_context,
-            None,
-        )
-        .expect("lift WinMainCRTStartup");
-
-    assert!(
+    let block_starts = |lifted: &DecodedPcodeFunction| {
         lifted
-            .reachable_instruction_addresses
-            .contains(&0x1400013f7),
-        "expected fallthrough after call; reachable={:?}",
-        lifted
-            .reachable_instruction_addresses
+            .function
+            .blocks
             .iter()
-            .map(|addr| format!("0x{addr:x}"))
+            .map(|block| block.start_address)
             .collect::<Vec<_>>()
+    };
+
+    let plain = lift(&DecodeMemoryContext::default());
+    assert_eq!(
+        plain.reachable_instruction_addresses,
+        vec![0x1000, 0x1004, after_call, 0x100a, 0x100e],
+        "expected fallthrough after call"
     );
-    assert!(
-        lifted
-            .function
-            .blocks
-            .iter()
-            .any(|block| block.start_address == 0x1400013f7),
-        "expected block leader at post-call nop; blocks={:?}",
-        lifted
-            .function
-            .blocks
-            .iter()
-            .map(|block| format!("0x{:x}", block.start_address))
-            .collect::<Vec<_>>()
+    assert_eq!(
+        block_starts(&plain),
+        vec![entry],
+        "a call does not end a block"
+    );
+
+    let hinted = lift(&DecodeMemoryContext {
+        block_entry_hints: vec![entry, after_call],
+        ..DecodeMemoryContext::default()
+    });
+    assert_eq!(
+        hinted.reachable_instruction_addresses, plain.reachable_instruction_addresses,
+        "a hint changes no reachability"
+    );
+    assert_eq!(
+        block_starts(&hinted),
+        vec![entry, after_call],
+        "expected block leader at post-call nop"
     );
 }
 
@@ -2610,7 +2831,7 @@ fn static_switch_dispatch_case_bodies_become_reachable_blocks() {
     use std::path::Path;
 
     let binary_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_switch_no_reloc.elf");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_switch_no_reloc.elf");
     let binary = LoadedBinary::from_file(&binary_path).expect("load fixture");
     assert!(
         binary.inner().relocations.is_empty(),
@@ -2739,26 +2960,29 @@ fn static_switch_dispatch_case_bodies_become_reachable_blocks() {
     }
 }
 
+/// The branch inside `lock cmpxchg` (`if (ZF) goto <equal>` in
+/// `lockable.sinc`) stays inside the instruction: it must not split the
+/// basic block or add a successor. Bytes checked against llvm-mc.
 #[test]
-#[ignore]
 fn test_atomic_instruction_cfg_matches_single_block() {
-    use fission_loader::loader::LoadedBinary;
-    use std::path::Path;
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("x86-64").expect("x86-64 runtime frontend");
+    let entry = 0x1000u64;
+    let cmpxchg = [0xf0, 0x0f, 0xb1, 0x37]; // lock cmpxchg dword ptr [rdi], esi
+    let (ops, length) = frontend
+        .decode_and_lift_with_len(&cmpxchg, entry)
+        .expect("lift lock cmpxchg");
+    assert_eq!(length, cmpxchg.len() as u64);
+    assert!(
+        ops.iter().any(|op| op.opcode == PcodeOpcode::CBranch),
+        "precondition: cmpxchg lifts with an internal CBRANCH, else this test checks nothing"
+    );
 
-    let binary_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../benchmark")
-        .join("binary/x86-64/window/small/binary/c/instruction_matrix.exe");
-    let binary = LoadedBinary::from_file(&binary_path).expect("load binary");
-    let load_spec = binary.load_spec().expect("load spec");
-    let frontends =
-        RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(load_spec).expect("frontends");
-    let frontend = frontends.first().expect("frontend");
-    let entry = 0x1400014d0u64;
-    let max_bytes = 32usize;
-    let bytes = binary.view_bytes(entry, max_bytes).expect("bytes");
+    let mut bytes = cmpxchg.to_vec();
+    bytes.push(0xc3); // ret
     let lifted = frontend
         .lift_raw_pcode_function_with_context_and_memory_context(
-            bytes,
+            &bytes,
             entry,
             DecodeContract::decomp_function(32),
             &DecodeMemoryContext::default(),

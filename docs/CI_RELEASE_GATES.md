@@ -83,6 +83,13 @@ dispatches and nightly Heavy also check advisories. The security lane checks
 bans, licenses and sources on Rust or security metadata changes. Every push to
 main runs workspace fmt and clippy.
 
+`Lint (Windows)` runs the same clippy line on `windows-latest` for the packages
+with `#[cfg(windows)]` sources (`fission-dynamic`, `fission-cli`, `fission-util`,
+`fission-core`, `fission-decompiler`) whenever the lint lane runs: the Linux job
+does not compile that code, so a missing `// SAFETY:` comment or a warning in the
+Win32 debugger was invisible to it. Add a package here when it gains a
+`cfg(windows)` source file.
+
 The sccache setup fails open, decided before the build
 (`.github/actions/setup-sccache/probe.sh`). sccache checks its storage when its
 server starts, and a failed check kills the compile that started the server, so
@@ -353,7 +360,7 @@ It runs, on ubuntu-24.04 and with `--locked`:
 - `cargo clippy` with the CI lint set, report-only: the warning count goes in
   the summary and never fails the run, since a new toolchain brings new lints;
 - a release `fission_cli` built with stable and with the canary toolchain, each
-  decompiling five small in-repo fixtures from `crates/fission-sleigh/testdata`
+  decompiling five small in-repo fixtures from `crates/fission-sleigh/fixtures`
   (nothing is executed). The output text of every function is hashed and
   compared. Each side runs twice and a function that differs between its own
   two runs is skipped, so only a difference the compiler caused is reported.
@@ -381,10 +388,29 @@ The corpus is FreshBench M1 ([`sjkim1127/freshbench-v2`](https://huggingface.co/
 revision `15b6f2c52c379cf9361f22edaa75886602e5e1ff`). Its manifest comes from
 [fission-systems/freshbench](https://github.com/fission-systems/freshbench)
 at the commit pinned in `scripts/ci/freshbench_corpus.py`, checked against the
-published hash. Every downloaded file is checked against the manifest. Each shard
-downloads one build: stripped and unstripped binaries, targets and the project's
-preprocessed sources. Binaries stay non-executable and are only decompiled;
-the grader reads the unstripped copies separately.
+published hash. Every downloaded file is checked against the manifest.
+Binaries stay non-executable and are only decompiled; the grader reads the
+unstripped copies separately.
+
+The sweep is cut so that its slowest shard, not the number of builds, sets
+the wall time. `freshbench_sweep.py plan` reads
+`scripts/ci/freshbench_sweep_costs.json`, the measured decompile wall of every
+binary and the score and other tracks' time of every build (regenerate it with
+`freshbench_sweep.py costs` from `freshbench-runs` artifacts; only the plan
+reads it, so a stale file costs time, never rows). A build whose estimate
+would hold up the night is split into pieces: disjoint sets of its binaries,
+balanced over the two binaries `sweep run` decompiles at once, until one
+binary is the limit. Pieces of one architecture are packed into shards
+(`--shards`, 56 by default), longest first, all started together. A shard
+stages a corpus view for each piece: hard links to the store and a
+`targets.json` cut to the piece's binaries, so the pinned `freshbench` sweeps
+and scores exactly those. The report job joins the pieces back into one run
+per build (`merge`) and refuses a build whose pieces are missing, were cut
+differently, swept another corpus, CLI, scorer or label, or do not add up to
+the build's whole corpus id; that id is computed the way `freshbench` computes
+it, so the merged run diffs against an unsplit one. Only `fission_cli` is
+built (`--bin`), and the scorer's own threads are no longer capped: the CLI's
+decompile threads are set per binary by `sweep run`.
 
 Hugging Face meters anonymous `resolve` requests per client address (3000 per
 300 s, announced in the `RateLimit` response header), and a shard reads about
@@ -403,10 +429,12 @@ records the scorer id and refuses to compare runs scored differently. Move
 Every job that scores installs it through `.github/actions/freshbench-scorer`,
 which caches the install by pinned commit and `rustc -vV`.
 
-Each shard starts from the `runs/score-cache.jsonl` its build left in the
-last sweep of the same branch (an artifact per build and scorer pin, kept 35
-days; not the Actions cache, which evicts it within hours; the smoke starts
-cold). `freshbench` keys every
+Each piece starts from the `runs/score-cache.jsonl` its build left in the
+last sweep of the same branch, or of main when the branch has none (one
+artifact per scorer pin, `freshbench-score-cache-<pin>`, holding every build's
+file, kept 35 days; not the Actions cache, which evicts it within hours; the
+smoke starts cold). The report job unions what the pieces scored into the next
+night's artifact. `freshbench` keys every
 score by all of its inputs, the scorer's source hash included, so a cached
 score is the one the row would get again, and a night scores only the
 outputs that changed. Only a scheduled or dispatched run of
@@ -414,15 +442,44 @@ outputs that changed. Only a scheduled or dispatched run of
 supplies the file (`score-cache-runs`); a pull request, a fork's `main`
 included, can upload an artifact by that name. The file only grows, by the
 rows re-scored each night, until a new scorer pin starts a new one.
-Shards start longest first (`SHARD_MINUTES` in
-`freshbench_sweep.py`, measured job times); a new build starts before them.
 
 `scripts/ci/freshbench_sweep.py report`:
 - reports each build and the total: rows, perfect count next to distance,
   scored rows, perfect types, failed tool calls and CPU time;
 - runs `sweep diff` against the latest passing main sweep's runs;
-- blocks on a missing shard or on a row that had output on that baseline and
-  has none now. Score deltas are observational.
+- blocks on a missing build (a piece that failed or did not merge, named with
+  the reason) or on a row that had output on that baseline and has none now.
+  Score deltas are observational.
+
+FreshBench's other two tracks run in the same shards, on each piece's corpus
+view (`scripts/ci/freshbench_tracks.py`):
+- function boundaries, right after the piece's `sweep run`: `freshbench
+  boundaries`, given no addresses, lists the functions `fission_cli` finds
+  in each stripped binary, as built and with the unwind tables removed;
+- recompilation, once every piece of the shard has decompiled: the piece's
+  outputs (its `sweep run` checkpoints) are written as the records
+  `freshbench recompile` reads, and it compiles each one as printed with its
+  build's own compiler and flags and compares the instructions. It runs in
+  the build image FreshBench's `ci/pins.env` names at the pinned commit
+  (`BUILD_IMAGE_CROSS`, pinned by digest), which each shard downloads in the
+  background while it decompiles.
+
+Each piece records its tracks' time (`tracks_timing.json`); merged, a build's
+total is the tracks' cost `freshbench_sweep.py costs` puts in the plan's
+table.
+
+`merge` keeps a build's track only when it covers exactly the build: a
+boundary row for every binary in both variants, and one recompile line for
+every row with output, recompiling that output. A track left out is named in
+the report and never blocks: a track that fails on a piece, or whose file does
+not parse, is left out the same way, and its shard only warns. The report job then renders FreshBench's results
+site from the merged runs (`freshbench_sweep.py site`, artifact
+`freshbench-site`) as FreshBench's pages workflow does: `freshbench report`
+with the whole corpus as the denominator, all rows and renamed-clone
+deduplicated (`corpus/m1/duplicates-<arch>.json` at the pinned commit), and
+`freshbench speed`. A track some build lacks is left off the site entirely and
+named in its notes. The site is a CI measurement of one tool, never an
+official FreshBench ranking.
 
 A complete passing run with a new scorer or corpus establishes the next
 baseline. See [the benchmark guide](BENCHMARK_FRESHBENCH.md).
@@ -472,6 +529,10 @@ and dispatches, and never changes the run's result.
 ## Release process
 
 The maintainer reviews and merges one Release PR; the workflows do the rest.
+`cargo xtask release status --tag vX.Y.Z` (`scripts/release/release_flow.py`)
+reports which step is next and prints its command. It mirrors the gates of
+`release-tag.yml`, only reads through `gh api`, and never dispatches, tags,
+merges or publishes; every step below stays a maintainer action.
 
 1. **Prepare.** Actions, **Prepare Release PR**, on main, with `version`
    (`vX.Y.Z`) and optionally `ref` (default main HEAD):
@@ -576,7 +637,7 @@ repository settings.
 
 ## Resource bundle (`utils/`) assets
 
-Runtime data is compiled into the binary (ADR 0022): the Ghidra data and the signature packs from `crates/fission-resources/data/`, the SLEIGH spec source from `crates/fission-sleigh/specs/`. [`utils/`](https://github.com/fission-systems/Fission/tree/main/utils) keeps only its manifest and the gitignored packer inputs (`utils/source/`).
+Runtime data is compiled into the binary (ADR 0022): the Ghidra data and the signature packs from `crates/fission-resources/data/`, the SLEIGH spec source from `crates/fission-sleigh/specs/`. `utils/` is not tracked (ADR 0032): a checkout's copy holds only the gitignored packer inputs (`utils/source/`), and the manifest is [`RESOURCES.md`](RESOURCES.md).
 It **is** checked into git as of 2026-08-19. Only `utils/source/` (the inputs the
 packed artifacts are built from) stays ignored. Packing the databases into `.fpk`
 brought the tree down to a size git can carry, which removed the `assets-v*` bundle
@@ -608,4 +669,4 @@ Rules:
 - [`.github/workflows/output-ledger.yml`](https://github.com/fission-systems/Fission/blob/main/.github/workflows/output-ledger.yml)
 - [`.github/workflows/speed.yml`](https://github.com/fission-systems/Fission/blob/main/.github/workflows/speed.yml)
 - [`.github/workflows/memory-ceiling.yml`](https://github.com/fission-systems/Fission/blob/main/.github/workflows/memory-ceiling.yml)
-- [`utils/MANIFEST.md`](https://github.com/fission-systems/Fission/blob/main/utils/MANIFEST.md)
+- [`docs/RESOURCES.md`](RESOURCES.md)
