@@ -1,0 +1,2357 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/superpowers/plans/2026-12-21-verify-sample-coverage/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Verify coverage on the FreshBench sample: implementation plan - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#verify-coverage-on-the-freshbench-sample-implementation-plan" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Verify coverage on the FreshBench sample: implementation plan
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Cross-architecture qualification
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../SEMANTIC_FUZZ/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Semantic fuzzing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../changelog/v1.2.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cross-architecture qualification
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BENCHMARK_MICRO/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microbenchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../SEMANTIC_FUZZ/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Semantic fuzzing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../RELEASE_DOWNSTREAM/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release downstream (한국어)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_12" >
+        
+          
+          <label class="md-nav__link" for="__nav_12" id="__nav_12_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#global-constraints" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Global Constraints
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#review-focus" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Review Focus
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#file-structure" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        File structure
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="File structure">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#task-1-select-the-sample-binaries-and-their-addresses" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 1: Select the sample binaries and their addresses
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-2-run-verify-on-one-binary-in-the-gates-result-layout" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 2: Run verify on one binary in the gate's result layout
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-3-turn-a-result-directory-into-coverage-numbers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 3: Turn a result directory into coverage numbers
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-4-command-line-and-documentation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 4: Command line and documentation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-5-measure-the-cost-and-record-the-baseline" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 5: Measure the cost and record the baseline
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="verify-coverage-on-the-freshbench-sample-implementation-plan">Verify coverage on the FreshBench sample: implementation plan<a class="headerlink" href="#verify-coverage-on-the-freshbench-sample-implementation-plan" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (<code>- [ ]</code>) syntax for tracking.</p>
+</blockquote>
+<p><strong>Goal:</strong> A script that runs <code>fission_cli verify</code> over the per-PR FreshBench sample, reports what share of it each tier can decide, and records a measured baseline for <code>main</code>.</p>
+<p><strong>Architecture:</strong> One standard-library Python script, <code>scripts/ci/verify_coverage.py</code>. It reuses <code>output_diff.units()</code> and <code>freshbench_corpus</code> to pick and fetch the sample, runs <code>verify --addresses-file</code> once per stripped binary, and writes the same result layout <code>verify_gate.py</code> reads. A <code>report</code> subcommand turns that directory into tables and JSON. <code>verify_gate.py delta</code> compares two runs as it is.</p>
+<p><strong>Tech Stack:</strong> Python 3 standard library, <code>unittest</code>; <code>fission_cli verify</code> (unchanged).</p>
+<p><strong>Spec:</strong> <code>docs/superpowers/specs/2026-12-21-verify-sample-coverage-design.md</code></p>
+<h2 id="global-constraints">Global Constraints<a class="headerlink" href="#global-constraints" title="Permanent link">&para;</a></h2>
+<ul>
+<li>No new dependencies. Standard-library Python only, plus the sibling modules <code>output_diff</code>, <code>freshbench_corpus</code>, <code>verify_gate</code>.</li>
+<li>No change to <code>fission_cli verify</code> or any Rust code. PR #2754 is reworking the verify batch path.</li>
+<li>Tests use synthetic files in temporary directories. No test reads a corpus file or touches the network.</li>
+<li>The report is deterministic: <code>json.dumps(..., sort_keys=True)</code>, and input order never changes the output.</li>
+<li>Every count is printed with its denominator. No composite score.</li>
+<li>The full sample never runs on the shared Mac. One unit locally is the most, for the cost measurement.</li>
+<li>Code, comments and docs in English. First line of each new script: <code># SPDX-License-Identifier: Apache-2.0</code>.</li>
+<li>Category names are <code>verify</code>'s own: <code>equivalent</code>, <code>diverged</code>, <code>suspect</code>, <code>inconclusive</code>, <code>unsupported</code>, <code>harness</code>, <code>error</code>. The report adds exactly one more, <code>absent</code>, for a requested function with no result.</li>
+</ul>
+<h2 id="review-focus">Review Focus<a class="headerlink" href="#review-focus" title="Permanent link">&para;</a></h2>
+<ol>
+<li>A binary whose <code>verify</code> process crashes or times out: every function it was asked for still counts, as <code>absent</code>. The denominator never shrinks. (Task 2 timeout test, Task 3 absent test.)</li>
+<li>ARMv7 Thumb targets are requested as <code>address | 1</code>, but <code>verify</code> may print the entry without the mode bit. They must match, not show up as one absent row and one stray record. (Task 1 Thumb test, Task 3 Thumb test.)</li>
+<li>Two target names at one address (aliases) make one row, not two. (Task 1 dedup test.)</li>
+<li>A function that failed to decompile carries only a <code>decompile</code> record. Each selected tier counts it as <code>error</code>, and its strongest verdict is <code>refused</code>. (Task 3 decompile-error test.)</li>
+<li><code>verify</code> prints a record for an address nobody asked for. It is left out of every count and listed as a problem. (Task 3 unrequested-record test.)</li>
+</ol>
+<hr />
+<h2 id="file-structure">File structure<a class="headerlink" href="#file-structure" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>scripts/ci/verify_coverage.py</code> (create)</td>
+<td>Sample selection, the per-binary <code>verify</code> run, the report, and the CLI</td>
+</tr>
+<tr>
+<td><code>scripts/ci/test_verify_coverage.py</code> (create)</td>
+<td>Unit tests. CI runs them with <code>python3 -m unittest discover -s scripts/ci -p 'test_*.py'</code></td>
+</tr>
+<tr>
+<td><code>scripts/ci/freshbench_corpus.py</code> (modify the docstring only)</td>
+<td>Says that corpus functions now run in Fission's emulator, never natively</td>
+</tr>
+<tr>
+<td><code>docs/QUALITY_METRICS.md</code> (modify)</td>
+<td>New "Verify coverage" section</td>
+</tr>
+<tr>
+<td><code>docs/validation/&lt;date&gt;-verify-sample-coverage.{md,json}</code> (create, Task 5)</td>
+<td>The measured baseline</td>
+</tr>
+</tbody>
+</table>
+<p>Run one test module from <code>scripts/ci</code>: <code>cd scripts/ci &amp;&amp; python3 -m unittest test_verify_coverage -v</code>.</p>
+<hr />
+<h3 id="task-1-select-the-sample-binaries-and-their-addresses">Task 1: Select the sample binaries and their addresses<a class="headerlink" href="#task-1-select-the-sample-binaries-and-their-addresses" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>scripts/ci/verify_coverage.py</code>
+- Test: <code>scripts/ci/test_verify_coverage.py</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: <code>output_diff.units(entries: list[dict], root: Path, budget: int) -&gt; set[tuple[str, str]]</code>; <code>freshbench_corpus.build_of(entry) -&gt; str</code>, <code>.fetch(entry, root) -&gt; Path</code>, <code>.fetch_all(entries, root)</code>, <code>.stripped(entries) -&gt; list[dict]</code>. A manifest entry is a dict with <code>path</code>, <code>sha256</code>, <code>size</code>, <code>kind</code>, <code>project</code>, <code>arch</code>, <code>compiler</code>, <code>config</code>. <code>targets.json</code> is <code>{"project", "arch", "compiler", "config", "binaries": {&lt;binary&gt;: {"functions": [{"name", "address": int, "thumb"?: bool, ...}]}}}</code>.
+- Produces:
+  - <code>@dataclass(frozen=True) class SampleBinary: path: str</code> (manifest path, <code>stripped/&lt;build&gt;/&lt;project&gt;/&lt;binary&gt;</code>), <code>arch: str</code>, <code>compiler: str</code>, <code>config: str</code>, <code>addresses: tuple[int, ...]</code> (sorted, distinct; Thumb entries carry bit 0), and a <code>slug</code> property: <code>re.sub(r"[^A-Za-z0-9_.-]", "_", path)</code>, the same rule as <code>verify_gate.Fixture.slug</code>.
+  - <code>binaries_from_targets(targets: dict, truth: dict, stripped_paths: set[str]) -&gt; list[SampleBinary]</code>, sorted by <code>path</code>.
+  - <code>sample_binaries(entries: list[dict], root: Path, budget: int) -&gt; list[SampleBinary]</code>. Fetches the chosen stripped binaries as well, and returns them sorted by <code>path</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong></li>
+</ul>
+<p>Test helper (in the test file): <code>write_entry(root: Path, path: str, data: bytes, **fields) -&gt; dict</code> writes <code>data</code> to <code>root / "m1" / path</code> and returns a manifest entry with that file's real <code>sha256</code> and <code>size</code>, so <code>freshbench_corpus.fetch</code> finds it and never downloads.</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">SelectionTests</span><span class="p">(</span><span class="n">unittest</span><span class="o">.</span><span class="n">TestCase</span><span class="p">):</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">test_thumb_bit_and_aliases</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>        <span class="n">truth</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"path"</span><span class="p">:</span> <span class="s2">"truth/armv7-gcc-O2/p/targets.json"</span><span class="p">,</span> <span class="s2">"arch"</span><span class="p">:</span> <span class="s2">"armv7"</span><span class="p">,</span> <span class="s2">"compiler"</span><span class="p">:</span> <span class="s2">"gcc"</span><span class="p">,</span> <span class="s2">"config"</span><span class="p">:</span> <span class="s2">"O2"</span><span class="p">}</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>        <span class="n">targets</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"project"</span><span class="p">:</span> <span class="s2">"p"</span><span class="p">,</span> <span class="s2">"binaries"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"b"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"functions"</span><span class="p">:</span> <span class="p">[</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>            <span class="p">{</span><span class="s2">"name"</span><span class="p">:</span> <span class="s2">"a"</span><span class="p">,</span> <span class="s2">"address"</span><span class="p">:</span> <span class="mh">0x1000</span><span class="p">},</span> <span class="p">{</span><span class="s2">"name"</span><span class="p">:</span> <span class="s2">"a_alias"</span><span class="p">,</span> <span class="s2">"address"</span><span class="p">:</span> <span class="mh">0x1000</span><span class="p">},</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>            <span class="p">{</span><span class="s2">"name"</span><span class="p">:</span> <span class="s2">"t"</span><span class="p">,</span> <span class="s2">"address"</span><span class="p">:</span> <span class="mh">0x2000</span><span class="p">,</span> <span class="s2">"thumb"</span><span class="p">:</span> <span class="kc">True</span><span class="p">}]}}}</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>        <span class="p">[</span><span class="n">binary</span><span class="p">]</span> <span class="o">=</span> <span class="n">vc</span><span class="o">.</span><span class="n">binaries_from_targets</span><span class="p">(</span><span class="n">targets</span><span class="p">,</span> <span class="n">truth</span><span class="p">,</span> <span class="p">{</span><span class="s2">"stripped/armv7-gcc-O2/p/b"</span><span class="p">})</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">binary</span><span class="o">.</span><span class="n">addresses</span><span class="p">,</span> <span class="p">(</span><span class="mh">0x1000</span><span class="p">,</span> <span class="mh">0x2001</span><span class="p">))</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">((</span><span class="n">binary</span><span class="o">.</span><span class="n">arch</span><span class="p">,</span> <span class="n">binary</span><span class="o">.</span><span class="n">compiler</span><span class="p">,</span> <span class="n">binary</span><span class="o">.</span><span class="n">config</span><span class="p">),</span> <span class="p">(</span><span class="s2">"armv7"</span><span class="p">,</span> <span class="s2">"gcc"</span><span class="p">,</span> <span class="s2">"O2"</span><span class="p">))</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">test_binary_missing_from_manifest_is_an_error</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>        <span class="n">truth</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"path"</span><span class="p">:</span> <span class="s2">"truth/gcc-O2/p/targets.json"</span><span class="p">,</span> <span class="s2">"arch"</span><span class="p">:</span> <span class="s2">"x86_64"</span><span class="p">,</span> <span class="s2">"compiler"</span><span class="p">:</span> <span class="s2">"gcc"</span><span class="p">,</span> <span class="s2">"config"</span><span class="p">:</span> <span class="s2">"O2"</span><span class="p">}</span>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>        <span class="n">targets</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"project"</span><span class="p">:</span> <span class="s2">"p"</span><span class="p">,</span> <span class="s2">"binaries"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"b"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"functions"</span><span class="p">:</span> <span class="p">[{</span><span class="s2">"name"</span><span class="p">:</span> <span class="s2">"f"</span><span class="p">,</span> <span class="s2">"address"</span><span class="p">:</span> <span class="mi">1</span><span class="p">}]}}}</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>        <span class="k">with</span> <span class="bp">self</span><span class="o">.</span><span class="n">assertRaises</span><span class="p">(</span><span class="ne">ValueError</span><span class="p">):</span>
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>            <span class="n">vc</span><span class="o">.</span><span class="n">binaries_from_targets</span><span class="p">(</span><span class="n">targets</span><span class="p">,</span> <span class="n">truth</span><span class="p">,</span> <span class="nb">set</span><span class="p">())</span>
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">test_sample_uses_output_diff_units_offline</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>        <span class="c1"># Units gcc-O0/p and gcc-O2/p: each a targets.json naming binary "b"</span>
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>        <span class="c1"># with 2 functions, and a stripped entry stripped/&lt;build&gt;/p/b, all made</span>
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>        <span class="c1"># with write_entry. first_build is the build whose targets.json entry</span>
+</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>        <span class="c1"># has the smaller sha256: output_diff.units takes units in that order</span>
+</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a>        <span class="c1"># and stops once the budget (1) is reached.</span>
+</span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a>        <span class="n">chosen</span> <span class="o">=</span> <span class="n">vc</span><span class="o">.</span><span class="n">sample_binaries</span><span class="p">(</span><span class="n">entries</span><span class="p">,</span> <span class="n">root</span><span class="p">,</span> <span class="n">budget</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+</span><span id="__span-0-24"><a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">([</span><span class="n">b</span><span class="o">.</span><span class="n">path</span> <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="n">chosen</span><span class="p">],</span> <span class="p">[</span><span class="sa">f</span><span class="s2">"stripped/</span><span class="si">{</span><span class="n">first_build</span><span class="si">}</span><span class="s2">/p/b"</span><span class="p">])</span>
+</span><span id="__span-0-25"><a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertTrue</span><span class="p">((</span><span class="n">root</span> <span class="o">/</span> <span class="s2">"m1"</span> <span class="o">/</span> <span class="n">chosen</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">path</span><span class="p">)</span><span class="o">.</span><span class="n">is_file</span><span class="p">())</span>
+</span></code></pre></div>
+<ul>
+<li>[ ] <strong>Step 2: Run them and watch them fail</strong></li>
+</ul>
+<p>Run: <code>cd scripts/ci &amp;&amp; python3 -m unittest test_verify_coverage -v</code>
+Expected: FAIL. <code>verify_coverage</code> does not exist yet.</p>
+<ul>
+<li>[ ] <strong>Step 3: Implement <code>SampleBinary</code>, <code>binaries_from_targets</code> and <code>sample_binaries</code></strong></li>
+</ul>
+<p><code>sample_binaries</code> calls <code>output_diff.units</code>, keeps the <code>ground_truth</code> entries of the chosen units, reads each <code>targets.json</code> through <code>freshbench_corpus.fetch</code>, builds the binaries against the set of <code>stripped</code> manifest paths, and fetches those stripped entries with <code>fetch_all</code>. The module docstring states the purpose: ADR 0021 roadmap item 5, emulator only, report-only.</p>
+<ul>
+<li>[ ] <strong>Step 4: Run the tests and see them pass</strong></li>
+</ul>
+<p>Run: <code>cd scripts/ci &amp;&amp; python3 -m unittest test_verify_coverage -v</code>
+Expected: PASS (3 tests).</p>
+<ul>
+<li>[ ] <strong>Step 5: Commit</strong></li>
+</ul>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>git<span class="w"> </span>add<span class="w"> </span>scripts/ci/verify_coverage.py<span class="w"> </span>scripts/ci/test_verify_coverage.py
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>git<span class="w"> </span>commit<span class="w"> </span>-m<span class="w"> </span><span class="s2">"feat(ci): select the FreshBench sample's binaries for verify coverage"</span><span class="w"> </span>--<span class="w"> </span>scripts/ci/verify_coverage.py<span class="w"> </span>scripts/ci/test_verify_coverage.py
+</span></code></pre></div>
+<hr />
+<h3 id="task-2-run-verify-on-one-binary-in-the-gates-result-layout">Task 2: Run <code>verify</code> on one binary in the gate's result layout<a class="headerlink" href="#task-2-run-verify-on-one-binary-in-the-gates-result-layout" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Modify: <code>scripts/ci/verify_coverage.py</code>
+- Test: <code>scripts/ci/test_verify_coverage.py</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: <code>SampleBinary</code> (Task 1); <code>freshbench_corpus.telemetry_free_env() -&gt; dict[str, str]</code>; <code>verify_gate.load_results(out: Path)</code>.
+- Produces: <code>run_binary(cli: Path, sample: SampleBinary, root: Path, out: Path, *, tier: str, runs: int | None, seed: int | None, timeout: int, resource_root: Path | None) -&gt; dict</code>. It writes, under <code>out</code>:
+  - <code>&lt;slug&gt;.addresses.txt</code>: one <code>0x%x</code> per line;
+  - <code>&lt;slug&gt;.verify.jsonl</code> (stdout) and <code>&lt;slug&gt;.stderr</code>;
+  - <code>&lt;slug&gt;.meta.json</code> with the keys <code>binary</code> (= <code>sample.path</code>), <code>arch</code>, <code>compiler</code>, <code>config</code>, <code>tier</code>, <code>runs</code>, <code>seed</code>, <code>requested</code> (list of <code>0x%x</code> strings), <code>exit_code</code> (<code>int</code>, or <code>None</code> on a timeout), <code>timed_out</code> (bool) and <code>seconds</code>. The function returns that dict.
+- The command is <code>[cli] (+ --resource-root R) verify &lt;root/m1/path&gt; --addresses-file &lt;file&gt; --tier &lt;tier&gt; --json (+ --runs N) (+ --seed S)</code>, run with <code>env=telemetry_free_env()</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong></li>
+</ul>
+<p>Test helper: <code>fake_cli(dir: Path, body: str) -&gt; Path</code> writes an executable <code>#!/usr/bin/env python3</code> script. The default body records <code>sys.argv</code> and the environment to <code>argv.json</code>, then prints one record per address in <code>--addresses-file</code>: <code>{"address": &lt;addr&gt;, "name": "", "concrete": {"category": "equivalent", "reason": ""}}</code>. <code>sleeping_cli</code> is <code>fake_cli</code> with the body <code>time.sleep(5)</code>. <code>is_sublist(needle, haystack) -&gt; bool</code> says whether <code>needle</code> occurs contiguously in <code>haystack</code>. <code>sample</code> is a <code>SampleBinary</code> with the path <code>stripped/gcc-O2/p/b</code> and the addresses <code>(0x1000, 0x2001)</code>; a placeholder file exists at <code>root / "m1" / sample.path</code>.</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">RunTests</span><span class="p">(</span><span class="n">unittest</span><span class="o">.</span><span class="n">TestCase</span><span class="p">):</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">test_writes_the_gate_layout_and_passes_flags</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>        <span class="n">meta</span> <span class="o">=</span> <span class="n">vc</span><span class="o">.</span><span class="n">run_binary</span><span class="p">(</span><span class="n">cli</span><span class="p">,</span> <span class="n">sample</span><span class="p">,</span> <span class="n">root</span><span class="p">,</span> <span class="n">out</span><span class="p">,</span> <span class="n">tier</span><span class="o">=</span><span class="s2">"ground-truth"</span><span class="p">,</span> <span class="n">runs</span><span class="o">=</span><span class="mi">64</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="mi">7</span><span class="p">,</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>                             <span class="n">timeout</span><span class="o">=</span><span class="mi">30</span><span class="p">,</span> <span class="n">resource_root</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">meta</span><span class="p">[</span><span class="s2">"requested"</span><span class="p">],</span> <span class="p">[</span><span class="s2">"0x1000"</span><span class="p">,</span> <span class="s2">"0x2001"</span><span class="p">])</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">((</span><span class="n">meta</span><span class="p">[</span><span class="s2">"exit_code"</span><span class="p">],</span> <span class="n">meta</span><span class="p">[</span><span class="s2">"timed_out"</span><span class="p">]),</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="kc">False</span><span class="p">))</span>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>        <span class="n">argv</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">((</span><span class="n">tmp</span> <span class="o">/</span> <span class="s2">"argv.json"</span><span class="p">)</span><span class="o">.</span><span class="n">read_text</span><span class="p">())[</span><span class="s2">"argv"</span><span class="p">]</span>
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>        <span class="k">for</span> <span class="n">flag</span> <span class="ow">in</span> <span class="p">([</span><span class="s2">"--tier"</span><span class="p">,</span> <span class="s2">"ground-truth"</span><span class="p">],</span> <span class="p">[</span><span class="s2">"--runs"</span><span class="p">,</span> <span class="s2">"64"</span><span class="p">],</span> <span class="p">[</span><span class="s2">"--seed"</span><span class="p">,</span> <span class="s2">"7"</span><span class="p">],</span> <span class="p">[</span><span class="s2">"--json"</span><span class="p">]):</span>
+</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>            <span class="bp">self</span><span class="o">.</span><span class="n">assertTrue</span><span class="p">(</span><span class="n">is_sublist</span><span class="p">(</span><span class="n">flag</span><span class="p">,</span> <span class="n">argv</span><span class="p">),</span> <span class="n">flag</span><span class="p">)</span>
+</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a>        <span class="n">results</span><span class="p">,</span> <span class="n">problems</span> <span class="o">=</span> <span class="n">verify_gate</span><span class="o">.</span><span class="n">load_results</span><span class="p">(</span><span class="n">out</span><span class="p">)</span>
+</span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">results</span><span class="p">),</span> <span class="mi">2</span><span class="p">)</span>
+</span><span id="__span-2-12"><a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="nb">dict</span><span class="p">(</span><span class="n">problems</span><span class="p">),</span> <span class="p">{})</span>
+</span><span id="__span-2-13"><a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a>
+</span><span id="__span-2-14"><a id="__codelineno-2-14" name="__codelineno-2-14" href="#__codelineno-2-14"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">test_timeout_is_recorded_not_raised</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-2-15"><a id="__codelineno-2-15" name="__codelineno-2-15" href="#__codelineno-2-15"></a>        <span class="n">meta</span> <span class="o">=</span> <span class="n">vc</span><span class="o">.</span><span class="n">run_binary</span><span class="p">(</span><span class="n">sleeping_cli</span><span class="p">,</span> <span class="n">sample</span><span class="p">,</span> <span class="n">root</span><span class="p">,</span> <span class="n">out</span><span class="p">,</span> <span class="n">tier</span><span class="o">=</span><span class="s2">"all"</span><span class="p">,</span> <span class="n">runs</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+</span><span id="__span-2-16"><a id="__codelineno-2-16" name="__codelineno-2-16" href="#__codelineno-2-16"></a>                             <span class="n">timeout</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">resource_root</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+</span><span id="__span-2-17"><a id="__codelineno-2-17" name="__codelineno-2-17" href="#__codelineno-2-17"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">((</span><span class="n">meta</span><span class="p">[</span><span class="s2">"exit_code"</span><span class="p">],</span> <span class="n">meta</span><span class="p">[</span><span class="s2">"timed_out"</span><span class="p">]),</span> <span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="kc">True</span><span class="p">))</span>
+</span><span id="__span-2-18"><a id="__codelineno-2-18" name="__codelineno-2-18" href="#__codelineno-2-18"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertTrue</span><span class="p">((</span><span class="n">out</span> <span class="o">/</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">sample</span><span class="o">.</span><span class="n">slug</span><span class="si">}</span><span class="s2">.meta.json"</span><span class="p">)</span><span class="o">.</span><span class="n">is_file</span><span class="p">())</span>
+</span><span id="__span-2-19"><a id="__codelineno-2-19" name="__codelineno-2-19" href="#__codelineno-2-19"></a>
+</span><span id="__span-2-20"><a id="__codelineno-2-20" name="__codelineno-2-20" href="#__codelineno-2-20"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">test_telemetry_is_off</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-2-21"><a id="__codelineno-2-21" name="__codelineno-2-21" href="#__codelineno-2-21"></a>        <span class="k">with</span> <span class="n">mock</span><span class="o">.</span><span class="n">patch</span><span class="o">.</span><span class="n">dict</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">,</span> <span class="p">{</span><span class="s2">"SENTRY_DSN"</span><span class="p">:</span> <span class="s2">"https://x@sentry.invalid/1"</span><span class="p">}):</span>
+</span><span id="__span-2-22"><a id="__codelineno-2-22" name="__codelineno-2-22" href="#__codelineno-2-22"></a>            <span class="n">vc</span><span class="o">.</span><span class="n">run_binary</span><span class="p">(</span><span class="n">cli</span><span class="p">,</span> <span class="n">sample</span><span class="p">,</span> <span class="n">root</span><span class="p">,</span> <span class="n">out</span><span class="p">,</span> <span class="n">tier</span><span class="o">=</span><span class="s2">"all"</span><span class="p">,</span> <span class="n">runs</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+</span><span id="__span-2-23"><a id="__codelineno-2-23" name="__codelineno-2-23" href="#__codelineno-2-23"></a>                          <span class="n">timeout</span><span class="o">=</span><span class="mi">30</span><span class="p">,</span> <span class="n">resource_root</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+</span><span id="__span-2-24"><a id="__codelineno-2-24" name="__codelineno-2-24" href="#__codelineno-2-24"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertNotIn</span><span class="p">(</span><span class="s2">"SENTRY_DSN"</span><span class="p">,</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">((</span><span class="n">tmp</span> <span class="o">/</span> <span class="s2">"argv.json"</span><span class="p">)</span><span class="o">.</span><span class="n">read_text</span><span class="p">())[</span><span class="s2">"env"</span><span class="p">])</span>
+</span></code></pre></div>
+<ul>
+<li>[ ] <strong>Step 2: Run them and watch them fail</strong></li>
+</ul>
+<p>Run: <code>cd scripts/ci &amp;&amp; python3 -m unittest test_verify_coverage.RunTests -v</code>
+Expected: FAIL with <code>AttributeError: ... 'run_binary'</code>.</p>
+<ul>
+<li>[ ] <strong>Step 3: Implement <code>run_binary</code></strong></li>
+</ul>
+<p>Catch <code>subprocess.TimeoutExpired</code>: write the meta with <code>exit_code=None, timed_out=True</code> and keep whatever stdout reached the file.</p>
+<ul>
+<li>[ ] <strong>Step 4: Run the tests and see them pass</strong></li>
+</ul>
+<p>Run: <code>cd scripts/ci &amp;&amp; python3 -m unittest test_verify_coverage -v</code>
+Expected: PASS (6 tests).</p>
+<ul>
+<li>[ ] <strong>Step 5: Commit</strong></li>
+</ul>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>git<span class="w"> </span>commit<span class="w"> </span>-m<span class="w"> </span><span class="s2">"feat(ci): run verify per sample binary in the verify-gate layout"</span><span class="w"> </span>--<span class="w"> </span>scripts/ci/verify_coverage.py<span class="w"> </span>scripts/ci/test_verify_coverage.py
+</span></code></pre></div>
+<hr />
+<h3 id="task-3-turn-a-result-directory-into-coverage-numbers">Task 3: Turn a result directory into coverage numbers<a class="headerlink" href="#task-3-turn-a-result-directory-into-coverage-numbers" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Modify: <code>scripts/ci/verify_coverage.py</code>
+- Test: <code>scripts/ci/test_verify_coverage.py</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: the files Task 2 writes, and <code>verify_gate.TIERS</code> (<code>("concrete", "ground_truth", "symbolic")</code>).
+- Produces:
+  - <code>reason_key(reason: str) -&gt; str</code>: the same rule as <code>verify_reason_key</code> in <code>crates/fission-cli/src/cli/oneshot/mod.rs</code>. Each single-quoted span becomes <code>'_'</code>. A digit, together with the hex digits and <code>x</code> after it, becomes <code>N</code>. The key stops growing at 160 characters.
+  - <code>@dataclass(frozen=True) class TierResult: category: str; reason: str; checked: int | None; planned: int | None</code>. <code>checked</code>/<code>planned</code> come from <code>ground_truth.denominators.{checked_runs, planned_runs}</code>. They are <code>None</code> when absent, and always <code>None</code> for the other tiers.
+  - <code>@dataclass(frozen=True) class Row: binary: str; address: int; arch: str; compiler: str; config: str; tiers: dict[str, TierResult]</code>.
+  - <code>selected_tiers(tier_arg: str) -&gt; tuple[str, ...]</code>: <code>"all"</code> gives all three tiers; <code>"ground-truth"</code> gives <code>("ground_truth",)</code>; and so on.
+  - <code>load_rows(out: Path) -&gt; tuple[list[Row], dict[str, list[str]]]</code>: one <code>Row</code> per requested address of every <code>*.meta.json</code>, sorted by <code>(binary, address)</code>, plus the problems keyed by binary.
+  - <code>strongest(row: Row) -&gt; str</code>, one of <code>STRONGEST = ("diverged", "proved", "sampled", "sampled_thin", "concrete_only", "refused")</code>.
+  - <code>summarize(rows: list[Row], problems: dict[str, list[str]], run: dict) -&gt; dict</code> and <code>render(summary: dict) -&gt; str</code> (Markdown).</p>
+<p>Matching rules for <code>load_rows</code>:
+- On <code>armv7</code>, compare addresses with bit 0 cleared on both sides. Everywhere else, compare them exactly.
+- A requested address with no record gets <code>absent</code> in every selected tier.
+- A record with only <code>decompile</code> gets <code>error</code> in every selected tier, with the decompile reason.
+- A selected tier missing from a record that did decompile gets <code>absent</code>, plus a problem.
+- A record for an address nobody requested is dropped, plus a problem.
+- A meta with <code>exit_code != 0</code> or <code>timed_out</code> adds a problem. Its rows still count.</p>
+<p><code>summarize</code> keys, which the tests and Task 5 rely on:
+- <code>rows</code>, <code>binaries</code>;
+- <code>tiers.&lt;tier&gt;.&lt;category&gt;</code> and <code>tiers.&lt;tier&gt;.decided</code> (= <code>equivalent</code> + <code>diverged</code>);
+- <code>strongest.&lt;verdict&gt;</code>;
+- <code>ground_truth_runs.{equivalent, full, thin}</code>;
+- <code>splits.{arch,compiler,config}.&lt;value&gt;.{rows, strongest, decided}</code>;
+- <code>reasons.&lt;tier&gt;</code>: the top 15 <code>[key, count]</code> pairs of non-<code>equivalent</code> results, by count descending, then key;
+- <code>problems</code>;
+- <code>run</code> (the <code>run.json</code> contents).</p>
+<p><code>render</code> prints each count as <code>n / rows (p%)</code>, with <code>p</code> to one decimal place.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong></li>
+</ul>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">ReportTests</span><span class="p">(</span><span class="n">unittest</span><span class="o">.</span><span class="n">TestCase</span><span class="p">):</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">test_reason_key_matches_the_cli_rule</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">vc</span><span class="o">.</span><span class="n">reason_key</span><span class="p">(</span><span class="s2">"budget of 1000000 steps at 0x1139"</span><span class="p">),</span> <span class="s2">"budget of N steps at N"</span><span class="p">)</span>
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">vc</span><span class="o">.</span><span class="n">reason_key</span><span class="p">(</span><span class="s2">"op 'INT_SDIV' is not modeled"</span><span class="p">),</span> <span class="s2">"op '_' is not modeled"</span><span class="p">)</span>
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">vc</span><span class="o">.</span><span class="n">reason_key</span><span class="p">(</span><span class="s2">"a"</span> <span class="o">*</span> <span class="mi">400</span><span class="p">)),</span> <span class="mi">160</span><span class="p">)</span>
+</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>
+</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">test_strongest_order</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-4-8"><a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>        <span class="n">eq</span><span class="p">,</span> <span class="n">dv</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"equivalent"</span><span class="p">,</span> <span class="s2">"diverged"</span><span class="p">)</span>
+</span><span id="__span-4-9"><a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">vc</span><span class="o">.</span><span class="n">strongest</span><span class="p">(</span><span class="n">row</span><span class="p">(</span><span class="n">symbolic</span><span class="o">=</span><span class="n">eq</span><span class="p">,</span> <span class="n">concrete</span><span class="o">=</span><span class="n">dv</span><span class="p">)),</span> <span class="s2">"diverged"</span><span class="p">)</span>
+</span><span id="__span-4-10"><a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">vc</span><span class="o">.</span><span class="n">strongest</span><span class="p">(</span><span class="n">row</span><span class="p">(</span><span class="n">symbolic</span><span class="o">=</span><span class="n">eq</span><span class="p">)),</span> <span class="s2">"proved"</span><span class="p">)</span>
+</span><span id="__span-4-11"><a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">vc</span><span class="o">.</span><span class="n">strongest</span><span class="p">(</span><span class="n">row</span><span class="p">(</span><span class="n">ground_truth</span><span class="o">=</span><span class="p">(</span><span class="n">eq</span><span class="p">,</span> <span class="mi">256</span><span class="p">,</span> <span class="mi">256</span><span class="p">))),</span> <span class="s2">"sampled"</span><span class="p">)</span>
+</span><span id="__span-4-12"><a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">vc</span><span class="o">.</span><span class="n">strongest</span><span class="p">(</span><span class="n">row</span><span class="p">(</span><span class="n">ground_truth</span><span class="o">=</span><span class="p">(</span><span class="n">eq</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">256</span><span class="p">))),</span> <span class="s2">"sampled_thin"</span><span class="p">)</span>
+</span><span id="__span-4-13"><a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">vc</span><span class="o">.</span><span class="n">strongest</span><span class="p">(</span><span class="n">row</span><span class="p">(</span><span class="n">ground_truth</span><span class="o">=</span><span class="p">(</span><span class="n">eq</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">))),</span> <span class="s2">"sampled_thin"</span><span class="p">)</span>
+</span><span id="__span-4-14"><a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">vc</span><span class="o">.</span><span class="n">strongest</span><span class="p">(</span><span class="n">row</span><span class="p">(</span><span class="n">concrete</span><span class="o">=</span><span class="n">eq</span><span class="p">,</span> <span class="n">symbolic</span><span class="o">=</span><span class="s2">"unsupported"</span><span class="p">)),</span> <span class="s2">"concrete_only"</span><span class="p">)</span>
+</span><span id="__span-4-15"><a id="__codelineno-4-15" name="__codelineno-4-15" href="#__codelineno-4-15"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">vc</span><span class="o">.</span><span class="n">strongest</span><span class="p">(</span><span class="n">row</span><span class="p">(</span><span class="n">concrete</span><span class="o">=</span><span class="s2">"inconclusive"</span><span class="p">)),</span> <span class="s2">"refused"</span><span class="p">)</span>
+</span><span id="__span-4-16"><a id="__codelineno-4-16" name="__codelineno-4-16" href="#__codelineno-4-16"></a>
+</span><span id="__span-4-17"><a id="__codelineno-4-17" name="__codelineno-4-17" href="#__codelineno-4-17"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">test_crashed_and_partial_binaries_count_as_absent</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-4-18"><a id="__codelineno-4-18" name="__codelineno-4-18" href="#__codelineno-4-18"></a>        <span class="c1"># a: requested 0x10, 0x20, one record (0x10); b: timed out, requested 0x30, no records</span>
+</span><span id="__span-4-19"><a id="__codelineno-4-19" name="__codelineno-4-19" href="#__codelineno-4-19"></a>        <span class="n">rows</span><span class="p">,</span> <span class="n">problems</span> <span class="o">=</span> <span class="n">vc</span><span class="o">.</span><span class="n">load_rows</span><span class="p">(</span><span class="n">out</span><span class="p">)</span>
+</span><span id="__span-4-20"><a id="__codelineno-4-20" name="__codelineno-4-20" href="#__codelineno-4-20"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">rows</span><span class="p">),</span> <span class="mi">3</span><span class="p">)</span>
+</span><span id="__span-4-21"><a id="__codelineno-4-21" name="__codelineno-4-21" href="#__codelineno-4-21"></a>        <span class="n">absent</span> <span class="o">=</span> <span class="p">[(</span><span class="n">r</span><span class="o">.</span><span class="n">binary</span><span class="p">,</span> <span class="n">r</span><span class="o">.</span><span class="n">address</span><span class="p">)</span> <span class="k">for</span> <span class="n">r</span> <span class="ow">in</span> <span class="n">rows</span> <span class="k">if</span> <span class="n">r</span><span class="o">.</span><span class="n">tiers</span><span class="p">[</span><span class="s2">"concrete"</span><span class="p">]</span><span class="o">.</span><span class="n">category</span> <span class="o">==</span> <span class="s2">"absent"</span><span class="p">]</span>
+</span><span id="__span-4-22"><a id="__codelineno-4-22" name="__codelineno-4-22" href="#__codelineno-4-22"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">absent</span><span class="p">,</span> <span class="p">[(</span><span class="s2">"a"</span><span class="p">,</span> <span class="mh">0x20</span><span class="p">),</span> <span class="p">(</span><span class="s2">"b"</span><span class="p">,</span> <span class="mh">0x30</span><span class="p">)])</span>
+</span><span id="__span-4-23"><a id="__codelineno-4-23" name="__codelineno-4-23" href="#__codelineno-4-23"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertIn</span><span class="p">(</span><span class="s2">"b"</span><span class="p">,</span> <span class="n">problems</span><span class="p">)</span>
+</span><span id="__span-4-24"><a id="__codelineno-4-24" name="__codelineno-4-24" href="#__codelineno-4-24"></a>
+</span><span id="__span-4-25"><a id="__codelineno-4-25" name="__codelineno-4-25" href="#__codelineno-4-25"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">test_thumb_record_matches_its_request</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-4-26"><a id="__codelineno-4-26" name="__codelineno-4-26" href="#__codelineno-4-26"></a>        <span class="c1"># armv7 meta requests "0x2001"; the record prints "0x2000"</span>
+</span><span id="__span-4-27"><a id="__codelineno-4-27" name="__codelineno-4-27" href="#__codelineno-4-27"></a>        <span class="n">rows</span><span class="p">,</span> <span class="n">problems</span> <span class="o">=</span> <span class="n">vc</span><span class="o">.</span><span class="n">load_rows</span><span class="p">(</span><span class="n">out</span><span class="p">)</span>
+</span><span id="__span-4-28"><a id="__codelineno-4-28" name="__codelineno-4-28" href="#__codelineno-4-28"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">rows</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">tiers</span><span class="p">[</span><span class="s2">"concrete"</span><span class="p">]</span><span class="o">.</span><span class="n">category</span><span class="p">,</span> <span class="s2">"equivalent"</span><span class="p">)</span>
+</span><span id="__span-4-29"><a id="__codelineno-4-29" name="__codelineno-4-29" href="#__codelineno-4-29"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="nb">dict</span><span class="p">(</span><span class="n">problems</span><span class="p">),</span> <span class="p">{})</span>
+</span><span id="__span-4-30"><a id="__codelineno-4-30" name="__codelineno-4-30" href="#__codelineno-4-30"></a>
+</span><span id="__span-4-31"><a id="__codelineno-4-31" name="__codelineno-4-31" href="#__codelineno-4-31"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">test_decompile_error_marks_every_tier</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-4-32"><a id="__codelineno-4-32" name="__codelineno-4-32" href="#__codelineno-4-32"></a>        <span class="n">rows</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">vc</span><span class="o">.</span><span class="n">load_rows</span><span class="p">(</span><span class="n">out</span><span class="p">)</span>  <span class="c1"># record {"address": "0x10", "decompile": {"category": "error", "reason": "x"}}</span>
+</span><span id="__span-4-33"><a id="__codelineno-4-33" name="__codelineno-4-33" href="#__codelineno-4-33"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">({</span><span class="n">t</span><span class="o">.</span><span class="n">category</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">rows</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">tiers</span><span class="o">.</span><span class="n">values</span><span class="p">()},</span> <span class="p">{</span><span class="s2">"error"</span><span class="p">})</span>
+</span><span id="__span-4-34"><a id="__codelineno-4-34" name="__codelineno-4-34" href="#__codelineno-4-34"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">vc</span><span class="o">.</span><span class="n">strongest</span><span class="p">(</span><span class="n">rows</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span> <span class="s2">"refused"</span><span class="p">)</span>
+</span><span id="__span-4-35"><a id="__codelineno-4-35" name="__codelineno-4-35" href="#__codelineno-4-35"></a>
+</span><span id="__span-4-36"><a id="__codelineno-4-36" name="__codelineno-4-36" href="#__codelineno-4-36"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">test_unrequested_record_is_dropped_and_reported</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-4-37"><a id="__codelineno-4-37" name="__codelineno-4-37" href="#__codelineno-4-37"></a>        <span class="n">rows</span><span class="p">,</span> <span class="n">problems</span> <span class="o">=</span> <span class="n">vc</span><span class="o">.</span><span class="n">load_rows</span><span class="p">(</span><span class="n">out</span><span class="p">)</span>  <span class="c1"># requested 0x10; records 0x10 and 0x99</span>
+</span><span id="__span-4-38"><a id="__codelineno-4-38" name="__codelineno-4-38" href="#__codelineno-4-38"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">([</span><span class="n">r</span><span class="o">.</span><span class="n">address</span> <span class="k">for</span> <span class="n">r</span> <span class="ow">in</span> <span class="n">rows</span><span class="p">],</span> <span class="p">[</span><span class="mh">0x10</span><span class="p">])</span>
+</span><span id="__span-4-39"><a id="__codelineno-4-39" name="__codelineno-4-39" href="#__codelineno-4-39"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertTrue</span><span class="p">(</span><span class="nb">any</span><span class="p">(</span><span class="s2">"0x99"</span> <span class="ow">in</span> <span class="n">p</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">problems</span><span class="p">[</span><span class="s2">"a"</span><span class="p">]))</span>
+</span><span id="__span-4-40"><a id="__codelineno-4-40" name="__codelineno-4-40" href="#__codelineno-4-40"></a>
+</span><span id="__span-4-41"><a id="__codelineno-4-41" name="__codelineno-4-41" href="#__codelineno-4-41"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">test_summary_has_denominators_and_ignores_order</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-4-42"><a id="__codelineno-4-42" name="__codelineno-4-42" href="#__codelineno-4-42"></a>        <span class="n">summary</span> <span class="o">=</span> <span class="n">vc</span><span class="o">.</span><span class="n">summarize</span><span class="p">(</span><span class="n">rows</span><span class="p">,</span> <span class="p">{},</span> <span class="p">{</span><span class="s2">"commit"</span><span class="p">:</span> <span class="s2">"c"</span><span class="p">})</span>
+</span><span id="__span-4-43"><a id="__codelineno-4-43" name="__codelineno-4-43" href="#__codelineno-4-43"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">((</span><span class="n">summary</span><span class="p">[</span><span class="s2">"rows"</span><span class="p">],</span> <span class="n">summary</span><span class="p">[</span><span class="s2">"tiers"</span><span class="p">][</span><span class="s2">"symbolic"</span><span class="p">][</span><span class="s2">"decided"</span><span class="p">]),</span> <span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mi">1</span><span class="p">))</span>
+</span><span id="__span-4-44"><a id="__codelineno-4-44" name="__codelineno-4-44" href="#__codelineno-4-44"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">(</span><span class="n">summary</span><span class="p">,</span> <span class="n">sort_keys</span><span class="o">=</span><span class="kc">True</span><span class="p">),</span>
+</span><span id="__span-4-45"><a id="__codelineno-4-45" name="__codelineno-4-45" href="#__codelineno-4-45"></a>                         <span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">(</span><span class="n">vc</span><span class="o">.</span><span class="n">summarize</span><span class="p">(</span><span class="nb">list</span><span class="p">(</span><span class="nb">reversed</span><span class="p">(</span><span class="n">rows</span><span class="p">)),</span> <span class="p">{},</span> <span class="p">{</span><span class="s2">"commit"</span><span class="p">:</span> <span class="s2">"c"</span><span class="p">}),</span> <span class="n">sort_keys</span><span class="o">=</span><span class="kc">True</span><span class="p">))</span>
+</span><span id="__span-4-46"><a id="__codelineno-4-46" name="__codelineno-4-46" href="#__codelineno-4-46"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertIn</span><span class="p">(</span><span class="s2">"1 / 3 (33.3%)"</span><span class="p">,</span> <span class="n">vc</span><span class="o">.</span><span class="n">render</span><span class="p">(</span><span class="n">summary</span><span class="p">))</span>
+</span></code></pre></div>
+<p><code>row(**tiers)</code> is a test helper that builds a <code>Row</code> whose unnamed tiers are <code>unsupported</code>. A tuple gives <code>(category, checked, planned)</code>.</p>
+<ul>
+<li>[ ] <strong>Step 2: Run them and watch them fail</strong></li>
+</ul>
+<p>Run: <code>cd scripts/ci &amp;&amp; python3 -m unittest test_verify_coverage.ReportTests -v</code>
+Expected: FAIL with <code>AttributeError</code> for <code>reason_key</code> and the rest.</p>
+<ul>
+<li>
+<p>[ ] <strong>Step 3: Implement <code>reason_key</code>, <code>TierResult</code>, <code>Row</code>, <code>selected_tiers</code>, <code>load_rows</code>, <code>strongest</code>, <code>summarize</code>, <code>render</code></strong></p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Run every test and see it pass</strong></p>
+</li>
+</ul>
+<p>Run: <code>cd scripts/ci &amp;&amp; python3 -m unittest test_verify_coverage -v</code>
+Expected: PASS (13 tests).</p>
+<ul>
+<li>[ ] <strong>Step 5: Break the Thumb rule on purpose</strong></li>
+</ul>
+<p>Temporarily compare armv7 addresses exactly. <code>test_thumb_record_matches_its_request</code> must fail. Restore the rule.</p>
+<ul>
+<li>[ ] <strong>Step 6: Commit</strong></li>
+</ul>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>git<span class="w"> </span>commit<span class="w"> </span>-m<span class="w"> </span><span class="s2">"feat(ci): verify coverage report with strongest verdict per function"</span><span class="w"> </span>--<span class="w"> </span>scripts/ci/verify_coverage.py<span class="w"> </span>scripts/ci/test_verify_coverage.py
+</span></code></pre></div>
+<hr />
+<h3 id="task-4-command-line-and-documentation">Task 4: Command line and documentation<a class="headerlink" href="#task-4-command-line-and-documentation" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Modify: <code>scripts/ci/verify_coverage.py</code>, <code>scripts/ci/freshbench_corpus.py</code> (docstring), <code>docs/QUALITY_METRICS.md</code>
+- Test: <code>scripts/ci/test_verify_coverage.py</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: everything above, plus <code>output_diff.BUDGET</code>, <code>freshbench_corpus.{manifest, digest, REVISION, FRESHBENCH_COMMIT}</code>.
+- Produces: <code>main(argv: list[str] | None = None) -&gt; int</code> with two subcommands.
+  - <code>run --cli PATH --root DIR --out DIR [--budget 3000] [--tier all|concrete|ground-truth|symbolic] [--runs N] [--seed N] [--jobs 2] [--timeout 1800] [--resource-root DIR]</code>. It writes <code>out/run.json</code> with the keys <code>cli_sha256</code>, <code>commit</code>, <code>dirty</code>, <code>corpus_revision</code>, <code>freshbench_commit</code>, <code>budget</code>, <code>tier</code>, <code>runs</code>, <code>seed</code>, <code>timeout</code> and <code>units</code> (sorted <code>build/project</code>). It then runs <code>run_binary</code> over the sample, <code>--jobs</code> binaries at a time. It returns 1 if any binary exited non-zero or timed out, else 0.
+  - <code>report --out DIR [--json]</code> prints <code>render(summary)</code>, or <code>json.dumps(summary, indent=2, sort_keys=True)</code>. It returns 0. A missing <code>run.json</code> is a problem in the report, not a crash.
+  - <code>OSError</code>/<code>ValueError</code> print <code>::error::&lt;message&gt;</code> and return 2, as <code>verify_gate.main</code> does.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong></li>
+</ul>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">MainTests</span><span class="p">(</span><span class="n">unittest</span><span class="o">.</span><span class="n">TestCase</span><span class="p">):</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">test_report_prints_tables</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>        <span class="c1"># out: run.json, and one meta requesting 0x10 and 0x20 with a record for each</span>
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>        <span class="k">with</span> <span class="n">mock</span><span class="o">.</span><span class="n">patch</span><span class="p">(</span><span class="s2">"sys.stdout"</span><span class="p">,</span> <span class="n">new_callable</span><span class="o">=</span><span class="n">io</span><span class="o">.</span><span class="n">StringIO</span><span class="p">)</span> <span class="k">as</span> <span class="n">stdout</span><span class="p">:</span>
+</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a>            <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">vc</span><span class="o">.</span><span class="n">main</span><span class="p">([</span><span class="s2">"report"</span><span class="p">,</span> <span class="s2">"--out"</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">out</span><span class="p">)]),</span> <span class="mi">0</span><span class="p">)</span>
+</span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertIn</span><span class="p">(</span><span class="s2">"| tier |"</span><span class="p">,</span> <span class="n">stdout</span><span class="o">.</span><span class="n">getvalue</span><span class="p">())</span>
+</span><span id="__span-6-7"><a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a>
+</span><span id="__span-6-8"><a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">test_report_json_is_the_summary</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-6-9"><a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a>        <span class="k">with</span> <span class="n">mock</span><span class="o">.</span><span class="n">patch</span><span class="p">(</span><span class="s2">"sys.stdout"</span><span class="p">,</span> <span class="n">new_callable</span><span class="o">=</span><span class="n">io</span><span class="o">.</span><span class="n">StringIO</span><span class="p">)</span> <span class="k">as</span> <span class="n">stdout</span><span class="p">:</span>
+</span><span id="__span-6-10"><a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a>            <span class="n">vc</span><span class="o">.</span><span class="n">main</span><span class="p">([</span><span class="s2">"report"</span><span class="p">,</span> <span class="s2">"--out"</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">out</span><span class="p">),</span> <span class="s2">"--json"</span><span class="p">])</span>
+</span><span id="__span-6-11"><a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="n">stdout</span><span class="o">.</span><span class="n">getvalue</span><span class="p">())[</span><span class="s2">"rows"</span><span class="p">],</span> <span class="mi">2</span><span class="p">)</span>
+</span><span id="__span-6-12"><a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a>
+</span><span id="__span-6-13"><a id="__codelineno-6-13" name="__codelineno-6-13" href="#__codelineno-6-13"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">test_missing_out_is_a_usage_error</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-6-14"><a id="__codelineno-6-14" name="__codelineno-6-14" href="#__codelineno-6-14"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">vc</span><span class="o">.</span><span class="n">main</span><span class="p">([</span><span class="s2">"report"</span><span class="p">,</span> <span class="s2">"--out"</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">tmp</span> <span class="o">/</span> <span class="s2">"nope"</span><span class="p">)]),</span> <span class="mi">2</span><span class="p">)</span>
+</span></code></pre></div>
+<ul>
+<li>[ ] <strong>Step 2: Run them and watch them fail</strong></li>
+</ul>
+<p>Run: <code>cd scripts/ci &amp;&amp; python3 -m unittest test_verify_coverage.MainTests -v</code>
+Expected: FAIL with <code>AttributeError: ... 'main'</code>.</p>
+<ul>
+<li>
+<p>[ ] <strong>Step 3: Implement <code>main</code> and <code>cmd_run</code></strong>, with an <code>if __name__ == "__main__": sys.exit(main())</code> guard. <code>report</code> raises <code>FileNotFoundError</code> for an <code>--out</code> that does not exist.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Documentation</strong></p>
+</li>
+<li>
+<p><code>freshbench_corpus.py</code>: replace "Corpus binaries are only decompiled (static); none is executed." with "Corpus binaries are never executed natively. <code>verify_coverage.py</code> runs sample functions in Fission's emulator (ADR 0021, roadmap item 5)."</p>
+</li>
+<li>
+<p><code>docs/QUALITY_METRICS.md</code>: add a "Verify coverage" section between "FreshBench sweep reports" and "Decompiler telemetry". It says what the report measures (decided share per tier, strongest verdict per function, ground-truth runs). It gives the two commands. It says that a <code>diverged</code> there is untriaged, and that a coverage gain is cited next to the verify-gate mutation kill rate. It says where the run goes (Azure VM or a GitHub runner, never the shared Mac). It links the baseline from Task 5.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Run the whole script suite</strong></p>
+</li>
+</ul>
+<p>Run: <code>python3 -m unittest discover -s scripts/ci -p 'test_*.py'</code>
+Expected: every test passes, the 16 new ones included.</p>
+<ul>
+<li>[ ] <strong>Step 6: Commit</strong></li>
+</ul>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>git<span class="w"> </span>commit<span class="w"> </span>-m<span class="w"> </span><span class="s2">"feat(ci): verify_coverage.py run/report commands and docs"</span><span class="w"> </span>--<span class="w"> </span>scripts/ci/verify_coverage.py<span class="w"> </span>scripts/ci/test_verify_coverage.py<span class="w"> </span>scripts/ci/freshbench_corpus.py<span class="w"> </span>docs/QUALITY_METRICS.md
+</span></code></pre></div>
+<hr />
+<h3 id="task-5-measure-the-cost-and-record-the-baseline">Task 5: Measure the cost and record the baseline<a class="headerlink" href="#task-5-measure-the-cost-and-record-the-baseline" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>docs/validation/&lt;YYYY-MM-DD&gt;-verify-sample-coverage.md</code>, <code>docs/validation/&lt;YYYY-MM-DD&gt;-verify-sample-coverage.json</code>
+- Modify: <code>docs/QUALITY_METRICS.md</code> (the baseline link)</p>
+<p>Follow the <code>shared-machine</code> and <code>measure-honestly</code> skills.</p>
+<ul>
+<li>
+<p>[ ] <strong>Step 1: Build the CLI.</strong> Touch a source file first, because the shared target directory can reuse a stale build. Then run <code>cargo build --profile quick-release -p fission-cli</code>, then <code>target/quick-release/fission_cli verify --help</code>. Expected: the help text lists <code>--addresses-file</code>.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 2: Cost of one unit, locally, at load &lt; 30</strong></p>
+</li>
+</ul>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>python3<span class="w"> </span>scripts/ci/verify_coverage.py<span class="w"> </span>run<span class="w"> </span>--cli<span class="w"> </span>target/quick-release/fission_cli<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span>--root<span class="w"> </span><span class="s2">"</span><span class="nv">$SCRATCH</span><span class="s2">/fb"</span><span class="w"> </span>--out<span class="w"> </span><span class="s2">"</span><span class="nv">$SCRATCH</span><span class="s2">/cov-1unit"</span><span class="w"> </span>--budget<span class="w"> </span><span class="m">1</span><span class="w"> </span>--jobs<span class="w"> </span><span class="m">2</span>
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>python3<span class="w"> </span>scripts/ci/verify_coverage.py<span class="w"> </span>report<span class="w"> </span>--out<span class="w"> </span><span class="s2">"</span><span class="nv">$SCRATCH</span><span class="s2">/cov-1unit"</span>
+</span></code></pre></div>
+<p>Record the functions, the wall seconds (the <code>seconds</code> field in each meta) and the load average. Then project the full sample: seconds per function × 3,252 ÷ jobs. Label the projection ESTIMATED.</p>
+<ul>
+<li>[ ] <strong>Step 3: Full sample on the Azure VM</strong></li>
+</ul>
+<p>Run <code>fission-vm up linux</code>, <code>sync</code>, and <code>ssh</code>. On the VM, build <code>cargo build --release -p fission-cli</code>. Then run <code>run</code> with the default budget and <code>--jobs 4</code>. Then <code>report &gt; report.md</code> and <code>report --json &gt; report.json</code>. Copy both back. Run <code>fission-vm down linux</code> even if a step failed.</p>
+<ul>
+<li>[ ] <strong>Step 4: Write the baseline record</strong></li>
+</ul>
+<p>The <code>.json</code> is <code>report --json</code> unchanged. The <code>.md</code> states:
+- commit, CLI sha256, corpus revision, machine, <code>--jobs</code>, wall time;
+- the tier table, the strongest-verdict table and the ground-truth runs line, all MEASURED;
+- the top refusal reasons;
+- the problems section;
+- the projection from Step 2 next to the measured wall time;
+- a line saying that the <code>diverged</code> rows are untriaged and that the oracle has had false verdicts (#2041, #2091, #2107).</p>
+<p>Link it from <code>docs/QUALITY_METRICS.md</code>.</p>
+<ul>
+<li>[ ] <strong>Step 5: Commit</strong></li>
+</ul>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>git<span class="w"> </span>commit<span class="w"> </span>-m<span class="w"> </span><span class="s2">"docs(validation): verify coverage baseline on the FreshBench sample"</span><span class="w"> </span>--<span class="w"> </span>docs/validation/&lt;date&gt;-verify-sample-coverage.md<span class="w"> </span>docs/validation/&lt;date&gt;-verify-sample-coverage.json<span class="w"> </span>docs/QUALITY_METRICS.md
+</span></code></pre></div>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

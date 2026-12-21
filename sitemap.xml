@@ -833,6 +833,10 @@
          <lastmod>2026-12-21</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/superpowers/plans/2026-12-21-verify-sample-coverage/</loc>
+         <lastmod>2026-12-21</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-16-python-output-design/</loc>
          <lastmod>2026-12-21</lastmod>
     </url>
@@ -842,6 +846,10 @@
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-17-rust-resource-packers-design/</loc>
+         <lastmod>2026-12-21</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-21-verify-sample-coverage-design/</loc>
          <lastmod>2026-12-21</lastmod>
     </url>
     <url>

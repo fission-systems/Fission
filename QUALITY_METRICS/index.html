@@ -833,6 +833,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#verify-coverage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Verify coverage
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#decompiler-telemetry" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1894,6 +1905,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#verify-coverage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Verify coverage
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#decompiler-telemetry" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1945,6 +1967,42 @@ full M1 runs with the same corpus id and scorer for quality claims. The
 <a href="../BENCHMARK_FRESHBENCH/">benchmark guide</a> explains how to compare results and
 when a <code>--builds</code> / <code>--only</code> slice is useful. CI's scheduled sweeps are
 described in <a href="../CI_RELEASE_GATES/">CI and release gates</a>.</p>
+<h2 id="verify-coverage">Verify coverage<a class="headerlink" href="#verify-coverage" title="Permanent link">&para;</a></h2>
+<p>How much of what Fission prints <code>fission_cli verify</code> can decide at all, on the
+functions of the per-PR FreshBench sample (the units
+<code>scripts/ci/output_diff.py</code> chooses; ADR 0021, roadmap item 5):</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>python3<span class="w"> </span>scripts/ci/verify_coverage.py<span class="w"> </span>run<span class="w"> </span>--cli<span class="w"> </span>&lt;fission_cli&gt;<span class="w"> </span>--root<span class="w"> </span>&lt;corpus<span class="w"> </span>cache&gt;<span class="w"> </span>--out<span class="w"> </span>&lt;dir&gt;
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>python3<span class="w"> </span>scripts/ci/verify_coverage.py<span class="w"> </span>report<span class="w"> </span>--out<span class="w"> </span>&lt;dir&gt;<span class="w"> </span><span class="o">[</span>--json<span class="o">]</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>python3<span class="w"> </span>scripts/ci/verify_gate.py<span class="w"> </span>delta<span class="w"> </span>--base<span class="w"> </span>&lt;dir&gt;<span class="w"> </span>--head<span class="w"> </span>&lt;dir&gt;<span class="w">   </span><span class="c1"># two runs, per function</span>
+</span></code></pre></div>
+<ul>
+<li><strong>Per tier:</strong> each <code>verify</code> category, and the decided share
+  (<code>equivalent</code> + <code>diverged</code>) over every requested function. A function whose
+  binary crashed or timed out is <code>absent</code>, never dropped from the denominator.</li>
+<li><strong>Strongest verdict per function:</strong> <code>diverged</code> (any tier), <code>sampled</code>
+  (ground truth, every planned run checked), <code>sampled_thin</code> (fewer runs
+  checked), <code>prehir_hir_proved</code> (symbolic, assurance band <code>proven</code>),
+  <code>prehir_hir_conditional</code> (symbolic, any other band: assumptions, bounded
+  paths or traces), <code>concrete_only</code>, <code>refused</code>. Only the ground-truth tier
+  checks against the oracle (ADR 0021); the symbolic and concrete tiers
+  compare PreHIR with HIR and are blind to a bug both share, so a symbolic
+  proof ranks below a sampled ground truth. The report also gives the planned
+  runs per function and the fewest runs checked, because <code>sampled</code> is
+  relative to the planned count, and the symbolic <code>equivalent</code> count per
+  assurance band.</li>
+<li>What counts is the list of binaries and addresses <code>run</code> writes to
+  <code>run.json</code> before it starts: a binary that never finished is <code>absent</code>.
+  Each run uses a SLEIGH frontend cache of its own, so two CLI builds on one
+  machine never share frontends.</li>
+<li>Splits by architecture, compiler and optimization level, and the most
+  common reasons a tier did not say <code>equivalent</code>.</li>
+</ul>
+<p>A <code>diverged</code> there is untriaged until someone classifies it: the oracle has
+produced false verdicts before. A claim that coverage improved cites the
+verify-gate mutation kill rate (<code>verify --mutate</code>) next to it, because a
+weaker oracle also decides more. The ground-truth tier emulates the corpus
+functions; none runs natively. Run the whole sample on the Azure VM or a
+GitHub runner, not on the shared Mac.</p>
 <h2 id="decompiler-telemetry">Decompiler telemetry<a class="headerlink" href="#decompiler-telemetry" title="Permanent link">&para;</a></h2>
 <p><a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-midend-core/src/ir/build_stats.rs"><code>NirBuildStats</code></a>
 owns decompiler counters for validation, normalization, structuring, and timing.
