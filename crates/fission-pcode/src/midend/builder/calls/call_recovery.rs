@@ -3940,7 +3940,7 @@ impl<'a> PreviewBuilder<'a> {
             block_idx: block.index as usize,
             op_idx: call_idx,
         };
-        let address = self.constant_branch_target_address(op.inputs.first()?, jump)?;
+        let address = self.constant_value_at(op.inputs.first()?, jump)?;
         let target = self.external_jump_target_name(address)?;
         self.type_context?.call_prototype_summaries.get(&target)
     }

@@ -86,7 +86,8 @@ Comparable coverage:
   - [ ] Memory alias / stack-slot fact
   - [ ] P-code semantic contract
   - [ ] None; owner-local rule is justified
-- New pass/helper/metric: `constant_branch_target_address` (switch recovery),
+- New pass/helper/metric: `constant_branch_target_address` (switch recovery; renamed
+  `constant_value_at` by `2026-12-21-mips-jr-computed-mode-mask.md`),
   `recover_external_tail_call_expr_at`, `exact_call_prototype_summary_at`,
   `external_jump_target_name`. No pass, no metric.
 - New or changed owner-to-owner dependency:

@@ -236,22 +236,23 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    /// The address an indirect jump's target holds when the jump computes it
-    /// from constants alone. RISC-V's `tail f` is `auipc t1, hi; jr lo(t1)`,
-    /// which lifts to `((hi << 12) + pc + lo) & ~1`: an indirect branch only
-    /// in form. Each step reads the one definition that reaches its use and
-    /// writes exactly that varnode; a load, a value with several reaching
-    /// writes, any other operation, or a chain deeper than eight steps is
-    /// unknown.
-    pub(in crate::midend::builder) fn constant_branch_target_address(
+    /// The value `vn` holds where `use_site` reads it, when the operations
+    /// that compute it start from constants alone. RISC-V's `tail f` is
+    /// `auipc t1, hi; jr lo(t1)`, which lifts to `((hi << 12) + pc + lo) & ~1`:
+    /// an indirect branch only in form. MIPS `jr ra` builds the mask that
+    /// clears its ISA-mode bit as `t = -2` before `t & ra`. Each step reads
+    /// the one definition that reaches its use and writes exactly that
+    /// varnode; a load, a value with several reaching writes, any other
+    /// operation, or a chain deeper than eight steps is unknown.
+    pub(in crate::midend::builder) fn constant_value_at(
         &self,
-        target: &Varnode,
-        jump: LoweringSite,
+        vn: &Varnode,
+        use_site: LoweringSite,
     ) -> Option<u64> {
-        self.fold_constant_branch_target(target, jump, 8)
+        self.fold_constant_value(vn, use_site, 8)
     }
 
-    fn fold_constant_branch_target(
+    fn fold_constant_value(
         &self,
         vn: &Varnode,
         use_site: LoweringSite,
@@ -275,7 +276,7 @@ impl<'a> PreviewBuilder<'a> {
         let input = |index: usize| {
             op.inputs
                 .get(index)
-                .and_then(|input| self.fold_constant_branch_target(input, site, depth))
+                .and_then(|input| self.fold_constant_value(input, site, depth))
         };
         let shift = |value: u64, amount: u64, left: bool| match (amount < 64, left) {
             (false, _) => 0,
@@ -294,6 +295,7 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
             PcodeOpcode::IntNegate => !input(0)?,
+            PcodeOpcode::Int2Comp => input(0)?.wrapping_neg(),
             PcodeOpcode::IntAdd => input(0)?.wrapping_add(input(1)?),
             PcodeOpcode::IntSub => input(0)?.wrapping_sub(input(1)?),
             PcodeOpcode::IntAnd => input(0)? & input(1)?,

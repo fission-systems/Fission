@@ -7407,6 +7407,89 @@ fn mips32_prologue_saves_of_ra_and_s8_are_not_printed() {
     assert!(code.contains("+ 1"), "the body survives:\n{code}");
 }
 
+/// MIPS `jr ra` lifts its target as `t = -2; t = t & ra; pc = t; return pc`:
+/// the mask that clears the ISA-mode bit sits in a temporary, not in the AND
+/// itself. The jump's target is still the return address, never a returned
+/// value. With no evidence that the function returns anything, the body is
+/// the call followed by a bare `return`, the shape a debug-declared return
+/// type turns into `return sub_2000();`, as on x86.
+#[test]
+fn mips32_jr_ra_with_a_computed_mask_is_not_a_returned_value() {
+    let options = preview_options_for(CallingConvention::Mips32);
+    let (sp, ra, pc) = (reg(0x74, 4), reg(0x7c, 4), reg(0x80, 4));
+    let (slot, mask) = (uniq(0x200, 4), uniq(0x1c00, 4));
+    // addiu sp, -8; sw ra, 4(sp); jal callee; lw ra, 4(sp); jr ra;
+    // addiu sp, 8 (the delay slot). `v0` is the callee's result.
+    let ops = vec![
+        frame_op(
+            0x1000,
+            PcodeOpcode::IntAdd,
+            Some(sp.clone()),
+            vec![sp.clone(), cst(-8, 4)],
+        ),
+        frame_op(
+            0x1004,
+            PcodeOpcode::IntAdd,
+            Some(slot.clone()),
+            vec![sp.clone(), cst(4, 4)],
+        ),
+        frame_op(
+            0x1004,
+            PcodeOpcode::Store,
+            None,
+            vec![cst(3, 8), slot.clone(), ra.clone()],
+        ),
+        frame_op(
+            0x1008,
+            PcodeOpcode::Copy,
+            Some(ra.clone()),
+            vec![cst(0x1010, 4)],
+        ),
+        frame_op(0x1008, PcodeOpcode::Call, None, vec![cst(0x2000, 8)]),
+        frame_op(
+            0x1010,
+            PcodeOpcode::IntAdd,
+            Some(slot.clone()),
+            vec![sp.clone(), cst(4, 4)],
+        ),
+        frame_op(
+            0x1010,
+            PcodeOpcode::Load,
+            Some(ra.clone()),
+            vec![cst(3, 8), slot],
+        ),
+        frame_op(
+            0x1014,
+            PcodeOpcode::Int2Comp,
+            Some(mask.clone()),
+            vec![cst(2, 4)],
+        ),
+        frame_op(
+            0x1014,
+            PcodeOpcode::IntAnd,
+            Some(mask.clone()),
+            vec![mask.clone(), ra],
+        ),
+        frame_op(0x1014, PcodeOpcode::Copy, Some(pc.clone()), vec![mask]),
+        frame_op(
+            0x1018,
+            PcodeOpcode::IntAdd,
+            Some(sp.clone()),
+            vec![sp, cst(8, 4)],
+        ),
+        frame_op(0x1014, PcodeOpcode::Return, None, vec![pc]),
+    ];
+    let code = render_one_block(&options, ops);
+    assert!(
+        !code.contains("& ra") && !code.contains("4294967294") && !code.contains("& local_"),
+        "the return address is not the returned value:\n{code}"
+    );
+    assert!(
+        code.contains("sub_2000();") && code.contains("return;"),
+        "{code}"
+    );
+}
+
 /// The builder's ABI register facts for MIPS O32 come from the cspec and the
 /// register model: the preserved set holds the return address and the
 /// callee-saved registers, the stack pointer is `sp`, and `v0` returns.
