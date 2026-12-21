@@ -56,7 +56,7 @@ fn emulator_from(name: &str) -> (LinuxEnv, Emulator) {
 }
 
 fn dispatch(env: &LinuxEnv, emu: &mut Emulator, raw: u64, args: [u64; 6]) -> HleResult {
-    let abi = SyscallAbi::for_arch(&emu.arch);
+    let abi = SyscallAbi::try_for_arch(&emu.arch).expect("registered syscall ABI");
     emu.write_register_u64(abi.number, raw).unwrap();
     for (reg, value) in abi.args.iter().zip(args) {
         emu.write_register_u64(reg, value).unwrap();
@@ -65,7 +65,7 @@ fn dispatch(env: &LinuxEnv, emu: &mut Emulator, raw: u64, args: [u64; 6]) -> Hle
 }
 
 fn result_u64(emu: &mut Emulator) -> u64 {
-    let abi = SyscallAbi::for_arch(&emu.arch);
+    let abi = SyscallAbi::try_for_arch(&emu.arch).expect("registered syscall ABI");
     emu.read_register_u64(abi.result).unwrap()
 }
 

@@ -274,13 +274,17 @@ pub fn slice(program: &Program, trace: &Trace) -> Result<StaticSliceResult> {
         }
     }
     let probe = program.fresh()?;
-    let abi = SyscallAbi::for_arch(&probe.emu.arch);
-    let syscall_regs: Vec<(u64, u32)> = std::iter::once(abi.number)
-        .chain(abi.args.iter().copied())
-        .filter_map(|r| program.register(r))
-        .map(|(_, o, s)| (o, s))
-        .collect();
-    let result_reg = program.register(abi.result).map(|(_, o, s)| (o, s));
+    let (syscall_regs, result_reg) = match SyscallAbi::try_for_arch(&probe.emu.arch) {
+        Some(abi) => (
+            std::iter::once(abi.number)
+                .chain(abi.args.iter().copied())
+                .filter_map(|r| program.register(r))
+                .map(|(_, o, s)| (o, s))
+                .collect(),
+            program.register(abi.result).map(|(_, o, s)| (o, s)),
+        ),
+        None => (Vec::new(), None),
+    };
     let base_regs: Vec<u64> = [program.sp_register.as_str()]
         .into_iter()
         .chain(probe.emu.arch.gp_regs.iter().copied().filter(|r| {

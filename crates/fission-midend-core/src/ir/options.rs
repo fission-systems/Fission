@@ -263,6 +263,10 @@ pub struct NirRenderOptions {
     /// here names the same parameter slot as index i in `cspec_param_offsets`.
     #[serde(default)]
     pub cspec_float_param_offsets: Option<Vec<u64>>,
+    /// `.cspec`/`.sla`-resolved register aliases and widths per float/vector
+    /// parameter slot, parallel to `cspec_float_param_offsets`.
+    #[serde(default)]
+    pub cspec_float_param_regs: Option<Vec<Vec<crate::FloatParamReg>>>,
     /// True when the prototype's `<group>` elements pair each float parameter
     /// register with an integer one, making the two offset lists alternatives
     /// for one slot (Win64) rather than independent sequences (SysV).
@@ -364,12 +368,15 @@ pub struct NirRenderOptions {
     #[serde(default, skip)]
     pub pspec_incidental_copy_registers: std::collections::HashSet<String>,
 
-    /// Userop names whose `.cspec` `<callotherfixup>` has an empty body.
+    /// Userop names whose `.cspec` `<callotherfixup>` has no modeled effect
+    /// (empty/comment-only body, or only identity register copies).
     ///
     /// Ghidra's contract: the fixup body is what the decompiler sees in place
-    /// of the CALLOTHER, so an empty body means the op has no effect the
-    /// decompiler models. x86 declares `x87CheckPending` (delivery of a
-    /// pending unmasked x87 exception, which the emulator still executes).
+    /// of the CALLOTHER, so an empty body or `r0 = r0;` means the op has no
+    /// effect the decompiler models. x86 declares `x87CheckPending`
+    /// (delivery of a pending unmasked x87 exception) and ARM/MIPS declare
+    /// `setISAMode` (decoder-only mode switch); the emulator still executes
+    /// them.
     #[serde(default, skip)]
     pub cspec_callother_noops: std::collections::HashSet<String>,
     /// `.cspec` `<fission_register_state><entry>`: `(register, mask, value)`
@@ -957,6 +964,7 @@ impl NirRenderOptions {
             userops: HashMap::new(),
             cspec_param_offsets: None,
             cspec_float_param_offsets: None,
+            cspec_float_param_regs: None,
             cspec_float_shares_int_slots: false,
             cspec_stack_arg_base: None,
             cspec_stack_pointer_offset: None,
