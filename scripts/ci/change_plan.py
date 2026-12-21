@@ -88,7 +88,7 @@ VERIFY = tuple(path for path in DECOMPILER if path.startswith(("crates/", "utils
 SWEEP = (
     ".github/workflows/freshbench-sweep.yml", ".github/workflows/reusable-freshbench-sweep.yml",
     "scripts/ci/freshbench_sweep.py", "scripts/ci/freshbench_sweep_costs.json",
-    "scripts/ci/freshbench_corpus.py",
+    "scripts/ci/freshbench_tracks.py", "scripts/ci/freshbench_corpus.py",
 )
 
 # The sccache fallback self-test: an unreachable cache service must leave the

@@ -16,7 +16,10 @@ results.
     freshbench_sweep.py fetch-sources --arch A [--build B [--only S]]
                                                 the preprocessed sources every build of A shares
     freshbench_sweep.py run-shard --pieces JSON --view DIR --out DIR --freshbench F --cli C --score-base DIR
-                                                stage and `sweep run` each piece of one shard
+                                  [--image IMAGE]
+                                                stage and `sweep run` each piece of one shard, then its
+                                                boundary track and (with the build image) recompilation
+    freshbench_sweep.py recompile-image         the build image FreshBench's pinned ci/pins.env names
     freshbench_sweep.py merge --parts DIR --out DIR
                                                 one run per build from its shards' runs
     freshbench_sweep.py restore-score-cache --branch B [--branch B2] --exclude RUN [--build B]... --dest DIR
@@ -27,6 +30,8 @@ results.
     freshbench_sweep.py costs RUNS... > freshbench_sweep_costs.json
                                                 per-build and heavy per-binary costs from sweep runs
     freshbench_sweep.py report --freshbench F --input DIR [--parts DIR] [--baseline DIR] --out DIR
+    freshbench_sweep.py site --freshbench F --input DIR --out DIR --work DIR [--run-ref TEXT]
+                                                FreshBench's results site of the merged runs
 
 `report` fails on a missing or incomplete build or on a row that had output on
 the last passing main sweep and has none now; score deltas never fail it.
@@ -38,6 +43,9 @@ of its binaries with the same fission_cli call. A piece sees a corpus view
 each project's targets.json cut down to those binaries. `merge` rebuilds the
 build's run and refuses it unless the pieces' function sets add up to exactly
 the build's, checked with freshbench's own `corpus_id` (`corpus_line`).
+
+The function-boundary and recompilation tracks, and FreshBench's site, are in
+freshbench_tracks.py.
 """
 
 from __future__ import annotations
@@ -54,6 +62,7 @@ import time
 from pathlib import Path
 
 import freshbench_corpus as corpus
+import freshbench_tracks as tracks
 
 COSTS = Path(__file__).with_name("freshbench_sweep_costs.json")
 
@@ -140,9 +149,15 @@ def build_cost(costs: dict, build: str) -> dict:
 
 
 def build_work(cost: dict) -> float:
-    """Seconds one runner spends on a whole build inside `sweep run`: its
-    binaries' decompile wall time, SLOTS at once, and its scoring."""
-    return cost["binary_s"] / SLOTS + cost["score_s"]
+    """Seconds one runner spends on a whole build: its binaries' decompile
+    wall time, SLOTS at once, its scoring and its other tracks."""
+    return cost["binary_s"] / SLOTS + after_decompile(cost)
+
+
+def after_decompile(cost: dict) -> float:
+    """A build's seconds past decompiling, split evenly over its pieces: the
+    scoring and the other tracks (none in a table measured before them)."""
+    return cost["score_s"] + cost.get("tracks_s", 0.0)
 
 
 def piece_id(build: str, part: int, parts: int) -> str:
@@ -176,9 +191,9 @@ def pieces(names: list[str], costs: dict, shards: int) -> list[dict]:
     out = []
     for b in names:
         cost = build_cost(costs, b)
-        items = plan_items(cost)
+        items, rest = plan_items(cost), after_decompile(cost)
         n, loads = 1, slot_loads(items, 1)
-        while n < MAX_PARTS and max(loads) + cost["score_s"] / n > target * PIECE_SHARE:
+        while n < MAX_PARTS and max(loads) + rest / n > target * PIECE_SHARE:
             more = slot_loads(items, n + 1)
             # Down to its slowest binaries, another piece only adds overhead.
             if max(more) > 0.95 * max(loads):
@@ -186,7 +201,7 @@ def pieces(names: list[str], costs: dict, shards: int) -> list[dict]:
             n, loads = n + 1, more
         for k, decompile in enumerate(loads, 1):
             out.append({"build": b, "part": k, "parts": n,
-                        "estimate_s": round(decompile + cost["score_s"] / n + PIECE_S, 1)})
+                        "estimate_s": round(decompile + rest / n + PIECE_S, 1)})
     return out
 
 
@@ -270,25 +285,32 @@ def costs_from_runs(runs: list[Path], heavy_s: float = None) -> dict:
     heavy_s = HEAVY_S if heavy_s is None else heavy_s
     wall: dict[str, dict[tuple[str, str], tuple[float, int]]] = {}
     score: dict[str, float] = {}
+    track: dict[str, float] = {}
     for meta_path in (m for run in runs for m in sorted(run.glob("*/meta.json"))):
         build = meta_path.parent.name
         meta = json.loads(meta_path.read_text())
         # A merged run has one session per shard: their scoring adds up.
         score[build] = max(score.get(build, 0.0), sum(s["score_wall_s"] for s in meta["sessions"]))
+        timed = meta_path.parent / tracks.TIMING_FILE
+        if timed.exists():
+            track[build] = max(track.get(build, 0.0), sum(json.loads(timed.read_text()).values()))
         bins = wall.setdefault(build, {})
         for t in map(json.loads, _jsonl(meta_path.parent / "timing.jsonl")):
             key = (t["project"], t["binary"])
             bins[key] = (max(bins.get(key, (0.0, 0))[0], t["wall_s"]), t["functions"])
-    return {build: _build_costs(bins, score[build], heavy_s) for build, bins in sorted(wall.items())}
+    return {build: _build_costs(bins, (score[build], track.get(build, 0.0)), heavy_s)
+            for build, bins in sorted(wall.items())}
 
 
-def _build_costs(bins: dict[tuple[str, str], tuple[float, int]], score_s: float, heavy_s: float) -> dict:
+def _build_costs(bins: dict[tuple[str, str], tuple[float, int]], after: tuple[float, float], heavy_s: float) -> dict:
+    """`after`: the build's scoring and other tracks' seconds."""
     light = [(w, f) for w, f in bins.values() if w < heavy_s]
     return {
         "binary_s": round(sum(w for w, _ in bins.values()), 1),
         "binaries": len(bins),
         "max_s": round(max(w for w, _ in bins.values()), 1),
-        "score_s": round(score_s, 1),
+        "score_s": round(after[0], 1),
+        "tracks_s": round(after[1], 1),
         "per_function_s": round(sum(w for w, _ in light) / max(1, sum(f for _, f in light)), 4),
         "heavy": {f"{p}/{b}": round(w, 1) for (p, b), (w, _) in sorted(bins.items()) if w >= heavy_s},
     }
@@ -461,10 +483,12 @@ def merge_build(shards: list[tuple[dict, Path]]) -> tuple[dict | None, str]:
     return {"meta": meta, "rows": [line for _, line in keyed], "timing": timing}, ""
 
 
-def merge(parts_dir: Path, out: Path) -> dict[str, str]:
+def merge(parts_dir: Path, out: Path, track_problems: dict[str, dict[str, str]] | None = None) -> dict[str, str]:
     """Merge every piece's run under `parts_dir` (a `<build>/` directory with
-    a shard.json, at any depth) into `<out>/<build>/`. Returns the builds
-    that could not be merged, and why."""
+    a shard.json, at any depth) into `<out>/<build>/`, with the tracks that
+    cover the whole build (freshbench_tracks.merge_tracks). Returns the
+    builds that could not be merged, and why; the tracks left out of a
+    merged build go to `track_problems`."""
     found: dict[str, list[tuple[dict, Path]]] = {}
     for path in sorted(parts_dir.rglob("shard.json")):
         shard = json.loads(path.read_text())
@@ -480,6 +504,9 @@ def merge(parts_dir: Path, out: Path) -> dict[str, str]:
         (target / "meta.json").write_text(json.dumps(run["meta"], indent=2))
         (target / "rows.jsonl").write_text("".join(line + "\n" for line in run["rows"]))
         (target / "timing.jsonl").write_text("".join(line + "\n" for line in run["timing"]))
+        left_out = tracks.merge_tracks(sorted(shards, key=lambda sd: sd[0]["part"]), target)
+        if left_out and track_problems is not None:
+            track_problems[build] = left_out
     return problems
 
 
@@ -489,14 +516,20 @@ def _lines(path: Path) -> int:
 
 def run_shard(entries: list[dict], pieces_wanted: list[dict], data: Path, view: Path, out: Path,
               freshbench: Path, cli: Path, repo: Path, score_base: Path, only: str | None = None,
-              run=subprocess.run) -> list[str]:
+              run=subprocess.run, image: str | None = None) -> list[str]:
     """Stage and `sweep run` each piece of one shard, one after another (each
-    with the runner to itself, as a one-build shard had it). A piece's run
-    goes to `<out>/runs/<piece>/<build>/` and its score cache, the one the
-    build left in the last sweep plus what this piece scored, to
+    with the runner to itself, as a one-build shard had it), and run its
+    boundary track; then, given FreshBench's build image, recompile every
+    piece's outputs (freshbench_tracks). A piece's run goes to
+    `<out>/runs/<piece>/<build>/`, its corpus view, once swept, to
+    `<view>/pieces/<piece>/m1`, and its score cache, the one the build left
+    in the last sweep plus what this piece scored, to
     `<out>/score-cache/<piece>/<build>.jsonl`. A piece that fails does not
-    stop the others. Returns the failed pieces."""
-    failed = []
+    stop the others, and a track that fails is only left out: the report
+    names it and the pieces' decompile results stand. Returns the failed
+    pieces."""
+    failed, swept, left_out = [], [], []
+    tools = tracks.Tools(freshbench, cli, image)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     for piece in pieces_wanted:
         build, part, parts = piece["build"], piece["part"], piece["parts"]
@@ -521,6 +554,14 @@ def run_shard(entries: list[dict], pieces_wanted: list[dict], data: Path, view: 
             keep = out / "score-cache" / name / f"{build}.jsonl"
             keep.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(cache, keep)
+            # The next piece is staged at view/m1 (every run records that
+            # path); this one's view moves aside for its tracks.
+            kept = view / "pieces" / name / "m1"
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(view / "m1", kept)
+            done = tracks.Piece(kept, runs / build, build)
+            left_out += [f"{name} {track}" for track in tracks.run_boundaries(done, tools, run=run)]
+            swept.append((name, done))
             if summary:
                 text = run([str(freshbench), "sweep", "report", str(runs / build)], capture_output=True, text=True,
                            env=corpus.telemetry_free_env()).stdout
@@ -529,6 +570,10 @@ def run_shard(entries: list[dict], pieces_wanted: list[dict], data: Path, view: 
         except (subprocess.CalledProcessError, SystemExit, OSError) as err:
             print(f"::error title=FreshBench piece {name} failed::{err}", flush=True)
             failed.append(name)
+    for name, done in swept:
+        left_out += [f"{name} {track}" for track in tracks.run_recompile(done, tools, run=run)]
+    if left_out:
+        print(f"::warning title=FreshBench tracks left out::{', '.join(left_out)}", flush=True)
     return failed
 
 
@@ -697,7 +742,8 @@ def run_json(freshbench: Path, *args: str) -> dict:
 
 def report(args) -> int:
     expected = builds(corpus.manifest(args.data))
-    problems = merge(args.parts, args.input) if getattr(args, "parts", None) else {}
+    track_problems: dict[str, dict[str, str]] = {}
+    problems = merge(args.parts, args.input, track_problems) if getattr(args, "parts", None) else {}
     runs = {p.name: p for p in sorted(args.input.iterdir()) if (p / "meta.json").exists()} \
         if args.input.is_dir() else {}
     reports = {name: run_json(args.freshbench, "sweep", "report", str(path)) for name, path in runs.items()}
@@ -706,6 +752,7 @@ def report(args) -> int:
     has_baseline = bool(args.baseline and args.baseline.is_dir())
     diffs = _diffs(args.freshbench, args.baseline, runs) if has_baseline else {}
     text = ("### FreshBench M1 sweep\n\n" + table(reports) + _missing_text(missing, problems)
+            + _tracks_text(track_problems)
             + (_diff_text(diffs) if has_baseline else "\nNo baseline sweep to compare with.\n"))
     compared = {n: d for n, d in diffs.items() if "error" not in d}
     lost_total = sum(d.get("lost_output", 0) for d in compared.values())
@@ -714,8 +761,8 @@ def report(args) -> int:
     _append(os.environ.get("GITHUB_OUTPUT"), f"lost={lost_total}\nlost_build={lost_builds[0] if lost_builds else ''}\n"
             f"baseline_commit={_baseline_commit(args.baseline, lost_builds)}\n")
     (args.out / "summary.json").write_text(json.dumps({"reports": reports, "diffs": diffs, "missing": missing,
-                                                       "incomplete": problems, "lost_output": lost_total},
-                                                      indent=2) + "\n")
+                                                       "incomplete": problems, "tracks_left_out": track_problems,
+                                                       "lost_output": lost_total}, indent=2) + "\n")
     (args.out / "summary.md").write_text(text)
     print(text)
     _append(os.environ.get("GITHUB_STEP_SUMMARY"), text)
@@ -736,6 +783,16 @@ def _missing_text(missing: list[str], problems: dict[str, str]) -> str:
         return ""
     return (f"\n**Missing builds:** {', '.join(missing)}\n"
             + "".join(f"- {b}: {problems[b]}\n" for b in missing if b in problems))
+
+
+def _tracks_text(track_problems: dict[str, dict[str, str]]) -> str:
+    """Tracks a merged build left out (never blocking: FreshBench's site then
+    shows none of that track)."""
+    if not track_problems:
+        return ""
+    return "\n**Tracks left out:**\n" + "".join(
+        f"- {build} {track}: {why}\n" for build, left in sorted(track_problems.items())
+        for track, why in sorted(left.items()))
 
 
 def _diffs(freshbench: Path, baseline: Path, runs: dict[str, Path]) -> dict[str, dict]:
@@ -825,6 +882,8 @@ def _parser() -> argparse.ArgumentParser:
     shard.add_argument("--cli", type=Path, required=True)
     shard.add_argument("--repo", type=Path, default=Path("."))
     shard.add_argument("--score-base", type=Path, required=True, help="restored `<build>.jsonl` score caches")
+    shard.add_argument("--image", help="FreshBench's build image (`recompile-image`); without it, no recompilation")
+    sub.add_parser("recompile-image")
     merge_cmd = sub.add_parser("merge")
     merge_cmd.add_argument("--parts", type=Path, required=True)
     merge_cmd.add_argument("--out", type=Path, required=True)
@@ -853,6 +912,13 @@ def _parser() -> argparse.ArgumentParser:
     rep.add_argument("--parts", type=Path, help="shard runs to merge into --input first")
     rep.add_argument("--baseline", type=Path)
     rep.add_argument("--out", type=Path, required=True)
+    site_cmd = sub.add_parser("site")
+    site_cmd.add_argument("--freshbench", type=Path, required=True)
+    site_cmd.add_argument("--input", type=Path, required=True, help="the merged runs (`report --input`)")
+    site_cmd.add_argument("--out", type=Path, required=True)
+    site_cmd.add_argument("--work", type=Path, required=True)
+    site_cmd.add_argument("--run-ref", default=" ".join(filter(None, (
+        os.environ.get("GITHUB_REPOSITORY"), "actions run", os.environ.get("GITHUB_RUN_ID")))))
     return parser
 
 
@@ -877,7 +943,7 @@ def _cmd_fetch_sources(args) -> int:
 
 def _cmd_run_shard(args) -> int:
     failed = run_shard(corpus.manifest(args.data), json.loads(args.pieces), args.data, args.view, args.out,
-                       args.freshbench, args.cli, args.repo, args.score_base, args.only)
+                       args.freshbench, args.cli, args.repo, args.score_base, args.only, image=args.image)
     if failed:
         raise SystemExit(f"pieces failed: {', '.join(failed)}")
     return 0
@@ -915,8 +981,21 @@ def _cmd_score_cache_runs(args) -> int:
     return 0
 
 
+def _cmd_recompile_image(args) -> int:
+    print(tracks.build_image(tracks.pinned_text("ci/pins.env")))
+    return 0
+
+
+def _cmd_site(args) -> int:
+    text = tracks.site(tracks.SiteJob(args.freshbench, args.data, args.input, args.out, args.work, args.run_ref),
+                       fetch_or_annotate)
+    print(text)
+    _append(os.environ.get("GITHUB_STEP_SUMMARY"), text)
+    return 0
+
+
 def _cmd_smoke(args) -> int:
-    problems = smoke(run_json(args.freshbench, "sweep", "report", str(args.run)))
+    problems = smoke(run_json(args.freshbench, "sweep", "report", str(args.run))) + tracks.smoke_problems(args.run)
     if problems:
         raise SystemExit("smoke run did not exercise every sweep stage: " + "; ".join(problems))
     print("smoke: every stage produced data")
@@ -933,6 +1012,7 @@ COMMANDS = {
     "merge": _cmd_merge, "restore-score-cache": _cmd_restore_score_cache,
     "merge-score-caches": _cmd_merge_score_caches, "score-cache-runs": _cmd_score_cache_runs,
     "smoke": _cmd_smoke, "costs": _cmd_costs, "report": report,
+    "recompile-image": _cmd_recompile_image, "site": _cmd_site,
 }
 
 
