@@ -414,6 +414,7 @@ impl<'a> PreviewBuilder<'a> {
             def_sites,
             use_counts,
             materialized_output_names: HashMap::default(),
+            merged_read_name_claims: HashMap::default(),
             block_defs,
             lookup_site_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
             peel_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
@@ -527,6 +528,7 @@ impl<'a> PreviewBuilder<'a> {
             register_namer_cache: std::cell::OnceCell::from(register_namer),
             incidental_copy_rotation_cache: std::cell::OnceCell::new(),
             block_redefinition_index: Default::default(),
+            pcode_space_numbering: fission_pcode_ir::space::PcodeSpaceNumbering::detect(pcode),
             space_op_index: std::rc::Rc::new(super::materialize::SpaceOpIndex::build(
                 &pcode.blocks,
             )),

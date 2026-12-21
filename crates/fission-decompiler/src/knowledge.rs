@@ -1,9 +1,11 @@
 //! End-to-end function knowledge provenance report assembly.
 
-use fission_knowledge::provenance::knowledge_provenance_enabled;
+use fission_knowledge::provenance::{
+    knowledge_provenance_enabled, legacy_knowledge_provenance_enabled,
+};
 use fission_knowledge::{
     FKB_SOURCE, KnowledgeApplicationSite, KnowledgeKind, KnowledgeProvenance, KnowledgeRecord,
-    KnowledgeStatus,
+    KnowledgeStatus, LEGACY_FUNCTIONDB_SOURCE, LEGACY_TYPEDB_SOURCE,
 };
 use fission_loader::loader::LoadedBinary;
 use fission_static::analysis::decomp::facts::{FactProvenance, FactStore};
@@ -57,11 +59,12 @@ fn prototype_record(
     status: KnowledgeStatus,
     name: &str,
     address: u64,
+    source: &str,
     provenance: Option<KnowledgeProvenance>,
     structural_provenance: Option<KnowledgeProvenance>,
     reason: Option<String>,
 ) -> KnowledgeRecord {
-    let mut record = KnowledgeRecord::new(KnowledgeKind::Prototype, status, FKB_SOURCE)
+    let mut record = KnowledgeRecord::new(KnowledgeKind::Prototype, status, source)
         .with_name(name)
         .with_target_address(address)
         .with_location("function_signature");
@@ -162,6 +165,7 @@ fn append_prototype_records(
                     KnowledgeStatus::Ambiguous,
                     &symbol,
                     address,
+                    FKB_SOURCE,
                     None,
                     None,
                     Some(reason),
@@ -172,6 +176,7 @@ fn append_prototype_records(
                         KnowledgeStatus::Ambiguous,
                         &symbol,
                         address,
+                        FKB_SOURCE,
                         Some(provenance),
                         None,
                         Some(reason.clone()),
@@ -185,6 +190,7 @@ fn append_prototype_records(
                     KnowledgeStatus::Rejected,
                     &symbol,
                     address,
+                    FKB_SOURCE,
                     None,
                     None,
                     Some(reason),
@@ -195,6 +201,7 @@ fn append_prototype_records(
                         KnowledgeStatus::Rejected,
                         &symbol,
                         address,
+                        FKB_SOURCE,
                         Some(provenance),
                         None,
                         Some(reason.clone()),
@@ -204,26 +211,31 @@ fn append_prototype_records(
         }
         typedb::PrototypeHintOutcome::Resolved {
             hints: _,
-            source: _,
+            source,
+            knowledge_id,
             provenance,
             structural_provenance,
         } => {
-            let Some(provenance) = provenance else {
+            if provenance.is_none() && !legacy_knowledge_provenance_enabled() {
                 // Legacy TypeDB fallback is not an FKB provenance record.
+                return;
+            }
+            let Some(knowledge_id) = knowledge_id else {
                 return;
             };
             records.push(prototype_record(
                 KnowledgeStatus::Candidate,
                 &symbol,
                 address,
-                Some(provenance.clone()),
+                source,
+                provenance.clone(),
                 structural_provenance.clone(),
                 None,
             ));
             let events = hint_stats
                 .map(|stats| stats.knowledge_applications.as_slice())
                 .unwrap_or(&[]);
-            let sites = application_sites(events, &provenance.entity_id);
+            let sites = application_sites(events, &knowledge_id);
             let applied = !sites.is_empty();
             let higher_priority_present = binary.user_signatures.contains_key(&address)
                 || fact_store.preferred_debug_function(address).is_some();
@@ -248,7 +260,8 @@ fn append_prototype_records(
                     KnowledgeStatus::Eligible,
                     &symbol,
                     address,
-                    Some(provenance.clone()),
+                    source,
+                    provenance.clone(),
                     structural_provenance.clone(),
                     None,
                 ));
@@ -257,7 +270,8 @@ fn append_prototype_records(
                 status,
                 &symbol,
                 address,
-                Some(provenance),
+                source,
+                provenance,
                 structural_provenance,
                 reason,
             );
@@ -277,6 +291,18 @@ fn append_struct_records(
     code: Option<&str>,
 ) {
     let set = typedb::fkb_aggregate_hint_set(binary);
+    let legacy_enabled = legacy_knowledge_provenance_enabled();
+    let blocked_legacy: std::collections::BTreeSet<String> = set
+        .ambiguous
+        .iter()
+        .chain(set.rejected.iter())
+        .filter_map(|issue| issue.name.clone())
+        .collect();
+    let fkb_resolved_names: std::collections::BTreeSet<String> = set
+        .resolved
+        .iter()
+        .map(|selected| selected.hints.name.clone())
+        .collect();
     for issue in set.ambiguous {
         let issue_name = issue.name.as_deref().unwrap_or("<unknown>");
         if !code.is_some_and(|text| token_in_text(text, issue_name)) {
@@ -416,6 +442,62 @@ fn append_struct_records(
             );
         }
     }
+    if legacy_enabled {
+        for record in typedb::aggregate_records() {
+            let Some(hint) = typedb::aggregate_hint(record) else {
+                continue;
+            };
+            if blocked_legacy.contains(&hint.name) || fkb_resolved_names.contains(&hint.name) {
+                continue;
+            }
+            let Some(knowledge_id) = hint.knowledge_id.as_deref() else {
+                continue;
+            };
+            let events = hint_stats
+                .map(|stats| stats.knowledge_applications.as_slice())
+                .unwrap_or(&[]);
+            let sites = application_sites(events, knowledge_id);
+            let applied = !sites.is_empty();
+            let relevant = applied || code.is_none_or(|text| token_in_text(text, &hint.name));
+            if !relevant {
+                continue;
+            }
+            let location = format!("struct_fields:{}", hint.name);
+            records.push(
+                KnowledgeRecord::new(
+                    KnowledgeKind::StructFields,
+                    KnowledgeStatus::Candidate,
+                    LEGACY_TYPEDB_SOURCE,
+                )
+                .with_target_address(address)
+                .with_location(location.clone())
+                .with_name(hint.name.clone()),
+            );
+            records.push(
+                KnowledgeRecord::new(
+                    KnowledgeKind::StructFields,
+                    KnowledgeStatus::Eligible,
+                    LEGACY_TYPEDB_SOURCE,
+                )
+                .with_target_address(address)
+                .with_location(location.clone())
+                .with_name(hint.name.clone()),
+            );
+            if applied {
+                records.push(
+                    KnowledgeRecord::new(
+                        KnowledgeKind::StructFields,
+                        KnowledgeStatus::Applied,
+                        LEGACY_TYPEDB_SOURCE,
+                    )
+                    .with_target_address(address)
+                    .with_location(location)
+                    .with_name(hint.name.clone())
+                    .with_applications(sites),
+                );
+            }
+        }
+    }
 }
 
 /// Collect the deterministic provenance report for one decompiled function.
@@ -437,10 +519,16 @@ pub fn function_knowledge_records(
     reconcile_name_records(&mut records, fact_store, address);
     append_prototype_records(&mut records, binary, fact_store, address, hint_stats);
     append_struct_records(&mut records, binary, address, hint_stats, code);
+    let include_legacy = legacy_knowledge_provenance_enabled();
     if !records.iter().any(|record| {
         record.provenance.is_some()
             || record.structural_provenance.is_some()
             || record.source == FKB_SOURCE
+            || (include_legacy
+                && matches!(
+                    record.source.as_str(),
+                    LEGACY_FUNCTIONDB_SOURCE | LEGACY_TYPEDB_SOURCE
+                ))
     }) {
         return Vec::new();
     }

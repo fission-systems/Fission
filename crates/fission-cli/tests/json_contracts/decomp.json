@@ -46,6 +46,7 @@
         "preview_hint_stats": {
           "object": {}
         },
+        "return_type": "string",
         "size": "number",
         "variables": {
           "array": {

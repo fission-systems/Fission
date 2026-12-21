@@ -263,6 +263,10 @@ pub struct NirRenderOptions {
     /// here names the same parameter slot as index i in `cspec_param_offsets`.
     #[serde(default)]
     pub cspec_float_param_offsets: Option<Vec<u64>>,
+    /// `.cspec`/`.sla`-resolved register aliases and widths per float/vector
+    /// parameter slot, parallel to `cspec_float_param_offsets`.
+    #[serde(default)]
+    pub cspec_float_param_regs: Option<Vec<Vec<crate::FloatParamReg>>>,
     /// True when the prototype's `<group>` elements pair each float parameter
     /// register with an integer one, making the two offset lists alternatives
     /// for one slot (Win64) rather than independent sequences (SysV).
@@ -364,12 +368,15 @@ pub struct NirRenderOptions {
     #[serde(default, skip)]
     pub pspec_incidental_copy_registers: std::collections::HashSet<String>,
 
-    /// Userop names whose `.cspec` `<callotherfixup>` has an empty body.
+    /// Userop names whose `.cspec` `<callotherfixup>` has no modeled effect
+    /// (empty/comment-only body, or only identity register copies).
     ///
     /// Ghidra's contract: the fixup body is what the decompiler sees in place
-    /// of the CALLOTHER, so an empty body means the op has no effect the
-    /// decompiler models. x86 declares `x87CheckPending` (delivery of a
-    /// pending unmasked x87 exception, which the emulator still executes).
+    /// of the CALLOTHER, so an empty body or `r0 = r0;` means the op has no
+    /// effect the decompiler models. x86 declares `x87CheckPending`
+    /// (delivery of a pending unmasked x87 exception) and ARM/MIPS declare
+    /// `setISAMode` (decoder-only mode switch); the emulator still executes
+    /// them.
     #[serde(default, skip)]
     pub cspec_callother_noops: std::collections::HashSet<String>,
     /// `.cspec` `<fission_register_state><entry>`: `(register, mask, value)`
@@ -909,17 +916,12 @@ impl NirRenderOptions {
             } else {
                 CallingConvention::X86_32
             }
-        } else if fission_core::architecture::is_promoted_imported_language(sleigh_language) {
-            // The imported processors promoted out of compile-only have no
-            // ABI table of their own here and rely on their `.cspec`. Every
-            // other language without a table above (SPARC, Hexagon, ...) keeps
-            // the format's x86-64 fallback it had before them; moving those
-            // needs a before/after `decomp`/`verify` measurement of its own.
-            CallingConvention::Generic
-        } else if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
-            CallingConvention::SystemVAmd64
         } else {
-            CallingConvention::WindowsX64
+            // Non-x86 architectures without a dedicated CallingConvention arm
+            // (SPARC, 68000, SuperH, PA-RISC, AVR, Z80, Hexagon, promoted
+            // imported processors, ...) rely on their own `.cspec` and `.sla`
+            // instead of silently inheriting an x86-64 ABI table.
+            CallingConvention::Generic
         };
 
         let pointer_size = if binary.is_64bit {
@@ -955,6 +957,7 @@ impl NirRenderOptions {
             userops: HashMap::new(),
             cspec_param_offsets: None,
             cspec_float_param_offsets: None,
+            cspec_float_param_regs: None,
             cspec_float_shares_int_slots: false,
             cspec_stack_arg_base: None,
             cspec_stack_pointer_offset: None,
@@ -1680,7 +1683,7 @@ mod resource_limits_tests {
     }
 
     #[test]
-    fn from_loaded_binary_uses_generic_cc_only_for_promoted_imported_processors() {
+    fn from_loaded_binary_uses_generic_cc_for_cspec_driven_languages() {
         use fission_core::architecture::{ArchitectureDescriptor, BinaryLoadSpec};
         use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
 
@@ -1740,6 +1743,7 @@ mod resource_limits_tests {
             ("nanoMIPS:LE:32:default", false, false),
             ("nanoMIPS:BE:32:default", false, true),
             ("PDP-11:LE:16:default", false, false),
+            ("Hexagon:LE:32:default", false, false),
             // Promoted siblings, each listed in `executable-imported-entries.txt`.
             ("MMIX:BE:64:default", true, true),
             ("21264:LE:64:nt", true, false),
@@ -1788,18 +1792,18 @@ mod resource_limits_tests {
             CallingConvention::RiscV32
         );
 
-        // Languages without a dedicated ABI table above (and not promoted
-        // imported processors) keep the format's fallback.
+        // Languages without a dedicated ABI table above no longer fall back to
+        // x86-64; they use `Generic` so their own `.cspec` and `.sla` govern.
         for (lang_id, is_64bit, is_be) in [
             ("sparc:BE:64:default", true, true),
-            ("Hexagon:LE:32:default", false, false),
-            // Siblings of a promoted entry that no oracle has run.
             ("sh2:BE:32:default", false, true),
+            ("68000:BE:32:default", false, true),
+            ("pa-risc:BE:32:default", false, true),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(
                 options.calling_convention,
-                CallingConvention::SystemVAmd64,
+                CallingConvention::Generic,
                 "{lang_id}"
             );
         }

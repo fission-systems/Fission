@@ -536,6 +536,11 @@ impl EmulatorSnapshot {
         // block was compiled from -- unpacked, patched, or simply another
         // moment of a self-modifying program.
         emu.block_cache.flush_all();
+        // Decode-time flow/commit state is not part of the v1 snapshot
+        // payload; do not let a later execution's values leak into the
+        // restored machine.
+        emu.flowing_context = None;
+        emu.context_commit_overrides.clear();
         emu.pc = self.pc;
         tracing::info!("Restored snapshot taken at PC=0x{:X}", self.trigger_addr);
         Ok(())
