@@ -525,8 +525,10 @@ def run_shard(entries: list[dict], pieces_wanted: list[dict], data: Path, view: 
     `<view>/pieces/<piece>/m1`, and its score cache, the one the build left
     in the last sweep plus what this piece scored, to
     `<out>/score-cache/<piece>/<build>.jsonl`. A piece that fails does not
-    stop the others. Returns the failed pieces and tracks."""
-    failed, swept = [], []
+    stop the others, and a track that fails is only left out: the report
+    names it and the pieces' decompile results stand. Returns the failed
+    pieces."""
+    failed, swept, left_out = [], [], []
     tools = tracks.Tools(freshbench, cli, image)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     for piece in pieces_wanted:
@@ -558,7 +560,7 @@ def run_shard(entries: list[dict], pieces_wanted: list[dict], data: Path, view: 
             kept.parent.mkdir(parents=True, exist_ok=True)
             os.replace(view / "m1", kept)
             done = tracks.Piece(kept, runs / build, build)
-            failed += [f"{name} {track}" for track in tracks.run_boundaries(done, tools, run=run)]
+            left_out += [f"{name} {track}" for track in tracks.run_boundaries(done, tools, run=run)]
             swept.append((name, done))
             if summary:
                 text = run([str(freshbench), "sweep", "report", str(runs / build)], capture_output=True, text=True,
@@ -569,7 +571,9 @@ def run_shard(entries: list[dict], pieces_wanted: list[dict], data: Path, view: 
             print(f"::error title=FreshBench piece {name} failed::{err}", flush=True)
             failed.append(name)
     for name, done in swept:
-        failed += [f"{name} {track}" for track in tracks.run_recompile(done, tools, run=run)]
+        left_out += [f"{name} {track}" for track in tracks.run_recompile(done, tools, run=run)]
+    if left_out:
+        print(f"::warning title=FreshBench tracks left out::{', '.join(left_out)}", flush=True)
     return failed
 
 

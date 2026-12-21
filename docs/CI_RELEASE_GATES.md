@@ -471,7 +471,8 @@ table.
 `merge` keeps a build's track only when it covers exactly the build: a
 boundary row for every binary in both variants, and one recompile line for
 every row with output, recompiling that output. A track left out is named in
-the report and never blocks. The report job then renders FreshBench's results
+the report and never blocks: a track that fails on a piece, or whose file does
+not parse, is left out the same way, and its shard only warns. The report job then renders FreshBench's results
 site from the merged runs (`freshbench_sweep.py site`, artifact
 `freshbench-site`) as FreshBench's pages workflow does: `freshbench report`
 with the whole corpus as the denominator, all rows and renamed-clone

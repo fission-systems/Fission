@@ -1,4 +1,6 @@
+import contextlib
 import gzip
+import io
 import json
 import os
 import subprocess
@@ -135,7 +137,7 @@ class PieceTests(unittest.TestCase):
             times = json.loads((out / "runs" / "gcc-O2" / "gcc-O2" / "tracks_timing.json").read_text())
         self.assertEqual(times["recompile"], 0.0)
 
-    def test_a_failed_track_is_reported_and_leaves_no_file(self):
+    def test_a_failed_track_is_left_out_and_does_not_fail_the_shard(self):
         def fails_no_unwind(command, **kwargs):
             if command[1:2] == ["boundaries"] and "no-unwind" in command:
                 fake.fake_sweep_run(command, **kwargs)
@@ -143,9 +145,13 @@ class PieceTests(unittest.TestCase):
             return fake.fake_sweep_run(command, **kwargs)
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            out, failed = sweep(tmp, 1, run=fails_no_unwind)
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                out, failed = sweep(tmp, 1, run=fails_no_unwind)
             piece = freshbench_sweep.piece_id("gcc-O2", 1, 1)
-            self.assertEqual(failed, [f"{piece} boundaries no-unwind"])
+            self.assertEqual(failed, [], "a track left out must not fail the shard")
+            self.assertIn(f"::warning title=FreshBench tracks left out::{piece} boundaries no-unwind",
+                          printed.getvalue())
             self.assertFalse((out / "runs" / piece / "gcc-O2" / "boundaries" / "no-unwind.jsonl").exists())
             build, left_out = merged(out, tmp / "merged")
             self.assertEqual(list(left_out), ["boundaries no-unwind"])
@@ -217,6 +223,36 @@ class MergeTests(unittest.TestCase):
             build, _ = merged(out, tmp / "merged")
             self.assertEqual(sorted(json.loads((build / "tracks_timing.json").read_text())),
                              ["boundaries as-built", "boundaries no-unwind"])
+
+
+    def test_a_track_file_cut_short_is_left_out_and_the_rest_merges(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, dirs = self.pieces(tmp)
+            for path in (dirs[0] / "boundaries" / "no-unwind.jsonl", dirs[1] / "rows" / "fission.recompile.jsonl"):
+                text = path.read_text()
+                path.write_text(text[:len(text) - 7])
+            build, left_out = merged(out, tmp / "merged")
+            self.assertIn("do not parse", left_out["boundaries no-unwind"])
+            self.assertIn("do not parse", left_out["recompile"])
+            self.assertTrue((build / "boundaries" / "as-built.jsonl").exists())
+            self.assertTrue((build / "rows.jsonl").exists())
+
+    def test_merging_again_drops_a_track_the_new_merge_rejects(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, dirs = self.pieces(tmp)
+            build, left_out = merged(out, tmp / "merged")
+            self.assertEqual(left_out, {})
+            (dirs[0] / "rows" / "fission.recompile.jsonl").unlink()
+            (dirs[1] / "boundaries" / "as-built.jsonl").unlink()
+            (dirs[1] / "tracks_timing.json").write_text("{")
+            build, left_out = merged(out, tmp / "merged")
+            self.assertEqual(sorted(left_out), ["boundaries as-built", "recompile"])
+            self.assertFalse((build / "rows" / "fission.recompile.jsonl").exists())
+            self.assertFalse((build / "boundaries" / "as-built.jsonl").exists())
+            self.assertTrue((build / "boundaries" / "no-unwind.jsonl").exists())
+            self.assertFalse((build / "tracks_timing.json").exists())
 
 
 class SmokeTests(unittest.TestCase):

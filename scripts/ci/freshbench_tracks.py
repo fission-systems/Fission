@@ -151,7 +151,7 @@ def _boundaries(piece: Piece, tools: Tools, variant: str, run) -> bool:
     try:
         run(boundaries_command(tools, piece, variant), check=True, env=corpus.telemetry_free_env())
     except (subprocess.CalledProcessError, OSError) as err:
-        print(f"::error title=FreshBench boundaries {variant} failed::{piece.build}: {err}", flush=True)
+        print(f"::warning title=FreshBench boundaries {variant} failed::{piece.build}: {err}", flush=True)
         (piece.run_dir / "boundaries" / f"{variant}.jsonl").unlink(missing_ok=True)
         return False
     _note_time(piece, f"boundaries {variant}", time.monotonic() - t0)
@@ -170,7 +170,7 @@ def _recompile(piece: Piece, tools: Tools, run) -> bool:
         (piece.run_dir / "rows").mkdir(parents=True, exist_ok=True)
         run(recompile_command(tools, piece), check=True)
     except (subprocess.CalledProcessError, OSError) as err:
-        print(f"::error title=FreshBench recompile failed::{piece.build}: {err}", flush=True)
+        print(f"::warning title=FreshBench recompile failed::{piece.build}: {err}", flush=True)
         (piece.run_dir / "rows" / RECOMPILE_FILE).unlink(missing_ok=True)
         return False
     _note_time(piece, "recompile", time.monotonic() - t1)
@@ -202,6 +202,24 @@ def _key(r: dict) -> tuple:
     return (r["project"], r["arch"], r["compiler"], r["config"], r["binary"], r["function"])
 
 
+def _boundary_keys(lines: list[str]) -> list[tuple] | None:
+    """(project, binary) of each boundary row, or None when a line does not
+    parse as one (a file cut short, say)."""
+    try:
+        return sorted((r["project"], r["binary"]) for r in map(json.loads, lines))
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def _recompile_keys(lines: list[str]) -> list[tuple] | None:
+    """(row key, code_sha256) of each recompile line, or None when a line
+    does not parse as one."""
+    try:
+        return sorted((_key(r), r["code_sha256"]) for r in map(json.loads, lines))
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 def _boundaries_problem(shards: list[tuple[dict, Path]], variant: str) -> tuple[list[str], str]:
     """(the build's rows of one boundary variant, "") or ([], why not)."""
     lines: list[str] = []
@@ -210,7 +228,9 @@ def _boundaries_problem(shards: list[tuple[dict, Path]], variant: str) -> tuple[
         if not path.exists():
             return [], f"piece {shard['part']} of {shard['parts']} has no {variant} rows"
         piece = _jsonl(path)
-        listed = sorted((json.loads(line)["project"], json.loads(line)["binary"]) for line in piece)
+        listed = _boundary_keys(piece)
+        if listed is None:
+            return [], f"piece {shard['part']} of {shard['parts']}: {variant} rows do not parse"
         staged = sorted((p, b) for p, b, _ in shard["corpus_lines"])
         if listed != staged:
             return [], f"piece {shard['part']} of {shard['parts']}: {variant} rows are not its binaries"
@@ -227,7 +247,9 @@ def _recompile_problem(shards: list[tuple[dict, Path]]) -> tuple[list[str], str]
         if not path.exists():
             return [], f"piece {shard['part']} of {shard['parts']} has no recompile lines"
         piece = _jsonl(path)
-        got = sorted((_key(r), r.get("code_sha256")) for r in map(json.loads, piece))
+        got = _recompile_keys(piece)
+        if got is None:
+            return [], f"piece {shard['part']} of {shard['parts']}: recompile lines do not parse"
         want = sorted((_key(r), r["code_sha256"]) for r in map(json.loads, _jsonl(d / "rows.jsonl"))
                       if r.get("code_sha256"))
         if got != want:
@@ -237,11 +259,19 @@ def _recompile_problem(shards: list[tuple[dict, Path]]) -> tuple[list[str], str]
     return lines, ""
 
 
+def _times(path: Path) -> dict[str, float]:
+    try:
+        times = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return times if isinstance(times, dict) and all(isinstance(v, (int, float)) for v in times.values()) else {}
+
+
 def merge_times(shards: list[tuple[dict, Path]], out: Path) -> dict[str, float]:
     """Sum the pieces' track times into `out/tracks_timing.json`, for the
     tracks every piece timed (a track some piece lacks would undercount the
     build). Returns the sums."""
-    times = [json.loads(p.read_text()) if (p := d / TIMING_FILE).exists() else {} for _, d in shards]
+    times = [_times(d / TIMING_FILE) for _, d in shards]
     common = set.intersection(*(set(t) for t in times)) if times else set()
     total = {track: round(sum(t[track] for t in times), 1) for track in sorted(common)}
     if total:
@@ -255,6 +285,11 @@ def merge_tracks(shards: list[tuple[dict, Path]], out: Path) -> dict[str, str]:
     fission.recompile.jsonl`, and their times (merge_times). A track that
     does not cover exactly the build is left out. Returns the tracks left
     out, and why."""
+    # A merge into a directory merged before must not keep a track it now
+    # rejects.
+    for stale in [out / "boundaries" / f"{v}.jsonl" for v in VARIANTS] + [out / "rows" / RECOMPILE_FILE,
+                                                                          out / TIMING_FILE]:
+        stale.unlink(missing_ok=True)
     merge_times(shards, out)
     problems = {}
     for variant in VARIANTS:
