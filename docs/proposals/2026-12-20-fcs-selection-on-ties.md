@@ -1,6 +1,7 @@
 # Decompiler Change Proposal: FCS selection on ties
 
-Status: **proposal, not implemented.** No production code is written until the
+Status: **proposal; stage 1 (the research flag) is implemented and measured, and its
+stop gate fired (section 9).** No production selection change is written until the
 owner approves it and its prerequisites (section 4) are met. Follows
 `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md` (ADR 0006). The experiment it
 belongs to is `docs/proposals/2026-12-19-fcs-p0a-formal-spec.md` (section 12,
@@ -231,3 +232,51 @@ Stages, each a stop gate:
   the 6,897 functions FCS was asked about). That is the other half of replacement and a separate proposal.
 - Anything about the whole M1 corpus (285,875 rows), which a similarity claim
   needs and which has not been run.
+
+## 9. Stage 1 result (research flag `FISSION_FCS_TIES`, measured 2026-12-21)
+
+`FISSION_FCS=1 FISSION_FCS_TIES=1` (both default off) lets FCS's body win when
+`StructuringQuality::ties_without_regression` holds (equal gotos, no axis
+worse). Same `fission_cli` build for every arm (quick-release at `d9b11c71`);
+the control is `FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1` alone.
+
+- **Default off, checked:** with `FISSION_FCS=1` and no `FISSION_FCS_TIES`, all
+  910 sample rows equal the control byte for byte.
+- **Sample set (L2, 910 rows; go/stop evidence only):** output changed on 57
+  rows (6.3%; x86-64 12, i686 12, aarch64 16, armv7 17; 41 of them with no
+  metric moving). Total GED over the 904 rows scored in both went
+  59,519 -> 59,508 (-11), perfect 183 -> 183, types-perfect 277 -> 278. `ged`:
+  2 regressed, 3 improved, 1 uncertain, 898 unchanged; `status.strict` and
+  `status.recompile`: 0 moved. No `switch` is lost (a tie cannot lose one).
+  The two regressions: one is among the five forced-arm regressions already
+  recorded (a lost early `return`), the other is a third function.
+  This is noise-level. No improvement is claimed.
+- **Correctness (the gate):** `verify --all --tier ground-truth --runs 32`, 12
+  binaries, 13,224 functions, control against the tie arm. FCS was admitted on
+  a tie on 1,163 functions. Verdicts changed on **10**:
+
+  | change | count |
+  |---|---:|
+  | `equivalent` -> `diverged` | **2** |
+  | `diverged` -> `inconclusive` | 6 |
+  | `diverged` -> `suspect` | 1 |
+  | `diverged` -> `equivalent` | 1 |
+
+  **The stop gate of section 5 ("stop if the tie arm regresses a verdict the
+  control has `equivalent`") fired.** The two functions are the same two that
+  diverge in the forced arm (a 32-bit-returning function in a TinyPKI build, and
+  a byte-returning one in a gcc-O1 fceumm build), whose cause was measured
+  there: `rederive_return_type` takes the first textual return candidate, so
+  arm order changes `hir.return_type`. That cause was **not re-measured in the
+  tie arm**; the identity of the two functions is the evidence. The third
+  forced-arm regression (a dropped `(int)` cast) did not appear. The
+  eight `diverged` -> other changes are not claimed as improvements (the
+  control reports many `diverged`; one of them also changed recovered struct
+  types in the forced arm).
+- **Conclusion for the proposal:** taking ties **cannot ship** while the
+  return-type fallback depends on arm order (prerequisite 1, section 4). That
+  prerequisite needs its own ADR 0006 proposal in `fission-midend-normalize`.
+  Section 5 stage 2 is therefore the next step, not a further FCS change.
+- **Not shown:** whether the 1,163 tie admissions are mostly identical bodies
+  (the count includes any), per-ISA tie counts on the whole corpus, and
+  anything on the whole M1 corpus.
