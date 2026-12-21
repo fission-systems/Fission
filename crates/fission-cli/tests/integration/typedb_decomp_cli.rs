@@ -422,3 +422,159 @@ fn decomp_uses_fkb_prototypes_and_struct_field_hints() {
     assert_eq!(disabled_body[0]["code"], body[0]["code"]);
     assert!(disabled_body[0].get("knowledge_provenance").is_none());
 }
+
+#[test]
+fn decomp_resolves_typedb_typedef_chains_and_struct_field_hints() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-dir/fixtures/ground_truth_fixture.elf");
+    let image = std::fs::read(&fixture).expect("read fixture");
+    let code = &image[0x4b0..0x4b0 + 38];
+    let hash = hex(&fission_util::sha256::sha256(code));
+
+    let function = with_envelope(
+        "functions/test/1/linux-x86_64-gcc-13.3.0/O2",
+        json!({
+            "object": "fixture.o",
+            "symbol": "list_len",
+            "binding": "global",
+            "address": 0,
+            "size": 38,
+            "source": {"file": "fixture.c", "line": 40},
+            "code_sha256": hash,
+            "normalized_code_sha256": hash,
+            "relocation_count": 0,
+            "relocations": []
+        }),
+    );
+    let function_pack = fission_signatures::fpk::pack_with(
+        &[format!("list_len|{function}")],
+        fission_signatures::functiondb::FUNCTION_FPK_KIND,
+        fission_signatures::fpk::CODEC_ZLIB,
+        0,
+        64 * 1024,
+    );
+
+    let typedef_entry = |name: &str, underlying: &str, canonical: &str, size: u64| {
+        (
+            format!("type:test:1:linux-x86_64:typedef:{name}"),
+            with_envelope(
+                "types/test/1/linux-x86_64-gcc-13.3.0/O2",
+                json!({
+                    "type_id": format!("type:test:1:linux-x86_64:typedef:{name}"),
+                    "kind": "typedef",
+                    "qualified_name": name,
+                    "layout": {"size": size, "alignment": size, "alignment_source": "inferred"},
+                    "fields": [],
+                    "enumerators": [],
+                    "underlying_type": underlying,
+                    "underlying_type_canonical": canonical,
+                    "return_type": null,
+                    "return_type_canonical": null,
+                    "parameters": [],
+                    "variadic": false,
+                    "associated_function_ids": [],
+                    "source": {"file": "fixture.h", "line": 1}
+                }),
+            ),
+        )
+    };
+    let struct_type = with_envelope(
+        "types/test/1/linux-x86_64-gcc-13.3.0/O2",
+        json!({
+            "type_id": "type:test:1:linux-x86_64:struct:node",
+            "kind": "struct",
+            "qualified_name": "node",
+            "layout": {"size": 16, "alignment": 8, "alignment_source": "inferred"},
+            "fields": [
+                {"name": "next", "type": "struct node*", "canonical_type": "ptr(struct:node)", "offset": 0, "size": 8},
+                {"name": "value", "type": "int", "canonical_type": "i32", "offset": 8, "size": 4}
+            ],
+            "enumerators": [],
+            "underlying_type": null,
+            "underlying_type_canonical": null,
+            "return_type": null,
+            "return_type_canonical": null,
+            "parameters": [],
+            "variadic": false,
+            "associated_function_ids": [],
+            "source": {"file": "fixture.c", "line": 12}
+        }),
+    );
+    let prototype = with_envelope(
+        "types/test/1/linux-x86_64-gcc-13.3.0/O2",
+        json!({
+            "type_id": "type:test:1:linux-x86_64:prototype:list_len",
+            "kind": "prototype",
+            "qualified_name": "list_len",
+            "layout": {"size": 0, "alignment": 0, "alignment_source": "none"},
+            "fields": [],
+            "enumerators": [],
+            "underlying_type": null,
+            "underlying_type_canonical": null,
+            "return_type": "count_t",
+            "return_type_canonical": "u64",
+            "parameters": [
+                {"name": "head", "type": "node_ptr", "canonical_type": "ptr(struct:node)"}
+            ],
+            "variadic": false,
+            "associated_function_ids": ["function:test:1:linux-x86_64:fixture.o:list_len"],
+            "source": {"file": "fixture.h", "line": 2}
+        }),
+    );
+    let mut records = vec![
+        format!("type:test:1:linux-x86_64:prototype:list_len|{prototype}"),
+        format!("type:test:1:linux-x86_64:struct:node|{struct_type}"),
+    ];
+    for (id, body) in [
+        typedef_entry("uLong_like", "long unsigned int", "u64", 8),
+        typedef_entry("count_t", "uLong_like", "u64", 8),
+        typedef_entry("node_t", "struct node", "struct:node", 16),
+        typedef_entry("node_ptr", "node_t*", "ptr(struct:node)", 8),
+    ] {
+        records.push(format!("{id}|{body}"));
+    }
+    let type_pack = fission_signatures::fpk::pack_with(
+        &records,
+        fission_signatures::typedb::TYPE_FPK_KIND,
+        fission_signatures::fpk::CODEC_ZLIB,
+        0,
+        64 * 1024,
+    );
+
+    let root = fission_util::tempdir::tempdir().expect("temp root");
+    let functions_dir = root
+        .path()
+        .join("databases/functions/test/1/linux-x86_64-gcc-13.3.0/O2");
+    std::fs::create_dir_all(&functions_dir).expect("create FunctionDB dir");
+    std::fs::write(functions_dir.join("functions.fpk"), function_pack)
+        .expect("write FunctionDB FPK");
+    let types_dir = root
+        .path()
+        .join("databases/types/test/1/linux-x86_64-gcc-13.3.0/O2");
+    std::fs::create_dir_all(&types_dir).expect("create TypeDB dir");
+    std::fs::write(types_dir.join("types.fpk"), type_pack).expect("write TypeDB FPK");
+    let root_arg = root.path().to_string_lossy().into_owned();
+    let fixture_arg = fixture.to_string_lossy().into_owned();
+
+    let output = cli(&[
+        "--resource-root",
+        &root_arg,
+        "--no-db",
+        "decomp",
+        &fixture_arg,
+        "--addr",
+        "0x2014b0",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let body = json(&output);
+    let code = body[0]["code"].as_str().expect("decompiled code");
+    let pos = |needle: &str| {
+        code.find(needle)
+            .unwrap_or_else(|| panic!("missing {needle:?} in:\n{code}"))
+    };
+    assert!(pos("typedef unsigned long uLong_like;") < pos("typedef uLong_like count_t;"));
+    assert!(pos("typedef struct node node_t;") < pos("typedef node_t * node_ptr;"));
+    assert!(code.contains("count_t list_len(node_ptr head)"), "{code}");
+    assert!(code.contains("head->next"), "{code}");
+}

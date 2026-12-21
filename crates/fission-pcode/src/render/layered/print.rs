@@ -79,7 +79,7 @@ pub(crate) fn render_hir_function_with_provenance(
     let _variant_names = AggregateVariantScope::enter(aggregate_typedefs.variants.clone());
     // A call to a name this unit does not define needs a declaration for the
     // result to compile as a project rather than as one loose function.
-    let undefined_types = collect_undefined_surface_types(&printable, options);
+    let undefined_types = collect_undefined_surface_types(&printable, options, type_context);
     let mut called_externs = collect_called_externs(&printable);
     declare_internal_sentinels_as_printed(&mut called_externs, profile);
     let calls_stdio = called_externs
@@ -133,7 +133,7 @@ pub(crate) fn render_hir_function_with_provenance(
         ));
     }
     for (name, definition) in &undefined_types {
-        if let Some(function_type) = options.function_type_aliases.get(name) {
+        if let Some(function_type) = lookup_function_type_alias(name, options, type_context) {
             rendered.push_str(&format!(
                 "typedef {};\n",
                 render_function_type_definition(function_type, name)

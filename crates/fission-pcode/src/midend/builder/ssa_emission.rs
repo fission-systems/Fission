@@ -1070,12 +1070,10 @@ impl<'a> PreviewBuilder<'a> {
                                 .and_then(|hints| hints.param_type_names.get(&slot))
                         })
                         .and_then(|name| {
-                            super::type_hints::struct_base_name_for_single_pointer(name)
+                            let context = self.type_context?;
+                            super::type_hints::resolve_struct_pointer_name(name, context)
                         })
-                        .is_some_and(|name| {
-                            self.type_context
-                                .is_some_and(|context| context.struct_types.contains_key(name))
-                        });
+                        .is_some();
                     if has_object_layout {
                         reject!();
                     }

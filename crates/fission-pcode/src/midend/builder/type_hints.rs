@@ -351,10 +351,10 @@ pub(super) fn apply_preview_type_hints(
     let _hints = trace_span!("preview_type_hints", fn_name = %func.name).entered();
     let mut stats =
         apply_function_name_hints(func, context, register_origins, debug_cfa_stack_offset_bias);
-    apply_debug_pointer_type_aliases(func, context);
+    let alias_promoted = apply_debug_pointer_type_aliases(func, context);
     stats.local_surface_hits += propagate_pointer_surface_aliases(func);
     preserve_surface_pointer_byte_offsets(func);
-    apply_debug_struct_promotions(func, context, &mut stats, pointer_size);
+    apply_debug_struct_promotions(func, context, &alias_promoted, &mut stats, pointer_size);
     apply_debug_struct_field_names(func, context, &mut stats);
     let alias_collector = StackAliasCollector::new(func, pointer_size);
 
@@ -646,9 +646,13 @@ fn restate_signedness_in_expr(
 /// internal type before rendering; this keeps the source alias in the emitted
 /// declaration while preventing the project prelude from defining it as an
 /// integer.
-fn apply_debug_pointer_type_aliases(func: &mut HirFunction, context: &PreviewTypeContext) {
+fn apply_debug_pointer_type_aliases(
+    func: &mut HirFunction,
+    context: &PreviewTypeContext,
+) -> HashSet<String> {
+    let mut promoted_to_aggregate = HashSet::default();
     if context.pointer_type_aliases.is_empty() {
-        return;
+        return promoted_to_aggregate;
     }
 
     let return_type = func
@@ -673,9 +677,16 @@ fn apply_debug_pointer_type_aliases(func: &mut HirFunction, context: &PreviewTyp
             continue;
         };
         if pointer_alias_type_should_replace(&binding.ty, &recovered) {
+            if matches!(
+                &recovered,
+                NirType::Ptr(inner) if matches!(inner.as_ref(), NirType::Aggregate { .. })
+            ) {
+                promoted_to_aggregate.insert(binding.name.clone());
+            }
             binding.ty = recovered;
         }
     }
+    promoted_to_aggregate
 }
 
 fn pointer_alias_for_surface<'a>(
@@ -1220,6 +1231,7 @@ fn apply_function_name_hints(
 fn apply_debug_struct_promotions(
     func: &mut HirFunction,
     context: &PreviewTypeContext,
+    alias_promoted: &HashSet<String>,
     stats: &mut PreviewHintStats,
     pointer_size: u32,
 ) {
@@ -1231,7 +1243,7 @@ fn apply_debug_struct_promotions(
         let Some(surface_name) = binding.surface_type_name.as_deref() else {
             continue;
         };
-        let Some(struct_name) = struct_base_name_for_single_pointer(surface_name) else {
+        let Some(struct_name) = resolve_struct_pointer_name(surface_name, context) else {
             continue;
         };
         let Some(struct_hint) = context.struct_types.get(struct_name) else {
@@ -1241,7 +1253,9 @@ fn apply_debug_struct_promotions(
             &binding.ty,
             NirType::Ptr(inner) if matches!(inner.as_ref(), NirType::Aggregate { .. })
         );
-        if already_aggregate || struct_hint.fields.is_empty() {
+        if (already_aggregate && !alias_promoted.contains(&binding.name))
+            || struct_hint.fields.is_empty()
+        {
             continue;
         }
         eligible.insert(binding.name.clone(), struct_hint);
@@ -1249,10 +1263,36 @@ fn apply_debug_struct_promotions(
     if eligible.is_empty() {
         return;
     }
-    extend_with_copy_aliases(&func.body, &mut eligible);
+    let mut assign_counts: HashMap<String, u32> = HashMap::default();
+    let mut direct_copies: HashMap<String, String> = HashMap::default();
+    collect_assign_stats_in_stmts(&func.body, &mut assign_counts, &mut direct_copies);
+    extend_with_copy_aliases_from_stats(direct_copies, &assign_counts, &mut eligible);
+    let slot_aliases = collect_slot_field_aliases(&func.locals, &assign_counts, &eligible);
 
     let mut promoted_names: HashSet<String> = HashSet::default();
-    promote_field_access_in_stmts(&mut func.body, &eligible, pointer_size, &mut promoted_names);
+    let mut used_slot_aliases: HashSet<String> = HashSet::default();
+    promote_field_access_in_stmts(
+        &mut func.body,
+        &eligible,
+        &slot_aliases,
+        pointer_size,
+        &mut promoted_names,
+        &mut used_slot_aliases,
+    );
+    if !used_slot_aliases.is_empty() {
+        let mut remaining_refs: HashSet<String> = HashSet::default();
+        collect_var_refs_in_stmts(&func.body, &mut remaining_refs);
+        for binding in &func.locals {
+            if !used_slot_aliases.contains(&binding.name)
+                && let Some(init) = binding.initializer.as_ref()
+            {
+                collect_var_refs_in_expr(init, &mut remaining_refs);
+            }
+        }
+        func.locals.retain(|binding| {
+            !used_slot_aliases.contains(&binding.name) || remaining_refs.contains(&binding.name)
+        });
+    }
     if promoted_names.is_empty() {
         return;
     }
@@ -1292,18 +1332,210 @@ fn apply_debug_struct_promotions(
     }
 }
 
+/// An immutable local pointer alias (`slot_38 = (T *)((uint8_t *)base + 56)`)
+/// whose initializer addresses a single named field of an eligible struct
+/// pointer binding.
+struct SlotFieldAlias<'a> {
+    base_name: String,
+    field_name: &'a str,
+    offset: u32,
+    field_size: u32,
+}
+
+fn strip_expr_casts(mut expr: &HirExpr) -> &HirExpr {
+    while let HirExpr::Cast { expr: inner, .. } = expr {
+        expr = inner.as_ref();
+    }
+    expr
+}
+
+fn extract_base_and_const_offset(expr: &HirExpr) -> Option<(&str, i64)> {
+    match strip_expr_casts(expr) {
+        HirExpr::Var(name) => Some((name.as_str(), 0)),
+        HirExpr::PtrOffset { base, offset } => match strip_expr_casts(base) {
+            HirExpr::Var(name) => Some((name.as_str(), *offset)),
+            _ => None,
+        },
+        HirExpr::Binary {
+            op: HirBinaryOp::Add,
+            lhs,
+            rhs,
+            ..
+        } => match (strip_expr_casts(lhs), strip_expr_casts(rhs)) {
+            (HirExpr::Var(name), HirExpr::Const(offset, _))
+            | (HirExpr::Const(offset, _), HirExpr::Var(name)) => Some((name.as_str(), *offset)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn collect_slot_field_aliases<'a>(
+    locals: &[NirBinding],
+    assign_counts: &HashMap<String, u32>,
+    eligible: &HashMap<String, &'a NirStructTypeHint>,
+) -> HashMap<String, SlotFieldAlias<'a>> {
+    let mut aliases = HashMap::default();
+    for binding in locals {
+        if assign_counts.get(&binding.name).copied().unwrap_or(0) != 0 {
+            continue;
+        }
+        let Some(init) = binding.initializer.as_ref() else {
+            continue;
+        };
+        let Some((base_name, offset)) = extract_base_and_const_offset(init) else {
+            continue;
+        };
+        if offset < 0 || assign_counts.get(base_name).copied().unwrap_or(0) != 0 {
+            continue;
+        }
+        let Some(struct_hint) = eligible.get(base_name) else {
+            continue;
+        };
+        let Ok(offset) = u32::try_from(offset) else {
+            continue;
+        };
+        let Some(field) = struct_hint
+            .fields
+            .iter()
+            .find(|f| f.offset == offset && !f.name.is_empty())
+        else {
+            continue;
+        };
+        aliases.insert(
+            binding.name.clone(),
+            SlotFieldAlias {
+                base_name: base_name.to_owned(),
+                field_name: field.name.as_str(),
+                offset,
+                field_size: field.size,
+            },
+        );
+    }
+    aliases
+}
+
+fn collect_var_refs_in_stmts(body: &[HirStmt], refs: &mut HashSet<String>) {
+    for stmt in body {
+        match stmt {
+            HirStmt::Assign { lhs, rhs, .. } => {
+                match lhs {
+                    HirLValue::Var(_) => {}
+                    HirLValue::Deref { ptr, .. } | HirLValue::FieldAccess { base: ptr, .. } => {
+                        collect_var_refs_in_expr(ptr, refs)
+                    }
+                    HirLValue::Index { base, index, .. } => {
+                        collect_var_refs_in_expr(base, refs);
+                        collect_var_refs_in_expr(index, refs);
+                    }
+                }
+                collect_var_refs_in_expr(rhs, refs);
+            }
+            HirStmt::Expr(expr, _)
+            | HirStmt::Return(Some(expr), _)
+            | HirStmt::VaStart { va_list: expr, .. } => collect_var_refs_in_expr(expr, refs),
+            HirStmt::Block(stmts) => collect_var_refs_in_stmts(stmts, refs),
+            HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
+                collect_var_refs_in_expr(cond, refs);
+                collect_var_refs_in_stmts(body, refs);
+            }
+            HirStmt::For {
+                init,
+                cond,
+                update,
+                body,
+                ..
+            } => {
+                if let Some(init) = init {
+                    collect_var_refs_in_stmts(std::slice::from_ref(init.as_ref()), refs);
+                }
+                if let Some(cond) = cond {
+                    collect_var_refs_in_expr(cond, refs);
+                }
+                if let Some(update) = update {
+                    collect_var_refs_in_stmts(std::slice::from_ref(update.as_ref()), refs);
+                }
+                collect_var_refs_in_stmts(body, refs);
+            }
+            HirStmt::Switch {
+                expr,
+                cases,
+                default,
+                ..
+            } => {
+                collect_var_refs_in_expr(expr, refs);
+                for case in cases {
+                    collect_var_refs_in_stmts(&case.body, refs);
+                }
+                collect_var_refs_in_stmts(default, refs);
+            }
+            HirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_var_refs_in_expr(cond, refs);
+                collect_var_refs_in_stmts(then_body, refs);
+                collect_var_refs_in_stmts(else_body, refs);
+            }
+            HirStmt::Label(_)
+            | HirStmt::Goto(_)
+            | HirStmt::Return(None, _)
+            | HirStmt::Break
+            | HirStmt::Continue => {}
+        }
+    }
+}
+
+fn collect_var_refs_in_expr(expr: &HirExpr, refs: &mut HashSet<String>) {
+    match expr {
+        HirExpr::Var(name) => {
+            refs.insert(name.clone());
+        }
+        HirExpr::Cast { expr, .. }
+        | HirExpr::Unary { expr, .. }
+        | HirExpr::Load { ptr: expr, .. }
+        | HirExpr::PtrOffset { base: expr, .. }
+        | HirExpr::FieldAccess { base: expr, .. }
+        | HirExpr::AggregateCopy { src: expr, .. } => collect_var_refs_in_expr(expr, refs),
+        HirExpr::Binary { lhs, rhs, .. }
+        | HirExpr::Index {
+            base: lhs,
+            index: rhs,
+            ..
+        } => {
+            collect_var_refs_in_expr(lhs, refs);
+            collect_var_refs_in_expr(rhs, refs);
+        }
+        HirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            collect_var_refs_in_expr(cond, refs);
+            collect_var_refs_in_expr(then_expr, refs);
+            collect_var_refs_in_expr(else_expr, refs);
+        }
+        HirExpr::Call { args, .. } => {
+            for arg in args {
+                collect_var_refs_in_expr(arg, refs);
+            }
+        }
+        HirExpr::AddressOfGlobal(_) | HirExpr::AddressOfLocal(_) | HirExpr::Const(_, _) => {}
+    }
+}
+
 /// Extend `eligible` with locals that are direct, single-assignment copies
 /// of an already-eligible binding (`local_8 = p;`, where `local_8` is
 /// assigned exactly once in the whole function). One level only -- does
 /// not chase `local_9 = local_8;` chains.
-fn extend_with_copy_aliases<'a>(
-    body: &[HirStmt],
+fn extend_with_copy_aliases_from_stats<'a>(
+    direct_copies: HashMap<String, String>,
+    assign_counts: &HashMap<String, u32>,
     eligible: &mut HashMap<String, &'a NirStructTypeHint>,
 ) {
-    let mut assign_counts: HashMap<String, u32> = HashMap::default();
-    let mut direct_copies: HashMap<String, String> = HashMap::default();
-    collect_assign_stats_in_stmts(body, &mut assign_counts, &mut direct_copies);
-
     let new_entries: Vec<(String, &'a NirStructTypeHint)> = direct_copies
         .into_iter()
         .filter(|(name, _)| assign_counts.get(name).copied().unwrap_or(0) == 1)
@@ -1959,31 +2191,92 @@ fn surface_pointee_byte_size(declaration: &str, pointer_size: u32) -> Option<u32
 fn promote_field_access_in_stmts(
     body: &mut [HirStmt],
     eligible: &HashMap<String, &NirStructTypeHint>,
+    slot_aliases: &HashMap<String, SlotFieldAlias<'_>>,
     pointer_size: u32,
     promoted: &mut HashSet<String>,
+    used_slot_aliases: &mut HashSet<String>,
 ) {
     for stmt in body {
         match stmt {
             HirStmt::Assign { lhs, rhs, .. } => {
-                promote_field_access_in_lvalue(lhs, eligible, pointer_size, promoted);
-                promote_field_access_in_expr(rhs, eligible, pointer_size, promoted);
+                promote_field_access_in_lvalue(
+                    lhs,
+                    eligible,
+                    slot_aliases,
+                    pointer_size,
+                    promoted,
+                    used_slot_aliases,
+                );
+                promote_field_access_in_expr(
+                    rhs,
+                    eligible,
+                    slot_aliases,
+                    pointer_size,
+                    promoted,
+                    used_slot_aliases,
+                );
             }
-            HirStmt::VaStart { va_list, .. } => {
-                promote_field_access_in_expr(va_list, eligible, pointer_size, promoted)
-            }
+            HirStmt::VaStart { va_list, .. } => promote_field_access_in_expr(
+                va_list,
+                eligible,
+                slot_aliases,
+                pointer_size,
+                promoted,
+                used_slot_aliases,
+            ),
             HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => {
-                promote_field_access_in_expr(expr, eligible, pointer_size, promoted)
+                promote_field_access_in_expr(
+                    expr,
+                    eligible,
+                    slot_aliases,
+                    pointer_size,
+                    promoted,
+                    used_slot_aliases,
+                )
             }
-            HirStmt::Block(stmts) => {
-                promote_field_access_in_stmts(stmts, eligible, pointer_size, promoted)
-            }
+            HirStmt::Block(stmts) => promote_field_access_in_stmts(
+                stmts,
+                eligible,
+                slot_aliases,
+                pointer_size,
+                promoted,
+                used_slot_aliases,
+            ),
             HirStmt::While { cond, body, .. } => {
-                promote_field_access_in_expr(cond, eligible, pointer_size, promoted);
-                promote_field_access_in_stmts(body, eligible, pointer_size, promoted);
+                promote_field_access_in_expr(
+                    cond,
+                    eligible,
+                    slot_aliases,
+                    pointer_size,
+                    promoted,
+                    used_slot_aliases,
+                );
+                promote_field_access_in_stmts(
+                    body,
+                    eligible,
+                    slot_aliases,
+                    pointer_size,
+                    promoted,
+                    used_slot_aliases,
+                );
             }
             HirStmt::DoWhile { body, cond, .. } => {
-                promote_field_access_in_stmts(body, eligible, pointer_size, promoted);
-                promote_field_access_in_expr(cond, eligible, pointer_size, promoted);
+                promote_field_access_in_stmts(
+                    body,
+                    eligible,
+                    slot_aliases,
+                    pointer_size,
+                    promoted,
+                    used_slot_aliases,
+                );
+                promote_field_access_in_expr(
+                    cond,
+                    eligible,
+                    slot_aliases,
+                    pointer_size,
+                    promoted,
+                    used_slot_aliases,
+                );
             }
             HirStmt::For {
                 init,
@@ -1996,22 +2289,40 @@ fn promote_field_access_in_stmts(
                     promote_field_access_in_stmts(
                         std::slice::from_mut(init_stmt.as_mut()),
                         eligible,
+                        slot_aliases,
                         pointer_size,
                         promoted,
+                        used_slot_aliases,
                     );
                 }
                 if let Some(cond_expr) = cond {
-                    promote_field_access_in_expr(cond_expr, eligible, pointer_size, promoted);
+                    promote_field_access_in_expr(
+                        cond_expr,
+                        eligible,
+                        slot_aliases,
+                        pointer_size,
+                        promoted,
+                        used_slot_aliases,
+                    );
                 }
                 if let Some(update_stmt) = update {
                     promote_field_access_in_stmts(
                         std::slice::from_mut(update_stmt.as_mut()),
                         eligible,
+                        slot_aliases,
                         pointer_size,
                         promoted,
+                        used_slot_aliases,
                     );
                 }
-                promote_field_access_in_stmts(body, eligible, pointer_size, promoted);
+                promote_field_access_in_stmts(
+                    body,
+                    eligible,
+                    slot_aliases,
+                    pointer_size,
+                    promoted,
+                    used_slot_aliases,
+                );
             }
             HirStmt::Switch {
                 expr,
@@ -2019,11 +2330,32 @@ fn promote_field_access_in_stmts(
                 default,
                 ..
             } => {
-                promote_field_access_in_expr(expr, eligible, pointer_size, promoted);
+                promote_field_access_in_expr(
+                    expr,
+                    eligible,
+                    slot_aliases,
+                    pointer_size,
+                    promoted,
+                    used_slot_aliases,
+                );
                 for case in cases {
-                    promote_field_access_in_stmts(&mut case.body, eligible, pointer_size, promoted);
+                    promote_field_access_in_stmts(
+                        &mut case.body,
+                        eligible,
+                        slot_aliases,
+                        pointer_size,
+                        promoted,
+                        used_slot_aliases,
+                    );
                 }
-                promote_field_access_in_stmts(default, eligible, pointer_size, promoted);
+                promote_field_access_in_stmts(
+                    default,
+                    eligible,
+                    slot_aliases,
+                    pointer_size,
+                    promoted,
+                    used_slot_aliases,
+                );
             }
             HirStmt::If {
                 cond,
@@ -2031,9 +2363,30 @@ fn promote_field_access_in_stmts(
                 else_body,
                 ..
             } => {
-                promote_field_access_in_expr(cond, eligible, pointer_size, promoted);
-                promote_field_access_in_stmts(then_body, eligible, pointer_size, promoted);
-                promote_field_access_in_stmts(else_body, eligible, pointer_size, promoted);
+                promote_field_access_in_expr(
+                    cond,
+                    eligible,
+                    slot_aliases,
+                    pointer_size,
+                    promoted,
+                    used_slot_aliases,
+                );
+                promote_field_access_in_stmts(
+                    then_body,
+                    eligible,
+                    slot_aliases,
+                    pointer_size,
+                    promoted,
+                    used_slot_aliases,
+                );
+                promote_field_access_in_stmts(
+                    else_body,
+                    eligible,
+                    slot_aliases,
+                    pointer_size,
+                    promoted,
+                    used_slot_aliases,
+                );
             }
             HirStmt::Label(_)
             | HirStmt::Goto(_)
@@ -2044,15 +2397,51 @@ fn promote_field_access_in_stmts(
     }
 }
 
+fn slot_alias_field_for_deref<'a>(
+    ptr: &HirExpr,
+    access_ty: &NirType,
+    slot_aliases: &'a HashMap<String, SlotFieldAlias<'a>>,
+    pointer_size: u32,
+) -> Option<(String, &'a SlotFieldAlias<'a>)> {
+    let HirExpr::Var(slot_name) = strip_expr_casts(ptr) else {
+        return None;
+    };
+    let alias = slot_aliases.get(slot_name)?;
+    let access_size = binding_byte_size(access_ty, pointer_size)?;
+    if alias.field_size != 0 && access_size > alias.field_size {
+        return None;
+    }
+    Some((slot_name.clone(), alias))
+}
+
 fn promote_field_access_in_lvalue(
     lvalue: &mut HirLValue,
     eligible: &HashMap<String, &NirStructTypeHint>,
+    slot_aliases: &HashMap<String, SlotFieldAlias<'_>>,
     pointer_size: u32,
     promoted: &mut HashSet<String>,
+    used_slot_aliases: &mut HashSet<String>,
 ) {
     match lvalue {
         HirLValue::Var(_) => {}
         HirLValue::Deref { ptr, ty } => {
+            if let Some((slot_name, alias)) =
+                slot_alias_field_for_deref(ptr, ty, slot_aliases, pointer_size)
+            {
+                let base_name = alias.base_name.clone();
+                let field_name = alias.field_name.to_owned();
+                let offset = alias.offset;
+                let access_ty = ty.clone();
+                *lvalue = HirLValue::FieldAccess {
+                    base: Box::new(HirExpr::Var(base_name.clone())),
+                    field_name,
+                    offset,
+                    ty: access_ty,
+                };
+                promoted.insert(base_name);
+                used_slot_aliases.insert(slot_name);
+                return;
+            }
             if let Some((base, field_name, offset)) =
                 base_field_at_offset(ptr, ty, eligible, pointer_size)
             {
@@ -2069,7 +2458,14 @@ fn promote_field_access_in_lvalue(
                 }
                 return;
             }
-            promote_field_access_in_expr(ptr, eligible, pointer_size, promoted);
+            promote_field_access_in_expr(
+                ptr,
+                eligible,
+                slot_aliases,
+                pointer_size,
+                promoted,
+                used_slot_aliases,
+            );
         }
         HirLValue::Index {
             base,
@@ -2097,23 +2493,61 @@ fn promote_field_access_in_lvalue(
                 }
                 return;
             }
-            promote_field_access_in_expr(base, eligible, pointer_size, promoted);
-            promote_field_access_in_expr(index, eligible, pointer_size, promoted);
+            promote_field_access_in_expr(
+                base,
+                eligible,
+                slot_aliases,
+                pointer_size,
+                promoted,
+                used_slot_aliases,
+            );
+            promote_field_access_in_expr(
+                index,
+                eligible,
+                slot_aliases,
+                pointer_size,
+                promoted,
+                used_slot_aliases,
+            );
         }
-        HirLValue::FieldAccess { base, .. } => {
-            promote_field_access_in_expr(base, eligible, pointer_size, promoted)
-        }
+        HirLValue::FieldAccess { base, .. } => promote_field_access_in_expr(
+            base,
+            eligible,
+            slot_aliases,
+            pointer_size,
+            promoted,
+            used_slot_aliases,
+        ),
     }
 }
 
 fn promote_field_access_in_expr(
     expr: &mut HirExpr,
     eligible: &HashMap<String, &NirStructTypeHint>,
+    slot_aliases: &HashMap<String, SlotFieldAlias<'_>>,
     pointer_size: u32,
     promoted: &mut HashSet<String>,
+    used_slot_aliases: &mut HashSet<String>,
 ) {
     match expr {
         HirExpr::Load { ptr, ty } => {
+            if let Some((slot_name, alias)) =
+                slot_alias_field_for_deref(ptr, ty, slot_aliases, pointer_size)
+            {
+                let base_name = alias.base_name.clone();
+                let field_name = alias.field_name.to_owned();
+                let offset = alias.offset;
+                let access_ty = ty.clone();
+                *expr = HirExpr::FieldAccess {
+                    base: Box::new(HirExpr::Var(base_name.clone())),
+                    field_name,
+                    offset,
+                    ty: access_ty,
+                };
+                promoted.insert(base_name);
+                used_slot_aliases.insert(slot_name);
+                return;
+            }
             if let Some((base, field_name, offset)) =
                 base_field_at_offset(ptr, ty, eligible, pointer_size)
             {
@@ -2128,7 +2562,14 @@ fn promote_field_access_in_expr(
                 };
                 return;
             }
-            promote_field_access_in_expr(ptr, eligible, pointer_size, promoted);
+            promote_field_access_in_expr(
+                ptr,
+                eligible,
+                slot_aliases,
+                pointer_size,
+                promoted,
+                used_slot_aliases,
+            );
         }
         HirExpr::Var(_)
         | HirExpr::AddressOfGlobal(_)
@@ -2136,12 +2577,31 @@ fn promote_field_access_in_expr(
         | HirExpr::Const(_, _) => {}
         HirExpr::Cast { expr, .. }
         | HirExpr::Unary { expr, .. }
-        | HirExpr::AggregateCopy { src: expr, .. } => {
-            promote_field_access_in_expr(expr, eligible, pointer_size, promoted)
-        }
+        | HirExpr::AggregateCopy { src: expr, .. } => promote_field_access_in_expr(
+            expr,
+            eligible,
+            slot_aliases,
+            pointer_size,
+            promoted,
+            used_slot_aliases,
+        ),
         HirExpr::Binary { lhs, rhs, .. } => {
-            promote_field_access_in_expr(lhs, eligible, pointer_size, promoted);
-            promote_field_access_in_expr(rhs, eligible, pointer_size, promoted);
+            promote_field_access_in_expr(
+                lhs,
+                eligible,
+                slot_aliases,
+                pointer_size,
+                promoted,
+                used_slot_aliases,
+            );
+            promote_field_access_in_expr(
+                rhs,
+                eligible,
+                slot_aliases,
+                pointer_size,
+                promoted,
+                used_slot_aliases,
+            );
         }
         HirExpr::Select {
             cond,
@@ -2149,18 +2609,51 @@ fn promote_field_access_in_expr(
             else_expr,
             ..
         } => {
-            promote_field_access_in_expr(cond, eligible, pointer_size, promoted);
-            promote_field_access_in_expr(then_expr, eligible, pointer_size, promoted);
-            promote_field_access_in_expr(else_expr, eligible, pointer_size, promoted);
+            promote_field_access_in_expr(
+                cond,
+                eligible,
+                slot_aliases,
+                pointer_size,
+                promoted,
+                used_slot_aliases,
+            );
+            promote_field_access_in_expr(
+                then_expr,
+                eligible,
+                slot_aliases,
+                pointer_size,
+                promoted,
+                used_slot_aliases,
+            );
+            promote_field_access_in_expr(
+                else_expr,
+                eligible,
+                slot_aliases,
+                pointer_size,
+                promoted,
+                used_slot_aliases,
+            );
         }
         HirExpr::Call { args, .. } => {
             for arg in args {
-                promote_field_access_in_expr(arg, eligible, pointer_size, promoted);
+                promote_field_access_in_expr(
+                    arg,
+                    eligible,
+                    slot_aliases,
+                    pointer_size,
+                    promoted,
+                    used_slot_aliases,
+                );
             }
         }
-        HirExpr::PtrOffset { base, .. } => {
-            promote_field_access_in_expr(base, eligible, pointer_size, promoted)
-        }
+        HirExpr::PtrOffset { base, .. } => promote_field_access_in_expr(
+            base,
+            eligible,
+            slot_aliases,
+            pointer_size,
+            promoted,
+            used_slot_aliases,
+        ),
         HirExpr::Index {
             base,
             index,
@@ -2185,12 +2678,31 @@ fn promote_field_access_in_expr(
                 };
                 return;
             }
-            promote_field_access_in_expr(base, eligible, pointer_size, promoted);
-            promote_field_access_in_expr(index, eligible, pointer_size, promoted);
+            promote_field_access_in_expr(
+                base,
+                eligible,
+                slot_aliases,
+                pointer_size,
+                promoted,
+                used_slot_aliases,
+            );
+            promote_field_access_in_expr(
+                index,
+                eligible,
+                slot_aliases,
+                pointer_size,
+                promoted,
+                used_slot_aliases,
+            );
         }
-        HirExpr::FieldAccess { base, .. } => {
-            promote_field_access_in_expr(base, eligible, pointer_size, promoted)
-        }
+        HirExpr::FieldAccess { base, .. } => promote_field_access_in_expr(
+            base,
+            eligible,
+            slot_aliases,
+            pointer_size,
+            promoted,
+            used_slot_aliases,
+        ),
     }
 }
 
@@ -2279,7 +2791,7 @@ fn apply_debug_struct_field_names(
         let Some(surface_name) = binding.surface_type_name.as_deref() else {
             continue;
         };
-        let Some(struct_name) = struct_base_name_for_single_pointer(surface_name) else {
+        let Some(struct_name) = resolve_struct_pointer_name(surface_name, context) else {
             continue;
         };
         let Some(struct_hint) = context.struct_types.get(struct_name) else {
@@ -2323,6 +2835,90 @@ fn apply_debug_struct_field_names(
     if !ast_renames.is_empty() {
         rewrite_field_access_names_in_stmts(&mut func.body, &ast_renames);
     }
+}
+
+/// Resolve a single-level pointer surface type name (either a direct pointer
+/// spelling like `const struct Foo*` or a named pointer/struct typedef chain
+/// such as `z_streamp -> z_stream * -> struct z_stream_s *`) to the target
+/// struct/union/class key present in `context.struct_types`.
+///
+/// Multi-level pointers (`Foo**`, `z_streamp*`) are rejected because the
+/// struct layout belongs to `**binding`, not `*binding`.
+pub(super) fn resolve_struct_pointer_name<'a>(
+    surface_name: &'a str,
+    context: &'a PreviewTypeContext,
+) -> Option<&'a str> {
+    if let Some(name) = struct_base_name_for_single_pointer(surface_name) {
+        if context.struct_types.contains_key(name) {
+            return Some(name);
+        }
+        let mut current = name;
+        let mut depth: u8 = 1;
+        let mut visited = HashSet::default();
+        for _ in 0..16 {
+            if !visited.insert(current) {
+                return None;
+            }
+            let Some(raw) = context.typedef_aliases.get(current) else {
+                break;
+            };
+            let mut s = raw.trim();
+            if s.is_empty() || s.contains("<anonymous>") || s.contains('(') || s.contains('[') {
+                return None;
+            }
+            loop {
+                let trimmed = s.trim_end();
+                if let Some(rest) = trimmed.strip_suffix("const") {
+                    s = rest;
+                } else if let Some(rest) = trimmed.strip_suffix("volatile") {
+                    s = rest;
+                } else if let Some(rest) = trimmed.strip_suffix("restrict") {
+                    s = rest;
+                } else if let Some(rest) = trimmed.strip_suffix('*') {
+                    depth = depth.checked_add(1)?;
+                    if depth != 1 {
+                        return None;
+                    }
+                    s = rest;
+                } else {
+                    break;
+                }
+            }
+            let mut inner = s.trim();
+            loop {
+                if let Some(rest) = inner.strip_prefix("const ") {
+                    inner = rest.trim_start();
+                } else if let Some(rest) = inner.strip_prefix("volatile ") {
+                    inner = rest.trim_start();
+                } else if let Some(rest) = inner.strip_prefix("restrict ") {
+                    inner = rest.trim_start();
+                } else {
+                    break;
+                }
+            }
+            if inner.contains('*') || inner.is_empty() {
+                return None;
+            }
+            let tag = inner
+                .strip_prefix("struct ")
+                .or_else(|| inner.strip_prefix("union "))
+                .or_else(|| inner.strip_prefix("class "))
+                .unwrap_or(inner)
+                .trim();
+            if tag.is_empty() {
+                return None;
+            }
+            if context.struct_types.contains_key(tag) {
+                return Some(tag);
+            }
+            current = tag;
+        }
+        return None;
+    }
+
+    let alias = pointer_alias_for_surface(surface_name, context)?;
+    (alias.pointer_depth == 1 && context.struct_types.contains_key(&alias.pointee_name))
+        .then_some(alias.pointee_name.as_str())
 }
 
 /// Strip a debug-info type name down to a bare struct/union/class base name,

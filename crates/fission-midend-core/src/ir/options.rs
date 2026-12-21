@@ -562,6 +562,11 @@ pub struct NirTypeContext {
     /// keyed by typedef alias.
     #[serde(default)]
     pub pointer_type_aliases: HashMap<String, NirPointerTypeAlias>,
+    /// Named source-level typedefs (scalar, struct alias, pointer, etc.)
+    /// recovered from TypeDB/FKB, keyed by typedef name and mapped to the
+    /// underlying C type spelling.
+    #[serde(default)]
+    pub typedef_aliases: HashMap<String, String>,
 }
 
 /// The source-level signature behind a named function-pointer typedef.
