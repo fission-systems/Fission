@@ -26,10 +26,16 @@ python3 scripts/ci/verify_gate.py delta --base <dir> --head <dir>   # two runs, 
 - **Per tier:** each `verify` category, and the decided share
   (`equivalent` + `diverged`) over every requested function. A function whose
   binary crashed or timed out is `absent`, never dropped from the denominator.
-- **Strongest verdict per function:** `diverged` (any tier), `proved`
-  (symbolic), `sampled` (ground truth, every planned run checked),
-  `sampled_thin` (fewer runs checked), `concrete_only` (blind to a bug PreHIR
-  and HIR share), `refused`.
+- **Strongest verdict per function:** `diverged` (any tier), `sampled`
+  (ground truth, every planned run checked), `sampled_thin` (fewer runs
+  checked), `prehir_hir_proved` (symbolic), `concrete_only`, `refused`. Only
+  the ground-truth tier checks against the oracle (ADR 0021); the symbolic and
+  concrete tiers compare PreHIR with HIR and are blind to a bug both share, so
+  a symbolic proof ranks below a sampled ground truth. The report also gives
+  the planned runs per function and the fewest runs checked, because
+  `sampled` is relative to the planned count.
+- What counts is the list of binaries and addresses `run` writes to
+  `run.json` before it starts: a binary that never finished is `absent`.
 - Splits by architecture, compiler and optimization level, and the most
   common reasons a tier did not say `equivalent`.
 

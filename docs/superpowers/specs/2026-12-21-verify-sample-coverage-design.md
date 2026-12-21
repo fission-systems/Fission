@@ -75,14 +75,22 @@ failed).
 - **Decided** = `equivalent` + `diverged`. **Tier coverage** = decided / rows.
 - **Strongest verdict per function**, first match wins:
   1. `diverged`: any tier diverged;
-  2. `proved`: symbolic `equivalent`;
-  3. `sampled`: ground-truth `equivalent` with checked runs = planned runs;
-  4. `sampled_thin`: ground-truth `equivalent` with fewer checked runs than planned;
+  2. `sampled`: ground-truth `equivalent` with checked runs = planned runs;
+  3. `sampled_thin`: ground-truth `equivalent` with fewer checked runs than planned;
+  4. `prehir_hir_proved`: symbolic `equivalent`. It holds for every input,
+     but it compares PreHIR with HIR and never consults the oracle (ADR 0021),
+     so it ranks below a sampled ground truth. (Corrected in review: the first
+     draft ranked it first, as `proved`.);
   5. `concrete_only`: only the concrete tier said `equivalent`. That tier is
-     blind to a bug PreHIR and HIR share, so this is the weakest verdict;
+     also blind to a bug PreHIR and HIR share, and samples few inputs, so this
+     is the weakest verdict;
   6. `refused`: no tier decided.
 - **Ground-truth denominators**: across ground-truth `equivalent` rows, the
-  count at full runs, the count below, and the minimum checked/planned.
+  count at full runs, the count below, the planned runs per function and the
+  fewest runs checked.
+- **What counts**: the binaries and addresses `run` lists in `run.json`
+  before it starts. A listed binary with no result is `absent`; a result the
+  run did not list is left out.
 - **Splits**: all rows, then by architecture, compiler and optimization
   level, all read from the corpus manifest's entry for the binary.
 - **Reasons**: the 15 most common non-equivalent reason keys per tier, the

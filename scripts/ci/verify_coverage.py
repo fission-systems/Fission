@@ -34,7 +34,7 @@ from verify_gate import CATEGORIES, TIERS
 # `verify`'s categories, plus one for a requested function with no result.
 REPORT_CATEGORIES = (*CATEGORIES, "absent")
 # The strongest verdict per function, strongest first (see `strongest`).
-STRONGEST = ("diverged", "proved", "sampled", "sampled_thin", "concrete_only", "refused")
+STRONGEST = ("diverged", "sampled", "sampled_thin", "prehir_hir_proved", "concrete_only", "refused")
 TIER_ARGS = {"all": TIERS, "concrete": ("concrete",), "ground-truth": ("ground_truth",), "symbolic": ("symbolic",)}
 SPLITS = ("arch", "compiler", "config")
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -191,14 +191,37 @@ def load_rows(out: Path) -> tuple[list[Row], dict[str, list[str]]]:
     A requested function with no result is `absent` in every selected tier,
     so a crash or timeout never shrinks the denominator. A function that did
     not decompile is `error` in every selected tier. A record for an address
-    nobody asked for is left out and reported."""
+    nobody asked for is left out and reported.
+
+    When `out/run.json` lists the run's binaries, that list decides what
+    counts: a listed binary with no result (the run was killed or raised
+    before writing it) is `absent`, and a result for a binary the run did
+    not list is left out."""
     rows: list[Row] = []
     problems: dict[str, list[str]] = collections.defaultdict(list)
+    run_path = out / "run.json"
+    run = json.loads(run_path.read_text()) if run_path.exists() else {}
+    expected = run.get("binaries")
+    metas: dict[str, tuple[dict, Path | None]] = {}
     for meta_path in sorted(out.glob("*.meta.json")):
         meta = json.loads(meta_path.read_text())
-        binary, arch = meta["binary"], meta["arch"]
+        binary = meta["binary"]
+        if expected is not None and binary not in expected:
+            problems[binary].append("result is not part of this run (not in run.json)")
+        elif binary in metas:
+            problems[binary].append(f"duplicate result {meta_path.name}")
+        else:
+            metas[binary] = (meta, meta_path.with_name(meta_path.name[: -len(".meta.json")] + ".verify.jsonl"))
+    for binary, info in sorted((expected or {}).items()):
+        if binary not in metas:
+            problems[binary].append("no result: the run ended before this binary finished")
+            metas[binary] = ({"binary": binary, **info, "tier": run.get("tier", "all"), "missing": True}, None)
+    for binary, (meta, jsonl) in sorted(metas.items()):
+        arch = meta["arch"]
         tiers = selected_tiers(meta.get("tier", "all"))
-        if meta.get("timed_out"):
+        if meta.get("missing"):
+            pass
+        elif meta.get("timed_out"):
             problems[binary].append("fission_cli verify timed out")
         elif meta.get("exit_code") != 0:
             problems[binary].append(f"fission_cli verify exited {meta.get('exit_code')}")
@@ -210,8 +233,7 @@ def load_rows(out: Path) -> tuple[list[Row], dict[str, list[str]]]:
         requested = [int(a, 16) for a in meta["requested"]]
         wanted = {key(a) for a in requested}
         records: dict[int, dict] = {}
-        jsonl = meta_path.with_name(meta_path.name[: -len(".meta.json")] + ".verify.jsonl")
-        lines = jsonl.read_text().splitlines() if jsonl.exists() else []
+        lines = jsonl.read_text().splitlines() if jsonl is not None and jsonl.exists() else []
         for line in filter(str.strip, lines):
             try:
                 record = json.loads(line)
@@ -250,19 +272,22 @@ def load_rows(out: Path) -> tuple[list[Row], dict[str, list[str]]]:
 def strongest(row: Row) -> str:
     """The strongest thing `verify` said about the function, one of STRONGEST.
 
-    A divergence in any tier wins. A ground-truth `equivalent` without full
-    denominators counts as thin: fewer runs checked than planned is weaker
-    evidence. The concrete tier is blind to a bug PreHIR and HIR share, so
-    its `equivalent` alone is the weakest verdict."""
+    A divergence in any tier wins. Only the ground-truth tier checks the
+    printed tree against the oracle, the p-code run by the emulator (ADR
+    0021), so its `equivalent` comes next; without full denominators it is
+    thin, because fewer runs checked than planned is weaker evidence. The
+    symbolic and concrete tiers compare PreHIR with HIR and are blind to a
+    bug both share: a symbolic proof holds for every input but never consults
+    the oracle, and a concrete `equivalent` alone is the weakest verdict."""
     category = {tier: result.category for tier, result in row.tiers.items()}
     if "diverged" in category.values():
         return "diverged"
-    if category.get("symbolic") == "equivalent":
-        return "proved"
     ground_truth = row.tiers.get("ground_truth")
     if ground_truth is not None and ground_truth.category == "equivalent":
         full = bool(ground_truth.planned) and ground_truth.checked == ground_truth.planned
         return "sampled" if full else "sampled_thin"
+    if category.get("symbolic") == "equivalent":
+        return "prehir_hir_proved"
     if category.get("concrete") == "equivalent":
         return "concrete_only"
     return "refused"
@@ -295,6 +320,8 @@ def summarize(rows: list[Row], problems: dict[str, list[str]], run: dict) -> dic
     ground_truth = [row.tiers["ground_truth"] for row in rows
                     if "ground_truth" in row.tiers and row.tiers["ground_truth"].category == "equivalent"]
     full = sum(bool(g.planned) and g.checked == g.planned for g in ground_truth)
+    planned = collections.Counter("unknown" if g.planned is None else str(g.planned) for g in ground_truth)
+    checked = [g.checked for g in ground_truth if g.checked is not None]
     splits = {}
     for dimension in SPLITS:
         groups = collections.defaultdict(list)
@@ -308,7 +335,8 @@ def summarize(rows: list[Row], problems: dict[str, list[str]], run: dict) -> dic
         "binaries": len({row.binary for row in rows}),
         "tiers": tier_counts,
         "strongest": _verdicts(rows),
-        "ground_truth_runs": {"equivalent": len(ground_truth), "full": full, "thin": len(ground_truth) - full},
+        "ground_truth_runs": {"equivalent": len(ground_truth), "full": full, "thin": len(ground_truth) - full,
+                              "planned": dict(planned), "checked_min": min(checked) if checked else None},
         "splits": splits,
         "reasons": reasons,
         "problems": {binary: list(messages) for binary, messages in sorted(problems.items())},
@@ -339,6 +367,11 @@ def render(summary: dict) -> str:
     runs = summary["ground_truth_runs"]
     lines += ["", f"Ground-truth `equivalent`: {runs['equivalent']} functions; all planned runs checked on "
                   f"{_share(runs['full'], runs['equivalent'])}, fewer on {_share(runs['thin'], runs['equivalent'])}."]
+    if runs["planned"]:
+        by_count = sorted(runs["planned"].items(), key=lambda kv: (not kv[0].isdigit(), int(kv[0]) if kv[0].isdigit() else 0))
+        lines.append("Of those, planned runs per function: "
+                     + ", ".join(f"{count} on {n}" for count, n in by_count)
+                     + f"; fewest runs checked: {runs['checked_min']}.")
     for dimension, groups in summary["splits"].items():
         lines += ["", f"### By {dimension}", "", f"| {dimension} | functions | " + " | ".join(STRONGEST) + " |",
                   "|---|---:|" + "---:|" * len(STRONGEST)]
@@ -362,13 +395,19 @@ def _git(*args: str) -> str:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    if (args.out / "run.json").exists() or any(args.out.glob("*.meta.json")):
+        raise ValueError(f"{args.out} already holds a run; give a new --out")
     samples = sample_binaries(corpus.manifest(args.root), args.root, args.budget)
     args.out.mkdir(parents=True, exist_ok=True)
     run = {"cli_sha256": corpus.digest(args.cli), "commit": _git("rev-parse", "HEAD"),
            "dirty": bool(_git("status", "--porcelain")), "corpus_revision": corpus.REVISION,
            "freshbench_commit": corpus.FRESHBENCH_COMMIT, "budget": args.budget, "tier": args.tier,
            "runs": args.runs, "seed": args.seed, "timeout": args.timeout,
-           "units": sorted({"/".join(sample.path.split("/")[1:3]) for sample in samples})}
+           "units": sorted({"/".join(sample.path.split("/")[1:3]) for sample in samples}),
+           # What the report counts, written before any binary runs, so one
+           # that never finishes is still counted (as absent).
+           "binaries": {sample.path: {"arch": sample.arch, "compiler": sample.compiler, "config": sample.config,
+                                      "requested": [f"0x{a:x}" for a in sample.addresses]} for sample in samples}}
     # Not `*.meta.json`: verify_gate.load_results reads those as binaries.
     (args.out / "run.json").write_text(json.dumps(run, indent=2, sort_keys=True) + "\n")
     print(f"{len(samples)} binaries, {sum(len(s.addresses) for s in samples)} functions", flush=True)

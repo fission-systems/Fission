@@ -182,7 +182,11 @@ class ReportTests(TempDirTest):
     def test_strongest_order(self):
         eq, dv = ("equivalent", "diverged")
         self.assertEqual(vc.strongest(row(symbolic=eq, concrete=dv)), "diverged")
-        self.assertEqual(vc.strongest(row(symbolic=eq)), "proved")
+        # The symbolic tier proves PreHIR equal to HIR; only ground truth checks
+        # against the oracle (ADR 0021), so a sampled ground truth outranks it.
+        self.assertEqual(vc.strongest(row(symbolic=eq, ground_truth=(eq, 256, 256))), "sampled")
+        self.assertEqual(vc.strongest(row(symbolic=eq, ground_truth="suspect")), "prehir_hir_proved")
+        self.assertEqual(vc.strongest(row(symbolic=eq)), "prehir_hir_proved")
         self.assertEqual(vc.strongest(row(ground_truth=(eq, 256, 256))), "sampled")
         self.assertEqual(vc.strongest(row(ground_truth=(eq, 2, 256))), "sampled_thin")
         self.assertEqual(vc.strongest(row(ground_truth=(eq, None, None))), "sampled_thin")
@@ -226,6 +230,33 @@ class ReportTests(TempDirTest):
                          json.dumps(vc.summarize(list(reversed(rows)), {}, {"commit": "c"}), sort_keys=True))
         self.assertIn("1 / 3 (33.3%)", vc.render(summary))
 
+    def test_ground_truth_runs_show_planned_and_fewest_checked(self):
+        rows = [row(0x10, ground_truth=("equivalent", 4, 4)), row(0x20, ground_truth=("equivalent", 256, 256))]
+        runs = vc.summarize(rows, {}, {})["ground_truth_runs"]
+        self.assertEqual((runs["planned"], runs["checked_min"]), ({"4": 1, "256": 1}, 4))
+        self.assertIn("planned runs per function", vc.render(vc.summarize(rows, {}, {})))
+
+    def test_binary_without_result_counts_as_absent(self):
+        run = {"tier": "all", "binaries": {
+            "a": {"arch": "x86_64", "compiler": "gcc", "config": "O2", "requested": ["0x10"]},
+            "b": {"arch": "x86_64", "compiler": "gcc", "config": "O2", "requested": ["0x30", "0x40"]}}}
+        (self.tmp / "run.json").write_text(json.dumps(run))
+        write_result(self.tmp, "a", ["0x10"], [full_record("0x10")])
+        rows, problems = vc.load_rows(self.tmp)
+        self.assertEqual([(r.binary, r.tiers["concrete"].category) for r in rows],
+                         [("a", "equivalent"), ("b", "absent"), ("b", "absent")])
+        self.assertIn("b", problems)
+
+    def test_result_outside_the_run_is_ignored(self):
+        run = {"tier": "all", "binaries": {
+            "a": {"arch": "x86_64", "compiler": "gcc", "config": "O2", "requested": ["0x10"]}}}
+        (self.tmp / "run.json").write_text(json.dumps(run))
+        write_result(self.tmp, "a", ["0x10"], [full_record("0x10")])
+        write_result(self.tmp, "c", ["0x50"], [full_record("0x50")])
+        rows, problems = vc.load_rows(self.tmp)
+        self.assertEqual([r.binary for r in rows], ["a"])
+        self.assertIn("c", problems)
+
 
 class MainTests(TempDirTest):
     def setUp(self):
@@ -266,6 +297,14 @@ class MainTests(TempDirTest):
         rows, problems = vc.load_rows(out)
         self.assertEqual([(r.address, r.tiers["concrete"].category) for r in rows], [(0x10, "equivalent")])
         self.assertEqual(problems, {})
+
+    def test_run_refuses_a_used_out_dir(self):
+        # Refused before anything is fetched: a fetch here would be a test on the network.
+        with mock.patch.object(vc.corpus, "manifest", side_effect=AssertionError("fetched the manifest")), \
+                mock.patch("sys.stdout", new_callable=io.StringIO):
+            status = vc.main(["run", "--cli", str(self.tmp / "cli"), "--root", str(self.tmp / "data"),
+                              "--out", str(self.out)])
+        self.assertEqual(status, 2)
 
     def test_missing_out_is_a_usage_error(self):
         with mock.patch("sys.stdout", new_callable=io.StringIO):
