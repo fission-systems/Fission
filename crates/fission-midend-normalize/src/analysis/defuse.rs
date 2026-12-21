@@ -258,6 +258,7 @@ impl DefUseMap {
 /// Unlike first-definition type maps, this graph retains contributors from
 /// later redefinitions. Consumers can walk from an address binding back to a
 /// constrained root set without depending on variable naming conventions.
+#[derive(Debug, PartialEq)]
 pub struct DefinitionDependencyMap {
     dependencies: HashMap<String, HashSet<String>>,
     address_dependencies: HashMap<String, HashSet<String>>,
