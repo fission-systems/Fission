@@ -421,3 +421,10 @@ that is inferred from the deterministic output, not re-run.
 - **Consequence for the FCS work.** With this change tie selection still
   cannot ship: anchor B remains (a returned variable typed by its first
   definition). The `0x1e140` gate was traced and accepted (above).
+- **Update, later the same day.** Anchor B was fixed by
+  `2026-12-21-return-var-reaching-type.md` (scope narrowed in its section
+  8.4 after CI) and the forced arm's dropped `(int)` cast by
+  `2026-12-21-extended-int-not-address-root.md`. With both, the tie arm has
+  no `equivalent` -> `diverged` on the 719 functions whose output differs
+  (`0xbde06` `equivalent` 32/32 in both arms). Shipping tie selection now
+  waits on the sample set and the whole M1 corpus, not on a known regression.

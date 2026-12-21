@@ -286,6 +286,16 @@ the control is `FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1` alone.
   (`2026-12-21-return-type-arm-order.md`), which fixes only the fallback; the
   second dependence stays open.
   Section 5 stage 2 is therefore the next step, not a further FCS change.
+- **Update 2026-12-21 (later):** all three were addressed in
+  `fission-midend-normalize`, each by its own ADR 0006 proposal: the
+  fallback (`2026-12-21-return-type-arm-order.md`), the first-definition
+  reading (`2026-12-21-return-var-reaching-type.md`) and the dropped `(int)`
+  cast (`2026-12-21-extended-int-not-address-root.md`). On the same 12
+  binaries (`--runs 32`): the tie arm against the control, 719 functions
+  whose output differs, has no `equivalent` -> `diverged`; the forced FCS
+  arm, 1,260 functions, has none either (it had 3). Not run: the sample set
+  and the whole M1 corpus for either arm, so the "cannot ship" above now
+  waits on that measurement, not on a known regression.
 - **Not shown:** whether the 1,163 tie admissions are mostly identical bodies
   (the count includes any), per-ISA tie counts on the whole corpus, and
   anything on the whole M1 corpus.
