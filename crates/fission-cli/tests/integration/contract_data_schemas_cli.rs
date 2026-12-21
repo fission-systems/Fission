@@ -472,6 +472,37 @@ fn runtime() {
     assert!(same["path"].as_str().unwrap().ends_with("fission_rt.py"));
 }
 
+/// A row printed as experimental LLVM IR names its language with a value
+/// the schema allows.
+#[test]
+fn decomp_in_llvm_ir() {
+    let schema = committed_schema("decomp");
+    let output = cli(&[
+        "--contract",
+        "v1",
+        "decomp",
+        A64,
+        "--addr",
+        "0x103dc",
+        "--lang",
+        "llvm-ir",
+        "--json",
+    ]);
+    let body = stdout_json(&output);
+    assert_eq!(output.status.code(), Some(0), "{body}");
+    let data = &body["data"];
+    assert_eq!(data[0]["code_language"], "llvm-ir", "{data}");
+    assert!(
+        data[0]["code"]
+            .as_str()
+            .is_some_and(|code| code.contains("define i32 @fn.sel_zero")),
+        "{data}"
+    );
+    let mut errors = Vec::new();
+    validate(&schema, data, "data", &mut errors);
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
 /// A row printed in Python names its language with a value the schema
 /// allows. (`decomp` is not in `COVERED`: its rows carry keys the schema
 /// leaves undeclared, so only conformance is checked here.)

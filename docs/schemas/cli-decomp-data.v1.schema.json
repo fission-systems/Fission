@@ -53,7 +53,7 @@
           },
           "code_language": {
             "type": "string",
-            "enum": ["go", "rust", "python"],
+            "enum": ["go", "rust", "python", "llvm-ir"],
             "description": "Language of `code` when `decomp --lang` selected one other than C. Absent means C."
           },
           "variables": {
@@ -163,7 +163,7 @@
               },
               "code_language": {
                 "type": "string",
-                "enum": ["go", "rust", "python"],
+                "enum": ["go", "rust", "python", "llvm-ir"],
                 "description": "Language of `code` when `decomp --lang` selected one other than C. Absent means C."
               },
               "variables": {

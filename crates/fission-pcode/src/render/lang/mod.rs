@@ -31,6 +31,9 @@ mod flatten;
 mod go;
 #[cfg(test)]
 mod go_tests;
+mod llvm;
+#[cfg(test)]
+mod llvm_tests;
 mod python;
 #[cfg(test)]
 mod python_check;
@@ -123,7 +126,11 @@ impl RenderSurfaceError {
 pub fn output_language_available(language: OutputLanguage) -> bool {
     matches!(
         language,
-        OutputLanguage::C | OutputLanguage::Go | OutputLanguage::Rust | OutputLanguage::Python
+        OutputLanguage::C
+            | OutputLanguage::Go
+            | OutputLanguage::Rust
+            | OutputLanguage::Python
+            | OutputLanguage::LlvmIr
     )
 }
 
@@ -148,6 +155,7 @@ pub(crate) fn render_final_surface(
     match options.output_language {
         OutputLanguage::C => Ok(c::render(hir_tree, options, type_context, definitions)),
         OutputLanguage::Go => Ok((go::render(hir_tree, options), Vec::new())),
+        OutputLanguage::LlvmIr => Ok((llvm::render(hir_tree, options), Vec::new())),
         OutputLanguage::Rust => Ok((rust::render(hir_tree, options), Vec::new())),
         // Not available until the emitter is complete.
         OutputLanguage::Python => python::render(hir_tree, options)
