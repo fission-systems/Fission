@@ -67,6 +67,23 @@ pub(super) fn collect_undefined_surface_types(
         .collect()
 }
 
+/// The typedef that defines one name [`collect_undefined_surface_types`]
+/// found: a function-pointer alias when the options know the name as one,
+/// otherwise the recovered definition.
+pub(super) fn render_undefined_surface_type(
+    name: &str,
+    definition: &str,
+    options: &MlilPreviewOptions,
+) -> String {
+    match options.function_type_aliases.get(name) {
+        Some(function_type) => format!(
+            "typedef {};\n",
+            render_function_type_definition(function_type, name)
+        ),
+        None => format!("typedef {definition} {name};\n"),
+    }
+}
+
 pub(super) fn render_function_type_definition(
     function_type: &NirFunctionType,
     alias: &str,

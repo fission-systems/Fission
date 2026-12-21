@@ -120,14 +120,7 @@ pub(crate) fn render_hir_function_with_provenance(
         ));
     }
     for (name, definition) in &undefined_types {
-        if let Some(function_type) = options.function_type_aliases.get(name) {
-            declarations.push_str(&format!(
-                "typedef {};\n",
-                render_function_type_definition(function_type, name)
-            ));
-        } else {
-            declarations.push_str(&format!("typedef {definition} {name};\n"));
-        }
+        declarations.push_str(&render_undefined_surface_type(name, definition, options));
     }
     if !called_externs.is_empty() {
         let argument_type = call_argument_type(&printable, &options.global_names, profile);

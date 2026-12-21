@@ -17,46 +17,47 @@ pub fn visit_c_identifiers<'s>(source: &'s str, mut visit: impl FnMut(usize, usi
     let bytes = source.as_bytes();
     let mut cursor = 0;
     while cursor < bytes.len() {
-        if bytes[cursor] == b'/' && bytes.get(cursor + 1) == Some(&b'/') {
-            cursor = skip_line_comment(bytes, cursor + 2);
-            continue;
-        }
-        if bytes[cursor] == b'/' && bytes.get(cursor + 1) == Some(&b'*') {
-            cursor = skip_block_comment(bytes, cursor + 2);
-            continue;
-        }
-        if matches!(bytes[cursor], b'\'' | b'"') {
-            cursor = skip_quoted(bytes, cursor);
+        if let Some(after) = skip_comment_or_literal(bytes, cursor) {
+            cursor = after;
             continue;
         }
         if !is_c_identifier_start(bytes[cursor]) {
             cursor += 1;
             continue;
         }
-
-        let start = cursor;
-        cursor += 1;
-        while cursor < bytes.len() && is_c_identifier_continue(bytes[cursor]) {
-            cursor += 1;
+        let end = identifier_end(bytes, cursor);
+        if is_standalone_c_identifier(bytes, cursor, end) {
+            visit(cursor, end, &source[cursor..end]);
         }
-        if is_standalone_c_identifier(bytes, start, cursor) {
-            visit(start, cursor, &source[start..cursor]);
-        }
+        cursor = end;
     }
 }
 
-fn skip_line_comment(bytes: &[u8], mut cursor: usize) -> usize {
-    while cursor < bytes.len() && bytes[cursor] != b'\n' {
-        cursor += 1;
+/// Where the comment or literal that opens at `cursor` ends, or `None` when
+/// none opens there. An unterminated one runs to the end of the text.
+fn skip_comment_or_literal(bytes: &[u8], cursor: usize) -> Option<usize> {
+    match (bytes[cursor], bytes.get(cursor + 1)) {
+        (b'/', Some(b'/')) => Some(skip_line_comment(bytes, cursor + 2)),
+        (b'/', Some(b'*')) => Some(skip_block_comment(bytes, cursor + 2)),
+        (b'\'' | b'"', _) => Some(skip_quoted(bytes, cursor)),
+        _ => None,
     }
-    cursor
 }
 
-fn skip_block_comment(bytes: &[u8], mut cursor: usize) -> usize {
-    while cursor + 1 < bytes.len() && !(bytes[cursor] == b'*' && bytes[cursor + 1] == b'/') {
-        cursor += 1;
-    }
-    (cursor + 2).min(bytes.len())
+/// The position of the newline that ends a `//` comment, left for the caller.
+fn skip_line_comment(bytes: &[u8], from: usize) -> usize {
+    bytes[from..]
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .map_or(bytes.len(), |offset| from + offset)
+}
+
+/// The position after the `*/` that closes a block comment.
+fn skip_block_comment(bytes: &[u8], from: usize) -> usize {
+    bytes
+        .get(from..)
+        .and_then(|rest| rest.windows(2).position(|pair| pair == b"*/"))
+        .map_or(bytes.len(), |offset| from + offset + 2)
 }
 
 /// The position after the literal that opens at `open`, honouring escapes.
@@ -64,23 +65,31 @@ fn skip_quoted(bytes: &[u8], open: usize) -> usize {
     let quote = bytes[open];
     let mut cursor = open + 1;
     while cursor < bytes.len() {
-        if bytes[cursor] == b'\\' {
-            cursor = (cursor + 2).min(bytes.len());
-        } else if bytes[cursor] == quote {
-            return cursor + 1;
-        } else {
-            cursor += 1;
+        match bytes[cursor] {
+            b'\\' => cursor += 2,
+            byte if byte == quote => return cursor + 1,
+            _ => cursor += 1,
         }
     }
-    cursor
+    bytes.len()
 }
 
+fn identifier_end(bytes: &[u8], start: usize) -> usize {
+    bytes[start..]
+        .iter()
+        .position(|&byte| !is_c_identifier_continue(byte))
+        .map_or(bytes.len(), |offset| start + offset)
+}
+
+/// Neither neighbour continues the name: not an ASCII identifier byte, and
+/// not a non-ASCII byte of a longer name this lexer does not model.
 fn is_standalone_c_identifier(bytes: &[u8], start: usize, end: usize) -> bool {
-    let left_is_identifier =
-        start > 0 && (is_c_identifier_continue(bytes[start - 1]) || bytes[start - 1] >= 0x80);
-    let right_is_identifier =
-        end < bytes.len() && (is_c_identifier_continue(bytes[end]) || bytes[end] >= 0x80);
-    !left_is_identifier && !right_is_identifier
+    let continues_name = |index: Option<usize>| {
+        index
+            .and_then(|index| bytes.get(index))
+            .is_some_and(|&byte| is_c_identifier_continue(byte) || byte >= 0x80)
+    };
+    !continues_name(start.checked_sub(1)) && !continues_name(Some(end))
 }
 
 fn is_c_identifier_start(byte: u8) -> bool {
