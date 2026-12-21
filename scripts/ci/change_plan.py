@@ -87,7 +87,8 @@ VERIFY = tuple(path for path in DECOMPILER if path.startswith(("crates/", "utils
 # jobs proves the download, decompile and scoring path still works.
 SWEEP = (
     ".github/workflows/freshbench-sweep.yml", ".github/workflows/reusable-freshbench-sweep.yml",
-    "scripts/ci/freshbench_sweep.py", "scripts/ci/freshbench_corpus.py",
+    "scripts/ci/freshbench_sweep.py", "scripts/ci/freshbench_sweep_costs.json",
+    "scripts/ci/freshbench_corpus.py",
 )
 
 # The sccache fallback self-test: an unreachable cache service must leave the

@@ -129,7 +129,7 @@ class ChangePlanTests(unittest.TestCase):
 
     def test_sweep_changes_run_the_sweep_smoke_before_merge(self):
         for path in (".github/workflows/freshbench-sweep.yml", "scripts/ci/freshbench_sweep.py",
-                     "scripts/ci/freshbench_corpus.py"):
+                     "scripts/ci/freshbench_sweep_costs.json", "scripts/ci/freshbench_corpus.py"):
             self.assertTrue(plan([path], "pull_request")[1]["run_sweep_smoke"], path)
             self.assertTrue(plan([path], "merge_group")[1]["run_sweep_smoke"], path)
             self.assertFalse(plan([path], "push")[1]["run_sweep_smoke"], path)
