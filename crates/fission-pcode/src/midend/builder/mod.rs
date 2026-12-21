@@ -410,9 +410,7 @@ impl<'a> PreviewBuilder<'a> {
                     self.stack_frame_size.checked_add(pointer_size)
                 }
             }
-            CallingConvention::Arm32 | CallingConvention::AArch64
-                if !self.entry_frame_pointer_established =>
-            {
+            CallingConvention::Arm32 | CallingConvention::AArch64 => {
                 // ARM-family calls keep the return address in a link
                 // register, so CFA is entry SP rather than entry SP plus a
                 // pushed return address.
@@ -1857,6 +1855,35 @@ pub(crate) fn abi_register_names(
 fn is_compiler_runtime_param_suppressed_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("crtstartup") || lower.contains("__dyn_tls_")
+}
+
+#[cfg(test)]
+mod debug_cfa_bias_tests {
+    use super::PreviewBuilder;
+    use crate::midend::MlilPreviewOptions;
+    use crate::midend::support::CallingConvention;
+    use crate::pcode::PcodeFunction;
+
+    /// GCC's AArch64 `-g` frame base is `DW_OP_call_frame_cfa`, and its
+    /// `stp x29, x30, [sp, #-N]!; mov x29, sp` prologue sets the frame
+    /// pointer. Slots are still named in steady-state stack-pointer
+    /// coordinates, so the CFA is the frame size above them whether or not
+    /// the frame pointer is set; without a bias every DWARF local lost its
+    /// name.
+    #[test]
+    fn aarch64_cfa_bias_holds_with_a_frame_pointer() {
+        let pcode = PcodeFunction { blocks: Vec::new() };
+        let options = MlilPreviewOptions {
+            is_64bit: true,
+            pointer_size: 8,
+            calling_convention: CallingConvention::AArch64,
+            ..Default::default()
+        };
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.stack_frame_size = 0x40;
+        builder.entry_frame_pointer_established = true;
+        assert_eq!(builder.debug_cfa_stack_offset_bias(), Some(0x40));
+    }
 }
 
 #[cfg(test)]
