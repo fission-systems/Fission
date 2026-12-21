@@ -621,6 +621,7 @@ fn subfloat_flow_narrowing_elides_redundant_casts() {
         float_param_offsets: Vec::new(),
         float_param_regs: Vec::new(),
         float_shares_int_slots: false,
+        abi_register_names: Default::default(),
         params: vec![
             PreHirBinding {
                 name: "x".to_string(),
@@ -714,6 +715,7 @@ fn normalize_or_compare_simplifies_zero_comparisons() {
         float_param_offsets: Vec::new(),
         float_param_regs: Vec::new(),
         float_shares_int_slots: false,
+        abi_register_names: Default::default(),
         params: vec![],
         locals: vec![
             PreHirBinding {

@@ -7303,3 +7303,153 @@ fn arm32_pop_through_mult_addr_is_not_an_incoming_argument() {
         "a pop through mult_addr must not read stack arguments:\n{code}"
     );
 }
+
+/// MIPS O32 `callee6`'s frame: `addiu sp, sp, -8; sw ra, 4(sp); sw s8, 0(sp);
+/// or s8, sp, zero`, then `move sp, s8; lw s8, 0(sp); lw ra, 4(sp); jr ra;
+/// addiu sp, sp, 8`. `ra` is the cspec's return address and `s8` is in its
+/// preserved set: the saves are frame scaffold, not statements of the source.
+#[test]
+fn mips32_prologue_saves_of_ra_and_s8_are_not_printed() {
+    let options = preview_options_for(CallingConvention::Mips32);
+    let (sp, s8, ra, v0, a0) = (
+        reg(0x74, 4),
+        reg(0x78, 4),
+        reg(0x7c, 4),
+        reg(0x08, 4),
+        reg(0x10, 4),
+    );
+    let ops = vec![
+        frame_op(
+            0x1000,
+            PcodeOpcode::IntAdd,
+            Some(sp.clone()),
+            vec![sp.clone(), cst(-8, 4)],
+        ),
+        frame_op(
+            0x1004,
+            PcodeOpcode::IntAdd,
+            Some(uniq(0x100, 4)),
+            vec![sp.clone(), cst(4, 4)],
+        ),
+        frame_op(
+            0x1004,
+            PcodeOpcode::Store,
+            None,
+            vec![cst(3, 8), uniq(0x100, 4), ra.clone()],
+        ),
+        frame_op(
+            0x1008,
+            PcodeOpcode::IntAdd,
+            Some(uniq(0x200, 4)),
+            vec![sp.clone(), cst(0, 4)],
+        ),
+        frame_op(
+            0x1008,
+            PcodeOpcode::Store,
+            None,
+            vec![cst(3, 8), uniq(0x200, 4), s8.clone()],
+        ),
+        frame_op(
+            0x100c,
+            PcodeOpcode::IntOr,
+            Some(s8.clone()),
+            vec![sp.clone(), cst(0, 4)],
+        ),
+        frame_op(
+            0x1010,
+            PcodeOpcode::IntAdd,
+            Some(v0.clone()),
+            vec![a0, cst(1, 4)],
+        ),
+        frame_op(
+            0x1014,
+            PcodeOpcode::Copy,
+            Some(sp.clone()),
+            vec![s8.clone()],
+        ),
+        frame_op(
+            0x1018,
+            PcodeOpcode::IntAdd,
+            Some(uniq(0x300, 4)),
+            vec![sp.clone(), cst(0, 4)],
+        ),
+        frame_op(
+            0x1018,
+            PcodeOpcode::Load,
+            Some(s8),
+            vec![cst(3, 8), uniq(0x300, 4)],
+        ),
+        frame_op(
+            0x101c,
+            PcodeOpcode::IntAdd,
+            Some(uniq(0x400, 4)),
+            vec![sp.clone(), cst(4, 4)],
+        ),
+        frame_op(
+            0x101c,
+            PcodeOpcode::Load,
+            Some(ra.clone()),
+            vec![cst(3, 8), uniq(0x400, 4)],
+        ),
+        frame_op(
+            0x1020,
+            PcodeOpcode::IntAdd,
+            Some(sp.clone()),
+            vec![sp, cst(8, 4)],
+        ),
+        frame_op(0x1024, PcodeOpcode::Return, None, vec![ra, v0]),
+    ];
+    let code = render_one_block(&options, ops);
+    assert!(
+        !code.contains("= ra;") && !code.contains("= s8;"),
+        "the ra and s8 saves are frame scaffold:\n{code}"
+    );
+    assert!(code.contains("+ 1"), "the body survives:\n{code}");
+}
+
+/// The builder's ABI register facts for MIPS O32 come from the cspec and the
+/// register model: the preserved set holds the return address and the
+/// callee-saved registers, the stack pointer is `sp`, and `v0` returns.
+#[test]
+fn builder_fills_mips32_abi_register_names_from_cspec() {
+    let options = preview_options_for(CallingConvention::Mips32);
+    let namer = crate::midend::cspec::RegisterNamer::from_options(&options);
+    let names = crate::midend::builder::abi_register_names(&namer, &options);
+    for preserved in ["ra", "s8", "s0"] {
+        assert!(
+            names.preserved.iter().any(|name| name == preserved),
+            "{preserved} is preserved: {names:?}"
+        );
+    }
+    assert!(
+        !names.preserved.iter().any(|name| name == "a0"),
+        "{names:?}"
+    );
+    assert_eq!(names.stack_pointer, vec!["sp".to_owned()]);
+    assert!(
+        names.return_values.iter().any(|name| name == "v0"),
+        "{names:?}"
+    );
+}
+
+/// A prologue saves whole registers. The i386 table lists `bh`, `bl` and `bx`
+/// as views of `ebx`; a load into `bh` is no restore of a preserved register,
+/// so the views stay out of the preserved set while `ebx` itself is in it.
+#[test]
+fn builder_leaves_subregister_views_out_of_the_preserved_set() {
+    let options = preview_options_for(CallingConvention::X86_32);
+    let namer = crate::midend::cspec::RegisterNamer::from_options(&options);
+    let names = crate::midend::builder::abi_register_names(&namer, &options);
+    for whole in ["ebx", "ebp", "esi", "edi"] {
+        assert!(
+            names.preserved.iter().any(|name| name == whole),
+            "{whole}: {names:?}"
+        );
+    }
+    for view in ["bh", "bl", "bx", "si", "di"] {
+        assert!(
+            !names.preserved.iter().any(|name| name == view),
+            "{view}: {names:?}"
+        );
+    }
+}

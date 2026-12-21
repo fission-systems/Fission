@@ -2342,6 +2342,7 @@ mod tests {
             float_param_offsets: Vec::new(),
             float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             is_64bit: true,
             is_big_endian: false,
             suppress_entry_register_params: false,

@@ -702,6 +702,18 @@ fn prehir_function_fingerprint(func: &PreHirFunction) -> (u64, u64) {
         }
     }
     h.write_bool(func.float_shares_int_slots);
+    let abi = &func.abi_register_names;
+    for list in [
+        &abi.preserved,
+        &abi.stack_pointer,
+        &abi.frame_pointer,
+        &abi.return_values,
+    ] {
+        h.write_usize(list.len());
+        for name in list {
+            h.write_str(name);
+        }
+    }
     h.write_bool(func.is_64bit);
     h.write_bool(func.is_big_endian);
     h.write_bool(func.suppress_entry_register_params);
@@ -1390,6 +1402,7 @@ mod tests {
             float_param_offsets: Vec::new(),
             float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             is_64bit: true,
             is_big_endian: false,
             suppress_entry_register_params: false,

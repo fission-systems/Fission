@@ -55,6 +55,9 @@ pub struct PreHirFunction {
     /// parameter slot, parallel to `float_param_offsets`.
     pub float_param_regs: Vec<Vec<fission_midend_core::FloatParamReg>>,
     pub float_shares_int_slots: bool,
+    /// The convention's register roles (preserved, stack and frame pointer,
+    /// return values) by name, for normalize passes that read names.
+    pub abi_register_names: fission_midend_core::AbiRegisterNames,
     pub is_64bit: bool,
     /// Byte order of the target's memory; word-order-sensitive rewrites need it.
     pub is_big_endian: bool,
@@ -80,6 +83,7 @@ impl Default for PreHirFunction {
             float_param_offsets: Vec::new(),
             float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: fission_midend_core::AbiRegisterNames::default(),
             is_64bit: true,
             is_big_endian: false,
             suppress_entry_register_params: false,

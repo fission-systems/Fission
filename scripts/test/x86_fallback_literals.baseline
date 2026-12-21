@@ -23,14 +23,7 @@ crates/fission-midend-normalize/src/cleanup/temp_var/binding_recovery.rs rbp
 crates/fission-midend-normalize/src/cleanup/temp_var/binding_recovery.rs rsp
 crates/fission-midend-normalize/src/cleanup/utils.rs eax
 crates/fission-midend-normalize/src/cleanup/utils.rs rax
-crates/fission-midend-normalize/src/idioms/prologue.rs ebp
-crates/fission-midend-normalize/src/idioms/prologue.rs ebx
-crates/fission-midend-normalize/src/idioms/prologue.rs edi
-crates/fission-midend-normalize/src/idioms/prologue.rs esi
-crates/fission-midend-normalize/src/idioms/prologue.rs rbp
 crates/fission-midend-normalize/src/idioms/prologue.rs rbx
-crates/fission-midend-normalize/src/idioms/prologue.rs rdi
-crates/fission-midend-normalize/src/idioms/prologue.rs rsi
 crates/fission-midend-normalize/src/memory/slots.rs eax
 crates/fission-midend-normalize/src/memory/slots.rs ebp
 crates/fission-midend-normalize/src/memory/slots.rs ebx

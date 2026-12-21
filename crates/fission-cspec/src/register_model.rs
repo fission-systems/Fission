@@ -661,58 +661,62 @@ impl RegisterNamer {
         }
     }
 
-    /// Returns whether `vn` names the stack pointer recognized for this ABI.
-    pub fn is_stack_pointer_varnode(&self, vn: &Varnode) -> bool {
-        if is_register_space_id(vn.space_id) && self.stack_pointer_offset == Some(vn.offset) {
-            return true;
-        }
-        let Some(name) = self.hw_name_cow(vn) else {
-            return false;
-        };
+    /// The names the stack pointer goes by under this ABI.
+    pub fn stack_pointer_names(&self) -> &'static [&'static str] {
         match self.abi {
             CallingConvention::WindowsX64
             | CallingConvention::SystemVAmd64
-            | CallingConvention::X86_32 => {
-                matches!(name.as_ref(), "rsp" | "esp" | "sp")
-            }
-            CallingConvention::AArch64 => name.as_ref() == "sp",
-            CallingConvention::Arm32 => matches!(name.as_ref(), "sp" | "r13"),
-            CallingConvention::PowerPc32 | CallingConvention::PowerPc64 => name.as_ref() == "r1",
-            CallingConvention::Mips32
+            | CallingConvention::X86_32 => &["rsp", "esp", "sp"],
+            CallingConvention::Arm32 => &["sp", "r13"],
+            CallingConvention::PowerPc32 | CallingConvention::PowerPc64 => &["r1"],
+            CallingConvention::AArch64
+            | CallingConvention::Mips32
             | CallingConvention::Mips64
             | CallingConvention::LoongArch32
             | CallingConvention::LoongArch64
             | CallingConvention::RiscV32
             | CallingConvention::RiscV64
-            | CallingConvention::Generic => name.as_ref() == "sp",
+            | CallingConvention::Generic => &["sp"],
         }
+    }
+
+    /// The names the frame pointer goes by under this ABI.
+    pub fn frame_pointer_names(&self) -> &'static [&'static str] {
+        match self.abi {
+            CallingConvention::WindowsX64
+            | CallingConvention::SystemVAmd64
+            | CallingConvention::X86_32 => &["rbp", "ebp", "bp", "bpl"],
+            CallingConvention::AArch64 => &["x29", "w29", "fp"],
+            CallingConvention::Arm32 => &["r11", "fp"],
+            CallingConvention::PowerPc32 | CallingConvention::PowerPc64 => &["r31"],
+            CallingConvention::Mips32 | CallingConvention::Mips64 => &["s8", "fp"],
+            CallingConvention::LoongArch32 | CallingConvention::LoongArch64 => &["fp", "s9", "r22"],
+            CallingConvention::RiscV32 | CallingConvention::RiscV64 => &["s0", "fp"],
+            CallingConvention::Generic => &["fp"],
+        }
+    }
+
+    /// Returns whether `vn` names the stack pointer recognized for this ABI.
+    pub fn is_stack_pointer_varnode(&self, vn: &Varnode) -> bool {
+        if is_register_space_id(vn.space_id) && self.stack_pointer_offset == Some(vn.offset) {
+            return true;
+        }
+        self.hw_name_cow(vn)
+            .is_some_and(|name| self.stack_pointer_names().contains(&name.as_ref()))
     }
 
     /// Returns whether `vn` names the frame pointer recognized for this ABI.
     pub fn is_frame_pointer_varnode(&self, vn: &Varnode) -> bool {
-        let Some(name) = self.hw_name_cow(vn) else {
-            return false;
-        };
-        match self.abi {
-            CallingConvention::WindowsX64
-            | CallingConvention::SystemVAmd64
-            | CallingConvention::X86_32 => {
-                matches!(name.as_ref(), "rbp" | "ebp" | "bp" | "bpl")
-            }
-            CallingConvention::AArch64 => matches!(name.as_ref(), "x29" | "w29" | "fp"),
-            CallingConvention::Arm32 => matches!(name.as_ref(), "r11" | "fp"),
-            CallingConvention::PowerPc32 | CallingConvention::PowerPc64 => name.as_ref() == "r31",
-            CallingConvention::Mips32 | CallingConvention::Mips64 => {
-                matches!(name.as_ref(), "s8" | "fp")
-            }
-            CallingConvention::LoongArch32 | CallingConvention::LoongArch64 => {
-                matches!(name.as_ref(), "fp" | "s9" | "r22")
-            }
-            CallingConvention::RiscV32 | CallingConvention::RiscV64 => {
-                matches!(name.as_ref(), "s0" | "fp")
-            }
-            CallingConvention::Generic => name.as_ref() == "fp",
-        }
+        self.hw_name_cow(vn)
+            .is_some_and(|name| self.frame_pointer_names().contains(&name.as_ref()))
+    }
+
+    /// The name of the register a call leaves its return address in (`lr`,
+    /// `x30`, `ra`), when the register model has one. None where the return
+    /// address lives on the stack (x86).
+    pub fn return_target_name(&self) -> Option<String> {
+        let (offset, size) = self.return_target?;
+        self.hw_name_at(offset, size)
     }
 
     /// Returns the hardware register name for `vn`, if it is recognized.

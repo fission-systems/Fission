@@ -30,6 +30,7 @@ fn constant_ptr_recovery_recovers_symbolic_addresses() {
         float_param_offsets: Vec::new(),
         float_param_regs: Vec::new(),
         float_shares_int_slots: false,
+        abi_register_names: Default::default(),
         body: vec![
             // Exact match
             PreHirStmt::Assign {

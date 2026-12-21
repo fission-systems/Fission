@@ -13,6 +13,29 @@ pub struct FloatParamReg {
     pub bits: u32,
 }
 
+/// Register names (lower case, as the register namer prints them) that
+/// normalize may treat as ABI roles. Empty means "unknown": passes keep the
+/// statement rather than guess.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct AbiRegisterNames {
+    /// Callee-saved set: the convention table and the cspec `<unaffected>`
+    /// registers, plus the frame pointer and the return-address register a
+    /// prologue saves.
+    pub preserved: Vec<String>,
+    pub stack_pointer: Vec<String>,
+    pub frame_pointer: Vec<String>,
+    pub return_values: Vec<String>,
+}
+
+impl AbiRegisterNames {
+    /// Whether `name` is in the preserved set, compared without case.
+    pub fn is_preserved(&self, name: &str) -> bool {
+        self.preserved
+            .iter()
+            .any(|preserved| preserved.eq_ignore_ascii_case(name))
+    }
+}
+
 /// Minimal ABI view for param-register naming.
 #[derive(Debug, Clone)]
 pub struct AbiState {

@@ -721,6 +721,7 @@ impl<'a> PreviewBuilder<'a> {
                 .clone()
                 .unwrap_or_default(),
             float_shares_int_slots: self.options.cspec_float_shares_int_slots,
+            abi_register_names: abi_register_names(self.register_namer(), self.options),
             is_64bit: self.options.is_64bit,
             is_big_endian: self.options.is_big_endian,
             suppress_entry_register_params: self.suppress_entry_register_params,
@@ -1097,6 +1098,7 @@ impl<'a> PreviewBuilder<'a> {
                 .clone()
                 .unwrap_or_default(),
             float_shares_int_slots: self.options.cspec_float_shares_int_slots,
+            abi_register_names: abi_register_names(self.register_namer(), self.options),
             is_64bit: self.options.is_64bit,
             is_big_endian: self.options.is_big_endian,
             suppress_entry_register_params: self.suppress_entry_register_params,
@@ -1767,6 +1769,74 @@ impl<'a> PreviewBuilder<'a> {
     pub(crate) fn register_namer(&self) -> &crate::midend::cspec::RegisterNamer {
         self.register_namer_cache
             .get_or_init(|| crate::midend::cspec::RegisterNamer::from_options(self.options))
+    }
+}
+
+/// The convention's register roles by name, as normalize reads them
+/// (`PreHirFunction::abi_register_names`): the convention table, the cspec
+/// and the register model, lower case, sorted and deduplicated. The preserved
+/// set names whole registers only; the pointer lists keep every view. A
+/// convention with none of those facts gets empty lists, which normalize
+/// reads as "unknown".
+pub(crate) fn abi_register_names(
+    namer: &crate::midend::cspec::RegisterNamer,
+    options: &MlilPreviewOptions,
+) -> fission_midend_core::AbiRegisterNames {
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| (*name).to_owned()).collect()
+    }
+    fn finish(mut list: Vec<String>) -> Vec<String> {
+        for name in &mut list {
+            name.make_ascii_lowercase();
+        }
+        list.sort();
+        list.dedup();
+        list
+    }
+    let frame_pointer = names(namer.frame_pointer_names());
+    let mut stack_pointer = names(namer.stack_pointer_names());
+    stack_pointer.extend(
+        options
+            .cspec_stack_pointer_offset
+            .and_then(|offset| namer.hw_name_at(offset, options.pointer_size)),
+    );
+    let mut preserved = names(options.calling_convention.callee_saved_register_names());
+    preserved.extend(
+        options
+            .cspec_unaffected_offsets
+            .iter()
+            .filter_map(|&offset| namer.hw_name_at(offset, options.pointer_size)),
+    );
+    preserved.extend(namer.return_target_name());
+    preserved.extend(frame_pointer.iter().cloned());
+    // A prologue saves whole registers: a listed view of another listed
+    // register (i386 `bh` of `ebx`, AArch64 `w19` of `x19`) is no save.
+    let span = |name: &str| {
+        namer
+            .model
+            .as_ref()
+            .and_then(|model| model.lookup_name(name))
+    };
+    let spans: Vec<(u64, u32)> = preserved.iter().filter_map(|name| span(name)).collect();
+    preserved.retain(|name| {
+        span(name).is_none_or(|(offset, size)| {
+            !spans.iter().any(|&(outer, outer_size)| {
+                outer_size > size
+                    && outer <= offset
+                    && offset + u64::from(size) <= outer + u64::from(outer_size)
+            })
+        })
+    });
+    let return_values = namer
+        .return_registers()
+        .iter()
+        .filter_map(|register| namer.hw_name(register))
+        .collect();
+    fission_midend_core::AbiRegisterNames {
+        preserved: finish(preserved),
+        stack_pointer: finish(stack_pointer),
+        frame_pointer: finish(frame_pointer),
+        return_values: finish(return_values),
     }
 }
 
