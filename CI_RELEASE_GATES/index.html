@@ -2738,10 +2738,28 @@ failed and lists the differing functions.</p>
 revision <code>15b6f2c52c379cf9361f22edaa75886602e5e1ff</code>). Its manifest comes from
 <a href="https://github.com/fission-systems/freshbench">fission-systems/freshbench</a>
 at the commit pinned in <code>scripts/ci/freshbench_corpus.py</code>, checked against the
-published hash. Every downloaded file is checked against the manifest. Each shard
-downloads one build: stripped and unstripped binaries, targets and the project's
-preprocessed sources. Binaries stay non-executable and are only decompiled;
-the grader reads the unstripped copies separately.</p>
+published hash. Every downloaded file is checked against the manifest.
+Binaries stay non-executable and are only decompiled; the grader reads the
+unstripped copies separately.</p>
+<p>The sweep is cut so that its slowest shard, not the number of builds, sets
+the wall time. <code>freshbench_sweep.py plan</code> reads
+<code>scripts/ci/freshbench_sweep_costs.json</code>, the measured decompile wall of every
+binary and score time of every build (regenerate it with
+<code>freshbench_sweep.py costs</code> from <code>freshbench-runs</code> artifacts; only the plan
+reads it, so a stale file costs time, never rows). A build whose estimate
+would hold up the night is split into pieces: disjoint sets of its binaries,
+balanced over the two binaries <code>sweep run</code> decompiles at once, until one
+binary is the limit. Pieces of one architecture are packed into shards
+(<code>--shards</code>, 56 by default), longest first, all started together. A shard
+stages a corpus view for each piece: hard links to the store and a
+<code>targets.json</code> cut to the piece's binaries, so the pinned <code>freshbench</code> sweeps
+and scores exactly those. The report job joins the pieces back into one run
+per build (<code>merge</code>) and refuses a build whose pieces are missing, were cut
+differently, swept another corpus, CLI, scorer or label, or do not add up to
+the build's whole corpus id; that id is computed the way <code>freshbench</code> computes
+it, so the merged run diffs against an unsplit one. Only <code>fission_cli</code> is
+built (<code>--bin</code>), and the scorer's own threads are no longer capped: the CLI's
+decompile threads are set per binary by <code>sweep run</code>.</p>
 <p>Hugging Face meters anonymous <code>resolve</code> requests per client address (3000 per
 300 s, announced in the <code>RateLimit</code> response header), and a shard reads about
 3,200 files, 88% of them the architecture's preprocessed sources, identical for
@@ -2757,25 +2775,26 @@ records the scorer id and refuses to compare runs scored differently. Move
 <code>FRESHBENCH_COMMIT</code>, <code>REVISION</code> and <code>MANIFEST_SHA256</code> together, never alone.
 Every job that scores installs it through <code>.github/actions/freshbench-scorer</code>,
 which caches the install by pinned commit and <code>rustc -vV</code>.</p>
-<p>Each shard starts from the <code>runs/score-cache.jsonl</code> its build left in the
-last sweep of the same branch (an artifact per build and scorer pin, kept 35
-days; not the Actions cache, which evicts it within hours; the smoke starts
-cold). <code>freshbench</code> keys every
+<p>Each piece starts from the <code>runs/score-cache.jsonl</code> its build left in the
+last sweep of the same branch, or of main when the branch has none (one
+artifact per scorer pin, <code>freshbench-score-cache-&lt;pin&gt;</code>, holding every build's
+file, kept 35 days; not the Actions cache, which evicts it within hours; the
+smoke starts cold). The report job unions what the pieces scored into the next
+night's artifact. <code>freshbench</code> keys every
 score by all of its inputs, the scorer's source hash included, so a cached
 score is the one the row would get again, and a night scores only the
 outputs that changed. Only a scheduled or dispatched run of
 <code>freshbench-sweep.yml</code> on the same branch and this repository's own code
 supplies the file (<code>score-cache-runs</code>); a pull request, a fork's <code>main</code>
 included, can upload an artifact by that name. The file only grows, by the
-rows re-scored each night, until a new scorer pin starts a new one.
-Shards start longest first (<code>SHARD_MINUTES</code> in
-<code>freshbench_sweep.py</code>, measured job times); a new build starts before them.</p>
+rows re-scored each night, until a new scorer pin starts a new one.</p>
 <p><code>scripts/ci/freshbench_sweep.py report</code>:
 - reports each build and the total: rows, perfect count next to distance,
   scored rows, perfect types, failed tool calls and CPU time;
 - runs <code>sweep diff</code> against the latest passing main sweep's runs;
-- blocks on a missing shard or on a row that had output on that baseline and
-  has none now. Score deltas are observational.</p>
+- blocks on a missing build (a piece that failed or did not merge, named with
+  the reason) or on a row that had output on that baseline and has none now.
+  Score deltas are observational.</p>
 <p>A complete passing run with a new scorer or corpus establishes the next
 baseline. See <a href="../BENCHMARK_FRESHBENCH/">the benchmark guide</a>.</p>
 <h2 id="output-ledger">Output ledger<a class="headerlink" href="#output-ledger" title="Permanent link">&para;</a></h2>
