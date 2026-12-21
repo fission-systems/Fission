@@ -10,13 +10,45 @@
 //! What the text uses is read from the text ([`visit_c_identifiers`]).
 //! These names reach it from `print_type`, from debug-info surface names, from
 //! signature strings in `extern` prototypes and from aggregate member types,
-//! and only the printed text sees all of them.
+//! and only the printed text sees all of them. Which names are *not* types
+//! there comes from the tree instead ([`ordinary_names`]): a function, a
+//! parameter or an object may be called `uint`, and declaring the type too
+//! would clash with it.
 
 use super::super::c_text::visit_c_identifiers;
 use super::super::printer::{
     OUTPUT_TYPE_DECLARATIONS, OutputTypeDeclaration, output_type_declaration_line,
 };
-use std::collections::BTreeSet;
+use super::HirFunction;
+use fission_midend_core::ir::sanitize_c_identifier;
+use std::collections::{BTreeSet, HashSet};
+
+/// The words `<stdbool.h>` defines as macros besides `bool`. A macro ignores
+/// scope, so the header would rewrite any name spelled this way.
+const STDBOOL_VALUE_MACROS: [&str; 2] = ["true", "false"];
+
+/// The names `hir`'s output declares as functions or objects: the function
+/// itself (as written and as printed), its parameters and locals, and the
+/// file-scope names in `file_scope` (the globals and callees it declares).
+pub(super) fn ordinary_names<'a>(
+    hir: &HirFunction,
+    file_scope: impl IntoIterator<Item = &'a String>,
+) -> HashSet<String> {
+    let own = [hir.name.clone(), sanitize_c_identifier(&hir.name)];
+    hir.params
+        .iter()
+        .chain(&hir.locals)
+        .map(|binding| binding.name.clone())
+        .chain(own)
+        .chain(file_scope.into_iter().cloned())
+        .collect()
+}
+
+fn table_index(name: &str) -> Option<usize> {
+    OUTPUT_TYPE_DECLARATIONS
+        .iter()
+        .position(|(declared, _)| *declared == name)
+}
 
 /// The headers and typedefs one function's output starts with.
 #[derive(Debug, Default)]
@@ -28,30 +60,54 @@ pub(super) struct TypePrelude {
 }
 
 impl TypePrelude {
-    /// What declaring every [`OUTPUT_TYPE_DECLARATIONS`] name `texts` use takes.
-    pub(super) fn for_texts<'a>(texts: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut prelude = Self::default();
+    /// What declaring every [`OUTPUT_TYPE_DECLARATIONS`] name `texts` use
+    /// takes, leaving out what would clash with the `ordinary` names (see
+    /// [`ordinary_names`]).
+    ///
+    /// A name in `ordinary` is not a type in this output, so it gets no
+    /// declaration, and neither does a header that defines such a name.
+    /// `<stdbool.h>` is also left out whenever `true` or `false` appears as a
+    /// word at all: its macros would rewrite that name, and the C printer
+    /// never prints them as literals.
+    pub(super) fn for_texts<'a>(
+        texts: impl IntoIterator<Item = &'a str>,
+        ordinary: &HashSet<String>,
+    ) -> Self {
+        let mut used: BTreeSet<usize> = BTreeSet::new();
+        let mut blocked: BTreeSet<&'static str> = BTreeSet::new();
         for text in texts {
-            visit_c_identifiers(text, |_, _, name| prelude.declare(name));
+            visit_c_identifiers(text, |_, _, name| {
+                if STDBOOL_VALUE_MACROS.contains(&name) {
+                    blocked.insert("stdbool.h");
+                }
+                if let Some(index) = table_index(name) {
+                    used.insert(index);
+                }
+            });
+        }
+        for (name, declaration) in OUTPUT_TYPE_DECLARATIONS {
+            if let OutputTypeDeclaration::Header(header) = declaration
+                && ordinary.contains(*name)
+            {
+                blocked.insert(header);
+            }
+        }
+
+        let mut prelude = Self::default();
+        for index in used {
+            let (name, declaration) = OUTPUT_TYPE_DECLARATIONS[index];
+            match declaration {
+                _ if ordinary.contains(name) => {}
+                OutputTypeDeclaration::Header(header) if !blocked.contains(header) => {
+                    prelude.headers.insert(header);
+                }
+                OutputTypeDeclaration::Header(_) => {}
+                OutputTypeDeclaration::Typedef(_) => {
+                    prelude.typedefs.insert(index);
+                }
+            }
         }
         prelude
-    }
-
-    fn declare(&mut self, name: &str) {
-        let Some(index) = OUTPUT_TYPE_DECLARATIONS
-            .iter()
-            .position(|(declared, _)| *declared == name)
-        else {
-            return;
-        };
-        match OUTPUT_TYPE_DECLARATIONS[index].1 {
-            OutputTypeDeclaration::Header(header) => {
-                self.headers.insert(header);
-            }
-            OutputTypeDeclaration::Typedef(_) => {
-                self.typedefs.insert(index);
-            }
-        }
     }
 
     /// Include `header` too, for a reason other than a type name.
@@ -93,7 +149,7 @@ mod tests {
     use super::TypePrelude;
 
     fn prelude(texts: &[&str]) -> String {
-        TypePrelude::for_texts(texts.iter().copied()).render()
+        TypePrelude::for_texts(texts.iter().copied(), &HashSet::new()).render()
     }
 
     fn int(bits: u32, signed: bool) -> NirType {
@@ -211,7 +267,7 @@ mod tests {
     #[test]
     fn a_text_using_none_needs_nothing() {
         let body = "int f(unsigned int a, char *s)\n{\n    return a + s[0];\n}\n";
-        assert!(TypePrelude::for_texts([body]).is_empty());
+        assert!(TypePrelude::for_texts([body], &HashSet::new()).is_empty());
         assert_eq!(prelude(&[body]), "");
     }
 
@@ -219,7 +275,7 @@ mod tests {
     fn words_in_comments_strings_and_longer_names_are_not_uses() {
         let body = "int f(void)\n{\n    /* uint */ int uint_count = 0; // bool\n    puts(\"size_t uchar\");\n    return my_uint + uint32;\n}\n";
         assert!(
-            TypePrelude::for_texts([body]).is_empty(),
+            TypePrelude::for_texts([body], &HashSet::new()).is_empty(),
             "{}",
             prelude(&[body])
         );
@@ -227,11 +283,61 @@ mod tests {
 
     #[test]
     fn an_extra_header_sorts_with_the_others() {
-        let mut prelude = TypePrelude::for_texts(["bool f(FILE *fp);"]);
+        let mut prelude = TypePrelude::for_texts(["bool f(FILE *fp);"], &HashSet::new());
         prelude.include("stdio.h");
         assert_eq!(
             prelude.render(),
             "#include <stdbool.h>\n#include <stdio.h>\n"
         );
+    }
+
+    #[test]
+    fn a_name_declared_as_a_function_or_object_gets_no_type_declaration() {
+        let ordinary = HashSet::from(["uint".to_string(), "size_t".to_string()]);
+        let text = "int uint(void)\n{\n    int size_t = (uchar)(ptrdiff_t)0;\n    return (uint8_t)size_t;\n}\n";
+        // `uchar` and `uint8_t` are still types here. `uint` is the function,
+        // and `<stddef.h>`, which would define the local `size_t`, stays out
+        // with `ptrdiff_t` and every other name it brings.
+        assert_eq!(
+            TypePrelude::for_texts([text], &ordinary).render(),
+            "#include <stdint.h>\ntypedef unsigned char uchar;\n"
+        );
+    }
+
+    #[test]
+    fn stdbool_stays_out_when_its_words_are_names() {
+        let flagged = "bool f(int true)\n{\n    return true;\n}\n";
+        assert!(TypePrelude::for_texts([flagged], &HashSet::new()).is_empty());
+        let local = HashSet::from(["bool".to_string()]);
+        assert!(
+            TypePrelude::for_texts(["int f(void) { int bool = 0; return bool; }"], &local)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_function_named_like_a_type_is_printed_without_that_type() {
+        let mut hir = caller_of_external(int(32, true));
+        hir.name = "uint".into();
+        let (code, _) = print(&hir);
+        assert!(!code.contains("typedef unsigned int uint;"), "{code}");
+        assert!(code.contains("int uint("), "{code}");
+    }
+
+    #[test]
+    fn a_local_named_true_keeps_stdbool_out() {
+        let hir = HirFunction {
+            name: "check".into(),
+            return_type: NirType::Bool,
+            params: vec![binding("flag", NirType::Bool)],
+            locals: vec![binding("true", int(32, true))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("flag".into())),
+                Default::default(),
+            )],
+            ..HirFunction::default()
+        };
+        let (code, _) = print(&hir);
+        assert!(!code.contains("#include <stdbool.h>"), "{code}");
     }
 }

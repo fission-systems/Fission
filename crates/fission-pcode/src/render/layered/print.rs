@@ -94,6 +94,8 @@ pub(crate) fn render_hir_function_with_provenance(
         || !aggregate_typedefs.layouts.is_empty()
         || !called_externs.is_empty()
         || !undefined_types.is_empty();
+    // Names this output declares as functions or objects are not types here.
+    let ordinary = ordinary_names(&printable, decls.keys().chain(called_externs.keys()));
 
     let mut declarations = String::new();
     let abi = TargetCLayout::from_options(options);
@@ -145,7 +147,7 @@ pub(crate) fn render_hir_function_with_provenance(
     // The type names C does not define, wherever the text above or the
     // function itself uses them (#2765). They go first: the aggregate members
     // and prototypes in `declarations` are written in terms of them.
-    let mut prelude = TypePrelude::for_texts([declarations.as_str(), code.as_str()]);
+    let mut prelude = TypePrelude::for_texts([declarations.as_str(), code.as_str()], &ordinary);
     if include_stdio {
         prelude.include("stdio.h");
     }

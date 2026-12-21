@@ -50,7 +50,7 @@ pub use self::globals_printed::PrintedGlobal;
 pub(crate) use self::globals_printed::*;
 pub(crate) use self::print::*;
 pub(crate) use self::surface_types::*;
-use self::type_prelude::TypePrelude;
+use self::type_prelude::{TypePrelude, ordinary_names};
 pub(crate) use self::variant_casts::*;
 
 pub(crate) fn render_hir_function_with_global_decls(
