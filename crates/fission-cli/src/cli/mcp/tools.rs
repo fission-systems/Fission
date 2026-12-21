@@ -6,6 +6,37 @@ use std::sync::OnceLock;
 
 pub(super) const ADDRESS_DESCRIPTION: &str = "Hex virtual address, e.g. 0x401230";
 
+/// The tools `mcp --tools static` offers, in table order: each one reads the
+/// binary (or bundled data, or an existing database or evidence file) and
+/// reports. Left out are the tools that run guest code, even in Fission's
+/// emulator (`verify`, `call`, `sandbox`, `fuzz`), and `patch`, which writes a
+/// file. An allow-list, so a tool added to the table stays out of the static
+/// set until it is classified here.
+pub(super) const STATIC_TOOLS: &[&str] = &[
+    "info",
+    "list_functions",
+    "decompile",
+    "xrefs",
+    "disassemble",
+    "read_bytes",
+    "strings",
+    "search",
+    "whatis",
+    "types",
+    "callgraph",
+    "leads",
+    "identify",
+    "similar",
+    "program_metadata",
+    "raw_pcode",
+    "pcode_stages",
+    "api",
+    "languages",
+    "resources_status",
+    "db_query",
+    "evidence_explain",
+];
+
 /// Cached tool table so `tool_argv`, `read_resource`, and `complete` do not
 /// rebuild all 27 JSON definitions on every call.
 pub(super) fn tool_definitions_cached() -> &'static [Value] {
@@ -13,8 +44,10 @@ pub(super) fn tool_definitions_cached() -> &'static [Value] {
     CACHE.get_or_init(build_tool_definitions)
 }
 
-/// The tools, as `tools/list` returns them. The properties of each
-/// `inputSchema` are also the only argument keys `tool_argv` accepts.
+/// The whole tool table, as a `--tools all` server's `tools/list` returns
+/// it. The properties of each `inputSchema` are also the only argument keys
+/// `tool_argv` accepts.
+#[cfg(test)]
 pub(super) fn tool_definitions() -> Vec<Value> {
     tool_definitions_cached().to_vec()
 }
