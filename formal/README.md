@@ -247,6 +247,40 @@ system enumeration with solving enabled and disabled, cyclic definitions,
 model checks and assumption rollback. Expected contradictions require
 `Unsat` explicitly. These implementation tests provide separate evidence.
 
+## FVI-12 — AIG and CNF verification
+
+The [AIG model](FissionFormal/Solver/AIG.lean) evaluates a topologically
+ordered arena. `addAnd_sound` covers constant, identity and complement
+folds, unordered pair reuse and fresh gates. The [bit circuits](FissionFormal/Solver/BitBlast.lean)
+include the seven-AND adder and modular ripple addition of zero-padded
+slices. The [CNF model](FissionFormal/Solver/CNF.lean) compiles signed
+wires and multiple assertions. Its main guarantees are
+
+- `blastAll_sound` preserves all output values and the existing graph.
+- `graph_exact` forces each auxiliary value once the inputs are pinned.
+- `pinned_iff` and `query_iff` give an existential CNF model exactly for
+  those inputs satisfying the AIG roots or the source bit formulas.
+  `recover` reconstructs internal values from the model's inputs.
+- `delta_exact` identifies the clauses added after a prior emission.
+- [`RUP.no_query`](FissionFormal/Solver/RUP.lean) rules out satisfying
+  inputs if a hinted refutation checks against this exact encoding.
+
+For example, asserting the complement of `(a AND NOT b) AND c` excludes
+only `(1,0,1)`. The Rust projection test enumerates every assignment to
+all five variables and checks that each remaining input triple has one
+extension. It also checks repeated emission into the same builder.
+See the [scope map](SOLVER_REWRITES.md#fvi-12-aig-and-cnf) for the F2
+boundary and the differences from the production RUP scanner.
+
+```sh
+cargo xtask formal prove --replay
+cargo test --locked -p fission-solver --test integration -- aig_cnf:: drat_checker_contract:: sat_refutation_proof::
+```
+
+The Rust tests also check reconstructed values, unassigned inputs, rejected
+proofs and budget exhaustion. They provide separate evidence. The existing
+scalar conformance runner awards no F3 credit for these circuit targets.
+
 ## Rust integration tests
 
 The Lean-backed tests are `#[ignore]`d so that a machine without Lean is

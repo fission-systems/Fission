@@ -268,6 +268,64 @@ conjunction flattening, pointer-based width caches, scalar host operations,
 and the mutable solver's query lifecycle open. Production rejection or
 resource exhaustion provides no evidence of unsatisfiability.
 
+## FVI-12 AIG and CNF
+
+The circuit family covers successful Boolean lowering and its SAT encoding
+at `38f94cc22`. The registry retains the existing `solver.rewrite.` prefix.
+These are circuit claims with a separate scope from the word simplifier.
+Each Rust symbol is a correspondence for review. The model does not prove
+that the Rust code refines it.
+
+| Suffix | Rust symbol | Preconditions | Model guarantee |
+| --- | --- | --- | --- |
+| `circuit.polarity` | aig.not | signed wire or constant | Complemented truth value |
+| `circuit.sharing` | aig.add_and | earlier well-formed gate in either order | Bounded hit with the same value |
+| `circuit.and` | aig.add_and | successful allocation or reuse | Fold constants and complements, reuse or append one gate |
+| `circuit.blast` | aig.lower_expr | bounded bit formulas over existing wires | Shared graph with the same output vector and unchanged prefix |
+| `circuit.or` | aig.add_or | two bits | Inverted AND of inverted inputs |
+| `circuit.xor` | aig.add_xor | two bits | Disjunction of opposite input pairs |
+| `circuit.mux` | aig.add_ite | one-bit guard and arms | Disjunction of guarded arms |
+| `circuit.equal` | aig.add_eq | little-endian slices | Agreement at every zero-extended index |
+| `circuit.adder` | aig.add_full_adder | three input bits | Exact sum and carry with shared products |
+| `circuit.ripple` | aig.add_ripple_carry_adder | zero-padded slices and carry | Low bits modulo the wider width with an exact carry invariant |
+| `circuit.rename` | cnf.get_cnf_lit | positive mapped ID | Same value after variable renaming |
+| `circuit.gate` | cnf.add_and_gate | positive gate and input IDs | Three clauses force exactly their conjunction |
+| `circuit.assert` | cnf.assert_lit | signed roots including constants | Unit clauses, empty clause for false and no clause for true |
+| `circuit.delta` | aig.to_cnf | old frontier and stable numbering | Previous definitions followed by exactly the new clauses |
+| `circuit.graph` | aig.to_cnf | valid topology and pinned inputs | Models agree with evaluation at every allocated node |
+| `circuit.project` | aig.evaluate_node_memo | total model of all definitions | Re-evaluation from projected inputs recovers all represented bits |
+| `circuit.sat` | aig.to_cnf | bounded assertions on a valid graph | Existential CNF models in both directions, also under fixed inputs |
+| `circuit.query` | aig.lower_expr | supported formulas on a valid prefix | Equivalent existential query under fixed inputs |
+| `circuit.unit` | sat.check_clause_rup | active clause hints | No conflict under a consistent model |
+| `circuit.proof` | sat.verify_drat_rup_proof | hinted RUP additions and deletions | Acceptance excludes every CNF model |
+| `circuit.refute` | sat.solve_pure_bv_certified | accepted trace for exactly the encoded roots | No satisfying AIG input under these assertions |
+
+The AIG model uses one-based IDs in an append-only arena with index zero
+reserved for constants. Edges of stored gates must reference earlier
+nonconstant nodes. Inverted edges take the Boolean complement. Pair lookup
+searches both orders. It abstracts the hash table, node packing, allocation
+limits and changing budgets. A sentinel returned on budget failure is
+outside the successful lowering contract. The model starts at bounded bit
+formulas and existing wires. The entire SymExpr dispatcher, demand masks,
+adaptive arithmetic, floating point, arrays and theory reasoning remain open.
+
+The CNF model permits arbitrary injective renaming of positive IDs with
+a left inverse. Complete unused input names and bits mathematically.
+Only used IDs need a representable signed literal in Rust. An unused or
+undefined SAT bit can be completed for existence but is still inexact
+in Rust. The append theorem requires a matching prior frontier, old
+clauses and stable names. Assertions can include temporary assumptions
+when the exact same roots are used in both the query and the proof.
+
+The hinted RUP model starts from the clauses of that query. It accepts
+additions only after a conflict under the negated clause and permits
+deleting one equal clause. It requires an active empty clause at the end.
+The Rust scanner chooses its own propagation order and tracks whether it
+ever derived the empty clause. Trace extraction, normalization, DIMACS
+parsing, hashing, the SAT search and general RAT are outside the theorem.
+Rejected or missing evidence, Unknown, timeout and unsupported lowering
+give no UNSAT conclusion.
+
 ## Fallthrough and pass obligations
 
 | Suffix | Source | Required behavior |
