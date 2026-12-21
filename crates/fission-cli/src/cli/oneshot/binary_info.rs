@@ -64,12 +64,12 @@ pub(crate) fn binary_info_value(
         .as_ref()
         .filter(|r| r.verdict != fission_loader::loader::packers::PackingVerdict::NotPacked)
     {
-        payload["packing"] = serde_json::to_value(report).map_err(|e| {
+        payload["packing"] = serde_json::to_value(report.as_ref()).map_err(|e| {
             io::Error::new(io::ErrorKind::Other, format!("packing JSON failed: {e}"))
         })?;
     }
     if let Some(origin) = &binary.unpacked_from {
-        payload["unpacked_from"] = serde_json::to_value(origin).map_err(|e| {
+        payload["unpacked_from"] = serde_json::to_value(origin.as_ref()).map_err(|e| {
             io::Error::new(io::ErrorKind::Other, format!("unpack JSON failed: {e}"))
         })?;
     }
@@ -94,7 +94,7 @@ pub(crate) fn binary_info_value(
     }
     if include_identity {
         if let Some(ref rep) = binary.identity_report {
-            let id_json = serde_json::to_value(rep).map_err(|e| {
+            let id_json = serde_json::to_value(rep.as_ref()).map_err(|e| {
                 io::Error::new(
                     io::ErrorKind::Other,
                     format!("identity JSON serialization failed: {e}"),

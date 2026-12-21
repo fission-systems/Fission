@@ -301,6 +301,37 @@ mod tests {
     }
 
     #[test]
+    fn ldefs_resolves_dwarf_mapping_for_loongarch() {
+        let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .to_path_buf();
+        let languages_root = repo_root.join("crates/fission-sleigh/specs/languages");
+        for lang in [
+            "Loongarch:LE:64:lp64d",
+            "Loongarch:LE:64:lp64f",
+            "Loongarch:LE:32:ilp32d",
+            "Loongarch:LE:32:ilp32f",
+        ] {
+            let doc = load_dwarf_regs_for_pair(&languages_root, lang, "default")
+                .unwrap_or_else(|| panic!("loongarch.dwarf via .ldefs index for {lang}"));
+            assert_eq!(doc.ghidra_name_for(0), Some("zero"));
+            assert_eq!(doc.ghidra_name_for(1), Some("ra"));
+            assert_eq!(doc.ghidra_name_for(3), Some("sp"));
+            assert_eq!(doc.ghidra_name_for(4), Some("a0"));
+            assert_eq!(doc.ghidra_name_for(11), Some("a7"));
+            assert_eq!(doc.ghidra_name_for(22), Some("fp"));
+            assert_eq!(doc.ghidra_name_for(23), Some("s0"));
+            assert_eq!(doc.ghidra_name_for(31), Some("s8"));
+            assert_eq!(doc.ghidra_name_for(32), Some("fa0"));
+            assert_eq!(doc.ghidra_name_for(40), Some("ft0"));
+            assert_eq!(doc.ghidra_name_for(56), Some("fs0"));
+            assert_eq!(doc.ghidra_name_for(63), Some("fs7"));
+        }
+    }
+
+    #[test]
     fn auto_count_overflow_and_substring_attr_collisions_are_handled_safely() {
         let xml = r#"<dwarf><register_mappings>
 <register_mapping my_dwarf="99" dwarf="4294967294" ghidra="R1" auto_count="4"/>

@@ -1,0 +1,24 @@
+name = "cpu"
+description = "General-purpose CPU, MCU, and DSP instruction sets and raw firmware targets."
+fallback = true
+processors = []
+
+required_axes = [
+  "profile",
+  "language",
+  "entry",
+  "abi",
+  "endian",
+  "address_bits",
+  "compiler",
+  "format",
+  "opt_level",
+  "provenance",
+  "loader",
+]
+
+oracle_expectations = """
+External CPU execution, reference simulator, or ISA-manual vectors for L5;
+entry promotion is per executable-imported-entries.txt line, never per
+fixture row.
+"""

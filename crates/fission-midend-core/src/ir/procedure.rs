@@ -399,6 +399,29 @@ pub struct NirCallEffectSummary {
     pub source: Option<CallEffectSummarySource>,
 }
 
+impl NirCallEffectSummary {
+    /// Whether this summary proves the callee never returns.
+    ///
+    /// `may_exit = Some(true)` means that only from a no-return analysis
+    /// ([`CallEffectSummarySource::GhidraNoReturnData`],
+    /// [`CallEffectSummarySource::TransitiveNoReturnAnalysis`]). A callee
+    /// preview sets it for any operation it cannot see through (a
+    /// `CallOther`), which means the callee *might* not return -- and ARM's
+    /// interworking `blx` and `pop {pc}` lift to one, so it is set for almost
+    /// every Thumb function that calls or returns. A rewrite that moves code
+    /// behind the call must ask this, not `may_exit`.
+    pub fn proves_no_return(&self) -> bool {
+        self.may_exit == Some(true)
+            && matches!(
+                self.source,
+                Some(
+                    CallEffectSummarySource::GhidraNoReturnData
+                        | CallEffectSummarySource::TransitiveNoReturnAnalysis
+                )
+            )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NirCallPointerPointee {
     Unknown,

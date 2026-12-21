@@ -75,7 +75,7 @@ fn parse(bytes: Vec<u8>, name: &str) -> Result<(LoadedBinary, Vec<u8>)> {
     let mut binary = LoadedBinary::from_bytes(bytes.clone(), name.to_string())
         .map_err(anyhow::Error::from)
         .with_context(|| format!("failed to parse binary `{name}`"))?;
-    binary.unpacked_from = unpacked_from;
+    binary.unpacked_from = unpacked_from.map(std::sync::Arc::new);
     Ok((binary, bytes))
 }
 

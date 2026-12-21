@@ -100,6 +100,8 @@ pub(super) const PT_LOAD: u32 = 1;
 pub(super) const PT_DYNAMIC: u32 = 2;
 pub(super) const EM_X86_64: u16 = 62;
 pub(super) const EM_AARCH64: u16 = 183;
+pub(super) const EM_RISCV: u16 = 243;
+pub(super) const EM_LOONGARCH: u16 = 258;
 /// Bound transitive shared library closure so cyclic or host-polluted graphs remain finite.
 pub(super) const MAX_SHARED_LIBS: usize = 64;
 /// Preferred guest base for a PIE-style dynamic linker image.
