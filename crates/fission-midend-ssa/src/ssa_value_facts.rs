@@ -63,7 +63,7 @@ mod tests;
 
 /// Knobs for [`compute_ssa_value_facts`].
 #[derive(Debug, Clone)]
-pub(in crate::midend) struct ValueFactsConfig {
+pub(crate) struct ValueFactsConfig {
     /// Which components to track; the single-domain modes exist for comparison.
     pub domains: Domains,
     /// Maximum block evaluations for the availability analysis.
@@ -87,7 +87,7 @@ impl Default for ValueFactsConfig {
 
 /// Work accounting, reported by the differential tests.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(in crate::midend) struct ValueFactsStats {
+pub(crate) struct ValueFactsStats {
     /// Passes over the function until nothing changed.
     pub passes: usize,
     /// Phi updates that went through widening.
@@ -96,7 +96,7 @@ pub(in crate::midend) struct ValueFactsStats {
 
 /// Published result of one run.
 #[derive(Debug, Clone)]
-pub(in crate::midend) struct SsaValueFacts {
+pub(crate) struct SsaValueFacts {
     /// Reuses the value-numbering outcome type: converged, out of budget, or
     /// unsupported input.
     pub outcome: NumberingOutcome,
@@ -117,7 +117,7 @@ impl SsaValueFacts {
     /// What is known about every number the definition of `value` produces.
     /// `None` when there are no facts or the value is wider than 8 bytes;
     /// bottom when the analysis found the definition never produces a value.
-    pub(in crate::midend) fn facts_of(&self, value: SsaValueId) -> Option<ValueFacts> {
+    pub(crate) fn facts_of(&self, value: SsaValueId) -> Option<ValueFacts> {
         if self.outcome != NumberingOutcome::Converged {
             return None;
         }
@@ -131,7 +131,7 @@ fn width_bits(size: u32) -> Option<u32> {
 
 /// Compute facts for the values of `ssa`, the scalar SSA of `pcode`, over the
 /// CFG the SSA was built on.
-pub(in crate::midend) fn compute_ssa_value_facts(
+pub(crate) fn compute_ssa_value_facts(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     successors: &[Vec<usize>],

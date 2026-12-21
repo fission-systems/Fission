@@ -7,9 +7,9 @@
 //! per loop entry and reads each recurrence's storage on every arrival at the
 //! header.
 
-use super::super::ssa_test_support::*;
-use super::super::ssa_value_facts::{ValueFactsConfig, compute_ssa_value_facts};
 use super::*;
+use crate::ssa_test_support::*;
+use crate::ssa_value_facts::{ValueFactsConfig, compute_ssa_value_facts};
 
 // ------------------------------------------------------------ the solver
 
