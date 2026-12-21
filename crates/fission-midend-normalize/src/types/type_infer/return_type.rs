@@ -567,6 +567,14 @@ struct ReturnCandidate {
     literal: Option<i64>,
 }
 
+/// The value of an integer or bool literal return, `None` for anything else.
+fn integer_literal(expr: &PreHirExpr) -> Option<i64> {
+    match expr {
+        PreHirExpr::Const(value, NirType::Int { .. } | NirType::Bool) => Some(*value),
+        _ => None,
+    }
+}
+
 fn collect_return_types(
     stmts: &[PreHirStmt],
     defs: &HashMap<String, DefEntry>,
@@ -604,14 +612,7 @@ fn collect_return_types_stmt(
                 other => expr_type(other),
             };
             if ty != NirType::Unknown {
-                let literal = match expr {
-                    PreHirExpr::Const(value, ty)
-                        if matches!(ty, NirType::Int { .. } | NirType::Bool) =>
-                    {
-                        Some(*value)
-                    }
-                    _ => None,
-                };
+                let literal = integer_literal(expr);
                 out.push(ReturnCandidate { ty, literal });
             }
         }
