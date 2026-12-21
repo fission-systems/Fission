@@ -188,7 +188,7 @@ fn unique_rsp_cross_block_is_named() {
                         address: 0x140003008,
                         output: None,
                         inputs: vec![Varnode {
-                            space_id: 1,
+                            space_id: 0,
                             offset: 0x140003010,
                             size: 8,
                             is_constant: false,

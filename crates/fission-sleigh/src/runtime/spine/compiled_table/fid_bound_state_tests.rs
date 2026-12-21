@@ -274,6 +274,7 @@ fn fid_bound_state_completion_still_validates_commits_lengths_and_display() {
             },
             word_index: 0,
             mask: 1,
+            change_index: 0,
         });
     assert!(lift_existing_bound_instruction_with_details(
         &compiled,

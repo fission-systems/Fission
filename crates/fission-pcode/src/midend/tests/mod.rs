@@ -31,6 +31,7 @@ mod guarded_loop_update;
 mod lane_web;
 mod line_provenance;
 mod movw_movt_pair;
+mod noreturn_else_unwrap;
 mod normalize_arith;
 mod normalize_defuse;
 mod normalize_flag_recovery;
