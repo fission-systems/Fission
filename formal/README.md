@@ -183,7 +183,8 @@ records the F2 scope. Rust represents 1–512 bits in eight limbs and
 publishes scalar bounds through 64 bits. The proofs use mathematical
 bitvectors. They assume faithful projection of limbs and typed operands.
 This Known Bits theorem excludes the Rust code, mutable DAG cache,
-Range and combined reduction. `dag.facts` and `dag.opaque` stay open.
+Range and combined reduction. FVI-13 proves `dag.facts` for the typed
+scalar model separately. `dag.opaque` remains open.
 
 Run `cargo xtask formal prove --replay` and
 `cargo test --locked -p fission-solver --lib known_bits` from the repository
@@ -280,6 +281,20 @@ cargo test --locked -p fission-solver --test integration -- aig_cnf:: drat_check
 The Rust tests also check reconstructed values, unassigned inputs, rejected
 proofs and budget exhaustion. They provide separate evidence. The existing
 scalar conformance runner awards no F3 credit for these circuit targets.
+
+## FVI-13 — Cached analysis on the scalar DAG
+
+After any finite sequence of canonical insertions and mode requests,
+every cached mask and range contains the corresponding value in every
+environment. `DAG.pass_after` uses those facts to prove value preservation
+for the typed pass. `DAG.run_after` includes the existing abstract alias
+cache and both failure paths. See the [model boundary](SOLVER_REWRITES.md#fvi-13-canonical-scalar-dag)
+and [executable examples](Tests/DAGCache.lean).
+
+Run `lake build` in this directory. From the repository root run
+`cargo xtask formal prove --replay` and
+`cargo test --locked -p fission-solver --test integration -- known_bits:: range:: word_simplify:: dag_lowering_bounds:: dag_lowering_review_fixes::`.
+The Rust tests exercise the implementation separately.
 
 ## Rust integration tests
 

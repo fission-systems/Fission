@@ -64,7 +64,7 @@ of the proven population. The denominator covers only this solver inventory.
 | F4, F5 | Reserved for implementation refinement and composition. Neither is awarded |
 
 The checked-in inventory expands to 221 targets including DAG and pass
-obligations. Of 219 modeled targets, 57 consume Known Bits or Range
+obligations. Of 220 modeled targets, 57 consume Known Bits or Range
 facts under explicit assumptions. These equations require sound facts.
 Sixteen `transfer.*` entries cover the Known Bits model, including
 the scalar pass with Range disabled. The 22 `interval.*` entries cover
@@ -74,8 +74,10 @@ the separate modular equation preprocessing model and scoped equalities.
 The 21 `circuit.*` entries cover AIG construction, Boolean lowering,
 Tseitin encoding, projection and a hinted RUP model. None of these
 four families has a paired F3 adapter.
-Production reduction and caching remain open under `dag.facts`. Division and remainder consumers also leave reachability open.
-`dag.opaque` is unsupported. Cache theorems apply to abstract root aliases.
+`dag.facts` covers the typed canonical cache and its reduction step at F2.
+The production representation and the reachability of division and
+remainder consumers remain open.
+`dag.opaque` is unsupported. `dag.lookup` covers abstract root aliases.
 `pass.materialize` covers the structural tree model with analyses disabled.
 The scalar test population covers 23 IDs at most. The four budget controls
 give no F3 credit. Matching a recipe leaves internal branch identity open.
@@ -115,3 +117,21 @@ build inputs, Python tools, evidence producer and retention of the trusted
 base. The audit replays comparisons from files. It does not execute the
 Rust adapter itself or perform independent kernel replay. Required CI,
 durable artifact retention and xtask orchestration remain separate work.
+
+### Rechecking the FVI-12 comparison base
+
+The dependency updates following #2713 changed the workspace lockfile
+and invalidated its source digest. Candidate CI retains that failed audit
+in `base-revalidation/stale.json`. For this one reviewed transition,
+[base-revalidation.json](base-revalidation.json) pins the original review
+file by its byte digest and the newly inspected source digest. The anchor
+must be an ancestor and only `Cargo.lock` may differ among formal inputs.
+A fresh proposal must match the original review in every other field.
+
+The [base checker](../../scripts/ci/formal_base.py) uses a clean detached
+worktree, performs full independent replay and conformance there, restores
+the original file and checks cleanliness. Only a successful fresh strict
+report can be used for comparison. A missing base or any unapproved
+change keeps the full fallback and fails CI. This exception never changes
+candidate audit, nightly or release verification. It does not grant
+later lockfile updates automatic approval.
