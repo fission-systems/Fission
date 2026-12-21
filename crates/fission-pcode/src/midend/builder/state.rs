@@ -381,6 +381,11 @@ pub(crate) struct PreviewBuilder<'a> {
     /// and the lane storage. Depends only on `pcode`; trial forks share it.
     pub(in crate::midend::builder) independent_lane_access:
         std::rc::Rc<RefCell<BuilderCacheMap<(VarnodeKey, VarnodeKey), bool>>>,
+    /// Memo of `names_integer_param_register`: whether a canonical register
+    /// name is in an integer parameter register's family under the function's
+    /// ABI. Depends only on `options`; trial forks share it.
+    pub(in crate::midend::builder) param_register_names:
+        std::rc::Rc<RefCell<BuilderCacheMap<&'static str, bool>>>,
     /// `(op.address, op.seq_num)` to the op's site, for
     /// `cover_proves_existing_name_claim_interferes`. Depends only on
     /// `pcode`; trial forks share it.
@@ -409,6 +414,13 @@ pub(crate) struct PreviewBuilder<'a> {
             (usize, usize, VarnodeKey),
             Option<super::materialize::LoopCarriedDefinitionProof>,
         >,
+    >,
+    /// `block_key_scan` per block and storage key: what the loop-carried
+    /// proof's walks see of the key in the block. Depends only on `pcode`;
+    /// trial forks share the map (unlike the proofs above, which also read
+    /// `loop_bodies` and `successors`).
+    pub(in crate::midend::builder) block_key_scans: std::rc::Rc<
+        RefCell<BuilderCacheMap<(usize, VarnodeKey), super::materialize::BlockKeyScan>>,
     >,
     /// Deterministic proxy for the old shared-5000ms `IfLoweringBudget`
     /// "total structuring" check and the matching inline wall-clock checks

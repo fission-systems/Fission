@@ -5,7 +5,7 @@ mod provenance;
 mod seed;
 mod shape;
 
-pub(in crate::midend::builder) use shape::LoopCarriedDefinitionProof;
+pub(in crate::midend::builder) use shape::{BlockKeyScan, LoopCarriedDefinitionProof};
 
 #[cfg(test)]
 mod tests;

@@ -940,3 +940,78 @@ fn inlining_keeps_the_extension_a_wider_binding_held() {
         }
     );
 }
+
+/// A list of 32 statements or more has its sequential use counts read from a
+/// mention index. It must inline exactly what the same statements inline in
+/// lists short enough to be walked.
+#[test]
+fn inline_single_use_temps_treats_a_long_list_as_it_treats_short_ones() {
+    let var = |n: String| PreHirExpr::Var(n);
+    let assign = |n: String, rhs: PreHirExpr| PreHirStmt::Assign {
+        origin: Default::default(),
+        lhs: PreHirLValue::Var(n),
+        rhs,
+    };
+    let add = |lhs: PreHirExpr, rhs: PreHirExpr| PreHirExpr::Binary {
+        op: PreHirBinaryOp::Add,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        ty: int(32),
+    };
+    // Four shapes over names of their own, so one group's counts say nothing
+    // about another's.
+    let group = |i: usize| -> Vec<PreHirStmt> {
+        let (t, a, b, c) = (
+            format!("xVar{i}"),
+            format!("a{i}"),
+            format!("b{i}"),
+            format!("c{i}"),
+        );
+        match i % 4 {
+            // One reader: inlined.
+            0 => vec![
+                assign(t.clone(), var(a)),
+                assign(b, add(var(t), PreHirExpr::Const(1, int(32)))),
+            ],
+            // One reader reading twice: inlined, both reads.
+            1 => vec![
+                assign(t.clone(), var(a)),
+                assign(b, add(var(t.clone()), var(t))),
+            ],
+            // Two readers: kept.
+            2 => vec![
+                assign(t.clone(), var(a)),
+                assign(b, add(var(t.clone()), PreHirExpr::Const(1, int(32)))),
+                assign(c, add(var(t), PreHirExpr::Const(2, int(32)))),
+            ],
+            // Assigned again after its reader: the first copy has one
+            // reader before the redefinition and another after it.
+            _ => vec![
+                assign(t.clone(), var(a.clone())),
+                assign(b, add(var(t.clone()), PreHirExpr::Const(1, int(32)))),
+                assign(t.clone(), add(var(a), PreHirExpr::Const(3, int(32)))),
+                assign(c, add(var(t), PreHirExpr::Const(2, int(32)))),
+            ],
+        }
+    };
+    let groups: Vec<Vec<PreHirStmt>> = (0..24).map(group).collect();
+
+    let mut long: Vec<PreHirStmt> = groups.iter().flatten().cloned().collect();
+    assert!(long.len() >= 32, "{} statements", long.len());
+    assert!(inline_single_use_temps(&mut long, &HashSet::default()));
+
+    let mut inlined_groups = 0;
+    let short: Vec<PreHirStmt> = groups
+        .into_iter()
+        .flat_map(|mut group| {
+            assert!(group.len() < 32);
+            inlined_groups += usize::from(inline_single_use_temps(&mut group, &HashSet::default()));
+            group
+        })
+        .collect();
+    assert!(
+        (12..24).contains(&inlined_groups),
+        "some groups inline and some do not: {inlined_groups}"
+    );
+    assert_eq!(long, short, "{long:#?}");
+}

@@ -533,6 +533,7 @@ impl<'a> PreviewBuilder<'a> {
             outside_use_index: Default::default(),
             addr_seq_index: Default::default(),
             independent_lane_access: Default::default(),
+            param_register_names: Default::default(),
             accessed_storage_set: Default::default(),
             pcode_space_numbering: fission_pcode_ir::space::PcodeSpaceNumbering::detect(pcode),
             space_op_index: std::rc::Rc::new(super::materialize::SpaceOpIndex::build(
@@ -540,6 +541,7 @@ impl<'a> PreviewBuilder<'a> {
             )),
             sese_region_proof_calls: std::cell::Cell::new(0),
             loop_carried_proof_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
+            block_key_scans: Default::default(),
             structuring_total_work_units: std::rc::Rc::new(std::cell::Cell::new(0)),
             resource_usage: std::rc::Rc::default(),
             active_loop_heads: Vec::new(),

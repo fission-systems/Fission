@@ -37,7 +37,54 @@ impl<'a> PreviewBuilder<'a> {
             block: block_idx as u32,
             op: op_idx as u32,
         };
-        let pieces = self.scalar_ssa.operation_outputs.get(&site)?.clone();
+        let ssa = std::rc::Rc::clone(&self.scalar_ssa);
+        let pieces = ssa.operation_outputs.get(&site)?;
+        // Most definitions are carried to no loop head, and naming one that
+        // is copies every loop body around it, its head's phis and two
+        // operand lists per phi before it finds that out.
+        if !self.definition_is_carried_to_a_loop_head(block_idx, pieces) {
+            return None;
+        }
+        self.loop_head_phi_latch_binding_name_of(block_idx, pieces)
+    }
+
+    /// Whether a loop around `block_idx` has, at its head, a phi with an entry
+    /// operand and a latch operand that is one of `pieces`: the phis
+    /// [`Self::loop_head_phi_latch_binding_name_of`] looks at. It skips every
+    /// other phi without a side effect, so a definition this refuses gets no
+    /// name there either.
+    pub(super) fn definition_is_carried_to_a_loop_head(
+        &self,
+        block_idx: usize,
+        pieces: &[fission_midend_core::ir::SsaAccessPiece],
+    ) -> bool {
+        self.loop_bodies.iter().any(|loop_body| {
+            loop_body.body.contains(&block_idx)
+                && self
+                    .scalar_ssa
+                    .phis
+                    .get(&(loop_body.head as u32))
+                    .is_some_and(|phis| {
+                        phis.iter().any(|phi| {
+                            let in_body = |operand: &fission_midend_core::ir::SsaPhiOperand| {
+                                loop_body.body.contains(&(operand.predecessor as usize))
+                            };
+                            phi.operands.iter().any(|operand| {
+                                pieces.iter().any(|piece| piece.value == operand.value)
+                                    && in_body(operand)
+                            }) && phi.operands.iter().any(|operand| !in_body(operand))
+                        })
+                    })
+        })
+    }
+
+    /// The name of the entry value of the loop-head phis that carry `pieces`,
+    /// the SSA pieces a definition in `block_idx` writes.
+    pub(super) fn loop_head_phi_latch_binding_name_of(
+        &mut self,
+        block_idx: usize,
+        pieces: &[fission_midend_core::ir::SsaAccessPiece],
+    ) -> Option<String> {
         let mut chosen: Option<String> = None;
         let loop_bodies = self
             .loop_bodies

@@ -2319,3 +2319,328 @@ fn loop_carried_update_after_guarded_entry_write_uses_parameter() {
         "guarded entry write must not turn the loop carrier into an uninitialized temp: {loop_body:?}"
     );
 }
+
+/// `prove_loop_carried_register_update` as it was before a block's reads and
+/// kills of a key were kept per block: every block a walk reaches has all its
+/// ops tested, and membership in the loop body is asked of the body's list.
+fn loop_carried_proof_by_op_walk(
+    builder: &PreviewBuilder<'_>,
+    block_idx: usize,
+    op_idx: usize,
+    output: &Varnode,
+) -> Option<(usize, (usize, usize))> {
+    use std::collections::VecDeque;
+
+    let key = VarnodeKey::from(output);
+    let blocks = &builder.pcode.blocks;
+    if blocks
+        .get(block_idx)
+        .is_some_and(|block| builder.op_is_inside_same_block_forward_cmov_body(block, op_idx))
+    {
+        return None;
+    }
+    let kills = |block: &crate::pcode::PcodeBasicBlock, idx: usize| {
+        !builder.op_is_inside_same_block_forward_cmov_body(block, idx)
+            && PreviewBuilder::op_kills_varnode_definition(&block.ops[idx], &key)
+    };
+    let successors = |idx: usize| builder.successors.get(idx).into_iter().flatten().copied();
+    let entry_value_reaches_definition = |body: &[usize], head: usize| {
+        let mut queue = VecDeque::from([(head, false)]);
+        let mut visited = HashSet::default();
+        while let Some((idx, mut observed_read)) = queue.pop_front() {
+            if !body.contains(&idx) || !visited.insert((idx, observed_read)) {
+                continue;
+            }
+            let Some(block) = blocks.get(idx) else {
+                continue;
+            };
+            let mut killed = false;
+            for (candidate_idx, candidate) in block.ops.iter().enumerate() {
+                if idx == block_idx && candidate_idx == op_idx {
+                    return observed_read || PreviewBuilder::op_reads_varnode_key(candidate, &key);
+                }
+                if builder.op_is_inside_same_block_forward_cmov_body(block, candidate_idx) {
+                    continue;
+                }
+                observed_read |= PreviewBuilder::op_reads_varnode_key(candidate, &key);
+                if PreviewBuilder::op_kills_varnode_definition(candidate, &key) {
+                    killed = true;
+                    break;
+                }
+            }
+            if !killed {
+                queue.extend(
+                    successors(idx)
+                        .filter(|successor| *successor != head)
+                        .map(|successor| (successor, observed_read)),
+                );
+            }
+        }
+        false
+    };
+    let definition_reaches_backedge = |body: &[usize], head: usize| {
+        let Some(definition_block) = blocks.get(block_idx) else {
+            return false;
+        };
+        if (op_idx + 1..definition_block.ops.len()).any(|idx| kills(definition_block, idx)) {
+            return false;
+        }
+        let mut queue: VecDeque<usize> = successors(block_idx).collect();
+        let mut visited = HashSet::default();
+        while let Some(idx) = queue.pop_front() {
+            if idx == head {
+                return true;
+            }
+            if !body.contains(&idx) || !visited.insert(idx) {
+                continue;
+            }
+            let Some(block) = blocks.get(idx) else {
+                continue;
+            };
+            if (0..block.ops.len()).any(|candidate_idx| kills(block, candidate_idx)) {
+                continue;
+            }
+            queue.extend(successors(idx));
+        }
+        false
+    };
+    builder
+        .loop_bodies
+        .iter()
+        .filter(|loop_body| loop_body.body.contains(&block_idx))
+        .filter(|loop_body| {
+            entry_value_reaches_definition(&loop_body.body, loop_body.head)
+                && definition_reaches_backedge(&loop_body.body, loop_body.head)
+        })
+        .min_by_key(|loop_body| loop_body.body.len())
+        .map(|loop_body| (loop_body.head, (block_idx, op_idx)))
+}
+
+#[test]
+fn loop_carried_proofs_from_block_scans_are_the_proofs_of_the_op_walks() {
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) as usize) % bound
+        }
+    }
+    // Two registers, the low half of the first, and a temporary.
+    let storages = [reg(0x0, 8), reg(0x0, 4), reg(0x8, 8), varnode(0x40)];
+    let options = test_options();
+    let (mut proofs, mut refusals, mut guarded_kills, mut loops) = (0, 0, 0, 0);
+    for seed in 0..160 {
+        let mut rng = Rng(seed);
+        let block_count = 2 + rng.below(7);
+        let mut seq = 0u32;
+        let mut blocks = Vec::new();
+        for block_idx in 0..block_count {
+            let mut ops = Vec::new();
+            for _ in 0..rng.below(6) {
+                let a = storages[rng.below(storages.len())].clone();
+                let b = storages[rng.below(storages.len())].clone();
+                match rng.below(8) {
+                    // A self-update, the shape the proof is about.
+                    0..=2 => ops.push(op(
+                        seq,
+                        PcodeOpcode::IntAdd,
+                        Some(a.clone()),
+                        vec![a, constant(1)],
+                    )),
+                    3 => ops.push(op(seq, PcodeOpcode::IntAdd, Some(a), vec![b, constant(2)])),
+                    4 => ops.push(op(seq, PcodeOpcode::Copy, Some(a), vec![constant(7)])),
+                    // A widening that keeps the value it reads.
+                    5 => ops.push(op(
+                        seq,
+                        PcodeOpcode::IntZExt,
+                        Some(reg(0x0, 8)),
+                        vec![reg(0x0, 4)],
+                    )),
+                    6 => ops.push(op(seq, PcodeOpcode::Copy, Some(varnode(0x80)), vec![a])),
+                    // A guarded write: the branch skips the one op after it.
+                    _ => {
+                        ops.push(op(
+                            seq,
+                            PcodeOpcode::CBranch,
+                            None,
+                            vec![constant(2), varnode(0x90)],
+                        ));
+                        seq += 1;
+                        ops.push(op(seq, PcodeOpcode::Copy, Some(a), vec![b]));
+                        seq += 1;
+                        ops.push(op(
+                            seq,
+                            PcodeOpcode::Copy,
+                            Some(varnode(0x98)),
+                            vec![constant(0)],
+                        ));
+                    }
+                }
+                seq += 1;
+            }
+            // The terminator is where the edges come from: a conditional
+            // branch to any block (often a back edge) next to the fall
+            // through, or the fall through alone.
+            let start = |idx: usize| 0x10_0000 + 0x100 * idx as i64;
+            if rng.below(2) == 0 {
+                let target = rng.below(block_count);
+                ops.push(op(
+                    seq,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![constant(start(target)), varnode(0x90)],
+                ));
+            } else if block_idx + 1 < block_count {
+                ops.push(op(
+                    seq,
+                    PcodeOpcode::Branch,
+                    None,
+                    vec![constant(start(block_idx + 1))],
+                ));
+            } else {
+                ops.push(op(seq, PcodeOpcode::Return, None, vec![]));
+            }
+            seq += 1;
+            blocks.push(block_at(start(block_idx) as u64, block_idx as u32, ops));
+        }
+        let pcode = pcode_function(blocks);
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        loops += builder.loop_bodies.len();
+        for (block_idx, block) in pcode.blocks.iter().enumerate() {
+            let spans = builder.same_block_forward_cmov_spans(block);
+            for (op_idx, candidate) in block.ops.iter().enumerate() {
+                let Some(output) = candidate.output.as_ref() else {
+                    continue;
+                };
+                guarded_kills += usize::from(
+                    spans
+                        .iter()
+                        .any(|&(branch, target)| branch < op_idx && op_idx < target),
+                );
+                let expected = loop_carried_proof_by_op_walk(&builder, block_idx, op_idx, output);
+                let proof = builder
+                    .prove_loop_carried_register_update(block_idx, op_idx, output)
+                    .map(|proof| (proof.loop_head(), proof.definition_site()));
+                assert_eq!(
+                    proof, expected,
+                    "seed {seed}: block {block_idx} op {op_idx} writing {output:?}\n{pcode:#?}"
+                );
+                // A fork answers from the scans its origin kept.
+                assert_eq!(
+                    builder
+                        .clone()
+                        .prove_loop_carried_register_update(block_idx, op_idx, output)
+                        .map(|proof| (proof.loop_head(), proof.definition_site())),
+                    expected
+                );
+                if expected.is_some() {
+                    proofs += 1;
+                } else {
+                    refusals += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        proofs > 100 && refusals > 100 && guarded_kills > 100 && loops > 100,
+        "the generated functions must hold every case: {proofs} proofs, {refusals} refusals, \
+         {guarded_kills} guarded writes, {loops} loops"
+    );
+}
+
+#[test]
+fn a_block_scan_is_kept_per_block_and_key_and_shared_with_forks() {
+    let (rax, rdx) = (reg(0x0, 8), reg(0x8, 8));
+    let mut blocks = vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                op(0, PcodeOpcode::Copy, Some(varnode(0x40)), vec![rax.clone()]),
+                op(1, PcodeOpcode::Copy, Some(rdx.clone()), vec![constant(3)]),
+                op(2, PcodeOpcode::Branch, None, vec![constant(0)]),
+            ],
+        ),
+        block_at(
+            0x1100,
+            1,
+            vec![op(3, PcodeOpcode::Branch, None, vec![constant(0)])],
+        ),
+    ];
+    blocks[0].successors = vec![1];
+    let pcode = pcode_function(blocks);
+    let options = test_options();
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    let (rax_key, rdx_key) = (VarnodeKey::from(&rax), VarnodeKey::from(&rdx));
+
+    let scan = |read, killed| Some(BlockKeyScan { read, killed });
+    assert_eq!(builder.block_key_scan(0, &rax_key), scan(true, false));
+    assert_eq!(builder.block_key_scan(0, &rdx_key), scan(false, true));
+    assert_eq!(builder.block_key_scan(1, &rax_key), scan(false, false));
+    assert_eq!(builder.block_key_scan(2, &rax_key), None, "no such block");
+    assert_eq!(builder.block_key_scans.borrow().len(), 3);
+
+    // A known block and key is read back, also by a fork: a scan planted for
+    // it is the one returned.
+    let fork = builder.clone();
+    assert_eq!(
+        builder.block_key_scans.borrow_mut().insert(
+            (0, rax_key.clone()),
+            BlockKeyScan {
+                read: false,
+                killed: true
+            }
+        ),
+        scan(true, false)
+    );
+    assert_eq!(fork.block_key_scan(0, &rax_key), scan(false, true));
+}
+
+/// `loop_head_phi_latch_binding_name` asks `definition_is_carried_to_a_loop_head`
+/// before it runs the naming loop. A definition that question refuses must be
+/// one the loop gives no name and leaves the builder as it found it.
+#[test]
+fn a_definition_carried_to_no_loop_head_is_one_the_latch_naming_skips() {
+    let options = MlilPreviewOptions::default();
+    let (mut carried, mut named, mut skipped) = (0, 0, 0);
+    for seed in 0..300u64 {
+        let pcode = crate::midend::builder::ssa_test_support::random_function(seed);
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        let ssa = std::rc::Rc::clone(&builder.scalar_ssa);
+        for (site, pieces) in &ssa.operation_outputs {
+            let block_idx = site.block as usize;
+            let mut fork = builder.clone();
+            let name = fork.loop_head_phi_latch_binding_name_of(block_idx, pieces);
+            if builder.definition_is_carried_to_a_loop_head(block_idx, pieces) {
+                carried += 1;
+                named += usize::from(name.is_some());
+                continue;
+            }
+            skipped += 1;
+            assert_eq!(name, None, "seed {seed}, definition {site:?}");
+            assert_eq!(
+                (
+                    &fork.temps,
+                    &fork.params,
+                    &*fork.materialized_vns,
+                    &fork.explicit_merge_bindings
+                ),
+                (
+                    &builder.temps,
+                    &builder.params,
+                    &*builder.materialized_vns,
+                    &builder.explicit_merge_bindings
+                ),
+                "seed {seed}, definition {site:?}: the naming loop changed the builder"
+            );
+        }
+    }
+    assert!(
+        carried > 100 && named > 0 && skipped > 1000,
+        "the generated functions must hold every case: {carried} carried ({named} named), \
+         {skipped} skipped"
+    );
+}

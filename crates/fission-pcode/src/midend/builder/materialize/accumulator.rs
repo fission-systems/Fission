@@ -387,7 +387,7 @@ impl<'a> PreviewBuilder<'a> {
         let Some((live_name, _)) = self.canonical_x86_gpr64_name_for_value(output) else {
             return false;
         };
-        if live_name == "rsp" || self.abi_state().param_slot_for_name(live_name).is_some() {
+        if live_name == "rsp" || self.names_integer_param_register(live_name) {
             return false;
         }
         let block_idx = self.lowering_block_index(block);

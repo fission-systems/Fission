@@ -9489,6 +9489,55 @@ fn lane_access_facts_come_from_the_storages_the_function_touches() {
 }
 
 #[test]
+fn parameter_register_names_are_judged_as_the_abi_state_judges_them() {
+    use crate::midend::builder::materialize::test_support;
+
+    let pcode = pcode_function(vec![block(vec![op(
+        0,
+        PcodeOpcode::Copy,
+        Some(test_support::varnode(0x10)),
+        vec![constant(7)],
+    )])]);
+    let options = test_support::test_options();
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    let names = [
+        "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12",
+        "r13", "r14", "r15",
+    ];
+    let mut parameters = 0;
+    for name in names {
+        let expected = builder.abi_state().param_slot_for_name(name).is_some();
+        parameters += usize::from(expected);
+        assert_eq!(
+            builder.names_integer_param_register(name),
+            expected,
+            "{name}"
+        );
+        assert_eq!(
+            builder.names_integer_param_register(name),
+            expected,
+            "{name}, asked again"
+        );
+    }
+    assert!(
+        parameters > 0 && parameters < names.len(),
+        "the ABI under test names some of the registers, not all: {parameters}"
+    );
+    assert_eq!(builder.param_register_names.borrow().len(), names.len());
+    // A known name is read back, also through a fork: an answer planted for
+    // it is the one returned.
+    let fork = builder.clone();
+    assert_eq!(
+        builder
+            .param_register_names
+            .borrow_mut()
+            .insert("rax", true),
+        Some(false)
+    );
+    assert!(fork.names_integer_param_register("rax"));
+}
+
+#[test]
 fn big_endian_aarch64_wide_assignment_does_not_emit_parent_as_high_lane() {
     use crate::midend::builder::materialize::test_support;
 

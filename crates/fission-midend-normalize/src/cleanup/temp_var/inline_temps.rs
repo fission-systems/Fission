@@ -3,7 +3,7 @@ use super::super::utils::{
     count_var_uses_in_stmt, is_trivial_temp_name, replace_var_in_stmt, retain_unmarked_stmts,
 };
 use super::inline_safety::{
-    count_uses_until_redef, expr_is_low_cost_inline_candidate, expr_is_pure_copy_rhs,
+    MentionIndex, count_uses_until_redef, expr_is_low_cost_inline_candidate, expr_is_pure_copy_rhs,
     expr_prefers_stable_materialization, find_inline_forward_target,
     stmt_uses_var_in_predicate_position,
 };
@@ -115,6 +115,9 @@ fn inline_single_use_temps_recursive(
 ) -> bool {
     let mut changed = false;
     let mut to_remove: Vec<bool> = Vec::new();
+    // Of this list, built for the first copy that needs a sequential count
+    // and kept in step with the substitutions made below.
+    let mut mentions: Option<MentionIndex> = None;
     let mut idx = 0usize;
     while idx + 1 < stmts.len() {
         let (name, rhs) = match &stmts[idx] {
@@ -154,7 +157,13 @@ fn inline_single_use_temps_recursive(
         // once) runs only for a temp the budget can still admit.
         let use_budget_ok = total_uses == target_uses
             && (!pure_copy || {
-                let sequential_uses = count_uses_until_redef(stmts, idx, name);
+                let sequential_uses = if stmts.len() < MentionIndex::MIN_STMTS {
+                    count_uses_until_redef(stmts, idx, name)
+                } else {
+                    mentions
+                        .get_or_insert_with(|| MentionIndex::build(stmts))
+                        .count_uses_until_redef(stmts, idx, name)
+                };
                 sequential_uses == 0 || sequential_uses == target_uses
             });
         if !use_budget_ok {
@@ -197,6 +206,9 @@ fn inline_single_use_temps_recursive(
                 binding_types,
             );
             replace_var_in_stmt(&mut stmts[target_idx], &name_owned, &rhs_owned);
+        }
+        if let Some(mentions) = mentions.as_mut() {
+            mentions.note_stmt(target_idx, &stmts[target_idx]);
         }
         if to_remove.is_empty() {
             to_remove.resize(stmts.len(), false);

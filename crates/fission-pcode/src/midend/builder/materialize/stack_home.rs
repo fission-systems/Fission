@@ -38,7 +38,7 @@ impl<'a> PreviewBuilder<'a> {
             );
             return None;
         };
-        if live_name == "rsp" || self.abi_state().param_slot_for_name(live_name).is_some() {
+        if live_name == "rsp" || self.names_integer_param_register(live_name) {
             self.trace_stack_home_accumulator_store_merge_rejected(
                 block.start_address,
                 op.seq_num,
