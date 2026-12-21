@@ -136,8 +136,45 @@ impl PrintedGlobal {
     }
 }
 
-/// The globals `hir` is printed with, as the printer declares them.
-pub(crate) fn printed_globals(
+impl PreparedPrint {
+    /// The globals this print declares, as the printer declares them.
+    pub(crate) fn globals(
+        &self,
+        options: &MlilPreviewOptions,
+        _names: &AggregateVariantScope,
+    ) -> Vec<PrintedGlobal> {
+        if self.declaration_only {
+            return Vec::new();
+        }
+        // The declarations as the printer finally spells them: a field-less
+        // one adopts the layout its function recovered for that size.
+        let mut decls = self.decls.clone();
+        adopt_global_decl_aggregate_layouts(&mut decls, &self.aggregate_typedefs);
+        #[cfg(any(test, debug_assertions))]
+        debug_assert_eq!(
+            decls,
+            self.global_decls_adopted_with_the_tree(),
+            "a declaration adopts a layout whatever the tree adopts"
+        );
+        printed_global_list(decls, options)
+    }
+
+    /// The declarations after the whole print has adopted its layouts, tree
+    /// and declarations together: what the printer goes on to print, and what
+    /// [`Self::globals`] must report.
+    #[cfg(any(test, debug_assertions))]
+    fn global_decls_adopted_with_the_tree(&self) -> BTreeMap<String, NirType> {
+        let mut printable = self.printable.clone();
+        let mut decls = self.decls.clone();
+        adopt_function_aggregate_layouts(&mut printable, &mut decls, &self.aggregate_typedefs);
+        decls
+    }
+}
+
+/// [`PreparedPrint::globals`] as it was before one preparation was shared: a
+/// preparation of its own, and the whole print adopting its layouts.
+#[cfg(test)]
+pub(super) fn printed_globals_from_a_preparation_of_its_own(
     hir: &HirFunction,
     options: &MlilPreviewOptions,
     _names: &AggregateVariantScope,
@@ -145,9 +182,6 @@ pub(crate) fn printed_globals(
     if has_unknown_arity_declaration(hir) {
         return Vec::new();
     }
-    let symbols = fission_midend_core::ir::GlobalNameIndex::of(&options.global_names);
-    // The declarations as the printer finally spells them: a field-less one
-    // adopts the layout its function recovered for that size.
     let PreparedPrint {
         mut printable,
         mut decls,
@@ -155,6 +189,15 @@ pub(crate) fn printed_globals(
         ..
     } = prepare_print(hir, options);
     adopt_function_aggregate_layouts(&mut printable, &mut decls, &aggregate_typedefs);
+    printed_global_list(decls, options)
+}
+
+/// Each declared global with the address its name stands for.
+fn printed_global_list(
+    decls: BTreeMap<String, NirType>,
+    options: &MlilPreviewOptions,
+) -> Vec<PrintedGlobal> {
+    let symbols = fission_midend_core::ir::GlobalNameIndex::of(&options.global_names);
     decls
         .into_iter()
         .map(|(name, ty)| {

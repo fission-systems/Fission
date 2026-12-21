@@ -5,7 +5,7 @@ use super::super::{
     HirBinaryOp, HirExpr, HirFunction, HirLValue, HirStmt, MlilPreviewOptions, NirBinding,
     NirBindingOrigin, NirType,
 };
-use super::render_final_surface;
+use super::render_final_surface_of_tree;
 use super::{OutputLanguage, rust};
 use fission_midend_core::ir::HirSwitchCase;
 use std::collections::HashMap;
@@ -86,7 +86,7 @@ fn rust(body: Vec<HirStmt>) -> String {
 }
 
 fn c(body: Vec<HirStmt>) -> String {
-    render_final_surface(
+    render_final_surface_of_tree(
         &function(body),
         &MlilPreviewOptions::default(),
         None,
@@ -140,7 +140,8 @@ fn the_rust_backend_is_selected_by_the_render_options() {
         ..Default::default()
     };
     let (text, _) =
-        render_final_surface(&function(vec![]), &options, None, &HashMap::new()).expect("rust");
+        render_final_surface_of_tree(&function(vec![]), &options, None, &HashMap::new())
+            .expect("rust");
     assert!(
         text.contains("pub unsafe extern \"C\" fn f(mut n: i32, mut p: *mut u8) -> i32 {"),
         "{text}"

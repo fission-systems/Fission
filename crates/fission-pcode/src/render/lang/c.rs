@@ -4,20 +4,19 @@
 //! byte what it was before output languages existed (see the module docs).
 
 use super::super::{
-    HirFunction, MlilPreviewOptions, PrintProfile, RecoveredLineMapping,
-    render_hir_function_with_provenance,
+    MlilPreviewOptions, PreparedPrint, PrintProfile, RecoveredLineMapping, render_prepared_print,
 };
 use fission_midend_core::ir::NirTypeContext;
 use std::collections::HashMap;
 
 pub(super) fn render(
-    hir_tree: &HirFunction,
+    prepared: PreparedPrint,
     options: &MlilPreviewOptions,
     type_context: Option<&NirTypeContext>,
     definitions: &HashMap<String, u64>,
 ) -> (String, Vec<RecoveredLineMapping>) {
-    render_hir_function_with_provenance(
-        hir_tree,
+    render_prepared_print(
+        prepared,
         options,
         type_context,
         PrintProfile::Hir,
