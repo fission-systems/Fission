@@ -21,6 +21,14 @@ name: Reusable FreshBench sweep
 # them to the shards as an artifact. What each piece still downloads (its
 # binaries and its projects' targets) waits out a 429 as the server says
 # (scripts/ci/freshbench_corpus.py).
+#
+# After `sweep run`, each piece runs FreshBench's other two tracks
+# (scripts/ci/freshbench_tracks.py): function boundaries, as built and without
+# unwind tables (`freshbench boundaries`), and recompilation (`freshbench
+# recompile`, in the build image FreshBench pins, which each shard downloads
+# while it decompiles). The report job renders FreshBench's results site from
+# the merged runs, all rows and renamed-clone-deduplicated, as FreshBench's
+# own pages workflow does (artifact freshbench-site).
 
 on:
   workflow_call:
@@ -208,6 +216,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # `freshbench recompile` compiles each output with its build's own
+      # compiler, in the image FreshBench built the corpus in (ci/pins.env at
+      # the pinned commit, 6.9 GB compressed, 13 GB on disk; the runner had
+      # 85 GB free in run 50699854898). It downloads in the background while
+      # the shard decompiles; recompilation, after every piece, waits for it.
+      - name: Start fetching FreshBench's build image
+        run: |
+          set -euo pipefail
+          image="$(python3 scripts/ci/freshbench_sweep.py recompile-image)"
+          echo "FRESHBENCH_IMAGE=$image" >> "$GITHUB_ENV"
+          fetch_image() {
+            df -h /
+            local start
+            start=$(date +%s)
+            docker pull --quiet "$image"
+            echo "pulled in $(( $(date +%s) - start )) s"
+            df -h /
+          }
+          fetch_image > "$RUNNER_TEMP/image-pull.log" 2>&1 < /dev/null &
+          disown
       - uses: ./.github/actions/setup-utils
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -255,7 +283,11 @@ jobs:
           if [[ -n "$ONLY" ]]; then only=(--only "$ONLY"); fi
           python3 scripts/ci/freshbench_sweep.py --data "$RUNNER_TEMP/freshbench-store" run-shard \
             --pieces "$PIECES" "${only[@]}" --view "$RUNNER_TEMP/freshbench" --out shard \
-            --freshbench toolchain/freshbench --cli toolchain/fission_cli --repo . --score-base score-base
+            --freshbench toolchain/freshbench --cli toolchain/fission_cli --repo . --score-base score-base \
+            --image "$FRESHBENCH_IMAGE"
+      - name: How the build image arrived
+        if: always()
+        run: cat "$RUNNER_TEMP/image-pull.log" || true
       - name: Require every stage to produce data
         if: env.SMOKE != ''
         run: |
@@ -263,9 +295,9 @@ jobs:
           python3 scripts/ci/freshbench_sweep.py merge --parts shard/runs --out merged
           python3 scripts/ci/freshbench_sweep.py smoke "merged/$SMOKE" --freshbench toolchain/freshbench
       # Only a piece that got as far as a run has anything to upload; one that
-      # failed before that has already said why. What `merge`, `sweep report`
-      # and `sweep diff` read; the per-binary checkpoints (the decompiled text)
-      # stay on the runner.
+      # failed before that has already said why. What `merge`, `sweep report`,
+      # `sweep diff` and `freshbench report` read, the two tracks included; the
+      # per-binary checkpoints (the decompiled text) stay on the runner.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() && hashFiles('shard/runs/*/*/meta.json') != '' }}
         with:
@@ -275,6 +307,9 @@ jobs:
             shard/runs/*/*/rows.jsonl
             shard/runs/*/*/timing.jsonl
             shard/runs/*/*/shard.json
+            shard/runs/*/*/boundaries/*.jsonl
+            shard/runs/*/*/rows/*.jsonl
+            shard/runs/*/*/tracks_timing.json
           if-no-files-found: error
           retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -374,4 +409,20 @@ jobs:
           name: freshbench-runs
           path: incoming
           if-no-files-found: ignore
+          retention-days: 35
+      # FreshBench's own `report` and `speed` over the merged runs, with the
+      # whole corpus as the denominator: every metric of its site, for one
+      # tool. A track some build lacks is left out and named in the notes.
+      - name: Render FreshBench's results site
+        if: ${{ always() && hashFiles('incoming/*/meta.json') != '' }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/freshbench_sweep.py --data "$RUNNER_TEMP/freshbench-store" site \
+            --freshbench toolchain/freshbench --input incoming --out site --work "$RUNNER_TEMP/site-work"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() && hashFiles('site/summary.json') != '' }}
+        with:
+          name: freshbench-site
+          path: site
+          if-no-files-found: error
           retention-days: 35
