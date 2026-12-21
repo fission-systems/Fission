@@ -40,6 +40,15 @@ on:
         required: false
         type: number
         default: 56
+      structuring_arm:
+        description: >-
+          `default` (the shipped output), or a research arm of the experimental
+          FCS structuring driver: `fcs-ties` (offered, wins ties) or
+          `fcs-forced` (forced wherever it offers a body). Only for a dispatch
+          off main: main's baseline is the default arm.
+        required: false
+        type: string
+        default: default
     outputs:
       lost:
         description: "Rows that had output on the last passing main sweep and lost it"
@@ -248,8 +257,19 @@ jobs:
           python3 scripts/ci/freshbench_sweep.py restore-score-cache \
             --branch "$REF_NAME" --branch main --exclude "$RUN_ID" "${wanted[@]}" --dest score-base
       - name: Static decompile and score
+        env:
+          ARM: ${{ inputs.structuring_arm }}
         run: |
           set -euo pipefail
+          case "$ARM" in
+            default) ;;
+            fcs-ties) export FISSION_FCS=1 FISSION_FCS_TIES=1 ;;
+            fcs-forced) export FISSION_FCS=1 FISSION_EXPERIMENTAL_STRUCTURING_FORCE=FCS ;;
+            *) echo "::error::unknown structuring arm: $ARM"; exit 1 ;;
+          esac
+          if [[ "$ARM" != default && "$GITHUB_REF" == refs/heads/main ]]; then
+            echo "::error::a research arm does not run on main (its runs are the baseline)"; exit 1
+          fi
           chmod +x toolchain/fission_cli toolchain/freshbench
           only=()
           if [[ -n "$ONLY" ]]; then only=(--only "$ONLY"); fi

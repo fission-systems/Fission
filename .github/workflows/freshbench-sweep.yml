@@ -10,13 +10,24 @@ on:
         required: false
         type: number
         default: 56
+      structuring_arm:
+        description: "Research arm of the experimental FCS structuring driver (default: none, the shipped output)"
+        required: false
+        type: choice
+        default: default
+        options:
+          - default
+          - fcs-ties
+          - fcs-forced
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: freshbench-full-${{ github.ref }}
+  # Per arm: a second dispatch on one ref would otherwise replace the first
+  # one's pending run.
+  group: freshbench-full-${{ github.ref }}-${{ inputs.structuring_arm || 'default' }}
   cancel-in-progress: false
 
 jobs:
@@ -25,6 +36,7 @@ jobs:
     with:
       # A dispatch input reaches the call as a string; a schedule has none.
       shards: ${{ fromJSON(inputs.shards || '56') }}
+      structuring_arm: ${{ inputs.structuring_arm || 'default' }}
 
   # Rows lost their output since the last passing sweep: find the commit.
   # Only on main: the baseline is a main sweep and the verdict goes on main's
