@@ -2744,7 +2744,7 @@ unstripped copies separately.</p>
 <p>The sweep is cut so that its slowest shard, not the number of builds, sets
 the wall time. <code>freshbench_sweep.py plan</code> reads
 <code>scripts/ci/freshbench_sweep_costs.json</code>, the measured decompile wall of every
-binary and score time of every build (regenerate it with
+binary and the score and other tracks' time of every build (regenerate it with
 <code>freshbench_sweep.py costs</code> from <code>freshbench-runs</code> artifacts; only the plan
 reads it, so a stale file costs time, never rows). A build whose estimate
 would hold up the night is split into pieces: disjoint sets of its binaries,
@@ -2795,6 +2795,33 @@ rows re-scored each night, until a new scorer pin starts a new one.</p>
 - blocks on a missing build (a piece that failed or did not merge, named with
   the reason) or on a row that had output on that baseline and has none now.
   Score deltas are observational.</p>
+<p>FreshBench's other two tracks run in the same shards, on each piece's corpus
+view (<code>scripts/ci/freshbench_tracks.py</code>):
+- function boundaries, right after the piece's <code>sweep run</code>: <code>freshbench
+  boundaries</code>, given no addresses, lists the functions <code>fission_cli</code> finds
+  in each stripped binary, as built and with the unwind tables removed;
+- recompilation, once every piece of the shard has decompiled: the piece's
+  outputs (its <code>sweep run</code> checkpoints) are written as the records
+  <code>freshbench recompile</code> reads, and it compiles each one as printed with its
+  build's own compiler and flags and compares the instructions. It runs in
+  the build image FreshBench's <code>ci/pins.env</code> names at the pinned commit
+  (<code>BUILD_IMAGE_CROSS</code>, pinned by digest), which each shard downloads in the
+  background while it decompiles.</p>
+<p>Each piece records its tracks' time (<code>tracks_timing.json</code>); merged, a build's
+total is the tracks' cost <code>freshbench_sweep.py costs</code> puts in the plan's
+table.</p>
+<p><code>merge</code> keeps a build's track only when it covers exactly the build: a
+boundary row for every binary in both variants, and one recompile line for
+every row with output, recompiling that output. A track left out is named in
+the report and never blocks: a track that fails on a piece, or whose file does
+not parse, is left out the same way, and its shard only warns. The report job then renders FreshBench's results
+site from the merged runs (<code>freshbench_sweep.py site</code>, artifact
+<code>freshbench-site</code>) as FreshBench's pages workflow does: <code>freshbench report</code>
+with the whole corpus as the denominator, all rows and renamed-clone
+deduplicated (<code>corpus/m1/duplicates-&lt;arch&gt;.json</code> at the pinned commit), and
+<code>freshbench speed</code>. A track some build lacks is left off the site entirely and
+named in its notes. The site is a CI measurement of one tool, never an
+official FreshBench ranking.</p>
 <p>A complete passing run with a new scorer or corpus establishes the next
 baseline. See <a href="../BENCHMARK_FRESHBENCH/">the benchmark guide</a>.</p>
 <h2 id="output-ledger">Output ledger<a class="headerlink" href="#output-ledger" title="Permanent link">&para;</a></h2>
