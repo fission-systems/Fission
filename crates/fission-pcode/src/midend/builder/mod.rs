@@ -927,13 +927,13 @@ impl<'a> PreviewBuilder<'a> {
         }
         MlilPreviewError::work_budget_checkpoint()?;
 
-        self.run_incremental_heritage()?;
+        let scalar_ssa_checked = self.run_incremental_heritage()?;
         if fission_core::cancellation::is_current_cancelled() {
             return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
         }
         MlilPreviewError::work_budget_checkpoint()?;
         self.prime_call_result_bindings();
-        self.prepare_ssa_emission();
+        self.prepare_checked_ssa_emission(scalar_ssa_checked);
         if self.join_web.seed.is_none()
             && !self.join_web.repair_disabled
             && self.join_web_may_apply()

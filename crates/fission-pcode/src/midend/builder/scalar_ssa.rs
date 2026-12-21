@@ -2698,6 +2698,31 @@ pub(super) fn validate_scalar_ssa(
     )
 }
 
+/// Evidence that a builder's scalar SSA passed
+/// [`validate_scalar_ssa_with_context`] against the CFG it was built on.
+///
+/// Only [`PreviewBuilder::checked_scalar_ssa`] makes one. Everything that
+/// check reads (the p-code, the heritage edges, the SSA, the options and the
+/// type context) is fixed for a builder's lifetime, so a later step of the
+/// same lowering that is handed this has nothing left to check.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ScalarSsaChecked(());
+
+impl<'a> PreviewBuilder<'a> {
+    /// Check this builder's scalar SSA against the CFG it was built on.
+    pub(super) fn checked_scalar_ssa(&self) -> Result<ScalarSsaChecked, ScalarSsaValidationError> {
+        validate_scalar_ssa_with_context(
+            self.pcode,
+            &self.heritage_successors,
+            &self.heritage_predecessors,
+            &self.scalar_ssa,
+            self.options,
+            self.type_context,
+        )?;
+        Ok(ScalarSsaChecked(()))
+    }
+}
+
 pub(super) fn validate_scalar_ssa_with_context(
     pcode: &PcodeFunction,
     successors: &[Vec<usize>],

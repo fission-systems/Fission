@@ -1,6 +1,7 @@
 //! Emitted identities for complete scalar phi storage. Heritage owns the
 //! values; this plan owns only their names and placement of edge copies.
 use super::expr::binary_op_folds_to_constant_zero;
+use super::state::BuilderCacheMap;
 use super::*;
 use fission_midend_core::ir::SSA_ENTRY_PREDECESSOR;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -57,6 +58,95 @@ fn operand_live_values(
         }
     }
     live
+}
+
+/// What admission asks about the whole function. The answers are the same
+/// for every storage and for both readings of the return register, so one
+/// preparation asks each once.
+struct SsaAdmissionFacts<'p> {
+    /// Values reaching an operation input (`operand_live_values`).
+    operand_live: BTreeSet<SsaValueId>,
+    /// The target operand of every indirect branch.
+    indirect_targets: Vec<&'p Varnode>,
+    /// Whether some call clobbers ABI slots; asked by the first storage that
+    /// gets that far.
+    has_calls: std::cell::OnceCell<bool>,
+    /// The accesses at an offset the convention leaves unaffected, as
+    /// `(space, offset, size)`, each once; asked when there are calls.
+    unaffected_accesses: std::cell::OnceCell<Vec<(u64, u64, u32)>>,
+}
+
+impl SsaAdmissionFacts<'_> {
+    /// Whether an indirect branch reads its target from a register that
+    /// overlaps `storage`.
+    fn branches_through(&self, storage: SsaStorageKey) -> bool {
+        self.indirect_targets.iter().any(|target| {
+            target.space_id == storage.space_id
+                && target.offset < storage.offset + u64::from(storage.size)
+                && storage.offset < target.offset + u64::from(target.size)
+        })
+    }
+}
+
+/// The storages the pieces of one access name, joined to a fixpoint: every
+/// access that holds a member of `storages` adds all its pieces.
+///
+/// This is what `SsaStorageFamilies::admit_whole` replaces; it stays as the
+/// statement of what that must compute.
+#[cfg(any(test, debug_assertions))]
+fn admit_whole_accesses_by_fixpoint(ssa: &NirScalarSsa, storages: &mut BTreeSet<SsaStorageKey>) {
+    loop {
+        let old = storages.len();
+        for pieces in ssa
+            .operation_inputs
+            .values()
+            .chain(ssa.operation_outputs.values())
+        {
+            if pieces
+                .iter()
+                .any(|piece| storages.contains(&ssa.values[piece.value.0 as usize].storage))
+            {
+                storages.extend(
+                    pieces
+                        .iter()
+                        .map(|piece| ssa.values[piece.value.0 as usize].storage),
+                );
+            }
+        }
+        if old == storages.len() {
+            break;
+        }
+    }
+}
+
+/// Every access that holds a storage outside `storages` removes all its
+/// pieces, to a fixpoint. What `SsaStorageFamilies::drop_incomplete`
+/// replaces.
+#[cfg(any(test, debug_assertions))]
+fn drop_incomplete_accesses_by_fixpoint(
+    ssa: &NirScalarSsa,
+    storages: &mut BTreeSet<SsaStorageKey>,
+) {
+    loop {
+        let old = storages.len();
+        for pieces in ssa
+            .operation_inputs
+            .values()
+            .chain(ssa.operation_outputs.values())
+        {
+            if pieces
+                .iter()
+                .any(|piece| !storages.contains(&ssa.values[piece.value.0 as usize].storage))
+            {
+                for piece in pieces {
+                    storages.remove(&ssa.values[piece.value.0 as usize].storage);
+                }
+            }
+        }
+        if old == storages.len() {
+            break;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -258,13 +348,26 @@ impl<'a> PreviewBuilder<'a> {
             .map(|branch| branch.snapshot.as_str())
     }
 
-    pub(super) fn prepare_ssa_emission(&mut self) {
+    /// Prepare the emission plan for the scalar SSA `checked` vouches for.
+    pub(super) fn prepare_checked_ssa_emission(
+        &mut self,
+        checked: super::scalar_ssa::ScalarSsaChecked,
+    ) {
         let mut trial = self.clone();
         let result = with_isolated_register_origins(|| {
-            Ok::<_, MlilPreviewError>(trial.try_prepare_ssa_emission().then_some(trial))
+            Ok::<_, MlilPreviewError>(trial.try_prepare_ssa_emission(checked).then_some(trial))
         });
         if let Ok(Some(trial)) = result {
             *self = trial;
+        }
+    }
+
+    /// Prepare the emission plan when nothing has checked the scalar SSA yet.
+    /// An SSA that fails the check gets no plan.
+    #[cfg(test)]
+    pub(super) fn prepare_ssa_emission(&mut self) {
+        if let Ok(checked) = self.checked_scalar_ssa() {
+            self.prepare_checked_ssa_emission(checked);
         }
     }
 
@@ -274,10 +377,12 @@ impl<'a> PreviewBuilder<'a> {
     /// lift's own space; when it names it in another spelling (x86's legacy
     /// space id) only if `with_translated_return` is set and the phi's value
     /// reaches a Return.
-    fn ssa_admitted_storages(&mut self, with_translated_return: bool) -> BTreeSet<SsaStorageKey> {
-        let operand_live = operand_live_values(&self.scalar_ssa, &|block, op| {
-            binary_op_folds_to_constant_zero(&self.pcode.blocks[block as usize].ops[op as usize])
-        });
+    fn ssa_admitted_storages(
+        &mut self,
+        with_translated_return: bool,
+        facts: &SsaAdmissionFacts<'a>,
+    ) -> BTreeSet<SsaStorageKey> {
+        let operand_live = &facts.operand_live;
         self.ssa_emission.transported_phis = self
             .scalar_ssa
             .phis
@@ -321,79 +426,174 @@ impl<'a> PreviewBuilder<'a> {
         );
         // A view may use several disjoint pieces. Admit its entire connected
         // storage family, or keep every view on the legacy path.
-        loop {
-            let old = candidates.len();
-            for pieces in self
-                .scalar_ssa
-                .operation_inputs
-                .values()
-                .chain(self.scalar_ssa.operation_outputs.values())
-            {
-                if pieces.iter().any(|piece| {
-                    candidates.contains(&self.scalar_ssa.values[piece.value.0 as usize].storage)
-                }) {
-                    candidates.extend(
-                        pieces
-                            .iter()
-                            .map(|piece| self.scalar_ssa.values[piece.value.0 as usize].storage),
-                    );
-                }
-            }
-            if old == candidates.len() {
-                break;
-            }
-        }
-        let live_across_calls = self.ssa_storages_live_across_calls(&candidates, &operand_live);
-        candidates.retain(|storage| self.ssa_storage_can_be_emitted(*storage, &live_across_calls));
-        loop {
-            let old = candidates.len();
-            for pieces in self
-                .scalar_ssa
-                .operation_inputs
-                .values()
-                .chain(self.scalar_ssa.operation_outputs.values())
-            {
-                if pieces.iter().any(|piece| {
-                    !candidates.contains(&self.scalar_ssa.values[piece.value.0 as usize].storage)
-                }) {
-                    for piece in pieces {
-                        candidates.remove(&self.scalar_ssa.values[piece.value.0 as usize].storage);
-                    }
-                }
-            }
-            if old == candidates.len() {
-                break;
-            }
-        }
+        let use_index = std::rc::Rc::clone(self.ssa_use_index());
+        let families = use_index.storage_families(&self.scalar_ssa);
+        #[cfg(any(test, debug_assertions))]
+        let by_fixpoint = {
+            let mut storages = candidates.clone();
+            admit_whole_accesses_by_fixpoint(&self.scalar_ssa, &mut storages);
+            storages
+        };
+        families.admit_whole(&mut candidates);
+        #[cfg(any(test, debug_assertions))]
+        debug_assert_eq!(
+            candidates, by_fixpoint,
+            "a family is what the accesses that hold a candidate add"
+        );
+        let live_across_calls = self.ssa_storages_live_across_calls(&candidates, operand_live);
+        candidates
+            .retain(|storage| self.ssa_storage_can_be_emitted(*storage, &live_across_calls, facts));
+        #[cfg(any(test, debug_assertions))]
+        let by_fixpoint = {
+            let mut storages = candidates.clone();
+            drop_incomplete_accesses_by_fixpoint(&self.scalar_ssa, &mut storages);
+            storages
+        };
+        families.drop_incomplete(&mut candidates);
+        #[cfg(any(test, debug_assertions))]
+        debug_assert_eq!(
+            candidates, by_fixpoint,
+            "a family goes when an access holds a storage that was refused"
+        );
         candidates
     }
 
-    fn try_prepare_ssa_emission(&mut self) -> bool {
+    /// The whole-function answers one preparation's admission needs.
+    fn ssa_admission_facts(&self) -> SsaAdmissionFacts<'a> {
+        let pcode = self.pcode;
+        SsaAdmissionFacts {
+            operand_live: operand_live_values(&self.scalar_ssa, &|block, op| {
+                binary_op_folds_to_constant_zero(&pcode.blocks[block as usize].ops[op as usize])
+            }),
+            indirect_targets: pcode
+                .blocks
+                .iter()
+                .flat_map(|block| &block.ops)
+                .filter(|op| op.opcode == PcodeOpcode::BranchInd)
+                .filter_map(|op| op.inputs.first())
+                .collect(),
+            has_calls: std::cell::OnceCell::new(),
+            unaffected_accesses: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// Whether some access at an offset the convention leaves unaffected
+    /// covers `storage`: the function then saves and restores the register.
+    fn ssa_storage_is_preserved(
+        &self,
+        storage: SsaStorageKey,
+        facts: &SsaAdmissionFacts<'a>,
+    ) -> bool {
+        facts
+            .unaffected_accesses
+            .get_or_init(|| self.ssa_unaffected_accesses())
+            .iter()
+            .any(|&(space, offset, size)| {
+                space == storage.space_id
+                    && offset <= storage.offset
+                    && storage.offset.saturating_add(u64::from(storage.size))
+                        <= offset.saturating_add(u64::from(size))
+            })
+    }
+
+    /// [`Self::ssa_storage_is_preserved`], asked of every access in the
+    /// function.
+    #[cfg(any(test, debug_assertions))]
+    fn ssa_storage_is_preserved_by_scan(&self, storage: SsaStorageKey) -> bool {
+        self.pcode
+            .blocks
+            .iter()
+            .flat_map(|block| &block.ops)
+            .flat_map(|op| op.inputs.iter().chain(op.output.iter()))
+            .any(|access| {
+                access.space_id == storage.space_id
+                    && access.offset <= storage.offset
+                    && storage.offset.saturating_add(u64::from(storage.size))
+                        <= access.offset.saturating_add(u64::from(access.size))
+                    && self
+                        .options
+                        .cspec_unaffected_offsets
+                        .contains(&access.offset)
+            })
+    }
+
+    /// `SsaAdmissionFacts::branches_through`, asked of every operation in the
+    /// function.
+    #[cfg(any(test, debug_assertions))]
+    fn ssa_storage_is_branched_through_by_scan(&self, storage: SsaStorageKey) -> bool {
+        self.pcode
+            .blocks
+            .iter()
+            .flat_map(|block| &block.ops)
+            .any(|op| {
+                op.opcode == PcodeOpcode::BranchInd
+                    && op.inputs.first().is_some_and(|target| {
+                        target.space_id == storage.space_id
+                            && target.offset < storage.offset + u64::from(storage.size)
+                            && storage.offset < target.offset + u64::from(target.size)
+                    })
+            })
+    }
+
+    /// Whether the function makes a call that clobbers ABI slots.
+    fn ssa_function_has_clobbering_call(&self) -> bool {
+        self.pcode.blocks.iter().any(|block| {
+            block
+                .ops
+                .iter()
+                .enumerate()
+                .any(|(idx, op)| match op.opcode {
+                    PcodeOpcode::Call | PcodeOpcode::CallInd => true,
+                    // Return-target bookkeeping does not clobber ABI slots.
+                    PcodeOpcode::CallOther => !self.call_is_return_target_artifact(block, idx),
+                    _ => false,
+                })
+        })
+    }
+
+    /// Every access at an offset the convention leaves unaffected, once each.
+    fn ssa_unaffected_accesses(&self) -> Vec<(u64, u64, u32)> {
+        let mut accesses: Vec<(u64, u64, u32)> = self
+            .pcode
+            .blocks
+            .iter()
+            .flat_map(|block| &block.ops)
+            .flat_map(|op| op.inputs.iter().chain(op.output.iter()))
+            .filter(|access| {
+                self.options
+                    .cspec_unaffected_offsets
+                    .contains(&access.offset)
+            })
+            .map(|access| (access.space_id, access.offset, access.size))
+            .collect();
+        accesses.sort_unstable();
+        accesses.dedup();
+        accesses
+    }
+
+    fn try_prepare_ssa_emission(&mut self, _checked: super::scalar_ssa::ScalarSsaChecked) -> bool {
         if !self.irreducible_edges.is_empty()
             || !self.virtual_block_map.is_empty()
             || self.successors != self.heritage_successors
-            || super::scalar_ssa::validate_scalar_ssa_with_context(
-                self.pcode,
-                &self.heritage_successors,
-                &self.heritage_predecessors,
-                &self.scalar_ssa,
-                self.options,
-                self.type_context,
-            )
-            .is_err()
         {
             return false;
         }
+        #[cfg(any(test, debug_assertions))]
+        debug_assert!(
+            self.checked_scalar_ssa().is_ok(),
+            "what the check read does not change during a lowering"
+        );
         // The Return's implicit read is part of the plan only when taking it
         // in costs no other storage its place: a rejected return storage drags
         // its connected family out with it, and those storages were emitted
         // correctly without it.
-        let without_return = self.ssa_admitted_storages(false);
-        let candidates = self.ssa_admitted_storages(true);
+        let facts = self.ssa_admission_facts();
+        let without_return = self.ssa_admitted_storages(false, &facts);
+        let candidates = self.ssa_admitted_storages(true, &facts);
         let candidates = if without_return.is_subset(&candidates) {
             candidates
         } else {
-            self.ssa_admitted_storages(false)
+            self.ssa_admitted_storages(false, &facts)
         };
         let use_index = std::rc::Rc::clone(self.ssa_use_index());
         for storage in candidates {
@@ -467,7 +667,8 @@ impl<'a> PreviewBuilder<'a> {
             self.ssa_emission.storages.insert(storage);
         }
         self.prepare_ssa_lane_webs();
-        for (site, pieces) in self.scalar_ssa.operation_outputs.clone() {
+        let scalar_ssa = std::rc::Rc::clone(&self.scalar_ssa);
+        for (&site, pieces) in &scalar_ssa.operation_outputs {
             if pieces.len() <= 1
                 || !pieces
                     .iter()
@@ -475,7 +676,7 @@ impl<'a> PreviewBuilder<'a> {
             {
                 continue;
             }
-            if let Some(name) = self.ssa_lane_web_write_name(&pieces) {
+            if let Some(name) = self.ssa_lane_web_write_name(pieces) {
                 self.ssa_emission.operation_bindings.insert(site, name);
                 continue;
             }
@@ -929,6 +1130,7 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         storage: SsaStorageKey,
         live_across_calls: &BTreeSet<SsaStorageKey>,
+        facts: &SsaAdmissionFacts<'a>,
     ) -> bool {
         macro_rules! reject {
             () => {{
@@ -965,51 +1167,33 @@ impl<'a> PreviewBuilder<'a> {
         // computes it (`base + table[index]`). A plan variable standing for the
         // target hides that shape, and the switch is then taken on the target
         // address instead of the index.
-        if self
-            .pcode
-            .blocks
-            .iter()
-            .flat_map(|block| &block.ops)
-            .any(|op| {
-                op.opcode == PcodeOpcode::BranchInd
-                    && op.inputs.first().is_some_and(|target| {
-                        target.space_id == storage.space_id
-                            && target.offset < storage.offset + u64::from(storage.size)
-                            && storage.offset < target.offset + u64::from(target.size)
-                    })
-            })
-        {
+        let branched_through = facts.branches_through(storage);
+        #[cfg(any(test, debug_assertions))]
+        debug_assert_eq!(
+            branched_through,
+            self.ssa_storage_is_branched_through_by_scan(storage),
+            "the indirect branches of a function are the same for every storage"
+        );
+        if branched_through {
             reject!();
         }
-        let has_calls = self.pcode.blocks.iter().any(|block| {
-            block
-                .ops
-                .iter()
-                .enumerate()
-                .any(|(idx, op)| match op.opcode {
-                    PcodeOpcode::Call | PcodeOpcode::CallInd => true,
-                    // Return-target bookkeeping does not clobber ABI slots.
-                    PcodeOpcode::CallOther => !self.call_is_return_target_artifact(block, idx),
-                    _ => false,
-                })
-        });
+        let has_calls = *facts
+            .has_calls
+            .get_or_init(|| self.ssa_function_has_clobbering_call());
+        #[cfg(any(test, debug_assertions))]
+        debug_assert_eq!(
+            has_calls,
+            self.ssa_function_has_clobbering_call(),
+            "the calls of a function are the same for every storage"
+        );
         if has_calls {
-            let preserved = self
-                .pcode
-                .blocks
-                .iter()
-                .flat_map(|block| &block.ops)
-                .flat_map(|op| op.inputs.iter().chain(op.output.iter()))
-                .any(|access| {
-                    access.space_id == storage.space_id
-                        && access.offset <= storage.offset
-                        && storage.offset.saturating_add(u64::from(storage.size))
-                            <= access.offset.saturating_add(u64::from(access.size))
-                        && self
-                            .options
-                            .cspec_unaffected_offsets
-                            .contains(&access.offset)
-                });
+            let preserved = self.ssa_storage_is_preserved(storage, facts);
+            #[cfg(any(test, debug_assertions))]
+            debug_assert_eq!(
+                preserved,
+                self.ssa_storage_is_preserved_by_scan(storage),
+                "an access at an unaffected offset is one whichever storage asks"
+            );
             // The scalar SSA does not model what a call clobbers: after a
             // call it still holds the value a clobbered register had before
             // it. That answer is wrong only for a value read after the call.
@@ -1031,12 +1215,8 @@ impl<'a> PreviewBuilder<'a> {
                 reject!();
             }
         }
-        for value in self
-            .scalar_ssa
-            .values
-            .iter()
-            .filter(|value| value.storage == storage)
-        {
+        let use_index = self.ssa_use_index();
+        for value in use_index.values_of(&self.scalar_ssa, storage) {
             match value.definition {
                 SsaValueDefinition::Input if self.ssa_value_has_observable_use(value.id) => {
                     if self.suppress_entry_register_params
@@ -1100,13 +1280,16 @@ impl<'a> PreviewBuilder<'a> {
                 _ => {}
             }
         }
-        for copy in self.scalar_ssa.out_of_ssa_copies.iter().filter(|copy| {
-            copy.storage == storage
-                && self
-                    .ssa_emission
-                    .transported_phis
-                    .contains(&copy.destination)
-        }) {
+        for copy in use_index
+            .copies_at(&self.scalar_ssa, storage)
+            .filter(|copy| {
+                copy.storage == storage
+                    && self
+                        .ssa_emission
+                        .transported_phis
+                        .contains(&copy.destination)
+            })
+        {
             // Virtual caller-edge initialization copies on block 0 have no
             // CFG predecessor block on which edge copies can be emitted yet.
             if copy.predecessor == SSA_ENTRY_PREDECESSOR {
@@ -1426,8 +1609,42 @@ impl<'a> PreviewBuilder<'a> {
         observable
     }
 
+    /// The value each block leaves in each emitted storage it writes: the
+    /// piece of that storage in the last operation of the block that has
+    /// one, which is what `ssa_emitted_value_at_point` finds from the end of
+    /// the block before it falls back to the block's entry value.
+    fn ssa_values_written_last(&self) -> BuilderCacheMap<(usize, SsaStorageKey), SsaValueId> {
+        let mut written = BuilderCacheMap::default();
+        for (block, pcode) in self.pcode.blocks.iter().enumerate() {
+            let sites = SsaOpSite {
+                block: block as u32,
+                op: 0,
+            }..SsaOpSite {
+                block: block as u32,
+                op: pcode.ops.len() as u32,
+            };
+            // Later operations replace earlier ones; within one operation
+            // the first piece of a storage is the one that counts.
+            for pieces in self
+                .scalar_ssa
+                .operation_outputs
+                .range(sites)
+                .map(|(_, pieces)| pieces)
+            {
+                for piece in pieces.iter().rev() {
+                    let storage = self.scalar_ssa.values[piece.value.0 as usize].storage;
+                    if self.ssa_emission.storages.contains(&storage) {
+                        written.insert((block, storage), piece.value);
+                    }
+                }
+            }
+        }
+        written
+    }
+
     fn prepare_ssa_entry_values(&mut self) {
         let storages: Vec<_> = self.ssa_emission.storages.iter().copied().collect();
+        let written_last = self.ssa_values_written_last();
         loop {
             let old = self.ssa_emission.entry_values.len();
             for block in 0..self.pcode.blocks.len() {
@@ -1453,13 +1670,26 @@ impl<'a> PreviewBuilder<'a> {
                         let values = predecessors
                             .iter()
                             .map(|&pred| {
-                                self.ssa_emitted_value_at_point(
-                                    storage,
-                                    LoweringSite {
-                                        block_idx: pred,
-                                        op_idx: self.pcode.blocks[pred].ops.len(),
-                                    },
-                                )
+                                let leaves =
+                                    written_last.get(&(pred, storage)).copied().or_else(|| {
+                                        self.ssa_emission
+                                            .entry_values
+                                            .get(&(pred, storage))
+                                            .copied()
+                                    });
+                                #[cfg(any(test, debug_assertions))]
+                                debug_assert_eq!(
+                                    leaves,
+                                    self.ssa_emitted_value_at_point(
+                                        storage,
+                                        LoweringSite {
+                                            block_idx: pred,
+                                            op_idx: self.pcode.blocks[pred].ops.len(),
+                                        },
+                                    ),
+                                    "the last write of a block is what a scan from its end finds"
+                                );
+                                leaves
                             })
                             .collect::<Option<Vec<_>>>();
                         values.and_then(|values| {
@@ -2236,6 +2466,10 @@ fn ssa_transfer_definitions(
 pub(super) fn ssa_piece_type(size: u32) -> NirType {
     type_from_size(size.next_power_of_two(), false)
 }
+
+#[cfg(test)]
+#[path = "ssa_emission_index_tests.rs"]
+mod index_tests;
 
 #[cfg(test)]
 mod observable_use_reachability_tests {

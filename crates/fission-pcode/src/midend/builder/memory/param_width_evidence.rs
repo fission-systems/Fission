@@ -318,6 +318,139 @@ pub(crate) struct SsaUseIndex {
     operation_storages: std::collections::BTreeSet<fission_midend_core::ir::SsaStorageKey>,
     /// Where the values of each storage sit in `values`, ascending.
     storage_values: std::collections::HashMap<fission_midend_core::ir::SsaStorageKey, Vec<u32>>,
+    /// Where the out-of-SSA copies that touch each storage sit in
+    /// `out_of_ssa_copies`, ascending. Built on first use.
+    storage_copies: std::cell::OnceCell<
+        rustc_hash::FxHashMap<fission_midend_core::ir::SsaStorageKey, Vec<u32>>,
+    >,
+    /// Built on first use.
+    storage_families: std::cell::OnceCell<SsaStorageFamilies>,
+}
+
+/// The storages that accesses hold together.
+///
+/// An access wider than one storage reads or writes several of them at once
+/// (`operation_inputs` and `operation_outputs` list its pieces). Two storages
+/// are in one family when a chain of such accesses joins them: the connected
+/// components of "some access holds both". A storage no wide access holds is
+/// in no family.
+#[derive(Debug, Default)]
+pub(crate) struct SsaStorageFamilies {
+    /// The storages of each family, ascending; every family has two or more.
+    members: Vec<Vec<fission_midend_core::ir::SsaStorageKey>>,
+    /// The family each of those storages is in.
+    family_of: rustc_hash::FxHashMap<fission_midend_core::ir::SsaStorageKey, u32>,
+}
+
+impl SsaStorageFamilies {
+    pub(in crate::midend::builder) fn build(ssa: &NirScalarSsa) -> Self {
+        use fission_midend_core::ir::SsaStorageKey;
+        fn root(parent: &mut [u32], mut at: u32) -> u32 {
+            while parent[at as usize] != at {
+                parent[at as usize] = parent[parent[at as usize] as usize];
+                at = parent[at as usize];
+            }
+            at
+        }
+        let mut ids = rustc_hash::FxHashMap::<SsaStorageKey, u32>::default();
+        let mut storages = Vec::<SsaStorageKey>::new();
+        let mut parent = Vec::<u32>::new();
+        for pieces in ssa
+            .operation_inputs
+            .values()
+            .chain(ssa.operation_outputs.values())
+        {
+            if pieces.len() < 2 {
+                continue;
+            }
+            let mut joined = None;
+            for piece in pieces {
+                let storage = ssa.values[piece.value.0 as usize].storage;
+                let id = *ids.entry(storage).or_insert_with(|| {
+                    storages.push(storage);
+                    parent.push(parent.len() as u32);
+                    parent.len() as u32 - 1
+                });
+                let here = root(&mut parent, id);
+                match joined {
+                    None => joined = Some(here),
+                    Some(first) if first != here => parent[here as usize] = first,
+                    Some(_) => {}
+                }
+            }
+        }
+        let mut by_root = BTreeMap::<u32, Vec<SsaStorageKey>>::new();
+        for id in 0..storages.len() as u32 {
+            by_root
+                .entry(root(&mut parent, id))
+                .or_default()
+                .push(storages[id as usize]);
+        }
+        let mut members: Vec<Vec<SsaStorageKey>> = by_root
+            .into_values()
+            .filter(|family| family.len() > 1)
+            .map(|mut family| {
+                family.sort_unstable();
+                family
+            })
+            .collect();
+        members.sort_unstable();
+        let family_of = members
+            .iter()
+            .enumerate()
+            .flat_map(|(family, storages)| {
+                storages
+                    .iter()
+                    .map(move |&storage| (storage, family as u32))
+            })
+            .collect();
+        Self { members, family_of }
+    }
+
+    /// Add to `storages` every storage that shares a family with one of
+    /// them: what admitting the pieces of every access that holds an admitted
+    /// storage, until nothing is added, arrives at.
+    pub(in crate::midend::builder) fn admit_whole(
+        &self,
+        storages: &mut std::collections::BTreeSet<fission_midend_core::ir::SsaStorageKey>,
+    ) {
+        if self.members.is_empty() {
+            return;
+        }
+        let mut held = vec![false; self.members.len()];
+        for storage in storages.iter() {
+            if let Some(&family) = self.family_of.get(storage) {
+                held[family as usize] = true;
+            }
+        }
+        for (family, _) in held.iter().enumerate().filter(|(_, held)| **held) {
+            storages.extend(self.members[family].iter().copied());
+        }
+    }
+
+    /// Remove from `storages` every family that is not wholly in it: what
+    /// removing the pieces of every access that holds a storage outside
+    /// `storages`, until nothing is removed, arrives at.
+    pub(in crate::midend::builder) fn drop_incomplete(
+        &self,
+        storages: &mut std::collections::BTreeSet<fission_midend_core::ir::SsaStorageKey>,
+    ) {
+        for family in &self.members {
+            if family.iter().any(|storage| !storages.contains(storage)) {
+                for storage in family {
+                    storages.remove(storage);
+                }
+            }
+        }
+    }
+
+    /// The families, each ascending.
+    #[cfg(test)]
+    pub(in crate::midend::builder) fn members(
+        &self,
+    ) -> &[Vec<fission_midend_core::ir::SsaStorageKey>] {
+        &self.members
+    }
 }
 
 impl SsaUseIndex {
@@ -377,6 +510,51 @@ impl SsaUseIndex {
             .map_or(&[][..], Vec::as_slice)
             .iter()
             .map(|&at| &ssa.values[at as usize])
+    }
+
+    /// The out-of-SSA copies that touch `storage`, in the order
+    /// `ssa.out_of_ssa_copies` lists them: the copies whose own storage it
+    /// is, and the copies that move a value of it in or out. Filtering all
+    /// the copies by any one of those three yields a subsequence of this.
+    /// `ssa` is the scalar SSA the index was built from.
+    pub(in crate::midend::builder) fn copies_at<'a>(
+        &'a self,
+        ssa: &'a NirScalarSsa,
+        storage: fission_midend_core::ir::SsaStorageKey,
+    ) -> impl Iterator<Item = &'a fission_midend_core::ir::SsaOutOfSsaCopy> + 'a {
+        self.storage_copies
+            .get_or_init(|| {
+                let mut copies = rustc_hash::FxHashMap::<_, Vec<u32>>::default();
+                for (at, copy) in ssa.out_of_ssa_copies.iter().enumerate() {
+                    let moved = [copy.source, copy.destination]
+                        .map(|value| ssa.value(value).map(|value| value.storage));
+                    let mut touched = [Some(copy.storage), moved[0], moved[1]];
+                    if touched[1] == touched[0] {
+                        touched[1] = None;
+                    }
+                    if touched[2] == touched[0] || touched[2] == touched[1] {
+                        touched[2] = None;
+                    }
+                    for storage in touched.into_iter().flatten() {
+                        copies.entry(storage).or_default().push(at as u32);
+                    }
+                }
+                copies
+            })
+            .get(&storage)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .map(|&at| &ssa.out_of_ssa_copies[at as usize])
+    }
+
+    /// The storages accesses hold together. `ssa` is the scalar SSA the index
+    /// was built from.
+    pub(in crate::midend::builder) fn storage_families(
+        &self,
+        ssa: &NirScalarSsa,
+    ) -> &SsaStorageFamilies {
+        self.storage_families
+            .get_or_init(|| SsaStorageFamilies::build(ssa))
     }
 
     /// The operation inputs that hold `value`, with the byte offset of each
