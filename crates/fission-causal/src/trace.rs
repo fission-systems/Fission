@@ -524,16 +524,20 @@ fn record_inner(
     interventions: &[crate::contract::Intervention],
     max_steps: u64,
 ) -> Result<Trace> {
-    let abi = SyscallAbi::for_arch(&run.emu.arch);
-    let syscall_uses: Vec<Access> = std::iter::once(abi.number)
-        .chain(abi.args.iter().copied())
-        .filter_map(|r| program.register(r))
-        .map(|(_, offset, size)| Access::Reg { offset, size })
-        .collect();
-    let syscall_defs: Vec<Access> = program
-        .register(abi.result)
-        .map(|(_, offset, size)| vec![Access::Reg { offset, size }])
-        .unwrap_or_default();
+    let (syscall_uses, syscall_defs) = match SyscallAbi::try_for_arch(&run.emu.arch) {
+        Some(abi) => (
+            std::iter::once(abi.number)
+                .chain(abi.args.iter().copied())
+                .filter_map(|r| program.register(r))
+                .map(|(_, offset, size)| Access::Reg { offset, size })
+                .collect(),
+            program
+                .register(abi.result)
+                .map(|(_, offset, size)| vec![Access::Reg { offset, size }])
+                .unwrap_or_default(),
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
 
     let mut code = CodeIndex::new(program);
     let mut control = DynamicControl {

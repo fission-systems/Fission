@@ -693,6 +693,14 @@ fn prehir_function_fingerprint(func: &PreHirFunction) -> (u64, u64) {
     for &off in &func.float_param_offsets {
         h.write_u64(off);
     }
+    h.write_usize(func.float_param_regs.len());
+    for slot_regs in &func.float_param_regs {
+        h.write_usize(slot_regs.len());
+        for reg in slot_regs {
+            h.write_str(&reg.name);
+            h.write_usize(reg.bits as usize);
+        }
+    }
     h.write_bool(func.float_shares_int_slots);
     h.write_bool(func.is_64bit);
     h.write_bool(func.is_big_endian);
@@ -1380,6 +1388,7 @@ mod tests {
             calling_convention: Default::default(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             is_64bit: true,
             is_big_endian: false,

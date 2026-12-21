@@ -1688,7 +1688,9 @@ impl Emulator {
 
     /// Whether any register of the syscall ABI holds a shadowed byte.
     fn syscall_registers_shadowed(&mut self) -> bool {
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
+        let Some(abi) = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch) else {
+            return false;
+        };
         std::iter::once(abi.number)
             .chain(abi.args.iter().copied())
             .any(|register| {

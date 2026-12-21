@@ -723,6 +723,11 @@ impl<'a> PreviewBuilder<'a> {
                 .cspec_float_param_offsets
                 .clone()
                 .unwrap_or_default(),
+            float_param_regs: self
+                .options
+                .cspec_float_param_regs
+                .clone()
+                .unwrap_or_default(),
             float_shares_int_slots: self.options.cspec_float_shares_int_slots,
             is_64bit: self.options.is_64bit,
             is_big_endian: self.options.is_big_endian,
@@ -1092,6 +1097,11 @@ impl<'a> PreviewBuilder<'a> {
             float_param_offsets: self
                 .options
                 .cspec_float_param_offsets
+                .clone()
+                .unwrap_or_default(),
+            float_param_regs: self
+                .options
+                .cspec_float_param_regs
                 .clone()
                 .unwrap_or_default(),
             float_shares_int_slots: self.options.cspec_float_shares_int_slots,
