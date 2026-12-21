@@ -45,19 +45,22 @@ resolve call targets. `builder/mod.rs` brings `scalar_ssa` and
 ```bash
 cargo nextest run -p fission-midend-ssa
 cargo bench --profile quick-release -p fission-midend-ssa --bench throughput
+cargo run -p fission-midend-ssa --example diamond_ssa
 ```
 
 Unit tests stay beside the code (`src/*/tests.rs`, inline `mod tests`); they
 share `src/ssa_test_support.rs`, whose reference interpreter executes p-code
 over plain bytes and knows nothing about SSA. `tests/integration.rs` checks
-the surface the builder calls on synthetic p-code.
+the surface the builder calls on synthetic p-code. `examples/diamond_ssa.rs`
+builds, validates and prints the SSA of a small diamond with a call, the way
+the builder uses it.
 
 ## Verification (ADR 0029)
 
 | Level | What | Command |
 |---|---|---|
 | L0 | format, lint, build | `cargo fmt --check`, `cargo clippy -p fission-midend-ssa`, `cargo check -p fission-midend-ssa` |
-| L1 | unit tests with the reference interpreter; public-API tests in `tests/integration.rs` | `cargo nextest run -p fission-midend-ssa`, `cargo test --doc -p fission-midend-ssa` |
+| L1 | unit tests with the reference interpreter; public-API tests in `tests/integration.rs`; the `diamond_ssa` example | `cargo nextest run -p fission-midend-ssa`, `cargo test --doc -p fission-midend-ssa`, `cargo run -p fission-midend-ssa --example diamond_ssa` |
 | L2 | `throughput`: SSA construction and validation over 1, 16 and 256 chained diamonds (size scaling and allocations per op in one target) | `cargo bench --profile quick-release -p fission-midend-ssa --bench throughput` |
 | L3 | not applicable: no `unsafe` (`forbid(unsafe_code)`), no parser of untrusted input; the input is p-code the lifter already produced | (state here when that changes) |
 | L4 | through `fission-pcode`: SSA feeds the builder, so `fission_cli verify` and FreshBench cover it end to end | `fission_cli verify`, FreshBench sample set |
