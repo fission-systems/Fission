@@ -125,22 +125,17 @@ impl IndexedCodeScan {
     }
 }
 
-pub(super) fn scan_executable_code(
-    binary: &LoadedBinary,
-    frontend: &RuntimeSleighFrontend,
-    visit: impl FnMut(DecodedInstruction),
-) -> CodeScanCoverage {
-    scan_executable_code_reusing(binary, frontend, None, visit)
-}
-
 #[cfg(test)]
 thread_local! {
     /// Sweeps of the executable sections this thread started.
     pub(in crate::analysis) static CODE_SWEEPS: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
+    /// Lifted instructions the last sweep this thread started was offered.
+    pub(in crate::analysis) static SWEEP_OFFERED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
-fn scan_executable_code_reusing(
+pub(super) fn scan_executable_code_reusing(
     binary: &LoadedBinary,
     frontend: &RuntimeSleighFrontend,
     reuse: Option<&InstructionReuse>,
@@ -148,6 +143,8 @@ fn scan_executable_code_reusing(
 ) -> CodeScanCoverage {
     #[cfg(test)]
     CODE_SWEEPS.with(|sweeps| sweeps.set(sweeps.get() + 1));
+    #[cfg(test)]
+    SWEEP_OFFERED.with(|offered| offered.set(reuse.map_or(0, InstructionReuse::len)));
     let mut coverage = CodeScanCoverage::default();
     for section in binary.executable_sections() {
         if section.file_size == 0 {

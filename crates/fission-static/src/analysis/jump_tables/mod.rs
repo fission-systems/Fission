@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::{
-    DecodeContract, DecodeMemoryContext, RuntimeSleighFrontend, confirm_cfg_dependent_dispatches,
-    resolve_indirect_branch_dispatches,
+    DecodeContract, DecodeMemoryContext, InstructionRecords, InstructionReuse,
+    RuntimeSleighFrontend, confirm_cfg_dependent_dispatches, resolve_indirect_branch_dispatches,
 };
 use fission_util::lru::LruCache;
 
@@ -78,6 +78,20 @@ fn cache_key(binary: &LoadedBinary) -> CacheKey {
 /// Jump-table dispatch edges of every discovered function, cached per
 /// `(binary.hash, function list)` and validated against storage.
 pub fn jump_table_scan_for(binary: &LoadedBinary) -> Arc<JumpTableScan> {
+    scan_for(binary, false).0
+}
+
+/// [`jump_table_scan_for`], and the instructions the scan lifted when this
+/// call is the one that ran it. A sweep of the same image made right after
+/// takes them instead of decoding the functions' bytes again; a scan that was
+/// already cached has none to give.
+pub(in crate::analysis) fn jump_table_scan_recording(
+    binary: &LoadedBinary,
+) -> (Arc<JumpTableScan>, Option<InstructionReuse>) {
+    scan_for(binary, true)
+}
+
+fn scan_for(binary: &LoadedBinary, record: bool) -> (Arc<JumpTableScan>, Option<InstructionReuse>) {
     let key = cache_key(binary);
     let cache = CACHE.get_or_init(|| {
         Mutex::new(LruCache::new(
@@ -88,9 +102,10 @@ pub fn jump_table_scan_for(binary: &LoadedBinary) -> Arc<JumpTableScan> {
         && let Some(hit) = guard.get(&key)
         && hit.storage.matches(binary)
     {
-        return hit.scan.clone();
+        return (hit.scan.clone(), None);
     }
-    let scan = Arc::new(compute(binary));
+    let (scan, lifted) = compute(binary, record);
+    let scan = Arc::new(scan);
     if let Ok(mut guard) = cache.lock() {
         guard.put(
             key,
@@ -100,7 +115,7 @@ pub fn jump_table_scan_for(binary: &LoadedBinary) -> Arc<JumpTableScan> {
             },
         );
     }
-    scan
+    (scan, lifted)
 }
 
 /// Convenience: just the edges.
@@ -119,7 +134,9 @@ pub fn targets_in_range(edges: &JumpTableEdges, start: u64, end: u64) -> Vec<u64
     out
 }
 
-fn compute(binary: &LoadedBinary) -> JumpTableScan {
+/// The scan; with `record`, also the instructions its lifts decoded, in
+/// function order. The scan does not depend on whether they are kept.
+fn compute(binary: &LoadedBinary, record: bool) -> (JumpTableScan, Option<InstructionReuse>) {
     let entries = super::distinct_code_entries(binary);
     let mut scan = JumpTableScan {
         candidate_functions: entries.len(),
@@ -127,11 +144,11 @@ fn compute(binary: &LoadedBinary) -> JumpTableScan {
     };
     let Some(load_spec) = binary.load_spec() else {
         scan.omitted_functions = entries.len();
-        return scan;
+        return (scan, None);
     };
     let Ok(frontend) = RuntimeSleighFrontend::new_for_load_spec(load_spec) else {
         scan.omitted_functions = entries.len();
-        return scan;
+        return (scan, None);
     };
     let windows = readonly_windows_for(binary);
     let little_endian = binary.is_little_endian();
@@ -139,7 +156,7 @@ fn compute(binary: &LoadedBinary) -> JumpTableScan {
     sorted_func_addrs.sort_unstable();
     sorted_func_addrs.dedup();
 
-    let decode = |slot: usize| -> Option<Vec<(u64, Vec<u64>)>> {
+    let decode = |slot: usize| -> Option<(Vec<(u64, Vec<u64>)>, Vec<InstructionRecords>)> {
         let f = &binary.functions[entries[slot]];
         let address_state = frontend.normalize_low_bit_code_address(f.address);
         let decode_address = address_state.address;
@@ -161,14 +178,34 @@ fn compute(binary: &LoadedBinary) -> JumpTableScan {
             readonly_windows: windows.clone(),
             ..Default::default()
         };
-        let lift = |memory_context: &DecodeMemoryContext| {
-            frontend.lift_raw_pcode_function_with_context_and_memory_context(
-                bytes,
-                decode_address,
-                DecodeContract::decomp_function(INSTRUCTION_LIMIT),
-                memory_context,
-                context_override,
-            )
+        // Every round's lift: a later one decodes the cases the earlier ones
+        // could not reach yet.
+        let mut lifted: Vec<InstructionRecords> = Vec::new();
+        let mut lift = |memory_context: &DecodeMemoryContext| {
+            let contract = DecodeContract::decomp_function(INSTRUCTION_LIMIT);
+            if record {
+                frontend
+                    .lift_raw_pcode_function_recording(
+                        bytes,
+                        decode_address,
+                        contract,
+                        memory_context,
+                        context_override,
+                        false,
+                    )
+                    .map(|(decoded, _seed, records)| {
+                        lifted.push(records);
+                        decoded
+                    })
+            } else {
+                frontend.lift_raw_pcode_function_with_context_and_memory_context(
+                    bytes,
+                    decode_address,
+                    contract,
+                    memory_context,
+                    context_override,
+                )
+            }
         };
         let mut result = lift(&memory_context).ok()?;
         // The decompiler's decode/analyse fixed point, for the same reason: a
@@ -223,15 +260,14 @@ fn compute(binary: &LoadedBinary) -> JumpTableScan {
                 little_endian,
             );
         }
-        Some(
-            edges
-                .into_iter()
-                .filter(|(_, targets)| !targets.is_empty())
-                .collect(),
-        )
+        let edges = edges
+            .into_iter()
+            .filter(|(_, targets)| !targets.is_empty())
+            .collect();
+        Some((edges, lifted))
     };
     let workers = rayon::current_num_threads();
-    let rows: Vec<Option<Vec<(u64, Vec<u64>)>>> = if workers > 1 {
+    let rows: Vec<Option<(Vec<(u64, Vec<u64>)>, Vec<InstructionRecords>)>> = if workers > 1 {
         // `collect_scoped` drops `None` rows, so wrap to keep the count.
         collect_scoped(entries.len(), workers, |i| Some(decode(i)))
     } else {
@@ -241,10 +277,19 @@ fn compute(binary: &LoadedBinary) -> JumpTableScan {
             .collect()
     };
     scan.omitted_functions = rows.iter().filter(|r| r.is_none()).count();
-    for (site, mut targets) in rows.into_iter().flatten().flatten() {
-        targets.sort_unstable();
-        targets.dedup();
-        scan.edges.insert(site, targets);
+    let mut lifted: Vec<InstructionRecords> = Vec::new();
+    for (edges, records) in rows.into_iter().flatten() {
+        for (site, mut targets) in edges {
+            targets.sort_unstable();
+            targets.dedup();
+            scan.edges.insert(site, targets);
+        }
+        lifted.extend(records);
     }
-    scan
+    let reuse = record.then(|| {
+        let mut reuse = InstructionReuse::new(&frontend);
+        reuse.absorb(lifted);
+        reuse
+    });
+    (scan, reuse)
 }

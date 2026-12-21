@@ -10,7 +10,7 @@
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::{
     DecodeContract, DecodeMemoryContext, DecodeStopReason, DecodedFlowKind, DecodedReferenceKind,
-    RuntimeSleighFrontend,
+    InstructionReuse, RuntimeSleighFrontend,
 };
 use rustc_hash::FxHashMap;
 
@@ -61,7 +61,7 @@ pub(super) use code::{
     visit_code_flow_xrefs_reusing,
 };
 
-use code::{CodeScanCoverage, IndexScope, scan_executable_code};
+use code::{CodeScanCoverage, IndexScope, scan_executable_code_reusing};
 
 /// Database of all cross-references in a binary.
 #[derive(Debug, Clone, Default)]
@@ -157,6 +157,16 @@ impl XrefDatabase {
     pub fn build_from_binary_with_coverage(
         binary: &fission_loader::loader::LoadedBinary,
     ) -> (Self, XrefLayerCoverage) {
+        Self::build_from_binary_with_coverage_reusing(binary, None)
+    }
+
+    /// [`Self::build_from_binary_with_coverage`], with the sweep taking
+    /// already-lifted instructions from `reuse` where it holds them. The
+    /// index and its coverage are the same.
+    pub(in crate::analysis) fn build_from_binary_with_coverage_reusing(
+        binary: &fission_loader::loader::LoadedBinary,
+        reuse: Option<&InstructionReuse>,
+    ) -> (Self, XrefLayerCoverage) {
         let mut coverage = Self::disassembly_coverage(binary);
 
         let Some(load_spec) = binary.load_spec() else {
@@ -173,7 +183,7 @@ impl XrefDatabase {
             }
         };
 
-        Self::build_with_frontend_and_coverage(binary, &frontend, coverage)
+        Self::build_with_frontend_and_coverage(binary, &frontend, reuse, coverage)
     }
 
     /// Build xref database using a caller-provided Sleigh frontend.
@@ -182,17 +192,18 @@ impl XrefDatabase {
         frontend: &RuntimeSleighFrontend,
     ) -> Self {
         let coverage = Self::disassembly_coverage(binary);
-        Self::build_with_frontend_and_coverage(binary, frontend, coverage).0
+        Self::build_with_frontend_and_coverage(binary, frontend, None, coverage).0
     }
 
     fn build_with_frontend_and_coverage(
         binary: &fission_loader::loader::LoadedBinary,
         frontend: &RuntimeSleighFrontend,
+        reuse: Option<&InstructionReuse>,
         coverage: XrefLayerCoverage,
     ) -> (Self, XrefLayerCoverage) {
         let mut db = Self::new();
         let scope = IndexScope::of(binary);
-        let scanned = scan_executable_code(binary, frontend, |instruction| {
+        let scanned = scan_executable_code_reusing(binary, frontend, reuse, |instruction| {
             scope.visit(&instruction, |xref| db.add_xref(xref));
         });
         db.finish_disassembly_layer(binary, scanned, coverage)
@@ -458,7 +469,7 @@ mod tests {
         );
         coverage.candidate_units = 1;
         let (db, coverage) =
-            XrefDatabase::build_with_frontend_and_coverage(&binary, &frontend, coverage);
+            XrefDatabase::build_with_frontend_and_coverage(&binary, &frontend, None, coverage);
 
         let mut calls: Vec<_> = db
             .iter()

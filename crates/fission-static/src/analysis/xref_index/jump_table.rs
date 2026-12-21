@@ -8,7 +8,7 @@ use super::build::{
 use super::model::{
     XrefEvidence, XrefKind, XrefSource, XrefSourceCategory, XrefSourceLayer, XrefTarget,
 };
-use crate::analysis::jump_tables::jump_table_scan_for;
+use crate::analysis::jump_tables::JumpTableScan;
 use crate::analysis::xref_coverage::{
     XrefAnalysisLayer, XrefCoverageUnit, XrefLayerCoverage, XrefOmissionReason,
 };
@@ -16,13 +16,13 @@ use crate::analysis::xref_coverage::{
 pub(crate) fn push_jump_table_layer(
     builder: &mut XrefIndexBuilder,
     binary: &LoadedBinary,
+    scan: &JumpTableScan,
 ) -> XrefLayerCoverage {
     let mut coverage = XrefLayerCoverage::requested(
         XrefAnalysisLayer::JumpTable,
         "case targets of table-driven dispatches in discovered non-import functions, as inferred by the lifter from a bounded readable table",
         XrefCoverageUnit::DiscoveredFunction,
     );
-    let scan = jump_table_scan_for(binary);
     coverage.candidate_units = scan.candidate_functions;
     coverage.completed_units = scan
         .candidate_functions

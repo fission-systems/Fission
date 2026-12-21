@@ -2,7 +2,7 @@
 //! projection the control-flow facts take, and as the full index. An index
 //! built from that second reading is the index a sweep of its own builds.
 
-use super::code::{CODE_SWEEPS, visit_code_flow_xrefs_indexing};
+use super::code::{CODE_SWEEPS, SWEEP_OFFERED, visit_code_flow_xrefs_indexing};
 use super::*;
 use fission_loader::loader::{
     DataBuffer, FunctionInfo, LoadedBinary, LoadedBinaryBuilder, SectionInfo,
@@ -105,6 +105,11 @@ fn frontend_of(binary: &LoadedBinary) -> RuntimeSleighFrontend {
 /// Sweeps of the executable sections this thread has started.
 pub(in crate::analysis) fn code_sweeps() -> usize {
     CODE_SWEEPS.with(std::cell::Cell::get)
+}
+
+/// Lifted instructions the last sweep this thread started was offered.
+pub(in crate::analysis) fn sweep_offered() -> usize {
+    SWEEP_OFFERED.with(std::cell::Cell::get)
 }
 
 /// Both indexes hold the same xrefs under the same addresses in the same
