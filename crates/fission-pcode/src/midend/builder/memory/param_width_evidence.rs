@@ -316,6 +316,8 @@ pub(crate) struct SsaUseIndex {
     copy_destinations: BTreeMap<SsaValueId, Vec<SsaValueId>>,
     /// Storages some operation defines a value of.
     operation_storages: std::collections::BTreeSet<fission_midend_core::ir::SsaStorageKey>,
+    /// Where the values of each storage sit in `values`, ascending.
+    storage_values: std::collections::HashMap<fission_midend_core::ir::SsaStorageKey, Vec<u32>>,
 }
 
 impl SsaUseIndex {
@@ -346,15 +348,35 @@ impl SsaUseIndex {
                 .or_default()
                 .push(copy.destination);
         }
-        for value in &ssa.values {
+        for (at, value) in ssa.values.iter().enumerate() {
             if matches!(
                 value.definition,
                 fission_midend_core::ir::SsaValueDefinition::Operation(_)
             ) {
                 index.operation_storages.insert(value.storage);
             }
+            index
+                .storage_values
+                .entry(value.storage)
+                .or_default()
+                .push(at as u32);
         }
         index
+    }
+
+    /// The values of `storage`, in the order `ssa.values` lists them: what
+    /// filtering `ssa.values` by storage yields. `ssa` is the scalar SSA the
+    /// index was built from.
+    pub(in crate::midend::builder) fn values_of<'a>(
+        &'a self,
+        ssa: &'a NirScalarSsa,
+        storage: fission_midend_core::ir::SsaStorageKey,
+    ) -> impl Iterator<Item = &'a fission_midend_core::ir::SsaValue> + 'a {
+        self.storage_values
+            .get(&storage)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .map(|&at| &ssa.values[at as usize])
     }
 
     /// The operation inputs that hold `value`, with the byte offset of each
@@ -606,4 +628,76 @@ fn expand_tainted_values(
         }
     }
     true
+}
+
+#[cfg(test)]
+mod storage_value_index_tests {
+    use super::*;
+    use fission_midend_core::ir::{SsaOpSite, SsaStorageKey, SsaValue, SsaValueDefinition};
+
+    fn storage(lane: u64) -> SsaStorageKey {
+        SsaStorageKey {
+            space_id: 1 + lane % 2,
+            offset: 8 * lane,
+            size: 1 << (lane % 4),
+        }
+    }
+
+    /// The index lists a storage's values as filtering `values` does: all of
+    /// them, in that order, and none for a storage no value has.
+    #[test]
+    fn a_storage_s_values_are_those_filtering_the_value_list_finds() {
+        const LANES: u64 = 7;
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |bound: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % bound
+        };
+        let mut interleaved = 0;
+        for size in [0usize, 1, 2, 9, 64, 257] {
+            let values: Vec<SsaValue> = (0..size)
+                .map(|at| SsaValue {
+                    id: SsaValueId(at as u32),
+                    storage: storage(next(LANES)),
+                    definition: match next(3) {
+                        0 => SsaValueDefinition::Input,
+                        1 => SsaValueDefinition::Operation(SsaOpSite {
+                            block: next(4) as u32,
+                            op: at as u32,
+                        }),
+                        _ => SsaValueDefinition::Phi {
+                            block: next(4) as u32,
+                        },
+                    },
+                })
+                .collect();
+            let ssa = NirScalarSsa {
+                values,
+                ..Default::default()
+            };
+            let index = SsaUseIndex::build(&ssa);
+            // One lane past the generated ones: a storage without a value.
+            for lane in 0..=LANES {
+                let listed: Vec<&SsaValue> = index.values_of(&ssa, storage(lane)).collect();
+                let filtered: Vec<&SsaValue> = ssa
+                    .values
+                    .iter()
+                    .filter(|value| value.storage == storage(lane))
+                    .collect();
+                assert_eq!(listed, filtered, "size {size}, lane {lane}");
+                interleaved += usize::from(
+                    listed.len() >= 2
+                        && listed
+                            .windows(2)
+                            .any(|pair| pair[1].id.0 > pair[0].id.0 + 1),
+                );
+            }
+        }
+        assert!(
+            interleaved >= 10,
+            "only {interleaved} storages had values apart in the list"
+        );
+    }
 }

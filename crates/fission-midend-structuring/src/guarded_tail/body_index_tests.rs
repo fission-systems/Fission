@@ -281,7 +281,7 @@ fn stmt(rng: &mut Rng, depth: usize, shared: &mut Vec<Rc<Vec<PreHirStmt>>>) -> P
 
 /// A body of anything, with labels dropped in: every statement kind, every
 /// expression kind, and bodies shared within and across top-level statements.
-fn any_body(seed: u64) -> Vec<PreHirStmt> {
+pub(in crate::guarded_tail) fn any_body(seed: u64) -> Vec<PreHirStmt> {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut shared = Vec::new();
     let len = 12 + rng.below(28);

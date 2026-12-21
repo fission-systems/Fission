@@ -395,12 +395,10 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             self.ssa_admitted_storages(false)
         };
+        let use_index = std::rc::Rc::clone(self.ssa_use_index());
         for storage in candidates {
-            let values: Vec<_> = self
-                .scalar_ssa
-                .values
-                .iter()
-                .filter(|value| value.storage == storage)
+            let values: Vec<_> = use_index
+                .values_of(&self.scalar_ssa, storage)
                 .cloned()
                 .collect();
             let mut group_bindings = BTreeMap::new();
@@ -433,7 +431,7 @@ impl<'a> PreviewBuilder<'a> {
                         continue;
                     }
                     let ty = ssa_piece_type(storage.size);
-                    let preserves_load = self.scalar_ssa.values.iter().any(|member| {
+                    let preserves_load = use_index.values_of(&self.scalar_ssa, storage).any(|member| {
                         member.storage == storage
                             && self.scalar_ssa.value_high_variables[member.id.0 as usize] == high
                             && matches!(member.definition, SsaValueDefinition::Operation(site)

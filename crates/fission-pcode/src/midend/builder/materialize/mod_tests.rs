@@ -6229,6 +6229,96 @@ fn ssa_edge_decision_reuses_original_site_load_materialization() {
     ));
 }
 
+/// A name stands for every value of its high variable, so it is preserved
+/// when any of them is loaded, not only the first one the storage lists.
+#[test]
+fn ssa_binding_is_preserved_when_a_later_value_of_its_high_variable_is_loaded() {
+    let carrier = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 8);
+    let pointer = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 8);
+    let condition = crate::midend::builder::materialize::test_support::varnode(0x900);
+    let result = crate::midend::builder::materialize::test_support::varnode(0x908);
+    let mut entry = block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::Copy,
+                Some(carrier.clone()),
+                vec![constant(8)],
+            ),
+            op(
+                1,
+                PcodeOpcode::IntEqual,
+                Some(condition.clone()),
+                vec![pointer.clone(), constant(0)],
+            ),
+            op(
+                2,
+                PcodeOpcode::CBranch,
+                None,
+                vec![constant(0x3000), condition],
+            ),
+        ],
+    );
+    entry.successors = vec![1, 2];
+    let mut reload = block_at(
+        0x2000,
+        1,
+        vec![
+            op(
+                3,
+                PcodeOpcode::Load,
+                Some(carrier.clone()),
+                vec![constant(0), pointer],
+            ),
+            op(4, PcodeOpcode::Branch, None, vec![constant(0x3000)]),
+        ],
+    );
+    reload.successors = vec![2];
+    let join = block_at(
+        0x3000,
+        2,
+        vec![
+            op(
+                5,
+                PcodeOpcode::IntAdd,
+                Some(result.clone()),
+                vec![carrier, constant(1)],
+            ),
+            op(6, PcodeOpcode::Return, None, vec![result]),
+        ],
+    );
+    let pcode = pcode_function(vec![entry, reload, join]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+
+    let defined_at = |block, op| {
+        builder.scalar_ssa.operation_outputs[&fission_midend_core::ir::SsaOpSite { block, op }][0]
+            .value
+    };
+    let (copied, loaded) = (defined_at(0, 0), defined_at(1, 0));
+    let name = builder
+        .ssa_emission
+        .bindings
+        .get(&loaded)
+        .expect("the loaded value is named");
+    assert_eq!(
+        builder.ssa_emission.bindings.get(&copied),
+        Some(name),
+        "one high variable, one name"
+    );
+    assert!(
+        copied < loaded,
+        "the loaded value is not the first its storage lists"
+    );
+    assert_eq!(
+        builder.temps[name].origin,
+        Some(NirBindingOrigin::TempPreserved)
+    );
+}
+
 #[test]
 fn ssa_partitioned_carrier_preserves_high_bits_across_zero_and_repeated_updates() {
     let wide = Varnode {

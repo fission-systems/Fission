@@ -132,8 +132,9 @@ impl<'a> PreviewBuilder<'a> {
         for piece in seed {
             admit(piece.value, &mut web, &mut pending)?;
         }
+        let use_index = self.ssa_use_index();
         while let Some((storage, high)) = pending.pop() {
-            for value in &self.scalar_ssa.values {
+            for value in use_index.values_of(&self.scalar_ssa, storage) {
                 if value.storage != storage
                     || self.scalar_ssa.value_high_variables[value.id.0 as usize] != high
                     || !self.ssa_emission.bindings.contains_key(&value.id)
@@ -191,10 +192,13 @@ impl<'a> PreviewBuilder<'a> {
         let lanes: Vec<SsaStorageKey> = web.keys().copied().collect();
         let low = lanes[0];
         let web_size: u32 = lanes.iter().map(|lane| lane.size).sum();
-        let members: Vec<SsaValueId> = self
-            .scalar_ssa
-            .values
+        // A value belongs to the web only under its own lane's key, so the
+        // lanes' values are all the candidates there are; sorted, they are in
+        // the order `values` lists them (an id is a position there).
+        let use_index = self.ssa_use_index();
+        let mut members: Vec<SsaValueId> = lanes
             .iter()
+            .flat_map(|lane| use_index.values_of(&self.scalar_ssa, *lane))
             .filter(|value| {
                 web.get(&value.storage)
                     == Some(&(
@@ -205,6 +209,7 @@ impl<'a> PreviewBuilder<'a> {
             })
             .map(|value| value.id)
             .collect();
+        members.sort_unstable();
         let preserves_load = members.iter().any(|member| {
             matches!(
                 self.scalar_ssa.values[member.0 as usize].definition,

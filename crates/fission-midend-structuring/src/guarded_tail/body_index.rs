@@ -268,4 +268,4 @@ impl Iterator for SitesWithin<'_> {
 
 #[cfg(test)]
 #[path = "body_index_tests.rs"]
-mod body_index_tests;
+pub(super) mod body_index_tests;
