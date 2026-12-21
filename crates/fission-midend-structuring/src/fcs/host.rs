@@ -217,6 +217,18 @@ pub fn fcs_driver_enabled() -> bool {
     *ENABLED.get_or_init(|| enabled_from(std::env::var("FISSION_FCS").ok().as_deref()))
 }
 
+/// Research switch, on top of [`fcs_driver_enabled`]: also take FCS's body when
+/// it ties the baseline on every measured axis (`FISSION_FCS_TIES=1`).
+///
+/// Off by default and inert without `FISSION_FCS=1`. It exists to measure how
+/// many ties there are and what moves when they are taken
+/// (`docs/proposals/2026-12-20-fcs-selection-on-ties.md`, stage 1); it is not
+/// a quality claim.
+pub fn fcs_ties_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| enabled_from(std::env::var("FISSION_FCS_TIES").ok().as_deref()))
+}
+
 fn enabled_from(value: Option<&str>) -> bool {
     matches!(value, Some("1" | "true" | "on" | "yes"))
 }

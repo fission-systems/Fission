@@ -497,15 +497,21 @@ fn try_alternative_structurings(
         // every regression and 88 of the gains with it.
         let quality = measure(&candidate.body);
         let raw_improves = quality.improves_on_axis(best_quality, axis);
+        // Research only (`FISSION_FCS` + `FISSION_FCS_TIES`, both default off):
+        // FCS's body also wins when it removes no goto but is worse on none of
+        // the measured axes. The established selection never takes a tie.
+        let tie = matches!(driver, AlternativeDriver::Fcs)
+            && fission_midend_structuring::fcs::host::fcs_ties_enabled()
+            && quality.ties_without_regression(best_quality);
         let forced = forced_driver().is_some_and(|want| want.eq_ignore_ascii_case(name));
         let max_guard_required =
             candidate.hierarchical || matches!(admission, AlternativeAdmission::LinearFallback);
-        if !forced && !raw_improves && !diag {
+        if !forced && !raw_improves && !tie && !diag {
             return;
         }
         let baseline_norm = *best_normalized.get_or_insert_with(|| normalized(best_body));
         let candidate_normalized = normalized(&candidate.body);
-        let improves = raw_improves && candidate_normalized.gotos <= baseline_norm.gotos;
+        let improves = (raw_improves || tie) && candidate_normalized.gotos <= baseline_norm.gotos;
         // Laying both bodies out runs normalize on each, so it is done only
         // when its answer can still decide the admission.
         let post_layout_pair = (require_post_layout && improves)
@@ -531,6 +537,11 @@ fn try_alternative_structurings(
                         format!("; post-layout gotos {} -> {}", best.gotos, candidate.gotos)
                     })
                     .unwrap_or_default();
+                let post_layout_note = if tie && !raw_improves {
+                    format!("{post_layout_note}; on a tie")
+                } else {
+                    post_layout_note
+                };
                 eprintln!(
                     "[DIAG] {name} admitted: gotos {} -> {}, guards {} -> {} max {} -> {} (normalized gotos {} -> {}, guards {} -> {}, max {} -> {}{})",
                     best_quality.gotos,

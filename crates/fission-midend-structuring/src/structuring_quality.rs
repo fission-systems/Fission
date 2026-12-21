@@ -216,6 +216,17 @@ impl StructuringQuality {
             && self.statements <= statement_budget(baseline.statements, removed)
     }
 
+    /// `self` removes no goto but is worse than `baseline` on none of the
+    /// measured axes: a tie, which [`Self::improves_on_axis`] never accepts
+    /// because it requires fewer gotos.
+    ///
+    /// Only a research selection (`FISSION_FCS_TIES`) asks for it; nothing in
+    /// the established selection does. It says the body costs nothing on the
+    /// measured axes, not that it reads better.
+    pub fn ties_without_regression(&self, baseline: &Self) -> bool {
+        self.gotos == baseline.gotos && self.regressions_against(baseline).is_empty()
+    }
+
     /// The axes on which `self` is worse than `baseline`, for diagnostics.
     pub fn regressions_against(&self, baseline: &Self) -> Vec<&'static str> {
         let mut out = Vec::new();
@@ -660,6 +671,39 @@ mod tests {
         let baseline = measure(&[goto("a")]);
         let candidate = measure(&[goto("b")]);
         assert!(!candidate.improves_on(&baseline));
+    }
+
+    #[test]
+    fn a_tie_is_equal_gotos_and_no_axis_worse() {
+        // The established selection refuses it (fewer gotos are required); the
+        // research tie selection accepts exactly this and nothing else.
+        let baseline = measure(&[goto("a")]);
+        let same = measure(&[goto("b")]);
+        assert!(!same.improves_on(&baseline));
+        assert!(same.ties_without_regression(&baseline));
+
+        // Fewer gotos is an improvement, not a tie.
+        let fewer = measure(&[]);
+        assert!(!fewer.ties_without_regression(&baseline));
+
+        // More gotos is not a tie.
+        let more = measure(&[goto("a"), goto("b")]);
+        assert!(!more.ties_without_regression(&baseline));
+    }
+
+    #[test]
+    fn a_tie_that_loses_a_switch_or_adds_a_shell_is_not_taken() {
+        // Equal gotos, but one axis is worse: the switch becomes ifs.
+        let baseline = measure(&[switch_stmt(vec![goto("a")])]);
+        let ifs = measure(&[if_stmt(vec![goto("a")], vec![])]);
+        assert_eq!(ifs.gotos, baseline.gotos);
+        assert!(!ifs.ties_without_regression(&baseline));
+
+        // Equal gotos, an empty `if` shell appears.
+        let plain = measure(&[goto("a")]);
+        let shell = measure(&[goto("a"), if_stmt(Vec::new(), Vec::new())]);
+        assert_eq!(shell.gotos, plain.gotos);
+        assert!(!shell.ties_without_regression(&plain));
     }
 
     #[test]
