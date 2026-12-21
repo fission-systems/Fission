@@ -1,0 +1,278 @@
+use super::*;
+
+fn vn(space_id: u64, offset: u64, size: u32) -> Varnode {
+    Varnode {
+        space_id,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    }
+}
+
+fn konst(value: u64) -> Varnode {
+    Varnode {
+        space_id: 0,
+        offset: value,
+        size: 8,
+        is_constant: true,
+        constant_val: value as i64,
+    }
+}
+
+fn op(opcode: PcodeOpcode, output: Option<Varnode>, inputs: Vec<Varnode>) -> PcodeOp {
+    PcodeOp {
+        seq_num: 0,
+        opcode,
+        address: 0,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    }
+}
+
+/// The x86-64 GCC `-O0` dispatch, as p-code:
+///
+/// ```text
+/// lea    rdx,[rax*4]          ; index * 4
+/// lea    rax,[rip+TABLE]
+/// mov    eax,DWORD PTR [rdx+rax*1]
+/// cdqe
+/// lea    rdx,[rip+TABLE]
+/// add    rax,rdx
+/// jmp    rax
+/// ```
+fn gcc_displacement_dispatch(table: u64) -> Vec<PcodeOp> {
+    let index = vn(2, 0x100, 8);
+    let scaled = vn(4, 0x10, 8);
+    let base = vn(4, 0x20, 8);
+    let addr = vn(4, 0x30, 8);
+    let entry = vn(4, 0x40, 8);
+    let target = vn(4, 0x50, 8);
+    vec![
+        op(
+            PcodeOpcode::IntMult,
+            Some(scaled.clone()),
+            vec![index, konst(4)],
+        ),
+        op(PcodeOpcode::Copy, Some(base.clone()), vec![konst(table)]),
+        op(
+            PcodeOpcode::IntAdd,
+            Some(addr.clone()),
+            vec![scaled, base.clone()],
+        ),
+        op(PcodeOpcode::Load, Some(entry.clone()), vec![konst(3), addr]),
+        op(
+            PcodeOpcode::IntSExt,
+            Some(entry.clone()),
+            vec![entry.clone()],
+        ),
+        op(PcodeOpcode::IntAdd, Some(target.clone()), vec![entry, base]),
+        op(PcodeOpcode::BranchInd, None, vec![target]),
+    ]
+}
+
+#[test]
+fn a_displacement_dispatch_names_its_table_and_its_base() {
+    let value = dispatch_at_branch(&gcc_displacement_dispatch(0x1e494))
+        .expect("the block ends in BranchInd");
+    assert_eq!(value.table, Some(0x1e494), "table address");
+    assert_eq!(value.added_const, Some(0x1e494), "displacement base");
+    assert_eq!(
+        value.table_scale,
+        Some(4),
+        "entry width, from the index stride"
+    );
+}
+
+/// `mov rax,[rip+X]; jmp rax` -- a pointer, not a table. It has a constant
+/// address and no index, and accepting it as a two-case table is how
+/// `.rodata` that happens to hold two in-function values sent the decoder
+/// into the middle of an instruction.
+#[test]
+fn a_plain_pointer_load_is_not_a_table() {
+    let slot = vn(4, 0x10, 8);
+    let ops = vec![
+        op(
+            PcodeOpcode::Load,
+            Some(slot.clone()),
+            vec![konst(3), konst(0x20e90)],
+        ),
+        op(PcodeOpcode::BranchInd, None, vec![slot]),
+    ];
+    let value = dispatch_at_branch(&ops).expect("the block ends in BranchInd");
+    assert_eq!(value.table, Some(0x20e90), "the address is still visible");
+    assert_eq!(
+        value.table_scale, None,
+        "but with no index the reader must refuse it"
+    );
+}
+
+/// A block with no computed jump has nothing to say.
+#[test]
+fn a_block_without_an_indirect_branch_reports_nothing() {
+    let out = vn(4, 0x10, 8);
+    let ops = vec![op(PcodeOpcode::Copy, Some(out), vec![konst(7)])];
+    assert!(dispatch_at_branch(&ops).is_none());
+}
+
+/// Scaling by one is still scaling: `[base + index*1]` lifts to an
+/// `IntMult` by the constant 1, and treating that as opaque hid the table.
+#[test]
+fn a_stride_of_one_still_leaves_the_base_visible() {
+    let index = vn(2, 0x100, 8);
+    let scaled = vn(4, 0x10, 8);
+    let base = vn(4, 0x20, 8);
+    let addr = vn(4, 0x30, 8);
+    let entry = vn(4, 0x40, 8);
+    let ops = vec![
+        op(PcodeOpcode::Copy, Some(base.clone()), vec![konst(0x1000)]),
+        op(
+            PcodeOpcode::IntMult,
+            Some(scaled.clone()),
+            vec![base, konst(1)],
+        ),
+        op(
+            PcodeOpcode::IntMult,
+            Some(addr.clone()),
+            vec![index, konst(8)],
+        ),
+        op(
+            PcodeOpcode::IntAdd,
+            Some(addr.clone()),
+            vec![addr.clone(), scaled],
+        ),
+        op(PcodeOpcode::Load, Some(entry.clone()), vec![konst(3), addr]),
+        op(PcodeOpcode::BranchInd, None, vec![entry]),
+    ];
+    let value = dispatch_at_branch(&ops).expect("the block ends in BranchInd");
+    assert_eq!(value.table, Some(0x1000));
+    assert_eq!(value.table_scale, Some(8));
+}
+
+/// Index scaling via bit shift (e.g. `shl index, 2` on ARM/RISC-V/x86)
+/// must be recognized as scaling by `1 << shift`.
+#[test]
+fn shift_based_index_scaling_recovers_table_and_stride() {
+    let index = vn(2, 0x100, 8);
+    let scaled = vn(4, 0x10, 8);
+    let base = vn(4, 0x20, 8);
+    let addr = vn(4, 0x30, 8);
+    let entry = vn(4, 0x40, 8);
+    let ops = vec![
+        op(PcodeOpcode::Copy, Some(base.clone()), vec![konst(0x40000)]),
+        // index << 2 -> scale of 4
+        op(
+            PcodeOpcode::IntLeft,
+            Some(scaled.clone()),
+            vec![index, konst(2)],
+        ),
+        op(PcodeOpcode::IntAdd, Some(addr.clone()), vec![base, scaled]),
+        op(PcodeOpcode::Load, Some(entry.clone()), vec![konst(3), addr]),
+        op(PcodeOpcode::BranchInd, None, vec![entry]),
+    ];
+    let value = dispatch_at_branch(&ops).expect("the block ends in BranchInd");
+    assert_eq!(value.table, Some(0x40000));
+    assert_eq!(value.table_scale, Some(4));
+}
+
+/// When a block ends with BranchInd followed by trailing operations
+/// (e.g. delay slots, stack adjustments), `attach_inferred_indirect_edges`
+/// must still connect the block to its inferred indirect successors.
+#[test]
+fn attach_inferred_indirect_edges_connects_blocks_with_trailing_ops() {
+    let entry = vn(4, 0x40, 8);
+    let block0 = PcodeBasicBlock {
+        index: 0,
+        start_address: 0x1000,
+        ops: vec![
+            PcodeOp {
+                seq_num: 0,
+                opcode: PcodeOpcode::BranchInd,
+                output: None,
+                inputs: vec![entry],
+                address: 0x1004,
+                asm_mnemonic: None,
+            },
+            // Trailing op (e.g. delay slot op or cleanup)
+            PcodeOp {
+                seq_num: 1,
+                opcode: PcodeOpcode::Copy,
+                output: Some(vn(4, 0x50, 8)),
+                inputs: vec![konst(0)],
+                address: 0x1008,
+                asm_mnemonic: None,
+            },
+        ],
+        successors: Vec::new(),
+    };
+    let block1 = PcodeBasicBlock {
+        index: 1,
+        start_address: 0x2000,
+        ops: Vec::new(),
+        successors: Vec::new(),
+    };
+    let block2 = PcodeBasicBlock {
+        index: 2,
+        start_address: 0x2050,
+        ops: Vec::new(),
+        successors: Vec::new(),
+    };
+    let mut func = PcodeFunction {
+        blocks: vec![block0, block1, block2],
+    };
+    let mut edges = BTreeMap::new();
+    // The BranchInd is at address 0x1004
+    edges.insert(0x1004, vec![0x2000, 0x2050]);
+
+    attach_inferred_indirect_edges(&mut func, &edges);
+
+    assert_eq!(func.blocks[0].successors, vec![1, 2]);
+}
+
+/// A function with two switches: the CFG builder gave each `BranchInd` the
+/// union of every indirect target, so each dispatcher also reached the
+/// other switch's case bodies. Attaching a dispatch's own resolved
+/// targets must leave it with exactly those successors.
+#[test]
+fn attach_inferred_indirect_edges_replaces_the_broadcast_union_with_the_dispatchs_own_targets() {
+    let dispatch = |index: u32, start: u64, at: u64| PcodeBasicBlock {
+        index,
+        start_address: start,
+        ops: vec![PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::BranchInd,
+            output: None,
+            inputs: vec![vn(4, 0x40, 8)],
+            address: at,
+            asm_mnemonic: None,
+        }],
+        // What `build_instruction_cfg_snapshot` produces: the union.
+        successors: vec![2, 3, 4, 5],
+    };
+    let leaf = |index: u32, start: u64| PcodeBasicBlock {
+        index,
+        start_address: start,
+        ops: Vec::new(),
+        successors: Vec::new(),
+    };
+    let mut func = PcodeFunction {
+        blocks: vec![
+            dispatch(0, 0x1000, 0x1004),
+            dispatch(1, 0x1100, 0x1104),
+            leaf(2, 0x2000),
+            leaf(3, 0x2050),
+            leaf(4, 0x3000),
+            leaf(5, 0x3050),
+        ],
+    };
+    let edges = BTreeMap::from([
+        (0x1004, vec![0x2000, 0x2050]),
+        (0x1104, vec![0x3000, 0x3050]),
+    ]);
+
+    attach_inferred_indirect_edges(&mut func, &edges);
+
+    assert_eq!(func.blocks[0].successors, vec![2, 3]);
+    assert_eq!(func.blocks[1].successors, vec![4, 5]);
+}
