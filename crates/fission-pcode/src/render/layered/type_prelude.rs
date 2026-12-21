@@ -44,6 +44,31 @@ pub(super) fn ordinary_names<'a>(
         .collect()
 }
 
+/// The [`OUTPUT_TYPE_DECLARATIONS`] indices `texts` name, and whether they
+/// name `true` or `false` at all.
+fn scan_texts<'a>(texts: impl IntoIterator<Item = &'a str>) -> (BTreeSet<usize>, bool) {
+    let mut used = BTreeSet::new();
+    let mut names_a_stdbool_value = false;
+    for text in texts {
+        visit_c_identifiers(text, |_, _, name| {
+            names_a_stdbool_value |= STDBOOL_VALUE_MACROS.contains(&name);
+            used.extend(table_index(name));
+        });
+    }
+    (used, names_a_stdbool_value)
+}
+
+/// The headers in [`OUTPUT_TYPE_DECLARATIONS`] that define one of `names`.
+fn headers_defining(names: &HashSet<String>) -> impl Iterator<Item = &'static str> + '_ {
+    OUTPUT_TYPE_DECLARATIONS
+        .iter()
+        .filter(|(name, _)| names.contains(*name))
+        .filter_map(|(_, declaration)| match declaration {
+            OutputTypeDeclaration::Header(header) => Some(*header),
+            OutputTypeDeclaration::Typedef(_) => None,
+        })
+}
+
 fn table_index(name: &str) -> Option<usize> {
     OUTPUT_TYPE_DECLARATIONS
         .iter()
@@ -73,41 +98,32 @@ impl TypePrelude {
         texts: impl IntoIterator<Item = &'a str>,
         ordinary: &HashSet<String>,
     ) -> Self {
-        let mut used: BTreeSet<usize> = BTreeSet::new();
-        let mut blocked: BTreeSet<&'static str> = BTreeSet::new();
-        for text in texts {
-            visit_c_identifiers(text, |_, _, name| {
-                if STDBOOL_VALUE_MACROS.contains(&name) {
-                    blocked.insert("stdbool.h");
-                }
-                if let Some(index) = table_index(name) {
-                    used.insert(index);
-                }
-            });
+        let (used, names_a_stdbool_value) = scan_texts(texts);
+        let mut blocked: BTreeSet<&'static str> = headers_defining(ordinary).collect();
+        if names_a_stdbool_value {
+            blocked.insert("stdbool.h");
         }
-        for (name, declaration) in OUTPUT_TYPE_DECLARATIONS {
-            if let OutputTypeDeclaration::Header(header) = declaration
-                && ordinary.contains(*name)
-            {
-                blocked.insert(header);
-            }
-        }
-
         let mut prelude = Self::default();
-        for index in used {
-            let (name, declaration) = OUTPUT_TYPE_DECLARATIONS[index];
-            match declaration {
-                _ if ordinary.contains(name) => {}
-                OutputTypeDeclaration::Header(header) if !blocked.contains(header) => {
-                    prelude.headers.insert(header);
-                }
-                OutputTypeDeclaration::Header(_) => {}
-                OutputTypeDeclaration::Typedef(_) => {
-                    prelude.typedefs.insert(index);
-                }
-            }
+        let types = used
+            .into_iter()
+            .filter(|&index| !ordinary.contains(OUTPUT_TYPE_DECLARATIONS[index].0));
+        for index in types {
+            prelude.declare(index, &blocked);
         }
         prelude
+    }
+
+    /// Declare table entry `index`, unless it comes from a `blocked` header.
+    fn declare(&mut self, index: usize, blocked: &BTreeSet<&'static str>) {
+        match OUTPUT_TYPE_DECLARATIONS[index].1 {
+            OutputTypeDeclaration::Header(header) if !blocked.contains(header) => {
+                self.headers.insert(header);
+            }
+            OutputTypeDeclaration::Header(_) => {}
+            OutputTypeDeclaration::Typedef(_) => {
+                self.typedefs.insert(index);
+            }
+        }
     }
 
     /// Include `header` too, for a reason other than a type name.
