@@ -59,6 +59,8 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 | `CPOOLREF` (JVM/Dalvik constant pool) | `Evaluator::cpool_handle` in `src/pcode/eval.rs`; the lookup is `fission_loader::loader::cpool::resolve_cpool` (in the loader, not `fission-cspec`: the emulator must not reach the decompiler side, `fission-fuzz` `dependency_boundary`) (ADR 0030). Returns a nonzero handle for a constant `ref`; anything it cannot know is left unwritten and counted in `unimplemented_opcodes`, never `0` |
 | JVM / Dalvik machine description | `ArchInfo::jvm` / `ArchInfo::dalvik` (`src/arch/mod.rs`), `JvmCc` / `DalvikCc`; oracle `tests/integration/jvm_dalvik_machine.rs`. Constant-pool `CallOther`s (`invoke*`, `ldc`, `getstatic`...) are not expanded yet (ADR 0031), so methods that use them do not run |
 | Block execution, userops (CallOther), dead-op skipping | `src/interp.rs` |
+| Which userops an independent oracle has checked | `tests/native_differential/userop_evidence.rs` (host CPU as oracle; a case counts only if the zero-answer variant stops agreeing). Table: `FISSION_NATIVE_DIFF_USEROP_LEDGER=<path>`; measured x86-64 ledger and its limits: `docs/validation/2026-12-18-pcode-plus-p0-1e-userop-oracle-ledger.md` |
+| A userop no environment answers (`metrics.unhandled_userops`) | `Emulator::note_unanswered_userop` / `UnansweredUseropPolicy` in `src/core.rs`. Never count one with `metrics.note_unhandled_userop` directly: the policy would not see it. `Fail` raises `UnansweredUserop`, which is **not** a `GuestTrap` (a trap is guest evidence; this is unsupported semantics). Default is `Fail`; `fission-dir` pins `ContinueAsZero` because it accounts for unanswered values itself. A userop answer that depends on the processor is keyed on `emu.arch.name` (`answer_architecture_scoped_userop`), never on the name alone. Measurements: `docs/validation/2026-12-18-pcode-plus-p0-2a-unanswered-userop-policy.md` |
 | Block cache / SMC invalidation | `src/block_cache.rs`, `interp.rs` (`smc_write`) |
 | Guest page map / mmap / brk | `src/pcode/page_map.rs`, `src/os/linux/syscall.rs` |
 | Add a new syscall handler (Linux) | `src/os/linux/mod.rs` + `syscall.rs` |
@@ -67,6 +69,7 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 | Change TTD snapshot interval or format | `src/core.rs` — `run()` loop, `ttd_seek()` |
 | Add a new architecture | `src/arch/` — implement `CallingConvention` trait and register map |
 | Change exploration strategy | `crates/fission-sym/src/manager.rs` — `SimulationManager::explore()` |
+| What the concrete interpreter is independently checked to compute (`SemanticBackend::Concrete` capability column) | `src/concrete_capabilities.rs`: `CONCRETE_VERIFIED_X86_64_USEROPS` / `concrete_verified_capabilities()`, filed under the exact language id, never the family. A name is admitted only if every compared oracle case agreed, the zero-answer variant was told apart, none was unanswered and it has an output; `tests/native_differential` re-checks every entry on each x86-64 run, so edit the list only from a fresh ledger (`FISSION_NATIVE_DIFF_USEROP_LEDGER`). It is one backend's column: no other backend reads it. Notes: `docs/validation/2026-12-18-pcode-plus-p0-3b-concrete-capability-column.md` |
 
 ## Core Data Flow
 

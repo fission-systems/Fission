@@ -6,17 +6,20 @@
 //!
 //! Run with: `cargo bench --profile quick-release -p fission-mcp --bench throughput`
 
+#[cfg(unix)]
+use fission_mcp::output_with_timeout;
 use fission_mcp::{
     ArgvError, ChildCommand, CompletionArgument, CompletionRef, CompletionResult, Prompt,
     PromptArgument, PromptError, PromptMessage, PromptResult, Protocol, Resource, ResourceContents,
     ResourceError, ResourceTemplate, Server, ServerCapabilities, ServerInfo, ServerLimits,
-    ToolRunner, output_with_timeout, tool_result,
+    ToolRunner, tool_result,
 };
 use serde_json::{Map, Value, json};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::OsString;
 use std::hint::black_box;
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};

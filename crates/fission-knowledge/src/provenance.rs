@@ -137,6 +137,11 @@ impl KnowledgeRecord {
 /// changing analysis decisions.
 pub const KNOWLEDGE_PROVENANCE_ENV: &str = "FISSION_KNOWLEDGE_PROVENANCE";
 
+/// Opt-in switch for emitting legacy FunctionDB/TypeDB provenance records.
+/// Default off preserves the Phase 1-C rule that legacy-only runs keep the
+/// pre-provenance JSON shape.
+pub const LEGACY_KNOWLEDGE_PROVENANCE_ENV: &str = "FISSION_KNOWLEDGE_PROVENANCE_LEGACY";
+
 #[must_use]
 pub fn knowledge_provenance_enabled() -> bool {
     match std::env::var(KNOWLEDGE_PROVENANCE_ENV) {
@@ -145,5 +150,19 @@ pub fn knowledge_provenance_enabled() -> bool {
             "0" | "false" | "off" | "no"
         ),
         Err(_) => true,
+    }
+}
+
+#[must_use]
+pub fn legacy_knowledge_provenance_enabled() -> bool {
+    if !knowledge_provenance_enabled() {
+        return false;
+    }
+    match std::env::var(LEGACY_KNOWLEDGE_PROVENANCE_ENV) {
+        Ok(value) => !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "" | "0" | "false" | "off" | "no"
+        ),
+        Err(_) => false,
     }
 }

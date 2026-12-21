@@ -17,18 +17,20 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use fission_decompiler::is_aggregate_type_name;
+use fission_decompiler::{is_aggregate_type_name, visit_c_identifiers};
 
 /// The C types the renders name but C does not define.
 ///
 /// These spellings come from Ghidra's type model and are what the printer
-/// emits for a value of known width and unknown meaning. A unit that uses
-/// them has to define them, and nothing else in the pipeline does. `bool` is
-/// the exception that C does define, from C23 on, as a keyword a typedef may
-/// not redeclare.
+/// emits for a value of known width and unknown meaning. Every name in
+/// [`fission_decompiler::OUTPUT_TYPE_DECLARATIONS`] is covered here by the exact line a single
+/// function's render declares it with, so the unit can drop those per-function
+/// copies (`is_prelude_line`) and keep this one prelude. `byte` is the
+/// exception: it is not in the table, as the printer never spells it on its own.
 const PRELUDE: &str = "\
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 
 typedef unsigned char undefined;
 typedef unsigned char undefined1;
@@ -41,10 +43,14 @@ typedef unsigned short ushort;
 typedef unsigned int uint;
 typedef unsigned long ulong;
 typedef __int128 int128;
-#if !defined(__STDC_VERSION__) || __STDC_VERSION__ <= 201710L
-typedef _Bool bool;
-#endif
 ";
+
+/// Whether `decl` is a line [`PRELUDE`] already has: a function's own
+/// declaration of a type the unit declares once at the top (#2765).
+fn is_prelude_line(decl: &str) -> bool {
+    let code = declaration_code(decl).trim();
+    PRELUDE.lines().any(|line| line == code)
+}
 
 /// One function's render, split where its declarations end and its body begins.
 ///
@@ -119,6 +125,9 @@ pub(crate) fn assemble(renders: &[String]) -> ProjectAssembly {
             .and_then(declared_function_name)
             .map(str::to_owned);
         for decl in render.declarations.iter().map(String::as_str) {
+            if is_prelude_line(decl) {
+                continue;
+            }
             if let Some(name) = extern_function_name(decl) {
                 // The unit defines it; a prototype below says so exactly.
                 if defined.contains(name) {
@@ -378,65 +387,6 @@ fn replace_c_identifiers(source: &str, replacements: &HashMap<String, String>) -
 
     out.push_str(&source[copied_through..]);
     out
-}
-
-fn visit_c_identifiers(source: &str, mut visit: impl FnMut(usize, usize, &str)) {
-    let bytes = source.as_bytes();
-    let mut cursor = 0;
-    while cursor < bytes.len() {
-        if bytes[cursor] == b'/' && bytes.get(cursor + 1) == Some(&b'/') {
-            cursor += 2;
-            while cursor < bytes.len() && bytes[cursor] != b'\n' {
-                cursor += 1;
-            }
-            continue;
-        }
-        if bytes[cursor] == b'/' && bytes.get(cursor + 1) == Some(&b'*') {
-            cursor += 2;
-            while cursor + 1 < bytes.len() && !(bytes[cursor] == b'*' && bytes[cursor + 1] == b'/')
-            {
-                cursor += 1;
-            }
-            cursor = (cursor + 2).min(bytes.len());
-            continue;
-        }
-        if matches!(bytes[cursor], b'\'' | b'"') {
-            let quote = bytes[cursor];
-            cursor += 1;
-            while cursor < bytes.len() {
-                if bytes[cursor] == b'\\' {
-                    cursor = (cursor + 2).min(bytes.len());
-                } else if bytes[cursor] == quote {
-                    cursor += 1;
-                    break;
-                } else {
-                    cursor += 1;
-                }
-            }
-            continue;
-        }
-        if !is_c_identifier_start(bytes[cursor]) {
-            cursor += 1;
-            continue;
-        }
-
-        let start = cursor;
-        cursor += 1;
-        while cursor < bytes.len() && is_c_identifier_continue(bytes[cursor]) {
-            cursor += 1;
-        }
-        if is_standalone_c_identifier(bytes, start, cursor) {
-            visit(start, cursor, &source[start..cursor]);
-        }
-    }
-}
-
-fn is_standalone_c_identifier(bytes: &[u8], start: usize, end: usize) -> bool {
-    let left_is_identifier =
-        start > 0 && (is_c_identifier_continue(bytes[start - 1]) || bytes[start - 1] >= 0x80);
-    let right_is_identifier =
-        end < bytes.len() && (is_c_identifier_continue(bytes[end]) || bytes[end] >= 0x80);
-    !left_is_identifier && !right_is_identifier
 }
 
 fn is_c_identifier_start(byte: u8) -> bool {
@@ -1030,6 +980,7 @@ fn identifier_before(text: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fission_decompiler::OUTPUT_TYPE_DECLARATIONS;
 
     /// A Go symbol carries `·`, which is two bytes.
     ///
@@ -1051,6 +1002,47 @@ mod tests {
             unit.code
         );
         assert!(unit.code.contains("void main·main(void);"), "{}", unit.code);
+    }
+
+    /// Every line a single render declares a type with is a prelude line, so
+    /// dropping the per-function copies (`is_prelude_line`) loses nothing.
+    #[test]
+    fn prelude_has_every_line_a_render_declares_a_type_with() {
+        for &(name, declaration) in OUTPUT_TYPE_DECLARATIONS {
+            let line = fission_decompiler::output_type_declaration_line(name, declaration);
+            assert!(
+                PRELUDE.lines().any(|prelude| prelude == line),
+                "{name}: `{line}` is not in the prelude"
+            );
+        }
+    }
+
+    #[test]
+    fn unit_declares_each_prelude_type_once_however_many_renders_declare_it() {
+        let unit = assemble(&[
+            "#include <stdint.h>\ntypedef unsigned int uint;\n\nuint first(uint8_t *p)\n{\n    return *p;\n}\n"
+                .to_string(),
+            "#include <stdbool.h>\ntypedef unsigned int uint;\n\nbool second(uint a)\n{\n    return a == 0;\n}\n"
+                .to_string(),
+        ]);
+        for line in [
+            "typedef unsigned int uint;",
+            "#include <stdint.h>",
+            "#include <stdbool.h>",
+        ] {
+            assert_eq!(
+                unit.code.lines().filter(|l| *l == line).count(),
+                1,
+                "`{line}`:\n{}",
+                unit.code
+            );
+        }
+        assert!(
+            unit.code.contains("uint first(uint8_t *p)"),
+            "{}",
+            unit.code
+        );
+        assert!(unit.code.contains("bool second(uint a)"), "{}", unit.code);
     }
 
     #[test]

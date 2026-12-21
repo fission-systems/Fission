@@ -59,22 +59,42 @@ impl<'a> PreviewBuilder<'a> {
             let Some((_, def)) = self.lookup_def_site(&saved_origin) else {
                 break;
             };
-            if !matches!(
-                def.opcode,
-                PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
-            ) || def.inputs.is_empty()
-            {
-                break;
+            match def.opcode {
+                PcodeOpcode::Copy
+                | PcodeOpcode::Cast
+                | PcodeOpcode::IntZExt
+                | PcodeOpcode::IntSExt
+                    if !def.inputs.is_empty() =>
+                {
+                    saved_origin = def.inputs[0].clone();
+                }
+                // Encoded link-register save (`LR ^ FRAMEKEY`): peel the XOR
+                // back to the architectural register it protects.
+                PcodeOpcode::IntXor => {
+                    let Some(chosen) = def.inputs.iter().find(|input| {
+                        register_namer.is_return_target_register(input)
+                            || register_namer.is_frame_pointer_varnode(input)
+                            || register_namer.is_stack_pointer_varnode(input)
+                    }) else {
+                        break;
+                    };
+                    saved_origin = chosen.clone();
+                }
+                _ => break,
             }
-            saved_origin = def.inputs[0].clone();
         }
-        let preserved = saved_name.is_some_and(|saved_name| {
-            self.options.cspec_unaffected_offsets.iter().any(|offset| {
-                register_namer
-                    .hw_name_at(*offset, saved_origin.size)
-                    .is_some_and(|name| name.eq_ignore_ascii_case(&saved_name))
-            })
-        });
+        // Frame-prologue save of the link register or frame pointer (Hexagon
+        // `allocframe`, ARM `stmfd sp!, {.., lr}`): `unaffected` does not list
+        // the link register (calls clobber it), but it is equally ABI
+        // bookkeeping and not a source-visible store.
+        let preserved = register_namer.is_return_target_register(&saved_origin)
+            || saved_name.is_some_and(|saved_name| {
+                self.options.cspec_unaffected_offsets.iter().any(|offset| {
+                    register_namer
+                        .hw_name_at(*offset, saved_origin.size)
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&saved_name))
+                })
+            });
 
         // `asm_mnemonic` contains p-code opcode labels in the Rust-SLEIGH
         // pipeline, not disassembly.  Prove a push from its semantic shape:
@@ -83,14 +103,30 @@ impl<'a> PreviewBuilder<'a> {
         let pcode_proves_push = preserved
             && self.pcode.blocks.first().is_some_and(|entry| {
                 entry.ops.iter().any(|candidate| {
-                    candidate.address == op.address
-                        && candidate.opcode == PcodeOpcode::IntSub
-                        && candidate.inputs.len() == 2
-                        && candidate.output.as_ref().is_some_and(|output| {
-                            self.output_is_stack_pointer_register(output)
-                                && self.output_is_stack_pointer_register(&candidate.inputs[0])
-                        })
-                        && const_offset(&candidate.inputs[1]) == Some(i64::from(saved.size))
+                    if candidate.address != op.address
+                        || !matches!(candidate.opcode, PcodeOpcode::IntSub | PcodeOpcode::PtrSub)
+                        || candidate.inputs.len() < 2
+                    {
+                        return false;
+                    }
+                    let writes_stack_pointer = candidate
+                        .output
+                        .as_ref()
+                        .is_some_and(|output| self.output_is_stack_pointer_register(output));
+                    if !writes_stack_pointer {
+                        return false;
+                    }
+                    // Direct `push`: the stack pointer is decremented by the
+                    // saved value's width. Multi-register prologue saves
+                    // (Hexagon `memd` beside `allocframe`, ARM `stmfd`) adjust
+                    // SP through a temporary in the same instruction, so the
+                    // exact-width check cannot be the only proof.
+                    let direct_push = self.output_is_stack_pointer_register(&candidate.inputs[0])
+                        && const_offset(&candidate.inputs[1]) == Some(i64::from(saved.size));
+                    direct_push
+                        || self
+                            .resolve_stack_address(&op.inputs[1])
+                            .is_some_and(|(base, _)| base == StackBase::Rsp)
                 })
             });
         if pcode_proves_push {
@@ -1120,6 +1156,16 @@ impl<'a> PreviewBuilder<'a> {
                 PreHirStmt::Block(pieces.into())
             }));
         }
+        // Restoring a callee-saved register from its frame slot on the way out
+        // is ABI bookkeeping, not source state: the matching prologue save is
+        // suppressed as a callee-saved push store, so materializing the
+        // epilogue load only reads a slot this tree never wrote. The guard
+        // matters on predicated epilogues (Hexagon `memd.if` before
+        // `dealloc_return`), where the restore sits in a same-block forward
+        // cmov body instead of a terminal block.
+        if self.output_is_callee_saved_stack_restore(block, op_idx, op, output) {
+            return Ok(None);
+        }
         // A write to memory is observable whether or not this function reads
         // it back, so it is decided before every suppression rule below --
         // all of which reason about a value's consumers.
@@ -1153,6 +1199,21 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Ok(None);
         }
+        // A merged read lowered before this definition already printed the
+        // name it ships under (`merged_read_name_claim`): that read is a
+        // consumer no rule below can see.
+        let merged_read_claim = self
+            .merged_read_name_claims
+            .get(&MaterializedVarnodeKey::new(output, op))
+            .cloned();
+        // A guarded write takes the name of the value it replaces
+        // (`guarded_write_carried_name`); if that value has no name yet, its
+        // writes claim the one chosen below.
+        let (guarded_carried_name, guarded_unnamed_carriers) =
+            match self.guarded_write_carried_name(self.lowering_block_index(block), op_idx) {
+                Ok(named) => (Some(named), Vec::new()),
+                Err(unnamed) => (None, unnamed),
+            };
         let call_argument_snapshot_required = self
             .output_use_sites_in_block(block, op_idx, output)
             .into_iter()
@@ -1186,10 +1247,14 @@ impl<'a> PreviewBuilder<'a> {
         if self.flag_def_is_stack_pointer_only(op, output) {
             return Ok(None);
         }
-        if !snapshot_required && self.output_used_only_by_single_store(block, op_idx, output) {
+        if !snapshot_required
+            && merged_read_claim.is_none()
+            && self.output_used_only_by_single_store(block, op_idx, output)
+        {
             return Ok(None);
         }
         if !snapshot_required
+            && merged_read_claim.is_none()
             && Self::is_predicate_passthrough_to_terminator(op)
             && self.output_used_only_by_block_terminator(block, op_idx, terminator_index, output)
         {
@@ -1202,6 +1267,7 @@ impl<'a> PreviewBuilder<'a> {
             })
             .or_else(|| self.loop_head_phi_latch_binding_name(block, op_idx, output));
         if loop_carried_lhs_name.is_none()
+            && merged_read_claim.is_none()
             && !snapshot_required
             && self.output_used_only_by_passthrough_chain(block, op_idx, output)
         {
@@ -1301,6 +1367,7 @@ impl<'a> PreviewBuilder<'a> {
             && !block_idx_for_rhs
                 .is_some_and(|block_idx| self.output_exceeds_implied_ref_limit(block_idx, op_idx))
             && loop_carried_lhs_name.is_none()
+            && merged_read_claim.is_none()
             && merge_lhs_name.is_none()
             && call_result_merge_lhs_name.is_none()
             && !self.output_is_read_by_phi(block_idx_for_rhs, op_idx)
@@ -1376,7 +1443,10 @@ impl<'a> PreviewBuilder<'a> {
                     &rhs,
                     suppression_enabled,
                 );
-                if merge_lhs_name.is_none() && direct_successor_merge_lhs_name.is_none() {
+                if merge_lhs_name.is_none()
+                    && direct_successor_merge_lhs_name.is_none()
+                    && merged_read_claim.is_none()
+                {
                     // A provably consumer-free pure temporary op is dead even
                     // when builder-side suppression is disabled (normalize DCE
                     // deletes it); do not let its speculative read lock an ABI
@@ -1473,6 +1543,15 @@ impl<'a> PreviewBuilder<'a> {
                 &name,
                 preserve_materialization,
             );
+            name
+        } else if let Some(name) = merged_read_claim.filter(|n| name_claim_is_safe(self, n)) {
+            self.bind_materialized_output_to_existing_name(op, output, &name, true);
+            name
+        } else if let Some((name, widen_to)) =
+            guarded_carried_name.filter(|(n, _)| name_claim_is_safe(self, n))
+        {
+            guarded_join_widen_to = widen_to;
+            self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name
         } else if let Some(name) = loop_carried_lhs_name.filter(|n| name_claim_is_safe(self, n)) {
             self.seed_loop_carried_binding_initializer_from_edge_zero(block, output, &name);
@@ -1684,6 +1763,9 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
         }
+        for &(site, carrier) in &guarded_unnamed_carriers {
+            self.merged_read_name_claim(site, carrier, &lhs_name);
+        }
         let merge_copy = self.call_argument_merge_copy(
             self.lowering_block_index(block),
             op_idx,
@@ -1714,13 +1796,275 @@ impl<'a> PreviewBuilder<'a> {
         };
         let assign = PreHirStmt::Assign {
             origin: Default::default(),
-            lhs: PreHirLValue::Var(lhs_name),
+            lhs: PreHirLValue::Var(lhs_name.clone()),
             rhs,
         };
-        Ok(Some(match merge_copy {
-            Some(copy) => PreHirStmt::Block(vec![assign, copy].into()),
-            None => assign,
+        let lane_assigns = self.wide_register_lane_assignments(output, &lhs_name);
+        let mut stmts = vec![assign];
+        if let Some(copy) = merge_copy {
+            stmts.push(copy);
+        }
+        stmts.extend(lane_assigns);
+        Ok(Some(if stmts.len() == 1 {
+            stmts.pop().expect("one statement")
+        } else {
+            PreHirStmt::Block(stmts.into())
         }))
+    }
+
+    /// Whether a wider register seed spans another independently accessed
+    /// lane (for example a 64-bit pair `R17R16` while both `R16` and `R17`
+    /// are used as separate 32-bit registers). Such a seed is not a single
+    /// scalar value for one narrow lane: the lanes must keep their own
+    /// bindings instead of sharing the wide carrier.
+    pub(super) fn wider_output_has_independent_lane_access(
+        &self,
+        wide: &Varnode,
+        lane: &Varnode,
+    ) -> bool {
+        if wide.size <= lane.size || lane.size == 0 || wide.size % lane.size != 0 {
+            return false;
+        }
+        if wide.space_id != lane.space_id
+            || lane.offset < wide.offset
+            || lane.offset + u64::from(lane.size) > wide.offset + u64::from(wide.size)
+        {
+            return false;
+        }
+        self.pcode
+            .blocks
+            .iter()
+            .flat_map(|block| block.ops.iter())
+            .any(|op| {
+                op.inputs.iter().chain(op.output.iter()).any(|vn| {
+                    !vn.is_constant
+                        && vn.space_id == wide.space_id
+                        && vn.size == lane.size
+                        && vn.offset >= wide.offset
+                        && vn.offset + u64::from(vn.size) <= wide.offset + u64::from(wide.size)
+                        && vn.offset != lane.offset
+                })
+            })
+    }
+
+    /// Whether the function's entry block saves this same wide preserved
+    /// register pair to the stack (the matching prologue spill).
+    fn entry_has_callee_saved_prologue_spill(&self, output: &Varnode) -> bool {
+        let Some(entry) = self.pcode.blocks.first() else {
+            return false;
+        };
+        let Some(output_name) = self.register_namer().hw_name(output) else {
+            return false;
+        };
+        entry.ops.iter().any(|op| {
+            if op.opcode != PcodeOpcode::Store || op.inputs.len() < 3 {
+                return false;
+            }
+            let mut current = op.inputs[2].clone();
+            for _ in 0..4 {
+                if let Some(name) = self.register_namer().hw_name(&current) {
+                    return name.eq_ignore_ascii_case(&output_name);
+                }
+                let Some((_, def)) = self.lookup_def_site(&current) else {
+                    return false;
+                };
+                match def.opcode {
+                    PcodeOpcode::Copy
+                    | PcodeOpcode::Cast
+                    | PcodeOpcode::IntZExt
+                    | PcodeOpcode::IntSExt
+                        if !def.inputs.is_empty() =>
+                    {
+                        current = def.inputs[0].clone();
+                    }
+                    _ => return false,
+                }
+            }
+            false
+        })
+    }
+
+    /// Whether `op` writes a callee-saved register by reloading it from a
+    /// stack slot in an epilogue position (`block` ends in a return or the
+    /// write is a guarded cmov-body restore before the return).
+    fn output_is_callee_saved_stack_restore(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        op: &PcodeOp,
+        output: &Varnode,
+    ) -> bool {
+        if !is_register_varnode(output)
+            || output.size <= self.options.pointer_size
+            || !matches!(
+                op.opcode,
+                PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
+            )
+            || !self.is_callee_saved_register_varnode(output)
+            || op.inputs.is_empty()
+            || !self.entry_has_callee_saved_prologue_spill(output)
+        {
+            return false;
+        }
+        let epilogue_position = self.op_is_inside_same_block_forward_cmov_body(block, op_idx)
+            || self.block_terminator_index(block).is_some_and(|term_idx| {
+                block
+                    .ops
+                    .get(term_idx)
+                    .is_some_and(|candidate| candidate.opcode == PcodeOpcode::Return)
+            });
+        if !epilogue_position {
+            return false;
+        }
+        let mut current = op.inputs[0].clone();
+        for _ in 0..4 {
+            if current.is_constant || is_register_varnode(&current) {
+                return false;
+            }
+            let site = LoweringSite {
+                block_idx: self.lowering_block_index(block),
+                op_idx,
+            };
+            let Some((_, def)) = self.lookup_def_site_at(&current, Some(site)) else {
+                return false;
+            };
+            match def.opcode {
+                PcodeOpcode::Copy
+                | PcodeOpcode::Cast
+                | PcodeOpcode::IntZExt
+                | PcodeOpcode::IntSExt => {
+                    let Some(input) = def.inputs.first() else {
+                        return false;
+                    };
+                    current = input.clone();
+                }
+                PcodeOpcode::Load => {
+                    return def
+                        .inputs
+                        .get(1)
+                        .and_then(|ptr| self.resolve_stack_address(ptr))
+                        .is_some();
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// Hardware name for an exact `(offset, size)` register variant only.
+    /// [`Self::sla_hw_name`] falls back to a larger covering register when
+    /// the requested sub-register does not exist (for example the high half
+    /// of a big-endian AArch64 `x8`, where no 4-byte register sits at the
+    /// parent's offset). Synthesizing a lane assignment from that fallback
+    /// would emit `x8 = x8 >> 32` and clobber the parent binding itself.
+    fn exact_register_name(&self, offset: u64, size: u32) -> Option<String> {
+        let namer = self.register_namer();
+        if let Some(map) = namer.sla_map.as_ref()
+            && let Some(name) = map.get(&(offset, size))
+        {
+            return Some(name.clone());
+        }
+        namer
+            .model
+            .as_ref()
+            .and_then(|model| model.exact_name_for(offset, size))
+            .map(str::to_string)
+    }
+
+    /// Keep the disjoint half-register bindings of a wide register pair in
+    /// sync with a materialized wide assignment, when the function also
+    /// accesses those halves as narrower registers.
+    ///
+    /// A pair register such as `R17R16` overlaps two architectural 32-bit
+    /// registers `R16`/`R17`; code can read or update the halves independently
+    /// (a loop-carried `n -= 2; acc += r`). The wide assignment alone leaves
+    /// those lane bindings uninitialized or stale. When both half registers
+    /// exist in the SLA map and are accessed in this function, project the
+    /// assigned wide value onto them; otherwise leave the wide assignment
+    /// unchanged.
+    fn wide_register_lane_assignments(
+        &mut self,
+        output: &Varnode,
+        wide_name: &str,
+    ) -> Vec<PreHirStmt> {
+        if output.is_constant || !is_register_space_id(output.space_id) || output.size < 2 {
+            return Vec::new();
+        }
+        let half_size = output.size / 2;
+        let low_offset = if self.options.is_big_endian {
+            output.offset + u64::from(half_size)
+        } else {
+            output.offset
+        };
+        let high_offset = if self.options.is_big_endian {
+            output.offset
+        } else {
+            output.offset + u64::from(half_size)
+        };
+        let Some(low_name) = self.exact_register_name(low_offset, half_size) else {
+            return Vec::new();
+        };
+        let Some(high_name) = self.exact_register_name(high_offset, half_size) else {
+            return Vec::new();
+        };
+        if low_name.eq_ignore_ascii_case(&high_name) || low_name.eq_ignore_ascii_case(wide_name) {
+            return Vec::new();
+        }
+        let accessed = |offset: u64| {
+            self.pcode
+                .blocks
+                .iter()
+                .flat_map(|block| block.ops.iter())
+                .any(|op| {
+                    op.inputs.iter().chain(op.output.iter()).any(|vn| {
+                        !vn.is_constant
+                            && vn.space_id == output.space_id
+                            && vn.offset == offset
+                            && vn.size == half_size
+                    })
+                })
+        };
+        if !accessed(low_offset) && !accessed(high_offset) {
+            return Vec::new();
+        }
+        let half_bits = half_size.saturating_mul(8);
+        let half_ty = NirType::Int {
+            bits: half_bits,
+            signed: false,
+        };
+        let wide_ty = NirType::Int {
+            bits: output.size.saturating_mul(8),
+            signed: false,
+        };
+        let wide_var = PreHirExpr::Var(wide_name.to_string());
+        let low_expr = PreHirExpr::Cast {
+            ty: half_ty.clone(),
+            expr: Box::new(wide_var.clone()),
+        };
+        let high_shift = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shr,
+            lhs: Box::new(wide_var),
+            rhs: Box::new(PreHirExpr::Const(i64::from(half_bits), wide_ty.clone())),
+            ty: wide_ty,
+        };
+        let high_expr = PreHirExpr::Cast {
+            ty: half_ty,
+            expr: Box::new(high_shift),
+        };
+        let low_name = self.ensure_live_register_binding(&low_name, half_size);
+        let high_name = self.ensure_live_register_binding(&high_name, half_size);
+        vec![
+            PreHirStmt::Assign {
+                origin: Default::default(),
+                lhs: PreHirLValue::Var(low_name),
+                rhs: low_expr,
+            },
+            PreHirStmt::Assign {
+                origin: Default::default(),
+                lhs: PreHirLValue::Var(high_name),
+                rhs: high_expr,
+            },
+        ]
     }
 }
 

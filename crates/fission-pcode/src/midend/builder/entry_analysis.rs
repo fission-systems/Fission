@@ -542,12 +542,16 @@ pub(super) fn frame_pointer_holds_frame_with_namer(
     options: &MlilPreviewOptions,
     namer: &RegisterNamer,
 ) -> bool {
-    if !options.calling_convention.call_pushes_return_address() {
+    let loongarch = matches!(
+        options.calling_convention,
+        CallingConvention::LoongArch32 | CallingConvention::LoongArch64
+    );
+    if !options.calling_convention.call_pushes_return_address() && !loongarch {
         return true;
     }
     let named = |vn: &Varnode| register_name(namer, vn);
     let is_frame_pointer = |vn: &Varnode| {
-        named(vn).is_some_and(|name| matches!(name.as_str(), "rbp" | "ebp" | "bp" | "bpl"))
+        named(vn).is_some_and(|name| matches!(name.as_str(), "rbp" | "ebp" | "bp" | "bpl" | "fp"))
     };
     let is_bare_stack_pointer = |vn: &Varnode| is_stack_pointer(named(vn).as_deref());
     // A value the stack pointer gives the frame pointer: the pointer itself,
@@ -567,7 +571,38 @@ pub(super) fn frame_pointer_holds_frame_with_namer(
                     && op.inputs.get(1).is_some_and(|amount| amount.is_constant)
             }
             PcodeOpcode::Load => {
-                op.inputs.get(1).is_some_and(is_bare_stack_pointer)
+                let stack_derived_pointer = |ptr: &Varnode| {
+                    if is_bare_stack_pointer(ptr) {
+                        return loongarch;
+                    }
+                    if is_register_varnode(ptr) {
+                        return false;
+                    }
+                    (0..op_idx)
+                        .rev()
+                        .take_while(|&earlier| block.ops[earlier].address == op.address)
+                        .find(|&earlier| {
+                            block.ops[earlier].output.as_ref().is_some_and(|output| {
+                                output.space_id == ptr.space_id
+                                    && output.offset == ptr.offset
+                                    && output.size == ptr.size
+                            })
+                        })
+                        .is_some_and(|definition| {
+                            let def = &block.ops[definition];
+                            matches!(
+                                def.opcode,
+                                PcodeOpcode::IntAdd
+                                    | PcodeOpcode::IntSub
+                                    | PcodeOpcode::PtrAdd
+                                    | PcodeOpcode::PtrSub
+                            ) && def.inputs.first().is_some_and(is_bare_stack_pointer)
+                                && def.inputs.get(1).is_some_and(|amount| amount.is_constant)
+                        })
+                };
+                let pointer = op.inputs.get(1);
+                let loongarch_restore = loongarch && pointer.is_some_and(stack_derived_pointer);
+                let x86_pop = pointer.is_some_and(is_bare_stack_pointer)
                     && block.ops.iter().any(|other| {
                         other.address == op.address
                             && other.opcode == PcodeOpcode::IntAdd
@@ -577,7 +612,8 @@ pub(super) fn frame_pointer_holds_frame_with_namer(
                                 .inputs
                                 .get(1)
                                 .is_some_and(|amount| amount.is_constant && amount.constant_val > 0)
-                    })
+                    });
+                loongarch_restore || x86_pop
             }
             _ => false,
         }
@@ -1373,6 +1409,7 @@ pub(super) fn infer_block_stack_pointer_table_with_namer(
 /// Walks one block's stack-pointer moves; see
 /// [`infer_block_stack_pointer_table`].
 struct BlockStackWalker<'a> {
+    space_numbering: fission_pcode_ir::space::PcodeSpaceNumbering,
     namer: &'a RegisterNamer,
     options: &'a MlilPreviewOptions,
     type_context: Option<&'a PreviewTypeContext>,
@@ -1421,6 +1458,7 @@ impl<'a> BlockStackWalker<'a> {
         // ([`Self::walk`]).
         let frame_pointer_rewritten = !frame_pointer_holds_frame_with_namer(pcode, options, namer);
         Some(Self {
+            space_numbering: fission_pcode_ir::space::PcodeSpaceNumbering::detect(pcode),
             namer,
             options,
             type_context,
@@ -1483,7 +1521,7 @@ impl<'a> BlockStackWalker<'a> {
             .iter()
             .find(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd))?;
         // The delta counts the popped return address too.
-        callee_return_stack_delta(self.type_context, call)?
+        callee_return_stack_delta(self.type_context, call, self.space_numbering)?
             .checked_sub(i64::from(self.options.pointer_size))
             .filter(|&bytes| bytes >= 0)
     }
@@ -1760,74 +1798,170 @@ fn scan_prologue_from_pcode(
             Some("ebp") | Some("rbp") | Some("fp")
         )
     }
+    let _ = pointer_size;
 
     let mut frame_size = 0_i64;
     let mut frame_pointer = false;
     let mut started = false;
     let mut current: Option<u64> = None;
-    let mut this_instruction_sets_up = false;
+    let mut instruction_sets_up = false;
 
-    // One extra iteration with `None` flushes the final instruction.
-    let flush = |started: &mut bool, sets_up: bool, frame_size: &mut i64, pending: i64| -> bool {
+    // Absolute offsets (relative to entry SP) carried by stack-pointer-derived
+    // temporaries within the current instruction, and constants materialized
+    // through Copy/Cast/extension ops (e.g. Hexagon allocframe's `zext(8)`).
+    let mut stack_addresses: HashMap<VarnodeKey, i64> = HashMap::default();
+    let mut known_consts: HashMap<VarnodeKey, i64> = HashMap::default();
+    let mut sp_offset: i64 = 0;
+
+    let const_value = |vn: &Varnode, known: &HashMap<VarnodeKey, i64>| -> Option<i64> {
+        signed_const_displacement(vn).or_else(|| known.get(&VarnodeKey::from(vn)).copied())
+    };
+    let stack_address_of =
+        |vn: &Varnode, sp: i64, addresses: &HashMap<VarnodeKey, i64>| -> Option<i64> {
+            if is_stack_pointer(register_namer, vn) {
+                Some(sp)
+            } else if !is_register_varnode(vn) {
+                addresses.get(&VarnodeKey::from(vn)).copied()
+            } else {
+                None
+            }
+        };
+
+    let flush_instruction = |started: &mut bool,
+                             sets_up: bool,
+                             frame_size: &mut i64,
+                             frame_pointer: &mut bool,
+                             sp_offset: i64,
+                             frame_pointer_set: bool|
+     -> bool {
+        if frame_pointer_set {
+            *frame_pointer = true;
+        }
         if sets_up {
             *started = true;
-            *frame_size += pending;
+            *frame_size = sp_offset.checked_neg().unwrap_or(*frame_size);
             false
         } else {
             *started
         }
     };
 
-    let mut pending_delta = 0_i64;
     for op in ops {
         if current != Some(op.address) {
             if current.is_some()
-                && flush(
+                && flush_instruction(
                     &mut started,
-                    this_instruction_sets_up,
+                    instruction_sets_up,
                     &mut frame_size,
-                    pending_delta,
+                    &mut frame_pointer,
+                    sp_offset,
+                    false,
                 )
             {
                 return (frame_size, frame_pointer);
             }
             current = Some(op.address);
-            this_instruction_sets_up = false;
-            pending_delta = 0;
+            instruction_sets_up = false;
+            stack_addresses.clear();
+            known_consts.clear();
         }
 
-        // `push reg` and `sub rsp, N` are the same p-code shape: the stack
-        // pointer decremented by a constant.
-        if matches!(op.opcode, PcodeOpcode::IntSub)
-            && op.inputs.len() == 2
-            && let Some(output) = op.output.as_ref()
-            && is_stack_pointer(register_namer, output)
-            && is_stack_pointer(register_namer, &op.inputs[0])
-            && let Some(delta) = signed_const_displacement(&op.inputs[1]).filter(|delta| *delta > 0)
-        {
-            this_instruction_sets_up = true;
-            pending_delta += delta;
-        }
+        let mut instruction_frame_pointer = false;
+        if let Some(output) = op.output.as_ref() {
+            // Constant materialization through projections of a constant.
+            match (op.opcode, op.inputs.as_slice()) {
+                (
+                    PcodeOpcode::Copy
+                    | PcodeOpcode::Cast
+                    | PcodeOpcode::IntZExt
+                    | PcodeOpcode::IntSExt,
+                    [input],
+                ) => {
+                    let value = if op.opcode == PcodeOpcode::IntZExt {
+                        input.is_constant.then(|| {
+                            let bits = u32::from(input.size).saturating_mul(8);
+                            let raw = input.constant_val as u64;
+                            if bits > 0 && bits < 64 {
+                                (raw & ((1u64 << bits) - 1)) as i64
+                            } else {
+                                raw as i64
+                            }
+                        })
+                    } else {
+                        const_value(input, &known_consts)
+                    };
+                    if let Some(value) = value {
+                        known_consts.insert(VarnodeKey::from(output), value);
+                    } else {
+                        known_consts.remove(&VarnodeKey::from(output));
+                    }
+                }
+                _ => {
+                    known_consts.remove(&VarnodeKey::from(output));
+                }
+            }
 
-        // `mov rbp, rsp`.
-        if matches!(op.opcode, PcodeOpcode::Copy)
-            && let (Some(output), Some(input)) = (op.output.as_ref(), op.inputs.first())
-            && is_frame_pointer(register_namer, output)
-            && is_stack_pointer(register_namer, input)
-        {
-            this_instruction_sets_up = true;
+            let computed_address = match (op.opcode, op.inputs.as_slice()) {
+                (PcodeOpcode::Copy, [input]) => {
+                    stack_address_of(input, sp_offset, &stack_addresses)
+                }
+                (PcodeOpcode::PtrAdd, [base, amount]) => {
+                    stack_address_of(base, sp_offset, &stack_addresses)
+                        .zip(const_value(amount, &known_consts))
+                        .and_then(|(address, amount)| address.checked_add(amount))
+                }
+                (PcodeOpcode::IntAdd, [left, right]) => {
+                    stack_address_of(left, sp_offset, &stack_addresses)
+                        .zip(const_value(right, &known_consts))
+                        .or_else(|| {
+                            stack_address_of(right, sp_offset, &stack_addresses)
+                                .zip(const_value(left, &known_consts))
+                        })
+                        .and_then(|(address, amount)| address.checked_add(amount))
+                }
+                (PcodeOpcode::IntSub, [base, amount]) => {
+                    stack_address_of(base, sp_offset, &stack_addresses)
+                        .zip(const_value(amount, &known_consts))
+                        .filter(|(_, amount)| *amount > 0)
+                        .and_then(|(address, amount)| address.checked_sub(amount))
+                }
+                _ => None,
+            };
+
+            if is_stack_pointer(register_namer, output) {
+                if let Some(address) = computed_address {
+                    if address != sp_offset {
+                        instruction_sets_up = true;
+                    }
+                    sp_offset = address;
+                }
+            } else if is_frame_pointer(register_namer, output) {
+                if computed_address.is_some() {
+                    instruction_frame_pointer = true;
+                    instruction_sets_up = true;
+                } else if !is_register_varnode(output) {
+                    // unreachable: frame pointers are registers
+                }
+            } else if !is_register_varnode(output)
+                && let Some(address) = computed_address
+            {
+                stack_addresses.insert(VarnodeKey::from(output), address);
+            }
+        }
+        if instruction_frame_pointer {
             frame_pointer = true;
         }
     }
     if current.is_some() {
-        flush(
+        flush_instruction(
             &mut started,
-            this_instruction_sets_up,
+            instruction_sets_up,
             &mut frame_size,
-            pending_delta,
+            &mut frame_pointer,
+            sp_offset,
+            false,
         );
     }
-    let _ = pointer_size;
     (frame_size, frame_pointer)
 }
 
@@ -3701,5 +3835,38 @@ mod tests {
             other.calling_convention = CallingConvention::AArch64;
             assert!(frame_pointer_holds_frame(&func, &other), "{shape}");
         }
+    }
+
+    #[test]
+    fn loongarch_fp_overwritten_from_a_register_is_not_a_frame_base() {
+        let mut options = MlilPreviewOptions {
+            pe_x64_only: false,
+            is_64bit: false,
+            is_big_endian: false,
+            pointer_size: 4,
+            format: "ELF32".to_string(),
+            calling_convention: CallingConvention::LoongArch32,
+            ..Default::default()
+        };
+        apply_preview_cspec(&mut options);
+        let fp = reg(0x158, 4);
+        let a0 = reg(0x110, 4);
+        let sp = reg(0x10c, 4);
+        let func = function(
+            vec![vec![op(0, PcodeOpcode::Copy, Some(fp.clone()), vec![a0])]],
+            &[vec![]],
+        );
+        assert!(
+            !frame_pointer_holds_frame(&func, &options),
+            "LoongArch fp overwritten with a non-stack value must not be a frame base"
+        );
+        let frame_func = function(
+            vec![vec![
+                op(0, PcodeOpcode::Copy, Some(fp.clone()), vec![sp.clone()]),
+                op(1, PcodeOpcode::Load, Some(fp.clone()), vec![imm(3, 4), sp]),
+            ]],
+            &[vec![]],
+        );
+        assert!(frame_pointer_holds_frame(&frame_func, &options));
     }
 }
