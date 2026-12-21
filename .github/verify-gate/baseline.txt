@@ -79,6 +79,5 @@ crates/fission-dir/fixtures/multi_arch_calls_ppc64le_o2.elf 0x1010430 ground_tru
 crates/fission-dir/fixtures/multi_arch_calls_s390x_o2.elf 0x1001300 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
 crates/fission-dir/fixtures/multi_arch_calls_s390x_o2.elf 0x10013d0 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
 crates/fission-dir/fixtures/multi_arch_calls_s390x_o2.elf 0x10014a0 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
-crates/fission-dir/fixtures/multi_arch_calls_sparc64_o2.elf 0x11002d0 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
 crates/fission-dir/fixtures/multi_arch_calls_x86_64_o2.elf 0x1001340 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
 crates/fission-dir/fixtures/multi_arch_core_x86_64_o2.elf 0x1001340 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
