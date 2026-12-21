@@ -189,7 +189,11 @@ pub(super) fn infer_entry_stack_layout_with_namer(
             known_consts.remove(&VarnodeKey::from(output));
         }
 
-        if matches!(op.opcode, PcodeOpcode::IntSub)
+        // `sp = sp - k` (x86 `push`/`sub`) and `sp = sp + k` (AArch64's
+        // pre-indexed `stp ..., [sp, #-k]!`, MIPS `addiu sp, sp, -k`) move
+        // the stack pointer alike. Counting only the subtraction put GCC's
+        // AArch64 `mov x29, sp` at entry instead of `k` below it.
+        if matches!(op.opcode, PcodeOpcode::IntSub | PcodeOpcode::IntAdd)
             && let Some(output) = op.output.as_ref()
             && op.inputs.len() == 2
         {
@@ -202,7 +206,11 @@ pub(super) fn infer_entry_stack_layout_with_namer(
                         })
                 });
                 if let Some(delta) = delta {
-                    rsp_delta -= delta;
+                    if op.opcode == PcodeOpcode::IntSub {
+                        rsp_delta -= delta;
+                    } else {
+                        rsp_delta += delta;
+                    }
                 }
             }
         }
@@ -3929,6 +3937,64 @@ mod tests {
         // The bias is the frame pointer's place below entry plus one word,
         // the same measure `push ebp; mov ebp, esp` gives 0 for.
         assert_eq!(bias, -8 + 4);
+    }
+
+    #[test]
+    fn aarch64_pre_indexed_stp_then_mov_sets_the_frame_pointer_below_entry() {
+        // GCC's `stp x29, x30, [sp, #-32]!; mov x29, sp`: the write-back
+        // lifts as `sp = sp + -32` (an add, not x86's `sub`), and the move as
+        // a plain copy. The frame pointer sits 32 bytes below entry.
+        let mut options = MlilPreviewOptions {
+            pe_x64_only: false,
+            is_64bit: true,
+            pointer_size: 8,
+            format: "ELF64".to_string(),
+            calling_convention: CallingConvention::AArch64,
+            ..Default::default()
+        };
+        apply_preview_cspec(&mut options);
+        let sp = reg(0x08, 8);
+        let x29 = reg(0x40e8, 8);
+        let x30 = reg(0x40f0, 8);
+        let x0 = reg(0x4000, 8);
+        let slot = tmp(0xf000, 8);
+        let mut ops = at(
+            0x1000,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::IntAdd,
+                    Some(sp.clone()),
+                    vec![sp.clone(), imm(-32, 8)],
+                ),
+                op(
+                    1,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![imm(3, 8), sp.clone(), x29.clone()],
+                ),
+                op(
+                    2,
+                    PcodeOpcode::IntAdd,
+                    Some(slot.clone()),
+                    vec![sp.clone(), imm(8, 8)],
+                ),
+                op(3, PcodeOpcode::Store, None, vec![imm(3, 8), slot, x30]),
+            ],
+        );
+        ops.extend(at(
+            0x1004,
+            vec![op(4, PcodeOpcode::Copy, Some(x29), vec![sp])],
+        ));
+        ops.extend(at(
+            0x1008,
+            vec![op(5, PcodeOpcode::Copy, Some(x0), vec![imm(7, 8)])],
+        ));
+        let (frame_size, established, bias, _) =
+            infer_entry_stack_layout(&pcode(ops), &options, None, false);
+        assert_eq!(frame_size, 32);
+        assert!(established, "`mov x29, sp` sets the frame pointer");
+        assert_eq!(bias, -32 + 8, "the frame pointer is 32 bytes below entry");
     }
 
     #[test]
