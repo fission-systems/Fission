@@ -9,10 +9,10 @@ use super::layer::LayeredPseudocode;
 use super::layer::{PrintProfile, RecoveredLineMapping};
 use super::printer::has_unknown_arity_declaration;
 use super::printer::{
-    AggregateShapeKey, AggregateVariantScope, AggregateVariantTable, aggregate_shape_key,
-    aggregate_type_name, aggregate_variant_of, aggregate_variant_type_name, call_argument_type,
-    is_aggregate_type_name, print_inferred_extern, print_unknown_arity_extern,
-    surface_type_definition_source, type_byte_size,
+    AggregateShapeKey, AggregateVariantScope, AggregateVariantTable, C_TYPE_KEYWORDS,
+    aggregate_shape_key, aggregate_type_name, aggregate_variant_of, aggregate_variant_type_name,
+    call_argument_type, is_aggregate_type_name, is_output_declared_type, print_inferred_extern,
+    print_unknown_arity_extern, surface_type_definition_source, type_byte_size,
 };
 use super::{
     HirExpr, HirFunction, HirLValue, HirStmt, MlilPreviewOptions, NirBinding, NirBindingOrigin,
@@ -38,6 +38,7 @@ mod global_decls;
 mod globals_printed;
 mod print;
 mod surface_types;
+mod type_prelude;
 mod variant_casts;
 
 pub(crate) use self::aggregate_layouts::*;
@@ -49,6 +50,7 @@ pub use self::globals_printed::PrintedGlobal;
 pub(crate) use self::globals_printed::*;
 pub(crate) use self::print::*;
 pub(crate) use self::surface_types::*;
+use self::type_prelude::{TypePrelude, ordinary_names};
 pub(crate) use self::variant_casts::*;
 
 pub(crate) fn render_hir_function_with_global_decls(
