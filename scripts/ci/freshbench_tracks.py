@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""FreshBench's other tracks in the nightly sweep, and its results site.
+
+`freshbench sweep run` decompiles given function starts and scores the
+output. FreshBench's site also reports two tracks the sweep does not run,
+and a shard runs both on each piece's corpus view right after `sweep run`:
+
+* Function boundaries (`freshbench boundaries`): the tool lists the
+  functions it finds in each stripped binary, given no addresses, once as
+  built and once with the unwind tables removed. Rows go to
+  `<run>/boundaries/<variant>.jsonl`, where `freshbench report --boundaries`
+  and `freshbench speed` read them.
+* Recompilation (`freshbench recompile`): each output, compiled as printed
+  with its build's own compiler and flags, against the original
+  instructions. The piece's outputs (its `sweep run` checkpoints) are
+  written where `recompile` reads a tool's records, and `recompile` runs in
+  FreshBench's build image, the one the corpus was built in. Its lines go to
+  `<run>/rows/fission.recompile.jsonl`, the side file `freshbench report`
+  attaches to the rows whose output text they recompiled.
+
+`merge_tracks` joins a build's pieces and keeps a track only when it covers
+exactly the build: a boundary row for every binary in both variants, a
+recompile line for every row with output and none for any other. `site`
+renders FreshBench's results site from the merged runs the way FreshBench's
+pages workflow does, all rows and renamed-clone-deduplicated, and leaves out
+a track that is not complete for every build rather than show part of it.
+
+Both tracks and the site use files of FreshBench at the commit
+freshbench_corpus.py pins: the build image named in its ci/pins.env, and its
+clone audits (corpus/m1/duplicates-<arch>.json).
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import os
+import shutil
+import subprocess
+import time
+import urllib.request
+from pathlib import Path
+
+import freshbench_corpus as corpus
+
+TOOL = "fission"
+VARIANTS = ("as-built", "no-unwind")
+RECOMPILE_FILE = f"{TOOL}.recompile.jsonl"
+# Binaries `freshbench boundaries` lists at once on a 4-core runner.
+BOUNDARY_JOBS = 4
+# Where the freshbench binary is mounted in the build image.
+IMAGE_BIN = "/opt/freshbench-ci"
+
+
+def pinned_url(path: str) -> str:
+    return f"https://raw.githubusercontent.com/{corpus.FRESHBENCH_REPO}/{corpus.FRESHBENCH_COMMIT}/{path}"
+
+
+def pinned_text(path: str, opener=urllib.request.urlopen) -> str:
+    with opener(pinned_url(path), timeout=60) as response:
+        return response.read().decode()
+
+
+def build_image(pins_env: str) -> str:
+    """The build image FreshBench's ci/pins.env names (BUILD_IMAGE_CROSS),
+    pinned by digest."""
+    for line in pins_env.splitlines():
+        name, _, value = line.strip().partition("=")
+        if name == "BUILD_IMAGE_CROSS" and "@sha256:" in value:
+            return value
+    raise SystemExit("FreshBench's ci/pins.env names no BUILD_IMAGE_CROSS pinned by digest")
+
+
+# --- one piece -----------------------------------------------------------------
+
+
+def write_records(run_dir: Path, root: Path, build: str) -> int:
+    """Write the outputs a piece's `sweep run` checkpointed
+    (`<run>/bin/<build>/<project>/<binary>.json`) where `freshbench recompile`
+    reads a tool's records: `<root>/results/fission/<build>/<project>/
+    records.jsonl.gz`, one gzip stream per project. Returns the records."""
+    by_project: dict[str, list[dict]] = {}
+    for checkpoint in sorted((run_dir / "bin" / build).glob("*/*.json")):
+        by_project.setdefault(checkpoint.parent.name, []).extend(json.loads(checkpoint.read_text())["records"])
+    base = root / "results" / TOOL / build
+    if base.exists():
+        shutil.rmtree(base)
+    for project, records in sorted(by_project.items()):
+        out = base / project / "records.jsonl.gz"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(out, "wt") as stream:
+            stream.writelines(json.dumps(r) + "\n" for r in records)
+    return sum(len(r) for r in by_project.values())
+
+
+def boundaries_command(freshbench: Path, root: Path, cli: Path, build: str, variant: str, out: Path) -> list[str]:
+    return [str(freshbench), "boundaries", str(root), "--tool", TOOL, "--fission-cli", str(cli), "--builds", build,
+            "--jobs", str(BOUNDARY_JOBS), "--variant", variant, "--out", str(out)]
+
+
+def recompile_command(image: str, freshbench: Path, root: Path, out_dir: Path) -> list[str]:
+    """`freshbench recompile` in the build image: the corpus view read-only,
+    the scorer built on the runner, the side file written as the runner's
+    user."""
+    root, out_dir = root.resolve(), out_dir.resolve()
+    return ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "--env", "HOME=/tmp",
+            "--volume", f"{root}:{root}:ro", "--volume", f"{out_dir}:{out_dir}",
+            "--volume", f"{freshbench.resolve().parent}:{IMAGE_BIN}:ro", image,
+            f"{IMAGE_BIN}/{freshbench.name}", "recompile", str(root), "--tool", TOOL,
+            "--out", str(out_dir / RECOMPILE_FILE)]
+
+
+def run_tracks(root: Path, run_dir: Path, build: str, freshbench: Path, cli: Path, image: str | None,
+               run=subprocess.run) -> list[str]:
+    """Run the boundary track (both variants) and, with an image, the
+    recompilation of one piece whose `sweep run` is in `run_dir`. Returns
+    the tracks that failed; a failed track leaves no file behind."""
+    failed = []
+    for variant in VARIANTS:
+        out = run_dir / "boundaries" / f"{variant}.jsonl"
+        t0 = time.monotonic()
+        try:
+            run(boundaries_command(freshbench, root, cli, build, variant, out), check=True,
+                env=corpus.telemetry_free_env())
+            print(f"{build}: boundaries {variant} in {time.monotonic() - t0:.0f} s", flush=True)
+        except (subprocess.CalledProcessError, OSError) as err:
+            print(f"::error title=FreshBench boundaries {variant} failed::{build}: {err}", flush=True)
+            out.unlink(missing_ok=True)
+            failed.append(f"boundaries {variant}")
+    if image is None:
+        return failed
+    out_dir = run_dir / "rows"
+    try:
+        t0 = time.monotonic()
+        # The workflow starts the download while the shard decompiles; this
+        # waits for it (or fetches the image if nothing did).
+        run(["docker", "pull", "--quiet", image], check=True, capture_output=True)
+        t1 = time.monotonic()
+        records = write_records(run_dir, root, build)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        run(recompile_command(image, freshbench, root, out_dir), check=True)
+        print(f"{build}: waited {t1 - t0:.0f} s for the build image, recompiled {records} records in "
+              f"{time.monotonic() - t1:.0f} s", flush=True)
+    except (subprocess.CalledProcessError, OSError) as err:
+        print(f"::error title=FreshBench recompile failed::{build}: {err}", flush=True)
+        (out_dir / RECOMPILE_FILE).unlink(missing_ok=True)
+        failed.append("recompile")
+    return failed
+
+
+# --- merging a build's pieces ---------------------------------------------------
+
+
+def _jsonl(path: Path) -> list[str]:
+    return [line for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
+
+
+def _key(r: dict) -> tuple:
+    return (r["project"], r["arch"], r["compiler"], r["config"], r["binary"], r["function"])
+
+
+def _boundaries_problem(shards: list[tuple[dict, Path]], variant: str) -> tuple[list[str], str]:
+    """(the build's rows of one boundary variant, "") or ([], why not)."""
+    lines: list[str] = []
+    for shard, d in shards:
+        path = d / "boundaries" / f"{variant}.jsonl"
+        if not path.exists():
+            return [], f"piece {shard['part']} of {shard['parts']} has no {variant} rows"
+        piece = _jsonl(path)
+        listed = sorted((json.loads(line)["project"], json.loads(line)["binary"]) for line in piece)
+        staged = sorted((p, b) for p, b, _ in shard["corpus_lines"])
+        if listed != staged:
+            return [], f"piece {shard['part']} of {shard['parts']}: {variant} rows are not its binaries"
+        lines += piece
+    return lines, ""
+
+
+def _recompile_problem(shards: list[tuple[dict, Path]]) -> tuple[list[str], str]:
+    """(the build's recompile lines, "") or ([], why not): exactly one line
+    for each row with output, recompiling that output."""
+    lines: list[str] = []
+    for shard, d in shards:
+        path = d / "rows" / RECOMPILE_FILE
+        if not path.exists():
+            return [], f"piece {shard['part']} of {shard['parts']} has no recompile lines"
+        piece = _jsonl(path)
+        got = sorted((_key(r), r.get("code_sha256")) for r in map(json.loads, piece))
+        want = sorted((_key(r), r["code_sha256"]) for r in map(json.loads, _jsonl(d / "rows.jsonl"))
+                      if r.get("code_sha256"))
+        if got != want:
+            return [], (f"piece {shard['part']} of {shard['parts']}: recompile lines are not one per output "
+                        f"({len(got)} lines, {len(want)} outputs)")
+        lines += piece
+    return lines, ""
+
+
+def merge_tracks(shards: list[tuple[dict, Path]], out: Path) -> dict[str, str]:
+    """Join the tracks of one build's pieces (already merged as one run in
+    `out`) into `out/boundaries/<variant>.jsonl` and `out/rows/
+    fission.recompile.jsonl`. A track that does not cover exactly the build
+    is left out. Returns the tracks left out, and why."""
+    problems = {}
+    for variant in VARIANTS:
+        lines, why = _boundaries_problem(shards, variant)
+        if why:
+            problems[f"boundaries {variant}"] = why
+            continue
+        lines.sort(key=lambda line: (json.loads(line)["project"], json.loads(line)["binary"]))
+        target = out / "boundaries" / f"{variant}.jsonl"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("".join(line + "\n" for line in lines))
+    lines, why = _recompile_problem(shards)
+    if why:
+        problems["recompile"] = why
+    else:
+        lines.sort(key=lambda line: _key(json.loads(line)))
+        target = out / "rows" / RECOMPILE_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("".join(line + "\n" for line in lines))
+    return problems
+
+
+def smoke_problems(run_dir: Path) -> list[str]:
+    """Reasons a merged smoke run did not exercise both tracks: a boundary
+    row per variant that found functions without error, and a recompile
+    line that compiled."""
+    problems = []
+    for variant in VARIANTS:
+        rows = [json.loads(line) for line in _jsonl(run_dir / "boundaries" / f"{variant}.jsonl")]
+        if not rows:
+            problems.append(f"no {variant} boundary rows")
+        elif not any(r["found"] and not r.get("error") for r in rows):
+            problems.append(f"no binary had {variant} functions found without error")
+    lines = [json.loads(line) for line in _jsonl(run_dir / "rows" / RECOMPILE_FILE)]
+    if not lines:
+        problems.append("no recompile lines")
+    elif not any(line["recompile"]["compiles"] for line in lines):
+        problems.append("no output recompiled")
+    return problems
+
+
+# --- the results site -----------------------------------------------------------
+
+
+def complete_tracks(runs: dict[str, Path], expected: list[str]) -> tuple[list[str], list[str]]:
+    """(tracks every expected build has, notes on the ones some build lacks)."""
+    tracks = {f"boundaries {v}": Path("boundaries") / f"{v}.jsonl" for v in VARIANTS}
+    tracks["recompile"] = Path("rows") / RECOMPILE_FILE
+    have, notes = [], []
+    for name, rel in tracks.items():
+        lacking = [b for b in expected if b not in runs or not (runs[b] / rel).exists()]
+        if lacking:
+            notes.append(f"{name}: not shown, {len(lacking)} of {len(expected)} builds lack it "
+                         f"({', '.join(lacking[:4])}{', ...' if len(lacking) > 4 else ''})")
+        else:
+            have.append(name)
+    return have, notes
+
+
+def _link(src: Path, dst: Path) -> None:
+    # freshbench walks a tree by file type and skips symbolic links
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def site_input(runs: dict[str, Path], tracks: list[str], dest: Path) -> Path:
+    """A tree `freshbench report` reads: each build's run, with only the
+    tracks that are complete for every build."""
+    if dest.exists():
+        shutil.rmtree(dest)
+    for build, run_dir in sorted(runs.items()):
+        files = [Path(name) for name in ("meta.json", "rows.jsonl", "timing.jsonl") if (run_dir / name).exists()]
+        files += [Path("boundaries") / f"{v}.jsonl" for v in VARIANTS if f"boundaries {v}" in tracks]
+        files += [Path("rows") / RECOMPILE_FILE] if "recompile" in tracks else []
+        for rel in files:
+            _link(run_dir / rel, dest / build / rel)
+    return dest
+
+
+def site_meta(runs: dict[str, Path], run_ref: str, notes: list[str]) -> dict:
+    """The page metadata (`report --meta`) from the runs' own provenance."""
+    metas = [json.loads((d / "meta.json").read_text()) for _, d in sorted(runs.items())]
+    first = metas[0] if metas else {}
+    git = first.get("git") or {}
+    commit = git.get("commit", "")
+    pins = {"freshbench": corpus.FRESHBENCH_COMMIT, "scorer": first.get("scorer", ""),
+            "fission": commit, "fission_cli sha256": first.get("cli_sha256", ""), "run": run_ref}
+    mixed = sorted(f for f in ("scorer", "cli_sha256", "git") if any(m.get(f) != first.get(f) for m in metas))
+    out_notes = ["one tool (fission) from the Fission repository's nightly FreshBench sweep: a CI measurement, "
+                 "not a FreshBench evaluate run and not a ranking"]
+    if mixed:
+        out_notes.append(f"builds differ in {', '.join(mixed)}")
+    return {"title": "Fission on FreshBench M1: nightly CI sweep (not an official ranking)",
+            "corpus": f"M1 · dataset {corpus.REVISION}", "pins": pins, "notes": out_notes + notes}
+
+
+def report_commands(freshbench: Path, tree: Path, out: Path, meta: Path, truth_root: Path, tracks: list[str],
+                    dedup: list[Path]) -> list[list[str]]:
+    base = ["--meta", str(meta), "--corpus", str(truth_root), "--speed", str(tree)]
+    if any(t.startswith("boundaries") for t in tracks):
+        base += ["--boundaries", str(tree)]
+    return [[str(freshbench), "report", str(tree), "--out", str(out), *base],
+            [str(freshbench), "report", str(tree), "--out", str(out / "dedup"), *base,
+             "--dedup-level", "renamed", "--dedup", *map(str, dedup)]]
+
+
+def headline(summary: dict) -> str:
+    """The site's main numbers, as markdown."""
+    o = summary["summary"]["overall"][TOOL]
+    d = summary["summary"]["distance"][TOOL]
+    lines = ["### FreshBench site: main metrics (all M1 rows)\n", "| metric | value |", "|---|---:|",
+             f"| GED distance, mean | {d['mean_lower_bound']:.1f}–{d['mean']:.1f} |",
+             f"| rows at GED 0 | {d['at_zero']:,} of {d['rows']:,} ({o['perfect_rate']:.1%}) |",
+             f"| with control flow at 0 | {d['branching_at_zero']:,} of {d['branching_rows']:,} |"]
+    bounds = (summary.get("extras") or {}).get("boundaries") or {}
+    for variant in VARIANTS:
+        rates = (bounds.get("overall") or {}).get(f"{TOOL} {variant}")
+        if rates:
+            lines.append(f"| start F1, {variant} | {rates['start_f1']:.3f} |")
+            if variant == "no-unwind":
+                lines.append(f"| ends, no unwind | {rates['exact_rate']:.1%} |")
+    if o.get("recompile_rows"):
+        lines.append(f"| recompiles | {o['recompile_compiles']:,} of {o['recompile_rows']:,} |")
+        lines.append(f"| byte match | {o['recompile_exact']:,} of {o['recompile_rows']:,} |")
+    return "\n".join(lines) + "\n"
+
+
+def site(freshbench: Path, data: Path, incoming: Path, out: Path, work: Path, run_ref: str,
+         fetch, text=pinned_text, run=subprocess.run) -> str:
+    """Render FreshBench's site for the merged runs in `incoming` into `out`
+    (index.html, dedup/, speed.md, speed.json, summary.json). Returns the
+    headline as markdown."""
+    entries = corpus.manifest(data)
+    expected = sorted({corpus.build_of(e) for e in entries if e["kind"] == "ground_truth"})
+    fetch([e for e in entries if e["kind"] == "ground_truth"], data)
+    runs = {p.name: p for p in sorted(incoming.iterdir()) if (p / "meta.json").exists()}
+    tracks, notes = complete_tracks(runs, expected)
+    tree = site_input(runs, tracks, work / "site-input")
+    dedup = []
+    for arch in sorted({e["arch"] for e in entries if e["kind"] == "ground_truth"}):
+        path = work / f"duplicates-{arch}.json"
+        path.write_text(text(f"corpus/m1/duplicates-{arch}.json"))
+        dedup.append(path)
+    meta = work / "meta.json"
+    meta.write_text(json.dumps(site_meta(runs, run_ref, notes), indent=2))
+    out.mkdir(parents=True, exist_ok=True)
+    env = corpus.telemetry_free_env()
+    for command in report_commands(freshbench, tree, out, meta, data / "m1", tracks, dedup):
+        run(command, check=True, env=env)
+    for flag, name in (([], "speed.md"), (["--json"], "speed.json")):
+        result = run([str(freshbench), "speed", str(tree), *flag], check=True, capture_output=True, text=True,
+                     env=env)
+        (out / name).write_text(result.stdout)
+    summary = json.loads((out / "summary.json").read_text())
+    return headline(summary) + "".join(f"\n- {note}" for note in notes) + ("\n" if notes else "")

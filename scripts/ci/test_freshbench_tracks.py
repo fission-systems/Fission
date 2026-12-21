@@ -1,0 +1,305 @@
+import gzip
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import freshbench_sweep
+import freshbench_tracks
+import test_freshbench_sweep as fake
+
+IMAGE = "ghcr.io/fission-systems/freshbench-build-cross@sha256:" + "e" * 64
+
+
+def corpus(tmp: Path):
+    c = fake.Corpus(tmp / "store")
+    c.project("alpha", {f"a{i}": fake.prepared((f"fa{i}", 0x100 + i)) for i in range(5)})
+    c.project("beta", {"b0": fake.prepared(("g", 0x200), ("h", 0x300)), "b1": fake.prepared(("k", 0x400))})
+    return c
+
+
+def sweep(tmp: Path, c, parts: int, image=IMAGE, run=fake.fake_sweep_run):
+    out = tmp / f"out{parts}"
+    with patch.object(freshbench_sweep, "load_costs", return_value={}):
+        failed = freshbench_sweep.run_shard(
+            c.entries, [{"build": "gcc-O2", "part": k, "parts": parts} for k in range(1, parts + 1)],
+            c.root, tmp / "view", out, Path("bin/freshbench"), Path("fission_cli"), Path("."),
+            tmp / "score-base", run=run, image=image)
+    return out, failed
+
+
+def recorder(log: list):
+    def run(command, **kwargs):
+        log.append(list(command))
+        return fake.fake_sweep_run(command, **kwargs)
+    return run
+
+
+def merged(out: Path, dest: Path) -> tuple[Path, dict]:
+    left_out: dict = {}
+    problems = freshbench_sweep.merge(out / "runs", dest, left_out)
+    assert problems == {}, problems
+    return dest / "gcc-O2", left_out.get("gcc-O2", {})
+
+
+class PieceTests(unittest.TestCase):
+    def test_each_piece_lists_functions_in_both_variants_and_recompiles_in_the_build_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = []
+            out, failed = sweep(tmp, corpus(tmp), 2, run=recorder(log))
+            self.assertEqual(failed, [])
+            bounds = [c for c in log if c[1:2] == ["boundaries"]]
+            self.assertEqual(sorted(c[c.index("--variant") + 1] for c in bounds),
+                             ["as-built", "as-built", "no-unwind", "no-unwind"])
+            for c in bounds:
+                self.assertEqual(c[c.index("--tool") + 1], "fission")
+                self.assertEqual(c[c.index("--fission-cli") + 1], "fission_cli")
+                self.assertEqual(c[c.index("--builds") + 1], "gcc-O2")
+            self.assertEqual([c for c in log if c[:2] == ["docker", "pull"]], [["docker", "pull", "--quiet", IMAGE]] * 2)
+            docker = [c for c in log if c[:2] == ["docker", "run"]]
+            self.assertEqual(len(docker), 2)
+            for c in docker:
+                self.assertIn(IMAGE, c)
+                root = c[c.index("recompile") + 1]
+                self.assertIn(f"{root}:{root}:ro", c)
+                self.assertEqual(c[c.index("--tool") + 1], "fission")
+                self.assertEqual(c[c.index(IMAGE) + 1], f"{freshbench_tracks.IMAGE_BIN}/freshbench")
+
+    def test_merged_tracks_cover_the_build_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, _ = sweep(tmp, corpus(tmp), 3)
+            build, left_out = merged(out, tmp / "merged")
+            self.assertEqual(left_out, {})
+            binaries = sorted((p, f"{p[0]}{i}") for p, n in (("alpha", 5), ("beta", 2)) for i in range(n))
+            for variant in freshbench_tracks.VARIANTS:
+                rows = [json.loads(line) for line in (build / "boundaries" / f"{variant}.jsonl").read_text().splitlines()]
+                self.assertEqual(sorted((r["project"], r["binary"]) for r in rows), binaries)
+            rows = [json.loads(line) for line in (build / "rows.jsonl").read_text().splitlines()]
+            lines = [json.loads(line) for line in (build / "rows" / "fission.recompile.jsonl").read_text().splitlines()]
+            self.assertEqual(sorted((freshbench_tracks._key(r), r["code_sha256"]) for r in lines),
+                             sorted((freshbench_tracks._key(r), r["code_sha256"]) for r in rows))
+
+    def test_without_the_image_there_is_no_recompilation_and_the_build_says_so(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, failed = sweep(tmp, corpus(tmp), 2, image=None)
+            self.assertEqual(failed, [])
+            build, left_out = merged(out, tmp / "merged")
+            self.assertEqual(list(left_out), ["recompile"])
+            self.assertFalse((build / "rows").exists())
+            self.assertTrue((build / "boundaries" / "no-unwind.jsonl").exists())
+
+    def test_a_failed_track_is_reported_and_leaves_no_file(self):
+        def fails_no_unwind(command, **kwargs):
+            if command[1:2] == ["boundaries"] and "no-unwind" in command:
+                fake.fake_sweep_run(command, **kwargs)
+                raise subprocess.CalledProcessError(1, command)
+            return fake.fake_sweep_run(command, **kwargs)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, failed = sweep(tmp, corpus(tmp), 1, run=fails_no_unwind)
+            piece = freshbench_sweep.piece_id("gcc-O2", 1, 1)
+            self.assertEqual(failed, [f"{piece} boundaries no-unwind"])
+            self.assertFalse((out / "runs" / piece / "gcc-O2" / "boundaries" / "no-unwind.jsonl").exists())
+            build, left_out = merged(out, tmp / "merged")
+            self.assertEqual(list(left_out), ["boundaries no-unwind"])
+            self.assertTrue((build / "boundaries" / "as-built.jsonl").exists())
+
+    def test_records_are_the_checkpointed_outputs_in_one_gzip_stream_per_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, _ = sweep(tmp, corpus(tmp), 1, image=None)
+            run_dir = out / "runs" / freshbench_sweep.piece_id("gcc-O2", 1, 1) / "gcc-O2"
+            root = tmp / "records-root"
+            self.assertEqual(freshbench_tracks.write_records(run_dir, root, "gcc-O2"), 8)
+            path = root / "results" / "fission" / "gcc-O2" / "beta" / "records.jsonl.gz"
+            # freshbench reads records with flate2's GzDecoder, which stops
+            # after the first gzip member
+            d = zlib.decompressobj(31)
+            text = d.decompress(path.read_bytes()).decode()
+            self.assertEqual(d.unused_data, b"")
+            self.assertEqual(sorted((r["binary"], r["function"], r["code"]) for r in map(json.loads, text.splitlines())),
+                             [("b0", "g", fake.code_of("g")), ("b0", "h", fake.code_of("h")),
+                              ("b1", "k", fake.code_of("k"))])
+
+
+class MergeTests(unittest.TestCase):
+    def pieces(self, tmp):
+        out, _ = sweep(tmp, corpus(tmp), 2)
+        return out, sorted(out.glob("runs/*/gcc-O2"))
+
+    def test_boundary_rows_that_are_not_the_pieces_binaries_are_left_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, dirs = self.pieces(tmp)
+            path = dirs[0] / "boundaries" / "as-built.jsonl"
+            rows = [json.loads(line) for line in path.read_text().splitlines()]
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows[1:]))
+            build, left_out = merged(out, tmp / "merged")
+            self.assertIn("are not its binaries", left_out["boundaries as-built"])
+            self.assertFalse((build / "boundaries" / "as-built.jsonl").exists())
+
+    def test_recompile_lines_must_be_one_per_output_of_that_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, dirs = self.pieces(tmp)
+            path = dirs[1] / "rows" / "fission.recompile.jsonl"
+            lines = [json.loads(line) for line in path.read_text().splitlines()]
+            lines[0]["code_sha256"] = "0" * 64
+            path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+            build, left_out = merged(out, tmp / "merged")
+            self.assertIn("not one per output", left_out["recompile"])
+            self.assertFalse((build / "rows").exists())
+
+
+class SmokeTests(unittest.TestCase):
+    def test_a_smoke_run_needs_both_tracks_to_have_worked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, _ = sweep(tmp, corpus(tmp), 1)
+            build, _ = merged(out, tmp / "merged")
+            self.assertEqual(freshbench_tracks.smoke_problems(build), [])
+            path = build / "rows" / "fission.recompile.jsonl"
+            lines = [json.loads(line) for line in path.read_text().splitlines()]
+            for line in lines:
+                line["recompile"]["compiles"] = False
+            path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+            (build / "boundaries" / "no-unwind.jsonl").unlink()
+            self.assertEqual(freshbench_tracks.smoke_problems(build),
+                             ["no no-unwind boundary rows", "no output recompiled"])
+
+
+class ImageTests(unittest.TestCase):
+    def test_the_image_is_the_cross_image_freshbench_pins_by_digest(self):
+        pins = "# comment\nBUILD_IMAGE=other@sha256:1\nBUILD_IMAGE_CROSS=" + IMAGE + "\nGHIDRA_DIR=x\n"
+        self.assertEqual(freshbench_tracks.build_image(pins), IMAGE)
+        with self.assertRaises(SystemExit):
+            freshbench_tracks.build_image("BUILD_IMAGE_CROSS=ghcr.io/fission-systems/freshbench-build-cross:latest\n")
+
+    def test_pinned_files_come_from_the_pinned_commit(self):
+        seen = []
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return b"BUILD_IMAGE_CROSS=" + IMAGE.encode()
+
+        def opener(url, timeout):
+            seen.append(url)
+            return Response()
+        self.assertEqual(freshbench_tracks.build_image(freshbench_tracks.pinned_text("ci/pins.env", opener)), IMAGE)
+        self.assertEqual(seen, [f"https://raw.githubusercontent.com/fission-systems/freshbench/"
+                                f"{freshbench_sweep.corpus.FRESHBENCH_COMMIT}/ci/pins.env"])
+
+
+SUMMARY = {
+    "summary": {"overall": {"fission": {"perfect_rate": 0.385, "recompile_rows": 1000, "recompile_compiles": 600,
+                                        "recompile_exact": 70}},
+                "distance": {"fission": {"mean_lower_bound": 21.21, "mean": 29.99, "at_zero": 110126,
+                                         "rows": 285875, "branching_at_zero": 30770, "branching_rows": 198867}}},
+    "extras": {"boundaries": {"overall": {"fission as-built": {"start_f1": 0.9512, "exact_rate": 0.8},
+                                          "fission no-unwind": {"start_f1": 0.9012, "exact_rate": 0.7531}}}},
+}
+
+
+class SiteTests(unittest.TestCase):
+    def runs(self, tmp, with_recompile=("gcc-O2", "clang-O0")):
+        runs = {}
+        for build in ("clang-O0", "gcc-O2"):
+            d = tmp / "incoming" / build
+            (d / "boundaries").mkdir(parents=True)
+            (d / "meta.json").write_text(json.dumps({"scorer": "fb ged-budget=1", "cli_sha256": "c" * 64,
+                                                     "git": {"commit": "a" * 40}}))
+            for name in ("rows.jsonl", "timing.jsonl", "boundaries/as-built.jsonl", "boundaries/no-unwind.jsonl"):
+                (d / name).write_text("{}\n")
+            if build in with_recompile:
+                (d / "rows").mkdir()
+                (d / "rows" / "fission.recompile.jsonl").write_text("{}\n")
+            runs[build] = d
+        return runs
+
+    def test_a_track_some_build_lacks_is_not_shown_at_all(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            runs = self.runs(tmp, with_recompile=("gcc-O2",))
+            tracks, notes = freshbench_tracks.complete_tracks(runs, ["clang-O0", "gcc-O2"])
+            self.assertEqual(tracks, ["boundaries as-built", "boundaries no-unwind"])
+            self.assertEqual(notes, ["recompile: not shown, 1 of 2 builds lack it (clang-O0)"])
+            tree = freshbench_tracks.site_input(runs, tracks, tmp / "tree")
+            self.assertFalse(any(p.name.endswith(".recompile.jsonl") for p in tree.rglob("*")))
+            self.assertTrue((tree / "gcc-O2" / "boundaries" / "no-unwind.jsonl").exists())
+            # freshbench walks the tree by file type and skips symbolic links
+            self.assertFalse(any(p.is_symlink() for p in tree.rglob("*")))
+            _, notes = freshbench_tracks.complete_tracks(runs, ["clang-O0", "gcc-O2", "gcc-O3"])
+            self.assertEqual(len(notes), 3)
+
+    def test_the_site_is_rendered_as_freshbenchs_pages_workflow_renders_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self.runs(tmp)
+            store = tmp / "store"
+            entries = []
+            for build, arch in (("clang-O0", "x86_64"), ("gcc-O2", "x86_64"), ("aarch64-gcc-O2", "aarch64")):
+                entries.append({"path": f"truth/{build}/p/targets.json", "kind": "ground_truth", "project": "p",
+                                "arch": arch})
+            commands, fetched, asked = [], [], []
+
+            def run(command, check=True, env=None, capture_output=False, text=False):
+                commands.append(command)
+                if command[1] == "report":
+                    out = Path(command[command.index("--out") + 1])
+                    out.mkdir(parents=True, exist_ok=True)
+                    (out / "summary.json").write_text(json.dumps(SUMMARY))
+                return SimpleNamespace(returncode=0, stdout="speed\n")
+
+            def text_of(path):
+                asked.append(path)
+                return "{}"
+            with patch.object(freshbench_tracks.corpus, "manifest", return_value=entries):
+                headline = freshbench_tracks.site(Path("freshbench"), store, tmp / "incoming", tmp / "site",
+                                                  tmp / "work", "repo actions run 7",
+                                                  lambda files, data: fetched.extend(files), text=text_of, run=run)
+            self.assertEqual(len(fetched), 3)
+            self.assertEqual(asked, ["corpus/m1/duplicates-aarch64.json", "corpus/m1/duplicates-x86_64.json"])
+            reports = [c for c in commands if c[1] == "report"]
+            self.assertEqual([c[c.index("--out") + 1] for c in reports], [str(tmp / "site"), str(tmp / "site" / "dedup")])
+            for c in reports:
+                self.assertEqual(c[c.index("--corpus") + 1], str(store / "m1"))
+                self.assertEqual(c[c.index("--speed") + 1], c[2])
+                # one build of the corpus has no run, so no track is complete
+                self.assertNotIn("--boundaries", c)
+            self.assertEqual(reports[1][reports[1].index("--dedup-level") + 1], "renamed")
+            self.assertEqual(reports[1][reports[1].index("--dedup") + 1:],
+                             [str(tmp / "work" / "duplicates-aarch64.json"), str(tmp / "work" / "duplicates-x86_64.json")])
+            meta = json.loads((tmp / "work" / "meta.json").read_text())
+            self.assertEqual(meta["pins"]["run"], "repo actions run 7")
+            self.assertEqual(meta["pins"]["fission"], "a" * 40)
+            self.assertIn("aarch64-gcc-O2", " ".join(meta["notes"]))
+            self.assertEqual((tmp / "site" / "speed.md").read_text(), "speed\n")
+            self.assertIn("| start F1, no-unwind | 0.901 |", headline)
+            self.assertIn("| ends, no unwind | 75.3% |", headline)
+            self.assertIn("| byte match | 70 of 1,000 |", headline)
+
+    def test_the_report_reads_boundary_rows_only_when_the_track_is_complete(self):
+        def commands(tracks):
+            return freshbench_tracks.report_commands(Path("fb"), Path("t"), Path("o"), Path("m"), Path("c"),
+                                                     tracks, [Path("d.json")])
+        self.assertTrue(all("--boundaries" not in c for c in commands(["recompile"])))
+        for c in commands(["boundaries as-built", "boundaries no-unwind"]):
+            self.assertEqual(c[c.index("--boundaries") + 1], "t")
+
+
+if __name__ == "__main__":
+    unittest.main()

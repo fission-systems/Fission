@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import json
 import subprocess
@@ -68,18 +69,38 @@ class Corpus:
         self.file(f"sources/{self.arch}/{project}/tu.c", "source", project, f"source {project}".encode())
 
 
+def code_of(function):
+    return f"int {function}(void) {{ return 0; }}"
+
+
+def sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def view_targets(root, build):
+    return [json.loads(p.read_text()) for p in sorted((root / "truth" / build).glob("*/targets.json"))]
+
+
 def fake_sweep_run(command, check=True, env=None, capture_output=False, text=False):
-    """What `freshbench sweep run` writes, from the corpus it is pointed at:
-    one row per function, one timing line per binary, and a meta whose
-    corpus_id is computed the way freshbench does (sweep::corpus_id)."""
+    """What freshbench writes, from the corpus it is pointed at. `sweep run`:
+    one row per function, one timing line and one checkpoint per binary, and
+    a meta whose corpus_id is computed the way freshbench does
+    (sweep::corpus_id). `boundaries`: one row per binary. `recompile` (in the
+    build image): one line per record with code."""
+    if command[:2] == ["docker", "pull"]:
+        return SimpleNamespace(returncode=0, stdout="")
+    if command[0] == "docker":
+        return fake_recompile(command[command.index("recompile"):])
+    if command[1] == "boundaries":
+        return fake_boundaries(command)
     if command[1:3] == ["sweep", "report"]:
         return SimpleNamespace(stdout="# report\n", returncode=0)
     root = Path(command[3])
     build = command[command.index("--builds") + 1]
     runs = Path(command[command.index("--runs") + 1])
+    run = runs / build
     rows, timing, lines, functions = [], [], [], 0
-    for tpath in sorted((root / "truth" / build).glob("*/targets.json")):
-        t = json.loads(tpath.read_text())
+    for t in view_targets(root, build):
         for binary in sorted(t["binaries"]):
             b = t["binaries"][binary]
             assert (root / "stripped" / build / t["project"] / binary).exists()
@@ -87,11 +108,17 @@ def fake_sweep_run(command, check=True, env=None, capture_output=False, text=Fal
             functions += len(b["functions"])
             timing.append({"tool": "fission", "project": t["project"], "arch": t["arch"], "compiler": t["compiler"],
                            "config": t["config"], "binary": binary, "functions": len(b["functions"]), "wall_s": 1.0})
+            records = [{"binary": binary, "function": f["name"], "address": f["address"], "code": code_of(f["name"]),
+                        "error": None} for f in b["functions"]]
+            checkpoint = run / "bin" / build / t["project"] / f"{binary}.json"
+            checkpoint.parent.mkdir(parents=True, exist_ok=True)
+            checkpoint.write_text(json.dumps({"stripped_sha256": b["stripped_sha256"], "wall_s": 1.0, "stats": {},
+                                              "records": records}))
             for f in b["functions"]:
                 rows.append({"project": t["project"], "arch": t["arch"], "compiler": t["compiler"],
-                             "config": t["config"], "binary": binary, "function": f["name"], "outcome": "scored"})
+                             "config": t["config"], "binary": binary, "function": f["name"], "outcome": "scored",
+                             "code_sha256": sha(code_of(f["name"]))})
     rows.sort(key=lambda r: tuple(r[k] for k in ("project", "arch", "compiler", "config", "binary", "function")))
-    run = runs / build
     run.mkdir(parents=True, exist_ok=True)
     meta = {"label": build, "corpus": str(root), "corpus_id": freshbench_sweep.corpus_id(lines),
             "binaries": len(lines), "functions": functions, "cli": "fission_cli", "cli_sha256": "c" * 64,
@@ -104,6 +131,38 @@ def fake_sweep_run(command, check=True, env=None, capture_output=False, text=Fal
     cache = runs / "score-cache.jsonl"
     with open(cache, "a") as out:
         out.write(json.dumps({"scored": [r["binary"] for r in rows][:1]}) + "\n")
+    return SimpleNamespace(returncode=0, stdout="")
+
+
+def fake_boundaries(command):
+    root, build = Path(command[2]), command[command.index("--builds") + 1]
+    variant, out = command[command.index("--variant") + 1], Path(command[command.index("--out") + 1])
+    rows = []
+    for t in view_targets(root, build):
+        for binary, b in sorted(t["binaries"].items()):
+            n = len(b["functions"])
+            rows.append({"tool": "fission", "variant": variant, "project": t["project"], "arch": t["arch"],
+                         "compiler": t["compiler"], "config": t["config"], "binary": binary,
+                         "stripped_sha256": b["stripped_sha256"], "truth": n, "found": n, "start_match": n})
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return SimpleNamespace(returncode=0, stdout="")
+
+
+def fake_recompile(command):
+    root, out = Path(command[1]), Path(command[command.index("--out") + 1])
+    lines = []
+    for path in sorted((root / "results" / "fission").glob("*/*/records.jsonl.gz")):
+        build, project = path.parent.parent.name, path.parent.name
+        t = json.loads((root / "truth" / build / project / "targets.json").read_text())
+        with gzip.open(path, "rt") as stream:
+            for r in map(json.loads, stream):
+                lines.append({"project": project, "arch": t["arch"], "compiler": t["compiler"], "config": t["config"],
+                              "binary": r["binary"], "function": r["function"], "tool": "fission",
+                              "code_sha256": sha(r["code"]),
+                              "recompile": {"compiles": True, "similarity": 1.0, "exact": False,
+                                            "original_insns": 3, "recompiled_insns": 4}})
+    out.write_text("".join(json.dumps(line) + "\n" for line in lines))
     return SimpleNamespace(returncode=0, stdout="")
 
 
