@@ -99,11 +99,16 @@ Not part of this decision:
 ## Consequences
 
 - A repeated whole-program command prints from the store in the time it
-  takes to load the program: on a 4.6 MB x86-64 shared object with 4,463
-  functions, `decomp --all --json` went from about 12.7 s to about 0.11 s of
-  wall time and from about 144 s to about 0.1 s of CPU time, with identical
-  standard output (shared development machine, 2026-12-21, exploratory; the
-  pull request carries the method). The first run is not faster for the
+  takes to load the program. On a 4.6 MB x86-64 shared object with 4,261
+  functions, `decomp --all --json --no-stats` took 12.7 s to 23.7 s of wall
+  time and 144 s to 210 s of CPU time before, depending on what else the
+  machine was doing, and 0.11 s of wall time and 0.09 s of CPU time on a
+  filled store. Over the largest binary of each of the 48 M1 builds the same
+  command took 257.6 s of wall time and 1,410.6 s of CPU time before, and
+  3.2 s and 2.5 s on a filled store, with identical standard output
+  throughout (shared development machine, 2026-12-21; the pull request
+  carries the method, and none of this is an off-machine figure in the sense
+  of `docs/PERFORMANCE_BASELINE.md`). The first run is not faster for the
   cache, and a single short command is bounded below by process start and
   the loader.
 - **Diagnostics and durations are those of the run that computed an
