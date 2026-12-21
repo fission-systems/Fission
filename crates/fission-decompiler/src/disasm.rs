@@ -98,7 +98,8 @@ pub fn raw_pcode_function(
 }
 
 /// What `binary`'s compiler spec states for analyses of raw P-code: the user
-/// ops it declares no-ops (an empty `<callotherfixup>` body) and the register
+/// ops it declares no-ops (an empty/no-effect `<callotherfixup>` body, such
+/// as ARM's `setISAMode`) and the register
 /// state the calling convention fixes (Fission's `<fission_register_state>`).
 /// Register facts are `(SLEIGH register name, mask, value)`.
 ///

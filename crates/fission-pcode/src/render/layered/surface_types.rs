@@ -43,8 +43,9 @@ pub(super) fn collect_undefined_surface_types(
         let Some(base) = surface_type_alias_name(surface) else {
             continue;
         };
-        // Anything the prelude or an aggregate typedef already provides.
-        if is_aggregate_type_name(base) || KNOWN_C_TYPE_NAMES.contains(&base) {
+        // Anything C, the output's type declarations or an aggregate
+        // typedef already provides.
+        if is_aggregate_type_name(base) || is_known_c_type_name(base) {
             continue;
         }
         if lookup_function_type_alias(base, options, type_context).is_some() {
@@ -87,7 +88,7 @@ pub(super) fn collect_undefined_surface_types(
     while let Some(name) = expand_queue.pop() {
         for dep in typedef_dependencies(&name, options, type_context) {
             if is_aggregate_type_name(&dep)
-                || KNOWN_C_TYPE_NAMES.contains(&dep.as_str())
+                || is_known_c_type_name(&dep)
                 || all_defs.contains_key(&dep)
             {
                 continue;
@@ -173,7 +174,7 @@ fn typedef_dependencies_valid(
             && typedef_dependencies(name, options, type_context)
                 .into_iter()
                 .all(|dep| {
-                    KNOWN_C_TYPE_NAMES.contains(&dep.as_str())
+                    is_known_c_type_name(&dep)
                         || is_aggregate_type_name(&dep)
                         || ((lookup_function_type_alias(&dep, options, type_context).is_some()
                             || type_context
@@ -192,7 +193,7 @@ fn typedef_dependencies_valid(
             && typedef_dependencies(name, options, type_context)
                 .into_iter()
                 .all(|dep| {
-                    KNOWN_C_TYPE_NAMES.contains(&dep.as_str())
+                    is_known_c_type_name(&dep)
                         || is_aggregate_type_name(&dep)
                         || ((lookup_function_type_alias(&dep, options, type_context).is_some()
                             || type_context
@@ -267,7 +268,7 @@ fn referenced_type_identifiers(raw: &str) -> Vec<String> {
         if matches!(
             token.as_str(),
             "const" | "volatile" | "restrict" | "signed" | "unsigned"
-        ) || KNOWN_C_TYPE_NAMES.contains(&token.as_str())
+        ) || is_known_c_type_name(&token)
         {
             return;
         }
@@ -284,6 +285,24 @@ fn referenced_type_identifiers(raw: &str) -> Vec<String> {
     }
     flush(&mut current, &mut skip_next_tag, &mut tokens);
     tokens
+}
+
+/// The typedef that defines one name [`collect_undefined_surface_types`]
+/// found: a function-pointer alias when the options know the name as one,
+/// otherwise the recovered definition.
+pub(super) fn render_undefined_surface_type(
+    name: &str,
+    definition: &str,
+    options: &MlilPreviewOptions,
+    type_context: Option<&NirTypeContext>,
+) -> String {
+    match lookup_function_type_alias(name, options, type_context) {
+        Some(function_type) => format!(
+            "typedef {};\n",
+            render_function_type_definition(function_type, name)
+        ),
+        None => format!("typedef {definition} {name};\n"),
+    }
 }
 
 pub(super) fn render_function_type_definition(
@@ -357,45 +376,12 @@ pub(super) fn surface_type_alias_name(surface: &str) -> Option<&str> {
     alias.filter(|name| is_c_identifier(name))
 }
 
-/// Spelled out rather than derived: these are the names the emitted prelude
-/// and C itself already provide, and a typedef for one would be a redefinition.
-pub(super) const KNOWN_C_TYPE_NAMES: &[&str] = &[
-    "void",
-    "char",
-    "short",
-    "int",
-    "long",
-    "float",
-    "double",
-    "signed",
-    "unsigned",
-    "_Bool",
-    "bool",
-    "size_t",
-    "ptrdiff_t",
-    "intptr_t",
-    "uintptr_t",
-    "uint",
-    "ushort",
-    "uchar",
-    "ulong",
-    "int8_t",
-    "int16_t",
-    "int32_t",
-    "int64_t",
-    "uint8_t",
-    "uint16_t",
-    "uint32_t",
-    "uint64_t",
-    "FILE",
-    "__int128",
-    "int128",
-    "undefined",
-    "undefined1",
-    "undefined2",
-    "undefined4",
-    "undefined8",
-];
+/// Whether C, `<stdio.h>` or the output's own type declarations
+/// ([`OUTPUT_TYPE_DECLARATIONS`](super::super::printer::OUTPUT_TYPE_DECLARATIONS))
+/// already provide `name`; a typedef for one would be a redefinition.
+pub(super) fn is_known_c_type_name(name: &str) -> bool {
+    name == "FILE" || C_TYPE_KEYWORDS.contains(&name) || is_output_declared_type(name)
+}
 
 pub(super) fn function_uses_file_surface(hir: &HirFunction) -> bool {
     hir.params

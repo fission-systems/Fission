@@ -336,7 +336,7 @@ give no UNSAT conclusion.
 | `dag.ite_{true,false}` | aig.rs canonical_dag_id 749, intern_expr_iterative_mode 2378, sym_expr_bv_width 4865 | Literal one-bit condition → live pure 1–64 bit arm only with known dead width ≤ live width. Otherwise visit both. Include the 4096-visit width limit |
 | `dag.lookup` | expr_dag.rs lookup_with_alias 164 and alias 232, aig.rs 2252 | Cache or alias hit → existing ID with equal meaning. Full alias table can skip insertion. Check cold and warm lookup |
 | `dag.apply` | aig.rs intern_rewrite_result 2298, apply_dag_rewrite 2328 | Existing, Const, BinaryConst or Extract → equivalent canonical node with correct operand order, width and mask |
-| `dag.facts` | aig.rs 2294, build_dag_node_fields 2612, range.rs refine_pair | On a miss store the operation with sound reduced facts. Maintain acyclicity, child order, purity, variable identity and previous root values |
+| `dag.facts` | aig.rs push_simplified_dag_node, expr_dag.rs insert_with_analysis, range.rs refine_pair | On a miss store the operation with sound reduced facts. Maintain acyclicity, child order, purity, variable identity and previous root values |
 | `pass.materialize` | simplify_expr 59–67, aig.rs intern_simplified_root 2125, materialize_dag_root 2141 | Successful traversal → equivalent tree |
 | `pass.{intern_failure,materialize_failure}` | simplify_expr 59–67 | Either failure → iterative clone of the original tree |
 
@@ -384,8 +384,8 @@ when either analysis is disabled. `structuralOnly`, [`Bits.analysis`](FissionFor
 and [`Product.analysis`](FissionFormal/Solver/RangeAnalysis.lean) discharge
 that contract. `Bits.pass_known_sound` enables Known Bits alone.
 `Product.pass_range_sound` enables Range with or without Known Bits.
-Production facts, configuration changes and cache updates remain **F0**
-under `dag.facts`.
+The [canonical cache](#fvi-13-canonical-scalar-dag) also discharges that
+contract after any finite insertion and configuration trace.
 
 The concrete DAG allocator, alias identity, failure diagnostics, traversal
 frames, materializer and clone implementation also remain open. The abstract
@@ -393,6 +393,40 @@ cache stores materialized roots. Its results do not establish the Rust
 stack invariant or a refinement from mutable node arrays. Wide, FP and
 array contexts (`dag.opaque`) remain **F0**. The default production pass
 therefore has no unconditional implementation-level claim.
+
+### FVI-13 canonical scalar DAG
+
+`dag.facts` is **F2** for the typed model. A key represents the complete
+materialization of a pure scalar node, including the widths, variable ID,
+opcode and ordered operands. The model begins after the earlier rewrite
+and alias decisions. A canonical insertion can also originate from a
+recipe. A lookup uses the materialized key, whereas Rust uses child IDs.
+
+- [DAGFacts.lean](FissionFormal/Solver/DAGFacts.lean) maintains a dense
+  prefix of IDs. A live cell has a valid expression, a reverse key, only
+  earlier children and facts containing every evaluation. `unique` rules
+  out two different typed keys at one ID. The one-step transfer uses only
+  cached child products. Joint mode reduces once. The other modes publish
+  only enabled components. Unknown facts can lose precision.
+- [DAGCache.lean](FissionFormal/Solver/DAGCache.lean) distinguishes a hit
+  at capacity from a rejected miss. `miss_iff` checks scalar validity,
+  all immediate children, the exclusive query limit and the reserved
+  u32 sentinel. `insert_sound` preserves all old cells, including their
+  facts, and leaves the store unchanged on rejection. `result_sound`
+  ties a successful ID to its key and every concrete evaluation.
+- `frozen` covers configuration changes after allocation or other manager
+  activity. The latter is an external Boolean. `trace_sound` and
+  `old_value` cover arbitrary finite sequences, including shared uses
+  and rejected operations. `pass_after` and `run_after` supply the
+  analysis contract for the word pass and the separate root alias model.
+
+The absolute allocation limit abstracts the query base and budget.
+The model uses mathematical indices, typed expressions and persistent
+maps. It does not verify Rust's purity classifier, variable mapping,
+hash table, saturating budget arithmetic, allocator, ordering of rewrite
+decisions or conversion between concrete DAGs and materializations.
+Unsupported parents remain tracked by `dag.opaque`. Rust integration
+tests are separate evidence and confer no paired F3 status.
 
 ### Bounded comparison recorded for this revision
 

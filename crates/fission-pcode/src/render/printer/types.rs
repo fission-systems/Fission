@@ -46,8 +46,8 @@ pub(crate) fn type_byte_size(ty: &NirType) -> Option<u32> {
 
 /// Return the byte width of a primitive pointee spelled in a surface
 /// declaration. Named library types intentionally return `None`: their
-/// definition may be supplied by the project prelude and the recovered
-/// internal type remains the authority for those accesses.
+/// definition may come from a header or the output's type declarations, and
+/// the recovered internal type remains the authority for those accesses.
 pub(super) fn surface_pointee_byte_size(declaration: &str) -> Option<u32> {
     let (base, stars) = declaration.split_once('*')?;
     if stars.contains('*') {
@@ -124,50 +124,85 @@ pub(super) fn surface_type_is_definable(surface: &str, ty: &NirType) -> bool {
         || surface_type_definition_source(surface, ty).is_some()
 }
 
-/// Whether every word of `base` is a type C or the emitted prelude provides.
+/// Whether every word of `base` is a type C itself provides or one the output
+/// declares ([`OUTPUT_TYPE_DECLARATIONS`]).
 pub(super) fn is_self_describing_c_type(base: &str) -> bool {
     is_aggregate_type_name(base)
         || base.split_whitespace().all(|word| {
-            matches!(
-                word,
-                "void"
-                    | "char"
-                    | "short"
-                    | "int"
-                    | "long"
-                    | "float"
-                    | "double"
-                    | "signed"
-                    | "unsigned"
-                    | "_Bool"
-                    | "bool"
-                    | "size_t"
-                    | "ptrdiff_t"
-                    | "intptr_t"
-                    | "uintptr_t"
-                    | "uint"
-                    | "ushort"
-                    | "uchar"
-                    | "ulong"
-                    | "int8_t"
-                    | "int16_t"
-                    | "int32_t"
-                    | "int64_t"
-                    | "uint8_t"
-                    | "uint16_t"
-                    | "uint32_t"
-                    | "uint64_t"
-                    | "__int128"
-                    | "int128"
-                    | "undefined"
-                    | "undefined1"
-                    | "undefined2"
-                    | "undefined4"
-                    | "undefined8"
-                    | "const"
-                    | "volatile"
-            )
+            matches!(word, "const" | "volatile")
+                || C_TYPE_KEYWORDS.contains(&word)
+                || is_output_declared_type(word)
         })
+}
+
+/// The words C itself spells types with, plus the GNU 128-bit integer.
+pub(crate) const C_TYPE_KEYWORDS: &[&str] = &[
+    "void", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "_Bool",
+    "__int128",
+];
+
+/// How the output declares a type name C does not define.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputTypeDeclaration {
+    /// `typedef <definition> <name>;`
+    Typedef(&'static str),
+    /// `#include <header>`: a standard header that defines the name.
+    Header(&'static str),
+}
+
+/// The type names the output can use that C does not define, and how the
+/// output declares each.
+///
+/// [`print_type`] spells unsigned integers and unknown values the way
+/// Ghidra's type model does (`uchar`, `ushort`, `uint`, `bool`, `undefined`),
+/// a size-only aggregate of 1, 2, 4 or 8 bytes is `undefined1`..`undefined8`,
+/// and debug information and signatures keep standard names (`size_t`,
+/// `uint8_t`). A text that uses one of these names has to declare it. Every
+/// function's output declares the ones its own text uses (`type_prelude` in
+/// `render/layered`), and `decomp --project` covers all of them in its one
+/// prelude.
+pub const OUTPUT_TYPE_DECLARATIONS: &[(&str, OutputTypeDeclaration)] = {
+    use OutputTypeDeclaration::{Header, Typedef};
+    &[
+        ("bool", Header("stdbool.h")),
+        ("size_t", Header("stddef.h")),
+        ("ptrdiff_t", Header("stddef.h")),
+        ("int8_t", Header("stdint.h")),
+        ("int16_t", Header("stdint.h")),
+        ("int32_t", Header("stdint.h")),
+        ("int64_t", Header("stdint.h")),
+        ("uint8_t", Header("stdint.h")),
+        ("uint16_t", Header("stdint.h")),
+        ("uint32_t", Header("stdint.h")),
+        ("uint64_t", Header("stdint.h")),
+        ("intptr_t", Header("stdint.h")),
+        ("uintptr_t", Header("stdint.h")),
+        ("undefined", Typedef("unsigned char")),
+        ("undefined1", Typedef("unsigned char")),
+        ("undefined2", Typedef("unsigned short")),
+        ("undefined4", Typedef("unsigned int")),
+        ("undefined8", Typedef("unsigned long long")),
+        ("uchar", Typedef("unsigned char")),
+        ("ushort", Typedef("unsigned short")),
+        ("uint", Typedef("unsigned int")),
+        ("ulong", Typedef("unsigned long")),
+        ("int128", Typedef("__int128")),
+    ]
+};
+
+/// The C line that declares `name` the way `declaration` says.
+pub fn output_type_declaration_line(name: &str, declaration: OutputTypeDeclaration) -> String {
+    match declaration {
+        OutputTypeDeclaration::Typedef(definition) => format!("typedef {definition} {name};"),
+        OutputTypeDeclaration::Header(header) => format!("#include <{header}>"),
+    }
+}
+
+/// Whether `name` is one of [`OUTPUT_TYPE_DECLARATIONS`].
+pub(crate) fn is_output_declared_type(name: &str) -> bool {
+    OUTPUT_TYPE_DECLARATIONS
+        .iter()
+        .any(|(declared, _)| *declared == name)
 }
 
 /// A function's return type, which unlike a value's cannot be left open.
