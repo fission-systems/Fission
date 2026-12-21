@@ -172,5 +172,18 @@ without this change.
 - Negative control: the check disabled, the targeted test fails with
   `uchar *` against `int`.
 
-Not shown: the sample set and the whole M1 corpus were not run; other ISAs
-were not run.
+Whole M1 corpus, measured 2026-12-21 for the three normalize changes together
+(`2026-12-21-return-type-arm-order.md`, `2026-12-21-return-var-reaching-type.md`,
+`2026-12-21-extended-int-not-address-root.md`; they were not run apart):
+`freshbench-sweep.yml` run 50919237573 on this branch (FCS off) against main's
+nightly 50751265601 at `def4685c`, which descends from this branch's merge
+base with no change under `crates/`. Per-build totals subtracted (the per-row
+files could not be fetched here): **types perfect 94,566 -> 94,668 (+102)**;
+x86-64 +87 (clang-O0 and gcc-O0 +15 each), i686 +8, aarch64 +7, armv7 0;
+perfect 110,126 -> 110,126; total distance 8,568,051 -> 8,568,059 (+8:
+gcc-O1 -8, i686-clang-O1 +16); failed calls 0 in both. The noise of a repeat
+run was not yet measured (a repeat of the same arm is dispatched). The nine
+armv7 builds' 19 rows that lost output, and the report job's failure, are
+the same on main's nightly and are not this change's.
+
+Not shown: the sample set was not run; `verify` was not run on other ISAs.

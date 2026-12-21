@@ -299,3 +299,54 @@ the control is `FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1` alone.
 - **Not shown:** whether the 1,163 tie admissions are mostly identical bodies
   (the count includes any), per-ISA tie counts on the whole corpus, and
   anything on the whole M1 corpus.
+
+## 10. Whole M1 corpus (measured 2026-12-21, GitHub runners)
+
+Three dispatches of `freshbench-sweep.yml` on this branch at `21c0db30`
+(285,875 rows, 48 builds, 4 ISAs, the pinned scorer), one per arm
+(`structuring_arm` input): `default` run 50919237573, `fcs-ties` run
+50919242043, and a third meant as the forced arm, run 50919246477. That third
+run set `FISSION_FCS=1 FISSION_EXPERIMENTAL_STRUCTURING_FORCE=FCS` without
+`FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1`, and a forced driver is ignored
+without the oracle (`forced_driver_from`), so it measured **FCS offered as a
+candidate**, not forced; it is reported as that. The arm was fixed in
+`2f3f04ff`; the forced arm and its oracle control are a later run.
+
+The per-row result files could not be fetched into the session that wrote
+this (the artifact host is outside its network allowance), so the numbers
+below are the per-build totals each run's report job printed, subtracted
+build by build. That gives totals, not a count of changed outputs.
+
+| arm against `default` | perfect | total distance | types perfect | scored | failed calls |
+|---|---:|---:|---:|---:|---:|
+| `default` (absolute) | 110,126 | 8,568,059 | 94,668 | 285,683 | 0 |
+| `fcs-ties` | +2 | -39 | 0 | 0 | 0 |
+| FCS as candidate | -1 | -8 | 0 | 0 | 0 |
+
+- **Tie arm by ISA:** x86-64 +3 perfect, -31 distance (clang-O0 +3 perfect,
+  -10; gcc-O2 -10; gcc-O3 -10); i686 -1 perfect, 0 distance (i686-clang-O3
+  -1 perfect, +5; i686-gcc-O1 +4; others -1 to -4); aarch64 -3; armv7 -5.
+  17 of 48 builds changed at all. Against the same Dec 17 main baseline the
+  tie run changed 46 more outputs than `default` did (156,453 against
+  156,407); that is a difference of two counts, not a count of the rows the
+  arms differ on.
+- **Candidate arm:** 9 builds changed, -18 distance on x86-64, +6 on i686
+  (one perfect lost on i686-clang-O3), +4 on armv7. The sample set had shown
+  0 of 910 rows selected; the whole corpus has a few.
+- **Scale:** both are about 0.0005% of the total distance, and 2 perfect rows
+  of 110,126. Not a quality claim either way; an earlier review of forced
+  output found most such changes to be shape and naming, not readability.
+- **Correctness** is not decided here: `verify` on the 12 x86-64 binaries
+  (section 9 and the later update) had no `equivalent` -> `diverged` in the
+  tie arm.
+- **Run-to-run noise** was not measured by these three runs; a repeat of
+  `default` compared row by row with run 50919237573 is the noise floor,
+  dispatched with this record.
+- **Not shown:** row-level changed-output counts for these two arms, per-row
+  identities, CPU time (the report prints 0 for every build).
+
+What this means for the proposal: the tie arm moves the whole corpus by
+noise-level amounts. Taking ties is not a lever for replacing the existing
+structuring; FCS has to offer bodies on the shapes it now declines (the
+coverage proposal, `2026-12-21-fcs-coverage-extension.md`) before a whole-corpus
+run can show anything.
