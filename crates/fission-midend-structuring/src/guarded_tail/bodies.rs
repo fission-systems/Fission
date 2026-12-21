@@ -1,5 +1,6 @@
 //! Free-function owners for guarded-tail canonicalize / execution bodies (ADR 0012).
 
+use super::body_index::GuardedTailBodyIndex;
 use super::pure_hir;
 use super::types::*;
 use crate::HashMap;
@@ -709,6 +710,7 @@ pub fn try_build_guarded_tail_witness(
     body: &[PreHirStmt],
     idx: usize,
     referenced: &HashMap<String, usize>,
+    index: &GuardedTailBodyIndex<'_>,
 ) -> Option<Result<RegionShapeWitness, GuardedTailWitnessRejection>> {
     let PreHirStmt::If {
         then_body,
@@ -810,6 +812,7 @@ pub fn try_build_guarded_tail_witness(
             idx,
             resolved_label_idx,
             referenced,
+            index,
             host.guarded_tail_trace_enabled(),
         )
         .unwrap_or_else(|| (resolved_target_label.clone(), resolved_label_idx));
@@ -941,8 +944,9 @@ pub fn try_build_guarded_tail_trial(
     body: &[PreHirStmt],
     idx: usize,
     referenced: &HashMap<String, usize>,
+    index: &GuardedTailBodyIndex<'_>,
 ) -> Option<Result<GuardedTailTrial, GuardedTailWitnessRejection>> {
-    let witness = try_build_guarded_tail_witness(host, body, idx, referenced)?;
+    let witness = try_build_guarded_tail_witness(host, body, idx, referenced, index)?;
     if crate::guarded_tail::pure_hir::guarded_tail_diag_enabled() {
         match &witness {
             Ok(witness) => eprintln!(
@@ -1531,11 +1535,12 @@ pub fn discover_guarded_tail_candidates_in_body(
     }
 
     let referenced = collect_referenced_label_counts(body);
+    let index = GuardedTailBodyIndex::new(body);
     for idx in 0..body.len() {
         let PreHirStmt::If { .. } = &body[idx] else {
             continue;
         };
-        let Some(trial) = try_build_guarded_tail_trial(host, body, idx, &referenced) else {
+        let Some(trial) = try_build_guarded_tail_trial(host, body, idx, &referenced, &index) else {
             continue;
         };
         host.bump_structuring_counter(

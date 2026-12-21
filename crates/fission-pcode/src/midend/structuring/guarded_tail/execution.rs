@@ -33,7 +33,11 @@ impl<'a> PreviewBuilder<'a> {
         referenced: &HashMap<String, usize>,
     ) -> Option<Result<RegionShapeWitness, GuardedTailWitnessRejection>> {
         fission_midend_structuring::guarded_tail::try_build_guarded_tail_witness(
-            self, body, idx, referenced,
+            self,
+            body,
+            idx,
+            referenced,
+            &fission_midend_structuring::guarded_tail::GuardedTailBodyIndex::new(body),
         )
     }
 
@@ -56,7 +60,11 @@ impl<'a> PreviewBuilder<'a> {
         referenced: &HashMap<String, usize>,
     ) -> Option<Result<GuardedTailTrial, GuardedTailWitnessRejection>> {
         fission_midend_structuring::guarded_tail::try_build_guarded_tail_trial(
-            self, body, idx, referenced,
+            self,
+            body,
+            idx,
+            referenced,
+            &fission_midend_structuring::guarded_tail::GuardedTailBodyIndex::new(body),
         )
     }
 

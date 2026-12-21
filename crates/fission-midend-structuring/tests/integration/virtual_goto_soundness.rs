@@ -464,6 +464,7 @@ impl StructuringHost for MockVirtualGotoHost {
         _body: &[PreHirStmt],
         _idx: usize,
         _referenced: &FxHashMap<String, usize>,
+        _index: &fission_midend_structuring::guarded_tail::GuardedTailBodyIndex<'_>,
     ) -> Option<
         Result<
             GuardedTailTrial,
@@ -554,6 +555,7 @@ impl StructuringHost for MockVirtualGotoHost {
         _anchor_idx: usize,
         _terminal_label_idx: usize,
         _referenced: &FxHashMap<String, usize>,
+        _index: &fission_midend_structuring::guarded_tail::GuardedTailBodyIndex<'_>,
         _trace_enabled: bool,
     ) -> Option<(String, usize)> {
         None

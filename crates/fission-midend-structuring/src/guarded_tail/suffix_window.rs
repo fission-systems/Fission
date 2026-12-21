@@ -3,6 +3,7 @@
 //! Pure helpers: [`super::pure_hir`]. Callee-analysis pure checks live here;
 //! host residual only supplies `NirCallEffectSummary` / binary provenance facts.
 
+use super::body_index::GuardedTailBodyIndex;
 use super::pure_hir::*;
 use super::types::*;
 use crate::HashMap;
@@ -134,7 +135,7 @@ pub fn classify_suffix_stmt_with_diag(
     current_label_idx: usize,
     terminal_label_idx: usize,
     next_label: &str,
-    owned_safe_memo: &mut OwnedSafeMemo,
+    owned_safe_memo: &mut OwnedSafeMemo<'_, '_>,
 ) -> Result<(), SuffixTailRejection> {
     if is_ignorable_discovery_stmt(stmt)
         || matches!(stmt, PreHirStmt::Block(inner) if inner.is_empty())
@@ -248,7 +249,12 @@ pub fn classify_suffix_stmt_with_diag(
     }
     let side_effect_kind = classify_suffix_side_effect_shape(stmt);
     if side_effect_kind == SuffixSideEffectShapeKind::MemoryReadOnlyAssign
-        && suffix_memory_read_only_assign_is_owned_safe(body, stmt_idx, terminal_label_idx)
+        && suffix_memory_read_only_assign_is_owned_safe_among(
+            body,
+            owned_safe_memo.index,
+            stmt_idx,
+            terminal_label_idx,
+        )
     {
         if guarded_tail_diag_enabled() {
             eprintln!(
@@ -261,9 +267,7 @@ pub fn classify_suffix_stmt_with_diag(
     if side_effect_kind == SuffixSideEffectShapeKind::CallExprSideEffect {
         let call_kind = classify_suffix_call_effect_shape(stmt);
         if call_kind == SuffixCallEffectShapeKind::PureKnownHelperCall
-            && *owned_safe_memo.entry(stmt_idx).or_insert_with(|| {
-                suffix_known_pure_helper_call_is_owned_safe(body, stmt_idx, terminal_label_idx)
-            })
+            && owned_safe_memo.pure_helper_call_is_owned_safe(body, stmt_idx, terminal_label_idx)
         {
             if guarded_tail_diag_enabled() {
                 eprintln!(
@@ -321,7 +325,7 @@ pub fn suffix_is_nonowned_terminal_tail_with_diag(
     start_label_idx: usize,
     terminal_label_idx: usize,
     referenced: &HashMap<String, usize>,
-    owned_safe_memo: &mut OwnedSafeMemo,
+    owned_safe_memo: &mut OwnedSafeMemo<'_, '_>,
 ) -> Result<(), SuffixTailRejection> {
     if start_label_idx >= terminal_label_idx {
         return Err(SuffixTailRejection::SuffixHasLabelCrossing {
@@ -344,8 +348,11 @@ pub fn suffix_is_nonowned_terminal_tail_with_diag(
         }
 
         let raw_refs = referenced.get(&current_label).copied().unwrap_or(0);
-        let budget = compute_suffix_external_entry_budget(
+        let budget = compute_suffix_external_entry_budget_among(
             body,
+            owned_safe_memo
+                .index
+                .and_then(|index| index.jump_sites(body, &current_label)),
             &current_label,
             anchor_idx,
             current_label_idx,
@@ -457,7 +464,7 @@ pub fn candidate_window_can_shrink_to_label_with_diag(
     candidate_label_idx: usize,
     terminal_label_idx: usize,
     referenced: &HashMap<String, usize>,
-    owned_safe_memo: &mut OwnedSafeMemo,
+    owned_safe_memo: &mut OwnedSafeMemo<'_, '_>,
 ) -> Result<(), SuffixTailRejection> {
     if candidate_label_idx >= terminal_label_idx {
         return Err(SuffixTailRejection::SuffixHasLabelCrossing {
@@ -487,15 +494,50 @@ pub fn candidate_window_can_shrink_to_label_with_diag(
     suffix_result
 }
 
-/// Memo for `suffix_known_pure_helper_call_is_owned_safe`, keyed by statement
-/// index.
-///
-/// That proof walks the rest of the body three times and is asked about the
-/// same statement once per candidate label, so on a body with many labels it
-/// is the dominant cost. `body` and `terminal_label_idx` are fixed for the
-/// whole of `find_earliest_owned_join_label_with_diag`, which is what makes
-/// the statement index a complete key.
-pub type OwnedSafeMemo = HashMap<usize, bool>;
+/// What one `find_earliest_owned_join_label_with_diag` call carries from one
+/// candidate label to the next.
+#[derive(Default)]
+pub struct OwnedSafeMemo<'i, 'b> {
+    /// `suffix_known_pure_helper_call_is_owned_safe`, by statement index.
+    ///
+    /// That proof reads the rest of the body three times and is asked about
+    /// the same statement once per candidate label, so on a body with many
+    /// labels it is the dominant cost. `body` and `terminal_label_idx` are
+    /// fixed for the whole of `find_earliest_owned_join_label_with_diag`,
+    /// which is what makes the statement index a complete key.
+    pure_helper_calls: HashMap<usize, bool>,
+    /// The index of the body, when the caller has one: the budget of a label
+    /// window and the two owned-safe proofs read the statements it lists in
+    /// place of the whole body.
+    index: Option<&'i GuardedTailBodyIndex<'b>>,
+}
+
+impl<'i, 'b> OwnedSafeMemo<'i, 'b> {
+    /// A memo for a call whose body `index` describes.
+    pub fn over(index: &'i GuardedTailBodyIndex<'b>) -> Self {
+        Self {
+            pure_helper_calls: HashMap::default(),
+            index: Some(index),
+        }
+    }
+
+    fn pure_helper_call_is_owned_safe(
+        &mut self,
+        body: &[PreHirStmt],
+        stmt_idx: usize,
+        terminal_label_idx: usize,
+    ) -> bool {
+        let index = self.index;
+        *self.pure_helper_calls.entry(stmt_idx).or_insert_with(|| {
+            suffix_known_pure_helper_call_is_owned_safe_among(
+                body,
+                index,
+                stmt_idx,
+                terminal_label_idx,
+            )
+        })
+    }
+}
 
 pub fn find_earliest_owned_join_label_with_diag(
     host: &mut impl StructuringHost,
@@ -503,12 +545,13 @@ pub fn find_earliest_owned_join_label_with_diag(
     anchor_idx: usize,
     terminal_label_idx: usize,
     referenced: &HashMap<String, usize>,
+    index: &GuardedTailBodyIndex<'_>,
     trace_enabled: bool,
 ) -> Option<(String, usize)> {
     if anchor_idx + 1 >= terminal_label_idx {
         return None;
     }
-    let mut owned_safe_memo = OwnedSafeMemo::default();
+    let mut owned_safe_memo = OwnedSafeMemo::over(index);
 
     for candidate_label_idx in anchor_idx + 1..terminal_label_idx {
         let PreHirStmt::Label(candidate_label) = &body[candidate_label_idx] else {

@@ -909,6 +909,7 @@ mod tests {
             _: &[PreHirStmt],
             _: usize,
             _: &crate::HashMap<String, usize>,
+            _: &crate::guarded_tail::GuardedTailBodyIndex<'_>,
         ) -> Option<
             Result<
                 crate::guarded_tail::types::GuardedTailTrial,
@@ -1009,6 +1010,7 @@ mod tests {
             _: usize,
             _: usize,
             _: &crate::HashMap<String, usize>,
+            _: &crate::guarded_tail::GuardedTailBodyIndex<'_>,
             _: bool,
         ) -> Option<(String, usize)> {
             None

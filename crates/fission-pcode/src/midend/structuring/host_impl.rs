@@ -782,6 +782,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         body: &[PreHirStmt],
         idx: usize,
         referenced: &HashMap<String, usize>,
+        index: &fission_midend_structuring::guarded_tail::GuardedTailBodyIndex<'_>,
     ) -> Option<
         Result<
             fission_midend_structuring::guarded_tail::GuardedTailTrial,
@@ -789,7 +790,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         >,
     > {
         fission_midend_structuring::guarded_tail::try_build_guarded_tail_trial(
-            self, body, idx, referenced,
+            self, body, idx, referenced, index,
         )
     }
     fn verify_guarded_tail_trial(
@@ -1033,6 +1034,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         anchor_idx: usize,
         terminal_label_idx: usize,
         referenced: &HashMap<String, usize>,
+        index: &fission_midend_structuring::guarded_tail::GuardedTailBodyIndex<'_>,
         trace_enabled: bool,
     ) -> Option<(String, usize)> {
         fission_midend_structuring::guarded_tail::find_earliest_owned_join_label_with_diag(
@@ -1041,6 +1043,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
             anchor_idx,
             terminal_label_idx,
             referenced,
+            index,
             trace_enabled,
         )
     }
