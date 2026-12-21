@@ -265,7 +265,7 @@ pub struct NirRenderOptions {
     pub cspec_float_param_offsets: Option<Vec<u64>>,
     /// `.cspec`/`.sla`-resolved register aliases and widths per float/vector
     /// parameter slot, parallel to `cspec_float_param_offsets`.
-    #[serde(default, skip)]
+    #[serde(default)]
     pub cspec_float_param_regs: Option<Vec<Vec<crate::FloatParamReg>>>,
     /// True when the prototype's `<group>` elements pair each float parameter
     /// register with an integer one, making the two offset lists alternatives
