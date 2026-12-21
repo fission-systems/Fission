@@ -66,7 +66,7 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
             let mut loaded_raw =
                 LoadedBinary::from_bytes(binary_data, binary.to_string_lossy().to_string())
                     .with_context(|| format!("failed to parse binary `{}`", binary.display()))?;
-            loaded_raw.unpacked_from = unpacked_from;
+            loaded_raw.unpacked_from = unpacked_from.map(std::sync::Arc::new);
 
             let loaded = fission_script::prepare_binary_for_script(loaded_raw);
 

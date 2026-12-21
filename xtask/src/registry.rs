@@ -3,7 +3,7 @@
 use crate::json::Json;
 use crate::{
     agent_evidence, bench, cleanup, delivery, developer, formal, lifecycle, preflight,
-    qualification, remote, semantic_fuzz, workspace,
+    qualification, remote, scaffold, semantic_fuzz, sleigh_patches, workspace,
 };
 use std::fs::{self, File};
 use std::path::Path;
@@ -23,7 +23,9 @@ enum Route {
     Preflight,
     Qualification,
     Remote,
+    Scaffold,
     SemanticFuzz,
+    SleighPatches,
     Workspace,
     Commands,
     Plan,
@@ -130,6 +132,18 @@ const COMMANDS: &[Spec] = &[
         AgentEvidence
     ),
     spec!(
+        "install-hooks",
+        "install-hooks [--uninstall] [--force]",
+        "conditional",
+        Scaffold
+    ),
+    spec!(
+        "new",
+        "new <adr SLUG | proposal SLUG | crate fission-NAME --description TEXT> [...]",
+        "conditional",
+        Scaffold
+    ),
+    spec!(
         "pgo",
         "pgo plan --out NEW_DIR [--jobs N]",
         "read_only",
@@ -162,7 +176,7 @@ const COMMANDS: &[Spec] = &[
     ),
     spec!(
         "release",
-        "release check --tag vX.Y.Z",
+        "release <check|status> --tag vX.Y.Z [--json]",
         "read_only",
         Developer
     ),
@@ -191,6 +205,12 @@ const COMMANDS: &[Spec] = &[
         SemanticFuzz
     ),
     spec!("setup", "setup <check|plan>", "read_only", Lifecycle),
+    spec!(
+        "sleigh-patches",
+        "sleigh-patches <list|apply|replay|self-test> [...]",
+        "conditional",
+        SleighPatches
+    ),
     spec!("stats", "stats", "read_only", Workspace),
     spec!("tidy", "tidy [--strict-layout]", "local_checks", Developer),
     spec!("workspace", "workspace status", "read_only", Qualification),
@@ -523,6 +543,8 @@ fn command_help(spec: &Spec) -> ExitCode {
         Route::Preflight => println!("{PREFLIGHT_HELP}"),
         Route::Cleanup => println!("{CLEANUP_HELP}"),
         Route::Remote => println!("{REMOTE_HELP}"),
+        Route::Scaffold => println!("{}", scaffold::HELP),
+        Route::SleighPatches => println!("{}", sleigh_patches::HELP),
         Route::Bench => println!("{}", bench::USAGE),
         Route::Formal => println!("See xtask/FORMAL.md for options, evidence and exit codes."),
         Route::SemanticFuzz => println!("{}", semantic_fuzz::USAGE),
@@ -570,6 +592,8 @@ pub fn dispatch(args: &[String]) -> ExitCode {
         Route::Developer => developer::dispatch(name, rest),
         Route::Workspace => workspace::run(name, rest),
         Route::Delivery => delivery::run(name, rest),
+        Route::Scaffold => scaffold::run(name, rest),
+        Route::SleighPatches => sleigh_patches::run(rest),
         Route::Lifecycle => lifecycle::run(name, rest),
         Route::Preflight => match preflight::Options::parse(rest) {
             Ok(options) => preflight::run(&options),
@@ -610,7 +634,7 @@ mod tests {
             assert!(spec.usage.starts_with(spec.name));
             assert!(find(spec.name).is_some());
         }
-        assert_eq!(COMMANDS.len(), 34);
+        assert_eq!(COMMANDS.len(), 37);
     }
 
     #[test]

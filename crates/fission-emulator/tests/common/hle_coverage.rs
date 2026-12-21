@@ -224,7 +224,9 @@ mod tests {
         metrics.note_unknown_syscall(78);
         let row = record_from_run("sample", "linux", &arch, true, Some(0), None, &metrics);
         assert_eq!(row.guest_abi, "linux/arm-eabi/ARM:LE:32:v7");
-        assert_eq!(row.syscalls[0].name, "syscall_78");
+        // ARM EABI 78 is gettimeofday; the asm-generic table's 78 is readlinkat.
+        assert_eq!(row.syscalls[0].name, "gettimeofday");
+        assert_ne!(row.syscalls[0].name, "readlinkat");
         assert_eq!(row.syscalls[0].unhandled_count, 1);
     }
 }

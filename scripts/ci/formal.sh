@@ -38,6 +38,21 @@ case "$SUITE" in
     candidate|nightly|release) ;;
     *) echo "Unknown suite" >&2; exit 2 ;;
 esac
+check_base() {
+    local recovery="$out/base-revalidation" code=0
+    (cd "$base_dir" && python3 formal/registry/check.py --json) > "$out/base.json" || code=$?
+    if [[ "$code" == 0 ]]; then
+        return 0
+    fi
+    [[ "$code" == 1 ]] || return 1
+    mkdir "$recovery" || return 1
+    mv "$out/base.json" "$recovery/stale.json" || return 1
+    echo "Base audit failed. Checking the reviewed Cargo.lock recovery pin for $base." >> "$summary"
+    measure base-revalidation python3 scripts/ci/formal_base.py "$base_dir" "$recovery" "$base" || return 1
+    cp "$recovery/report.json" "$out/base.json" || return 1
+    echo "Compared against a fresh strict base replay and conformance run." >> "$summary"
+}
+
 formal=(cargo xtask formal)
 measure interface cargo test --locked -p xtask formal_interface_contract
 measure audit "${formal[@]}" audit --json > "$out/audit.json"
@@ -51,7 +66,7 @@ if [[ "$SUITE" == candidate ]]; then
     base_dir=$(mktemp -d "${RUNNER_TEMP:?}/formal-base.XXXXXXXX")
     if base=$(git rev-parse --verify --end-of-options "$BASE^{commit}") &&
         git worktree add --quiet --detach "$base_dir" "$base" &&
-        (cd "$base_dir" && python3 formal/registry/check.py --json) > "$out/base.json"; then
+        check_base; then
         compare=(--base-report "$out/base.json")
     else
         missing_base=1

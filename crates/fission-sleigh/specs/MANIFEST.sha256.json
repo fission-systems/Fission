@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "89bf3ffaab95d9025a76039b8ed4110c3baa432c22e3d3b3b8eba2ebecae9d43",
-      "size": 46871,
+      "sha256": "1b0272b89288c4199fdf0f2669527039d994a9effa0e8d7e1ec78799e68d9721",
+      "size": 47612,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "41d05412f2267d7c03c2ac8cf06285cf2ffe38eb438fa6d1df129b3525343bb9",
+      "sha256": "b303eb7a9264006b24d28f9b2379bc44c35c351ce6b5a759d62d55a454924283",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -9615,8 +9615,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/ia.sinc",
-      "sha256": "b985ded3c751d5db0bf4ede3821940c19700bb597ef196cc4c09e4474c531b0b",
-      "size": 583497,
+      "sha256": "114c14688050aea659a0effbfb17ddebc11c42c40c13b1c3bda7ec8fe0c96215",
+      "size": 585337,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/ia.sinc + local x87 stack state (scripts/sleigh/apply_x86_x87_stack_state.py)"
     },
     {
