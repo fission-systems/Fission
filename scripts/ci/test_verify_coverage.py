@@ -142,5 +142,89 @@ class RunTests(TempDirTest):
         self.assertNotIn("SENTRY_DSN", self.recorded()["env"])
 
 
+def row(address: int = 0x10, binary: str = "a", **tiers) -> "vc.Row":
+    """A Row whose unnamed tiers are `unsupported`. A tuple names
+    (category, checked, planned)."""
+    results = {}
+    for tier in verify_gate.TIERS:
+        value = tiers.get(tier, "unsupported")
+        category, checked, planned = value if isinstance(value, tuple) else (value, None, None)
+        results[tier] = vc.TierResult(category, "", checked, planned)
+    return vc.Row(binary, address, "x86_64", "gcc", "O2", results)
+
+
+def full_record(address: str, category: str = "equivalent") -> dict:
+    """A record with every tier, as `verify --tier all` prints one."""
+    record = {"address": address, "name": ""}
+    for tier in verify_gate.TIERS:
+        record[tier] = {"category": category, "reason": ""}
+    record["ground_truth"]["denominators"] = {"checked_runs": 256, "planned_runs": 256}
+    return record
+
+
+def write_result(out: Path, binary: str, requested: list[str], records: list[dict], *, arch: str = "x86_64",
+                 exit_code: int | None = 0, timed_out: bool = False, tier: str = "all") -> None:
+    """One binary's result in the layout run_binary writes."""
+    slug = vc.SampleBinary(binary, arch, "gcc", "O2", ()).slug
+    (out / f"{slug}.verify.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    (out / f"{slug}.meta.json").write_text(json.dumps({
+        "binary": binary, "arch": arch, "compiler": "gcc", "config": "O2", "tier": tier, "runs": None,
+        "seed": None, "requested": requested, "exit_code": exit_code, "timed_out": timed_out, "seconds": 1.0}))
+
+
+class ReportTests(TempDirTest):
+    def test_reason_key_matches_the_cli_rule(self):
+        self.assertEqual(vc.reason_key("budget of 1000000 steps at 0x1139"), "budget of N steps at N")
+        self.assertEqual(vc.reason_key("op 'INT_SDIV' is not modeled"), "op '_' is not modeled")
+        self.assertEqual(len(vc.reason_key("a" * 400)), 160)
+
+    def test_strongest_order(self):
+        eq, dv = ("equivalent", "diverged")
+        self.assertEqual(vc.strongest(row(symbolic=eq, concrete=dv)), "diverged")
+        self.assertEqual(vc.strongest(row(symbolic=eq)), "proved")
+        self.assertEqual(vc.strongest(row(ground_truth=(eq, 256, 256))), "sampled")
+        self.assertEqual(vc.strongest(row(ground_truth=(eq, 2, 256))), "sampled_thin")
+        self.assertEqual(vc.strongest(row(ground_truth=(eq, None, None))), "sampled_thin")
+        self.assertEqual(vc.strongest(row(concrete=eq, symbolic="unsupported")), "concrete_only")
+        self.assertEqual(vc.strongest(row(concrete="inconclusive")), "refused")
+
+    def test_crashed_and_partial_binaries_count_as_absent(self):
+        write_result(self.tmp, "a", ["0x10", "0x20"], [full_record("0x10")])
+        write_result(self.tmp, "b", ["0x30"], [], exit_code=None, timed_out=True)
+        rows, problems = vc.load_rows(self.tmp)
+        self.assertEqual(len(rows), 3)
+        absent = [(r.binary, r.address) for r in rows if r.tiers["concrete"].category == "absent"]
+        self.assertEqual(absent, [("a", 0x20), ("b", 0x30)])
+        self.assertIn("b", problems)
+
+    def test_thumb_record_matches_its_request(self):
+        write_result(self.tmp, "t", ["0x2001"], [full_record("0x2000")], arch="armv7")
+        rows, problems = vc.load_rows(self.tmp)
+        self.assertEqual(rows[0].tiers["concrete"].category, "equivalent")
+        self.assertEqual(dict(problems), {})
+
+    def test_decompile_error_marks_every_tier(self):
+        record = {"address": "0x10", "name": "", "decompile": {"category": "error", "reason": "x"}}
+        write_result(self.tmp, "a", ["0x10"], [record])
+        rows, _ = vc.load_rows(self.tmp)
+        self.assertEqual({t.category for t in rows[0].tiers.values()}, {"error"})
+        self.assertEqual(vc.strongest(rows[0]), "refused")
+
+    def test_unrequested_record_is_dropped_and_reported(self):
+        write_result(self.tmp, "a", ["0x10"], [full_record("0x10"), full_record("0x99")])
+        rows, problems = vc.load_rows(self.tmp)
+        self.assertEqual([r.address for r in rows], [0x10])
+        self.assertTrue(any("0x99" in p for p in problems["a"]))
+
+    def test_summary_has_denominators_and_ignores_order(self):
+        rows = [row(0x10, symbolic="equivalent"), row(0x20, concrete="equivalent"),
+                row(0x30, ground_truth=("equivalent", 256, 256))]
+        summary = vc.summarize(rows, {}, {"commit": "c"})
+        self.assertEqual((summary["rows"], summary["tiers"]["symbolic"]["decided"]), (3, 1))
+        self.assertEqual(json.dumps(summary, sort_keys=True),
+                         json.dumps(vc.summarize(list(reversed(rows)), {}, {"commit": "c"}), sort_keys=True))
+        self.assertIn("1 / 3 (33.3%)", vc.render(summary))
+
+
 if __name__ == "__main__":
     unittest.main()
