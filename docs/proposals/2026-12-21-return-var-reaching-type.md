@@ -15,7 +15,9 @@ changes the return type. The change: for the return candidate only, type `x` by
 the assignments that **reach that `return`** in the structured body. When they
 all agree on one known type, that type is the candidate; in every other case
 (any doubt) the candidate is what it is today. `promote_sub32_abi_return_width`
-reads the same answer for its narrow-evidence and truth-value checks. `defs`
+reads the same answer for its narrow-evidence and truth-value checks. Both use
+it only where the first-assignment reading of the returns disagrees (section
+8.4). `defs`
 itself, and every other use of it, is unchanged. Two refinements came out of
 the first measurement (section 8): a variable that only literals reach is a
 literal, and a zero-extending self-view `x = (ulong)x` is typed as the value it
@@ -207,6 +209,46 @@ was sign-extended into the 64-bit return. The first-definition reading had got
     type pass, the small body's later zero-extension narrowing repairs the
     choice, which in the anchor it did not. Rebuilding the CLI with R2 off
     brought `0x8760` back to `unsigned long long`.
+
+### 8.4 CI found two regressions the twelve binaries did not; scope narrowed
+
+The second version, pushed, failed two CI checks (both reproduced locally):
+
+- `fission-pcode` test `movzx_after_byte_add_zero_extends_unsigned`
+  (`eax = 0; al += [rdx]; movzx eax, al; ret`): return type `char`, expected
+  `uint`. The returned register's reaching assignment is the 8-bit add
+  `uVar0 = (uchar)uVar0 + *rdx` (the partial-register write); its type is the
+  width the operation ran at, not the register's. The first-assignment reading
+  (`uVar0 = 0`, `uint`) had it right. I had not run the `fission-pcode` tests
+  before pushing.
+- verify gate: a new `diverged` (5 runs checked) on
+  `x64_static_printf_malloc.elf` `0x1005fd2`, `inconclusive` (30) before. Its
+  only output change was the return type, `bool` -> `unsigned long long`. The
+  function is `void` in the source; one `return` returns the value of a call
+  that the machine's `rax` no longer holds after two later calls. The reaching
+  reading of that `return` (the call's `u64`) is right about the IR; the IR is
+  wrong about the value, and the narrower type had kept the harness from
+  comparing it.
+
+Both are functions on which the first-assignment reading gives every return
+the same type, so there was no order dependence to remove. The change now uses
+the reaching reading only where the first-assignment reading disagrees, the
+case in which today's rule falls back to whichever return comes first
+(`first_definition_reading_disagrees`). Anchor B (`[u8, u64]`) and `0x8760`
+(`[u64, i32]`) are in that case.
+
+- Both CI failures pass locally: the `fission-pcode` test suite (1,969), and
+  `scripts/ci/verify_gate.py run` + `check` over the manifest ("No new
+  divergence; all 25 baseline entries reproduce").
+- Anchors re-verified (`--runs 32`): `0x8760` control `equivalent` (32);
+  `0xbde06` control and tie arm `equivalent` (32); `0x8db0` tie arm
+  `equivalent` (32).
+- New test `rederive_return_type_keeps_the_first_definition_reading_where_it_agrees`
+  (`x = a != b; if (c) return x; x = f(); return x;` stays `bool`); with the
+  gate removed it fails with `u64` against `bool`. The self-view test now
+  carries the anchor's second return so that the gate admits it; with the view
+  rule off it fails (`u64` against `i32`), with the literal rule off it fails,
+  with the reaching map empty three tests fail.
 
 What this does not show: that the 1,446-function shape is now handled
 everywhere. Only the functions whose output changed were checked, and a body

@@ -599,6 +599,9 @@ fn reaching_return_types(
     known_binding_types: &HashMap<String, NirType>,
 ) -> ReachingReturnTypes {
     let mut out = ReachingReturnTypes::default();
+    if !first_definition_reading_disagrees(body, defs, known_binding_types) {
+        return out;
+    }
     let reaching = reaching_returns::assignments_reaching_returns(body);
     let typing = AssignmentTyping {
         defs,
@@ -619,6 +622,37 @@ fn reaching_return_types(
         );
     }
     out
+}
+
+/// Whether the returns, each variable typed by its first assignment, vote for
+/// more than one type (literals do not vote when anything else does). Only
+/// then does the old reading fall back to whichever return comes first, which
+/// is the order dependence the reaching reading removes. Where the old reading
+/// agrees it is kept: a reaching type that differs there exposes what the body
+/// already gets wrong (a value the returned register no longer holds after a
+/// later call) rather than fixing an order dependence, so it is left alone.
+fn first_definition_reading_disagrees(
+    body: &[PreHirStmt],
+    defs: &HashMap<String, DefEntry>,
+    known_binding_types: &HashMap<String, NirType>,
+) -> bool {
+    let mut all = Vec::new();
+    collect_return_types(
+        body,
+        defs,
+        known_binding_types,
+        &ReachingReturnTypes::default(),
+        &mut all,
+    );
+    let has_non_literal = all.iter().any(|c| c.literal.is_none());
+    let mut voting = all
+        .iter()
+        .filter(|c| !has_non_literal || c.literal.is_none())
+        .map(|c| &c.ty);
+    match voting.next() {
+        Some(first) => voting.any(|ty| ty != first),
+        None => false,
+    }
 }
 
 /// Types assignments the way `defs` would type each were it the first, but
@@ -712,6 +746,48 @@ fn collect_return_types(
     }
 }
 
+/// What one `return expr` says about the return type: nothing (`Unknown`), one
+/// typed candidate, or, for a variable only literals reach, those literals.
+fn return_candidates(
+    expr: &PreHirExpr,
+    defs: &HashMap<String, DefEntry>,
+    known_binding_types: &HashMap<String, NirType>,
+    reaching: &ReachingReturnTypes,
+) -> Vec<ReturnCandidate> {
+    let binding_type = |name: &str| {
+        let mut visited = HashSet::default();
+        infer_type_for_binding(name, defs, known_binding_types, &mut visited)
+    };
+    let ty = match expr {
+        PreHirExpr::Var(name) => match reaching.get(&(expr as *const PreHirExpr)) {
+            Some(ReachingReturn { literals, ty }) if !literals.is_empty() => {
+                return literals
+                    .iter()
+                    .map(|&value| ReturnCandidate {
+                        ty: ty.clone(),
+                        literal: Some(value),
+                    })
+                    .collect();
+            }
+            Some(ReachingReturn { ty, .. }) => ty.clone(),
+            None => binding_type(name),
+        },
+        PreHirExpr::AddressOfLocal(name) => NirType::Ptr(Box::new(binding_type(name))),
+        PreHirExpr::AddressOfGlobal(_) => NirType::Ptr(Box::new(NirType::Int {
+            bits: 8,
+            signed: false,
+        })),
+        other => expr_type(other),
+    };
+    if ty == NirType::Unknown {
+        return Vec::new();
+    }
+    vec![ReturnCandidate {
+        ty,
+        literal: integer_literal(expr),
+    }]
+}
+
 fn collect_return_types_stmt(
     stmt: &PreHirStmt,
     defs: &HashMap<String, DefEntry>,
@@ -721,39 +797,7 @@ fn collect_return_types_stmt(
 ) {
     match stmt {
         PreHirStmt::Return(Some(expr), _) => {
-            let ty = match expr {
-                PreHirExpr::Var(name) => match reaching.get(&(expr as *const PreHirExpr)) {
-                    Some(ReachingReturn { literals, ty }) if !literals.is_empty() => {
-                        for &value in literals {
-                            out.push(ReturnCandidate {
-                                ty: ty.clone(),
-                                literal: Some(value),
-                            });
-                        }
-                        return;
-                    }
-                    Some(ReachingReturn { ty, .. }) => ty.clone(),
-                    None => {
-                        let mut visited = HashSet::default();
-                        infer_type_for_binding(name, defs, known_binding_types, &mut visited)
-                    }
-                },
-                PreHirExpr::AddressOfLocal(name) => {
-                    let mut visited = HashSet::default();
-                    let inner =
-                        infer_type_for_binding(name, defs, known_binding_types, &mut visited);
-                    NirType::Ptr(Box::new(inner))
-                }
-                PreHirExpr::AddressOfGlobal(_) => NirType::Ptr(Box::new(NirType::Int {
-                    bits: 8,
-                    signed: false,
-                })),
-                other => expr_type(other),
-            };
-            if ty != NirType::Unknown {
-                let literal = integer_literal(expr);
-                out.push(ReturnCandidate { ty, literal });
-            }
+            out.extend(return_candidates(expr, defs, known_binding_types, reaching));
         }
         PreHirStmt::Block(stmts) => {
             collect_return_types(stmts, defs, known_binding_types, reaching, out)

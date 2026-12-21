@@ -3792,16 +3792,51 @@ mod tests {
         assert_eq!(func.return_type, int_ty(32, true));
     }
 
+    /// `rederive_return_type` alone on `func` (the later narrowing passes of
+    /// the type pass can repair a small body that a real one does not).
+    fn rederive_only(func: &mut PreHirFunction) {
+        let mut defs = HashMap::default();
+        super::scan_def_types(&func.body, &mut defs);
+        let known = super::collect_known_binding_types(func);
+        super::return_type::rederive_return_type(
+            &mut func.return_type,
+            &func.surface_return_type_name,
+            &func.body,
+            &defs,
+            &known,
+        );
+    }
+
+    fn u64_call() -> PreHirExpr {
+        PreHirExpr::Call {
+            origin: None,
+            target: "f".into(),
+            args: vec![],
+            ty: int_ty(64, false),
+        }
+    }
+
+    fn if_c_return(expr: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::If {
+            origin: Default::default(),
+            cond: PreHirExpr::Var("c".into()),
+            then_body: vec![return_expr(expr)].into(),
+            else_body: vec![].into(),
+        }
+    }
+
     #[test]
     fn rederive_return_type_sees_through_a_zero_extending_self_view() {
-        // v = (int)x - 3; v = (ulong)v; if (c) return 0; return v;
+        // r = 4294967295; if (c) return r; r = f();
+        // v = (int)x - 3; v = (ulong)v; return v;
         // The view is the zero-extension of a 32-bit register write; the value
-        // returned is the 32-bit one. Checked on `rederive_return_type` itself:
-        // in this small body a later narrowing pass would repair a 64-bit
-        // choice, in the measured anchor it does not.
+        // returned is the 32-bit one, and `return r` returns a literal.
         let mut func = make_func(
             vec![],
             vec![
+                assign_var("r", PreHirExpr::Const(4_294_967_295, int_ty(64, false))),
+                if_c_return(PreHirExpr::Var("r".into())),
+                assign_var("r", u64_call()),
                 assign_var(
                     "v",
                     PreHirExpr::Binary {
@@ -3818,29 +3853,46 @@ mod tests {
                         expr: Box::new(PreHirExpr::Var("v".into())),
                     },
                 ),
-                PreHirStmt::If {
-                    origin: Default::default(),
-                    cond: PreHirExpr::Var("c".into()),
-                    then_body: vec![return_expr(PreHirExpr::Const(0, int_ty(32, false)))].into(),
-                    else_body: vec![].into(),
-                },
                 return_expr(PreHirExpr::Var("v".into())),
             ],
             NirType::Unknown,
         );
         func.is_64bit = true;
-        let mut defs = HashMap::default();
-        super::scan_def_types(&func.body, &mut defs);
-        let known = super::collect_known_binding_types(&func);
-        super::return_type::rederive_return_type(
-            &mut func.return_type,
-            &func.surface_return_type_name,
-            &func.body,
-            &defs,
-            &known,
-        );
+
+        rederive_only(&mut func);
 
         assert_eq!(func.return_type, int_ty(32, true));
+    }
+
+    #[test]
+    fn rederive_return_type_keeps_the_first_definition_reading_where_it_agrees() {
+        // x = a != b; if (c) return x; x = f(); return x;
+        // Typed by its first assignment, every return votes `bool`: no order
+        // dependence to remove, so the reaching reading (`bool`, `ulong`) is
+        // not used and the answer stays `bool`.
+        let mut func = make_func(
+            vec![],
+            vec![
+                assign_var(
+                    "x",
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Ne,
+                        lhs: Box::new(PreHirExpr::Var("a".into())),
+                        rhs: Box::new(PreHirExpr::Var("b".into())),
+                        ty: NirType::Bool,
+                    },
+                ),
+                if_c_return(PreHirExpr::Var("x".into())),
+                assign_var("x", u64_call()),
+                return_expr(PreHirExpr::Var("x".into())),
+            ],
+            NirType::Unknown,
+        );
+        func.is_64bit = true;
+
+        rederive_only(&mut func);
+
+        assert_eq!(func.return_type, NirType::Bool);
     }
 
     #[test]

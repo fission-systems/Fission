@@ -31,11 +31,23 @@ struct Reaching<'a> {
     entry: bool,
 }
 
-impl Reaching<'_> {
+impl<'a> Reaching<'a> {
     const ENTRY: Reaching<'static> = Reaching {
         rhs: Vec::new(),
         entry: true,
     };
+
+    /// The reaching right-hand sides, when every path assigns the variable.
+    fn decided(self) -> Option<Vec<&'a PreHirExpr>> {
+        (!self.entry && !self.rhs.is_empty()).then_some(self.rhs)
+    }
+
+    /// Add `rhs` unless this very assignment is already there.
+    fn add(&mut self, rhs: &'a PreHirExpr) {
+        if !self.rhs.iter().any(|seen| std::ptr::eq(*seen, rhs)) {
+            self.rhs.push(rhs);
+        }
+    }
 }
 
 /// A variable absent from the map has its entry value only.
@@ -71,17 +83,16 @@ pub(super) fn assignments_reaching_returns(body: &[PreHirStmt]) -> ReachingRetur
         views: HashMap::default(),
     };
     walk.stmts(body, Some(State::default()));
-    let decided = |reaching: &Reaching<'_>| !reaching.entry && !reaching.rhs.is_empty();
-    for (stmt, (name, reaching)) in walk.returns {
-        if decided(&reaching) {
-            out.returns.insert(stmt, (name, reaching.rhs));
-        }
-    }
-    for (view, reaching) in walk.views {
-        if decided(&reaching) {
-            out.views.insert(view, reaching.rhs);
-        }
-    }
+    out.returns = walk
+        .returns
+        .into_iter()
+        .filter_map(|(stmt, (name, reaching))| Some((stmt, (name, reaching.decided()?))))
+        .collect();
+    out.views = walk
+        .views
+        .into_iter()
+        .filter_map(|(view, reaching)| Some((view, reaching.decided()?)))
+        .collect();
     out
 }
 
@@ -186,21 +197,17 @@ fn join<'a>(
         (None, other) | (other, None) => return other,
         (Some(a), Some(b)) => (a, b),
     };
-    let mut merged = State::default();
-    for &name in tracked {
-        if !a.contains_key(name) && !b.contains_key(name) {
-            continue;
-        }
-        let mut reaching = get(&a, name);
-        let other = get(&b, name);
-        reaching.entry |= other.entry;
-        for rhs in other.rhs {
-            if !reaching.rhs.iter().any(|seen| std::ptr::eq(*seen, rhs)) {
-                reaching.rhs.push(rhs);
-            }
-        }
-        merged.insert(name, reaching);
-    }
+    let merged = tracked
+        .iter()
+        .filter(|name| a.contains_key(**name) || b.contains_key(**name))
+        .map(|&name| {
+            let mut reaching = get(&a, name);
+            let other = get(&b, name);
+            reaching.entry |= other.entry;
+            other.rhs.into_iter().for_each(|rhs| reaching.add(rhs));
+            (name, reaching)
+        })
+        .collect();
     Some(merged)
 }
 
@@ -212,12 +219,8 @@ fn with_assignments_of<'a>(
     tracked: &HashSet<&'a str>,
 ) -> State<'a> {
     for_each_assignment(stmts, &mut |name, rhs| {
-        if !tracked.contains(name) {
-            return;
-        }
-        let reaching = state.entry(name).or_insert(Reaching::ENTRY);
-        if !reaching.rhs.iter().any(|seen| std::ptr::eq(*seen, rhs)) {
-            reaching.rhs.push(rhs);
+        if tracked.contains(name) {
+            state.entry(name).or_insert(Reaching::ENTRY).add(rhs);
         }
     });
     state
@@ -243,29 +246,13 @@ impl<'a> Walk<'a, '_> {
 
     fn stmt(&mut self, stmt: &'a PreHirStmt, state: Option<State<'a>>) -> Option<State<'a>> {
         // Unreachable code reaches nothing; its returns stay undecided.
-        let mut state = state?;
+        let state = state?;
         match stmt {
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
                 ..
-            } if self.tracked.contains(name.as_str()) => {
-                if is_self_view(name, rhs) {
-                    // A loop body is walked once, from a state that already
-                    // holds the later iterations' assignments, so one visit
-                    // sees everything that can reach the view.
-                    self.views
-                        .insert(rhs as *const PreHirExpr, get(&state, name));
-                }
-                state.insert(
-                    name.as_str(),
-                    Reaching {
-                        rhs: vec![rhs],
-                        entry: false,
-                    },
-                );
-                Some(state)
-            }
+            } if self.tracked.contains(name.as_str()) => Some(self.assign(name, rhs, state)),
             PreHirStmt::Return(Some(returned @ PreHirExpr::Var(name)), _) => {
                 if self.tracked.contains(name.as_str()) {
                     self.returns.insert(
@@ -310,21 +297,49 @@ impl<'a> Walk<'a, '_> {
                 self.loop_body(body, state)
             }
             PreHirStmt::Switch { cases, default, .. } => {
-                let mut entry = state;
-                for case in cases {
-                    entry = with_assignments_of(entry, &case.body, self.tracked);
-                }
-                entry = with_assignments_of(entry, default, self.tracked);
-                let mut exit = Some(entry.clone());
-                for case in cases {
-                    let case_exit = self.stmts(&case.body, Some(entry.clone()));
-                    exit = join(exit, case_exit, self.tracked);
-                }
-                let default_exit = self.stmts(default, Some(entry));
-                join(exit, default_exit, self.tracked)
+                let bodies: Vec<&'a [PreHirStmt]> = cases
+                    .iter()
+                    .map(|case| &case.body[..])
+                    .chain(std::iter::once(&default[..]))
+                    .collect();
+                self.switch(&bodies, state)
             }
             _ => Some(state),
         }
+    }
+
+    /// `name = rhs` replaces what reached `name` on this path.
+    fn assign(&mut self, name: &'a str, rhs: &'a PreHirExpr, mut state: State<'a>) -> State<'a> {
+        if is_self_view(name, rhs) {
+            // A loop body is walked once, from a state that already holds the
+            // later iterations' assignments, so one visit sees everything that
+            // can reach the view.
+            self.views
+                .insert(rhs as *const PreHirExpr, get(&state, name));
+        }
+        state.insert(
+            name,
+            Reaching {
+                rhs: vec![rhs],
+                entry: false,
+            },
+        );
+        state
+    }
+
+    /// Every case (the default last) is entered with what reaches the
+    /// `switch` plus every assignment any case makes (fallthrough); the exit
+    /// joins the entry (no case taken) and every case's exit.
+    fn switch(&mut self, bodies: &[&'a [PreHirStmt]], state: State<'a>) -> Option<State<'a>> {
+        let entry = bodies.iter().fold(state, |entry, body| {
+            with_assignments_of(entry, body, self.tracked)
+        });
+        let mut exit = Some(entry.clone());
+        for body in bodies {
+            let case_exit = self.stmts(body, Some(entry.clone()));
+            exit = join(exit, case_exit, self.tracked);
+        }
+        exit
     }
 
     /// A loop body sees what reaches the loop plus every assignment the body
