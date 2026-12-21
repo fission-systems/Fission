@@ -144,11 +144,15 @@ Comparable coverage:
   FCS emits on. Downstream order-dependent passes then see a different arm
   order. **Measured consequences in the forced arm, which this change would
   expose on ties:**
-  - `rederive_return_type` (`fission-midend-normalize`,
-    `types/type_infer/return_type.rs`) falls back to the first textual return
-    candidate, so arm order changes `hir.return_type` (`u8` -> `i32`,
-    `i32` -> `u64` in two functions) and with it `verify` (`equivalent` ->
-    `diverged`).
+  - Return-type recovery in `fission-midend-normalize`
+    (`types/type_infer/return_type.rs`) depends on return order in two
+    different places, each in one of the two functions: `rederive_return_type`
+    falls back to the first textual candidate (`i32` -> `u64`), and a returned
+    variable is typed by its textually first definition, which changes the
+    candidate set and lets a later pass lift `u8` to `i32`. Both change
+    `hir.return_type` and with it `verify` (`equivalent` -> `diverged`).
+    Corrected 2026-12-21; measured in
+    `docs/proposals/2026-12-21-return-type-arm-order.md`.
   - A `(int)` cast of a 32-bit register read is dropped after FCS's lowering in
     one function (`equivalent` -> `diverged`; the dropping pass is not
     identified).
@@ -156,7 +160,9 @@ Comparable coverage:
 - **Prerequisites (blocking).** Taking ties before the first two are fixed at
   their owner adds `diverged` results (3 of 13,224 in the forced run, the
   forced run being a superset of the ties). They need their own proposals under
-  ADR 0006 in `fission-midend-normalize`; this one does not touch them. Until
+  ADR 0006 in `fission-midend-normalize`; this one does not touch them (the
+  return-type one is `2026-12-21-return-type-arm-order.md`; it covers one of
+  its two order dependences). Until
   they land, the rule can be measured behind a research flag but not shipped.
 - New or changed owner-to-owner dependency: [x] None.
 - Telemetry impact: the existing `[DIAG] FCS ...` lines; no new counter.
@@ -266,16 +272,19 @@ the control is `FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1` alone.
   control has `equivalent`") fired.** The two functions are the same two that
   diverge in the forced arm (a 32-bit-returning function in a TinyPKI build, and
   a byte-returning one in a gcc-O1 fceumm build), whose cause was measured
-  there: `rederive_return_type` takes the first textual return candidate, so
-  arm order changes `hir.return_type`. That cause was **not re-measured in the
-  tie arm**; the identity of the two functions is the evidence. The third
+  there: for one, `rederive_return_type` takes the first textual return
+  candidate; for the other, a returned variable is typed by its first
+  definition (see section 4). Both were re-measured in the tie arm on
+  2026-12-21 (candidate lists printed); `verify` was not repeated. The third
   forced-arm regression (a dropped `(int)` cast) did not appear. The
   eight `diverged` -> other changes are not claimed as improvements (the
   control reports many `diverged`; one of them also changed recovered struct
   types in the forced arm).
-- **Conclusion for the proposal:** taking ties **cannot ship** while the
-  return-type fallback depends on arm order (prerequisite 1, section 4). That
-  prerequisite needs its own ADR 0006 proposal in `fission-midend-normalize`.
+- **Conclusion for the proposal:** taking ties **cannot ship** while
+  return-type recovery depends on arm order (prerequisite 1, section 4). That
+  prerequisite has its own ADR 0006 proposal in `fission-midend-normalize`
+  (`2026-12-21-return-type-arm-order.md`), which fixes only the fallback; the
+  second dependence stays open.
   Section 5 stage 2 is therefore the next step, not a further FCS change.
 - **Not shown:** whether the 1,163 tie admissions are mostly identical bodies
   (the count includes any), per-ISA tie counts on the whole corpus, and

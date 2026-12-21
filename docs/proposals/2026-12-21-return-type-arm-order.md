@@ -1,0 +1,341 @@
+# Decompiler Change Proposal: return type must not depend on return order
+
+Status: **proposal; nothing is implemented.** No production code is written
+until the owner approves it. Follows `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md`
+(ADR 0006). It is the prerequisite named in section 4 of
+`docs/proposals/2026-12-20-fcs-selection-on-ties.md` ("taking ties cannot ship
+while return-type recovery depends on arm order"). The experiment it unblocks is
+`docs/proposals/2026-12-19-fcs-p0a-formal-spec.md` (section 12, item 15).
+
+## 0. The change in one paragraph
+
+`fission-midend-normalize` recovers a function's return type from its `return`
+statements. Two steps of that recovery read the **textual order** of the
+returns, so two bodies that differ only in the order of their `if` arms can get
+different return types, and with them different `verify` verdicts. This
+proposal fixes the first (the candidate vote in `rederive_return_type`) and
+only the first: a literal carries no width evidence, so it constrains the
+return type but never votes for it. The second (a variable with several
+definitions is typed by the textually first one) is measured here, is **not**
+fixed by this proposal, and is the reason this proposal does not by itself make
+tie selection safe (section 8).
+
+**A correction to earlier records.** RFC section 12 item 15 and the tie
+proposal (sections 4 and 9) say both `equivalent` -> `diverged` functions are
+caused by `rederive_return_type` taking the first candidate. Re-measured here
+(section 1): that is true of one of them. The other has the **same** first
+candidate in both arms; its candidate *set* differs, because a returned
+variable is typed by its first definition. Those two documents are corrected in
+the same PR.
+
+## 1. Baseline Row Anchor
+
+Two anchors, one per cause, both from the 12 x86-64 binaries of the pinned
+FreshBench M1 sample set (dataset revision
+`15b6f2c52c379cf9361f22edaa75886602e5e1ff`), `fission_cli` quick-release built
+from the FCS branch at `d9b11c71` plus a throw-away print patch (section 7).
+"Control" is `FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1`; "tie arm" adds
+`FISSION_FCS=1 FISSION_FCS_TIES=1` (research flags, default off).
+
+### Anchor A: the candidate vote takes the first candidate
+
+- Binary: TinyPKI, clang -O2 (`kakahuote1__TinyPKI__clang-O2___fbbuild__sm2_bench_capability_suite`).
+- Address: `0x8db0`, a function with a `return -1` arm and a
+  `return (int)(...)` arm.
+- Re-measured this session (`decomp --addr 0x8db0`, printing the return
+  candidates `rederive_return_type` sees):
+
+  | arm | returns, in text order | candidates | chosen |
+  |---|---|---|---|
+  | control | `Cast` i32, `Const` u64 | `[i32, u64]` | **i32** |
+  | tie arm (FCS body) | `Const` u64, `Cast` i32 | `[u64, i32]` | **u64** |
+
+  Same two returns, swapped. The return type in the printed signature changes from `int` to
+  `unsigned long long`.
+- Semantic cases passed / total (from the earlier `verify --all --tier
+  ground-truth --runs 32` runs recorded in RFC section 12 item 15; **not
+  re-run this session**): control `equivalent`, tie arm and forced FCS
+  `diverged`. The same function also diverges under a forced DREAM driver and
+  is `equivalent` under forced match-fold. The recorded mechanism: with a
+  64-bit return type the `(int)(...)` arm sign-extends to `0xFFFF...FC`, where
+  the machine's `eax` write zero-extends.
+- Failure category: type/data recovery, order dependence.
+
+### Anchor B: a returned variable is typed by its first definition
+
+- Binary: libretro-fceumm, gcc -O1 (`libretro__libretro-fceumm__gcc-O1__fceumm_libretro.so`).
+- Address: `0xbde06`, a byte-returning read handler with two arms.
+- Re-measured this session, same procedure:
+
+  | arm | returns, in text order | candidates | after `rederive` | final |
+  |---|---|---|---|---|
+  | control | `Var(rax)` -> u8, `Or(...)` -> u8 | `[u8, u8]` | u8 | **u8** |
+  | tie arm (FCS body) | `Var(rax)` -> **u64**, `Or(...)` -> u8 | `[u8, u64]` | u8 | **i32** |
+
+  Here the first candidate is **u8 in both arms**, so the fallback is not what
+  differs. `Var(rax)` is typed through `infer_type_for_binding`, which reads
+  `defs`, one entry per name (the textually first definition). `rax` is
+  assigned twice, a byte load and a call result; which one is textually first
+  depends on the arm order. With the u64
+  candidate present, `promote_sub32_abi_return_width` lifts the u8 to a signed
+  i32 (observed; the control keeps u8; why that pass declines in the control
+  was not traced).
+- Semantic cases: control `equivalent`, tie arm and forced FCS `diverged`
+  (recorded earlier, not re-run); same shared-with-DREAM, `equivalent`-under-
+  match-fold pattern as anchor A.
+- Failure category: type/data recovery, order dependence (a different one).
+
+### Population (control, default flags, 12 binaries, 9 projects)
+
+Counted with the print patch of section 7, no FCS flag set, so this is what the
+current pipeline does, not what FCS would do.
+
+- 10,783 distinct (binary, function) pairs reach `rederive_return_type` with an
+  unknown return type. Of those with at least one return candidate, the first
+  decision per function took: **agree** 4,258; **first-candidate fallback
+  820**; pointer path 46; integer-only path 43.
+- The **820** (7.6% of the 10,783; all 12 binaries, 9 projects) are the
+  functions whose type is decided by text order. 475 of them mix literal
+  (`Const`) and non-literal returns; 79 return only literals; 266 return no
+  literal.
+- 1,446 functions return a variable that has two or more assignments of
+  different expression types in the body (anchor B's shape), 348 of them also
+  on the fallback path; all 12 binaries, 9 projects (fceumm alone 882). This
+  is a **population of the shape, not a count of wrong results**: whether the
+  first definition is the wrong one was measured on one function.
+- Not measured: how many of the 820 or 1,446 are `diverged` today, anything on
+  other ISAs, the whole M1 corpus.
+
+## 2. Owner Proof
+
+- [ ] SLEIGH/raw p-code:
+- [ ] Builder/materialize:
+- [ ] Normalize:
+- [x] Type/data recovery: `crates/fission-midend-normalize/src/types/type_infer/return_type.rs`
+      (`rederive_return_type`, `collect_return_types_stmt`) and its caller
+      `types/type_infer.rs`.
+- [ ] Structuring: structuring only reorders the arms. Both bodies are
+      semantically equal (ADR 0015: NIR is identical to the source); the order
+      is not a fact about the program.
+- [ ] Printer:
+- [ ] Benchmark/automation:
+
+Evidence (anchor A, the candidate dump; anchor B in section 1):
+
+```text
+control    ret kind=Cast  ty=i32 ; ret kind=Const ty=u64  -> candidates=[i32, u64] -> i32
+tie arm    ret kind=Const ty=u64 ; ret kind=Cast  ty=i32  -> candidates=[u64, i32] -> u64
+```
+
+```rust
+// return_type.rs, rederive_return_type, last line
+// Fall back: use the first non-Unknown candidate.
+*return_type = candidates[0].clone();
+```
+
+The first wrong fact is created here: the fallback is a function of the order
+of the list. The same file's own comment on the fallback says "Fall back to the
+first candidate when no consensus can be found".
+
+## 3. Generality / Invariant Proof
+
+The production condition must not depend on a function name, address, binary
+id, corpus row or compiler tuple. It does not: it reads the kind of each return
+expression and the candidate types.
+
+Generalized rule:
+
+```text
+(I1) Order independence. For any two bodies with the same set of
+     (return expression kind, type) pairs, return-type recovery gives the same
+     type. Reordering the return statements never changes it.
+
+(I2) A literal constrains, it does not vote. A `return <constant>` carries the
+     width of the register the p-code wrote, not the width of the function's
+     value: `mov eax, -1` and a genuine 64-bit `4294967295` are the same
+     p-code constant. When a non-literal candidate exists, the type is chosen
+     among the non-literal candidates; each literal then only requires that the
+     chosen type can represent it (otherwise widen to the smallest integer type
+     that can). When every return is a literal, behavior is unchanged.
+```
+
+(I2) is the same stance the file already takes for pointers: "A zero constant
+is neutral when another return path supplies the pointer candidate"
+(`promote_pointer_return_from_casts`). It is an extension to integers, not a new
+idea in the owner.
+
+ISA-agnostic check ([ADR 0009](../adr/0009-isa-agnostic-semantic-rules.md)):
+
+- [x] Production condition is not gated on one calling convention / ISA enum:
+      it reads expression kinds and `NirType`s, nothing ISA-specific.
+- [x] No ISA-specific data is added.
+- [x] The synthetic tests below state the return shapes without a compiler
+      tuple or function name.
+
+Comparable coverage:
+
+- Similar shape 1: of the 820 fallback functions, 475 mix literal and
+  non-literal returns, and for 367 of them dropping the literals leaves an
+  order-independent choice (a single type, or integers of one type). 9 of 9
+  projects in the sample have such functions (fceumm 105, razer 68, TinyPKI 56,
+  iotkit-embedded 51, OmaQ 31, simavr 18, conserver 16, apulse 16, picsim 6).
+- Similar shape 2: anchor A is one of them.
+- Synthetic invariant test: section 5, stage 1.
+
+**What (I2) does not settle, measured.** Dropping literals makes 367 of the 820
+order-independent. **453 stay order-dependent** (108 literal-mixed with still
+conflicting non-literals, 79 all-literal, 266 with no literal). This proposal
+leaves them as they are; a rule for them (narrowest, widest, a reaching-
+assignment width) has no evidence behind it yet and is stage 2 of section 5.
+The invariant (I1) is therefore **not** achieved by this change; it is reduced
+from 820 functions to 453.
+
+**(I2) is not behavior-neutral on the control.** Of the 367, the chosen type
+today differs from the type (I2) would choose on **189** (`u32` -> `u64` 74,
+`u64` -> `u32` 54, `u64` -> `i64` 16, `u64` -> `u8` 13, `u32` -> `i64` 9,
+`u64` -> `i32` 5, `u64`/`u32` -> `Bool` 7; the rest are smaller). That estimate re-derives the choice from the printed candidate kinds and
+ignores the representability widening of (I2), so it is a prediction, not a
+measurement. Those are changes to **default output** with no FCS flag set (1.8% of the 10,783). Which
+direction is right per function is exactly what `verify` has to say; this
+proposal asserts none of them is an improvement.
+
+## 4. Risk And Ownership Check
+
+- Existing pass/owner that might already own this behavior:
+  `rederive_return_type` itself. Extending it is sufficient; no new pass.
+- Shared analysis/substrate candidate:
+  - [ ] CFG / dominance / postdominance fact
+  - [x] Def-use / reaching-definition fact: **only for anchor B** (stage 3);
+        the first-definition typing of a multiply-assigned variable is the
+        absence of a reaching-definition fact in `defs`.
+  - [x] Type constraint / calling-convention fact: (I2) is a type constraint.
+  - [ ] Memory alias / stack-slot fact
+  - [ ] P-code semantic contract
+  - [ ] None; owner-local rule is justified
+- Why extending that owner is sufficient: (I1)/(I2) concern how one function's
+  candidate list is reduced to a type.
+- Possible interaction with existing normalize passes: the return type feeds
+  `narrow_zero_extended_return_width`, `promote_sub32_abi_return_width`,
+  `promote_narrow_returned_temps_for_abi_return` and
+  `strip_zero_extended_casts_to_declared_return_width`, in that order
+  (`type_infer.rs`). Read, **not** tested for order dependence of their own:
+  they scan all return expressions with `any`/`all`, which are order-free, but
+  `narrow_zero_extended_return_width` indexes `candidates[0]` before checking
+  every candidate has the same width. Anchor B shows `promote_sub32_abi_return_width`
+  amplifies a candidate-set difference into a type change (u8 -> i32). Variable
+  names and `scan_def_types` also follow definition order and are out of scope.
+- New or changed owner-to-owner dependency:
+  - [x] None
+- Telemetry impact, if any: none. No counter is added.
+- Known cases that must not change: every function on the `agree`, pointer and
+  integer-only paths (4,347 of 5,167 first decisions in the sample), every
+  function with `surface_return_type_name` set, every function with an
+  all-literal return list.
+
+## 5. Validation Matrix
+
+Stages; each is a stop gate.
+
+0. **Measure (done in this document).** Two anchors reproduced, population
+   counted. The print patch is not committed (section 7).
+1. **Invariant tests, then the change for (I2) only.**
+   - [ ] Targeted invariant test:
+     - Command: `cargo test -p fission-midend-normalize type_infer`
+     - Expected signal: three tests pass with the change and fail without it:
+       (a) returns `[Cast i32, Const u64]` and the same list reversed give the
+       same type (i32); (b) a literal that the chosen type cannot represent
+       widens it (`[Cast i32, Const 0x1_0000_0000]` -> a 64-bit type, in both
+       orders); (c) an all-literal list is unchanged. Negative control: restore
+       the old fallback and watch (a) fail with `u64` in the reversed order.
+   - [ ] Crate-level gate:
+     - Command: `cargo nextest run -p fission-midend-normalize` and
+       `cargo nextest run -p fission-pcode` (`cargo test` where nextest is not
+       installed)
+     - Expected signal: green.
+2. **Residual rule (stage 2, separate decision).** A rule for the remaining 453
+   needs `verify` evidence per candidate rule; none is proposed here.
+3. **Anchor B (stage 3, separate proposal).** Type a returned variable by the
+   definitions that reach each return instead of the textually first one.
+   Not specified here.
+- [ ] Correctness (the gate for stage 1):
+  - Command: `fission_cli verify --all --tier ground-truth --runs 32` on the
+    same 12 binaries, **control before against control after** (no FCS flag).
+  - Expected signal: no `equivalent` -> `diverged`/`inconclusive` in the
+    control. A change in default output (about 189 return types predicted
+    above) with no verdict moving to worse is acceptable; one that moves a
+    verdict to worse stops the stage. Report the number of runs next to every
+    verdict.
+- [ ] Falsifiable prediction for the FCS prerequisite: re-run the tie arm
+      (`FISSION_FCS=1 FISSION_FCS_TIES=1`) on the same 12 binaries. Prediction:
+      anchor A stops diverging and anchor B still does, so `equivalent` ->
+      `diverged` goes from 2 to 1. If anchor A still diverges, the claim that
+      the candidate vote is its cause is false.
+- [ ] Smoke or automation sample:
+  - Command: `freshbench sample run` on the L2 sample (910 rows), before and
+    after, then `freshbench sample diff`.
+  - Expected signal: go/stop only. Output hashes first, then GED, perfect
+    count and failures. **No improvement is claimed from this sample;** it is
+    not a tuning target (AGENTS.md).
+- [ ] Focused benchmark row: none. A row-level improvement is not expected and
+      is not the acceptance criterion.
+- [ ] Boundary audit: not applicable (no new pass, helper or dependency).
+- Release: this changes default output, so before a release it needs the whole
+  M1 corpus on the Azure VM or a GitHub runner, not the Mac. That run has not
+  been done and no similarity claim is made.
+
+## 6. AI Review / Prompt Firewall
+
+- Was an AI model asked for implementation advice?
+  - [x] No (written by the agent that ran the measurements; no other model was
+        consulted)
+- Redaction: nothing was sent to an outside model. The anchors name a build
+  and an address because ADR 0006 asks for a measured row; no production
+  condition mentions either.
+- Ghidra guidance confirmed:
+  - [x] No Ghidra output was used for any result here.
+- Unseen or synthetic validation evidence:
+  - Patch validation pool: none yet (stage 1 produces it).
+  - Synthetic invariant test: section 5, stage 1, not yet written.
+
+## 7. How the numbers were produced
+
+Reproducible, not committed: a temporary print patch (kept outside the repo)
+adds, behind an environment variable, (1) the kind (`Const`/`Var`/`Cast`/other)
+and type of every `return` expression and the resulting candidate list, and the
+path taken (`agree`, `ptr`, `int_same`, `first`), printed from
+`rederive_return_type`; (2) the function name from its caller; (3) the count of
+returned variables with two or more differently typed assignments. Then
+`fission_cli decomp <binary> --all` on the 12 binaries (6 seconds for the
+smallest). A "function" is a distinct (binary, function name) pair, so two
+static functions with one name in one binary count once. `first` means the
+first decision per function: the same function can be rebuilt several times
+(each driver builds a body), and counting any rebuild gives 927 rather than 820
+on the fallback path. The tie-arm candidate lists are from `decomp --addr` with
+the research flags set. The `verify` verdicts quoted in section 1 are from the
+earlier runs and were not repeated.
+
+## 8. What this proposal does not decide
+
+- **Whether this makes tie selection safe.** It cannot alone: anchor B stays.
+  After stage 1 the tie arm is predicted to still show one `equivalent` ->
+  `diverged`.
+- A rule for the 453 functions that stay order-dependent.
+- Anchor B's fix (reaching-definition typing). Larger than this change; its own
+  proposal, after a measurement of how many of the 1,446 shapes are wrong.
+- The third forced-arm divergence (a dropped `(int)` cast): not identified and
+  not in this proposal's scope.
+- Whether stage 1 is worth landing without FCS: its justification is the
+  invariant (I1), and it changes default output on about 189 functions. If
+  `verify` shows it moves nothing toward `equivalent`, the owner may prefer to
+  hold it until FCS needs it.
+- Anything about readability, or about the whole M1 corpus.
+
+## 9. Review Notes
+
+- Production code contains no hardcoded binary/function/address/corpus guards:
+  - [x] Confirmed (none exists; none is proposed)
+- The change does not claim semantic improvement from dashboard or
+  benchmark-only edits:
+  - [x] Confirmed. It claims none.
+- Any new metric/pass/helper does not duplicate an existing owner:
+  - [x] Confirmed (no new metric or pass).
