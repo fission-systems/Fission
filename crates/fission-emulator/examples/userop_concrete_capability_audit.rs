@@ -1129,6 +1129,18 @@ fn processor_meta(op: ProcessorUserop) -> ProcessorMeta {
                 "crates/fission-emulator/src/arch/aarch64.rs",
             ],
         },
+        ReadThreadPointer | WriteThreadPointer => ProcessorMeta {
+            status: "partial",
+            processors: Some(&["ARM"]),
+            language_variants: None,
+            extra_conditions: &[],
+            limitation: Some(
+                "ARM CP15 c13,c0 thread-pointer read/write through the shared guest thread pointer (fs_base): TPIDRURO and TPIDRURW are not told apart and privilege is not checked",
+            ),
+            extra_limitations: &[],
+            fallback_on_false: false,
+            evidence: &["crates/fission-emulator/src/os/env.rs"],
+        },
         GetMainStackPointer
         | SetMainStackPointer
         | GetProcessStackPointer
@@ -1454,7 +1466,19 @@ fn resolve_syscall_selection(language_id: &str, processor: &str) -> SyscallSelec
             };
         }
     };
-    let abi = SyscallAbi::for_arch(&arch);
+    let Some(abi) = SyscallAbi::try_for_arch(&arch) else {
+        return SyscallSelection {
+            arch_name: Some(arch.name.to_owned()),
+            pointer_size: Some(arch.pointer_size),
+            selected_abi: None,
+            selection: "unsupported_syscall_abi",
+            row_in_domain: false,
+            detail: format!(
+                "SyscallAbi::try_for_arch has no explicit Linux syscall ABI for ArchInfo `{}` (processor `{processor}`); silent x86 fallback is disabled",
+                arch.name
+            ),
+        };
+    };
     let selected = SyscallAbiSummary::from_abi(abi);
     let bits = language_bits(language_id);
     let is_x86_language = language_id.starts_with("x86:");
@@ -1491,7 +1515,7 @@ fn resolve_syscall_selection(language_id: &str, processor: &str) -> SyscallSelec
             "explicit_architecture",
             true,
             format!(
-                "SyscallAbi::for_arch selects registers number={} args={:?} result={} generic_numbers={} for ArchInfo `{}`",
+                "SyscallAbi::try_for_arch selects registers number={} args={:?} result={} generic_numbers={} for ArchInfo `{}`",
                 selected.number_reg,
                 selected.args_regs,
                 selected.result_reg,
@@ -1501,15 +1525,11 @@ fn resolve_syscall_selection(language_id: &str, processor: &str) -> SyscallSelec
         )
     } else {
         (
-            "x86_abi_fallback",
+            "unsupported_syscall_abi",
             false,
             format!(
-                "SyscallAbi::for_arch has no architecture-specific branch for ArchInfo `{}` (processor `{processor}`) and falls back to an x86 ABI (number={} args={:?} result={} generic_numbers={}); name-only routing is not architecture support",
-                arch.name,
-                selected.number_reg,
-                selected.args_regs,
-                selected.result_reg,
-                selected.generic_numbers
+                "SyscallAbi::try_for_arch has no explicit Linux syscall ABI for ArchInfo `{}` (processor `{processor}`); silent x86 fallback is disabled",
+                arch.name
             ),
         )
     };
@@ -1537,7 +1557,7 @@ fn syscall_capability(
     let mut linux_limitations: Vec<String> = vec![
         "Linux syscall HLE implements a subset of canonical syscall numbers; unmapped/unimplemented numbers set ENOSYS and increment unknown_syscalls, which emu_driver merges into unanswered counts"
             .into(),
-        "handled syscalls read guest ABI registers selected by SyscallAbi::for_arch and use ArchInfo pointer_size for guest words"
+        "handled syscalls read guest ABI registers selected by SyscallAbi::try_for_arch and use ArchInfo pointer_size for guest words"
             .into(),
         "dispatch errors from dispatch_hle are converted to a syscall hle_miss and execution continues".into(),
         selection.detail.clone(),
@@ -1568,7 +1588,7 @@ fn syscall_capability(
             conditions: vec![
                 "is_syscall_userop(name) is true (shared supervisor-call name list)",
                 "call_other routes to OsEnvironment::dispatch_hle(\"syscall\") before dispatch_userop",
-                "Linux dispatch_hle(\"syscall\") decodes the guest ABI selected by SyscallAbi::for_arch",
+                "Linux dispatch_hle(\"syscall\") decodes the guest ABI selected by SyscallAbi::try_for_arch",
             ],
             limitations: linux_limitations,
             evidence: vec![
@@ -1875,7 +1895,7 @@ fn dispatch_catalog() -> Value {
             "source": "crates/fission-emulator/src/os/linux/mod.rs",
             "function": "LinuxEnv::dispatch_hle",
             "conditions": ["func_name == \"syscall\""],
-            "effect": "selects SyscallAbi via ArchInfo/SyscallAbi::for_arch, decodes guest registers, models known syscall numbers, returns ENOSYS otherwise"
+            "effect": "selects SyscallAbi via ArchInfo/SyscallAbi::try_for_arch, decodes guest registers, models known syscall numbers, returns ENOSYS otherwise"
         },
         "linux.dispatch_hle.syscall_unknown_enosys": {
             "stage": "os_linux",
@@ -2349,12 +2369,9 @@ mod tests {
         assert_eq!(powerpc.fallback_reachability, "proven");
         assert_eq!(
             powerpc.supported_domain["abi_selection"],
-            "x86_abi_fallback"
+            "unsupported_syscall_abi"
         );
-        assert_eq!(
-            powerpc.supported_domain["selected_abi"]["number_reg"],
-            "EAX"
-        );
+        assert!(powerpc.supported_domain["selected_abi"].is_null());
 
         let compat32 = classify_row(&row("x86:LE:64:compat32", "x86", "syscall"));
         assert_eq!(compat32.status, "unsupported");

@@ -203,6 +203,10 @@ pub enum ProcessorUserop {
     Rdtsc,
     /// Zero one AArch64 data-cache block.
     DataCacheZero,
+    /// ARM CP15 c13,c0 thread-pointer read (TPIDRURO/TPIDRURW).
+    ReadThreadPointer,
+    /// ARM CP15 c13,c0 thread-pointer write.
+    WriteThreadPointer,
 
     // ── ARMv7-M system registers ────────────────────────────────────────────
     GetMainStackPointer,
@@ -249,6 +253,12 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
         // divides by zero.
         "rdtsc" => Rdtsc,
         "DC_ZVA" => DataCacheZero,
+        "coproc_movefrom_User_RW_Thread_and_Process_ID"
+        | "coproc_movefrom_User_R_Thread_and_Process_ID"
+        | "coproc_movefrom_Privileged_only_Thread_and_Process_ID" => ReadThreadPointer,
+        "coproc_moveto_User_RW_Thread_and_Process_ID"
+        | "coproc_moveto_User_R_Thread_and_Process_ID"
+        | "coproc_moveto_Privileged_only_Thread_and_Process_ID" => WriteThreadPointer,
 
         "ExclusiveAccess" => ExclusiveAccessMark,
         "ExclusiveMonitorPass" | "hasExclusiveAccess" => ExclusiveMonitorPass,
@@ -403,6 +413,12 @@ pub fn answer_processor_userop(emu: &mut Emulator, name: &str, inputs: &[u64]) -
         }
 
         DataCacheZero => crate::arch::aarch64::data_cache_zero(emu, arg(0)),
+
+        // ARM user-mode TLS pointer (`mrc/mcr p15, 0, Rd, c13, c0, {2,3}`).
+        // The guest's thread pointer is `%fs_base` in the shared CPU state; the
+        // ARM kernel exposes the same value as TPIDRURO to user mode.
+        ReadThreadPointer => emu.callother_result = emu.fs_base,
+        WriteThreadPointer => emu.fs_base = arg(0),
 
         ExclusiveAccessMark => {}
         ExclusiveMonitorPass => emu.callother_result = 1,

@@ -220,7 +220,7 @@ pub(super) fn c_member_type_and_layout(
                 },
                 false,
             )),
-            // Widths the prelude has no integer for keep the `undefinedN`
+            // Widths the output declares no integer for keep the `undefinedN`
             // spelling: a byte array would not convert to a scalar.
             n if n > 0 => Some((
                 format!("undefined{n}"),
@@ -409,7 +409,7 @@ pub(super) struct EmittedAggregate {
 }
 
 /// The layout of the size-only definition [`render_size_only_aggregate`]
-/// emits (or the prelude supplies) for `size` bytes.
+/// emits (or the output's type declarations supply) for `size` bytes.
 pub(super) fn size_only_emitted(size: u32, abi: TargetCLayout) -> EmittedAggregate {
     let align = match size {
         1 | 2 | 4 => size,
@@ -510,7 +510,7 @@ pub(super) fn render_aggregate_body_with_layout(
         });
     }
 
-    // `undefinedN` members of a width the prelude has no integer for need a
+    // `undefinedN` members of a width the output declares no integer for need a
     // definition of their own; each width is defined once per output.
     for field in &resolved {
         if let Some(width) = field
@@ -661,9 +661,10 @@ pub(super) fn render_aggregate_typedef(
 /// The definition of `undefinedN`: `size` bytes of which nothing but the size
 /// was recovered.
 ///
-/// `undefined1`..`undefined8` are the prelude's unsigned integers of that
-/// width, and a scalar of the right width is all a size-only aggregate says,
-/// so they need no definition here. Sixteen bytes stay a scalar bit-vector too
+/// `undefined1`..`undefined8` are unsigned integers of that width, declared
+/// with the output's other type names (`OUTPUT_TYPE_DECLARATIONS`), and a
+/// scalar of the right width is all a size-only aggregate says, so they need
+/// no definition here. Sixteen bytes stay a scalar bit-vector too
 /// (`unsigned __int128`), which keeps integer p-code operators on them
 /// well-typed; the attributes keep the byte alignment and aliasing of opaque
 /// memory. Any other size is a byte buffer wrapped in a struct, so that it can
@@ -685,8 +686,9 @@ pub(super) fn render_size_only_aggregate(size: u32) -> String {
 ///
 /// A copy carries only its size, so it is spelled `*(undefinedN *)`. Here
 /// that size is the same object as `struct sN`, as it always was when both
-/// were one size-named type; the alias keeps them one type. The prelude
-/// widths 1, 2, 4 and 8 already name integers and cannot be redefined.
+/// were one size-named type; the alias keeps them one type. Widths 1, 2, 4
+/// and 8 already name integers (`OUTPUT_TYPE_DECLARATIONS`) and cannot be
+/// redefined.
 pub(super) fn render_copied_aggregate_alias(size: u32, layout: &AggregateLayout) -> String {
     if !layout.copied || layout.fields.is_empty() || matches!(size, 1 | 2 | 4 | 8) {
         return String::new();
