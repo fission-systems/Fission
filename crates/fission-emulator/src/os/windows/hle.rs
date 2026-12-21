@@ -1277,16 +1277,11 @@ fn resolve_module_handle(env: &WindowsEnv, name: Option<&str>, is_64bit: bool) -
         return 0;
     }
     if let Some((base, _, _, ref exe_name)) = image {
-        let exe_stem = exe_name
-            .strip_suffix(".exe")
-            .or_else(|| exe_name.strip_suffix(".EXE"))
+        let exe_stem = crate::os::windows::ldr::strip_suffix_ignore_ascii_case(exe_name, ".exe")
             .unwrap_or(exe_name);
-        let req_stem =
-            if trimmed.len() > 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".exe") {
-                &trimmed[..trimmed.len() - 4]
-            } else {
-                trimmed
-            };
+        let req_stem = crate::os::windows::ldr::strip_suffix_ignore_ascii_case(trimmed, ".exe")
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or(trimmed);
         if trimmed.eq_ignore_ascii_case(exe_name) || req_stem.eq_ignore_ascii_case(exe_stem) {
             return base;
         }
@@ -1294,10 +1289,17 @@ fn resolve_module_handle(env: &WindowsEnv, name: Option<&str>, is_64bit: bool) -
     crate::os::windows::ldr::module_base(raw, is_64bit).unwrap_or(0)
 }
 
+/// The bytes the loader maps for an image whose last section ends at `size`:
+/// whole pages, so the tail of the last page still belongs to the image.
+fn mapped_image_span(size: u64) -> u64 {
+    const PAGE: u64 = 0x1000;
+    size.max(PAGE).saturating_add(PAGE - 1) & !(PAGE - 1)
+}
+
 fn resolve_module_from_address(env: &WindowsEnv, address: u64, is_64bit: bool) -> u64 {
     if let Some((base, size, _, _)) = *env.image.lock().unwrap_or_else(|e| e.into_inner())
         && address >= base
-        && address < base.saturating_add(size.max(0x1000))
+        && address < base.saturating_add(mapped_image_span(size))
     {
         return base;
     }
@@ -3749,6 +3751,52 @@ mod module_handle_tests {
         }
         bytes.extend_from_slice(&[0, 0]);
         emu.state.write_ram_unwatched(addr, &bytes).unwrap();
+    }
+
+    #[test]
+    fn non_ascii_module_names_are_not_found_instead_of_panicking() {
+        let (mut emu, env) = setup();
+        let ret_reg = emu.arch.cc.return_reg();
+        let arg0 = emu.arch.cc.arg_regs()[0];
+        // Six UTF-8 bytes: `len() - 4` lands inside the first character.
+        for name in ["中文", "中文.exe", "中文.dll"] {
+            assert_eq!(resolve_module_handle(&env, Some(name), true), 0, "{name}");
+            write_wstr(&mut emu, BUF, name);
+            emu.write_register_u64(arg0, BUF).unwrap();
+            handle_get_module_handle_w(&mut emu, &env).unwrap();
+            assert_eq!(emu.read_register_u64(ret_reg).unwrap(), 0, "{name}");
+            assert_eq!(emu.win_last_error, ERROR_MOD_NOT_FOUND, "{name}");
+            emu.write_register_u64(arg0, BUF).unwrap();
+            handle_load_library_w(&mut emu, &env).unwrap();
+            assert_eq!(emu.read_register_u64(ret_reg).unwrap(), 0, "{name}");
+            assert_eq!(emu.win_last_error, ERROR_MOD_NOT_FOUND, "{name}");
+        }
+        // The ASCII suffix rules still apply.
+        assert_eq!(
+            resolve_module_handle(&env, Some("C:\\dir\\SAMPLE.EXE"), true),
+            IMG_BASE
+        );
+        assert_eq!(resolve_module_handle(&env, Some("sample"), true), IMG_BASE);
+    }
+
+    #[test]
+    fn addresses_in_the_mapped_tail_of_the_last_page_belong_to_the_image() {
+        let env = WindowsEnv::new();
+        // The last section ends mid-page; the loader maps the whole page.
+        *env.image.lock().unwrap() = Some((IMG_BASE, 0x3123, true, "sample.exe".to_string()));
+        assert_eq!(
+            resolve_module_from_address(&env, IMG_BASE + 0x3200, true),
+            IMG_BASE
+        );
+        assert_eq!(
+            resolve_module_from_address(&env, IMG_BASE + 0x3fff, true),
+            IMG_BASE
+        );
+        assert_eq!(
+            resolve_module_from_address(&env, IMG_BASE + 0x4000, true),
+            0
+        );
+        assert_eq!(resolve_module_from_address(&env, IMG_BASE - 1, true), 0);
     }
 
     #[test]
