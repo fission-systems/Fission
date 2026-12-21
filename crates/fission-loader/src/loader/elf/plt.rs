@@ -12,6 +12,7 @@
 //! - ARM: `add ip, pc, #a; add ip, ip, #b [; add ip, ip, #c];
 //!   ldr pc, [ip, #off]!`.
 //! - RISC-V: `auipc t3, hi; ld|lw t3, lo(t3); jalr t1, t3`.
+//! - LoongArch: `pcalau12i $t3, hi; ld.d|ld.w $t3, $t3, lo; jirl $t1, $t3, 0`.
 //!
 //! The resolver stub at the head of `.plt` (PLT0) jumps through a reserved GOT
 //! slot no relocation names, so it never resolves to an import.
@@ -44,6 +45,7 @@ pub(super) fn decode_entries(
         EM_AARCH64 => decode_aarch64(base, bytes),
         EM_ARM => decode_arm(base, bytes),
         EM_RISCV => decode_riscv(base, bytes),
+        EM_LOONGARCH => decode_loongarch(base, bytes),
         _ => Vec::new(),
     }
 }
@@ -214,6 +216,47 @@ fn decode_riscv(base: u64, bytes: &[u8]) -> Vec<PltEntry> {
     entries
 }
 
+/// `pcalau12i rd, si20; ld.d|ld.w rd, rd, si12; jirl rd', rd, 0`.
+fn decode_loongarch(base: u64, bytes: &[u8]) -> Vec<PltEntry> {
+    let mut entries = Vec::new();
+    for index in 0..bytes.len() / 4 {
+        let (Some(pcala), Some(load), Some(jump)) = (
+            word(bytes, index),
+            word(bytes, index + 1),
+            word(bytes, index + 2),
+        ) else {
+            continue;
+        };
+        // `pcalau12i rd, si20` (op25_31 = 0x0d)
+        if pcala & 0xfe00_0000 != 0x1a00_0000 {
+            continue;
+        }
+        let register = pcala & 0x1f;
+        // `ld.w` (op22_31 = 0xa2) or `ld.d` (op22_31 = 0xa3) with rj == rd == register
+        let load_op = load >> 22;
+        let is_load = matches!(load_op, 0xa2 | 0xa3)
+            && (load & 0x1f) == register
+            && ((load >> 5) & 0x1f) == register;
+        // `jirl rd', register, 0` (op26_31 = 0x13, rj = register, offs16 = 0)
+        let is_jump = jump & 0xfc00_0000 == 0x4c00_0000
+            && ((jump >> 5) & 0x1f) == register
+            && ((jump >> 10) & 0xffff) == 0;
+        if !(is_load && is_jump) {
+            continue;
+        }
+        let address = base.wrapping_add((index * 4) as u64);
+        let page =
+            (address & !0xfff).wrapping_add_signed(sign_extend((pcala >> 5) & 0xf_ffff, 20) << 12);
+        let low = sign_extend((load >> 10) & 0xfff, 12);
+        entries.push(PltEntry {
+            address,
+            got_slot: page.wrapping_add_signed(low),
+            size: 16,
+        });
+    }
+    entries
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,5 +347,41 @@ mod tests {
         );
         // Without a known GOT base a PIC entry is not guessed at.
         assert!(decode_entries(EM_386, 0x1cb0, &code, None).is_empty());
+    }
+
+    #[test]
+    fn loongarch_plt_stub_decodes_ld_d_and_ld_w_got_slots() {
+        // pcalau12i $t3 (r15), +2 pages; ld.d $t3, $t3, 0x20; jirl $t1 (r13), $t3, 0; nop
+        let la64 = words(&[
+            0x1a00_0000 | (2 << 5) | 15,
+            0x28c0_0000 | (0x20 << 10) | (15 << 5) | 15,
+            0x4c00_0000 | (15 << 5) | 13,
+            0x0340_0000,
+        ]);
+        assert_eq!(
+            decode_entries(EM_LOONGARCH, 0x12000_0400, &la64, None),
+            vec![PltEntry {
+                address: 0x12000_0400,
+                got_slot: 0x12000_2020,
+                size: 16,
+            }]
+        );
+
+        // Negative lo12: ld.w $t3, $t3, -8 from page +1 -> 0x10ff8
+        let neg_lo = (-8i32 as u32) & 0xfff;
+        let la32 = words(&[
+            0x1a00_0000 | (1 << 5) | 15,
+            0x2880_0000 | (neg_lo << 10) | (15 << 5) | 15,
+            0x4c00_0000 | (15 << 5) | 13,
+            0x0340_0000,
+        ]);
+        assert_eq!(
+            decode_entries(EM_LOONGARCH, 0x10020, &la32, None),
+            vec![PltEntry {
+                address: 0x10020,
+                got_slot: 0x10ff8,
+                size: 16,
+            }]
+        );
     }
 }

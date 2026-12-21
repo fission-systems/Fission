@@ -1023,6 +1023,60 @@ impl SimProcedure for SysUname {
 pub struct SysArchPrctl;
 impl SimProcedure for SysArchPrctl {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let raw = emu.raw_syscall_number();
+        if emu.arch.name.starts_with("ARM") && raw == 0x0f0005 {
+            // ARM private `__ARM_NR_set_tls`: r0 is the new thread pointer.
+            let pointer = emu.syscall_arg(0);
+            emu.set_fs_base(pointer);
+            emu.set_syscall_return(0)?;
+            tracing::info!("sys_set_tls(0x{pointer:X})");
+            return Ok(HleResult::Continue);
+        }
+        if emu.arch.name.starts_with("x86:LE:32") && matches!(raw, 243 | 244) {
+            let ptr = emu.syscall_arg(0);
+            if ptr == 0 {
+                emu.set_syscall_return((-EFAULT) as u64)?;
+                return Ok(HleResult::Continue);
+            }
+            let mut user_desc = match copy_from_guest_exact(emu, ptr, 16) {
+                Ok(bytes) => bytes,
+                Err(errno) => {
+                    emu.set_syscall_return((-errno) as u64)?;
+                    return Ok(HleResult::Continue);
+                }
+            };
+            if raw == 243 {
+                // set_thread_area(struct user_desc *): allocate entry 6 when
+                // asked, and make its base the guest GS/thread-pointer base.
+                let mut entry = (super::guest_load(emu, &user_desc[0..4]) & 0xffff_ffff) as u32;
+                if entry == 0 || entry == u32::MAX {
+                    entry = 6;
+                } else if entry >= 32 {
+                    emu.set_syscall_return((-EINVAL) as u64)?;
+                    return Ok(HleResult::Continue);
+                }
+                let base = super::guest_load(emu, &user_desc[4..8]) & 0xffff_ffff;
+                let entry_bytes = super::guest_bytes(emu, u64::from(entry), 4);
+                user_desc[0..4].copy_from_slice(&entry_bytes);
+                if let Err(errno) = copy_to_guest_exact(emu, ptr, &user_desc[0..4]) {
+                    emu.set_syscall_return((-errno) as u64)?;
+                    return Ok(HleResult::Continue);
+                }
+                emu.set_gs_base(base);
+                emu.set_syscall_return(0)?;
+                tracing::info!("sys_set_thread_area(entry={entry}, base=0x{base:X})");
+            } else {
+                // get_thread_area(struct user_desc *): report the current base.
+                let base = super::guest_bytes(emu, emu.gs_base, 4);
+                user_desc[4..8].copy_from_slice(&base);
+                if let Err(errno) = copy_to_guest_exact(emu, ptr, &user_desc) {
+                    emu.set_syscall_return((-errno) as u64)?;
+                    return Ok(HleResult::Continue);
+                }
+                emu.set_syscall_return(0)?;
+            }
+            return Ok(HleResult::Continue);
+        }
         // ARCH_SET_GS=0x1001, ARCH_SET_FS=0x1002, ARCH_GET_FS=0x1003, ARCH_GET_GS=0x1004
         let code = emu.syscall_arg(0);
         let addr = emu.syscall_arg(1);
@@ -1041,14 +1095,16 @@ impl SimProcedure for SysArchPrctl {
             0x1003 => {
                 // ARCH_GET_FS
                 if addr != 0 {
-                    let _ = ram_write(emu, addr, &emu.fs_base.to_le_bytes());
+                    let bytes = super::guest_word(emu, emu.fs_base);
+                    let _ = ram_write(emu, addr, &bytes);
                 }
                 emu.set_syscall_return(0)?;
             }
             0x1004 => {
                 // ARCH_GET_GS
                 if addr != 0 {
-                    let _ = ram_write(emu, addr, &emu.gs_base.to_le_bytes());
+                    let bytes = super::guest_word(emu, emu.gs_base);
+                    let _ = ram_write(emu, addr, &bytes);
                 }
                 emu.set_syscall_return(0)?;
             }
@@ -1120,6 +1176,18 @@ impl SimProcedure for SysRtSigaction {
         let oldact = emu.syscall_arg(2);
         let sigsetsize = emu.syscall_arg(3);
 
+        // The kernel `sigaction` struct is pointer-width dependent. On 64-bit
+        // guests every field is 8 bytes (32 total); on 32-bit x86/ARM the
+        // handler, flags and restorer are 4 bytes and the 8-byte mask starts
+        // at offset 12 (20 total). Writing 32 bytes into a 20-byte 32-bit
+        // guest struct overwrote the four bytes after it, and reading the
+        // old layout read the mask and flags from the wrong fields.
+        let ptr = usize::from(emu.arch.pointer_size).min(8);
+        let (struct_size, flags_off, mask_off) = if ptr == 4 {
+            (20usize, 4usize, 12usize)
+        } else {
+            (32usize, 8usize, 24usize)
+        };
         if sigsetsize != 8 {
             emu.set_syscall_return((-EINVAL) as u64)?;
             return Ok(HleResult::Continue);
@@ -1129,16 +1197,16 @@ impl SimProcedure for SysRtSigaction {
         // before do_sigaction / copy_to_user(oldact). Rejecting invalid act first
         // avoids mutating signal state or writing oldact on EFAULT.
         let new_action = if act != 0 {
-            let raw = match copy_from_guest_exact(emu, act, 32) {
+            let raw = match copy_from_guest_exact(emu, act, struct_size) {
                 Ok(raw) => raw,
                 Err(errno) => {
                     emu.set_syscall_return((-errno) as u64)?;
                     return Ok(HleResult::Continue);
                 }
             };
-            let handler = super::guest_load(emu, &raw[0..8]);
-            let flags = super::guest_load(emu, &raw[8..16]);
-            let mask = super::guest_load(emu, &raw[24..32]);
+            let handler = super::guest_load(emu, &raw[0..ptr]);
+            let flags = super::guest_load(emu, &raw[flags_off..flags_off + ptr]);
+            let mask = super::guest_load(emu, &raw[mask_off..mask_off + 8]);
             let action = match handler {
                 0 => SigAction::Default,
                 1 => SigAction::Ignore,
@@ -1172,17 +1240,17 @@ impl SimProcedure for SysRtSigaction {
         }
 
         if oldact != 0 {
-            // Linux kernel_sigaction layout (x86-64, simplified):
-            // sa_handler @0 (8), sa_flags @8 (8), sa_restorer @16 (8), sa_mask @24 (8)
-            let mut buf = [0u8; 32];
+            // sa_handler @0, sa_flags @ptr, sa_restorer @2*ptr, sa_mask @mask_off.
+            let mut buf = vec![0u8; struct_size];
             let handler = match prev_action {
                 SigAction::Default => 0u64,
                 SigAction::Ignore => 1u64,
                 SigAction::Handler(h) => h,
             };
-            buf[0..8].copy_from_slice(&super::guest_bytes(emu, handler, 8));
-            buf[8..16].copy_from_slice(&super::guest_bytes(emu, prev_flags, 8));
-            buf[24..32].copy_from_slice(&super::guest_bytes(emu, prev_mask, 8));
+            buf[0..ptr].copy_from_slice(&super::guest_bytes(emu, handler, ptr));
+            buf[flags_off..flags_off + ptr]
+                .copy_from_slice(&super::guest_bytes(emu, prev_flags, ptr));
+            buf[mask_off..mask_off + 8].copy_from_slice(&super::guest_bytes(emu, prev_mask, 8));
             if let Err(errno) = copy_to_guest_exact(emu, oldact, &buf) {
                 emu.set_syscall_return((-errno) as u64)?;
                 return Ok(HleResult::Continue);
