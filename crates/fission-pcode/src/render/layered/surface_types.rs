@@ -10,7 +10,9 @@ use super::*;
 /// `typedef struct s16 *LPRECT;`. Emitting them makes the unit compile
 /// without the name meaning anything the recovered type did not already say --
 /// same width, same stride, same arithmetic. Names the aggregate typedefs or C
-/// itself already provide are left alone.
+/// itself already provide are left alone, and a name the C implementation
+/// provides never gets here: its bindings are declared with their recovered
+/// type instead ([`c_surface_type_name`]), because the output cannot define it.
 pub(super) fn collect_undefined_surface_types(
     hir: &HirFunction,
     options: &MlilPreviewOptions,
@@ -23,20 +25,18 @@ pub(super) fn collect_undefined_surface_types(
     // The return type is not a binding, and leaving it out left every name
     // that only ever appears there undefined: `BOOL __dyn_tls_dtor(...)` with
     // no `BOOL`. Debug info supplies plenty of those.
-    let return_surface = hir
-        .surface_return_type_name
-        .as_ref()
-        .map(|name| (name.clone(), hir.return_type.clone()));
+    let return_surface = c_surface_type_name(hir.surface_return_type_name.as_deref())
+        .map(|name| (name, &hir.return_type));
     let bindings = hir
         .params
         .iter()
         .chain(hir.locals.iter())
-        .map(|binding| (binding.surface_type_name.clone(), binding.ty.clone()))
-        .chain(return_surface.map(|(name, ty)| (Some(name), ty)));
+        .filter_map(|binding| {
+            c_surface_type_name(binding.surface_type_name.as_deref())
+                .map(|name| (name, &binding.ty))
+        })
+        .chain(return_surface);
     for (surface, ty) in bindings {
-        let Some(surface) = surface.as_deref() else {
-            continue;
-        };
         let Some(base) = surface_type_alias_name(surface) else {
             continue;
         };
@@ -49,7 +49,7 @@ pub(super) fn collect_undefined_surface_types(
             names.insert(base.to_string(), (5, String::new()));
             continue;
         }
-        let Some(source) = surface_type_definition_source(surface, &ty) else {
+        let Some(source) = surface_type_definition_source(surface, ty) else {
             continue;
         };
         let candidate = print_type(source);
@@ -133,28 +133,6 @@ pub(super) fn surface_type_definition_rank(ty: &NirType) -> u8 {
     }
 }
 
-/// Extract the identifier of a user-defined surface type after its C
-/// qualifiers. `surface_type_name` is a declaration spelling, so a debug
-/// parameter may legitimately arrive as `const tm *`; the old declaration
-/// collector treated `const tm` as one non-identifier token and omitted the
-/// typedef that makes the recovered name compile.
-pub(super) fn surface_type_alias_name(surface: &str) -> Option<&str> {
-    let base = surface
-        .trim_end_matches(|c: char| c == '*' || c.is_whitespace())
-        .trim();
-    let mut alias = None;
-    for word in base.split_whitespace() {
-        if matches!(word, "const" | "volatile" | "restrict") {
-            continue;
-        }
-        if alias.is_some() {
-            return None;
-        }
-        alias = Some(word);
-    }
-    alias.filter(|name| is_c_identifier(name))
-}
-
 /// Whether C, `<stdio.h>` or the output's own type declarations
 /// ([`OUTPUT_TYPE_DECLARATIONS`](super::super::printer::OUTPUT_TYPE_DECLARATIONS))
 /// already provide `name`; a typedef for one would be a redefinition.
@@ -199,4 +177,112 @@ pub(super) fn called_api_uses_file_surface(name: &str) -> bool {
             .iter()
             .any(|param| surface_type_alias_name(&param.type_name) == Some("FILE"))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::HirBinaryOp;
+
+    fn int(bits: u32, signed: bool) -> NirType {
+        NirType::Int { bits, signed }
+    }
+
+    fn binding(name: &str, ty: NirType, surface: &str, index: usize) -> NirBinding {
+        NirBinding {
+            name: name.into(),
+            ty,
+            surface_type_name: Some(surface.into()),
+            origin: Some(NirBindingOrigin::ParamIndex(index)),
+            initializer: None,
+        }
+    }
+
+    /// `pid` and `text` carry names the C library defines, `window` one it
+    /// does not; the return type is spelled `__off_t` too.
+    fn function_with_library_spellings() -> HirFunction {
+        HirFunction {
+            name: "probe".into(),
+            params: vec![
+                binding("pid", int(32, true), "__pid_t", 0),
+                binding(
+                    "text",
+                    NirType::Ptr(Box::new(int(8, false))),
+                    "const wchar_t *",
+                    1,
+                ),
+                binding("window", int(64, false), "HWND", 2),
+            ],
+            return_type: int(64, true),
+            surface_return_type_name: Some("__off_t".into()),
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("pid".into())),
+                Default::default(),
+            )],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn names_the_c_library_defines_are_declared_with_the_recovered_type() {
+        let rendered = render_hir_function_with_global_decls(
+            &function_with_library_spellings(),
+            &MlilPreviewOptions::default(),
+        );
+        // No `typedef int __pid_t;` or `typedef uchar wchar_t;` to contradict
+        // the headers, and no use of those names left undefined; `HWND`,
+        // which no header the output includes defines, keeps its typedef.
+        assert_eq!(
+            rendered,
+            "typedef unsigned char uchar;\n\
+             typedef unsigned long long HWND;\n\
+             \n\
+             long long probe(int pid, uchar * text, HWND window)\n\
+             {\n    return pid;\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_dropped_pointer_spelling_does_not_make_an_integer_print_as_a_pointer() {
+        // The spelling says pointer, the recovered type says integer. The
+        // declaration follows the recovered type, so the operand is an
+        // integer to C and needs no cast to take part in `&`.
+        let function = HirFunction {
+            name: "low_bits".into(),
+            params: vec![binding("offset", int(64, true), "__off_t *", 0)],
+            return_type: int(64, true),
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: HirBinaryOp::And,
+                    lhs: Box::new(HirExpr::Var("offset".into())),
+                    rhs: Box::new(HirExpr::Const(7, int(64, true))),
+                    ty: int(64, true),
+                }),
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+        let rendered =
+            render_hir_function_with_global_decls(&function, &MlilPreviewOptions::default());
+        assert!(
+            rendered.contains("long long low_bits(long long offset)"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("return offset & 7;"), "{rendered}");
+    }
+
+    #[test]
+    fn variables_beside_the_code_spell_what_the_code_declares() {
+        let function = function_with_library_spellings();
+        let names = AggregateVariantScope::enter(Default::default());
+        let types: Vec<String> = crate::render::recovered_variables(&function)
+            .into_iter()
+            .map(|variable| variable.type_name)
+            .collect();
+        assert_eq!(types, ["int", "uchar *", "HWND"]);
+        assert_eq!(
+            crate::render::recovered_return_type(&function, &names),
+            "long long"
+        );
+    }
 }

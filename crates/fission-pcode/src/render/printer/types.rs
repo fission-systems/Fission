@@ -5,15 +5,14 @@ use super::*;
 use fission_midend_core::ir::StructField;
 
 pub(super) fn print_binding_type(binding: &NirBinding) -> String {
-    binding
-        .surface_type_name
-        .clone()
+    c_surface_type_name(binding.surface_type_name.as_deref())
         .filter(|surface| surface_type_is_definable(surface, &binding.ty))
-        .unwrap_or_else(|| print_type(&binding.ty))
+        .map_or_else(|| print_type(&binding.ty), str::to_string)
 }
 
 pub(super) fn print_binding_declaration(binding: &NirBinding) -> String {
-    if let Some((base, suffix)) = surface_array_declarator(binding.surface_type_name.as_deref()) {
+    let surface = c_surface_type_name(binding.surface_type_name.as_deref());
+    if let Some((base, suffix)) = surface_array_declarator(surface) {
         return format!("{base} {}{suffix}", binding.name);
     }
     format!("{} {}", print_binding_type(binding), binding.name)
@@ -133,6 +132,91 @@ pub(super) fn is_self_describing_c_type(base: &str) -> bool {
                 || C_TYPE_KEYWORDS.contains(&word)
                 || is_output_declared_type(word)
         })
+}
+
+/// A debug-info type spelling as the C output can carry it.
+///
+/// The output defines each name it keeps from the type it recovered
+/// ([`surface_type_definition_source`]), which only works for a name nothing
+/// else defines. `None` for one the C implementation provides
+/// ([`is_implementation_type_name`]): the headers the output includes would
+/// define it too, with the platform's type, and the output's own
+/// definition would contradict theirs, or replace the recovered one if left
+/// out. The binding is then declared with its recovered type.
+pub(crate) fn c_surface_type_name(surface: Option<&str>) -> Option<&str> {
+    surface.filter(|surface| {
+        let declared = surface_array_declarator(Some(surface)).map_or(*surface, |(base, _)| base);
+        surface_type_alias_name(declared).is_none_or(|name| !is_implementation_type_name(name))
+    })
+}
+
+/// Whether the C implementation provides the type name `name` (#2781).
+///
+/// That is a name with two leading underscores, the spelling C library
+/// headers give their own types (`__off_t`, `__pid_t`, `__gnuc_va_list`) and
+/// one C reserves to them (C11 7.1.3), or one of the types the standard
+/// headers the output includes define ([`STANDARD_HEADER_TYPE_NAMES`]).
+/// C's own type words and the output's type declarations stay with the
+/// output ([`is_self_describing_c_type`]).
+///
+/// A single leading underscore does not count: the output includes no header
+/// that defines such a name, and debug information spells many types that way
+/// (`_GUID`).
+pub(crate) fn is_implementation_type_name(name: &str) -> bool {
+    if C_TYPE_KEYWORDS.contains(&name) || is_output_declared_type(name) {
+        return false;
+    }
+    name.starts_with("__") || STANDARD_HEADER_TYPE_NAMES.contains(&name)
+}
+
+/// The types C17's `<stddef.h>`, `<stdint.h>` and `<stdio.h>` define, other
+/// than `FILE` and the ones in [`OUTPUT_TYPE_DECLARATIONS`]. Their widths and
+/// signedness are the platform's (`wchar_t` is 2 bytes on Windows and
+/// unsigned on Arm), so the output cannot state them.
+const STANDARD_HEADER_TYPE_NAMES: &[&str] = &[
+    "wchar_t",
+    "max_align_t",
+    "fpos_t",
+    "int_least8_t",
+    "int_least16_t",
+    "int_least32_t",
+    "int_least64_t",
+    "uint_least8_t",
+    "uint_least16_t",
+    "uint_least32_t",
+    "uint_least64_t",
+    "int_fast8_t",
+    "int_fast16_t",
+    "int_fast32_t",
+    "int_fast64_t",
+    "uint_fast8_t",
+    "uint_fast16_t",
+    "uint_fast32_t",
+    "uint_fast64_t",
+    "intmax_t",
+    "uintmax_t",
+];
+
+/// Extract the identifier of a user-defined surface type after its C
+/// qualifiers. `surface_type_name` is a declaration spelling, so a debug
+/// parameter may legitimately arrive as `const tm *`; the old declaration
+/// collector treated `const tm` as one non-identifier token and omitted the
+/// typedef that makes the recovered name compile.
+pub(crate) fn surface_type_alias_name(surface: &str) -> Option<&str> {
+    let base = surface
+        .trim_end_matches(|c: char| c == '*' || c.is_whitespace())
+        .trim();
+    let mut alias = None;
+    for word in base.split_whitespace() {
+        if matches!(word, "const" | "volatile" | "restrict") {
+            continue;
+        }
+        if alias.is_some() {
+            return None;
+        }
+        alias = Some(word);
+    }
+    alias.filter(|name| crate::render::globals::is_c_identifier(name))
 }
 
 /// The words C itself spells types with, plus the GNU 128-bit integer.
@@ -367,6 +451,40 @@ pub fn is_aggregate_type_name(name: &str) -> bool {
         .strip_prefix("undefined")
         .or_else(|| name.strip_prefix('s'));
     digits.is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[cfg(test)]
+mod implementation_type_name_tests {
+    use super::*;
+
+    #[test]
+    fn library_and_standard_header_types_are_the_implementations() {
+        for name in ["__off_t", "__pid_t", "__gnuc_va_list", "__int64"] {
+            assert!(is_implementation_type_name(name), "{name}");
+        }
+        for name in ["wchar_t", "fpos_t", "int_fast16_t", "uintmax_t"] {
+            assert!(is_implementation_type_name(name), "{name}");
+        }
+        // C's own words, the output's own declarations, and names no header
+        // the output includes defines stay with the output.
+        for name in [
+            "__int128", "_Bool", "size_t", "uint8_t", "bool", "uint", "FILE", "_GUID", "HWND",
+        ] {
+            assert!(!is_implementation_type_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_surface_naming_an_implementation_type_is_not_carried() {
+        for surface in ["__off_t", "const __pid_t *", "wchar_t[16]", "fpos_t **"] {
+            assert_eq!(c_surface_type_name(Some(surface)), None, "{surface}");
+        }
+        // Two words name a tag, not a typedef the output would write.
+        for surface in ["const tm *", "HWND", "size_t", "struct __locale_struct *"] {
+            assert_eq!(c_surface_type_name(Some(surface)), Some(surface));
+        }
+        assert_eq!(c_surface_type_name(None), None);
+    }
 }
 
 #[cfg(test)]
