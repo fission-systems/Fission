@@ -1,8 +1,8 @@
 # Decompiler Change Proposal: return type must not depend on return order
 
 Status: **stage 1 is implemented and measured (section 10); one of its stop
-gates fired.** The code is on a draft PR and is not to be merged until the owner
-decides (section 10). Follows `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md`
+gates fired, was traced to the verify harness's callee model, and the owner
+accepted it.** The code is on a draft PR. Follows `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md`
 (ADR 0006). It is the prerequisite named in section 4 of
 `docs/proposals/2026-12-20-fcs-selection-on-ties.md` ("taking ties cannot ship
 while return-type recovery depends on arm order"). The experiment it unblocks is
@@ -384,9 +384,27 @@ that is inferred from the deterministic output, not re-run.
   because the register's upper half is not defined by the ABI. That is a
   conservative harness outcome, not a divergence, and nothing here says the
   new type is wrong; but the gate was written to stop on exactly this, so it
-  is the owner's call, not a waiver made here. The other change
+  is the owner's call, not a waiver made here. **Traced (2026-12-21, a
+  throw-away print in `fission-dir`'s ground-truth loop, not committed):** on
+  all 9 unresolved runs the value in the return register is exactly what the
+  harness's stub returned from the function's **first call**
+  (`InitialState::call_result(0)`, a full 64-bit word), and on none of the 23
+  checked runs is it; the machine code passes that call's `rax` straight
+  through (`if ((uint)r) return r;`). The stub draws all 64 bits whatever the
+  callee's declared type, the `int` tree returns the low 32 of them, and
+  `return_register_extends_cleanly` (`ground_truth.rs`) then declines to
+  compare, by design ("a function that returns a wider value and one that
+  returns an int and leaves its input in the high half are indistinguishable
+  from the register"). Before the change the tree returned all 64 bits and
+  matched the stub's word. So the `inconclusive` comes from the harness's
+  callee model meeting its own fail-closed width rule; none of the 32 runs
+  disagrees. **Owner decision (2026-12-21): accepted;** stage 1 proceeds. The
+  harness is not changed here (it is the oracle; a stub that honours a
+  callee's declared return width would be its own proposal under ADR 0021).
+  The other change
   (`razer` function `0x83db`, `diverged` -> `inconclusive`, 22 -> 30 runs
-  checked) is not claimed as an improvement.
+  checked; the same print shows no unresolved-width run there, so it is a
+  different mechanism, not traced) is not claimed as an improvement.
 - **The falsifiable prediction of section 5 held.** Tie arm
   (`FISSION_FCS=1 FISSION_FCS_TIES=1`) against the control, same `after`
   build, `verify` on the 719 functions whose output differs: **`equivalent` ->
@@ -402,4 +420,4 @@ that is inferred from the deterministic output, not re-run.
   the changed functions were verified). No similarity or quality claim is made.
 - **Consequence for the FCS work.** With this change tie selection still
   cannot ship: anchor B remains (a returned variable typed by its first
-  definition), and the owner has to decide on `0x1e140`.
+  definition). The `0x1e140` gate was traced and accepted (above).
