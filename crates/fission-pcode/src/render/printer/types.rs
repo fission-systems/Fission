@@ -162,7 +162,8 @@ pub(crate) fn c_surface_type_name<'a>(
     if declared != surface {
         return None;
     }
-    let definition = print_type(surface_type_definition_source(surface, ty)?);
+    let source = surface_type_definition_source(surface, ty)?;
+    let definition = print_type(source);
     let mut range = None;
     crate::render::visit_c_identifiers(surface, |start, end, word| {
         if word == name && range.is_none() {
@@ -170,11 +171,18 @@ pub(crate) fn c_surface_type_name<'a>(
         }
     });
     let (start, end) = range?;
-    Some(Cow::Owned(format!(
-        "{}{definition}{}",
-        &surface[..start],
-        &surface[end..]
-    )))
+    let (qualifiers, rest) = (&surface[..start], &surface[end..]);
+    // A qualifier before the name qualifies the type the name stands for. For
+    // a pointer that is the pointer itself: `const __caddr_t` over `char *`
+    // is `char * const`, where `const char *` would make the characters
+    // read-only instead.
+    if matches!(source, NirType::Ptr(_)) && !qualifiers.trim().is_empty() {
+        return Some(Cow::Owned(format!(
+            "{definition} {}{rest}",
+            qualifiers.trim()
+        )));
+    }
+    Some(Cow::Owned(format!("{qualifiers}{definition}{rest}")))
 }
 
 /// Whether the C implementation provides the type name `name` (#2781).
@@ -197,10 +205,12 @@ pub(crate) fn is_implementation_type_name(name: &str) -> bool {
 /// width or signedness the platform chooses (`wchar_t` is 2 bytes on Windows
 /// and unsigned on Arm), so a recovered type cannot stand for them.
 ///
-/// A surface spelling of one is left out ([`c_surface_type_name`]). The same
-/// name in a platform prototype, an `extern` from a signature, means the
-/// platform's type, so there the output includes the header instead
-/// ([`OUTPUT_TYPE_DECLARATIONS`]), as it does for `FILE` and `size_t`.
+/// A surface spelling of one carries its definition instead
+/// ([`c_surface_type_name`]). The same name in a platform prototype, an
+/// `extern` from a signature, means the platform's type, so there the output
+/// includes the header instead ([`OUTPUT_TYPE_DECLARATIONS`]; `fpos_t`'s
+/// `<stdio.h>` only in a function's own output, see `type_prelude`), as it
+/// does for `FILE` and `size_t`.
 const STANDARD_HEADER_TYPE_NAMES: &[&str] = &[
     "wchar_t",
     "max_align_t",
@@ -548,6 +558,21 @@ mod implementation_type_name_tests {
         assert_eq!(
             carried("wchar_t*", &int(32, false)).as_deref(),
             Some("uint*")
+        );
+        // A qualifier stays on the level it qualified: the name stood for a
+        // pointer, so `const` was on the pointer, not on what it points to.
+        let caddr = ptr(int(8, true));
+        assert_eq!(
+            carried("const __caddr_t", &caddr).as_deref(),
+            Some("char * const")
+        );
+        assert_eq!(
+            carried("volatile __caddr_t *", &ptr(caddr.clone())).as_deref(),
+            Some("char * volatile *")
+        );
+        assert_eq!(
+            carried("__caddr_t const", &caddr).as_deref(),
+            Some("char * const")
         );
         // An array element has no definition source.
         assert_eq!(carried("wchar_t[16]", &int(8, false)), None);

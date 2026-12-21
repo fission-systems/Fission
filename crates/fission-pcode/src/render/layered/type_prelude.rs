@@ -27,6 +27,15 @@ use std::collections::{BTreeSet, HashSet};
 /// scope, so the header would rewrite any name spelled this way.
 const STDBOOL_VALUE_MACROS: [&str; 2] = ["true", "false"];
 
+/// The `<stdio.h>` types a function's own output includes the header for,
+/// which [`OUTPUT_TYPE_DECLARATIONS`] leaves out: `decomp --project`'s one
+/// prelude has no `<stdio.h>`, whose prototypes would contradict the ones the
+/// unit infers from calls. `FILE` has its own signals (a `FILE` spelling, a
+/// call to a stdio function). A spelling of `fpos_t` carries its definition in
+/// place of the name (#2781), so a prototype that names it, as a declared
+/// signature can, has nothing else to define it.
+const STDIO_TYPE_NAMES: [&str; 1] = ["fpos_t"];
+
 /// The names `hir`'s output declares as functions or objects: the function
 /// itself (as written and as printed), its parameters and locals, and the
 /// file-scope names in `file_scope` (the globals and callees it declares).
@@ -44,18 +53,29 @@ pub(super) fn ordinary_names<'a>(
         .collect()
 }
 
-/// The [`OUTPUT_TYPE_DECLARATIONS`] indices `texts` name, and whether they
-/// name `true` or `false` at all.
-fn scan_texts<'a>(texts: impl IntoIterator<Item = &'a str>) -> (BTreeSet<usize>, bool) {
-    let mut used = BTreeSet::new();
-    let mut names_a_stdbool_value = false;
+/// What `texts` name: [`OUTPUT_TYPE_DECLARATIONS`] entries by index, whether
+/// `true` or `false` at all, and which of [`STDIO_TYPE_NAMES`].
+#[derive(Default)]
+struct NamedInTexts {
+    used: BTreeSet<usize>,
+    names_a_stdbool_value: bool,
+    stdio_types: BTreeSet<&'static str>,
+}
+
+fn scan_texts<'a>(texts: impl IntoIterator<Item = &'a str>) -> NamedInTexts {
+    let mut named = NamedInTexts::default();
     for text in texts {
         visit_c_identifiers(text, |_, _, name| {
-            names_a_stdbool_value |= STDBOOL_VALUE_MACROS.contains(&name);
-            used.extend(table_index(name));
+            named.names_a_stdbool_value |= STDBOOL_VALUE_MACROS.contains(&name);
+            named.used.extend(table_index(name));
+            named.stdio_types.extend(
+                STDIO_TYPE_NAMES
+                    .iter()
+                    .find(|stdio_type| **stdio_type == name),
+            );
         });
     }
-    (used, names_a_stdbool_value)
+    named
 }
 
 /// The headers in [`OUTPUT_TYPE_DECLARATIONS`] that define one of `names`.
@@ -93,22 +113,31 @@ impl TypePrelude {
     /// declaration, and neither does a header that defines such a name.
     /// `<stdbool.h>` is also left out whenever `true` or `false` appears as a
     /// word at all: its macros would rewrite that name, and the C printer
-    /// never prints them as literals.
+    /// never prints them as literals. A [`STDIO_TYPE_NAMES`] type gets
+    /// `<stdio.h>`, unless an `ordinary` name is spelled the same.
     pub(super) fn for_texts<'a>(
         texts: impl IntoIterator<Item = &'a str>,
         ordinary: &HashSet<String>,
     ) -> Self {
-        let (used, names_a_stdbool_value) = scan_texts(texts);
+        let named = scan_texts(texts);
         let mut blocked: BTreeSet<&'static str> = headers_defining(ordinary).collect();
-        if names_a_stdbool_value {
+        if named.names_a_stdbool_value {
             blocked.insert("stdbool.h");
         }
         let mut prelude = Self::default();
-        let types = used
+        let types = named
+            .used
             .into_iter()
             .filter(|&index| !ordinary.contains(OUTPUT_TYPE_DECLARATIONS[index].0));
         for index in types {
             prelude.declare(index, &blocked);
+        }
+        if named
+            .stdio_types
+            .iter()
+            .any(|stdio_type| !ordinary.contains(*stdio_type))
+        {
+            prelude.include("stdio.h");
         }
         prelude
     }
@@ -305,6 +334,16 @@ mod tests {
             prelude.render(),
             "#include <stdbool.h>\n#include <stdio.h>\n"
         );
+    }
+
+    #[test]
+    fn a_text_naming_a_stdio_type_includes_stdio() {
+        assert_eq!(
+            prelude(&["extern int fgetpos(FILE * stream, fpos_t * pos);"]),
+            "#include <stdio.h>\n"
+        );
+        let ordinary = HashSet::from(["fpos_t".to_string()]);
+        assert!(TypePrelude::for_texts(["long fpos_t;"], &ordinary).is_empty());
     }
 
     #[test]

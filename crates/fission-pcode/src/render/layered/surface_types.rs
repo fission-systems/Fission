@@ -316,6 +316,69 @@ mod tests {
     }
 
     #[test]
+    fn a_declared_prototype_keeps_fpos_t_through_stdio() {
+        // `pos` no longer defines `fpos_t` with a typedef, so the declared
+        // prototype that names it needs the header that does.
+        let function = HirFunction {
+            name: "save".into(),
+            params: vec![binding(
+                "pos",
+                NirType::Ptr(Box::new(int(64, true))),
+                "fpos_t *",
+                0,
+            )],
+            return_type: int(32, true),
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Call {
+                    origin: None,
+                    target: "inspect".into(),
+                    args: vec![HirExpr::Var("pos".into())],
+                    ty: int(32, true),
+                }),
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+        let mut options = MlilPreviewOptions::default();
+        options
+            .declared_signatures
+            .insert("inspect".into(), "int inspect(fpos_t * pos)".into());
+        let rendered = render_hir_function_with_global_decls(&function, &options);
+        assert!(rendered.starts_with("#include <stdio.h>\n"), "{rendered}");
+        assert!(
+            rendered.contains("extern int inspect(fpos_t * pos);"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("int save(long long * pos)"), "{rendered}");
+        assert!(!rendered.contains("typedef"), "{rendered}");
+    }
+
+    #[test]
+    fn a_qualifier_on_a_name_for_a_pointer_stays_on_the_pointer() {
+        // `const __caddr_t p` is a read-only pointer to characters that can
+        // be written: `*p = 0` compiles. `const char * p` would reject it.
+        let function = HirFunction {
+            name: "clear".into(),
+            params: vec![binding(
+                "p",
+                NirType::Ptr(Box::new(int(8, true))),
+                "const __caddr_t",
+                0,
+            )],
+            return_type: int(32, true),
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(0, int(32, true))),
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+        let rendered =
+            render_hir_function_with_global_decls(&function, &MlilPreviewOptions::default());
+        assert!(rendered.contains("int clear(char * const p)"), "{rendered}");
+        assert!(!rendered.contains("typedef"), "{rendered}");
+    }
+
+    #[test]
     fn an_array_declared_from_its_recovered_type_is_not_a_pointer_to_c() {
         // `wchar_t *[4]` has no definition for its element, so the binding is
         // declared from its recovered type, and the stars in the spelling no
