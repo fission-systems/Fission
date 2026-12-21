@@ -56,13 +56,14 @@ pub(super) fn lsda_extra_edges(
 const EH_EXCEPTION_POINTER_USEROP: u32 = 0x7fff_ff01;
 const EH_SELECTOR_USEROP: u32 = 0x7fff_ff02;
 
-/// `pcode` without the CALLOTHERs whose `.cspec` `<callotherfixup>` body is
-/// empty (`options.cspec_callother_noops`), or `None` when it has none.
+/// `pcode` without the CALLOTHERs whose `.cspec` `<callotherfixup>` body has
+/// no modeled effect (`options.cspec_callother_noops`: empty, comments, or
+/// identity register copies), or `None` when it has none.
 ///
 /// Ghidra reads such a fixup as the decompiler's view of the userop: nothing.
 /// Left in, the op is an opaque call to the builder, so it ends argument and
 /// return-value recovery exactly as a real call would. Only an op with no
-/// output is dropped; an empty body cannot define one.
+/// output is dropped; a no-effect body cannot define one.
 pub(super) fn without_callother_noops(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,

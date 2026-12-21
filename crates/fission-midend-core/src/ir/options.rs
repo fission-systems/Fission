@@ -364,12 +364,15 @@ pub struct NirRenderOptions {
     #[serde(default, skip)]
     pub pspec_incidental_copy_registers: std::collections::HashSet<String>,
 
-    /// Userop names whose `.cspec` `<callotherfixup>` has an empty body.
+    /// Userop names whose `.cspec` `<callotherfixup>` has no modeled effect
+    /// (empty/comment-only body, or only identity register copies).
     ///
     /// Ghidra's contract: the fixup body is what the decompiler sees in place
-    /// of the CALLOTHER, so an empty body means the op has no effect the
-    /// decompiler models. x86 declares `x87CheckPending` (delivery of a
-    /// pending unmasked x87 exception, which the emulator still executes).
+    /// of the CALLOTHER, so an empty body or `r0 = r0;` means the op has no
+    /// effect the decompiler models. x86 declares `x87CheckPending`
+    /// (delivery of a pending unmasked x87 exception) and ARM/MIPS declare
+    /// `setISAMode` (decoder-only mode switch); the emulator still executes
+    /// them.
     #[serde(default, skip)]
     pub cspec_callother_noops: std::collections::HashSet<String>,
     /// `.cspec` `<fission_register_state><entry>`: `(register, mask, value)`
