@@ -272,6 +272,42 @@ mod tests {
     }
 
     #[test]
+    fn a_platform_prototype_keeps_its_standard_type_through_the_header() {
+        // The binding's `wchar_t` spelling goes, so nothing in the output
+        // defines `wchar_t` from a recovered type any more; the prototype
+        // still spells the platform's `wchar_t` and gets it from its header.
+        let function = HirFunction {
+            name: "say".into(),
+            params: vec![binding(
+                "format",
+                NirType::Ptr(Box::new(int(32, true))),
+                "wchar_t *",
+                0,
+            )],
+            return_type: int(32, true),
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Call {
+                    origin: None,
+                    target: "wprintf".into(),
+                    args: vec![HirExpr::Var("format".into())],
+                    ty: int(32, true),
+                }),
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+        let rendered =
+            render_hir_function_with_global_decls(&function, &MlilPreviewOptions::default());
+        assert!(rendered.starts_with("#include <stddef.h>\n"), "{rendered}");
+        assert!(
+            rendered.contains("extern int wprintf(wchar_t* __format, ...);"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("int say(int * format)"), "{rendered}");
+        assert!(!rendered.contains("typedef"), "{rendered}");
+    }
+
+    #[test]
     fn variables_beside_the_code_spell_what_the_code_declares() {
         let function = function_with_library_spellings();
         let names = AggregateVariantScope::enter(Default::default());

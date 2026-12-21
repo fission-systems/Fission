@@ -154,25 +154,26 @@ pub(crate) fn c_surface_type_name(surface: Option<&str>) -> Option<&str> {
 ///
 /// That is a name with two leading underscores, the spelling C library
 /// headers give their own types (`__off_t`, `__pid_t`, `__gnuc_va_list`) and
-/// one C reserves to them (C11 7.1.3), or one of the types the standard
-/// headers the output includes define ([`STANDARD_HEADER_TYPE_NAMES`]).
-/// C's own type words and the output's type declarations stay with the
-/// output ([`is_self_describing_c_type`]).
+/// one C reserves to them (C11 7.1.3), or one of the platform-sized standard
+/// types in [`STANDARD_HEADER_TYPE_NAMES`]. C's own type words stay with the
+/// output.
 ///
 /// A single leading underscore does not count: the output includes no header
 /// that defines such a name, and debug information spells many types that way
 /// (`_GUID`).
 pub(crate) fn is_implementation_type_name(name: &str) -> bool {
-    if C_TYPE_KEYWORDS.contains(&name) || is_output_declared_type(name) {
-        return false;
-    }
-    name.starts_with("__") || STANDARD_HEADER_TYPE_NAMES.contains(&name)
+    STANDARD_HEADER_TYPE_NAMES.contains(&name)
+        || (name.starts_with("__") && !C_TYPE_KEYWORDS.contains(&name))
 }
 
-/// The types C17's `<stddef.h>`, `<stdint.h>` and `<stdio.h>` define, other
-/// than `FILE` and the ones in [`OUTPUT_TYPE_DECLARATIONS`]. Their widths and
-/// signedness are the platform's (`wchar_t` is 2 bytes on Windows and
-/// unsigned on Arm), so the output cannot state them.
+/// The types C17's `<stddef.h>`, `<stdint.h>` and `<stdio.h>` define whose
+/// width or signedness the platform chooses (`wchar_t` is 2 bytes on Windows
+/// and unsigned on Arm), so a recovered type cannot stand for them.
+///
+/// A surface spelling of one is left out ([`c_surface_type_name`]). The same
+/// name in a platform prototype, an `extern` from a signature, means the
+/// platform's type, so there the output includes the header instead
+/// ([`OUTPUT_TYPE_DECLARATIONS`]), as it does for `FILE` and `size_t`.
 const STANDARD_HEADER_TYPE_NAMES: &[&str] = &[
     "wchar_t",
     "max_align_t",
@@ -261,6 +262,26 @@ pub const OUTPUT_TYPE_DECLARATIONS: &[(&str, OutputTypeDeclaration)] = {
         ("uint64_t", Header("stdint.h")),
         ("intptr_t", Header("stdint.h")),
         ("uintptr_t", Header("stdint.h")),
+        ("wchar_t", Header("stddef.h")),
+        ("max_align_t", Header("stddef.h")),
+        ("int_least8_t", Header("stdint.h")),
+        ("int_least16_t", Header("stdint.h")),
+        ("int_least32_t", Header("stdint.h")),
+        ("int_least64_t", Header("stdint.h")),
+        ("uint_least8_t", Header("stdint.h")),
+        ("uint_least16_t", Header("stdint.h")),
+        ("uint_least32_t", Header("stdint.h")),
+        ("uint_least64_t", Header("stdint.h")),
+        ("int_fast8_t", Header("stdint.h")),
+        ("int_fast16_t", Header("stdint.h")),
+        ("int_fast32_t", Header("stdint.h")),
+        ("int_fast64_t", Header("stdint.h")),
+        ("uint_fast8_t", Header("stdint.h")),
+        ("uint_fast16_t", Header("stdint.h")),
+        ("uint_fast32_t", Header("stdint.h")),
+        ("uint_fast64_t", Header("stdint.h")),
+        ("intmax_t", Header("stdint.h")),
+        ("uintmax_t", Header("stdint.h")),
         ("undefined", Typedef("unsigned char")),
         ("undefined1", Typedef("unsigned char")),
         ("undefined2", Typedef("unsigned short")),
@@ -465,6 +486,14 @@ mod implementation_type_name_tests {
         for name in ["wchar_t", "fpos_t", "int_fast16_t", "uintmax_t"] {
             assert!(is_implementation_type_name(name), "{name}");
         }
+        // A prototype that spells one gets it from its header.
+        assert_eq!(
+            OUTPUT_TYPE_DECLARATIONS
+                .iter()
+                .find(|(name, _)| *name == "wchar_t")
+                .map(|(_, declaration)| *declaration),
+            Some(OutputTypeDeclaration::Header("stddef.h"))
+        );
         // C's own words, the output's own declarations, and names no header
         // the output includes defines stay with the output.
         for name in [
