@@ -119,3 +119,21 @@ build inputs, Python tools, evidence producer and retention of the trusted
 base. The audit replays comparisons from files. It does not execute the
 Rust adapter itself or perform independent kernel replay. Required CI,
 durable artifact retention and xtask orchestration remain separate work.
+
+### Rechecking the FVI-12 comparison base
+
+The dependency updates following #2713 changed the workspace lockfile
+and invalidated its source digest. Candidate CI retains that failed audit
+in `base-revalidation/stale.json`. For this one reviewed transition,
+[base-revalidation.json](base-revalidation.json) pins the original review
+file by its byte digest and the newly inspected source digest. The anchor
+must be an ancestor and only `Cargo.lock` may differ among formal inputs.
+A fresh proposal must match the original review in every other field.
+
+The [base checker](../../scripts/ci/formal_base.py) uses a clean detached
+worktree, performs full independent replay and conformance there, restores
+the original file and checks cleanliness. Only a successful fresh strict
+report can be used for comparison. A missing base or any unapproved
+change keeps the full fallback and fails CI. This exception never changes
+candidate audit, nightly or release verification. It does not grant
+later lockfile updates automatic approval.
