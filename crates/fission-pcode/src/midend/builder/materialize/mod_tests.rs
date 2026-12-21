@@ -9475,6 +9475,17 @@ fn lane_access_facts_come_from_the_storages_the_function_touches() {
     assert!(fork.wider_output_has_independent_lane_access(&wide, &low));
     assert!(!fork.wider_output_has_independent_lane_access(&other_wide, &other_low));
     assert_eq!(builder.independent_lane_access.borrow().len(), 3);
+    // A known pair is read back, not walked again: an answer planted for it
+    // is the one returned.
+    let known = (VarnodeKey::from(&wide), VarnodeKey::from(&low));
+    assert_eq!(
+        builder
+            .independent_lane_access
+            .borrow_mut()
+            .insert(known, false),
+        Some(true)
+    );
+    assert!(!fork.wider_output_has_independent_lane_access(&wide, &low));
 }
 
 #[test]
