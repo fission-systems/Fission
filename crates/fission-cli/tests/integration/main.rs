@@ -15,6 +15,7 @@
 //! when one is not, so a test cannot be silently left out.
 
 mod aarch64_csel_cli;
+mod analysis_cache_cli;
 mod analysis_db_cli;
 mod archive_member_cli;
 mod call_and_reverse_step_cli;

@@ -51,6 +51,11 @@ Checked on 2026-12-15 against the v1.1.0 release binary
 (`decomp crates/fission-sleigh/fixtures/a64_csel_select.so --all --benchmark`):
 the report reads that output as is. That run is a format check, not a baseline.
 
+`--benchmark` turns the persistent analysis cache off
+([ANALYSIS_CACHE.md](ANALYSIS_CACHE.md)). A comparison that runs a command
+without it sets `FISSION_BENCHMARK_NO_CACHE=1` on both sides: otherwise every
+run after the first times a lookup, not the analysis.
+
 Record next to the numbers: both commits and binary hashes, the input set,
 the machine (CPU, cores, RAM), the worker count (`_meta.worker_count`) and the
 load average at the start of each run.

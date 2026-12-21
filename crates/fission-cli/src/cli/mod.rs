@@ -3,6 +3,7 @@
 //! Unified command-line interface for Fission binary analysis.
 //! This module provides one-shot mode only (fission_cli binary).
 
+pub(crate) mod analysis_cache;
 pub mod build_identity;
 pub mod contract;
 pub mod interrupt;

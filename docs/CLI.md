@@ -74,6 +74,10 @@ fission_cli inventory <SUBCOMMAND> ...
 
 `inventory` is intentionally separated from the normal `decomp` path so the human-facing surface does not keep growing with batch-only flags.
 
+### Repeated commands
+
+A command that asks what an earlier run already answered, about the same program with the same binary, configuration and resources, prints the earlier answer: discovery and the program-wide facts for every command, each `decomp` row, and the output of `xrefs` and `callgraph`. The answers live in `<cache>/analysis` (`FISSION_ANALYSIS_CACHE_DIR` moves them). `FISSION_BENCHMARK_NO_CACHE=1` and `--benchmark` turn the cache off, and so does any other `FISSION_*` override, `--resource-root` or `--signature-path`. `--verbose` reports what was reused. What is keyed, what is never kept and what a reused answer does not repeat: [`ANALYSIS_CACHE.md`](ANALYSIS_CACHE.md).
+
 ---
 
 ## Runtime resources

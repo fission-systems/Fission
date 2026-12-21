@@ -9,17 +9,19 @@ use std::io::Write;
 use crate::cli::args::OneShotArgs;
 
 pub(super) fn run_xrefs(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<()> {
+    super::kept_output::print(cli, binary, |out| write_xrefs(cli, binary, out))
+}
+
+fn write_xrefs(cli: &OneShotArgs, binary: &LoadedBinary, stdout: &mut dyn Write) -> Result<()> {
     let include_disasm = !cli.xref_no_disassembly;
     let idx = build_xref_index_with_options(binary, include_disasm, cli.xref_pcode);
     let summary = idx.summary();
     let pcode_refs = summary.by_layer.get("pcode").copied().unwrap_or(0);
 
-    let mut stdout = std::io::stdout().lock();
-
     // "Who references this address?" -- the first question anyone asks of an
     // index, and the one that used to need `--json` piped through a filter.
     if let Some(target) = cli.xref_to {
-        return report_references_to(&mut stdout, binary, &idx, target, cli.json);
+        return report_references_to(stdout, binary, &idx, target, cli.json);
     }
 
     if cli.json {
@@ -45,7 +47,7 @@ pub(super) fn run_xrefs(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<()> 
         }
 
         let text = serde_json::to_string_pretty(&payload).context("serialize xrefs JSON")?;
-        println!("{}", text);
+        writeln!(stdout, "{text}").context("write xrefs JSON")?;
         return Ok(());
     }
 
@@ -77,7 +79,7 @@ pub(super) fn run_xrefs(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<()> 
 
     if let Some(fa) = cli.xref_function {
         match idx.function_summary_for(binary, fa, 0x100) {
-            Some(fs) => print_function_slice_text(&mut stdout, binary, &idx, fa, &fs)?,
+            Some(fs) => print_function_slice_text(stdout, binary, &idx, fa, &fs)?,
             None => writeln!(
                 stdout,
                 "(no function bucket for --function 0x{:x}; discovery profile may omit this entry)",
@@ -102,7 +104,7 @@ pub(super) fn run_xrefs(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<()> 
 /// "how many" for a question that is always "which". Getting the answer meant
 /// dumping `--json` and joining ids to records by hand.
 fn print_function_slice_text(
-    w: &mut std::io::StdoutLock<'_>,
+    w: &mut dyn Write,
     binary: &LoadedBinary,
     idx: &fission_static::analysis::XrefIndex,
     entry: u64,
@@ -193,7 +195,7 @@ fn describe_target(binary: &LoadedBinary, record: &fission_static::analysis::Xre
 /// uses a string, a global or a function had to dump the whole index as JSON
 /// and join records by hand.
 fn report_references_to(
-    w: &mut std::io::StdoutLock<'_>,
+    w: &mut dyn Write,
     binary: &LoadedBinary,
     idx: &fission_static::analysis::XrefIndex,
     target: u64,
@@ -212,10 +214,12 @@ fn report_references_to(
             "analysis": idx.analysis,
             "refs": hits,
         });
-        println!(
+        writeln!(
+            w,
             "{}",
             serde_json::to_string_pretty(&payload).context("serialize xref --to JSON")?
-        );
+        )
+        .context("write xref --to JSON")?;
         return Ok(());
     }
 
