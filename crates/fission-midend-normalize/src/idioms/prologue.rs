@@ -430,9 +430,7 @@ fn count_ptr_var_rvalue_uses(stmts: &[PreHirStmt], ptr_var: &str) -> usize {
 }
 
 fn count_ptr_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
-    let count = count_ptr_in_stmt_inner(stmt, name);
-    if count > 0 && name == "rbx" {}
-    count
+    count_ptr_in_stmt_inner(stmt, name)
 }
 
 fn count_ptr_in_stmt_inner(stmt: &PreHirStmt, name: &str) -> usize {

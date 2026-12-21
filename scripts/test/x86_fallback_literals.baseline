@@ -17,7 +17,6 @@ crates/fission-midend-core/src/abi_param.rs rdi
 crates/fission-midend-core/src/abi_param.rs rdx
 crates/fission-midend-core/src/abi_param.rs rsi
 crates/fission-midend-core/src/abi_param.rs rsp
-crates/fission-midend-normalize/src/idioms/prologue.rs rbx
 crates/fission-midend-normalize/src/recovery/variable_merge/merge_eligibility.rs eax
 crates/fission-midend-normalize/src/recovery/variable_merge/merge_eligibility.rs ebp
 crates/fission-midend-normalize/src/recovery/variable_merge/merge_eligibility.rs ebx
