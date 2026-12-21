@@ -148,7 +148,7 @@ jobs:
             echo
             echo "fission_wasm.wasm gzip -9: $(gzip -9c _site/fission_wasm.wasm | wc -c) bytes"
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: inputs.artifact_name == ''
         with:
           path: _site
