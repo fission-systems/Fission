@@ -1,5 +1,5 @@
 {
-  "file_count": 1677,
+  "file_count": 1678,
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
@@ -3578,9 +3578,15 @@
       "source_path": "crates/fission-sleigh/specs/languages/Loongarch/lbt.sinc"
     },
     {
+      "path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch.dwarf",
+      "sha256": "c2e18d74d39117e67a937a21ffaff2a6f723f48f9e8b63dccb9dcedcba373969",
+      "size": 768,
+      "source_path": "fission-local:crates/fission-sleigh/specs/languages/Loongarch/loongarch.dwarf"
+    },
+    {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch.ldefs",
-      "sha256": "b42557a78d97350bd23a6c6e89ba584663ff8cc735cc72bdf1688039444a8aa0",
-      "size": 2394,
+      "sha256": "b79bb84cd9d7c1ec5387eb15a694d0ab5ed34051bd782ef6958604c60e49e58b",
+      "size": 2710,
       "source_path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch.ldefs"
     },
     {
