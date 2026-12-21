@@ -178,6 +178,11 @@ pub(crate) struct PreviewBuilder<'a> {
     /// Every named global with a known size, as `(base, size, name)` sorted
     /// by base: the objects `global_view_pointer` can place an access in.
     pub(crate) sized_global_index: std::sync::OnceLock<std::sync::Arc<Vec<(u64, u64, String)>>>,
+    /// The binary's symbol table read by name, for
+    /// `collect_global_read_addresses`. Held per builder so the per-binary
+    /// lookup behind it is taken once, not once per name read.
+    pub(crate) global_name_index:
+        std::sync::OnceLock<std::sync::Arc<fission_midend_core::ir::GlobalNameIndex>>,
     pub(crate) load_address_bindings: HashSet<String>,
     pub(crate) load_value_bindings: HashSet<String>,
     pub(crate) explicit_merge_bindings: HashMap<(usize, VarnodeKey), String>,
@@ -362,6 +367,31 @@ pub(crate) struct PreviewBuilder<'a> {
     /// never goes stale, and trial forks share the map.
     pub(crate) block_redefinition_index:
         std::rc::Rc<RefCell<BuilderCacheMap<VarnodeKey, std::rc::Rc<[Option<usize>]>>>>,
+    /// Per storage key, every op of `pcode` whose output aliases it
+    /// (`alias_writers`), in `(block, op)` order. Like the index above it
+    /// depends only on `pcode` and `options`, so an entry never goes stale and
+    /// trial forks share the map.
+    pub(in crate::midend::builder) alias_writer_index:
+        std::rc::Rc<RefCell<BuilderCacheMap<VarnodeKey, std::rc::Rc<[(usize, usize)]>>>>,
+    /// `accessed_storages`: the `(space, offset, size)` of every non-constant
+    /// varnode in `pcode`. Depends only on `pcode`; trial forks share it.
+    pub(in crate::midend::builder) accessed_storage_set:
+        std::rc::Rc<std::cell::OnceCell<std::rc::Rc<BuilderCacheSet<(u64, u64, u32)>>>>,
+    /// Memo of `wider_output_has_independent_lane_access`, keyed by the wide
+    /// and the lane storage. Depends only on `pcode`; trial forks share it.
+    pub(in crate::midend::builder) independent_lane_access:
+        std::rc::Rc<RefCell<BuilderCacheMap<(VarnodeKey, VarnodeKey), bool>>>,
+    /// `(op.address, op.seq_num)` to the op's site, for
+    /// `cover_proves_existing_name_claim_interferes`. Depends only on
+    /// `pcode`; trial forks share it.
+    pub(in crate::midend::builder) addr_seq_index:
+        std::rc::Rc<std::cell::OnceCell<HashMap<(u64, u32), LoweringSite>>>,
+    /// Per storage key, the readers each block has before it redefines the
+    /// key (`collect_output_use_sites_outside_block`). Depends only on
+    /// `pcode`; trial forks share the map.
+    pub(in crate::midend::builder) outside_use_index: std::rc::Rc<
+        RefCell<BuilderCacheMap<VarnodeKey, std::rc::Rc<super::materialize::OutsideUseSummary>>>,
+    >,
     /// Deterministic proxy for `SESE_REGION_PROOF_BUDGET_MS`: counts
     /// `sese_region_proof_budget_exceeded()` calls since the last
     /// `reset_sese_region_proof_budget()` instead of measuring wall-clock

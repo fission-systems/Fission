@@ -214,12 +214,15 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return false;
         };
-        let mut addr_seq_index: Option<HashMap<(u64, u32), LoweringSite>> = None;
         for (key, name) in &self.materialized_vns {
             if name != candidate {
                 continue;
             }
-            let index = addr_seq_index.get_or_insert_with(|| build_addr_seq_index(self.pcode));
+            // Built from the p-code alone, so once per function rather than
+            // once per definition whose candidate name is already claimed.
+            let index = self
+                .addr_seq_index
+                .get_or_init(|| build_addr_seq_index(self.pcode));
             let Some(&other_site) = index.get(&(key.def_addr, key.def_seq)) else {
                 continue;
             };

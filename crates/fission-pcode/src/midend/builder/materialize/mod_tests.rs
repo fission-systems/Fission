@@ -9359,6 +9359,124 @@ fn powerpc64_be_fib_subregister_entry_param_bypass_preserves_loop_accumulator() 
     );
 }
 
+/// A name the symbol table gives to several addresses reads all of them, a
+/// name it does not know reads none, and a name spelled as a mapped address
+/// reads that address.
+#[test]
+fn global_read_addresses_cover_every_address_of_a_symbol() {
+    use crate::midend::builder::materialize::test_support;
+
+    let pcode = pcode_function(vec![block(vec![op(0, PcodeOpcode::Return, None, vec![])])]);
+    let mut options = test_support::test_options();
+    for (address, name) in [
+        (0x1400_1800, "counter"),
+        (0x1400_1900, "counter"),
+        (0x1400_1a00, "other"),
+    ] {
+        options.global_names.insert(address, name.to_string());
+    }
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    let var = |name: &str| PreHirExpr::Var(name.to_string());
+    let read = |expr: &PreHirExpr| {
+        let mut addresses = Vec::new();
+        builder.collect_global_read_addresses(expr, &mut addresses);
+        addresses.sort_unstable();
+        addresses
+    };
+
+    assert_eq!(read(&var("counter")), [0x1400_1800, 0x1400_1900]);
+    assert_eq!(read(&var("other")), [0x1400_1a00]);
+    assert_eq!(read(&var("count")), [0u64; 0]);
+    assert_eq!(read(&var("tmp_14001b00")), [0x1400_1b00]);
+    let sum = PreHirExpr::Binary {
+        op: PreHirBinaryOp::Add,
+        lhs: Box::new(var("other")),
+        rhs: Box::new(PreHirExpr::Cast {
+            ty: NirType::Unknown,
+            expr: Box::new(var("counter")),
+        }),
+        ty: NirType::Unknown,
+    };
+    assert_eq!(read(&sum), [0x1400_1800, 0x1400_1900, 0x1400_1a00]);
+}
+
+/// The storages a function touches are those of its non-constant inputs and
+/// outputs, and the lane questions asked of them answer as a walk over every
+/// op did: a lane counts only at another offset inside the wide register and
+/// at the lane's own size.
+#[test]
+fn lane_access_facts_come_from_the_storages_the_function_touches() {
+    use crate::midend::builder::materialize::test_support;
+
+    let space = RUST_SLEIGH_REGISTER_SPACE_ID;
+    let (wide, low, high) = (
+        register(space, 0x100, 8),
+        register(space, 0x100, 4),
+        register(space, 0x104, 4),
+    );
+    let other_wide = register(space, 0x200, 8);
+    let pcode = pcode_function(vec![block(vec![
+        op(0, PcodeOpcode::Copy, Some(wide.clone()), vec![constant(7)]),
+        op(
+            1,
+            PcodeOpcode::Copy,
+            Some(test_support::varnode(0x10)),
+            vec![high.clone()],
+        ),
+        op(
+            2,
+            PcodeOpcode::Copy,
+            Some(other_wide.clone()),
+            vec![register(space, 0x200, 4)],
+        ),
+    ])]);
+    let options = test_support::test_options();
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+
+    let storages = builder.accessed_storages();
+    let expected: std::collections::BTreeSet<(u64, u64, u32)> = [
+        (space, 0x100, 8),
+        (space, 0x104, 4),
+        (UNIQUE_SPACE_ID, 0x10, 8),
+        (space, 0x200, 8),
+        (space, 0x200, 4),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        storages
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+        expected,
+        "constants are not storages"
+    );
+    assert!(std::rc::Rc::ptr_eq(
+        &storages,
+        &builder.clone().accessed_storages()
+    ));
+
+    // The high half is read on its own, so the low lane is not alone.
+    assert!(builder.wider_output_has_independent_lane_access(&wide, &low));
+    // Only the low half of the other register is named: seen from that lane
+    // there is no second one.
+    let other_low = register(space, 0x200, 4);
+    assert!(!builder.wider_output_has_independent_lane_access(&other_wide, &other_low));
+    // Seen from a (never named) high lane the low half is the second one.
+    let other_high = register(space, 0x204, 4);
+    assert!(builder.wider_output_has_independent_lane_access(&other_wide, &other_high));
+    // A lane outside the wide register, or as wide as it, is no lane of it.
+    assert!(!builder.wider_output_has_independent_lane_access(&wide, &other_low));
+    assert!(!builder.wider_output_has_independent_lane_access(&wide, &wide));
+    // Each pair that reached the p-code was answered from it once; the
+    // answers stay the same when read back, also through a fork.
+    assert_eq!(builder.independent_lane_access.borrow().len(), 3);
+    let fork = builder.clone();
+    assert!(fork.wider_output_has_independent_lane_access(&wide, &low));
+    assert!(!fork.wider_output_has_independent_lane_access(&other_wide, &other_low));
+    assert_eq!(builder.independent_lane_access.borrow().len(), 3);
+}
+
 #[test]
 fn big_endian_aarch64_wide_assignment_does_not_emit_parent_as_high_lane() {
     use crate::midend::builder::materialize::test_support;

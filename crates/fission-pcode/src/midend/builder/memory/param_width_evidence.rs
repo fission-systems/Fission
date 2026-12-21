@@ -311,6 +311,11 @@ fn transfer(
 pub(crate) struct SsaUseIndex {
     uses: BTreeMap<SsaValueId, Vec<(SsaUseSite, u32)>>,
     phi_outputs: BTreeMap<SsaValueId, Vec<SsaValueId>>,
+    /// Destinations of the out-of-SSA copies that read each value, in the
+    /// order the copies are listed.
+    copy_destinations: BTreeMap<SsaValueId, Vec<SsaValueId>>,
+    /// Storages some operation defines a value of.
+    operation_storages: std::collections::BTreeSet<fission_midend_core::ir::SsaStorageKey>,
 }
 
 impl SsaUseIndex {
@@ -334,7 +339,49 @@ impl SsaUseIndex {
                     .push(phi.output);
             }
         }
+        for copy in &ssa.out_of_ssa_copies {
+            index
+                .copy_destinations
+                .entry(copy.source)
+                .or_default()
+                .push(copy.destination);
+        }
+        for value in &ssa.values {
+            if matches!(
+                value.definition,
+                fission_midend_core::ir::SsaValueDefinition::Operation(_)
+            ) {
+                index.operation_storages.insert(value.storage);
+            }
+        }
         index
+    }
+
+    /// The operation inputs that hold `value`, with the byte offset of each
+    /// piece, in the order `operation_inputs` lists them. An input that holds
+    /// the value in two pieces is listed twice, one after the other.
+    pub(in crate::midend::builder) fn readers(&self, value: SsaValueId) -> &[(SsaUseSite, u32)] {
+        self.uses.get(&value).map_or(&[], Vec::as_slice)
+    }
+
+    /// The values the out-of-SSA copies move `value` into.
+    pub(in crate::midend::builder) fn copy_destinations(&self, value: SsaValueId) -> &[SsaValueId] {
+        self.copy_destinations
+            .get(&value)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether some phi has `value` as an operand.
+    pub(in crate::midend::builder) fn is_phi_operand(&self, value: SsaValueId) -> bool {
+        self.phi_outputs.contains_key(&value)
+    }
+
+    /// Whether some operation defines a value of `storage`.
+    pub(in crate::midend::builder) fn has_operation_definition(
+        &self,
+        storage: fission_midend_core::ir::SsaStorageKey,
+    ) -> bool {
+        self.operation_storages.contains(&storage)
     }
 }
 

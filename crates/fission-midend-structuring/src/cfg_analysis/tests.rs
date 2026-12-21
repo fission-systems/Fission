@@ -254,3 +254,81 @@ fn scc_analysis_reports_irreducible_membership_by_node() {
     assert!(!scc.is_irreducible_node(0));
     assert!(!scc.is_irreducible_node(4));
 }
+
+/// The follow blocks the facts hand out are the ones `compute_follow_blocks`
+/// computes, for a diamond, a nested diamond, a loop with an exit and a
+/// two-level branch whose arms return.
+#[test]
+fn memoized_follow_blocks_are_the_computed_ones() {
+    let cfgs: [Vec<Vec<usize>>; 4] = [
+        vec![vec![1, 2], vec![3], vec![3], vec![]],
+        vec![
+            vec![1, 5],
+            vec![2, 3],
+            vec![4],
+            vec![4],
+            vec![6],
+            vec![6],
+            vec![],
+        ],
+        vec![vec![1], vec![2, 4], vec![3], vec![1], vec![]],
+        vec![vec![1, 2], vec![3, 4], vec![5], vec![], vec![], vec![]],
+    ];
+    let mut with_follow = 0;
+    for successors in cfgs {
+        let predecessors = build_predecessor_index_map(&successors);
+        let facts = CfgFactCache::analyze(&successors, &predecessors);
+        let expected = compute_follow_blocks(&successors, &predecessors, &facts, successors.len());
+        let follow = facts.follow_blocks(&successors, &predecessors, successors.len());
+        assert_eq!(&follow[..], &expected[..], "{successors:?}");
+        with_follow += expected.iter().flatten().count();
+    }
+    assert!(
+        with_follow >= 3,
+        "the CFGs have follow blocks: {with_follow}"
+    );
+}
+
+/// One computation serves every copy of the facts, including a copy made
+/// before the first question, as a builder fork is.
+#[test]
+fn follow_blocks_are_computed_once_for_all_copies_of_the_facts() {
+    let successors = vec![vec![1, 2], vec![3], vec![3], vec![]];
+    let predecessors = build_predecessor_index_map(&successors);
+    let facts = CfgFactCache::analyze(&successors, &predecessors);
+    let copy = facts.clone();
+
+    let first = facts.follow_blocks(&successors, &predecessors, successors.len());
+    let again = facts.follow_blocks(&successors, &predecessors, successors.len());
+    let from_copy = copy.follow_blocks(&successors, &predecessors, successors.len());
+
+    assert!(std::sync::Arc::ptr_eq(&first, &again));
+    assert!(std::sync::Arc::ptr_eq(&first, &from_copy));
+    assert_eq!(facts, copy);
+}
+
+/// Facts asked about a CFG other than the one they answered first compute
+/// the answer for that CFG: the kept one is not handed out for it.
+#[test]
+fn follow_blocks_of_another_cfg_are_not_the_kept_ones() {
+    let successors = vec![vec![1, 2], vec![3], vec![3], vec![4], vec![]];
+    let predecessors = build_predecessor_index_map(&successors);
+    let facts = CfgFactCache::analyze(&successors, &predecessors);
+    let kept = facts.follow_blocks(&successors, &predecessors, successors.len());
+    assert_eq!(kept[0], Some(3));
+
+    // The same blocks with the branch moved one block down, asked of the
+    // same (now stale) facts, as a host that edits edges in place would.
+    let moved = vec![vec![1], vec![2, 3], vec![4], vec![4], vec![]];
+    let moved_predecessors = build_predecessor_index_map(&moved);
+    let expected = compute_follow_blocks(&moved, &moved_predecessors, &facts, moved.len());
+    let follow = facts.follow_blocks(&moved, &moved_predecessors, moved.len());
+    assert_eq!(&follow[..], &expected[..]);
+    assert_ne!(&follow[..], &kept[..]);
+
+    // A different block count alone is a different question too.
+    let expected = compute_follow_blocks(&successors, &predecessors, &facts, 1);
+    let follow = facts.follow_blocks(&successors, &predecessors, 1);
+    assert_eq!(&follow[..], &expected[..]);
+    assert_ne!(follow.len(), kept.len());
+}

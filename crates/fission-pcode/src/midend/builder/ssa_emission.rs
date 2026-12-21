@@ -315,10 +315,7 @@ impl<'a> PreviewBuilder<'a> {
                 // reads owned by return recovery. That complete correspondence
                 // is not part of the no-phi input path yet.
                 && !self.register_namer().is_primary_return_register(&ssa_varnode(storage))
-                        && self.scalar_ssa.values.iter().any(|value| {
-                            value.storage == storage
-                                && matches!(value.definition, SsaValueDefinition::Operation(_))
-                        }))
+                        && self.ssa_use_index().has_operation_definition(storage))
                     .then_some(storage)
                 }),
         );
@@ -1369,11 +1366,7 @@ impl<'a> PreviewBuilder<'a> {
     /// definition at a join has no such name, and dropping it dropped the
     /// definitions that do not reach the join on every path.
     fn ssa_value_is_phi_operand(&self, value: SsaValueId) -> bool {
-        self.scalar_ssa
-            .phis
-            .values()
-            .flatten()
-            .any(|phi| phi.operands.iter().any(|operand| operand.value == value))
+        self.ssa_use_index().is_phi_operand(value)
     }
 
     fn ssa_value_has_observable_use(&self, value: SsaValueId) -> bool {
@@ -1388,50 +1381,50 @@ impl<'a> PreviewBuilder<'a> {
         if !seen.insert(value) {
             return false;
         }
-        if self.scalar_ssa.out_of_ssa_copies.iter().any(|copy| {
-            copy.source == value
-                && self
-                    .ssa_emission
-                    .transported_phis
-                    .contains(&copy.destination)
-        }) {
+        // Where the value is read comes from the reverse def-use index: the
+        // copies and the inputs below are every one that names `value`, in the
+        // order a walk over all of them met them.
+        let uses = self.ssa_use_index();
+        if uses
+            .copy_destinations(value)
+            .iter()
+            .any(|destination| self.ssa_emission.transported_phis.contains(destination))
+        {
             return true;
         }
-        let observable = self
-            .scalar_ssa
-            .operation_inputs
-            .iter()
-            .any(|(site, pieces)| {
-                if !pieces.iter().any(|piece| piece.value == value) {
-                    return false;
+        let mut judged = None;
+        let observable = uses.readers(value).iter().any(|(site, _)| {
+            // An input holding the value in two pieces is listed twice.
+            if judged.replace(*site) == Some(*site) {
+                return false;
+            }
+            let op = &self.pcode.blocks[site.block as usize].ops[site.op as usize];
+            if self.is_callee_saved_push_store(op)
+                || self.is_callee_saved_entry_spill(*site, op, value)
+            {
+                return false;
+            }
+            // An operation that operand lowering folds to a constant
+            // (`xor r, r`, `sub r, r`, `and r, 0`, `mult r, 0`) reads
+            // nothing: no emitted statement mentions its inputs. Counted
+            // as a read, `xor edx, edx` makes the register look like it
+            // carries a caller value in, and its whole storage is refused
+            // (#1986). The predicate is the one `lower_binary_op` folds by.
+            if binary_op_folds_to_constant_zero(op) {
+                return false;
+            }
+            if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast) {
+                if let Some(outputs) = self.scalar_ssa.operation_outputs.get(&SsaOpSite {
+                    block: site.block,
+                    op: site.op,
+                }) {
+                    return outputs
+                        .iter()
+                        .any(|piece| self.ssa_value_has_observable_use_inner(piece.value, seen));
                 }
-                let op = &self.pcode.blocks[site.block as usize].ops[site.op as usize];
-                if self.is_callee_saved_push_store(op)
-                    || self.is_callee_saved_entry_spill(*site, op, value)
-                {
-                    return false;
-                }
-                // An operation that operand lowering folds to a constant
-                // (`xor r, r`, `sub r, r`, `and r, 0`, `mult r, 0`) reads
-                // nothing: no emitted statement mentions its inputs. Counted
-                // as a read, `xor edx, edx` makes the register look like it
-                // carries a caller value in, and its whole storage is refused
-                // (#1986). The predicate is the one `lower_binary_op` folds by.
-                if binary_op_folds_to_constant_zero(op) {
-                    return false;
-                }
-                if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast) {
-                    if let Some(outputs) = self.scalar_ssa.operation_outputs.get(&SsaOpSite {
-                        block: site.block,
-                        op: site.op,
-                    }) {
-                        return outputs.iter().any(|piece| {
-                            self.ssa_value_has_observable_use_inner(piece.value, seen)
-                        });
-                    }
-                }
-                true
-            });
+            }
+            true
+        });
         observable
     }
 
@@ -2614,6 +2607,114 @@ mod tests {
         // Pieces outside the register are not its lanes.
         assert_eq!(input_lane_shift(0x38, 8, lane(0x3c, 8), false), None);
         assert_eq!(input_lane_shift(0x38, 8, lane(0x30, 4), false), None);
+    }
+
+    /// What `ssa_value_has_observable_use` did before it read the reverse
+    /// def-use index: every out-of-SSA copy and every operation input of the
+    /// function, for each value asked about.
+    fn observable_use_by_walk(
+        builder: &PreviewBuilder<'_>,
+        value: SsaValueId,
+        seen: &mut BTreeSet<SsaValueId>,
+    ) -> bool {
+        if !seen.insert(value) {
+            return false;
+        }
+        let ssa = &builder.scalar_ssa;
+        if ssa.out_of_ssa_copies.iter().any(|copy| {
+            copy.source == value
+                && builder
+                    .ssa_emission
+                    .transported_phis
+                    .contains(&copy.destination)
+        }) {
+            return true;
+        }
+        ssa.operation_inputs.iter().any(|(site, pieces)| {
+            if !pieces.iter().any(|piece| piece.value == value) {
+                return false;
+            }
+            let op = &builder.pcode.blocks[site.block as usize].ops[site.op as usize];
+            if builder.is_callee_saved_push_store(op)
+                || builder.is_callee_saved_entry_spill(*site, op, value)
+                || binary_op_folds_to_constant_zero(op)
+            {
+                return false;
+            }
+            if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast)
+                && let Some(outputs) = ssa.operation_outputs.get(&SsaOpSite {
+                    block: site.block,
+                    op: site.op,
+                })
+            {
+                return outputs
+                    .iter()
+                    .any(|piece| observable_use_by_walk(builder, piece.value, seen));
+            }
+            true
+        })
+    }
+
+    /// The index-backed questions give the answers the walks over the whole
+    /// scalar SSA gave, for every value of generated functions: which values
+    /// have an observable use, which are phi operands, and which storages an
+    /// operation defines.
+    #[test]
+    fn value_use_questions_read_the_index_as_the_walks_did() {
+        let options = MlilPreviewOptions::default();
+        let (mut observable, mut silent, mut operands, mut defined) = (0, 0, 0, 0);
+        for seed in 0..200u64 {
+            let pcode = super::super::ssa_test_support::random_function(seed);
+            let mut builder = PreviewBuilder::new(&pcode, &options, None);
+            // Half of the phis count as transported, so a copy into a phi is
+            // an observable use for some values and not for others.
+            builder.ssa_emission.transported_phis = builder
+                .scalar_ssa
+                .phis
+                .values()
+                .flatten()
+                .map(|phi| phi.output)
+                .filter(|output| output.0 % 2 == 0)
+                .collect();
+            let ssa = std::rc::Rc::clone(&builder.scalar_ssa);
+            for value in &ssa.values {
+                let expected = observable_use_by_walk(&builder, value.id, &mut BTreeSet::new());
+                assert_eq!(
+                    builder.ssa_value_has_observable_use(value.id),
+                    expected,
+                    "seed {seed}, value {:?}",
+                    value.id
+                );
+                *(if expected {
+                    &mut observable
+                } else {
+                    &mut silent
+                }) += 1;
+
+                let is_operand = ssa
+                    .phis
+                    .values()
+                    .flatten()
+                    .any(|phi| phi.operands.iter().any(|operand| operand.value == value.id));
+                assert_eq!(builder.ssa_value_is_phi_operand(value.id), is_operand);
+                operands += usize::from(is_operand);
+
+                let has_definition = ssa.values.iter().any(|other| {
+                    other.storage == value.storage
+                        && matches!(other.definition, SsaValueDefinition::Operation(_))
+                });
+                assert_eq!(
+                    builder
+                        .ssa_use_index()
+                        .has_operation_definition(value.storage),
+                    has_definition
+                );
+                defined += usize::from(has_definition);
+            }
+        }
+        // Each answer occurs, so no comparison above was one-sided.
+        assert!(observable > 100 && silent > 100, "{observable} / {silent}");
+        assert!(operands > 100 && defined > 100, "{operands} / {defined}");
     }
 
     fn legacy_operand_use(

@@ -31,7 +31,7 @@ pub(crate) use instruction_loops::InstructionLoop;
 pub(in crate::midend::builder) use self::contracts::MaterializeOwnerRepartition;
 use self::contracts::*;
 pub(in crate::midend::builder) use self::loop_carried::LoopCarriedDefinitionProof;
-pub(in crate::midend::builder) use self::no_consumer::SpaceOpIndex;
+pub(in crate::midend::builder) use self::no_consumer::{OutsideUseSummary, SpaceOpIndex};
 use self::scans::DefinitionReachesReturnProof;
 
 pub(in crate::midend::builder) struct SameBlockRegisterJoinProof {
@@ -763,13 +763,14 @@ impl<'a> PreviewBuilder<'a> {
     fn collect_global_read_addresses(&self, expr: &PreHirExpr, out: &mut Vec<u64>) {
         match expr {
             PreHirExpr::Var(name) => {
-                let by_symbol = self
-                    .options
-                    .global_names
-                    .iter()
-                    .filter(|(_, symbol)| *symbol == name)
-                    .map(|(address, _)| *address);
-                out.extend(by_symbol);
+                // Every address the symbol table gives this name. The caller
+                // only asks whether a write covers one of them, so their order
+                // is immaterial; reading them from the by-name index replaces
+                // a comparison against every symbol of the binary per name.
+                let symbols = self.global_name_index.get_or_init(|| {
+                    fission_midend_core::ir::GlobalNameIndex::of(&self.options.global_names)
+                });
+                out.extend_from_slice(symbols.addresses(name));
                 if let Some(address) = name
                     .strip_prefix("tmp_")
                     .and_then(|hex| u64::from_str_radix(hex, 16).ok())
@@ -1837,7 +1838,14 @@ impl<'a> PreviewBuilder<'a> {
         {
             return false;
         }
-        self.pcode
+        // The answer is a fact about the whole function's p-code: remember it
+        // per pair instead of walking every varnode of every op per question.
+        let pair = (VarnodeKey::from(wide), VarnodeKey::from(lane));
+        if let Some(&known) = self.independent_lane_access.borrow().get(&pair) {
+            return known;
+        }
+        let found = self
+            .pcode
             .blocks
             .iter()
             .flat_map(|block| block.ops.iter())
@@ -1850,7 +1858,11 @@ impl<'a> PreviewBuilder<'a> {
                         && vn.offset + u64::from(vn.size) <= wide.offset + u64::from(wide.size)
                         && vn.offset != lane.offset
                 })
-            })
+            });
+        self.independent_lane_access
+            .borrow_mut()
+            .insert(pair, found);
+        found
     }
 
     /// Whether the function's entry block saves this same wide preserved
@@ -1977,6 +1989,26 @@ impl<'a> PreviewBuilder<'a> {
             .map(str::to_string)
     }
 
+    /// Every `(space, offset, size)` a non-constant varnode of the function
+    /// has, as an input or an output. Built on first use from the p-code,
+    /// which never changes, and shared with every fork.
+    pub(in crate::midend::builder) fn accessed_storages(
+        &self,
+    ) -> std::rc::Rc<super::state::BuilderCacheSet<(u64, u64, u32)>> {
+        std::rc::Rc::clone(self.accessed_storage_set.get_or_init(|| {
+            std::rc::Rc::new(
+                self.pcode
+                    .blocks
+                    .iter()
+                    .flat_map(|block| block.ops.iter())
+                    .flat_map(|op| op.inputs.iter().chain(op.output.iter()))
+                    .filter(|vn| !vn.is_constant)
+                    .map(|vn| (vn.space_id, vn.offset, vn.size))
+                    .collect(),
+            )
+        }))
+    }
+
     /// Keep the disjoint half-register bindings of a wide register pair in
     /// sync with a materialized wide assignment, when the function also
     /// accesses those halves as narrower registers.
@@ -2016,20 +2048,11 @@ impl<'a> PreviewBuilder<'a> {
         if low_name.eq_ignore_ascii_case(&high_name) || low_name.eq_ignore_ascii_case(wide_name) {
             return Vec::new();
         }
-        let accessed = |offset: u64| {
-            self.pcode
-                .blocks
-                .iter()
-                .flat_map(|block| block.ops.iter())
-                .any(|op| {
-                    op.inputs.iter().chain(op.output.iter()).any(|vn| {
-                        !vn.is_constant
-                            && vn.space_id == output.space_id
-                            && vn.offset == offset
-                            && vn.size == half_size
-                    })
-                })
-        };
+        // Whether the function names the half register at all: a fact about
+        // its p-code, read from the set of storages it touches instead of a
+        // walk over every op for each wide assignment.
+        let storages = self.accessed_storages();
+        let accessed = |offset: u64| storages.contains(&(output.space_id, offset, half_size));
         if !accessed(low_offset) && !accessed(high_offset) {
             return Vec::new();
         }

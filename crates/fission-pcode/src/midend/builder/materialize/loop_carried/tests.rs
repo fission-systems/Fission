@@ -63,6 +63,75 @@ fn expr_contains_shr(expr: &PreHirExpr) -> bool {
     }
 }
 
+/// The writers the loop-carried read lookup tries are exactly the ops whose
+/// output is the read storage or aliases it, in `(block, op)` order, and a
+/// fork reads the list its original built.
+#[test]
+fn alias_writers_are_the_ops_whose_output_aliases_the_read() {
+    let (rax, eax, ax, rcx) = (reg(0x00, 8), reg(0x00, 4), reg(0x00, 2), reg(0x08, 8));
+    let write = |seq, output: &Varnode| {
+        op(
+            seq,
+            PcodeOpcode::Copy,
+            Some(output.clone()),
+            vec![constant(1)],
+        )
+    };
+    let blocks = vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                write(0, &rcx),
+                write(1, &rax),
+                op(2, PcodeOpcode::Copy, Some(varnode(0x10)), vec![rax.clone()]),
+                write(3, &ax),
+            ],
+        ),
+        block_at(0x1010, 1, vec![write(4, &eax), write(5, &rcx)]),
+        block_at(
+            0x1020,
+            2,
+            vec![op(6, PcodeOpcode::Return, None, vec![]), write(7, &rax)],
+        ),
+    ];
+    let pcode = pcode_function(blocks);
+    let options = test_options();
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+
+    let mut distinct = std::collections::BTreeSet::new();
+    for read in [&rax, &eax, &ax, &rcx, &reg(0x40, 8)] {
+        let key = VarnodeKey::from(read);
+        let mut expected = Vec::new();
+        for (block_idx, block) in pcode.blocks.iter().enumerate() {
+            for (op_idx, candidate) in block.ops.iter().enumerate() {
+                if candidate.output.as_ref().is_some_and(|out| {
+                    builder.varnode_aliases_value(out, read) || VarnodeKey::from(out) == key
+                }) {
+                    expected.push((block_idx, op_idx));
+                }
+            }
+        }
+        assert_eq!(
+            &*builder.alias_writers(read),
+            expected.as_slice(),
+            "{read:?}"
+        );
+        distinct.insert(expected);
+    }
+    // A wide write aliases a narrow read and not the other way round, so the
+    // lists above differ by read width, and one read has no writer at all.
+    assert!(distinct.len() >= 4, "{distinct:?}");
+    assert_eq!(&*builder.alias_writers(&rcx), &[(0, 0), (1, 1)]);
+    assert!(builder.alias_writers(&reg(0x40, 8)).is_empty());
+
+    let fork = builder.clone();
+    assert!(std::rc::Rc::ptr_eq(
+        &builder.alias_writers(&rax),
+        &fork.alias_writers(&rax)
+    ));
+}
+
 #[test]
 fn loop_carried_register_update_reuses_prior_binding_and_param() {
     let rax = reg(0x00, 8);

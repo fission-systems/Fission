@@ -147,16 +147,16 @@ fn inline_single_use_temps_recursive(
         // This inlines `t = a; if (t <= 0)` inside loops without treating
         // multi-def or post-loop uses as single-use (loop-carried / CDQ-safe).
         let pure_copy = expr_is_pure_copy_rhs(rhs);
-        let sequential_uses = if pure_copy {
-            count_uses_until_redef(stmts, idx, name)
-        } else {
-            0
-        };
-        let use_budget_ok = if pure_copy && sequential_uses > 0 {
-            sequential_uses == target_uses && total_uses == sequential_uses
-        } else {
-            total_uses == target_uses
-        };
+        // Both forms of the budget need `total_uses == target_uses`: with a
+        // sequential count it asks for `sequential == target` and `total ==
+        // sequential`. The two known numbers are compared first, so the walk
+        // to the next redefinition (the rest of the list, for a name assigned
+        // once) runs only for a temp the budget can still admit.
+        let use_budget_ok = total_uses == target_uses
+            && (!pure_copy || {
+                let sequential_uses = count_uses_until_redef(stmts, idx, name);
+                sequential_uses == 0 || sequential_uses == target_uses
+            });
         if !use_budget_ok {
             idx += 1;
             continue;

@@ -389,6 +389,14 @@ fn temp_name_trace_enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var_os("FISSION_TEMP_TRACE").is_some())
 }
 
+/// Whether `FISSION_KEYDBG` asks for a line per minted name. Read once: the
+/// check sits on the path of every materialized definition, and each read of
+/// the environment takes the process-wide environment lock.
+fn key_debug_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("FISSION_KEYDBG").is_some())
+}
+
 impl<'a> PreviewBuilder<'a> {
     /// Return the proven translation from a DWARF CFA-relative stack offset
     /// to the builder's canonical stack-slot coordinate.  The builder keeps
@@ -1532,7 +1540,7 @@ impl<'a> PreviewBuilder<'a> {
                 .materialization
                 .materialization_stabilized_count += 1;
         }
-        if std::env::var_os("FISSION_KEYDBG").is_some() {
+        if key_debug_enabled() {
             eprintln!(
                 "[MINT] def@{:#x}:{} <- {:?}  (prev={:?})",
                 key.def_addr,
