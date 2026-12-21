@@ -9,13 +9,17 @@ use clap::{Args, Subcommand};
 
 #[derive(Clone, Args, Debug, PartialEq, Eq)]
 #[command(
-    long_about = "Debugger commands.\n\nUse `--emulator` for emulated execution. Native debugging uses Linux ptrace on Linux builds; Windows uses the Win32 debug API (the `windows_native_debugger` feature, on by default) for x86-64 and WOW64 x86 processes; macOS uses ptrace and the Mach task port (requires Developer Tools authorization). Query `debug capabilities` before selecting operations. Reported support does not guarantee target availability or operating-system permissions.\n",
-    after_help = "Examples:\n  fission_cli debug attach 1234\n  fission_cli debug regs\n  fission_cli debug step\n  fission_cli debug bp 0x401000\n  fission_cli debug read 0x401000 --size 32\n  fission_cli debug modules --json\n  fission_cli debug continue\n  fission_cli debug detach"
+    long_about = "Debugger commands.\n\nUse `--emulator` for emulated execution, or `--target gdb-remote://host:port` (or `gdb-remote+unix:///path`) for a remote GDB RSP stub (QEMU, gdbserver, lldb-server, OpenOCD, kgdb, rr replay -s). Native debugging uses Linux ptrace on Linux builds; Windows uses the Win32 debug API (the `windows_native_debugger` feature, on by default) for x86-64 and WOW64 x86 processes; macOS uses ptrace and the Mach task port (requires Developer Tools authorization). Query `debug capabilities` before selecting operations. Reported support does not guarantee target availability or operating-system permissions.\n",
+    after_help = "Examples:\n  fission_cli debug attach 1234\n  fission_cli debug --target gdb-remote://127.0.0.1:1234 session -c regs --json\n  fission_cli debug regs\n  fission_cli debug step\n  fission_cli debug bp 0x401000\n  fission_cli debug read 0x401000 --size 32\n  fission_cli debug modules --json\n  fission_cli debug continue\n  fission_cli debug detach"
 )]
 pub struct DebugArgs {
     /// Use emulator backend instead of native OS debugger
-    #[arg(long, global = true)]
+    #[arg(long, global = true, conflicts_with = "target")]
     pub emulator: bool,
+
+    /// Connect to a remote GDB RSP target (`gdb-remote://host:port` or `gdb-remote+unix:///path`)
+    #[arg(long, global = true, conflicts_with = "emulator")]
+    pub target: Option<String>,
 
     #[command(subcommand)]
     pub command: DebugCommand,
@@ -160,12 +164,8 @@ pub struct DebugJsonArgs {
     after_help = "Examples:\n  fission_cli debug --emulator session sample.exe -c 'bp 0x140001016' -c continue -c regs --json\n  fission_cli debug --emulator session sample.exe --script plan.txt --json\n  fission_cli debug --emulator session sample.exe --interactive\n  fission_cli debug session --attach 1234 --interactive"
 )]
 pub struct DebugSessionArgs {
-    /// Executable to launch (omit when attaching with --attach)
-    #[arg(
-        value_name = "BINARY",
-        required_unless_present = "attach",
-        conflicts_with = "attach"
-    )]
+    /// Executable to launch (omit when using --attach or --target)
+    #[arg(value_name = "BINARY", conflicts_with_all = ["attach", "target"])]
     pub path: Option<String>,
     /// Attach to an existing native process by PID instead of launching a binary
     #[arg(long, value_name = "PID", conflicts_with = "path")]
