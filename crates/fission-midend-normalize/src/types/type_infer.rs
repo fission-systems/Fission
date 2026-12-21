@@ -995,6 +995,47 @@ mod tests {
     }
 
     #[test]
+    fn sign_extended_int_parameter_index_stays_an_integer() {
+        // byte = *(base + (long)param_1), base an integer-typed local and
+        // param_1 an `int`: the index of `movsxd`. It is what an
+        // `*(base + (long)(int)param_1)` becomes once the `(int)` is dropped as
+        // redundant, and it must type param_1 the same way: an `int`. Turning it
+        // into a 64-bit pointer would make every existing use read the whole
+        // register instead of the 32-bit argument.
+        let i32_ty = int_ty(32, true);
+        let i64_ty = int_ty(64, true);
+        let body = vec![make_assign(
+            "byte",
+            PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var("base".into())),
+                    rhs: Box::new(PreHirExpr::Cast {
+                        ty: i64_ty.clone(),
+                        expr: Box::new(PreHirExpr::Var("param_1".into())),
+                    }),
+                    ty: i64_ty.clone(),
+                }),
+                ty: int_ty(8, false),
+            },
+        )];
+        let mut func = make_func(
+            vec![
+                make_typed_binding("base", i64_ty, NirBindingOrigin::Temp),
+                make_binding("byte"),
+            ],
+            body,
+            NirType::Unknown,
+        );
+        func.is_64bit = true;
+        func.params = vec![make_param("param_1", i32_ty.clone())];
+
+        super::apply_type_inference_pass(&mut func);
+
+        assert_eq!(func.params[0].ty, i32_ty);
+    }
+
+    #[test]
     fn casted_cursor_load_keeps_parameter_pointer_despite_end_pointer_add() {
         let u8_ty = NirType::Int {
             bits: 8,
