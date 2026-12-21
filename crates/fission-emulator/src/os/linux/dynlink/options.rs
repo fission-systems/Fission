@@ -42,13 +42,24 @@ pub struct SymbolConflict {
     pub shadowed_addr: u64,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DynlinkInfo {
     pub mode: DynlinkMode,
     /// Guest path string from PT_INTERP (e.g. `/lib/ld-musl-x86_64.so.1`).
     pub interp_path: Option<String>,
     /// Host path actually loaded (if any).
     pub host_interp_path: Option<String>,
+    /// Blake3 of that host interpreter file, taken when it was mapped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_interp_blake3: Option<String>,
+    /// Whether mapping the guest's own interpreter was asked for
+    /// (`FISSION_ENABLE_DYNLINK` or the caller's option), as it stood at
+    /// launch. Asking and getting it differ: the host may not have the file.
+    #[serde(default)]
+    pub host_interpreter_requested: bool,
+    /// Whether lazy PLT binding was on at launch.
+    #[serde(default)]
+    pub lazy_bind: bool,
     /// Guest load base of the interpreter image.
     pub interp_base: u64,
     /// Guest entry of the interpreter (entry_point + bias).
@@ -89,6 +100,8 @@ pub(super) const PT_LOAD: u32 = 1;
 pub(super) const PT_DYNAMIC: u32 = 2;
 pub(super) const EM_X86_64: u16 = 62;
 pub(super) const EM_AARCH64: u16 = 183;
+pub(super) const EM_RISCV: u16 = 243;
+pub(super) const EM_LOONGARCH: u16 = 258;
 /// Bound transitive shared library closure so cyclic or host-polluted graphs remain finite.
 pub(super) const MAX_SHARED_LIBS: usize = 64;
 /// Preferred guest base for a PIE-style dynamic linker image.

@@ -246,6 +246,7 @@ fn synthetic_decoded_n(count: usize) -> DecodedPcodeFunction {
                 operand_index: 1,
             }],
             pending_context_commits: vec![(addr, 0, 0xff, u32::from(i))],
+            deferred_call_prefix: false,
         });
         reachable.push(addr);
         lengths.insert(addr, 4);

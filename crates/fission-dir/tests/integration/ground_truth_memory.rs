@@ -140,7 +140,7 @@ fn a_pointer_into_the_frame_reads_what_the_neighbouring_locals_hold() {
 #[test]
 fn a_local_at_the_entry_stack_pointer_is_the_callers_word() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-emulator/testdata/indirect_dispatch_x64.elf");
+        .join("../fission-emulator/fixtures/indirect_dispatch_x64.elf");
     match check_at(&path, "_start").outcome {
         VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS),
         other => panic!("_start: expected agreement, got {other:?}"),
@@ -204,23 +204,28 @@ fn a_function_declared_void_has_no_return_value_to_compare() {
 }
 
 /// A `void` the binary does not declare is the decompiler's own claim.
-/// `dispatch` is `void` in the fixture's DWARF and the machine leaves a value
-/// in `rax` on `op > 299`; the same printed code with that provenance taken
-/// away (as for a `void` the decompiler inferred from bare returns, or took
-/// from a runtime signature) is a function that drops a return value, and the
-/// register is compared again. The control: with the provenance it is not.
+/// `dispatch_value` (`fixtures/void_tail_call_fixture.c`) is `void` in the
+/// fixture's DWARF, and every exit of it is a tail jump to an `int` function,
+/// so the machine leaves that callee's result in `rax`. The same printed code
+/// with that provenance taken away (as for a `void` the decompiler inferred
+/// from bare returns, or took from a runtime signature) is a function that
+/// drops a return value, and the register is compared again. The control:
+/// with the provenance it is not.
 #[test]
 fn a_void_without_debug_info_does_not_turn_the_return_comparison_off() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-sleigh/fixtures/x64_dense_switch_300.so");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/void_tail_call_fixture.so");
     let binary = LoadedBinary::from_file(&path).expect("load fixture");
     let facts = FactStore::from_binary(&binary);
     let address = {
         let inner = binary.inner();
-        inner.functions[*inner.function_name_index.get("dispatch").expect("dispatch")].address
+        inner.functions[*inner
+            .function_name_index
+            .get("dispatch_value")
+            .expect("dispatch_value")]
+        .address
     };
     let func = FunctionInfo {
-        name: "dispatch".to_string(),
+        name: "dispatch_value".to_string(),
         address,
         ..Default::default()
     };
@@ -261,6 +266,100 @@ fn a_void_without_debug_info_does_not_turn_the_return_comparison_off() {
         matches!(without.outcome, VerifyOutcome::Diverged(_)),
         "a `void` no debug info declares must not excuse the return register: {:?}",
         without.outcome
+    );
+}
+
+/// `histadd` (`fixtures/guarded_exit_fixture.c`) returns early when
+/// `line_equal` finds the line already there. Its early exits share one
+/// epilogue and the code after the test is reached from two places, and the
+/// printed code once called `line_equal` without testing its result: the
+/// jump to the epilogue inside the guard was dropped, so `dup_line` ran for
+/// a line that was already there. The machine calls it once.
+#[test]
+fn an_early_exit_on_a_call_result_still_tests_the_result() {
+    let report = check_in("guarded_exit_fixture.so", "histadd");
+    assert!(
+        !matches!(report.outcome, VerifyOutcome::Diverged(_)),
+        "histadd: {:?}",
+        report.outcome
+    );
+    assert!(
+        report.denominators.checked_runs > 0,
+        "{:?}",
+        report.denominators
+    );
+}
+
+/// A test that picks one of two tail calls
+/// (`fixtures/conditional_tail_call_fixture.c`): the compiler leaves
+/// `je on_b@plt` with `jmp on_a@plt` after it. Lowered as an unconditional
+/// transfer, the jump lost its test, the tree called `on_b` and then
+/// `on_a`, and printed `on_b` as a data global, so no run could be checked.
+/// With the test kept the tree is `if (c) return on_a(); else return on_b();`,
+/// runs are checked, and none disagrees with the machine.
+#[test]
+fn a_conditional_jump_to_a_plt_stub_keeps_its_condition() {
+    let report = check_in("conditional_tail_call_fixture.so", "pick");
+    assert!(
+        !matches!(report.outcome, VerifyOutcome::Diverged(_)),
+        "pick: {:?}",
+        report.outcome
+    );
+    // The jump is a tail call only where it is taken: the machine run stubs
+    // it there and carries on where it is not. Unstubbed, the taken runs left
+    // the decoded function and ended as emulator errors.
+    assert_eq!(
+        report.denominators.skipped_emulator_errors, 0,
+        "{:?}",
+        report.denominators
+    );
+    assert!(
+        report.denominators.checked_runs > 0,
+        "{:?}",
+        report.denominators
+    );
+}
+
+/// Two arms, each leaving through an exit block of its own (`return cold()`),
+/// and one `return 7` join between the first arm and its exit
+/// (`fixtures/shared_join_fixture.s`). The jump from the first arm to the join
+/// was printed as "fall off the end of the arm", and the first arm's exit block
+/// follows the join in layout order, so the tree ran into it: `first_call()`
+/// was followed by `return cold_one()` where the machine returns 7.
+#[test]
+fn an_arm_that_reaches_the_join_does_not_run_into_its_own_exit_block() {
+    let report = check_in("shared_join_fixture.so", "pick");
+    assert!(
+        !matches!(report.outcome, VerifyOutcome::Diverged(_)),
+        "pick: {:?}",
+        report.outcome
+    );
+    assert!(
+        report.denominators.checked_runs > 0,
+        "{:?}",
+        report.denominators
+    );
+}
+
+/// A lookup that tests a value it reassigns between two tests
+/// (`fixtures/reassigned_guard_fixture.c`): `if (x) { d = getdata(x); if (d)
+/// return tocall(d); } return 0;`. Both tests are a jump on the return
+/// register to one block that returns 0, and `getdata` writes that register
+/// between them. Guarded-tail promotion took the first test's outcome for the
+/// second, dropped the test of `d`, and the tree called `tocall` on the
+/// runs where the machine returned 0.
+#[test]
+fn a_test_of_a_reassigned_value_is_not_decided_by_the_test_before_the_write() {
+    let report = check_in("reassigned_guard_fixture.so", "seek_id");
+    assert!(
+        !matches!(report.outcome, VerifyOutcome::Diverged(_)),
+        "seek_id: {:?}",
+        report.outcome
+    );
+    assert!(
+        report.denominators.checked_runs > 0,
+        "{:?}",
+        report.denominators
     );
 }
 

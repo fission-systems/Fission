@@ -1,3 +1,4 @@
+use super::ConstantPoolRecord;
 use super::{
     BinaryMetadata, FactConfidence, FactSource, FunctionId, FunctionRecord, MemoryBlock,
     MemoryBlockId, ProgramSnapshot, RelocationRecord, SymbolRecord,
@@ -14,6 +15,7 @@ pub enum SnapshotTable {
     Functions,
     Symbols,
     Relocations,
+    ConstantPool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +89,8 @@ pub struct FactInventory {
     pub functions: usize,
     pub symbols: usize,
     pub relocations: usize,
+    #[serde(default)]
+    pub constant_pool: usize,
     pub by_source: BTreeMap<FactSource, usize>,
     pub by_confidence: BTreeMap<FactConfidence, usize>,
 }
@@ -97,6 +101,7 @@ pub(super) fn fact_inventory(snapshot: &ProgramSnapshot) -> FactInventory {
         &snapshot.functions,
         &snapshot.symbols,
         &snapshot.relocations,
+        &snapshot.constant_pool,
     )
 }
 
@@ -105,23 +110,29 @@ pub(super) fn fact_inventory_from_tables(
     functions: &[super::FunctionRecord],
     symbols: &[super::SymbolRecord],
     relocations: &[super::RelocationRecord],
+    constant_pool: &[ConstantPoolRecord],
 ) -> FactInventory {
     let mut inventory = FactInventory {
         memory_blocks: memory_blocks.len(),
         functions: functions.len(),
         symbols: symbols.len(),
         relocations: relocations.len(),
+        constant_pool: constant_pool.len(),
         ..FactInventory::default()
     };
-    inventory.total =
-        inventory.memory_blocks + inventory.functions + inventory.symbols + inventory.relocations;
+    inventory.total = inventory.memory_blocks
+        + inventory.functions
+        + inventory.symbols
+        + inventory.relocations
+        + inventory.constant_pool;
 
     let provenances = memory_blocks
         .iter()
         .map(|row| &row.provenance)
         .chain(functions.iter().map(|row| &row.provenance))
         .chain(symbols.iter().map(|row| &row.provenance))
-        .chain(relocations.iter().map(|row| &row.provenance));
+        .chain(relocations.iter().map(|row| &row.provenance))
+        .chain(constant_pool.iter().map(|row| &row.provenance));
     for provenance in provenances {
         *inventory.by_source.entry(provenance.source).or_default() += 1;
         *inventory
@@ -141,6 +152,7 @@ pub(crate) struct SnapshotTables<'a> {
     pub functions: &'a [FunctionRecord],
     pub symbols: &'a [SymbolRecord],
     pub relocations: &'a [RelocationRecord],
+    pub constant_pool: &'a [ConstantPoolRecord],
 }
 
 /// Full audit of a published snapshot: every table invariant, plus an
@@ -153,6 +165,7 @@ pub(super) fn integrity_report(snapshot: &ProgramSnapshot) -> SnapshotIntegrityR
         functions: &snapshot.functions,
         symbols: &snapshot.symbols,
         relocations: &snapshot.relocations,
+        constant_pool: &snapshot.constant_pool,
     });
     validate_derived_indexes(&mut report, snapshot);
     report
@@ -198,7 +211,8 @@ pub(crate) fn validate_tables(tables: &SnapshotTables<'_>) -> SnapshotIntegrityR
     let has_facts = !tables.memory_blocks.is_empty()
         || !tables.functions.is_empty()
         || !tables.symbols.is_empty()
-        || !tables.relocations.is_empty();
+        || !tables.relocations.is_empty()
+        || !tables.constant_pool.is_empty();
     for (field, value) in [
         ("content_hash", tables.binary.content_hash.as_str()),
         ("format", tables.binary.format.as_str()),
@@ -338,6 +352,22 @@ pub(crate) fn validate_tables(tables: &SnapshotTables<'_>) -> SnapshotIntegrityR
         tables.relocations,
         crate::relocation_order,
     );
+    for (index, entry) in tables.constant_pool.iter().enumerate() {
+        validate_id(&mut report, SnapshotTable::ConstantPool, index, entry.id.0);
+    }
+    // The key `(space, token)` is how a pool operand is looked up, so unlike
+    // the other tables an equal neighbour is a fault, not a tie.
+    for (previous_index, pair) in tables.constant_pool.windows(2).enumerate() {
+        if crate::constant_pool_order(&pair[0], &pair[1]) != Ordering::Less {
+            report
+                .issues
+                .push(SnapshotIntegrityIssue::NonCanonicalOrder {
+                    table: SnapshotTable::ConstantPool,
+                    previous_index,
+                    current_index: previous_index + 1,
+                });
+        }
+    }
     report
 }
 

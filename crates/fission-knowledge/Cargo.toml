@@ -1,0 +1,22 @@
+[package]
+name = "fission-knowledge"
+version = "1.2.0"
+edition = "2024"
+authors = ["Fission Dev Team"]
+description = "Integration layer between Fission and the Fission Knowledge Base (FKB) Rust resolver"
+repository = "https://github.com/fission-systems/Fission"
+license = "Apache-2.0"
+readme = "README.md"
+keywords = ["fission", "knowledge-base", "resolver", "fpk2"]
+categories = ["development-tools::debugging"]
+
+[dependencies]
+fission-kb = { git = "https://github.com/fission-systems/fission-data", rev = "a86605fb466ce9f97860b24c03264e5c59e3fff1" }
+serde = { version = "1.0", features = ["derive"] }
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "throughput"
+harness = false

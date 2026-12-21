@@ -83,7 +83,7 @@ fn packed_fixtures_are_detected_as_upx_with_static_support() {
                 report.has_signal(PackingSignalKind::StubSignature),
                 "{name}"
             );
-            assert_eq!(report, detect_packing(&binary), "{name}: deterministic");
+            assert_eq!(*report, detect_packing(&binary), "{name}: deterministic");
         }
     }
 }

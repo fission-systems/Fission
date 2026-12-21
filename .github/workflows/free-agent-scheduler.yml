@@ -1,5 +1,7 @@
 name: Free-agent scheduler
 
+# Legacy issue automation: manual-only after free PR review migration.
+
 # Starts at most ONE free-model draft (free-model-draft.yml) every 30 minutes,
 # within the limits of .github/free-agent-policy.json
 # (scripts/ci/free_agent_scheduler.py). A workflow `concurrency:` group cannot
@@ -22,8 +24,6 @@ name: Free-agent scheduler
 # `workflow_dispatch` defaults to a dry run that changes nothing.
 
 on:
-  schedule:
-    - cron: "*/30 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:

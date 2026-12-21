@@ -384,6 +384,114 @@ impl RuntimeSleighFrontend {
         }
     }
 
+    /// Decode the instruction at `address` starting at byte 0 of
+    /// `instruction_bytes`, while p-code emission may read the wider
+    /// `window_bytes` rooted at `window_base` (for example a packet's earlier
+    /// words in a CROSSBUILD target). Returns only the p-code, length and
+    /// execution details.
+    pub fn decode_and_lift_in_window_with_context_override(
+        &self,
+        instruction_bytes: &[u8],
+        address: u64,
+        window_bytes: &[u8],
+        window_base: u64,
+        context_override: Option<PackedContextOverride>,
+    ) -> Result<(Vec<PcodeOp>, u64, RuntimeExecutionDetails)> {
+        let (_instruction, ops, len, details) = self
+            .decode_instruction_and_lift_reading_in_window(
+                instruction_bytes,
+                address,
+                window_bytes,
+                window_base,
+                context_override,
+                None,
+                None,
+            )?;
+        Ok((ops, len, details))
+    }
+
+    /// [`Self::decode_and_lift_in_window_with_context_override`], with the
+    /// decoded instruction-start context override by address for the enclosing
+    /// block, so a CROSSBUILD target earlier in the same packet binds under its
+    /// own context.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decode_and_lift_in_window_with_context_history(
+        &self,
+        instruction_bytes: &[u8],
+        address: u64,
+        window_bytes: &[u8],
+        window_base: u64,
+        context_override: Option<PackedContextOverride>,
+        crossbuild_contexts: &std::collections::BTreeMap<u64, PackedContextOverride>,
+    ) -> Result<(Vec<PcodeOp>, u64, RuntimeExecutionDetails)> {
+        let (_instruction, ops, len, details) = self
+            .decode_instruction_and_lift_reading_in_window(
+                instruction_bytes,
+                address,
+                window_bytes,
+                window_base,
+                context_override,
+                None,
+                Some(crossbuild_contexts),
+            )?;
+        Ok((ops, len, details))
+    }
+
+    /// Decode the instruction at `address` starting at byte 0 of
+    /// `instruction_bytes`, while p-code emission may read the wider
+    /// `window_bytes` rooted at `window_base` (CROSSBUILD packet targets and
+    /// delay-slot instructions earlier than the current instruction).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn decode_instruction_and_lift_reading_in_window<'a>(
+        &self,
+        instruction_bytes: &'a [u8],
+        address: u64,
+        window_bytes: &'a [u8],
+        window_base: u64,
+        context_override: Option<PackedContextOverride>,
+        reads: Option<&'a spine::compiled_table::LiftReads>,
+        crossbuild_contexts: Option<&'a std::collections::BTreeMap<u64, PackedContextOverride>>,
+    ) -> Result<(
+        DecodedInstruction,
+        Vec<PcodeOp>,
+        u64,
+        RuntimeExecutionDetails,
+    )> {
+        if instruction_bytes.is_empty() {
+            return Err(RuntimeSleighError::DecodeNoMatch {
+                language: self.entry.entry_id.clone(),
+                address,
+            }
+            .into());
+        }
+        match self.status {
+            RuntimeFrontendStatus::RegisteredCompileOnly => {
+                Err(RuntimeSleighError::UnsupportedGeneratedSemantic {
+                    language: self.entry.entry_id.clone(),
+                    status: self.status,
+                }
+                .into())
+            }
+            RuntimeFrontendStatus::ExecutableCandidate => {
+                let compiled = self.compiled.as_ref().ok_or_else(|| {
+                    anyhow!("missing compiled frontend for {}", self.entry.entry_id)
+                })?;
+                engine::decode_instruction_and_lift_in_window_tracked(
+                    &self.entry,
+                    self.engine,
+                    compiled,
+                    instruction_bytes,
+                    address,
+                    window_bytes,
+                    window_base,
+                    context_override,
+                    reads,
+                    crossbuild_contexts,
+                )
+            }
+        }
+    }
+
     pub fn decode_and_lift_with_len(
         &self,
         bytes: &[u8],
@@ -638,6 +746,8 @@ impl RuntimeSleighFrontend {
         // to its first failure, so its stepping never reaches the result.
         let speculative_step = resync.map_or(1, Resync::step);
         let mut gap_start: Option<usize> = None;
+        let mut crossbuild_contexts: std::collections::BTreeMap<u64, PackedContextOverride> =
+            std::collections::BTreeMap::new();
         let mut offset = start_offset;
         let mut current = match checked_instruction_fallthrough(address, start_offset as u64) {
             Ok(current) => current,
@@ -668,11 +778,20 @@ impl RuntimeSleighFrontend {
                 pending,
             );
 
+            crossbuild_contexts.insert(current, ctx_override.unwrap_or_default());
             let lifted = match reuse.and_then(|reuse| reuse.get(current, ctx_override, remaining)) {
                 Some(instruction) => Ok(instruction),
-                None => {
-                    self.decode_instruction_with_context_override(remaining, current, ctx_override)
-                }
+                None => self
+                    .decode_instruction_and_lift_reading_in_window(
+                        remaining,
+                        current,
+                        bytes,
+                        address,
+                        ctx_override,
+                        None,
+                        Some(&crossbuild_contexts),
+                    )
+                    .map(|(instruction, _, _, _)| instruction),
             };
             let decoded = match lifted {
                 Ok(instruction) if instruction.length == 0 => Err(DecodeStepError::Fail(anyhow!(

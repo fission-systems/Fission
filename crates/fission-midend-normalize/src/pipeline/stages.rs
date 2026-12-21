@@ -836,6 +836,7 @@ mod tests {
             name: "loop_object_shape".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![PreHirBinding {
                 name: "head".to_string(),

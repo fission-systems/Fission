@@ -317,6 +317,8 @@ pub fn win32_stdcall_pop_known(func_name: &str) -> Option<u64> {
 
         // 2 args (8 bytes)
         "GetProcAddress"
+        | "NtGetContextThread"
+        | "GetThreadContext"
         | "GetConsoleMode"
         | "SetConsoleMode"
         | "GetFileSize"
@@ -470,8 +472,8 @@ impl CallingConvention for Arm32Cc {
         "r0"
     }
     fn return_addr_reg(&self) -> Option<&'static str> {
-        Some("r14")
-    } // LR
+        Some("lr")
+    } // LR (ARM.sinc names r14 `lr`)
     fn stack_arg_offset(&self, n: usize) -> u64 {
         n as u64 * 4
     }
@@ -528,7 +530,7 @@ impl CallingConvention for PpcElfCc {
     }
     fn killed_by_call(&self) -> &[&'static str] {
         &[
-            "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+            "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "CTR",
         ]
     }
     fn arg_regs(&self) -> &[&'static str] {
@@ -542,6 +544,45 @@ impl CallingConvention for PpcElfCc {
     }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         0x08 + n as u64 * 4
+    }
+}
+
+/// PowerPC 64-bit ELF ABI (both endiannesses): integer args r3-r10, return
+/// in r3 (one register, no pair), link in LR. The caller reserves the ABI
+/// parameter-save/frame-header area above the entry stack pointer: 0x60 bytes
+/// on ELFv2 (little-endian) and 0x70 on ELFv1 (big-endian).
+pub struct Ppc64ElfCc {
+    big_endian: bool,
+}
+
+impl Ppc64ElfCc {
+    pub fn big_endian() -> Self {
+        Self { big_endian: true }
+    }
+
+    pub fn little_endian() -> Self {
+        Self { big_endian: false }
+    }
+}
+
+impl CallingConvention for Ppc64ElfCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "CTR",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r3"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("lr")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        let base = if self.big_endian { 0x70 } else { 0x60 };
+        base + n as u64 * 8
     }
 }
 
@@ -1166,6 +1207,36 @@ impl CallingConvention for LoongArch32Cc {
     }
 }
 
+/// Qualcomm Hexagon 32-bit ABI (`R0`–`R5` arguments, `R1R0` pair return,
+/// link in `LR`/`R31`).
+pub struct HexagonCc;
+impl CallingConvention for HexagonCc {
+    fn wide_return_regs(&self, endian: Endianness) -> Option<[&'static str; 2]> {
+        Some(match endian {
+            Endianness::Little => ["R0", "R1"],
+            Endianness::Big => ["R1", "R0"],
+        })
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13",
+            "R14", "R15", "R28",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3", "R4", "R5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("LR")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
 /// SPARC 64-bit V9 ABI (`o0`–`o5`, return in `o0`, link in `o7`)
 pub struct Sparc64Cc;
 impl CallingConvention for Sparc64Cc {
@@ -1319,6 +1390,49 @@ impl CallingConvention for EvmCc {
     }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         n as u64 * 32
+    }
+}
+
+/// JVM bytecode (`JVM.cspec`): parameters are in the `parameterSpace` (the
+/// callee's locals), not in registers; the result is `cat2_return_value`.
+pub struct JvmCc;
+impl CallingConvention for JvmCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["cat2_return_value"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "cat2_return_value"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Dalvik bytecode (`Dalvik_Base.cspec`): parameters are the highest frame
+/// registers (mapped from the `0x100` input block on entry), the result is
+/// `resultregw`.
+pub struct DalvikCc;
+impl CallingConvention for DalvikCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["resultregw"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "resultregw"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
     }
 }
 
@@ -4081,6 +4195,20 @@ mod wide_return_tests {
     /// the second return register without saying so; every one that exists
     /// today names its pair.
     #[test]
+    fn ppc64_elf_cc_uses_64bit_parameter_area_and_has_no_return_pair() {
+        let be = Ppc64ElfCc::big_endian();
+        let le = Ppc64ElfCc::little_endian();
+        assert_eq!(be.wide_return_regs(Endianness::Big), None);
+        assert_eq!(le.wide_return_regs(Endianness::Little), None);
+        assert_eq!(be.stack_arg_offset(0), 0x70);
+        assert_eq!(be.stack_arg_offset(1), 0x78);
+        assert_eq!(le.stack_arg_offset(0), 0x60);
+        assert_eq!(le.stack_arg_offset(1), 0x68);
+        assert!(be.killed_by_call().contains(&"CTR"));
+        assert!(!be.killed_by_call().contains(&"r2"));
+    }
+
+    #[test]
     fn every_32_bit_arch_names_its_pair() {
         use crate::arch::ArchInfo;
         for arch in [
@@ -4189,6 +4317,8 @@ mod cspec_parity_tests {
     #[test]
     fn convention_tables_match_checked_in_cspecs_and_arch_inventories() {
         let cases: Vec<(ArchInfo, &str)> = vec![
+            (ArchInfo::arm32(), "ARM:LE:32:v7"),
+            (ArchInfo::arm32be(), "ARM:BE:32:v7"),
             (ArchInfo::riscv32(), "RISCV:LE:32:default"),
             (ArchInfo::riscv64(), "RISCV:LE:64:default"),
             (ArchInfo::mips64be(), "MIPS:BE:64:default"),
@@ -4199,6 +4329,11 @@ mod cspec_parity_tests {
             (ArchInfo::lm32(false), "lm32:LE:32:default"),
             (ArchInfo::lm32(true), "lm32:BE:32:default"),
             (ArchInfo::evm(), "EVM:BE:32:Cancun"),
+            (ArchInfo::jvm(), "JVM:BE:32:default"),
+            (
+                ArchInfo::dalvik("Dalvik:LE:32:default"),
+                "Dalvik:LE:32:default",
+            ),
             (ArchInfo::w65816(), "65816:LE:16:default"),
             (
                 ArchInfo::m6800("MC6800:BE:16:default"),

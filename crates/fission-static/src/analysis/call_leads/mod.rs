@@ -135,8 +135,7 @@ fn analyze_call_leads_on_current_thread(
         .ok_or(LeadsError::NoCallingConvention)?;
 
     let index = build_xref_index(binary, true);
-    let graph =
-        CallGraph::build_from_xref_index(&binary.functions, &index, ENCLOSING_FALLBACK_RANGE);
+    let graph = CallGraph::build_from_binary_index(binary, &index, ENCLOSING_FALLBACK_RANGE);
     let names = NamedCallGraphView::from_binary(&graph, binary, None);
 
     let mut owners: Vec<FunctionInfo> = binary

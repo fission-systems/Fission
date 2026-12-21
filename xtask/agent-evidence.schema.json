@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Fission agent evidence v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "kind",
+    "status",
+    "evidence",
+    "limitations"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "kind": {
+      "enum": [
+        "impact",
+        "junit_regression",
+        "contract_inventory",
+        "ci_diagnostics"
+      ]
+    },
+    "status": {
+      "enum": [
+        "complete",
+        "no_changes",
+        "identical_input",
+        "review_required",
+        "no_observed_transition",
+        "no_observed_change",
+        "unknown",
+        "incomplete"
+      ]
+    },
+    "evidence": {
+      "type": "object"
+    },
+    "limitations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "incomplete"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "evidence": {
+            "required": [
+              "reason"
+            ],
+            "properties": {
+              "reason": {
+                "enum": [
+                  "io_error",
+                  "command_failed",
+                  "invalid_evidence"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "impact"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "evidence": {
+                  "required": [
+                    "base",
+                    "head",
+                    "merge_base",
+                    "changed_paths",
+                    "changed_path_count",
+                    "truncated",
+                    "lane",
+                    "jobs",
+                    "packages",
+                    "suites"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "junit_regression"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "evidence": {
+                  "required": [
+                    "base_counts",
+                    "head_counts",
+                    "same_test_set",
+                    "change_counts",
+                    "changes",
+                    "truncated",
+                    "base_sha256",
+                    "head_sha256",
+                    "comparability"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "contract_inventory"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "evidence": {
+                  "required": [
+                    "base",
+                    "head",
+                    "base_count",
+                    "head_count",
+                    "change_counts",
+                    "changes",
+                    "truncated"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "ci_diagnostics"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "evidence": {
+                  "required": [
+                    "line_count",
+                    "counts",
+                    "matches",
+                    "truncated",
+                    "sha256"
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

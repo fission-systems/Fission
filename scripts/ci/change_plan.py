@@ -15,7 +15,7 @@ SHARED = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}
 DECOMPILER = (
     "crates/fission-pcode", "crates/fission-midend-", "crates/fission-sleigh/",
     "crates/fission-decompiler/", "crates/fission-cspec/",
-    "scripts/quality/", "benchmark/config/",
+    "scripts/quality/",
 )
 DEBUGGER = (
     "crates/fission-dynamic/", "crates/fission-loader/src/loader/elf/",
@@ -87,7 +87,8 @@ VERIFY = tuple(path for path in DECOMPILER if path.startswith(("crates/", "utils
 # jobs proves the download, decompile and scoring path still works.
 SWEEP = (
     ".github/workflows/freshbench-sweep.yml", ".github/workflows/reusable-freshbench-sweep.yml",
-    "scripts/ci/freshbench_sweep.py", "scripts/ci/freshbench_corpus.py",
+    "scripts/ci/freshbench_sweep.py", "scripts/ci/freshbench_sweep_costs.json",
+    "scripts/ci/freshbench_tracks.py", "scripts/ci/freshbench_corpus.py",
 )
 
 # The sccache fallback self-test: an unreachable cache service must leave the
@@ -102,6 +103,9 @@ DOC_CHECKS = (
     # Its report is the payload `check_contract_schemas.py` validates.
     "crates/fission-quotient/",
 )
+# The SLEIGH spec patch series (scripts/sleigh/patch_series.py replay) must still rebuild the
+# checked-in specs from the pristine snapshot.
+SLEIGH_SERIES = ("crates/fission-sleigh/specs/", "scripts/sleigh/", ".github/workflows/ci.yml")
 DOC_ROOT = {"README.md", "CONTRIBUTING.md", "mkdocs.yml"}
 REPLAY_CHECKS = (
     "crates/fission-dir/", "crates/fission-emulator/", "scripts/test/replay_fixture.py",
@@ -190,7 +194,7 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
             security = True
         elif path.startswith((".github/workflows/", ".github/actions/", ".github/scripts/", ".github/actionlint.", "scripts/ci/")):
             workflows = True
-        elif path.startswith(("scripts/", "benchmark/config/")):
+        elif path.startswith("scripts/"):
             scripts = True
         elif path.startswith(("crates/", "utils/", ".cargo/")) or path in SHARED:
             rust = True
@@ -211,6 +215,9 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
         ),
         "run_replay_checks": event == "workflow_dispatch" or any(
             path.startswith(REPLAY_CHECKS) for path in paths
+        ),
+        "run_sleigh_series": event == "workflow_dispatch" or any(
+            path.startswith(SLEIGH_SERIES) for path in paths
         ),
         "run_security": rust or security or dependency_change or event == "workflow_dispatch",
         # A push to main always compiles the whole workspace: two PRs that are

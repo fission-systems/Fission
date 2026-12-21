@@ -217,10 +217,12 @@ fn win64_xmm_slot_becomes_the_param_at_its_group_index() {
     );
 }
 
-/// SysV groups nothing, so a float register's index is not its C parameter
-/// position and there is no slot to promote it into.
+/// SysV groups nothing, so a float register's bank index is not its integer
+/// slot position. An unassigned XMM read is still an entry parameter; the
+/// independent float bank is appended after any existing formals instead of
+/// claiming integer slot 2.
 #[test]
-fn sysv_xmm_read_is_not_claimed_as_a_param_slot() {
+fn sysv_xmm_read_is_not_claimed_as_integer_slot_2() {
     let (float_offsets, shares) = float_params_for(CallingConvention::SystemVAmd64);
     assert!(
         !shares,
@@ -232,7 +234,16 @@ fn sysv_xmm_read_is_not_claimed_as_a_param_slot() {
         float_param_offsets: float_offsets,
         float_shares_int_slots: shares,
         params: vec![],
-        locals: vec![binding_temp("v")],
+        locals: vec![
+            binding_temp("v"),
+            PreHirBinding {
+                name: "xmm1_qa".into(),
+                ty: NirType::Float { bits: 64 },
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::TempPreserved),
+                initializer: None,
+            },
+        ],
         return_type: NirType::Unknown,
         surface_return_type_name: None,
         body: vec![
@@ -250,8 +261,12 @@ fn sysv_xmm_read_is_not_claimed_as_a_param_slot() {
     normalize_hir_function(&mut func);
     let rendered = print_prehir_function(&func);
     assert!(
-        !rendered.contains("param_"),
-        "SysV XMM1 is not slot 2; expected no param promotion, got:\n{rendered}"
+        rendered.contains("param_1"),
+        "expected the entry XMM read to become a float formal, got:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("param_2") && !rendered.contains("xmm1_qa"),
+        "SysV XMM1 must not claim integer slot 2 or stay a raw register, got:\n{rendered}"
     );
 }
 

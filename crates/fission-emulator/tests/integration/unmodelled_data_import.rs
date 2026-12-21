@@ -10,7 +10,7 @@
 //! before any input was read. The run now stops with an error naming the
 //! import, and the guest sees no signal it would never have received.
 //!
-//! Fixture: `testdata/x64_data_import.elf` (`src/x64_data_import.S`), a PIE
+//! Fixture: `fixtures/x64_data_import.elf` (`src/x64_data_import.S`), a PIE
 //! that stores 1 to `optind` through its GOT slot and exits 0.
 
 use std::path::PathBuf;
@@ -23,7 +23,7 @@ use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 fn emulator() -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_data_import.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_data_import.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
