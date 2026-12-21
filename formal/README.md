@@ -113,7 +113,7 @@ not yet required by branch protection or by the release publish job.
 
 * Pull requests and merge groups check the event's candidate SHA against
   its base SHA. The [xtask interface](../xtask/FORMAL.md) builds the
-  theorem roots, audits axioms and the registry, and runs all scalar vectors
+  theorem roots, audits axioms and the registry, and runs all scalar and circuit vectors
   for any impacted rule or unknown diff. An empty selection still runs the
   proofs and compares registry coverage. Missing base evidence forces full
   conformance and a failed observation. Inspect `check.json` for selection
@@ -279,8 +279,18 @@ cargo test --locked -p fission-solver --test integration -- aig_cnf:: drat_check
 ```
 
 The Rust tests also check reconstructed values, unassigned inputs, rejected
-proofs and budget exhaustion. They provide separate evidence. The existing
-scalar conformance runner awards no F3 credit for these circuit targets.
+proofs and budget exhaustion. They provide separate evidence. The standalone
+Rust tests alone confer no F3 credit.
+
+## FVI-14 — Rust–Lean circuit conformance
+
+The [shared runner](conformance/README.md#fvi-14-circuit-observations)
+checks 21 circuit targets alongside the 23 scalar IDs. Run
+`cargo xtask formal conformance --output target/fvi-14` with a fresh
+output directory, then `cargo xtask formal report --evidence target/fvi-14`.
+Only a complete, current, replayed match permits F3. A proof-only audit
+retains F2 for circuit targets. F3 is finite evidence within the listed
+fixtures, with no Rust refinement or solver-wide correctness claim.
 
 ## FVI-13 — Cached analysis on the scalar DAG
 

@@ -7,6 +7,7 @@ import Tests.DAGCache
 import Tests.Range
 import Tests.Equations
 import Tests.Circuit
+import Tests.CircuitObserve
 
 run_cmd auditNamespace `Fission.Foundation
 run_cmd auditNamespace `Fission.Solver

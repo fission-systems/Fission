@@ -61,7 +61,7 @@ class RegistryTests(unittest.TestCase):
     def test_scoped_promotion(self):
         results = self.levels("passed")
         metrics, missing = check.coverage(results)
-        self.assertEqual(metrics["conformance_tested"], 23)
+        self.assertEqual(metrics["conformance_tested"], 44)
         self.assertEqual(metrics["conditional_fact_consumers"], 57)
         self.assertEqual(metrics["implementation_verified"], 0)
         self.assertEqual(missing["proven"], [PREFIX + "dag.opaque"])
@@ -137,11 +137,15 @@ class RegistryTests(unittest.TestCase):
         results = self.levels("passed")
         rows = [v for k, v in results.items() if k.startswith(PREFIX + "circuit.")]
         self.assertEqual(len(rows), 21)
+        untested = self.levels("not_run")
         for row in rows:
+            key = row["id"]
             self.assertEqual(row["kind"], "circuit")
-            self.assertEqual(row["verification_level"], "F2")
-            self.assertEqual(row["implementation_link"], "none")
-            self.assertEqual(row["test_ids"], [])
+            self.assertEqual(row["verification_level"], "F3")
+            self.assertEqual(row["implementation_link"], "tested")
+            self.assertEqual(row["test_ids"], ["circuit-v1/" + key])
+            self.assertEqual(untested[key]["verification_level"], "F2")
+            self.assertEqual(untested[key]["implementation_link"], "none")
         changed = deepcopy(self.lock)
         changed["theorems"]["Fission.Solver.AIG.three_clauses"]["statement_sha256"] = "changed"
         stale = self.levels("passed", changed)
@@ -152,6 +156,10 @@ class RegistryTests(unittest.TestCase):
 
     def test_no_fallback(self):
         for status in ("not_run", "failed", "timeout", "unknown", "unsupported", "tool_error"):
+            circuit = self.levels(status)[PREFIX + "circuit.refute"]
+            self.assertEqual(circuit["verification_level"], "F2")
+            self.assertEqual(circuit["conformance_status"], status)
+            self.assertEqual(circuit["implementation_link"], "none")
             row = self.levels(status)[PREFIX + "add.fold"]
             self.assertEqual(row["conformance_status"], status)
             self.assertEqual(row["implementation_link"], "none")
@@ -197,7 +205,7 @@ class RegistryTests(unittest.TestCase):
                 check.compare_base(base, self.levels("passed"), {**fresh, **change})
         delta, history = check.compare_base(base, self.levels("passed"), fresh)
         self.assertEqual(delta["original_denominator"], 221)
-        self.assertEqual(len(delta["changed_levels"]), 23)
+        self.assertEqual(len(delta["changed_levels"]), 44)
         self.assertEqual(history, base["failures"])
 
     def test_stale_pass_cannot_clear_failure(self):
