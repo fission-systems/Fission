@@ -527,6 +527,13 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   `0x40000000`), `srli.d` of `1<<63` by 37 gives `0x4000000` (upstream shifted by 5),
   `bstrins.d a0, a1, 15, 8` with `a1 = 0xab` gives `0x111111111111ab11` (upstream cleared
   `a0[7:0]` instead). Re-apply with `scripts/sleigh/apply_loongarch_rotate_shift_bitfield_fixes.py`.
+- `Loongarch/loongarch.dwarf` (new) and the four `<language>` entries of `Loongarch/loongarch.ldefs`:
+  upstream Ghidra 12.2 ships no DWARF register mapping for LoongArch, so DWARF-described
+  LoongArch binaries had no DWARF-to-register table. The file maps the LoongArch ELF psABI's
+  DWARF numbering (0-31 the integer registers `zero`..`s8`, 32-63 `fa0`..`fs7`, CFA `sp` + 0)
+  and each language names it with `<external_name tool="DWARF.register.mapping.file"/>`.
+  No `.slaspec` changes, so `compiled.sha256` is unchanged. Re-apply with
+  `scripts/sleigh/apply_loongarch_dwarf_register_mapping.py`.
 - `PowerPC/ppc_64_{le,be}.slaspec` (and compiled `PowerPC/ppc_64_{le,be}.sla`): include the
   Power ISA `isel` constructor (identical to `quicciii.sinc`, which upstream includes only in
   `ppc_64_isa_*`) so default 64-bit PowerPC ELF selection decodes `clang -O2` `iselgt`
