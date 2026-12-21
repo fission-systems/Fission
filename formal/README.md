@@ -252,7 +252,11 @@ model checks and assumption rollback. Expected contradictions require
 
 The [AIG model](FissionFormal/Solver/AIG.lean) evaluates a topologically
 ordered arena. `addAnd_sound` covers constant, identity and complement
-folds, unordered pair reuse and fresh gates. The [bit circuits](FissionFormal/Solver/BitBlast.lean)
+folds, unordered pair reuse, one level of absorption or restriction and
+fresh gates. An exact structural match wins over a local rewrite and a
+replacement pair is not rewritten again. `addXor_sound` and `addIte_sound`
+cover phase normalization and constant mux arms. The rewrite counters and
+the node budget stay outside the model. The [bit circuits](FissionFormal/Solver/BitBlast.lean)
 include the seven-AND adder and modular ripple addition of zero-padded
 slices. The [CNF model](FissionFormal/Solver/CNF.lean) compiles signed
 wires and multiple assertions. Its main guarantees are
