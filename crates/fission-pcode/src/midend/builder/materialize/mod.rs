@@ -851,19 +851,25 @@ impl<'a> PreviewBuilder<'a> {
         {
             return None;
         }
+        // One index per binary: it reads nothing but the symbol tables, and a
+        // builder is made for every function and every callee preview.
+        static SIZED_GLOBALS: fission_midend_core::ir::DerivedTables<Vec<(u64, u64, String)>> =
+            fission_midend_core::ir::DerivedTables::new();
         let index = self.sized_global_index.get_or_init(|| {
-            let mut globals: Vec<(u64, u64, String)> = self
-                .options
-                .global_names
-                .iter()
-                .filter_map(|(base, name)| {
-                    let size = *self.options.global_sizes.get(base)?;
-                    (size > 0 && base.checked_add(size).is_some())
-                        .then(|| (*base, size, name.clone()))
-                })
-                .collect();
-            globals.sort();
-            globals.into()
+            let options = self.options;
+            SIZED_GLOBALS.get_or_build(&[&options.global_names, &options.global_sizes], || {
+                let mut globals: Vec<(u64, u64, String)> = options
+                    .global_names
+                    .iter()
+                    .filter_map(|(base, name)| {
+                        let size = *options.global_sizes.get(base)?;
+                        (size > 0 && base.checked_add(size).is_some())
+                            .then(|| (*base, size, name.clone()))
+                    })
+                    .collect();
+                globals.sort();
+                globals
+            })
         });
         let (base, size, name) =
             index[..index.partition_point(|(base, _, _)| *base <= vn.offset)].last()?;

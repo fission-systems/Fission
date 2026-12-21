@@ -167,7 +167,16 @@ pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
     // the global turns every later write to the copy into a store the
     // program never made (`u = g; u &= 0x51;` became `g &= 0x51;`), and
     // renaming the global onto a local drops stores that are its effect.
-    copy_merge_barriers.extend(crate::pipeline::global_storage_names());
+    // Every use of the barriers below asks about a local of this function,
+    // so those are the storage names worth holding: there is one per symbol
+    // of the binary otherwise.
+    let storage_names = crate::pipeline::global_storage_names();
+    copy_merge_barriers.extend(
+        local_names
+            .iter()
+            .filter(|name| storage_names.contains(name))
+            .cloned(),
+    );
     // Pairs that appear together in one expression (e.g. `eax = ecx + edx`) must
     // never be unified — applies to both copy-alias and disjoint live-range merge.
     let mut copy_merge_blocked_pairs = collect_cooccurring_var_pairs(&func.body);

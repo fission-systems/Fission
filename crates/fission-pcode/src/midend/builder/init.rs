@@ -451,7 +451,7 @@ impl<'a> PreviewBuilder<'a> {
             temps: BTreeMap::new(),
             used_param_local_names: HashSet::default(),
             temp_next_id: 0,
-            materialized_vns: HashMap::default(),
+            materialized_vns: MaterializedVarnodeNames::default(),
             early_named_definitions: HashSet::default(),
             active_materialized_rhs_keys: BuilderCacheSet::default(),
             runtime_space_numbering: std::cell::Cell::new(None),

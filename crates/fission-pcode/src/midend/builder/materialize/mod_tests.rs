@@ -9389,3 +9389,367 @@ fn big_endian_aarch64_wide_assignment_does_not_emit_parent_as_high_lane() {
         "no exact high-half register exists, got {lane_assigns:?}"
     );
 }
+
+/// A value computed from itself twice over, `depth` times: `u1 = a + b`,
+/// `u2 = u1 + u1`, ... Nothing in it is a frame address, so every walk has to
+/// go all the way down before it can say so, and each step down doubles the
+/// number of ways to get there.
+fn doubled_value_chain(first_seq: u32, depth: u32) -> (Vec<PcodeOp>, Varnode) {
+    use crate::midend::builder::materialize::test_support::varnode;
+    let mut ops = vec![op(
+        first_seq,
+        PcodeOpcode::IntAdd,
+        Some(varnode(0x1000)),
+        vec![
+            register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8),
+            register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x18, 8),
+        ],
+    )];
+    for level in 1..depth {
+        let below = varnode(0x1000 + u64::from(level - 1) * 8);
+        ops.push(op(
+            first_seq + level,
+            PcodeOpcode::IntAdd,
+            Some(varnode(0x1000 + u64::from(level) * 8)),
+            vec![below.clone(), below],
+        ));
+    }
+    (ops, varnode(0x1000 + u64::from(depth - 1) * 8))
+}
+
+/// The escape scan asks where each argument, stored value and call operand
+/// comes from. A value built by reusing its operands is reached along a
+/// number of paths that doubles per level, and the scan walked every one of
+/// them, for every value on the way: a 476-byte function took nine seconds.
+/// Keeping the answer of a walk that met no cycle visits each value once, and
+/// must find exactly the origins the full walks find.
+#[test]
+fn the_escape_scan_visits_a_reused_value_once_and_finds_the_same_origins() {
+    use crate::midend::builder::materialize::test_support::varnode;
+    use crate::midend::builder::memory::FixedFrameWalkMemo;
+    const DEPTH: u32 = 14;
+
+    let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
+    let first_argument = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 8);
+    let second_argument = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let frame_address = varnode(0x100);
+    let frame_field = varnode(0x108);
+    let mixed = varnode(0x110);
+    let two_frame_addresses = varnode(0x118);
+
+    let mut ops = vec![
+        op(
+            0,
+            PcodeOpcode::IntSub,
+            Some(rsp.clone()),
+            vec![rsp.clone(), constant(0x100)],
+        ),
+        op(
+            1,
+            PcodeOpcode::IntAdd,
+            Some(frame_address.clone()),
+            vec![rsp.clone(), constant(0x20)],
+        ),
+        op(
+            2,
+            PcodeOpcode::IntAdd,
+            Some(frame_field.clone()),
+            vec![frame_address.clone(), constant(0x18)],
+        ),
+    ];
+    let (chain, reused) = doubled_value_chain(3, DEPTH);
+    ops.extend(chain);
+    let mut seq = 3 + DEPTH;
+    let mut push = |opcode, output: Option<Varnode>, inputs: Vec<Varnode>| {
+        ops.push(op(seq, opcode, output, inputs));
+        seq += 1;
+    };
+    // A frame address plus a value that is not one still addresses the frame
+    // object; two frame addresses added together address neither.
+    push(
+        PcodeOpcode::IntAdd,
+        Some(mixed.clone()),
+        vec![reused.clone(), frame_field.clone()],
+    );
+    push(
+        PcodeOpcode::IntAdd,
+        Some(two_frame_addresses.clone()),
+        vec![frame_address.clone(), frame_field.clone()],
+    );
+    push(
+        PcodeOpcode::Copy,
+        Some(first_argument.clone()),
+        vec![reused.clone()],
+    );
+    push(
+        PcodeOpcode::Copy,
+        Some(second_argument.clone()),
+        vec![mixed.clone()],
+    );
+    push(
+        PcodeOpcode::Store,
+        None,
+        vec![constant(0), frame_address.clone(), reused.clone()],
+    );
+    push(
+        PcodeOpcode::Store,
+        None,
+        vec![constant(0), frame_address.clone(), two_frame_addresses],
+    );
+    push(
+        PcodeOpcode::Store,
+        None,
+        vec![constant(0), frame_field.clone(), frame_address.clone()],
+    );
+    let pcode = pcode_function(vec![block(ops)]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::WindowsX64;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    assert!(
+        builder.rsp_frame_coordinate_table.is_some() && builder.stack_frame_size == 0x100,
+        "the prologue should prove a fixed frame"
+    );
+
+    let mut kept = FixedFrameWalkMemo::for_one_scan();
+    let with_kept_answers = builder.escaped_fixed_frame_address_origins_with(&mut kept);
+    let mut full = FixedFrameWalkMemo::off();
+    let with_full_walks = builder.escaped_fixed_frame_address_origins_with(&mut full);
+
+    assert_eq!(with_kept_answers, with_full_walks);
+    assert_eq!(
+        with_kept_answers,
+        vec![0x20, 0x38],
+        "the stored frame address and the argument built on the frame field"
+    );
+    // Each of the chain's values is resolved once as a frame address and once
+    // as an origin, plus the handful of values around it.
+    let bound = u64::from(DEPTH) * 4 + 32;
+    assert!(
+        kept.steps() <= bound,
+        "{} steps for a chain of {DEPTH}, expected at most {bound}",
+        kept.steps()
+    );
+    assert!(
+        full.steps() > 1 << DEPTH,
+        "the full walks should have doubled per level, took {}",
+        full.steps()
+    );
+}
+
+/// The values of [`with_frame_walks`], each with the op that reads it.
+struct FrameWalkValues {
+    /// `frame_address + 0x18`, read by ops 4 and 5.
+    frame_field: Varnode,
+    /// A copy of `frame_field`, read by op 7: a frame address.
+    field_copy: Varnode,
+    /// `argument + frame_field`, read by op 6: it has an origin in the frame
+    /// and no address of its own.
+    mixed: Varnode,
+    /// A copy of `mixed`, read by op 8.
+    mixed_copy: Varnode,
+}
+
+fn frame_walk_site(op_idx: usize) -> LoweringSite {
+    LoweringSite {
+        block_idx: 0,
+        op_idx,
+    }
+}
+
+/// A fixed frame with one field address in it. The field's displacement is a
+/// constant behind a copy, and the field is read at two sites, so its
+/// defining op is resolved once for each.
+fn with_frame_walks(check: impl FnOnce(&PreviewBuilder<'_>, &FrameWalkValues)) {
+    use crate::midend::builder::materialize::test_support::varnode;
+
+    let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
+    let argument = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 8);
+    let frame_address = varnode(0x100);
+    let displacement = varnode(0x128);
+    let values = FrameWalkValues {
+        frame_field: varnode(0x108),
+        field_copy: varnode(0x110),
+        mixed: varnode(0x118),
+        mixed_copy: varnode(0x120),
+    };
+    let ops = vec![
+        op(
+            0,
+            PcodeOpcode::IntSub,
+            Some(rsp.clone()),
+            vec![rsp.clone(), constant(0x100)],
+        ),
+        op(
+            1,
+            PcodeOpcode::IntAdd,
+            Some(frame_address.clone()),
+            vec![rsp, constant(0x20)],
+        ),
+        op(
+            2,
+            PcodeOpcode::Copy,
+            Some(displacement.clone()),
+            vec![constant(0x18)],
+        ),
+        op(
+            3,
+            PcodeOpcode::IntAdd,
+            Some(values.frame_field.clone()),
+            vec![frame_address.clone(), displacement],
+        ),
+        op(
+            4,
+            PcodeOpcode::Copy,
+            Some(values.field_copy.clone()),
+            vec![values.frame_field.clone()],
+        ),
+        op(
+            5,
+            PcodeOpcode::IntAdd,
+            Some(values.mixed.clone()),
+            vec![argument, values.frame_field.clone()],
+        ),
+        op(
+            6,
+            PcodeOpcode::Copy,
+            Some(values.mixed_copy.clone()),
+            vec![values.mixed.clone()],
+        ),
+        op(
+            7,
+            PcodeOpcode::Store,
+            None,
+            vec![
+                constant(0),
+                frame_address.clone(),
+                values.field_copy.clone(),
+            ],
+        ),
+        op(
+            8,
+            PcodeOpcode::Store,
+            None,
+            vec![constant(0), frame_address, values.mixed_copy.clone()],
+        ),
+    ];
+    let pcode = pcode_function(vec![block(ops)]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::WindowsX64;
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    assert!(
+        builder.rsp_frame_coordinate_table.is_some() && builder.stack_frame_size == 0x100,
+        "the prologue should prove a fixed frame"
+    );
+    check(&builder, &values);
+}
+
+/// What a walk keeps is what the next walk reads instead of walking: an
+/// address, an origin and a displacement each have to come back as the full
+/// walk finds them, however often they are asked for.
+#[test]
+fn a_kept_frame_walk_answer_is_the_answer_a_full_walk_finds() {
+    use crate::midend::builder::memory::FixedFrameWalkMemo;
+
+    with_frame_walks(|builder, values| {
+        let roots = [(&values.field_copy, 7), (&values.mixed_copy, 8)];
+        let full: Vec<_> = roots
+            .iter()
+            .map(|(value, read_by)| {
+                builder.fixed_frame_walks_with_path(
+                    value,
+                    frame_walk_site(*read_by),
+                    &[],
+                    &mut FixedFrameWalkMemo::off(),
+                )
+            })
+            .collect();
+        assert!(
+            full[0].0.is_some() && full[0].0 == full[0].1,
+            "a copy of a frame address is one, and is its own origin: {full:?}"
+        );
+        assert!(
+            full[1].0.is_none() && full[1].1 == full[0].0,
+            "a frame address plus an argument has the address as its origin: {full:?}"
+        );
+
+        let mut memo = FixedFrameWalkMemo::for_one_scan();
+        let mut steps_of_the_first_round = None;
+        for round in 0..3 {
+            for ((value, read_by), expected) in roots.iter().zip(&full) {
+                let found = builder.fixed_frame_walks_with_path(
+                    value,
+                    frame_walk_site(*read_by),
+                    &[],
+                    &mut memo,
+                );
+                assert_eq!(&found, expected, "round {round}");
+            }
+            let steps = *steps_of_the_first_round.get_or_insert(memo.steps());
+            assert_eq!(memo.steps(), steps, "round {round} walked again");
+        }
+    });
+}
+
+/// A walk that comes back to a value it is still resolving gives up on that
+/// path, and what it then answers holds for that path alone. Such an answer
+/// is not kept: asked again from a path the value is not on, the walk finds
+/// what a walk that keeps nothing finds.
+#[test]
+fn a_frame_walk_answer_reached_by_cutting_a_path_is_not_kept() {
+    use crate::midend::builder::memory::FixedFrameWalkMemo;
+
+    with_frame_walks(|builder, values| {
+        let full = |value: &Varnode, read_by: usize| {
+            builder.fixed_frame_walks_with_path(
+                value,
+                frame_walk_site(read_by),
+                &[],
+                &mut FixedFrameWalkMemo::off(),
+            )
+        };
+        let address_of_the_copy = full(&values.field_copy, 7);
+        let origin_of_the_sum = full(&values.mixed_copy, 8);
+        assert!(address_of_the_copy.0.is_some(), "{address_of_the_copy:?}");
+        assert!(origin_of_the_sum.1.is_some(), "{origin_of_the_sum:?}");
+
+        let mut memo = FixedFrameWalkMemo::for_one_scan();
+        // The field as op 4 reads it is on the path: the address walk of the
+        // copy stops there.
+        let cut = builder.fixed_frame_walks_with_path(
+            &values.field_copy,
+            frame_walk_site(7),
+            &[(values.frame_field.clone(), frame_walk_site(4))],
+            &mut memo,
+        );
+        assert_eq!(cut.0, None, "the address walk did not meet its path");
+        // The sum as op 6 reads it is on the path: the origin walk of its
+        // copy stops there.
+        let cut = builder.fixed_frame_walks_with_path(
+            &values.mixed_copy,
+            frame_walk_site(8),
+            &[(values.mixed.clone(), frame_walk_site(6))],
+            &mut memo,
+        );
+        assert_eq!(cut.1, None, "the origin walk did not meet its path");
+
+        // The same memo, from paths those values are not on.
+        assert_eq!(
+            builder.fixed_frame_walks_with_path(
+                &values.field_copy,
+                frame_walk_site(7),
+                &[],
+                &mut memo
+            ),
+            address_of_the_copy
+        );
+        assert_eq!(
+            builder.fixed_frame_walks_with_path(
+                &values.mixed_copy,
+                frame_walk_site(8),
+                &[],
+                &mut memo
+            ),
+            origin_of_the_sum
+        );
+    });
+}

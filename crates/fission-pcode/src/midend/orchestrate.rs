@@ -411,9 +411,7 @@ fn render_mlil_preview_with_binary_and_context_output(
                 hir.params.iter().map(|binding| binding.name.as_str()),
                 hir.locals.iter().map(|binding| binding.name.as_str()),
                 options,
-            )
-            .into_iter()
-            .collect(),
+            ),
             string_literal_alternates: builder.string_literal_alternates(),
         },
         builder.lsda_landing_pad_labels(),

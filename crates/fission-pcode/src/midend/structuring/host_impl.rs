@@ -31,7 +31,7 @@ fn commit_isolated_semantic_identities<'a>(
         .used_param_local_names
         .extend(isolated.used_param_local_names);
     for (key, name) in isolated.materialized_vns {
-        target.materialized_vns.entry(key).or_insert(name);
+        target.materialized_vns.insert_if_absent(key, name);
     }
     target
         .load_address_bindings

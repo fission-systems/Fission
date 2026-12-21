@@ -1019,12 +1019,7 @@ fn global_pointer_alias_from_expr(
 }
 
 pub(crate) fn is_c_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    (first == '_' || first.is_ascii_alphabetic())
-        && chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+    fission_midend_core::ir::is_c_identifier(name)
 }
 
 fn collect_assigned_vars_in_stmts(stmts: &[HirStmt], out: &mut FxHashSet<String>) {

@@ -26,9 +26,9 @@ pub const MIN_STRING_LEN: usize = 4;
 /// Maximum string length to consider (avoids huge bogus strings).
 pub const MAX_STRING_LEN: usize = 1024;
 
-/// Minimum ratio of printable ASCII bytes (0-127) to consider valid.
+/// Minimum share of printable ASCII bytes to consider valid: four in five.
 /// 80% matches DataSectionScanner / STRING_INLINING.md criteria.
-const MIN_PRINTABLE_RATIO: f64 = 0.80;
+const MIN_PRINTABLE_SHARE: (usize, usize) = (4, 5);
 
 /// Bytes considered printable: space through tilde (32-126), plus newline, cr, tab.
 fn is_printable(b: u8) -> bool {
@@ -56,62 +56,76 @@ fn scan_ascii_strings_inner(
     trailing_nul_proven: bool,
 ) -> HashMap<u64, String> {
     let mut result = HashMap::new();
-    let section_size = data.len();
-
-    let mut null_indices = Vec::new();
-    for (i, &b) in data.iter().enumerate() {
-        if b == 0 {
-            null_indices.push(i);
-        }
-    }
-    if trailing_nul_proven && data.last() != Some(&0) {
-        null_indices.push(section_size);
-    }
-
+    // The runs between terminators are taken as they are found: a section
+    // of mostly zero bytes has a terminator per byte, and a list of them
+    // all was most of what scanning it cost.
     let mut start = 0usize;
-    for &end in &null_indices {
+    while let Some(len) = data[start..].iter().position(|&byte| byte == 0) {
+        let end = start + len;
         if end > start {
-            let limit = start.max(end.saturating_sub(MAX_STRING_LEN - 1));
-            let mut best_offset = None;
-            let mut printable_count = 0usize;
-
-            for i in (limit..end).rev() {
-                if is_printable(data[i]) {
-                    printable_count += 1;
-                }
-                let len = end - i;
-                if len >= MIN_STRING_LEN {
-                    let ratio = printable_count as f64 / len as f64;
-                    if ratio >= MIN_PRINTABLE_RATIO {
-                        best_offset = Some(i);
-                    }
-                }
-            }
-
-            let best_offset = best_offset.or_else(|| {
-                // Below the minimum, but a format specifier is not something
-                // pointer bytes produce -- see `is_short_format_string`.
-                is_short_format_string(&data[start..end]).then_some(start)
-            });
-
-            if let Some(offset) = best_offset {
-                let len = end - offset;
-                let va = base_addr.wrapping_add(offset as u64);
-                let bytes = &data[offset..offset + len];
-                match std::str::from_utf8(bytes) {
-                    Ok(s) => {
-                        result.insert(va, s.to_string());
-                    }
-                    Err(_) => {
-                        result.insert(va, String::from_utf8_lossy(bytes).into_owned());
-                    }
-                }
-            }
+            scan_terminated_run(data, start, end, base_addr, &mut result);
         }
         start = end + 1;
     }
-
+    // The bytes behind the last terminator, when the caller has shown that
+    // one follows the section.
+    if trailing_nul_proven && data.len() > start {
+        scan_terminated_run(data, start, data.len(), base_addr, &mut result);
+    }
     result
+}
+
+/// Record the string that ends at `end`, the offset of a terminator, in the
+/// run `data[start..end]` that holds no terminator of its own.
+fn scan_terminated_run(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    base_addr: u64,
+    result: &mut HashMap<u64, String>,
+) {
+    let limit = start.max(end.saturating_sub(MAX_STRING_LEN - 1));
+    let mut best_offset = None;
+    let mut printable_count = 0usize;
+
+    for i in (limit..end).rev() {
+        if is_printable(data[i]) {
+            printable_count += 1;
+        }
+        let len = end - i;
+        if len >= MIN_STRING_LEN && meets_printable_ratio(printable_count, len) {
+            best_offset = Some(i);
+        }
+    }
+
+    let best_offset = best_offset.or_else(|| {
+        // Below the minimum, but a format specifier is not something
+        // pointer bytes produce -- see `is_short_format_string`.
+        is_short_format_string(&data[start..end]).then_some(start)
+    });
+
+    if let Some(offset) = best_offset {
+        let va = base_addr.wrapping_add(offset as u64);
+        let bytes = &data[offset..end];
+        match std::str::from_utf8(bytes) {
+            Ok(s) => {
+                result.insert(va, s.to_string());
+            }
+            Err(_) => {
+                result.insert(va, String::from_utf8_lossy(bytes).into_owned());
+            }
+        }
+    }
+}
+
+/// Whether `printable` of `len` bytes reach [`MIN_PRINTABLE_SHARE`].
+///
+/// In whole numbers: this is asked once per byte of every section scanned,
+/// where a floating-point division was most of the loop. A test holds it to
+/// the ratio `0.80` for every count and every length a string can have.
+fn meets_printable_ratio(printable: usize, len: usize) -> bool {
+    let (of_them, in_every) = MIN_PRINTABLE_SHARE;
+    printable * in_every >= len * of_them
 }
 
 /// Whether a run shorter than [`MIN_STRING_LEN`] is a format string anyway.
@@ -348,6 +362,140 @@ fn is_data_section(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The share of printable bytes as the scanner used to compare it.
+    const MIN_PRINTABLE_RATIO: f64 = 0.80;
+
+    /// The scanner as it was before it stopped listing every terminator and
+    /// dividing per byte: what the one above has to agree with.
+    fn reference_scan(
+        data: &[u8],
+        base_addr: u64,
+        trailing_nul_proven: bool,
+    ) -> HashMap<u64, String> {
+        let mut result = HashMap::new();
+        let section_size = data.len();
+
+        let mut null_indices = Vec::new();
+        for (i, &b) in data.iter().enumerate() {
+            if b == 0 {
+                null_indices.push(i);
+            }
+        }
+        if trailing_nul_proven && data.last() != Some(&0) {
+            null_indices.push(section_size);
+        }
+
+        let mut start = 0usize;
+        for &end in &null_indices {
+            if end > start {
+                let limit = start.max(end.saturating_sub(MAX_STRING_LEN - 1));
+                let mut best_offset = None;
+                let mut printable_count = 0usize;
+
+                for i in (limit..end).rev() {
+                    if is_printable(data[i]) {
+                        printable_count += 1;
+                    }
+                    let len = end - i;
+                    if len >= MIN_STRING_LEN {
+                        let ratio = printable_count as f64 / len as f64;
+                        if ratio >= MIN_PRINTABLE_RATIO {
+                            best_offset = Some(i);
+                        }
+                    }
+                }
+
+                let best_offset = best_offset
+                    .or_else(|| is_short_format_string(&data[start..end]).then_some(start));
+
+                if let Some(offset) = best_offset {
+                    let len = end - offset;
+                    let va = base_addr.wrapping_add(offset as u64);
+                    let bytes = &data[offset..offset + len];
+                    result.insert(va, String::from_utf8_lossy(bytes).into_owned());
+                }
+            }
+            start = end + 1;
+        }
+
+        result
+    }
+
+    /// A small deterministic generator: the same inputs on every run.
+    struct Sequence(u64);
+
+    impl Sequence {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, bound: u64) -> u64 {
+            self.next() % bound
+        }
+    }
+
+    #[test]
+    fn the_whole_number_ratio_rule_is_the_ratio() {
+        for len in 1..=MAX_STRING_LEN {
+            for printable in 0..=len {
+                assert_eq!(
+                    meets_printable_ratio(printable, len),
+                    printable as f64 / len as f64 >= MIN_PRINTABLE_RATIO,
+                    "{printable} of {len}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_scan_finds_what_the_reference_scan_finds() {
+        // What a byte is drawn from decides what kind of section it looks
+        // like: text, text among binary, mostly padding, anything at all.
+        let alphabets: [&[u8]; 5] = [
+            b"abcdefghijklmnopqrstuvwxyz %dsx\n\t\0",
+            b"ab%d\0\0\0\0\0\0\0\0\0\0\x01\xff",
+            b"Hello, world %s\0\x80\x90\xc3\xa9\x01\x02",
+            b"\0",
+            b"abcdefgh",
+        ];
+        let mut sequence = Sequence(0x9E37_79B9_7F4A_7C15);
+        let mut scanned = 0usize;
+        let mut found = 0usize;
+        for round in 0..600 {
+            let len = match round % 6 {
+                0 => sequence.below(8) as usize,
+                1..=3 => sequence.below(300) as usize,
+                4 => MAX_STRING_LEN - 3 + sequence.below(8) as usize,
+                _ => 2 * MAX_STRING_LEN + sequence.below(3000) as usize,
+            };
+            let data: Vec<u8> = if round % 7 == 6 {
+                (0..len).map(|_| sequence.next() as u8).collect()
+            } else {
+                let alphabet = alphabets[round % alphabets.len()];
+                (0..len)
+                    .map(|_| alphabet[sequence.below(alphabet.len() as u64) as usize])
+                    .collect()
+            };
+            let base = [0, 0x1000, u64::MAX - 5][round % 3];
+            for trailing in [false, true] {
+                let expected = reference_scan(&data, base, trailing);
+                assert_eq!(
+                    scan_ascii_strings_inner(&data, base, trailing),
+                    expected,
+                    "round {round}, trailing {trailing}, {data:?}"
+                );
+                found += expected.len();
+            }
+            scanned += len;
+        }
+        // The inputs exercised the scan: there was something to find.
+        assert!(scanned > 500_000, "{scanned}");
+        assert!(found > 5_000, "{found}");
+    }
 
     #[test]
     fn test_scan_basic() {

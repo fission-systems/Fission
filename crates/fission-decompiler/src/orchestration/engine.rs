@@ -173,7 +173,7 @@ mod tests {
                 }],
                 function_hints: None,
                 struct_types: std::collections::HashMap::new(),
-                function_type_aliases: std::collections::HashMap::new(),
+                function_type_aliases: std::collections::HashMap::new().into(),
                 pointer_type_aliases: std::collections::HashMap::new(),
             },
             language_id: Some("x86:LE:64:default".to_string()),
@@ -643,7 +643,7 @@ mod tests {
             }],
             function_hints: None,
             struct_types: std::collections::HashMap::new(),
-            function_type_aliases: std::collections::HashMap::new(),
+            function_type_aliases: std::collections::HashMap::new().into(),
             pointer_type_aliases: std::collections::HashMap::new(),
         };
 

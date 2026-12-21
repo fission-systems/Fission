@@ -20,7 +20,7 @@ pub fn apply_preview_cspec(options: &mut NirRenderOptions) {
     let reg_map = options
         .sla_register_map
         .as_ref()
-        .map(sla_register_map_from_offset_map)
+        .map(|map| sla_register_map_from_offset_map(map))
         .unwrap_or_else(|| model.to_sla_register_map());
     let _ = apply_cspec_for_options(options, &reg_map);
     options.cspec_return_target = model.return_target_offset();

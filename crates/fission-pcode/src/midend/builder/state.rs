@@ -144,7 +144,7 @@ pub(crate) struct PreviewBuilder<'a> {
     /// otherwise-free name, never reuse a taken one.
     pub(crate) used_param_local_names: HashSet<String>,
     pub(crate) temp_next_id: u32,
-    pub(crate) materialized_vns: HashMap<MaterializedVarnodeKey, String>,
+    pub(crate) materialized_vns: MaterializedVarnodeNames,
     /// Definitions named by a read that arrived before their statement did (a
     /// terminator is lowered ahead of its block); the statement keeps the name.
     pub(crate) early_named_definitions: HashSet<MaterializedVarnodeKey>,
@@ -174,10 +174,10 @@ pub(crate) struct PreviewBuilder<'a> {
     /// The 16-byte globals `opaque_global_containing` can name, sorted by
     /// base address, then name. Built on first use from `options`, which
     /// never changes for a builder; a lookup was a scan of every global.
-    pub(crate) opaque_global_index: std::sync::OnceLock<std::sync::Arc<[(u64, String)]>>,
+    pub(crate) opaque_global_index: std::sync::OnceLock<std::sync::Arc<Vec<(u64, String)>>>,
     /// Every named global with a known size, as `(base, size, name)` sorted
     /// by base: the objects `global_view_pointer` can place an access in.
-    pub(crate) sized_global_index: std::sync::OnceLock<std::sync::Arc<[(u64, u64, String)]>>,
+    pub(crate) sized_global_index: std::sync::OnceLock<std::sync::Arc<Vec<(u64, u64, String)>>>,
     pub(crate) load_address_bindings: HashSet<String>,
     pub(crate) load_value_bindings: HashSet<String>,
     pub(crate) explicit_merge_bindings: HashMap<(usize, VarnodeKey), String>,

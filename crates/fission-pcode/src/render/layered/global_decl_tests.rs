@@ -81,6 +81,128 @@ fn an_address_named_parameter_is_not_declared_at_file_scope() {
     assert!(layered.nir.contains("tmp_2000 = 1;"), "{}", layered.nir);
 }
 
+/// File-scope storage as normalize is told it: a symbol the function does
+/// not bind itself, and a local spelled as a mapped address. A name the
+/// function binds is its own, whatever symbol shares it, and a parameter is
+/// never storage.
+#[test]
+fn file_scope_storage_is_an_unbound_symbol_or_an_address_named_local() {
+    let mut options = preview_options_with_global("counter");
+    options
+        .global_names
+        .insert(0x2008, "bound_as_param".to_string());
+    options
+        .global_names
+        .insert(0x2010, "bound_as_local".to_string());
+    let storage = file_scope_storage_names(
+        ["bound_as_param", "tmp_2020"],
+        [
+            "bound_as_local",
+            "tmp_2020",
+            "tmp_2800",
+            "tmp_9000",
+            "plain",
+        ],
+        &options,
+    );
+    assert!(storage.contains("counter"), "a symbol nothing here binds");
+    assert!(storage.contains("tmp_2800"), "a local at a mapped address");
+    for own in [
+        "bound_as_param",
+        "bound_as_local",
+        // A parameter, although a local of that name is at a mapped address.
+        "tmp_2020",
+        // Not mapped.
+        "tmp_9000",
+        "plain",
+    ] {
+        assert!(!storage.contains(own), "{own} is the function's own");
+    }
+}
+
+/// A global the binary has no symbol for is declared under its address, and
+/// that address is the one reported for it.
+#[test]
+fn an_address_named_global_reports_the_address_in_its_name() {
+    let options = preview_options_with_global("unused");
+    let int32 = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let unnamed = |name: &str| NirBinding {
+        name: name.to_string(),
+        ty: int32.clone(),
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::Temp),
+        initializer: None,
+    };
+    let store = |name: &str| HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Var(name.to_string()),
+        rhs: HirExpr::Const(1, int32.clone()),
+    };
+    let hir = HirFunction {
+        name: "f".to_string(),
+        locals: vec![unnamed("tmp_2000"), unnamed("DAT_2800")],
+        body: vec![store("tmp_2000"), store("DAT_2800")],
+        ..HirFunction::default()
+    };
+    let globals = printed_globals(
+        &hir,
+        &options,
+        &AggregateVariantScope::enter(Default::default()),
+    );
+    let address_of = |name: &str| {
+        globals
+            .iter()
+            .find(|global| global.name == name)
+            .unwrap_or_else(|| panic!("{name} is not declared: {globals:?}"))
+            .address
+    };
+    assert_eq!(address_of("tmp_2000"), Some(0x2000));
+    assert_eq!(address_of("DAT_2800"), Some(0x2800));
+}
+
+/// Presentation is told which of the names a function uses are file-scope:
+/// the ones the symbol table carries. A store to one of those is an effect
+/// and stays; a store to a name that is merely not declared is not one for
+/// being undeclared.
+#[test]
+fn only_a_symbol_among_the_undeclared_names_is_file_scope_to_presentation() {
+    let options = preview_options_with_global("counter");
+    let int32 = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let store = |name: &str| HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Var(name.to_string()),
+        rhs: HirExpr::Const(1, int32.clone()),
+    };
+    let hir = HirFunction {
+        name: "f".to_string(),
+        body: vec![
+            store("scratch"),
+            store("counter"),
+            HirStmt::Return(None, Default::default()),
+        ],
+        ..HirFunction::default()
+    };
+    let printed = printed_hir_tree(&hir, &options);
+    let stored: Vec<&str> = printed
+        .body
+        .iter()
+        .filter_map(|stmt| match stmt {
+            HirStmt::Assign {
+                lhs: HirLValue::Var(name),
+                ..
+            } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stored, ["counter"], "{:?}", printed.body);
+}
+
 fn preview_options_with_global(name: &str) -> MlilPreviewOptions {
     let mut global_names = HashMap::new();
     global_names.insert(0x2000, name.to_string());
@@ -96,9 +218,9 @@ fn preview_options_with_global(name: &str) -> MlilPreviewOptions {
         force_linear_structuring: false,
         structuring_engine: StructuringEngineKind::GraphCollapseV1,
         conservative_irreducible_fallback: false,
-        global_names,
-        global_sizes: HashMap::new(),
-        relocation_names: HashMap::new(),
+        global_names: global_names.into(),
+        global_sizes: HashMap::new().into(),
+        relocation_names: HashMap::new().into(),
         calling_convention: CallingConvention::AArch64,
         ..Default::default()
     }
