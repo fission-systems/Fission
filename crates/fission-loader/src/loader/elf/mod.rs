@@ -17,10 +17,11 @@ mod packed_relocs;
 mod plt;
 mod relocation_patches;
 use relocation_patches::{
-    ExternalSlots, apply_u32_relocation_patches, apply_u64_relocation_patches,
-    arm_relocation_patches_32, loongarch_relocation_patches_32, loongarch_relocation_patches_64,
-    ppc64_function_descriptor_map_64, ppc64_linked_function_descriptor_map_64,
-    riscv_relocation_patches_64, x86_64_relocation_patches_64,
+    ExternalSlots, aarch64_relocation_patches_64, apply_u32_relocation_patches,
+    apply_u64_relocation_patches, arm_relocation_patches_32, loongarch_relocation_patches_32,
+    loongarch_relocation_patches_64, ppc64_function_descriptor_map_64,
+    ppc64_linked_function_descriptor_map_64, riscv_relocation_patches_64,
+    x86_64_relocation_patches_64,
 };
 #[cfg(test)]
 use relocation_patches::{
@@ -86,6 +87,18 @@ const R_X86_64_32: u32 = 10;
 const R_X86_64_32S: u32 = 11;
 // i386 uses the same type ids as x86_64 for GLOB_DAT/JMP_SLOT (6/7).
 // AArch64 dynamic import slots
+const R_AARCH64_ABS64: u32 = 257;
+const R_AARCH64_ABS32: u32 = 258;
+const R_AARCH64_PREL32: u32 = 261;
+const R_AARCH64_ADR_PREL_PG_HI21: u32 = 275;
+const R_AARCH64_ADD_ABS_LO12_NC: u32 = 277;
+const R_AARCH64_LDST8_ABS_LO12_NC: u32 = 278;
+const R_AARCH64_JUMP26: u32 = 282;
+const R_AARCH64_CALL26: u32 = 283;
+const R_AARCH64_LDST16_ABS_LO12_NC: u32 = 284;
+const R_AARCH64_LDST32_ABS_LO12_NC: u32 = 285;
+const R_AARCH64_LDST64_ABS_LO12_NC: u32 = 286;
+const R_AARCH64_LDST128_ABS_LO12_NC: u32 = 299;
 const R_AARCH64_GLOB_DAT: u32 = 1025;
 const R_AARCH64_JUMP_SLOT: u32 = 1026;
 const R_386_GLOB_DAT: u32 = 6;
@@ -486,6 +499,17 @@ impl ElfLoader {
             } else {
                 None
             };
+            let patches_aarch64 = if is_relocatable && header.machine == EM_AARCH64 {
+                Some(aarch64_relocation_patches_64(
+                    bytes,
+                    &shdrs,
+                    &section_addresses,
+                    endian,
+                    &external_slots,
+                )?)
+            } else {
+                None
+            };
             let patches_x86 = if is_relocatable && header.machine == EM_X86_64 {
                 Some(x86_64_relocation_patches_64(
                     bytes,
@@ -503,6 +527,10 @@ impl ElfLoader {
             }
             if let Some(patches) = patches_loong {
                 apply_u32_relocation_patches(&mut data, patches, endian);
+            }
+            if let Some((patches_64, patches_32)) = patches_aarch64 {
+                apply_u64_relocation_patches(&mut data, patches_64, endian);
+                apply_u32_relocation_patches(&mut data, patches_32, endian);
             }
             if let Some((patches_64, patches_32)) = patches_x86 {
                 apply_u64_relocation_patches(&mut data, patches_64, endian);
@@ -1608,7 +1636,7 @@ fn decode_plt_stub_got_slot(stub_addr: u64, stub_bytes: &[u8], rip_relative: boo
 /// `close`, `pause` all called through `.plt.sec` stubs, none resolved to a
 /// name; every one of the 106 dynamic imports fell back to `sub_<addr>`.
 ///
-/// Decoded for x86, x86-64, AArch64, ARM and RISC-V (`plt.rs`); other machines'
+/// Decoded for x86, x86-64, AArch64, ARM, RISC-V and LoongArch (`plt.rs`); other machines'
 /// PLT encodings are not decoded and keep their unnamed stubs.
 fn resolve_elf_plt_stub_imports(
     full_data: &[u8],

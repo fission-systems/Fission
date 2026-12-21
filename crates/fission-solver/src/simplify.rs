@@ -904,6 +904,9 @@ pub(crate) fn rewrite_dag_op(dag: &ExprDag, op: &DagOp) -> Option<Rewrite> {
 }
 
 #[cfg(test)]
+mod conformance;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ast::SymExpr;

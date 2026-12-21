@@ -38,6 +38,7 @@ jobs:
       lane: ${{ steps.filter.outputs.lane }}
       run_doc_checks: ${{ steps.filter.outputs.run_doc_checks }}
       run_replay_checks: ${{ steps.filter.outputs.run_replay_checks }}
+      run_sleigh_series: ${{ steps.filter.outputs.run_sleigh_series }}
       run_security: ${{ steps.filter.outputs.run_security }}
       run_lint: ${{ steps.filter.outputs.run_lint }}
       run_advisories: ${{ steps.filter.outputs.run_advisories }}
@@ -79,6 +80,16 @@ jobs:
           python3 scripts/check/repo_layout.py --self-test
           python3 scripts/check/repo_layout.py
 
+      # Always runs, docs-only changes included: the drift it catches is a
+      # crate, ADR or README section that code or docs added without the other.
+      - name: Documentation drift (crate map, ADR index, README editions)
+        run: python3 scripts/check/doc_drift.py
+
+      # Also always on: a workflow without `concurrency`, or a manifest dependabot
+      # does not watch, is added by a change that touches neither the code nor the docs.
+      - name: CI hygiene (workflow concurrency, dependabot coverage)
+        run: python3 scripts/check/ci_hygiene.py
+
       - name: Classify changed paths
         id: filter
         shell: bash
@@ -109,7 +120,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Reject new documentation warnings
@@ -171,6 +182,35 @@ jobs:
           name: defect-evidence-replay-witness
           path: replay-witness.json
           if-no-files-found: ignore
+
+  # The spec edits live as an ordered patch series (scripts/sleigh/patches.toml); applied to
+  # the pristine upstream snapshot in git history it must give back the checked-in specs.
+  sleigh-series:
+    name: SLEIGH patch series replay
+    needs: [changes]
+    if: needs.changes.outputs.run_sleigh_series == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      # Main only; pull requests and merge candidates restore main's entry.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Replay the series on the pristine specs
+        run: |
+          set -euo pipefail
+          cargo build --locked --profile quick-release -p fission-slacomp
+          python3 scripts/sleigh/patch_series.py replay
 
   # Step 1: Security & Lint
   security-check:
@@ -760,6 +800,7 @@ jobs:
         changes,
         doc-checks,
         replay-checks,
+        sleigh-series,
         security-check,
         lint-format,
         lint-windows,
@@ -828,6 +869,7 @@ jobs:
           FAILED=0
           require_if "${{ needs.changes.outputs.run_doc_checks }}" "Documentation examples and schemas" "${{ needs.doc-checks.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_replay_checks }}" "Native fixture replay and Python port" "${{ needs.replay-checks.result }}" || FAILED=1
+          require_if "${{ needs.changes.outputs.run_sleigh_series }}" "SLEIGH patch series replay" "${{ needs.sleigh-series.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_security }}" "Security" "${{ needs.security-check.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_lint }}" "Lint/format" "${{ needs.lint-format.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_lint }}" "Lint (Windows)" "${{ needs.lint-windows.result }}" || FAILED=1

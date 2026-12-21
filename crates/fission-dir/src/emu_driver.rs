@@ -1345,6 +1345,7 @@ impl EmulatorHarness {
     }
 
     fn run_typed_machine(&mut self, address: u64) -> Result<RunOutcome> {
+        let address = self.emu.normalize_low_bit_code_entry(address);
         // The typed harness constructs an ordinary ABI caller. Seed saved
         // SIMD slices so a callee clearing a previously zero register cannot
         // accidentally pass the preservation check.
@@ -1955,6 +1956,25 @@ impl EmulatorHarness {
             }
             let is_call = flow.calls.contains_key(&pc);
             if is_call || flow.tail_jumps.contains(&pc) {
+                // A conditional jump out of the function is a tail call only
+                // on the runs where it is taken. Execute it and see where it
+                // went: untaken, execution goes on in this function.
+                if let Some(&target) = flow.conditional_exits.get(&pc) {
+                    let outcome = match self.emu.step_instruction() {
+                        Ok(outcome) => outcome,
+                        Err(err) => {
+                            self.release_run();
+                            return Err(err);
+                        }
+                    };
+                    if self.emu.pc != target {
+                        match outcome {
+                            RunOutcome::Stepped => {}
+                            other => break StubbedEnd::Other(self.finish_outcome(other)?),
+                        }
+                        continue;
+                    }
+                }
                 if calls.len() >= MAX_STUBBED_CALLS {
                     break StubbedEnd::Other(CallOutcome::HitBudget);
                 }
@@ -2332,6 +2352,7 @@ impl EmulatorHarness {
     /// Set up a call of `address` with `args` on the current state, stopped
     /// at its first instruction.
     fn setup_call(&mut self, address: u64, args: &[u64]) -> Result<()> {
+        let address = self.emu.normalize_low_bit_code_entry(address);
         self.last_call_args = args.to_vec();
         // Set up the call like a real `call`/`bl`: write the sentinel
         // return address to the link register (ARM/MIPS/PPC) or push it on

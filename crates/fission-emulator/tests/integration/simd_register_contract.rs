@@ -1725,3 +1725,99 @@ fn x87_fxsave_fxrstor_32bit_eight_xmm_registers() {
     assert_eq!(&image[272..288], &[0x57; 16]);
     assert_eq!(&image[288..], &[0xa5; 224]);
 }
+
+#[test]
+fn x87_mmx_move_uses_physical_slots_and_emms_clears_tags() {
+    // FLD1; FLDZ; MOVQ MM2,[RAX]; FXSAVE64 [RBX]; EMMS.
+    let code = [
+        0xd9, 0xe8, 0xd9, 0xee, 0x0f, 0x6f, 0x10, 0x48, 0x0f, 0xae, 0x03, 0x0f, 0x77,
+    ];
+    let mut emu = x64_machine(&code, 5);
+    let ram = emu.state.ram_space();
+    emu.write_register_u64("RAX", DATA).unwrap();
+    emu.write_register_u64("RBX", DATA + 16).unwrap();
+    emu.state
+        .write_space(ram, DATA, &0x1122334455667788u64.to_le_bytes())
+        .unwrap();
+    emu.run().unwrap();
+    let image = emu.state.read_space(ram, DATA + 16, 512).unwrap();
+    assert_eq!(&image[2..5], &[0, 0, 0xff]);
+    assert_eq!(
+        &image[64..74],
+        &[0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0xff, 0xff]
+    );
+    assert_eq!(&image[144..154], &[0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f]);
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0xffff);
+    assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap() & 0x3800, 0);
+    assert_eq!(read_reg(&mut emu, "ST2", 10), image[64..74]);
+}
+
+#[test]
+fn x87_mmx_source_only_and_packed_integer_write_have_physical_aliases() {
+    // FLD1; FLDZ; MOVQ [RAX],MM7 (source-only); PXOR MM7,MM7.
+    let mut emu = x64_machine(
+        &[0xd9, 0xe8, 0xd9, 0xee, 0x0f, 0x7f, 0x38, 0x0f, 0xef, 0xff],
+        4,
+    );
+    emu.write_register_u64("RAX", DATA).unwrap();
+    emu.run().unwrap();
+    let ram = emu.state.ram_space();
+    assert_eq!(
+        emu.state.read_space(ram, DATA, 8).unwrap(),
+        0x8000000000000000u64.to_le_bytes()
+    );
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0);
+    assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap() & 0x3800, 0);
+    assert_eq!(
+        read_reg(&mut emu, "ST7", 10),
+        [0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff]
+    );
+
+    // EMMS resets TOP even if no MMX data instruction ran.
+    let mut emu = x64_machine(&[0xd9, 0xe8, 0x0f, 0x77], 2);
+    emu.run().unwrap();
+    assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap() & 0x3800, 0);
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0xffff);
+    assert_eq!(
+        read_reg(&mut emu, "ST7", 10),
+        [0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f]
+    );
+}
+
+#[test]
+fn x87_strict_machine_snapshot_checks_upper_lanes_masks_and_raw_stack_state() {
+    let mut left = x64_machine(&[0xd9, 0xe8], 1);
+    let mut right = x64_machine(&[0xd9, 0xe8], 1);
+    left.run().unwrap();
+    right.run().unwrap();
+    let before = left.snapshot_x86_fp_machine().unwrap();
+    assert!(
+        before
+            .differences(&right.snapshot_x86_fp_machine().unwrap())
+            .unwrap()
+            .is_empty()
+    );
+    write_reg(&mut right, "ST7", &[0x5a; 10]);
+    let mut zmm = [0; 64];
+    zmm[63] = 0x19;
+    write_reg(&mut right, "ZMM31", &zmm);
+    right.write_register_u64("K7", 1 << 63).unwrap();
+    right.write_register_u64("MXCSR", 0x1f81).unwrap();
+    right.write_register_u64("C1", 1).unwrap();
+    let changes = before
+        .differences(&right.snapshot_x86_fp_machine().unwrap())
+        .unwrap();
+    assert_eq!(
+        changes.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["MXCSR", "C1", "ST7", "ZMM31", "K7"]
+    );
+    assert_eq!(changes[3].after[63], 0x19);
+    assert_eq!(changes[4].after[7], 0x80);
+    // Refuse cross-mode comparisons instead of treating absent registers as zeros.
+    let mut x86 = x86_machine("linux_x86_32_abi.elf", &[0xd9, 0xe8], 1);
+    assert!(
+        before
+            .differences(&x86.snapshot_x86_fp_machine().unwrap())
+            .is_err()
+    );
+}
