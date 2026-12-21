@@ -12,6 +12,11 @@ pub enum UnsupportedReason {
     /// The body (or a sub-expression) uses a construct this tier's evaluator
     /// doesn't model yet -- see each tier's own scope doc comment.
     Construct(&'static str),
+    /// A body construct this tier's lowering refused, with the lowering's own
+    /// words for which one (an operator, a statement kind, a call). Unlike
+    /// [`UnsupportedReason::Construct`] the text is per function, so a batch
+    /// counting reasons sees which constructs stop the tier most.
+    Lowering(String),
     /// A parameter or return value has a type this tier doesn't model
     /// (e.g. `Ptr`/`Aggregate`/`Float` -- see the crate's scope notes).
     UnsupportedType(&'static str),
@@ -33,6 +38,7 @@ impl fmt::Display for UnsupportedReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             UnsupportedReason::Construct(what) => write!(f, "unsupported construct: {what}"),
+            UnsupportedReason::Lowering(what) => write!(f, "unsupported construct: {what}"),
             UnsupportedReason::UnsupportedType(what) => write!(f, "unsupported type: {what}"),
             UnsupportedReason::ContainsLoop => write!(f, "contains a loop (symbolic tier)"),
             UnsupportedReason::EmulatorSetup(msg) => write!(f, "emulator setup failed: {msg}"),

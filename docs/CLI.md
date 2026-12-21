@@ -1066,7 +1066,17 @@ only, and one JSON evidence file with no coordination between concurrent
 fission_cli verify ./a.out --addr 0x1139 --tier ground-truth --json
 fission_cli verify ./a.out --all --tier ground-truth > verify.jsonl
 fission_cli verify ./a.out --addresses-file addrs.txt --tier ground-truth > verify.jsonl
+fission_cli verify ./a.out --all --jobs 8 > verify.jsonl
 ```
+
+A batch verifies several functions at once: `--jobs N` workers, by default
+the available cores up to 4 (`--jobs 1` verifies one at a time). Each worker
+decompiles and verifies whole functions with an emulator of its own, and the
+rows print in function order, so the output and the stderr summary are the
+same for any `--jobs`; only the wall time changes. A function that runs
+every sample into the step budget still takes as long as before, since one
+function is not split across workers. `--mutate` and `--cross-check-oracle`
+run on one thread.
 
 The ground-truth tier interprets the tree the pseudocode was printed from and
 calls the same function in the emulator, with the same arguments, the same

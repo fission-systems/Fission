@@ -41,6 +41,7 @@ mod script;
 mod search;
 mod similar;
 mod strings;
+mod verify_batch;
 mod xrefs;
 
 use binary_info::{
@@ -357,25 +358,13 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
     let binary = binary.without_scan_inferred_functions();
     let facts = rust_decomp::shared_fact_store(&binary, batch || functions.len() > 1, false);
 
-    let mut harness = verify_harness(&args, || {
-        load::load_execution_image(&args.binary, &args.load)
-    });
-
     let mut totals = VerifyTotals::default();
-    for func in &functions {
-        let out = verify_function_value(
-            &args,
-            &binary,
-            &facts,
-            func,
-            batch,
-            &mut harness,
-            &mut totals,
-        )?;
-        if batch || args.json {
-            println!("{}", serde_json::Value::Object(out));
-        }
-    }
+    let ctx = verify_batch::Context {
+        args: &args,
+        binary: &binary,
+        facts: &facts,
+    };
+    verify_batch::run(ctx, &functions, batch, &mut totals)?;
     let VerifyTotals {
         counts,
         reasons,
@@ -433,6 +422,19 @@ pub(super) struct VerifyTotals {
     reasons: std::collections::BTreeMap<(String, String), usize>,
     kill: fission_dir::mutate::KillMatrix,
     oracle: OracleCrossTotals,
+}
+
+impl VerifyTotals {
+    /// Add another worker's counts. `kill` and `oracle` are only filled by
+    /// `--mutate` and `--cross-check-oracle`, which run on one thread.
+    fn merge(&mut self, other: VerifyTotals) {
+        for (key, n) in other.counts {
+            *self.counts.entry(key).or_default() += n;
+        }
+        for (key, n) in other.reasons {
+            *self.reasons.entry(key).or_default() += n;
+        }
+    }
 }
 
 /// Verify one function and build the object `verify --json` prints for it.
