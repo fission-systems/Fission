@@ -56,8 +56,13 @@ def pr_number(run):
     return number if numbers in ([], [number]) else None
 
 
+def same_repo(name, repo):
+    """GitHub repository names are case-insensitive; the API returns the canonical case."""
+    return isinstance(name, str) and name.lower() == repo.lower()
+
+
 def run_reason(run, repo):
-    if run.get("repository") != repo or run.get("head_repository") != repo:
+    if not same_repo(run.get("repository"), repo) or not same_repo(run.get("head_repository"), repo):
         return "repository_unverified"
     if run.get("path") != WORKFLOW or type(run.get("workflow_id")) is not int:
         return "workflow_unverified"
@@ -238,7 +243,7 @@ def collect(gh, days):
             run["pull_requests"] = [p.get("number") for p in source.get("pull_requests") or []]
             run.update(head_tree=None, jobs=None)
             if (run["status"] == "completed" and run["run_attempt"] == 1
-                    and run["repository"] == gh.repo and run["head_repository"] == gh.repo
+                    and same_repo(run["repository"], gh.repo) and same_repo(run["head_repository"], gh.repo)
                     and oid(run["head_sha"]) and pr_number(run) is not None):
                 try:
                     commit = gh.rest(f"repos/{gh.repo}/git/commits/{run['head_sha']}")

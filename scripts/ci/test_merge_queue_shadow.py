@@ -127,6 +127,10 @@ class MergeQueueShadowTests(unittest.TestCase):
                 self.assertEqual(self.report()["excluded_merge_runs"], {reason: 1})
                 self.group[key] = original
 
+    def test_repository_name_case_does_not_exclude_runs(self):
+        self.raw["repo"] = REPO.upper()
+        self.decision("proxy_match_pass")
+
     def test_prior_job_failure_or_missing_job_is_not_a_match(self):
         self.pr["jobs"][1]["conclusion"] = "failure"
         self.decision("prior_job_not_successful")
