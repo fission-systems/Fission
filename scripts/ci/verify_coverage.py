@@ -89,34 +89,58 @@ def sample_binaries(entries: list[dict], root: Path, budget: int) -> list[Sample
     return binaries
 
 
-def run_binary(cli: Path, sample: SampleBinary, root: Path, out: Path, *, tier: str, runs: int | None,
-               seed: int | None, timeout: int, resource_root: Path | None) -> dict:
+@dataclass(frozen=True)
+class RunConfig:
+    """Where `run_binary` finds the CLI and the corpus, where it writes, and
+    how it calls `verify`."""
+
+    cli: Path
+    root: Path  # corpus cache; binaries under <root>/m1/
+    out: Path
+    tier: str  # a TIER_ARGS key
+    runs: int | None  # None: the CLI's default
+    seed: int | None  # None: the CLI's default
+    timeout: int  # seconds per binary
+    resource_root: Path | None  # None: the CLI's own lookup
+
+    @classmethod
+    def from_args(cls, args: argparse.Namespace) -> RunConfig:
+        return cls(args.cli, args.root, args.out, args.tier, args.runs, args.seed, args.timeout, args.resource_root)
+
+    def command(self, sample: SampleBinary, addresses: Path) -> list[str]:
+        """The `verify` command line for the functions listed in `addresses`."""
+        command = [str(self.cli)] + (["--resource-root", str(self.resource_root)] if self.resource_root else [])
+        command += ["verify", str(self.root / "m1" / sample.path), "--addresses-file", str(addresses),
+                    "--tier", self.tier, "--json"]
+        if self.runs is not None:
+            command += ["--runs", str(self.runs)]
+        if self.seed is not None:
+            command += ["--seed", str(self.seed)]
+        return command
+
+
+def run_binary(sample: SampleBinary, config: RunConfig) -> dict:
     """Run `verify` on the sample functions of one binary and write its result
     in `verify_gate.py`'s layout: `<slug>.verify.jsonl`, `<slug>.stderr` and
     `<slug>.meta.json`. A timeout is recorded, not raised: the functions of a
     binary that timed out still count, as `absent`."""
+    out = config.out
     addresses = out / f"{sample.slug}.addresses.txt"
     requested = [f"0x{address:x}" for address in sample.addresses]
     addresses.write_text("".join(f"{a}\n" for a in requested))
-    command = [str(cli)] + (["--resource-root", str(resource_root)] if resource_root else [])
-    command += ["verify", str(root / "m1" / sample.path), "--addresses-file", str(addresses),
-                "--tier", tier, "--json"]
-    if runs is not None:
-        command += ["--runs", str(runs)]
-    if seed is not None:
-        command += ["--seed", str(seed)]
     exit_code, timed_out = None, False
     start = time.monotonic()
     with (out / f"{sample.slug}.verify.jsonl").open("wb") as stdout, \
             (out / f"{sample.slug}.stderr").open("wb") as stderr:
         try:
-            exit_code = subprocess.run(command, stdout=stdout, stderr=stderr, timeout=timeout, check=False,
+            exit_code = subprocess.run(config.command(sample, addresses), stdout=stdout, stderr=stderr,
+                                       timeout=config.timeout, check=False,
                                        env=corpus.telemetry_free_env()).returncode
         except subprocess.TimeoutExpired:
             timed_out = True
     meta = {"binary": sample.path, "arch": sample.arch, "compiler": sample.compiler, "config": sample.config,
-            "tier": tier, "runs": runs, "seed": seed, "requested": requested, "exit_code": exit_code,
-            "timed_out": timed_out, "seconds": round(time.monotonic() - start, 2)}
+            "tier": config.tier, "runs": config.runs, "seed": config.seed, "requested": requested,
+            "exit_code": exit_code, "timed_out": timed_out, "seconds": round(time.monotonic() - start, 2)}
     (out / f"{sample.slug}.meta.json").write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n")
     return meta
 
@@ -127,6 +151,11 @@ class TierResult:
     reason: str
     checked: int | None  # ground-truth runs checked; None for the other tiers
     planned: int | None  # ground-truth runs planned; None for the other tiers
+
+    @property
+    def all_runs_checked(self) -> bool:
+        """Runs were planned and every one was checked."""
+        return bool(self.planned) and self.checked == self.planned
 
 
 @dataclass(frozen=True)
@@ -141,32 +170,23 @@ class Row:
     tiers: dict[str, TierResult]
 
 
+# A quoted name (to the closing quote, or the end), a number (a digit and the
+# hex digits or `x` after it), or any other single character.
+REASON_TOKEN = re.compile(r"(?P<quoted>'[^']*'?)|(?P<number>[0-9][0-9a-fA-Fx]*)|.", re.S)
+REASON_PIECES = {"quoted": "'_'", "number": "N"}
+
+
 def reason_key(reason: str) -> str:
     """`verify_reason_key` of crates/fission-cli/src/cli/oneshot/mod.rs: a
     single-quoted name becomes `'_'` and a number becomes `N`, so reasons that
     differ per function count together. The key stops growing at 160
     characters."""
-    key = []
-    length = 0
-    i = 0
-    while i < len(reason):
-        if length >= 160:
+    key = ""
+    for token in REASON_TOKEN.finditer(reason):
+        if len(key) >= 160:
             break
-        c = reason[i]
-        i += 1
-        if c == "'":
-            end = reason.find("'", i)
-            i = len(reason) if end < 0 else end + 1
-            piece = "'_'"
-        elif "0" <= c <= "9":
-            while i < len(reason) and (reason[i] in "0123456789abcdefABCDEF" or reason[i] == "x"):
-                i += 1
-            piece = "N"
-        else:
-            piece = c
-        key.append(piece)
-        length += len(piece)
-    return "".join(key)
+        key += REASON_PIECES.get(token.lastgroup, token.group())
+    return key
 
 
 def selected_tiers(tier_arg: str) -> tuple[str, ...]:
@@ -184,6 +204,129 @@ def _tier_result(tier: str, result: dict) -> TierResult:
     return TierResult(result["category"], str(result.get("reason") or ""), checked, planned)
 
 
+ABSENT = TierResult("absent", "", None, None)
+
+
+def read_run(out: Path) -> dict:
+    """`out/run.json`, or `{}` when the run wrote none."""
+    run_path = out / "run.json"
+    return json.loads(run_path.read_text()) if run_path.exists() else {}
+
+
+def _listed_results(out: Path, expected: dict | None,
+                    problems: dict[str, list[str]]) -> dict[str, tuple[dict, Path | None]]:
+    """The `*.meta.json` results in `out` that count, with their JSONL path,
+    by binary: one per binary, and only binaries in `expected` when the run
+    listed them."""
+    results: dict[str, tuple[dict, Path | None]] = {}
+    for meta_path in sorted(out.glob("*.meta.json")):
+        meta = json.loads(meta_path.read_text())
+        binary = meta["binary"]
+        if expected is not None and binary not in expected:
+            problems[binary].append("result is not part of this run (not in run.json)")
+        elif binary in results:
+            problems[binary].append(f"duplicate result {meta_path.name}")
+        else:
+            results[binary] = (meta, meta_path.with_name(meta_path.name[: -len(".meta.json")] + ".verify.jsonl"))
+    return results
+
+
+def _add_missing_results(results: dict[str, tuple[dict, Path | None]], run: dict,
+                         problems: dict[str, list[str]]) -> None:
+    """A stand-in result, with no records, for each binary the run listed but
+    never wrote a result for."""
+    for binary, info in sorted((run.get("binaries") or {}).items()):
+        if binary not in results:
+            problems[binary].append("no result: the run ended before this binary finished")
+            results[binary] = ({"binary": binary, **info, "tier": run.get("tier", "all"), "missing": True}, None)
+
+
+def _exit_problem(meta: dict) -> str | None:
+    if meta.get("missing"):
+        return None
+    if meta.get("timed_out"):
+        return "fission_cli verify timed out"
+    if meta.get("exit_code") != 0:
+        return f"fission_cli verify exited {meta.get('exit_code')}"
+    return None
+
+
+def _address_key(arch: str, address: int) -> int:
+    """The address a record and its request share: verify may print a Thumb
+    entry without the mode bit it was asked with."""
+    return address & ~1 if arch == "armv7" else address
+
+
+def _parse_record(line: str) -> tuple[dict, str]:
+    """A verify JSONL line as (record, hex address). Raises ValueError,
+    worded as a problem, when the line is not a record."""
+    try:
+        record = json.loads(line)
+    except ValueError:
+        raise ValueError("a verify line is not JSON") from None
+    address = record.get("address") if isinstance(record, dict) else None
+    if not isinstance(address, str) or not re.fullmatch(r"0x[0-9a-f]{1,16}", address):
+        raise ValueError(f"a record has no hex address: {address!r}")
+    return record, address
+
+
+def _jsonl_lines(jsonl: Path | None) -> list[str]:
+    if jsonl is None or not jsonl.exists():
+        return []
+    return [line for line in jsonl.read_text().splitlines() if line.strip()]
+
+
+def _read_records(jsonl: Path | None, arch: str, wanted: set[int], problems: list[str]) -> dict[int, dict]:
+    """The records of the requested functions, by address key."""
+    records: dict[int, dict] = {}
+    for line in _jsonl_lines(jsonl):
+        try:
+            record, address = _parse_record(line)
+        except ValueError as err:
+            problems.append(str(err))
+            continue
+        key = _address_key(arch, int(address, 16))
+        if key not in wanted:
+            problems.append(f"record for unrequested address {address}")
+        elif key in records:
+            problems.append(f"duplicate record at {address}")
+        else:
+            records[key] = record
+    return records
+
+
+def _tier_results(record: dict | None, tiers: tuple[str, ...], address: int,
+                  problems: list[str]) -> dict[str, TierResult]:
+    """What each selected tier said about one requested function."""
+    if record is None:
+        return dict.fromkeys(tiers, ABSENT)
+    if isinstance(record.get("decompile"), dict):
+        return dict.fromkeys(tiers, TierResult("error", str(record["decompile"].get("reason") or ""), None, None))
+    results: dict[str, TierResult] = {}
+    for tier in tiers:
+        result = record.get(tier)
+        if isinstance(result, dict) and result.get("category") in CATEGORIES:
+            results[tier] = _tier_result(tier, result)
+        else:
+            problems.append(f"no valid {tier} result at 0x{address:x}")
+            results[tier] = ABSENT
+    return results
+
+
+def _binary_rows(meta: dict, jsonl: Path | None, problems: list[str]) -> list[Row]:
+    """One Row per function one binary's result requested."""
+    arch = meta["arch"]
+    tiers = selected_tiers(meta.get("tier", "all"))
+    exit_problem = _exit_problem(meta)
+    if exit_problem:
+        problems.append(exit_problem)
+    requested = [int(a, 16) for a in meta["requested"]]
+    records = _read_records(jsonl, arch, {_address_key(arch, a) for a in requested}, problems)
+    return [Row(meta["binary"], address, arch, meta["compiler"], meta["config"],
+                _tier_results(records.get(_address_key(arch, address)), tiers, address, problems))
+            for address in requested]
+
+
 def load_rows(out: Path) -> tuple[list[Row], dict[str, list[str]]]:
     """One Row per requested address of every binary in `out`, and the
     problems found, by binary.
@@ -197,74 +340,16 @@ def load_rows(out: Path) -> tuple[list[Row], dict[str, list[str]]]:
     counts: a listed binary with no result (the run was killed or raised
     before writing it) is `absent`, and a result for a binary the run did
     not list is left out."""
-    rows: list[Row] = []
     problems: dict[str, list[str]] = collections.defaultdict(list)
-    run_path = out / "run.json"
-    run = json.loads(run_path.read_text()) if run_path.exists() else {}
-    expected = run.get("binaries")
-    metas: dict[str, tuple[dict, Path | None]] = {}
-    for meta_path in sorted(out.glob("*.meta.json")):
-        meta = json.loads(meta_path.read_text())
-        binary = meta["binary"]
-        if expected is not None and binary not in expected:
-            problems[binary].append("result is not part of this run (not in run.json)")
-        elif binary in metas:
-            problems[binary].append(f"duplicate result {meta_path.name}")
-        else:
-            metas[binary] = (meta, meta_path.with_name(meta_path.name[: -len(".meta.json")] + ".verify.jsonl"))
-    for binary, info in sorted((expected or {}).items()):
-        if binary not in metas:
-            problems[binary].append("no result: the run ended before this binary finished")
-            metas[binary] = ({"binary": binary, **info, "tier": run.get("tier", "all"), "missing": True}, None)
-    for binary, (meta, jsonl) in sorted(metas.items()):
-        arch = meta["arch"]
-        tiers = selected_tiers(meta.get("tier", "all"))
-        if meta.get("missing"):
-            pass
-        elif meta.get("timed_out"):
-            problems[binary].append("fission_cli verify timed out")
-        elif meta.get("exit_code") != 0:
-            problems[binary].append(f"fission_cli verify exited {meta.get('exit_code')}")
-
-        # verify may print a Thumb entry without the mode bit it was asked with.
-        def key(address: int) -> int:
-            return address & ~1 if arch == "armv7" else address
-
-        requested = [int(a, 16) for a in meta["requested"]]
-        wanted = {key(a) for a in requested}
-        records: dict[int, dict] = {}
-        lines = jsonl.read_text().splitlines() if jsonl is not None and jsonl.exists() else []
-        for line in filter(str.strip, lines):
-            try:
-                record = json.loads(line)
-            except ValueError:
-                problems[binary].append("a verify line is not JSON")
-                continue
-            address = record.get("address") if isinstance(record, dict) else None
-            if not isinstance(address, str) or not re.fullmatch(r"0x[0-9a-f]{1,16}", address):
-                problems[binary].append(f"a record has no hex address: {address!r}")
-                continue
-            k = key(int(address, 16))
-            if k not in wanted:
-                problems[binary].append(f"record for unrequested address {address}")
-            elif k in records:
-                problems[binary].append(f"duplicate record at {address}")
-            else:
-                records[k] = record
-        for address in requested:
-            record = records.get(key(address))
-            results: dict[str, TierResult] = {}
-            for tier in tiers:
-                if record is None:
-                    results[tier] = TierResult("absent", "", None, None)
-                elif isinstance(record.get("decompile"), dict):
-                    results[tier] = TierResult("error", str(record["decompile"].get("reason") or ""), None, None)
-                elif isinstance(record.get(tier), dict) and record[tier].get("category") in CATEGORIES:
-                    results[tier] = _tier_result(tier, record[tier])
-                else:
-                    problems[binary].append(f"no valid {tier} result at 0x{address:x}")
-                    results[tier] = TierResult("absent", "", None, None)
-            rows.append(Row(binary, address, arch, meta["compiler"], meta["config"], results))
+    run = read_run(out)
+    results = _listed_results(out, run.get("binaries"), problems)
+    _add_missing_results(results, run, problems)
+    rows: list[Row] = []
+    for binary, (meta, jsonl) in sorted(results.items()):
+        found: list[str] = []
+        rows += _binary_rows(meta, jsonl, found)
+        if found:
+            problems[binary] += found
     rows.sort(key=lambda r: (r.binary, r.address))
     return rows, dict(problems)
 
@@ -284,8 +369,7 @@ def strongest(row: Row) -> str:
         return "diverged"
     ground_truth = row.tiers.get("ground_truth")
     if ground_truth is not None and ground_truth.category == "equivalent":
-        full = bool(ground_truth.planned) and ground_truth.checked == ground_truth.planned
-        return "sampled" if full else "sampled_thin"
+        return "sampled" if ground_truth.all_runs_checked else "sampled_thin"
     if category.get("symbolic") == "equivalent":
         return "prehir_hir_proved"
     if category.get("concrete") == "equivalent":
@@ -303,25 +387,35 @@ def _decided(rows: list[Row], tiers: list[str]) -> dict[str, int]:
                       for row in rows if tier in row.tiers) for tier in tiers}
 
 
-def summarize(rows: list[Row], problems: dict[str, list[str]], run: dict) -> dict:
-    """Coverage numbers for `rows`. The result does not depend on row order."""
-    rows = sorted(rows, key=lambda r: (r.binary, r.address))
-    tiers = [tier for tier in TIERS if any(tier in row.tiers for row in rows)]
-    tier_counts = {}
-    reasons = {}
-    for tier in tiers:
-        results = [row.tiers[tier] for row in rows if tier in row.tiers]
-        counts = collections.Counter(result.category for result in results)
-        tier_counts[tier] = {category: counts[category] for category in REPORT_CATEGORIES}
-        tier_counts[tier]["decided"] = counts["equivalent"] + counts["diverged"]
-        keys = collections.Counter(reason_key(result.reason) if result.reason else f"({result.category})"
-                                   for result in results if result.category != "equivalent")
-        reasons[tier] = [[k, n] for k, n in sorted(keys.items(), key=lambda kv: (-kv[1], kv[0]))[:TOP_REASONS]]
+def _tier_counts(results: list[TierResult]) -> dict[str, int]:
+    counts = collections.Counter(result.category for result in results)
+    tally = {category: counts[category] for category in REPORT_CATEGORIES}
+    tally["decided"] = counts["equivalent"] + counts["diverged"]
+    return tally
+
+
+def _top_reasons(results: list[TierResult]) -> list[list]:
+    """The most common reasons a tier gave for anything but `equivalent`, as
+    [key, functions], most common first. A result with no reason counts
+    under its category."""
+    keys = collections.Counter(reason_key(result.reason) if result.reason else f"({result.category})"
+                               for result in results if result.category != "equivalent")
+    return [[key, n] for key, n in sorted(keys.items(), key=lambda kv: (-kv[1], kv[0]))[:TOP_REASONS]]
+
+
+def _ground_truth_runs(rows: list[Row]) -> dict:
+    """How many runs backed each ground-truth `equivalent`."""
     ground_truth = [row.tiers["ground_truth"] for row in rows
                     if "ground_truth" in row.tiers and row.tiers["ground_truth"].category == "equivalent"]
-    full = sum(bool(g.planned) and g.checked == g.planned for g in ground_truth)
+    full = sum(g.all_runs_checked for g in ground_truth)
     planned = collections.Counter("unknown" if g.planned is None else str(g.planned) for g in ground_truth)
     checked = [g.checked for g in ground_truth if g.checked is not None]
+    return {"equivalent": len(ground_truth), "full": full, "thin": len(ground_truth) - full,
+            "planned": dict(planned), "checked_min": min(checked) if checked else None}
+
+
+def _splits(rows: list[Row], tiers: list[str]) -> dict:
+    """The strongest verdicts and decided counts by arch, compiler and config."""
     splits = {}
     for dimension in SPLITS:
         groups = collections.defaultdict(list)
@@ -330,15 +424,27 @@ def summarize(rows: list[Row], problems: dict[str, list[str]], run: dict) -> dic
         splits[dimension] = {value: {"rows": len(group), "strongest": _verdicts(group),
                                      "decided": _decided(group, tiers)}
                              for value, group in sorted(groups.items())}
+    return splits
+
+
+def _results_by_tier(rows: list[Row]) -> dict[str, list[TierResult]]:
+    """The results of each tier some row has, in TIERS order."""
+    results = {tier: [row.tiers[tier] for row in rows if tier in row.tiers] for tier in TIERS}
+    return {tier: tier_results for tier, tier_results in results.items() if tier_results}
+
+
+def summarize(rows: list[Row], problems: dict[str, list[str]], run: dict) -> dict:
+    """Coverage numbers for `rows`. The result does not depend on row order."""
+    rows = sorted(rows, key=lambda r: (r.binary, r.address))
+    results = _results_by_tier(rows)
     return {
         "rows": len(rows),
         "binaries": len({row.binary for row in rows}),
-        "tiers": tier_counts,
+        "tiers": {tier: _tier_counts(tier_results) for tier, tier_results in results.items()},
         "strongest": _verdicts(rows),
-        "ground_truth_runs": {"equivalent": len(ground_truth), "full": full, "thin": len(ground_truth) - full,
-                              "planned": dict(planned), "checked_min": min(checked) if checked else None},
-        "splits": splits,
-        "reasons": reasons,
+        "ground_truth_runs": _ground_truth_runs(rows),
+        "splits": _splits(rows, list(results)),
+        "reasons": {tier: _top_reasons(tier_results) for tier, tier_results in results.items()},
         "problems": {binary: list(messages) for binary, messages in sorted(problems.items())},
         "run": run,
     }
@@ -348,43 +454,83 @@ def _share(n: int, total: int) -> str:
     return f"{n} / {total} ({100 * n / total:.1f}%)" if total else f"{n} / 0"
 
 
-def render(summary: dict) -> str:
-    """The summary as Markdown. Every count carries its denominator."""
-    total = summary["rows"]
+def _render_header(summary: dict) -> list[str]:
     run = summary["run"]
-    lines = ["## Verify coverage on the FreshBench sample", "",
-             f"{total} functions in {summary['binaries']} binaries.",
-             *(f"- {name}: `{run[name]}`" for name in ("commit", "cli_sha256", "corpus_revision", "tier",
-                                                         "runs", "seed") if name in run),
-             "", "### Per tier", "",
+    return ["## Verify coverage on the FreshBench sample", "",
+            f"{summary['rows']} functions in {summary['binaries']} binaries.",
+            *(f"- {name}: `{run[name]}`" for name in ("commit", "cli_sha256", "corpus_revision", "tier",
+                                                        "runs", "seed") if name in run)]
+
+
+def _render_tiers(summary: dict) -> list[str]:
+    total = summary["rows"]
+    lines = ["", "### Per tier", "",
              "| tier | decided | " + " | ".join(REPORT_CATEGORIES) + " |",
              "|---|" + "---:|" * (len(REPORT_CATEGORIES) + 1)]
     for tier, counts in summary["tiers"].items():
         cells = [_share(counts["decided"], total)] + [_share(counts[c], total) for c in REPORT_CATEGORIES]
         lines.append(f"| {tier} | " + " | ".join(cells) + " |")
-    lines += ["", "### Strongest verdict per function", "", "| verdict | functions |", "|---|---:|"]
-    lines += [f"| {verdict} | {_share(n, total)} |" for verdict, n in summary["strongest"].items()]
+    return lines
+
+
+def _render_strongest(summary: dict) -> list[str]:
+    total = summary["rows"]
+    return ["", "### Strongest verdict per function", "", "| verdict | functions |", "|---|---:|",
+            *(f"| {verdict} | {_share(n, total)} |" for verdict, n in summary["strongest"].items())]
+
+
+def _planned_order(item: tuple[str, int]) -> tuple[bool, int]:
+    """Numeric planned-run counts in order, then `unknown`."""
+    count = item[0]
+    return (False, int(count)) if count.isdigit() else (True, 0)
+
+
+def _render_ground_truth_runs(summary: dict) -> list[str]:
     runs = summary["ground_truth_runs"]
-    lines += ["", f"Ground-truth `equivalent`: {runs['equivalent']} functions; all planned runs checked on "
-                  f"{_share(runs['full'], runs['equivalent'])}, fewer on {_share(runs['thin'], runs['equivalent'])}."]
+    equivalent = runs["equivalent"]
+    lines = ["", f"Ground-truth `equivalent`: {equivalent} functions; all planned runs checked on "
+                 f"{_share(runs['full'], equivalent)}, fewer on {_share(runs['thin'], equivalent)}."]
     if runs["planned"]:
-        by_count = sorted(runs["planned"].items(), key=lambda kv: (not kv[0].isdigit(), int(kv[0]) if kv[0].isdigit() else 0))
+        by_count = sorted(runs["planned"].items(), key=_planned_order)
         lines.append("Of those, planned runs per function: "
                      + ", ".join(f"{count} on {n}" for count, n in by_count)
                      + f"; fewest runs checked: {runs['checked_min']}.")
+    return lines
+
+
+def _render_splits(summary: dict) -> list[str]:
+    lines = []
     for dimension, groups in summary["splits"].items():
         lines += ["", f"### By {dimension}", "", f"| {dimension} | functions | " + " | ".join(STRONGEST) + " |",
                   "|---|---:|" + "---:|" * len(STRONGEST)]
         for value, group in groups.items():
             cells = [_share(group["strongest"][v], group["rows"]) for v in STRONGEST]
             lines.append(f"| {value} | {group['rows']} | " + " | ".join(cells) + " |")
-    lines += ["", "### Most common non-equivalent reasons"]
+    return lines
+
+
+def _render_reasons(summary: dict) -> list[str]:
+    lines = ["", "### Most common non-equivalent reasons"]
     for tier, reasons in summary["reasons"].items():
         lines += ["", f"{tier}:", "", "| functions | reason |", "|---:|---|"]
         lines += [f"| {n} | {key} |" for key, n in reasons]
-    if summary["problems"]:
-        lines += ["", "### Problems", ""]
-        lines += [f"- `{binary}`: {'; '.join(messages)}" for binary, messages in summary["problems"].items()]
+    return lines
+
+
+def _render_problems(summary: dict) -> list[str]:
+    if not summary["problems"]:
+        return []
+    return ["", "### Problems", "",
+            *(f"- `{binary}`: {'; '.join(messages)}" for binary, messages in summary["problems"].items())]
+
+
+RENDER_SECTIONS = (_render_header, _render_tiers, _render_strongest, _render_ground_truth_runs, _render_splits,
+                   _render_reasons, _render_problems)
+
+
+def render(summary: dict) -> str:
+    """The summary as Markdown. Every count carries its denominator."""
+    lines = [line for section in RENDER_SECTIONS for line in section(summary)]
     lines += ["", "A `diverged` here is untriaged: the oracle has produced false verdicts before."]
     return "\n".join(lines) + "\n"
 
@@ -394,36 +540,47 @@ def _git(*args: str) -> str:
                           text=True).stdout.strip()
 
 
+def _run_record(args: argparse.Namespace, samples: list[SampleBinary]) -> dict:
+    """What `run.json` records: the inputs of the run and, written before any
+    binary runs, what the report counts, so one that never finishes is still
+    counted (as absent)."""
+    return {"cli_sha256": corpus.digest(args.cli), "commit": _git("rev-parse", "HEAD"),
+            "dirty": bool(_git("status", "--porcelain")), "corpus_revision": corpus.REVISION,
+            "freshbench_commit": corpus.FRESHBENCH_COMMIT, "budget": args.budget, "tier": args.tier,
+            "runs": args.runs, "seed": args.seed, "timeout": args.timeout,
+            "units": sorted({"/".join(sample.path.split("/")[1:3]) for sample in samples}),
+            "binaries": {sample.path: {"arch": sample.arch, "compiler": sample.compiler, "config": sample.config,
+                                       "requested": [f"0x{a:x}" for a in sample.addresses]} for sample in samples}}
+
+
+def _run_all(samples: list[SampleBinary], config: RunConfig, jobs: int):
+    """Each binary's meta, as its `verify` finishes."""
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = [pool.submit(run_binary, sample, config) for sample in samples]
+        for future in concurrent.futures.as_completed(futures):
+            yield future.result()
+
+
+def _print_result(meta: dict) -> bool:
+    """Print one binary's result; False when `verify` failed or timed out."""
+    print(f"{meta['seconds']:8.1f} s  {len(meta['requested']):4d} functions  "
+          f"exit {meta['exit_code']}  {meta['binary']}", flush=True)
+    if not meta["timed_out"] and meta["exit_code"] == 0:
+        return True
+    print(f"::warning::verify {'timed out' if meta['timed_out'] else 'failed'} on {meta['binary']}; "
+          "its functions count as absent", flush=True)
+    return False
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     if (args.out / "run.json").exists() or any(args.out.glob("*.meta.json")):
         raise ValueError(f"{args.out} already holds a run; give a new --out")
     samples = sample_binaries(corpus.manifest(args.root), args.root, args.budget)
     args.out.mkdir(parents=True, exist_ok=True)
-    run = {"cli_sha256": corpus.digest(args.cli), "commit": _git("rev-parse", "HEAD"),
-           "dirty": bool(_git("status", "--porcelain")), "corpus_revision": corpus.REVISION,
-           "freshbench_commit": corpus.FRESHBENCH_COMMIT, "budget": args.budget, "tier": args.tier,
-           "runs": args.runs, "seed": args.seed, "timeout": args.timeout,
-           "units": sorted({"/".join(sample.path.split("/")[1:3]) for sample in samples}),
-           # What the report counts, written before any binary runs, so one
-           # that never finishes is still counted (as absent).
-           "binaries": {sample.path: {"arch": sample.arch, "compiler": sample.compiler, "config": sample.config,
-                                      "requested": [f"0x{a:x}" for a in sample.addresses]} for sample in samples}}
     # Not `*.meta.json`: verify_gate.load_results reads those as binaries.
-    (args.out / "run.json").write_text(json.dumps(run, indent=2, sort_keys=True) + "\n")
+    (args.out / "run.json").write_text(json.dumps(_run_record(args, samples), indent=2, sort_keys=True) + "\n")
     print(f"{len(samples)} binaries, {sum(len(s.addresses) for s in samples)} functions", flush=True)
-    failed = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        futures = [pool.submit(run_binary, args.cli, sample, args.root, args.out, tier=args.tier, runs=args.runs,
-                               seed=args.seed, timeout=args.timeout, resource_root=args.resource_root)
-                   for sample in samples]
-        for future in concurrent.futures.as_completed(futures):
-            meta = future.result()
-            print(f"{meta['seconds']:8.1f} s  {len(meta['requested']):4d} functions  "
-                  f"exit {meta['exit_code']}  {meta['binary']}", flush=True)
-            if meta["timed_out"] or meta["exit_code"] != 0:
-                failed += 1
-                print(f"::warning::verify {'timed out' if meta['timed_out'] else 'failed'} on {meta['binary']}; "
-                      "its functions count as absent", flush=True)
+    failed = sum(not _print_result(meta) for meta in _run_all(samples, RunConfig.from_args(args), args.jobs))
     return 1 if failed else 0
 
 
@@ -431,8 +588,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     if not args.out.is_dir():
         raise FileNotFoundError(f"{args.out} is not a result directory")
     rows, problems = load_rows(args.out)
-    run_path = args.out / "run.json"
-    run = json.loads(run_path.read_text()) if run_path.exists() else {}
+    run = read_run(args.out)
     if not run:
         problems = {**problems, "<run>": ["no run.json"]}
     summary = summarize(rows, problems, run)

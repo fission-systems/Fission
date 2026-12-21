@@ -115,9 +115,13 @@ class RunTests(TempDirTest):
     def recorded(self) -> dict:
         return json.loads((self.cli.parent / "argv.json").read_text())
 
+    def run_binary(self, cli: Path | None = None, **options) -> dict:
+        """run_binary on the sample; `options` override the RunConfig's."""
+        options = {"tier": "all", "runs": None, "seed": None, "timeout": 30, "resource_root": None, **options}
+        return vc.run_binary(self.sample, vc.RunConfig(cli or self.cli, self.root, self.out, **options))
+
     def test_writes_the_gate_layout_and_passes_flags(self):
-        meta = vc.run_binary(self.cli, self.sample, self.root, self.out, tier="ground-truth", runs=64, seed=7,
-                             timeout=30, resource_root=None)
+        meta = self.run_binary(tier="ground-truth", runs=64, seed=7)
         self.assertEqual(meta["requested"], ["0x1000", "0x2001"])
         self.assertEqual((meta["exit_code"], meta["timed_out"]), (0, False))
         argv = self.recorded()["argv"]
@@ -130,16 +134,14 @@ class RunTests(TempDirTest):
 
     def test_timeout_is_recorded_not_raised(self):
         sleeping = fake_cli(self.tmp / "slow", "import time\ntime.sleep(5)\n")
-        meta = vc.run_binary(sleeping, self.sample, self.root, self.out, tier="all", runs=None, seed=None,
-                             timeout=1, resource_root=None)
+        meta = self.run_binary(sleeping, timeout=1)
         self.assertEqual((meta["exit_code"], meta["timed_out"]), (None, True))
         written = json.loads((self.out / f"{self.sample.slug}.meta.json").read_text())
         self.assertEqual(written["timed_out"], True)
 
     def test_telemetry_is_off(self):
         with mock.patch.dict(os.environ, {"SENTRY_DSN": "https://x@sentry.invalid/1"}):
-            vc.run_binary(self.cli, self.sample, self.root, self.out, tier="all", runs=None, seed=None,
-                          timeout=30, resource_root=None)
+            self.run_binary()
         self.assertNotIn("SENTRY_DSN", self.recorded()["env"])
 
 
@@ -163,14 +165,18 @@ def full_record(address: str, category: str = "equivalent") -> dict:
     return record
 
 
-def write_result(out: Path, binary: str, requested: list[str], records: list[dict], *, arch: str = "x86_64",
-                 exit_code: int | None = 0, timed_out: bool = False, tier: str = "all") -> None:
+def result_meta(binary: str, requested: list[str], **fields) -> dict:
+    """The `<slug>.meta.json` run_binary writes for one binary; `fields`
+    override its values."""
+    return {"binary": binary, "arch": "x86_64", "compiler": "gcc", "config": "O2", "tier": "all", "runs": None,
+            "seed": None, "requested": requested, "exit_code": 0, "timed_out": False, "seconds": 1.0, **fields}
+
+
+def write_result(out: Path, meta: dict, records: list[dict]) -> None:
     """One binary's result in the layout run_binary writes."""
-    slug = vc.SampleBinary(binary, arch, "gcc", "O2", ()).slug
+    slug = vc.SampleBinary(meta["binary"], meta["arch"], meta["compiler"], meta["config"], ()).slug
     (out / f"{slug}.verify.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
-    (out / f"{slug}.meta.json").write_text(json.dumps({
-        "binary": binary, "arch": arch, "compiler": "gcc", "config": "O2", "tier": tier, "runs": None,
-        "seed": None, "requested": requested, "exit_code": exit_code, "timed_out": timed_out, "seconds": 1.0}))
+    (out / f"{slug}.meta.json").write_text(json.dumps(meta))
 
 
 class ReportTests(TempDirTest):
@@ -194,8 +200,8 @@ class ReportTests(TempDirTest):
         self.assertEqual(vc.strongest(row(concrete="inconclusive")), "refused")
 
     def test_crashed_and_partial_binaries_count_as_absent(self):
-        write_result(self.tmp, "a", ["0x10", "0x20"], [full_record("0x10")])
-        write_result(self.tmp, "b", ["0x30"], [], exit_code=None, timed_out=True)
+        write_result(self.tmp, result_meta("a", ["0x10", "0x20"]), [full_record("0x10")])
+        write_result(self.tmp, result_meta("b", ["0x30"], exit_code=None, timed_out=True), [])
         rows, problems = vc.load_rows(self.tmp)
         self.assertEqual(len(rows), 3)
         absent = [(r.binary, r.address) for r in rows if r.tiers["concrete"].category == "absent"]
@@ -203,20 +209,20 @@ class ReportTests(TempDirTest):
         self.assertIn("b", problems)
 
     def test_thumb_record_matches_its_request(self):
-        write_result(self.tmp, "t", ["0x2001"], [full_record("0x2000")], arch="armv7")
+        write_result(self.tmp, result_meta("t", ["0x2001"], arch="armv7"), [full_record("0x2000")])
         rows, problems = vc.load_rows(self.tmp)
         self.assertEqual(rows[0].tiers["concrete"].category, "equivalent")
         self.assertEqual(dict(problems), {})
 
     def test_decompile_error_marks_every_tier(self):
         record = {"address": "0x10", "name": "", "decompile": {"category": "error", "reason": "x"}}
-        write_result(self.tmp, "a", ["0x10"], [record])
+        write_result(self.tmp, result_meta("a", ["0x10"]), [record])
         rows, _ = vc.load_rows(self.tmp)
         self.assertEqual({t.category for t in rows[0].tiers.values()}, {"error"})
         self.assertEqual(vc.strongest(rows[0]), "refused")
 
     def test_unrequested_record_is_dropped_and_reported(self):
-        write_result(self.tmp, "a", ["0x10"], [full_record("0x10"), full_record("0x99")])
+        write_result(self.tmp, result_meta("a", ["0x10"]), [full_record("0x10"), full_record("0x99")])
         rows, problems = vc.load_rows(self.tmp)
         self.assertEqual([r.address for r in rows], [0x10])
         self.assertTrue(any("0x99" in p for p in problems["a"]))
@@ -241,7 +247,7 @@ class ReportTests(TempDirTest):
             "a": {"arch": "x86_64", "compiler": "gcc", "config": "O2", "requested": ["0x10"]},
             "b": {"arch": "x86_64", "compiler": "gcc", "config": "O2", "requested": ["0x30", "0x40"]}}}
         (self.tmp / "run.json").write_text(json.dumps(run))
-        write_result(self.tmp, "a", ["0x10"], [full_record("0x10")])
+        write_result(self.tmp, result_meta("a", ["0x10"]), [full_record("0x10")])
         rows, problems = vc.load_rows(self.tmp)
         self.assertEqual([(r.binary, r.tiers["concrete"].category) for r in rows],
                          [("a", "equivalent"), ("b", "absent"), ("b", "absent")])
@@ -251,8 +257,8 @@ class ReportTests(TempDirTest):
         run = {"tier": "all", "binaries": {
             "a": {"arch": "x86_64", "compiler": "gcc", "config": "O2", "requested": ["0x10"]}}}
         (self.tmp / "run.json").write_text(json.dumps(run))
-        write_result(self.tmp, "a", ["0x10"], [full_record("0x10")])
-        write_result(self.tmp, "c", ["0x50"], [full_record("0x50")])
+        write_result(self.tmp, result_meta("a", ["0x10"]), [full_record("0x10")])
+        write_result(self.tmp, result_meta("c", ["0x50"]), [full_record("0x50")])
         rows, problems = vc.load_rows(self.tmp)
         self.assertEqual([r.binary for r in rows], ["a"])
         self.assertIn("c", problems)
@@ -264,7 +270,7 @@ class MainTests(TempDirTest):
         self.out = self.tmp / "out"
         self.out.mkdir()
         (self.out / "run.json").write_text(json.dumps({"commit": "c", "tier": "all"}))
-        write_result(self.out, "a", ["0x10", "0x20"], [full_record("0x10"), full_record("0x20")])
+        write_result(self.out, result_meta("a", ["0x10", "0x20"]), [full_record("0x10"), full_record("0x20")])
 
     def test_report_prints_tables(self):
         with mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
