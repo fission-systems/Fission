@@ -6,8 +6,8 @@
 //! sequential path would build. The rows are therefore exactly the sequential
 //! rows; only the wall time changes. A row waits in a buffer until every
 //! earlier function has printed, so a long function holds back the lines after
-//! it but never reorders them. Workers claim at most a few functions per
-//! worker ahead of the next row to print, so the buffer stays bounded.
+//! it but never reorders them. Workers claim at most [`LEAD_PER_WORKER`]
+//! functions each ahead of the next row to print, so the buffer stays bounded.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -99,10 +99,11 @@ fn sequential(
 }
 
 /// Functions a worker may claim ahead of the next row to print, per worker.
-/// A buffered row is a few KB of JSON, so the buffer stays bounded by the
-/// worker count, not by the batch, while a slow function still lets the
-/// others work past it.
-const LEAD_PER_WORKER: usize = 8;
+/// A buffered row is a few KB of JSON, so a full window is a few MB: the
+/// buffer is bounded by the worker count, not by the batch. It is wide enough
+/// that one slow function (a budget-exhausting `memset`) does not stall the
+/// others; 8 per worker measurably did.
+const LEAD_PER_WORKER: usize = 256;
 
 /// Where the batch stands: the next function to claim and how many rows are
 /// already printed.
@@ -289,7 +290,7 @@ mod tests {
 
     #[test]
     fn claims_stop_a_window_ahead_of_the_rows_printed_and_resume_when_one_prints() {
-        let functions = functions(20);
+        let functions = functions(LEAD_PER_WORKER + 4);
         let queue = Queue::new(&functions, 1);
         let window = queue.lead;
         let (claimed, resumed) = std::thread::scope(|scope| {
@@ -320,7 +321,7 @@ mod tests {
 
     #[test]
     fn halting_wakes_a_worker_that_waits_for_the_window() {
-        let functions = functions(20);
+        let functions = functions(LEAD_PER_WORKER + 4);
         let queue = Queue::new(&functions, 1);
         for _ in 0..queue.lead {
             assert!(queue.claim().is_some());
