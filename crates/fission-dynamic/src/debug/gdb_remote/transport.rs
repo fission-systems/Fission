@@ -14,6 +14,10 @@ const MAX_RETRIES: usize = 3;
 const MAX_XFER_CHUNKS: usize = 256;
 const MAX_XFER_BYTES: usize = 1024 * 1024;
 const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// Most bytes held while waiting for one complete frame or ACK. A peer that
+/// keeps sending without ever finishing a packet is cut off here instead of
+/// growing `read_buf` until memory runs out.
+const MAX_BUFFERED_BYTES: usize = 4 * 1024 * 1024;
 
 /// Parsed target endpoint for [`super::GdbRemoteBackend`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,10 +221,20 @@ impl GdbRemoteTransport {
         self.stream
             .set_read_timeout(Some(DEFAULT_READ_TIMEOUT))
             .map_err(|e| fission_core::err!(debug, "failed to set read timeout: {e}"))?;
-        let raw = self
-            .read_packet(DEFAULT_READ_TIMEOUT)?
-            .ok_or_else(|| fission_core::err!(debug, "timed out waiting for RSP reply"))?;
-        Ok(raw)
+        // A command's reply can be preceded by any number of `O<hex>` console
+        // packets (`qRcmd` output, for one). They are queued for
+        // `drain_output`, and the first non-console packet is the reply.
+        let deadline = Instant::now() + DEFAULT_READ_TIMEOUT;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let raw = self
+                .read_packet(remaining)?
+                .ok_or_else(|| fission_core::err!(debug, "timed out waiting for RSP reply"))?;
+            match console_output(&raw) {
+                Some(bytes) => self.pending_output.push(bytes),
+                None => return Ok(raw),
+            }
+        }
     }
 
     /// Wait up to `timeout_ms` for a stop reply (`T`/`S`/`W`/`X`), queueing any `O` output packets.
@@ -232,10 +246,8 @@ impl GdbRemoteTransport {
             let Some(payload) = self.read_packet(remaining)? else {
                 return Ok(None);
             };
-            if let Some(hex) = payload.strip_prefix(b"O") {
-                if let Ok(bytes) = super::protocol::decode_hex(hex) {
-                    self.pending_output.push(bytes);
-                }
+            if let Some(bytes) = console_output(&payload) {
+                self.pending_output.push(bytes);
                 if remaining.is_zero() {
                     return Ok(None);
                 }
@@ -320,7 +332,9 @@ impl GdbRemoteTransport {
                 return Ok(ack == b'+');
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
-            if !self.fill_buf(remaining)? {
+            // Bytes that are not an ACK keep arriving without ending the wait,
+            // so the deadline is checked here as well as by the socket.
+            if remaining.is_zero() || !self.fill_buf(remaining)? {
                 return Err(fission_core::err!(debug, "timed out waiting for RSP ACK"));
             }
         }
@@ -328,6 +342,8 @@ impl GdbRemoteTransport {
 
     fn read_packet(&mut self, timeout: Duration) -> FissionResult<Option<Vec<u8>>> {
         let deadline = Instant::now() + timeout;
+        // A zero timeout still polls the socket once (`fill_buf` waits 1 ms).
+        let mut polled = false;
         for _ in 0..=MAX_RETRIES {
             loop {
                 match parse_packet_frame(&self.read_buf) {
@@ -342,6 +358,13 @@ impl GdbRemoteTransport {
                     }
                     Ok(None) => {
                         let remaining = deadline.saturating_duration_since(Instant::now());
+                        // Data that never completes a frame must not outlive
+                        // the deadline: a successful read would otherwise keep
+                        // this loop alive indefinitely.
+                        if polled && remaining.is_zero() {
+                            return Ok(None);
+                        }
+                        polled = true;
                         if !self.fill_buf(remaining)? {
                             return Ok(None);
                         }
@@ -382,6 +405,13 @@ impl GdbRemoteTransport {
         match self.stream.read(&mut chunk) {
             Ok(0) => Err(fission_core::err!(debug, "RSP peer closed the connection")),
             Ok(n) => {
+                if self.read_buf.len().saturating_add(n) > MAX_BUFFERED_BYTES {
+                    self.read_buf.clear();
+                    return Err(fission_core::err!(
+                        debug,
+                        "RSP peer sent more than {MAX_BUFFERED_BYTES} bytes without a complete packet"
+                    ));
+                }
                 self.read_buf.extend_from_slice(&chunk[..n]);
                 Ok(true)
             }
@@ -392,48 +422,13 @@ impl GdbRemoteTransport {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_valid_target_urls() {
-        assert_eq!(
-            GdbRemoteTarget::parse_url("gdb-remote://127.0.0.1:1234").unwrap(),
-            GdbRemoteTarget::Tcp {
-                host: "127.0.0.1".to_string(),
-                port: 1234
-            }
-        );
-        assert_eq!(
-            GdbRemoteTarget::parse_url("gdb-remote://[::1]:4444").unwrap(),
-            GdbRemoteTarget::Tcp {
-                host: "::1".to_string(),
-                port: 4444
-            }
-        );
-        assert_eq!(
-            GdbRemoteTarget::parse_url("gdb-remote+unix:///tmp/gdb.sock").unwrap(),
-            GdbRemoteTarget::Unix {
-                path: PathBuf::from("/tmp/gdb.sock")
-            }
-        );
+/// The bytes of a console-output packet (`O<hex>`), or `None` for any other
+/// payload. `OK` is a reply, not output: console packets are `O` followed by
+/// a non-empty, even-length hex string.
+fn console_output(payload: &[u8]) -> Option<Vec<u8>> {
+    let hex = payload.strip_prefix(b"O")?;
+    if hex.is_empty() || hex.len() % 2 != 0 {
+        return None;
     }
-
-    #[test]
-    fn rejects_invalid_target_urls() {
-        for bad in [
-            "kdnet://127.0.0.1:50000",
-            "http://127.0.0.1:1234",
-            "gdb-remote://127.0.0.1",
-            "gdb-remote://127.0.0.1:0",
-            "gdb-remote://:1234",
-            "gdb-remote+unix://",
-        ] {
-            assert!(
-                GdbRemoteTarget::parse_url(bad).is_err(),
-                "expected err for `{bad}`"
-            );
-        }
-    }
+    super::protocol::decode_hex(hex).ok()
 }

@@ -5,8 +5,8 @@
 //! with zero `unsafe` and zero new dependencies.
 
 use super::protocol::{
-    StopReply, SupportedFeatures, decode_hex, encode_hex, escape_binary, parse_error_reply,
-    parse_qsupported, parse_stop_reply, parse_thread_list,
+    StopReply, SupportedFeatures, decode_hex, decode_hex_with_unavailable, encode_hex,
+    escape_binary, parse_error_reply, parse_qsupported, parse_stop_reply, parse_thread_list,
 };
 use super::target_xml::{RegisterDesc, TargetDescription};
 use super::transport::{GdbRemoteTarget, GdbRemoteTransport, RspStream};
@@ -46,6 +46,8 @@ pub struct GdbRemoteBackend {
     timeline: Option<Arc<Mutex<Timeline>>>,
     /// Tracks active memory watchpoints (`address -> (size, kind)`) for removal.
     watchpoints: BTreeMap<u64, (usize, MemoryBpKind)>,
+    /// Registers the last `g` reply reported as unavailable (`xx` bytes).
+    unavailable_registers: Vec<String>,
 }
 
 impl Default for GdbRemoteBackend {
@@ -69,6 +71,7 @@ impl GdbRemoteBackend {
             pending_signal: None,
             timeline: None,
             watchpoints: BTreeMap::new(),
+            unavailable_registers: Vec::new(),
         }
     }
 
@@ -99,6 +102,12 @@ impl GdbRemoteBackend {
         &self.target_desc
     }
 
+    /// Registers the stub reported as unavailable in the last register read.
+    /// They are absent from the returned `RegisterState`, not zero.
+    pub fn unavailable_registers(&self) -> &[String] {
+        &self.unavailable_registers
+    }
+
     /// Display label of the connected endpoint, if any.
     pub fn target_label(&self) -> Option<&str> {
         self.target_label.as_deref()
@@ -124,7 +133,7 @@ impl GdbRemoteBackend {
     /// Query the stub's current thread / vCPU list (`qfThreadInfo`/`qsThreadInfo`).
     pub fn query_threads(&mut self) -> FissionResult<Vec<ThreadInfo>> {
         let ids = {
-            let mut guard = self.lock_transport()?;
+            let mut guard = self.lock_transport_for_command()?;
             let transport = Self::require_transport(&mut guard)?;
             let mut all_ids = Vec::new();
             let mut reply = transport.send_command(b"qfThreadInfo")?;
@@ -169,11 +178,20 @@ impl GdbRemoteBackend {
     }
 
     /// Send a GDB monitor command (`qRcmd,<hex>`) and return decoded output text.
+    ///
+    /// A stub answers with any number of `O<hex>` console packets followed by
+    /// `OK`; older stubs answer with the output as one hex string instead.
     pub fn monitor(&mut self, command: &str) -> FissionResult<String> {
         let payload = format!("qRcmd,{}", encode_hex(command.as_bytes()));
-        let mut guard = self.lock_transport()?;
+        // Console output queued before this command belongs to an earlier stop.
+        self.drain_transport_output();
+        let mut guard = self.lock_transport_for_command()?;
         let transport = Self::require_transport(&mut guard)?;
         let reply = transport.send_command(payload.as_bytes())?;
+        let mut console = Vec::new();
+        for chunk in transport.drain_output() {
+            console.extend_from_slice(&chunk);
+        }
         if let Some(err) = parse_error_reply(&reply) {
             return Err(fission_core::err!(
                 debug,
@@ -186,11 +204,11 @@ impl GdbRemoteBackend {
                 "RSP stub does not support monitor commands (`qRcmd`)"
             ));
         }
-        if reply == b"OK" {
-            return Ok(String::new());
+        if reply != b"OK" {
+            let bytes = decode_hex(&reply).map_err(|e| fission_core::err!(debug, "{e}"))?;
+            console.extend_from_slice(&bytes);
         }
-        let bytes = decode_hex(&reply).map_err(|e| fission_core::err!(debug, "{e}"))?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        Ok(String::from_utf8_lossy(&console).into_owned())
     }
 
     fn initialize(
@@ -256,6 +274,7 @@ impl GdbRemoteBackend {
         self.pending_signal = None;
         self.last_resume_was_step = false;
         self.last_stop_reason = None;
+        self.unavailable_registers.clear();
         *self.lock_transport()? = Some(transport);
 
         // Best-effort initial thread/vCPU enumeration.
@@ -265,6 +284,24 @@ impl GdbRemoteBackend {
             self.apply_stop_reply(stop, false);
         }
         Ok(())
+    }
+
+    /// Lock the transport for a command with a synchronous reply.
+    ///
+    /// While the target runs, the next packet from the stub is its stop reply.
+    /// A command sent now would consume that stop as its own answer and leave
+    /// every later reply one packet behind, so it is refused until the stop
+    /// has been polled and applied.
+    fn lock_transport_for_command(
+        &self,
+    ) -> FissionResult<std::sync::MutexGuard<'_, Option<GdbRemoteTransport>>> {
+        if self.state.status == DebugStatus::Running {
+            return Err(fission_core::err!(
+                debug,
+                "the target is running; wait for its stop (poll events) or pause it before sending this command"
+            ));
+        }
+        self.lock_transport()
     }
 
     fn lock_transport(
@@ -281,6 +318,39 @@ impl GdbRemoteBackend {
         guard
             .as_mut()
             .ok_or_else(|| fission_core::err!(debug, "gdb-remote backend is not connected"))
+    }
+
+    /// Drop a disabled breakpoint from the local tables. Disabling already sent
+    /// its `z` packet, so removing it must not send another (and a disabled
+    /// memory breakpoint is no longer in `watchpoints`). Returns whether the
+    /// address held a disabled breakpoint.
+    fn remove_disabled_breakpoint_locally(&mut self, address: u64) -> bool {
+        if !self
+            .state
+            .breakpoints
+            .get(&address)
+            .is_some_and(|bp| !bp.enabled)
+        {
+            return false;
+        }
+        self.state.breakpoints.remove(&address);
+        self.watchpoints.remove(&address);
+        true
+    }
+
+    /// The signal the next resume must deliver, as the byte `C`/`S` packets
+    /// and `vCont;C`/`S` carry.
+    fn resume_signal(&self) -> FissionResult<Option<u8>> {
+        self.pending_signal
+            .map(|signal| {
+                u8::try_from(signal).map_err(|_| {
+                    fission_core::err!(
+                        debug,
+                        "pending signal {signal} does not fit an RSP resume packet"
+                    )
+                })
+            })
+            .transpose()
     }
 
     fn sw_breakpoint_kind(&self) -> u32 {
@@ -318,7 +388,7 @@ impl GdbRemoteBackend {
     }
 
     fn read_memory_chunk(&self, address: u64, size: usize) -> FissionResult<Vec<u8>> {
-        let mut guard = self.lock_transport()?;
+        let mut guard = self.lock_transport_for_command()?;
         let transport = Self::require_transport(&mut guard)?;
         let cmd = format!("m{address:x},{size:x}");
         let reply = transport.send_command(cmd.as_bytes())?;
@@ -339,21 +409,32 @@ impl GdbRemoteBackend {
         Ok(bytes)
     }
 
-    fn decode_registers(&self, raw: &[u8]) -> FissionResult<RegisterState> {
+    /// Decode a `g` reply. A register with any `xx` (unavailable) byte is left
+    /// out of the state and named in the returned list; the registers around
+    /// it, the program counter included, still decode.
+    fn decode_registers(&self, raw: &[Option<u8>]) -> (RegisterState, Vec<String>) {
         let big_endian = self.target_desc.is_big_endian();
         let mut state = RegisterState::default();
+        let mut unavailable = Vec::new();
         for desc in &self.target_desc.registers {
             let end = desc.offset.saturating_add(desc.byte_size);
             if end > raw.len() {
                 break;
             }
-            let slice = &raw[desc.offset..end];
+            let Some(slice) = raw[desc.offset..end]
+                .iter()
+                .copied()
+                .collect::<Option<Vec<u8>>>()
+            else {
+                unavailable.push(desc.name.clone());
+                continue;
+            };
             if desc.byte_size <= 8 {
-                let value = decode_word(slice, big_endian);
+                let value = decode_word(&slice, big_endian);
                 state.set(&desc.name, value);
             } else {
                 // `RegisterState::Wide` stores little-endian bytes.
-                let mut bytes = slice.to_vec();
+                let mut bytes = slice;
                 if big_endian {
                     bytes.reverse();
                 }
@@ -365,7 +446,7 @@ impl GdbRemoteBackend {
         {
             state.pc = pc;
         }
-        Ok(state)
+        (state, unavailable)
     }
 
     fn encode_register_value(
@@ -604,6 +685,18 @@ impl ExecutionBackend for GdbRemoteBackend {
     }
 
     fn detach(&mut self) -> FissionResult<()> {
+        // `D` cannot carry a signal, so a pending one could not be delivered
+        // before the target is released. Refuse rather than drop it silently;
+        // `discard_pending_signal` is the caller's explicit way to give it up.
+        if let Some(signal) = self.pending_signal
+            && self.state.status == DebugStatus::Suspended
+        {
+            return Err(fission_core::err!(
+                debug,
+                "signal {signal} is pending for the target and a gdb-remote detach cannot deliver it; \
+                 resume to deliver it, or discard it first"
+            ));
+        }
         {
             let mut guard = self.lock_transport()?;
             if let Some(mut transport) = guard.take() {
@@ -634,34 +727,37 @@ impl ExecutionBackend for GdbRemoteBackend {
     }
 
     fn continue_execution(&mut self) -> FissionResult<()> {
-        self.pending_signal = None;
-        self.last_resume_was_step = false;
-        let cmd = if self.features.vcont {
-            b"vCont;c".as_slice()
-        } else {
-            b"c".as_slice()
+        let tid = self.state.selected_thread_id().unwrap_or(0);
+        let signal = self.resume_signal()?;
+        let cmd = match (signal, self.features.vcont) {
+            (Some(sig), true) if tid != 0 => format!("vCont;C{sig:02x}:{tid:x};c"),
+            (Some(sig), true) => format!("vCont;C{sig:02x}"),
+            (Some(sig), false) => format!("C{sig:02x}"),
+            (None, true) => "vCont;c".to_string(),
+            (None, false) => "c".to_string(),
         };
         {
             let mut guard = self.lock_transport()?;
             let transport = Self::require_transport(&mut guard)?;
-            transport.send_packet_no_reply(cmd)?;
+            transport.send_packet_no_reply(cmd.as_bytes())?;
         }
+        // The signal was sent with the resume; it is no longer owed.
+        self.pending_signal = None;
+        self.last_resume_was_step = false;
         self.state.status = DebugStatus::Running;
         Ok(())
     }
 
     fn single_step(&mut self) -> FissionResult<()> {
         let tid = self.state.selected_thread_id().unwrap_or(0);
-        self.pending_signal = None;
-        self.last_resume_was_step = true;
-        let cmd = if self.features.vcont {
-            if tid != 0 {
-                format!("vCont;s:{tid:x}")
-            } else {
-                "vCont;s".to_string()
-            }
-        } else {
-            "s".to_string()
+        let signal = self.resume_signal()?;
+        let cmd = match (signal, self.features.vcont) {
+            (Some(sig), true) if tid != 0 => format!("vCont;S{sig:02x}:{tid:x}"),
+            (Some(sig), true) => format!("vCont;S{sig:02x}"),
+            (Some(sig), false) => format!("S{sig:02x}"),
+            (None, true) if tid != 0 => format!("vCont;s:{tid:x}"),
+            (None, true) => "vCont;s".to_string(),
+            (None, false) => "s".to_string(),
         };
         {
             let mut guard = self.lock_transport()?;
@@ -671,6 +767,8 @@ impl ExecutionBackend for GdbRemoteBackend {
             }
             transport.send_packet_no_reply(cmd.as_bytes())?;
         }
+        self.pending_signal = None;
+        self.last_resume_was_step = true;
         self.state.status = DebugStatus::Running;
         Ok(())
     }
@@ -728,7 +826,7 @@ impl ExecutionBackend for GdbRemoteBackend {
     fn set_sw_breakpoint(&mut self, address: u64) -> FissionResult<()> {
         let kind = self.sw_breakpoint_kind();
         let cmd = format!("Z0,{address:x},{kind:x}");
-        let mut guard = self.lock_transport()?;
+        let mut guard = self.lock_transport_for_command()?;
         let transport = Self::require_transport(&mut guard)?;
         let reply = transport.send_command(cmd.as_bytes())?;
         if reply != b"OK" {
@@ -752,9 +850,12 @@ impl ExecutionBackend for GdbRemoteBackend {
     }
 
     fn remove_sw_breakpoint(&mut self, address: u64) -> FissionResult<()> {
+        if self.remove_disabled_breakpoint_locally(address) {
+            return Ok(());
+        }
         let kind = self.sw_breakpoint_kind();
         let cmd = format!("z0,{address:x},{kind:x}");
-        let mut guard = self.lock_transport()?;
+        let mut guard = self.lock_transport_for_command()?;
         let transport = Self::require_transport(&mut guard)?;
         let reply = transport.send_command(cmd.as_bytes())?;
         if reply != b"OK" {
@@ -782,7 +883,7 @@ impl ExecutionBackend for GdbRemoteBackend {
             MemoryBpKind::Access => 4,
         };
         let cmd = format!("Z{z_type},{address:x},{size:x}");
-        let mut guard = self.lock_transport()?;
+        let mut guard = self.lock_transport_for_command()?;
         let transport = Self::require_transport(&mut guard)?;
         let reply = transport.send_command(cmd.as_bytes())?;
         if reply != b"OK" {
@@ -807,6 +908,9 @@ impl ExecutionBackend for GdbRemoteBackend {
     }
 
     fn remove_memory_breakpoint(&mut self, address: u64) -> FissionResult<()> {
+        if self.remove_disabled_breakpoint_locally(address) {
+            return Ok(());
+        }
         let (size, kind) =
             self.watchpoints.get(&address).copied().ok_or_else(|| {
                 fission_core::err!(debug, "no memory breakpoint at 0x{address:x}")
@@ -818,7 +922,7 @@ impl ExecutionBackend for GdbRemoteBackend {
             MemoryBpKind::Access => 4,
         };
         let cmd = format!("z{z_type},{address:x},{size:x}");
-        let mut guard = self.lock_transport()?;
+        let mut guard = self.lock_transport_for_command()?;
         let transport = Self::require_transport(&mut guard)?;
         let reply = transport.send_command(cmd.as_bytes())?;
         if reply != b"OK" {
@@ -915,7 +1019,7 @@ impl ExecutionBackend for GdbRemoteBackend {
         let max_bytes = ((self.negotiated_packet_size().saturating_sub(64)) / 2).max(16);
         let mut use_binary = self.features.binary_write;
         let mut offset = 0usize;
-        let mut guard = self.lock_transport()?;
+        let mut guard = self.lock_transport_for_command()?;
         let transport = Self::require_transport(&mut guard)?;
 
         while offset < data.len() {
@@ -967,7 +1071,7 @@ impl ExecutionBackend for GdbRemoteBackend {
             ));
         }
         let raw = {
-            let mut guard = self.lock_transport()?;
+            let mut guard = self.lock_transport_for_command()?;
             let transport = Self::require_transport(&mut guard)?;
             Self::select_thread_on_wire(transport, 'g', thread_id)?;
             let reply = transport.send_command(b"g")?;
@@ -977,16 +1081,17 @@ impl ExecutionBackend for GdbRemoteBackend {
                     "RSP register read (`g`) failed: {err}"
                 ));
             }
-            decode_hex(&reply).map_err(|e| fission_core::err!(debug, "{e}"))?
+            decode_hex_with_unavailable(&reply).map_err(|e| fission_core::err!(debug, "{e}"))?
         };
-        let regs = self.decode_registers(&raw)?;
+        let (regs, unavailable) = self.decode_registers(&raw);
+        self.unavailable_registers = unavailable;
         self.state.registers = Some(regs.clone());
         Ok(regs)
     }
 
     fn set_registers(&mut self, thread_id: u32, regs: &RegisterState) -> FissionResult<()> {
         let big_endian = self.target_desc.is_big_endian();
-        let mut guard = self.lock_transport()?;
+        let mut guard = self.lock_transport_for_command()?;
         let transport = Self::require_transport(&mut guard)?;
         Self::select_thread_on_wire(transport, 'g', thread_id)?;
 
@@ -1019,7 +1124,7 @@ impl ExecutionBackend for GdbRemoteBackend {
 
     fn set_current_thread(&mut self, thread_id: u32) -> FissionResult<()> {
         {
-            let mut guard = self.lock_transport()?;
+            let mut guard = self.lock_transport_for_command()?;
             let transport = Self::require_transport(&mut guard)?;
             Self::select_thread_on_wire(transport, 'g', thread_id)?;
             Self::select_thread_on_wire(transport, 'c', thread_id)?;

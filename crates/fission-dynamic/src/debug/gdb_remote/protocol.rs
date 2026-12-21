@@ -155,6 +155,26 @@ pub fn decode_hex(hex: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Decode a hex reply in which a stub may report bytes it cannot read as `xx`.
+///
+/// `g` replies use `xx` for an unavailable register byte; the entry is `None`
+/// so the available bytes around it still decode.
+pub fn decode_hex_with_unavailable(hex: &[u8]) -> Result<Vec<Option<u8>>, String> {
+    if hex.len() % 2 != 0 {
+        return Err(format!("odd-length hex payload ({} chars)", hex.len()));
+    }
+    hex.chunks_exact(2)
+        .map(|pair| {
+            if pair.eq_ignore_ascii_case(b"xx") {
+                return Ok(None);
+            }
+            Ok(Some(
+                (from_hex_byte(pair[0])? << 4) | from_hex_byte(pair[1])?,
+            ))
+        })
+        .collect()
+}
+
 /// Parse an unsigned hex integer (optional `0x` prefix).
 pub fn parse_hex_u64(s: &str) -> Result<u64, String> {
     let trimmed = s
@@ -226,16 +246,19 @@ pub fn parse_stop_reply(payload: &[u8]) -> Result<StopReply, String> {
             })
         }
         "T" => {
-            if rest.len() < 2 {
+            // The two signal digits are sliced with `get`, never `[..2]`: the
+            // reply is peer-controlled UTF-8 and `T0é` puts byte 2 inside a
+            // character.
+            let (Some(sig_hex), Some(tail)) = (rest.get(..2), rest.get(2..)) else {
                 return Err(format!("truncated RSP T stop reply: `{text}`"));
-            }
-            let signal = parse_hex_u8(&rest[..2])?;
+            };
+            let signal = parse_hex_u8(sig_hex)?;
             let mut thread = None;
             let mut watchpoint = None;
             let mut software_break = false;
             let mut hardware_break = false;
 
-            for pair in rest[2..].split(';') {
+            for pair in tail.split(';') {
                 if pair.is_empty() {
                     continue;
                 }
@@ -390,113 +413,4 @@ fn from_hex_byte(b: u8) -> Result<u8, String> {
 fn parse_hex_u8(s: &str) -> Result<u8, String> {
     let val = parse_hex_u64(s)?;
     u8::try_from(val).map_err(|_| format!("hex byte out of range: `{s}`"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn encodes_and_parses_framed_packet() {
-        let packet = encode_packet(b"qSupported");
-        assert_eq!(packet.first(), Some(&b'$'));
-        let (payload, consumed) = parse_packet_frame(&packet).unwrap().unwrap();
-        assert_eq!(payload, b"qSupported");
-        assert_eq!(consumed, packet.len());
-    }
-
-    #[test]
-    fn rejects_bad_checksum() {
-        let mut packet = encode_packet(b"OK");
-        let last = packet.len() - 1;
-        packet[last] = if packet[last] == b'0' { b'1' } else { b'0' };
-        let err = parse_packet_frame(&packet).unwrap_err();
-        assert!(err.contains("checksum mismatch"), "{err}");
-    }
-
-    #[test]
-    fn waits_for_incomplete_frame() {
-        assert_eq!(parse_packet_frame(b"$OK#9").unwrap(), None);
-        assert_eq!(parse_packet_frame(b"++").unwrap(), None);
-    }
-
-    #[test]
-    fn skips_leading_acks_before_packet() {
-        let mut buf = b"+".to_vec();
-        buf.extend_from_slice(&encode_packet(b"OK"));
-        let (payload, consumed) = parse_packet_frame(&buf).unwrap().unwrap();
-        assert_eq!(payload, b"OK");
-        assert_eq!(consumed, buf.len());
-    }
-
-    #[test]
-    fn escapes_and_unescapes_binary_payloads() {
-        let raw = b"a#b$c}d*e\x00\xff";
-        let escaped = escape_binary(raw);
-        assert!(!escaped.iter().any(|b| matches!(b, b'#' | b'$' | b'*')));
-        let roundtrip = unescape_binary(&escaped).unwrap();
-        assert_eq!(roundtrip, raw);
-    }
-
-    #[test]
-    fn expands_rle_and_rejects_malformed_rle() {
-        // ' ' is 32 -> 32 - 29 = 3 extra copies of '0' => four '0's.
-        assert_eq!(decode_rle(b"0* ").unwrap(), b"0000");
-        assert!(decode_rle(b"* ").is_err());
-        assert!(decode_rle(b"0*").is_err());
-        assert!(decode_rle(b"0*\x10").is_err());
-    }
-
-    #[test]
-    fn parses_stop_replies() {
-        let sig = parse_stop_reply(b"T05thread:p1.2;swbreak:;").unwrap();
-        assert_eq!(
-            sig,
-            StopReply::Signal {
-                signal: 5,
-                thread: Some(2),
-                watchpoint: None,
-                software_break: true,
-                hardware_break: false,
-                raw: "T05thread:p1.2;swbreak:;".to_string(),
-            }
-        );
-
-        let watch = parse_stop_reply(b"T05watch:100020;thread:03;").unwrap();
-        match watch {
-            StopReply::Signal {
-                watchpoint: Some(wp),
-                thread: Some(3),
-                ..
-            } => {
-                assert_eq!(wp.address, 0x10_0020);
-                assert!(wp.write);
-            }
-            other => panic!("unexpected stop reply: {other:?}"),
-        }
-
-        assert_eq!(
-            parse_stop_reply(b"W00").unwrap(),
-            StopReply::Exited { code: 0 }
-        );
-        assert_eq!(
-            parse_stop_reply(b"X09").unwrap(),
-            StopReply::Terminated { signal: 9 }
-        );
-    }
-
-    #[test]
-    fn parses_thread_lists_and_qsupported() {
-        assert_eq!(
-            parse_thread_list(b"m1,p2.a,10").unwrap(),
-            Some(vec![1, 0xa, 0x10])
-        );
-        assert_eq!(parse_thread_list(b"l").unwrap(), None);
-
-        let sup = parse_qsupported(b"PacketSize=4000;QStartNoAckMode+;qXfer:features:read+");
-        assert_eq!(sup.packet_size, Some(0x4000));
-        assert!(sup.no_ack_mode);
-        assert!(sup.qxfer_features_read);
-        assert!(sup.binary_write);
-    }
 }

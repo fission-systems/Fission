@@ -572,3 +572,529 @@ fn live_qemu_system_aarch64() {
         0x4000_0000,
     );
 }
+
+// ── Codec, target.xml and URL tests (public API only) ─────────────────────
+
+mod protocol_codec {
+    use super::*;
+    use fission_dynamic::debug::gdb_remote::protocol::*;
+
+    #[test]
+    fn encodes_and_parses_framed_packet() {
+        let packet = encode_packet(b"qSupported");
+        assert_eq!(packet.first(), Some(&b'$'));
+        let (payload, consumed) = parse_packet_frame(&packet).unwrap().unwrap();
+        assert_eq!(payload, b"qSupported");
+        assert_eq!(consumed, packet.len());
+    }
+
+    #[test]
+    fn rejects_bad_checksum() {
+        let mut packet = encode_packet(b"OK");
+        let last = packet.len() - 1;
+        packet[last] = if packet[last] == b'0' { b'1' } else { b'0' };
+        let err = parse_packet_frame(&packet).unwrap_err();
+        assert!(err.contains("checksum mismatch"), "{err}");
+    }
+
+    #[test]
+    fn waits_for_incomplete_frame() {
+        assert_eq!(parse_packet_frame(b"$OK#9").unwrap(), None);
+        assert_eq!(parse_packet_frame(b"++").unwrap(), None);
+    }
+
+    #[test]
+    fn skips_leading_acks_before_packet() {
+        let mut buf = b"+".to_vec();
+        buf.extend_from_slice(&encode_packet(b"OK"));
+        let (payload, consumed) = parse_packet_frame(&buf).unwrap().unwrap();
+        assert_eq!(payload, b"OK");
+        assert_eq!(consumed, buf.len());
+    }
+
+    #[test]
+    fn escapes_and_unescapes_binary_payloads() {
+        let raw = b"a#b$c}d*e\x00\xff";
+        let escaped = escape_binary(raw);
+        assert!(!escaped.iter().any(|b| matches!(b, b'#' | b'$' | b'*')));
+        let roundtrip = unescape_binary(&escaped).unwrap();
+        assert_eq!(roundtrip, raw);
+    }
+
+    #[test]
+    fn expands_rle_and_rejects_malformed_rle() {
+        // ' ' is 32 -> 32 - 29 = 3 extra copies of '0' => four '0's.
+        assert_eq!(decode_rle(b"0* ").unwrap(), b"0000");
+        assert!(decode_rle(b"* ").is_err());
+        assert!(decode_rle(b"0*").is_err());
+        assert!(decode_rle(b"0*\x10").is_err());
+    }
+
+    #[test]
+    fn parses_stop_replies() {
+        let sig = parse_stop_reply(b"T05thread:p1.2;swbreak:;").unwrap();
+        assert_eq!(
+            sig,
+            StopReply::Signal {
+                signal: 5,
+                thread: Some(2),
+                watchpoint: None,
+                software_break: true,
+                hardware_break: false,
+                raw: "T05thread:p1.2;swbreak:;".to_string(),
+            }
+        );
+
+        let watch = parse_stop_reply(b"T05watch:100020;thread:03;").unwrap();
+        match watch {
+            StopReply::Signal {
+                watchpoint: Some(wp),
+                thread: Some(3),
+                ..
+            } => {
+                assert_eq!(wp.address, 0x10_0020);
+                assert!(wp.write);
+            }
+            other => panic!("unexpected stop reply: {other:?}"),
+        }
+
+        assert_eq!(
+            parse_stop_reply(b"W00").unwrap(),
+            StopReply::Exited { code: 0 }
+        );
+        assert_eq!(
+            parse_stop_reply(b"X09").unwrap(),
+            StopReply::Terminated { signal: 9 }
+        );
+    }
+
+    #[test]
+    fn malformed_stop_replies_are_errors_not_panics() {
+        // Byte 2 of `0é` is inside the two-byte `é`: slicing the signal digits
+        // with `[..2]` panicked on a peer-controlled reply.
+        for reply in ["T0é", "Té", "T\u{1F600}", "T", "T0", "Sé", "X\u{1F600}"] {
+            assert!(
+                parse_stop_reply(reply.as_bytes()).is_err(),
+                "`{reply}` must be rejected"
+            );
+        }
+        assert!(parse_stop_reply("T0éthread:1;".as_bytes()).is_err());
+    }
+
+    #[test]
+    fn unavailable_bytes_decode_around_the_gap() {
+        assert_eq!(
+            decode_hex_with_unavailable(b"01xxFF").unwrap(),
+            vec![Some(0x01), None, Some(0xff)]
+        );
+        assert_eq!(decode_hex_with_unavailable(b"XX").unwrap(), vec![None]);
+        assert!(decode_hex_with_unavailable(b"0").is_err());
+        assert!(decode_hex_with_unavailable(b"0g").is_err());
+        // The strict decoder still refuses `xx`.
+        assert!(decode_hex(b"xx").is_err());
+    }
+
+    #[test]
+    fn parses_thread_lists_and_qsupported() {
+        assert_eq!(
+            parse_thread_list(b"m1,p2.a,10").unwrap(),
+            Some(vec![1, 0xa, 0x10])
+        );
+        assert_eq!(parse_thread_list(b"l").unwrap(), None);
+
+        let sup = parse_qsupported(b"PacketSize=4000;QStartNoAckMode+;qXfer:features:read+");
+        assert_eq!(sup.packet_size, Some(0x4000));
+        assert!(sup.no_ack_mode);
+        assert!(sup.qxfer_features_read);
+        assert!(sup.binary_write);
+    }
+}
+
+mod target_xml_parsing {
+    use fission_dynamic::debug::gdb_remote::TargetDescription;
+
+    #[test]
+    fn parses_architecture_registers_and_xi_include() {
+        let root = r#"<?xml version="1.0"?>
+<!DOCTYPE target SYSTEM "gdb-target.dtd">
+<target version="1.0">
+  <architecture>i386:x86-64</architecture>
+  <osabi>GNU/Linux</osabi>
+  <xi:include href="64bit-core.xml"/>
+</target>"#;
+        let core = r#"<feature name="org.gnu.gdb.i386.core">
+  <reg name="rax" bitsize="64" type="int64" group="general"/>
+  <reg name="rsp" bitsize="64" type="data_ptr" group="general"/>
+  <reg name="rip" bitsize="64" type="code_ptr" group="general"/>
+  <reg name="xmm0" bitsize="128" regnum="40" type="vec128" group="vector"/>
+</feature>"#;
+
+        let desc = TargetDescription::parse_with_includes(root, |href| {
+            Ok(if href == "64bit-core.xml" {
+                Some(core.to_string())
+            } else {
+                None
+            })
+        })
+        .unwrap();
+
+        assert_eq!(desc.architecture.as_deref(), Some("i386:x86-64"));
+        assert_eq!(desc.osabi.as_deref(), Some("GNU/Linux"));
+        assert!(!desc.is_big_endian());
+        assert_eq!(desc.registers.len(), 4);
+        assert_eq!(desc.pc_register().unwrap().name, "rip");
+        assert_eq!(desc.sp_register().unwrap().name, "rsp");
+        assert_eq!(desc.registers[3].regnum, 40);
+        assert_eq!(desc.registers[3].offset, 24);
+        assert_eq!(desc.registers[3].byte_size, 16);
+        assert_eq!(desc.packed_byte_len(), 40);
+    }
+
+    #[test]
+    fn rejects_circular_xi_include() {
+        let root = r#"<target><xi:include href="a.xml"/></target>"#;
+        let err = TargetDescription::parse_with_includes(root, |href| {
+            if href == "a.xml" {
+                Ok(Some(
+                    r#"<feature><xi:include href="a.xml"/></feature>"#.to_string(),
+                ))
+            } else {
+                Ok(None)
+            }
+        })
+        .unwrap_err();
+        assert!(err.contains("circular"), "{err}");
+    }
+}
+
+mod target_urls {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn parses_valid_target_urls() {
+        assert_eq!(
+            GdbRemoteTarget::parse_url("gdb-remote://127.0.0.1:1234").unwrap(),
+            GdbRemoteTarget::Tcp {
+                host: "127.0.0.1".to_string(),
+                port: 1234
+            }
+        );
+        assert_eq!(
+            GdbRemoteTarget::parse_url("gdb-remote://[::1]:4444").unwrap(),
+            GdbRemoteTarget::Tcp {
+                host: "::1".to_string(),
+                port: 4444
+            }
+        );
+        assert_eq!(
+            GdbRemoteTarget::parse_url("gdb-remote+unix:///tmp/gdb.sock").unwrap(),
+            GdbRemoteTarget::Unix {
+                path: PathBuf::from("/tmp/gdb.sock")
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_target_urls() {
+        for bad in [
+            "kdnet://127.0.0.1:50000",
+            "http://127.0.0.1:1234",
+            "gdb-remote://127.0.0.1",
+            "gdb-remote://127.0.0.1:0",
+            "gdb-remote://:1234",
+            "gdb-remote+unix://",
+        ] {
+            assert!(
+                GdbRemoteTarget::parse_url(bad).is_err(),
+                "expected err for `{bad}`"
+            );
+        }
+    }
+}
+
+// ── Scripted in-memory stub: deterministic reply order, no sockets ────────
+//
+// Every packet the client writes is logged and answered by `responder`, which
+// returns zero or more reply payloads. A read with nothing queued reports a
+// timeout (`WouldBlock`), exactly like an idle socket.
+mod scripted {
+    use super::*;
+    use fission_dynamic::debug::gdb_remote::{GdbRemoteTransport, RspStream};
+    use std::collections::VecDeque;
+    use std::time::Duration;
+
+    const XML: &str = r#"<?xml version="1.0"?>
+<target version="1.0">
+  <architecture>i386:x86-64</architecture>
+  <reg name="rax" bitsize="64" regnum="0" group="general"/>
+  <reg name="rsp" bitsize="64" regnum="1" group="general"/>
+  <reg name="rip" bitsize="64" regnum="2" group="general"/>
+</target>"#;
+
+    type Responder = Box<dyn FnMut(&str) -> Vec<Vec<u8>> + Send>;
+
+    struct ScriptedStream {
+        incoming: Arc<Mutex<VecDeque<u8>>>,
+        written: Vec<u8>,
+        sent: Arc<Mutex<Vec<String>>>,
+        responder: Responder,
+    }
+
+    impl Read for ScriptedStream {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let mut queue = self.incoming.lock().unwrap();
+            if queue.is_empty() {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            let n = out.len().min(queue.len());
+            for slot in out.iter_mut().take(n) {
+                *slot = queue.pop_front().unwrap();
+            }
+            Ok(n)
+        }
+    }
+
+    impl Write for ScriptedStream {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if matches!(bytes, b"+" | b"-" | [0x03]) {
+                return Ok(bytes.len());
+            }
+            self.written.extend_from_slice(bytes);
+            while let Ok(Some((payload, consumed))) = parse_packet_frame(&self.written) {
+                self.written.drain(..consumed);
+                let text = String::from_utf8_lossy(&payload).into_owned();
+                self.sent.lock().unwrap().push(text.clone());
+                let replies = (self.responder)(&text);
+                let mut queue = self.incoming.lock().unwrap();
+                queue.push_back(b'+');
+                for reply in replies {
+                    queue.extend(encode_packet(&reply));
+                }
+            }
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl RspStream for ScriptedStream {
+        fn set_read_timeout(&mut self, _timeout: Option<Duration>) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Connect a backend to a stub that handles the handshake itself and
+    /// forwards every other packet to `extra`.
+    pub fn connect(
+        mut extra: impl FnMut(&str) -> Option<Vec<Vec<u8>>> + Send + 'static,
+    ) -> (GdbRemoteBackend, Arc<Mutex<Vec<String>>>) {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let stream = ScriptedStream {
+            incoming: Arc::new(Mutex::new(VecDeque::new())),
+            written: Vec::new(),
+            sent: Arc::clone(&sent),
+            responder: Box::new(move |text| {
+                if let Some(replies) = extra(text) {
+                    return replies;
+                }
+                let one = |s: &str| vec![s.as_bytes().to_vec()];
+                if text.starts_with("qSupported") {
+                    one("PacketSize=1000;qXfer:features:read+;vContSupported+")
+                } else if text.starts_with("qXfer:features:read:target.xml:") {
+                    one(&format!("l{XML}"))
+                } else if text == "?" {
+                    one("T05thread:1;")
+                } else if text == "qfThreadInfo" {
+                    one("m1")
+                } else if text == "qsThreadInfo" {
+                    one("l")
+                } else if text.starts_with("Hg") || text.starts_with("Hc") {
+                    one("OK")
+                } else if text == "g" {
+                    let mut regs = Vec::new();
+                    regs.extend_from_slice(&7u64.to_le_bytes());
+                    regs.extend_from_slice(&0x7000u64.to_le_bytes());
+                    regs.extend_from_slice(&0x401000u64.to_le_bytes());
+                    one(&encode_hex(&regs))
+                } else {
+                    one("")
+                }
+            }),
+        };
+        let mut backend = GdbRemoteBackend::new();
+        backend
+            .connect_stream(Box::new(stream), "scripted")
+            .expect("handshake with the scripted stub");
+        (backend, sent)
+    }
+
+    fn count(sent: &Arc<Mutex<Vec<String>>>, prefix: &str) -> usize {
+        sent.lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.starts_with(prefix))
+            .count()
+    }
+
+    #[test]
+    fn monitor_collects_console_packets_and_leaves_no_stale_reply() {
+        let (mut backend, _sent) = connect(|text| {
+            text.starts_with("qRcmd,").then(|| {
+                vec![
+                    b"O48656c6c6f".to_vec(),
+                    b"O20776f726c640a".to_vec(),
+                    b"OK".to_vec(),
+                ]
+            })
+        });
+        assert_eq!(backend.monitor("hello").unwrap(), "Hello world\n");
+        // The `OK` was consumed with the command, so the next reply is its own.
+        let threads = backend.query_threads().unwrap();
+        assert_eq!(threads.iter().map(|t| t.thread_id).collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn unavailable_register_bytes_do_not_hide_the_other_registers() {
+        let (mut backend, _sent) = connect(|text| {
+            (text == "g").then(|| {
+                let mut hex = "xx".repeat(8); // rax unavailable
+                hex.push_str(&encode_hex(&0x7000u64.to_le_bytes()));
+                hex.push_str(&encode_hex(&0x401000u64.to_le_bytes()));
+                vec![hex.into_bytes()]
+            })
+        });
+        let regs = backend.fetch_registers(1).unwrap();
+        assert_eq!(regs.pc, 0x401000);
+        assert_eq!(regs.get("rsp"), Some(0x7000));
+        assert_eq!(
+            regs.get("rax"),
+            None,
+            "an unavailable register is absent, not zero"
+        );
+        assert_eq!(backend.unavailable_registers(), ["rax".to_string()]);
+    }
+
+    #[test]
+    fn commands_are_refused_while_the_target_runs_instead_of_eating_its_stop() {
+        let (mut backend, sent) = connect(|_| None);
+        backend.continue_execution().unwrap();
+        let before = sent.lock().unwrap().len();
+        assert!(backend.fetch_registers(1).is_err());
+        assert!(backend.read_memory(0x1000, 4).is_err());
+        assert!(backend.monitor("x").is_err());
+        assert!(backend.set_sw_breakpoint(0x1000).is_err());
+        assert_eq!(
+            sent.lock().unwrap().len(),
+            before,
+            "no packet may be sent while the stop reply is outstanding"
+        );
+    }
+
+    #[test]
+    fn a_pending_signal_is_delivered_by_the_next_resume_and_blocks_detach() {
+        let (mut backend, sent) = connect(|text| {
+            if text == "vCont;c" {
+                Some(vec![b"T0bthread:1;".to_vec()])
+            } else if text == "D" {
+                Some(vec![b"OK".to_vec()])
+            } else {
+                None
+            }
+        });
+        backend.continue_execution().unwrap();
+        let event = backend.poll_event(100).unwrap();
+        assert!(
+            matches!(event, Some(DebugEvent::Exception { code: 11, .. })),
+            "{event:?}"
+        );
+        assert_eq!(backend.pending_signal(), Some(11));
+
+        // Detach cannot carry a signal: it refuses and keeps it owed.
+        assert!(backend.detach().is_err());
+        assert_eq!(backend.pending_signal(), Some(11));
+        assert_eq!(count(&sent, "D"), 0);
+
+        backend.single_step().unwrap();
+        assert_eq!(sent.lock().unwrap().last().unwrap(), "vCont;S0b:1");
+        assert_eq!(backend.pending_signal(), None, "delivered with the step");
+
+        // A second session: the signal is delivered by `continue` this time.
+        let (mut backend, sent) = connect(|text| {
+            (text == "vCont;c" || text.starts_with("vCont;C"))
+                .then(|| vec![b"T0bthread:1;".to_vec()])
+        });
+        backend.continue_execution().unwrap();
+        backend.poll_event(100).unwrap();
+        backend.continue_execution().unwrap();
+        assert_eq!(sent.lock().unwrap().last().unwrap(), "vCont;C0b:1;c");
+
+        // An explicit discard lets detach through.
+        backend.poll_event(100).unwrap();
+        assert_eq!(backend.discard_pending_signal().unwrap(), Some(11));
+    }
+
+    #[test]
+    fn a_disabled_breakpoint_can_be_removed_without_another_z_packet() {
+        let (mut backend, sent) = connect(|text| {
+            (text.starts_with("Z") || text.starts_with("z")).then(|| vec![b"OK".to_vec()])
+        });
+        backend.set_sw_breakpoint(0x1000).unwrap();
+        assert!(backend.disable_breakpoint(0x1000).unwrap());
+        backend.remove_sw_breakpoint(0x1000).unwrap();
+        assert_eq!(count(&sent, "Z0"), 1);
+        assert_eq!(count(&sent, "z0"), 1, "disable sent the only z0");
+
+        backend
+            .set_memory_breakpoint(0x2000, 4, MemoryBpKind::Write)
+            .unwrap();
+        assert!(backend.disable_breakpoint(0x2000).unwrap());
+        backend.remove_memory_breakpoint(0x2000).unwrap();
+        assert_eq!(count(&sent, "z2"), 1, "disable sent the only z2");
+        assert!(backend.list_breakpoints().is_empty());
+    }
+
+    /// A peer that never stops sending and never completes a frame.
+    struct Flood;
+
+    impl Read for Flood {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            out.fill(b'A');
+            Ok(out.len())
+        }
+    }
+    impl Write for Flood {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl RspStream for Flood {
+        fn set_read_timeout(&mut self, _timeout: Option<Duration>) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_peer_flooding_bytes_cannot_hang_or_exhaust_the_client() {
+        let started = std::time::Instant::now();
+        let mut transport = GdbRemoteTransport::new(Box::new(Flood));
+        // No ACK ever arrives: the flood is cut off by the buffer cap.
+        let err = transport.send_command(b"?").unwrap_err().to_string();
+        assert!(err.contains("without a complete packet"), "{err}");
+
+        // A stop poll with no frame stops at its deadline (or the cap), not never.
+        let mut transport = GdbRemoteTransport::new(Box::new(Flood));
+        let polled = transport.read_stop_reply(0);
+        assert!(matches!(polled, Ok(None)), "{polled:?}");
+        let mut transport = GdbRemoteTransport::new(Box::new(Flood));
+        let _ = transport.read_stop_reply(20);
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "flooded reads must terminate"
+        );
+    }
+}

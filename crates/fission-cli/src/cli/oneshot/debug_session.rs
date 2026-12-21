@@ -324,6 +324,12 @@ fn start_session(
         if args.rhai.is_some() {
             bail!("--rhai requires a launched binary path and cannot be used with --target");
         }
+        if !args.args.is_empty() {
+            bail!(
+                "--arg launches a binary with arguments and cannot be used with --target; \
+                 the remote stub already owns the program it debugs"
+            );
+        }
         if args.record {
             eprintln!(
                 "warning: `--record` is accepted but ignored by gdb-remote sessions; \

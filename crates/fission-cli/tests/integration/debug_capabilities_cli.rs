@@ -174,6 +174,28 @@ fn gdb_remote_rejects_one_shot_and_conflicting_flags() {
 }
 
 #[test]
+fn gdb_remote_session_rejects_launch_arguments_before_connecting() {
+    // `--arg` configures a launched program; a remote session launches nothing,
+    // so the flag must be refused rather than accepted and ignored. Port 1 has
+    // no listener: a connect attempt would fail with a different message.
+    let output = cli(&[
+        "debug",
+        "session",
+        "--target",
+        "gdb-remote://127.0.0.1:1",
+        "--arg",
+        "x",
+        "-c",
+        "regs",
+        "--json",
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--arg"), "{stderr}");
+    assert!(!stderr.contains("failed to connect"), "{stderr}");
+}
+
+#[test]
 fn gdb_remote_session_accepts_target_before_or_after_subcommand_without_binary() {
     // Regression: clap's `required_unless_present_any` on `DebugSessionArgs::path`
     // does not see a global `--target` passed before `session`. Both positions
