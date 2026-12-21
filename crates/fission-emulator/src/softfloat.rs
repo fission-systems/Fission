@@ -852,6 +852,63 @@ fn convert_context_impl(src: Format, dst: Format, bits: u128, ctx: &mut FpContex
     }
 }
 
+/// Convert with the Arm round-to-odd mode (FCVTXN): truncate toward zero and,
+/// when discarded bits are nonzero, force the destination significand's least
+/// significant bit to one. Finite overflow clamps to the largest finite value
+/// of `dst`, as AArch64 FCVTXN does.
+pub fn convert_round_to_odd(src: Format, dst: Format, bits: u128) -> u128 {
+    let u = unpack(src, bits);
+    match u.class {
+        Class::Zero => zero(dst, u.sign),
+        Class::Inf => inf(dst, u.sign),
+        Class::Nan(frac) => {
+            let (fs, fd) = (src.frac_bits(), dst.frac_bits());
+            let payload = if fd >= fs {
+                frac << (fd - fs)
+            } else {
+                frac >> (fs - fd)
+            };
+            nan(dst, u.sign, payload | dst.quiet_bit())
+        }
+        Class::Finite { e, m } => {
+            let precision = dst.precision() as i32;
+            let frac_bits = dst.frac_bits();
+            let n = bit_len(m);
+            let floor = 1 - dst.bias() - frac_bits as i32;
+            let mut lsb = (e + n - precision).max(floor);
+            let shift = lsb - e;
+            let mut sig = if shift <= 0 {
+                m << (-shift) as u32
+            } else {
+                let s = shift as u32;
+                if s >= 128 {
+                    u128::from(m != 0)
+                } else {
+                    let q = m >> s;
+                    let rem = m & low_mask(s);
+                    q | u128::from(rem != 0)
+                }
+            };
+            if sig == 0 {
+                return zero(dst, u.sign);
+            }
+            if sig == 1u128 << precision {
+                sig >>= 1;
+                lsb += 1;
+            }
+            if bit_len(sig) < precision {
+                return pack(dst, u.sign, 0, sig);
+            }
+            let biased = lsb + precision - 1 + dst.bias();
+            if biased as i64 >= dst.exp_all_ones() as i64 {
+                // FCVTXN clamps finite overflow to the largest finite value.
+                return pack(dst, u.sign, dst.exp_all_ones() - 1, low_mask(frac_bits));
+            }
+            pack(dst, u.sign, biased as u128, sig & low_mask(frac_bits))
+        }
+    }
+}
+
 /// A signed integer as a float of `fmt`, rounded to nearest-even.
 pub fn int_to_float(fmt: Format, value: i64) -> u128 {
     round_pack(fmt, value < 0, 0, u128::from(value.unsigned_abs()))
@@ -871,6 +928,22 @@ pub fn int_to_float_with_context(fmt: Format, value: i64, ctx: &mut FpContext) -
         value < 0,
         0,
         u128::from(value.unsigned_abs()),
+        ctx,
+    ))
+}
+
+/// A signed 128-bit integer as a float of `fmt`, rounded to nearest-even.
+pub fn int128_to_float(fmt: Format, value: i128) -> u128 {
+    round_pack(fmt, value < 0, 0, value.unsigned_abs())
+}
+
+/// Convert a signed 128-bit integer to `fmt` with explicit sticky flags.
+pub fn int128_to_float_with_context(fmt: Format, value: i128, ctx: &mut FpContext) -> Option<u128> {
+    Some(round_pack_context(
+        fmt,
+        value < 0,
+        0,
+        value.unsigned_abs(),
         ctx,
     ))
 }

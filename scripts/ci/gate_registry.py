@@ -22,6 +22,7 @@ class Gate:
 GATES = (
     Gate("run_doc_checks", (("dispatch",), ("docs_match",)), ("doc-checks",)),
     Gate("run_replay_checks", (("dispatch",), ("replay_match",)), ("replay-checks",)),
+    Gate("run_sleigh_series", (("dispatch",), ("sleigh_series_match",)), ("sleigh-series",)),
     Gate("run_security", (("rust",), ("security",), ("dependency_change",), ("dispatch",)), ("security-check",)),
     Gate("run_lint", (("rust",), ("push",)), ("lint-format", "lint-windows")),
     Gate("run_advisories", (("dispatch",), ("dependency_change",)), parent="run_security"),

@@ -221,12 +221,12 @@ mod tests {
             line,
         };
         // Sequence A ends where sequence B begins (0x20).
-        binary.dwarf_lines = vec![
+        binary.dwarf_lines = std::sync::Arc::new(vec![
             real(0x10, 1),
             DwarfLineRow::unattributed(0x20),
             real(0x20, 7),
             DwarfLineRow::unattributed(0x30),
-        ];
+        ]);
         assert_eq!(binary.line_for_address(0x1f).unwrap().line, 1);
         assert_eq!(binary.line_for_address(0x20).unwrap().line, 7);
         assert_eq!(binary.line_for_address(0x2f).unwrap().line, 7);

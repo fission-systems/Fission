@@ -89,7 +89,8 @@ VERIFY = tuple(path for path in DECOMPILER if path.startswith(("crates/", "utils
 # jobs proves the download, decompile and scoring path still works.
 SWEEP = (
     ".github/workflows/freshbench-sweep.yml", ".github/workflows/reusable-freshbench-sweep.yml",
-    "scripts/ci/freshbench_sweep.py", "scripts/ci/freshbench_corpus.py",
+    "scripts/ci/freshbench_sweep.py", "scripts/ci/freshbench_sweep_costs.json",
+    "scripts/ci/freshbench_tracks.py", "scripts/ci/freshbench_corpus.py",
 )
 
 # The sccache fallback self-test: an unreachable cache service must leave the
@@ -104,6 +105,9 @@ DOC_CHECKS = (
     # Its report is the payload `check_contract_schemas.py` validates.
     "crates/fission-quotient/",
 )
+# The SLEIGH spec patch series (scripts/sleigh/patch_series.py replay) must still rebuild the
+# checked-in specs from the pristine snapshot.
+SLEIGH_SERIES = ("crates/fission-sleigh/specs/", "scripts/sleigh/", ".github/workflows/ci.yml")
 DOC_ROOT = {"README.md", "CONTRIBUTING.md", "mkdocs.yml"}
 REPLAY_CHECKS = (
     "crates/fission-dir/", "crates/fission-emulator/", "scripts/test/replay_fixture.py",
@@ -212,6 +216,7 @@ def classify_facts(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
         "push": event == "push",
         "docs_match": any(path in DOC_ROOT or path.startswith(DOC_CHECKS) for path in paths),
         "replay_match": any(path.startswith(REPLAY_CHECKS) for path in paths),
+        "sleigh_series_match": any(path.startswith(SLEIGH_SERIES) for path in paths),
         "rust": rust,
         "security": security,
         "dependency_change": dependency_change,

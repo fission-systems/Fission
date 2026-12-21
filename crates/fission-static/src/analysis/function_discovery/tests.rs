@@ -66,7 +66,7 @@ fn pe64_symbol_seed_shell() -> fission_loader::LoadedBinary {
             .add_iat_symbol(0x401300, "example.dll!target".to_string())
             .build()
             .expect("synthetic binary");
-    binary.function_candidates = vec![
+    binary.function_candidates = std::sync::Arc::new(vec![
         FunctionCandidateInfo {
             address: 0x401100,
             name: "return_seed".to_string(),
@@ -85,7 +85,7 @@ fn pe64_symbol_seed_shell() -> fission_loader::LoadedBinary {
             origin: "synthetic-symbol".to_string(),
             source_section: Some(".text".to_string()),
         },
-    ];
+    ]);
     binary
 }
 
@@ -107,6 +107,7 @@ fn call_with_rip_reference() -> DecodedInstruction {
             operand_index: 0,
         }],
         pending_context_commits: Vec::new(),
+        deferred_call_prefix: false,
     }
 }
 
@@ -126,6 +127,7 @@ fn jmp_with_rip_reference_flow_none() -> DecodedInstruction {
             operand_index: 0,
         }],
         pending_context_commits: Vec::new(),
+        deferred_call_prefix: false,
     }
 }
 
@@ -457,14 +459,16 @@ fn pe64_aif_gap_shell() -> (fission_loader::LoadedBinary, u64) {
         .build()
         .expect("synthetic binary");
 
-    binary.function_candidates = (0..KNOWN_COUNT)
-        .map(|slot| FunctionCandidateInfo {
-            address: BASE + (slot as u64) * STRIDE,
-            name: format!("known_{slot}"),
-            origin: "synthetic-symbol".to_string(),
-            source_section: Some(".text".to_string()),
-        })
-        .collect();
+    binary.function_candidates = std::sync::Arc::new(
+        (0..KNOWN_COUNT)
+            .map(|slot| FunctionCandidateInfo {
+                address: BASE + (slot as u64) * STRIDE,
+                name: format!("known_{slot}"),
+                origin: "synthetic-symbol".to_string(),
+                source_section: Some(".text".to_string()),
+            })
+            .collect(),
+    );
 
     (binary, hidden_address)
 }

@@ -196,22 +196,6 @@ pub(in crate::midend) fn resolve_lifted_direct_call_target(
     resolve_call_target_address(target.offset, type_context)
 }
 
-pub(in crate::midend) fn resolve_call_target_address(
-    address: u64,
-    type_context: Option<&PreviewTypeContext>,
-) -> Option<String> {
-    let context = type_context?;
-    if context.ambiguous_call_targets.contains(&address) {
-        return None;
-    }
-    context
-        .call_target_refs
-        .get(&address)
-        .or_else(|| context.iat_target_refs.get(&address))
-        .map(|target| target.symbol.clone())
-        .or_else(|| context.call_targets.get(&address).cloned())
-}
-
 fn encoded_space_id(varnode: &Varnode) -> Option<u64> {
     varnode.is_constant.then_some(varnode.offset)
 }
