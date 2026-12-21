@@ -3,6 +3,7 @@
 use super::closure::{install_lazy_got, load_shared_libraries_with_paths};
 use super::elf_read::{collect_global_symbols, parse_dt_needed};
 use super::elf_tables::{aarch64_dynamic_tables, apply_rela_aarch64, elf64_dynamic_tables};
+use super::elf32::{EM_ARM, apply_relocations_elf32, elf32_dynamic_tables, elf32_machine};
 use super::mapping::map_interpreter;
 use super::options::{
     DEFAULT_INTERP_BASE, DynlinkMode, EM_AARCH64, EM_X86_64, PLT_RESOLVER_STUB,
@@ -837,4 +838,350 @@ fn apply_rela_et_exec_does_not_bias_with_nonzero_arg_and_gnu_hash_checked() {
     );
     assert_eq!(rel_val, 0x400888);
     assert_eq!(glob_val, 0x400777);
+}
+
+fn arm_dyn_fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fission-loader/fixtures/arm_dyn_plt_arm.elf")
+}
+
+#[test]
+fn elf32_arm_dynamic_fixture_parses_and_uses_hle_got() {
+    let path = arm_dyn_fixture();
+    let bytes = std::fs::read(&path).expect("read ARM dynamic fixture");
+    assert_eq!(elf32_machine(&bytes).unwrap(), EM_ARM);
+    let tables = elf32_dynamic_tables(&bytes).expect("ELF32 dynamic tables");
+    assert!(
+        tables.rel_ranges.len() >= 2 && tables.rela_ranges.is_empty(),
+        "expected .rel.dyn and .rel.plt ranges: {tables:?}"
+    );
+    assert!(tables.symtab_offset.is_some());
+    assert!(tables.strtab.is_some());
+
+    let binary = LoadedBinary::from_file(&path).expect("load ARM dynamic fixture");
+    assert!(
+        binary
+            .inner()
+            .iat_symbols
+            .values()
+            .any(|name| name == "puts"),
+        "ARM fixture must expose imported puts"
+    );
+    let mut state = MachineState::new();
+    let image = crate::os::linux::image_info::load_elf_image(
+        &mut state,
+        &binary,
+        &crate::os::linux::image_info::ProcessArgs::default(),
+    )
+    .expect("load ELF32 ARM dynamic image");
+    assert_eq!(image.dynlink.mode, DynlinkMode::HleGot);
+    assert_eq!(
+        image.dynlink.interp_path.as_deref(),
+        Some("/lib/ld-musl-armhf.so.1")
+    );
+    assert!(
+        image
+            .dynlink
+            .hle_modeled_libs
+            .iter()
+            .any(|name| name == "libc.so")
+    );
+}
+
+#[test]
+fn elf32_rel_relocations_apply_relative_imports_and_leave_unresolved_slots() {
+    let bytes = std::fs::read(arm_dyn_fixture()).expect("read ARM dynamic fixture");
+    let tables = elf32_dynamic_tables(&bytes).unwrap();
+    let first_rel = |kind: u32| -> (u32, u32) {
+        tables
+            .rel_ranges
+            .iter()
+            .flat_map(|&(off, size)| bytes[off..off + size].chunks_exact(8))
+            .map(|r| {
+                (
+                    u32::from_le_bytes(r[0..4].try_into().unwrap()),
+                    u32::from_le_bytes(r[4..8].try_into().unwrap()),
+                )
+            })
+            .find(|&(_, info)| info & 0xff == kind)
+            .expect("relocation kind present")
+    };
+    let (relative_off, _) = first_rel(R_ARM_RELATIVE);
+    let jump_slots: Vec<(u32, u32)> = tables
+        .rel_ranges
+        .iter()
+        .flat_map(|&(off, size)| bytes[off..off + size].chunks_exact(8))
+        .map(|r| {
+            (
+                u32::from_le_bytes(r[0..4].try_into().unwrap()),
+                u32::from_le_bytes(r[4..8].try_into().unwrap()),
+            )
+        })
+        .filter(|&(_, info)| info & 0xff == R_ARM_JUMP_SLOT)
+        .collect();
+    let (jump_off, jump_info) = *jump_slots.first().expect("first JUMP_SLOT");
+    let (unresolved_off, unresolved_info) =
+        *jump_slots.get(1).expect("second JUMP_SLOT is unresolved");
+    let bias = 0x1000_0000u64;
+    let mut state = MachineState::new();
+    state
+        .page_map
+        .map_region(bias + 0x1000, 0x3000, prot::RW, true);
+    state
+        .write_space(
+            state.ram_space(),
+            bias + u64::from(relative_off),
+            &0x670u32.to_le_bytes(),
+        )
+        .unwrap();
+    // Unresolved import slot keeps its original word; the resolved one gets
+    // the symbol target for the exact GOT slot.
+    state
+        .write_space(
+            state.ram_space(),
+            bias + u64::from(unresolved_off),
+            &0xdead_beefu32.to_le_bytes(),
+        )
+        .unwrap();
+    state
+        .write_space(
+            state.ram_space(),
+            bias + u64::from(unresolved_off),
+            &0xdead_beefu32.to_le_bytes(),
+        )
+        .unwrap();
+
+    let symbol_name = |info: u32| {
+        let entry = tables.symtab_offset.unwrap() + ((info >> 8) as usize) * 16;
+        let name_off = u32::from_le_bytes(bytes[entry..entry + 4].try_into().unwrap()) as usize;
+        let str_off = tables.strtab.unwrap().0 + name_off;
+        let tail = &bytes[str_off..];
+        let end = tail.iter().position(|&b| b == 0).unwrap();
+        String::from_utf8_lossy(&tail[..end]).into_owned()
+    };
+    let jump_name = symbol_name(jump_info);
+    assert_ne!(jump_name, symbol_name(unresolved_info));
+    let stats = apply_relocations_elf32(&mut state, &bytes, bias, |name| {
+        (name == jump_name).then_some(0x7fff_1234)
+    })
+    .expect("apply ELF32 REL");
+    assert!(stats.relative >= 1);
+    assert!(stats.jump_slot >= 1);
+    let rel = state
+        .read_space(state.ram_space(), bias + u64::from(relative_off), 4)
+        .unwrap();
+    assert_eq!(u32::from_le_bytes(rel.try_into().unwrap()), 0x1000_0670);
+    let jump = state
+        .read_space(state.ram_space(), bias + u64::from(jump_off), 4)
+        .unwrap();
+    assert_eq!(u32::from_le_bytes(jump.try_into().unwrap()), 0x7fff_1234);
+    let unresolved = state
+        .read_space(state.ram_space(), bias + u64::from(unresolved_off), 4)
+        .unwrap();
+    assert_eq!(
+        u32::from_le_bytes(unresolved.try_into().unwrap()),
+        0xdead_beef
+    );
+    // First entry of .rel.plt is `puts`, resolved above; check at least one
+    // other unresolved symbol remains for patch_imports.
+    assert!(stats.unresolved >= 1);
+}
+
+const R_ARM_RELATIVE: u32 = 23;
+const R_ARM_JUMP_SLOT: u32 = 22;
+
+fn make_minimal_elf64_dynamic(
+    machine: u16,
+    rel_type: u32,
+    abs_type: u32,
+    jump_type: u32,
+    extra_rel_type: Option<u32>,
+) -> Vec<u8> {
+    use super::options::{EM_LOONGARCH, EM_RISCV, PT_DYNAMIC, PT_LOAD};
+    let _ = (EM_LOONGARCH, EM_RISCV);
+    let base = 0x10_0000u64;
+    let mut img = vec![0u8; 0x1000];
+    // ELF64 header
+    img[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+    img[4] = 2; // ELFCLASS64
+    img[5] = 1; // ELFDATA2LSB
+    img[6] = 1; // EV_CURRENT
+    img[16..18].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN
+    img[18..20].copy_from_slice(&machine.to_le_bytes());
+    img[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+    img[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+    img[56..58].copy_from_slice(&2u16.to_le_bytes()); // e_phnum
+
+    // PT_LOAD covering the whole file at `base`
+    let ph0 = 64;
+    img[ph0..ph0 + 4].copy_from_slice(&PT_LOAD.to_le_bytes());
+    img[ph0 + 4..ph0 + 8].copy_from_slice(&7u32.to_le_bytes());
+    img[ph0 + 8..ph0 + 16].copy_from_slice(&0u64.to_le_bytes());
+    img[ph0 + 16..ph0 + 24].copy_from_slice(&base.to_le_bytes());
+    img[ph0 + 24..ph0 + 32].copy_from_slice(&base.to_le_bytes());
+    img[ph0 + 32..ph0 + 40].copy_from_slice(&0x1000u64.to_le_bytes());
+    img[ph0 + 40..ph0 + 48].copy_from_slice(&0x1000u64.to_le_bytes());
+
+    // PT_DYNAMIC at 0x200
+    let dyn_off = 0x200usize;
+    let dyn_size = 10 * 16usize;
+    let ph1 = 64 + 56;
+    img[ph1..ph1 + 4].copy_from_slice(&PT_DYNAMIC.to_le_bytes());
+    img[ph1 + 8..ph1 + 16].copy_from_slice(&(dyn_off as u64).to_le_bytes());
+    img[ph1 + 16..ph1 + 24].copy_from_slice(&(base + dyn_off as u64).to_le_bytes());
+    img[ph1 + 32..ph1 + 40].copy_from_slice(&(dyn_size as u64).to_le_bytes());
+    img[ph1 + 40..ph1 + 48].copy_from_slice(&(dyn_size as u64).to_le_bytes());
+
+    // .strtab at 0x300: "\0helper\0ext\0"
+    let strtab_off = 0x300usize;
+    let strtab = b"\0helper\0ext\0";
+    img[strtab_off..strtab_off + strtab.len()].copy_from_slice(strtab);
+
+    // .symtab at 0x340: [0]=UNDEF, [1]=helper, [2]=ext
+    let symtab_off = 0x340usize;
+    // sym 1: helper
+    let s1 = symtab_off + 24;
+    img[s1..s1 + 4].copy_from_slice(&1u32.to_le_bytes());
+    // sym 2: ext
+    let s2 = symtab_off + 48;
+    img[s2..s2 + 4].copy_from_slice(&8u32.to_le_bytes());
+
+    // .rela at 0x400: RELATIVE, ABS64(helper), JUMP_SLOT(ext), optional unsupported
+    let rela_off = 0x400usize;
+    let mut rela_count = 3usize;
+    let write_rela = |buf: &mut [u8], idx: usize, off: u64, sym: u32, rtype: u32, addend: i64| {
+        let at = rela_off + idx * 24;
+        buf[at..at + 8].copy_from_slice(&off.to_le_bytes());
+        buf[at + 8..at + 16]
+            .copy_from_slice(&((u64::from(sym) << 32) | u64::from(rtype)).to_le_bytes());
+        buf[at + 16..at + 24].copy_from_slice(&addend.to_le_bytes());
+    };
+    write_rela(&mut img, 0, base + 0x500, 0, rel_type, 0x123);
+    write_rela(&mut img, 1, base + 0x508, 1, abs_type, 4);
+    write_rela(&mut img, 2, base + 0x510, 2, jump_type, 0);
+    if let Some(bad) = extra_rel_type {
+        write_rela(&mut img, 3, base + 0x518, 0, bad, 0);
+        rela_count = 4;
+    }
+
+    // Dynamic entries
+    let dyn_entries: &[(i64, u64)] = &[
+        (super::prepare::DT_STRTAB, base + strtab_off as u64),
+        (super::prepare::DT_STRSZ, strtab.len() as u64),
+        (super::reloc::DT_SYMTAB, base + symtab_off as u64),
+        (super::reloc::DT_SYMENT, 24),
+        (super::reloc::DT_HASH, base + 0x3a0), // unused placeholder; sym_count inferred via DT_HASH
+        (super::reloc::DT_RELA, base + rela_off as u64),
+        (super::reloc::DT_RELASZ, (rela_count * 24) as u64),
+        (super::reloc::DT_RELAENT, 24),
+        (super::prepare::DT_NULL, 0),
+    ];
+    // DT_HASH: nbucket=1, nchain=3
+    img[0x3a0..0x3a4].copy_from_slice(&1u32.to_le_bytes());
+    img[0x3a4..0x3a8].copy_from_slice(&3u32.to_le_bytes());
+    for (i, &(tag, val)) in dyn_entries.iter().enumerate() {
+        let at = dyn_off + i * 16;
+        img[at..at + 8].copy_from_slice(&tag.to_le_bytes());
+        img[at + 8..at + 16].copy_from_slice(&val.to_le_bytes());
+    }
+    img
+}
+
+#[test]
+fn riscv64_and_loongarch64_hle_relocators_apply_reject_and_rollback() {
+    use super::elf_tables::{apply_rela_loongarch64, apply_rela_riscv64};
+    use super::options::{EM_LOONGARCH, EM_RISCV};
+    use super::reloc::{
+        R_LARCH_64, R_LARCH_JUMP_SLOT, R_LARCH_RELATIVE, R_RISCV_64, R_RISCV_JUMP_SLOT,
+        R_RISCV_RELATIVE,
+    };
+
+    let cases: &[(
+        &str,
+        u16,
+        u16,
+        u32,
+        u32,
+        u32,
+        fn(
+            &mut MachineState,
+            &[u8],
+            u64,
+            fn(&str) -> Option<u64>,
+        ) -> anyhow::Result<super::reloc::RelaApplyStats>,
+    )] = &[
+        (
+            "riscv64",
+            EM_RISCV,
+            EM_LOONGARCH,
+            R_RISCV_RELATIVE,
+            R_RISCV_64,
+            R_RISCV_JUMP_SLOT,
+            apply_rela_riscv64,
+        ),
+        (
+            "loongarch64",
+            EM_LOONGARCH,
+            EM_RISCV,
+            R_LARCH_RELATIVE,
+            R_LARCH_64,
+            R_LARCH_JUMP_SLOT,
+            apply_rela_loongarch64,
+        ),
+    ];
+
+    fn resolver(name: &str) -> Option<u64> {
+        (name == "helper").then_some(0x20_0000)
+    }
+
+    for &(label, machine, wrong_machine, rel_t, abs_t, jump_t, apply_fn) in cases {
+        let elf = make_minimal_elf64_dynamic(machine, rel_t, abs_t, jump_t, None);
+        let bias = 0x10_0000u64;
+        let mut state = MachineState::new();
+        let stats = apply_fn(&mut state, &elf, bias, resolver)
+            .unwrap_or_else(|e| panic!("{label} apply failed: {e}"));
+        assert_eq!(stats.relative, 1, "{label}");
+        assert_eq!(stats.absolute, 1, "{label}");
+        assert_eq!(stats.unresolved, 1, "{label}");
+        let rel_val = u64::from_le_bytes(
+            state
+                .read_space(state.ram_space(), bias + 0x10_0500, 8)
+                .unwrap()
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(rel_val, bias + 0x123, "{label} RELATIVE");
+        let abs_val = u64::from_le_bytes(
+            state
+                .read_space(state.ram_space(), bias + 0x10_0508, 8)
+                .unwrap()
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(abs_val, 0x20_0004, "{label} ABS64");
+
+        // Wrong machine is rejected before writing.
+        let wrong_elf = make_minimal_elf64_dynamic(wrong_machine, rel_t, abs_t, jump_t, None);
+        let mut clean = MachineState::new();
+        assert!(apply_fn(&mut clean, &wrong_elf, bias, resolver).is_err());
+
+        // Unsupported relocation rolls back prior slots.
+        let bad_elf = make_minimal_elf64_dynamic(machine, rel_t, abs_t, jump_t, Some(9999));
+        let mut staged = MachineState::new();
+        staged
+            .write_space(
+                staged.ram_space(),
+                bias + 0x10_0500,
+                &0xdead_beefu64.to_le_bytes(),
+            )
+            .unwrap();
+        assert!(apply_fn(&mut staged, &bad_elf, bias, resolver).is_err());
+        let untouched = u64::from_le_bytes(
+            staged
+                .read_space(staged.ram_space(), bias + 0x10_0500, 8)
+                .unwrap()
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(untouched, 0xdead_beef, "{label} rollback");
+    }
 }

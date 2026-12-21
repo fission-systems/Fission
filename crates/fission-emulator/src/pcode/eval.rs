@@ -1512,11 +1512,28 @@ impl<'a> Evaluator<'a> {
                     let src = Format::from_size(in_size).expect("validated FP source format");
                     softfloat::convert_with_context(src, fmt, a, &mut ctx)
                 }
-                FloatUnOp::Int2Float => softfloat::int_to_float_with_context(
-                    fmt,
-                    sign_extend(a as u64, in_size),
-                    &mut ctx,
-                ),
+                FloatUnOp::Int2Float => {
+                    if in_size <= 8 {
+                        softfloat::int_to_float_with_context(
+                            fmt,
+                            sign_extend(a as u64, in_size),
+                            &mut ctx,
+                        )
+                    } else {
+                        // Ghidra spells unsigned 64-bit -> float as
+                        // `zext:9` followed by `int2float`; keep the value's
+                        // full 72+ bit signed width instead of truncating to
+                        // the low 64 bits (AArch64 UCVTF Xd, #1799).
+                        let bits = (in_size as u32).saturating_mul(8).min(128);
+                        let value = if bits >= 128 {
+                            a as i128
+                        } else {
+                            let shift = 128 - bits;
+                            ((a << shift) as i128) >> shift
+                        };
+                        softfloat::int128_to_float_with_context(fmt, value, &mut ctx)
+                    }
+                }
                 _ => anyhow::bail!("unsupported FP environment unary operation {fop:?}"),
             };
             if env.registers == FpRegisters::X87Store {

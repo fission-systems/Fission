@@ -711,6 +711,7 @@ mod tests {
             name: "test".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![PreHirBinding {
                 name: "param_1".to_string(),
@@ -762,6 +763,7 @@ mod tests {
             name: "shape".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![PreHirBinding {
                 name: "param_1".to_string(),
@@ -843,6 +845,7 @@ mod tests {
             name: "typed_fields".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![PreHirBinding {
                 name: "node".to_string(),
@@ -1003,6 +1006,7 @@ mod tests {
             name: "preserve_known_field".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![PreHirBinding {
                 name: "node".to_string(),
@@ -1082,6 +1086,7 @@ mod tests {
                 name: "homogeneous_scalar_offsets".to_string(),
                 int_param_offsets: Vec::new(),
                 float_param_offsets: Vec::new(),
+                float_param_regs: Vec::new(),
                 float_shares_int_slots: false,
                 params: vec![PreHirBinding {
                     name: "values".to_string(),
@@ -1152,6 +1157,7 @@ mod tests {
             name: "rect_shape".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![PreHirBinding {
                 name: "param_1".to_string(),
@@ -1248,6 +1254,7 @@ mod tests {
             name: "process_info_infer".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![PreHirBinding {
                 name: "param_1".to_string(),
@@ -1353,6 +1360,7 @@ mod tests {
             name: "process_info_hint".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![PreHirBinding {
                 name: "param_1".to_string(),

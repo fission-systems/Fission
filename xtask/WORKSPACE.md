@@ -1,7 +1,7 @@
 # Workspace inspection
 
-These commands use the Python 3 standard library and Cargo/Git metadata. The
-Rust xtask crate remains dependency-free.
+These commands are written in Rust (standard library only) and read Cargo and
+Git metadata. Only `audit` runs repository policy scripts, which need Python 3.
 
 | Command | Output |
 | --- | --- |
@@ -34,5 +34,5 @@ cargo xtask codegen workspace-catalog --check
 
 The generator does not edit source code or invoke external publication.
 Its catalog is generated from the declared workspace graph, not a product
-runtime contract. Python helper self-tests run within the xtask Rust test
-suite; they can also be invoked using `python3 xtask/workspace.py self-test`.
+runtime contract. The tests for these commands run within the xtask Rust test
+suite (`cargo nextest run -p xtask workspace::`).

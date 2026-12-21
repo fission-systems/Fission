@@ -423,7 +423,7 @@ fn more_tool_definitions(binary: &Value, read_only: &Value) -> Vec<Value> {
                 (
                     "source",
                     text_property(
-                        "Only types from this analysis: cpp_rtti, dwarf, pdb, go, rust_vtable, objc, swift, pe_header, elf_header, te_header",
+                        "Only types from this analysis: cpp_rtti, dwarf, pdb, go, rust_vtable, objc, swift, pe_header, elf_header, te_header, mz_header",
                     ),
                 ),
                 (

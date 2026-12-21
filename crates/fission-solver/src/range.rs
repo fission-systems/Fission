@@ -1348,6 +1348,49 @@ mod tests {
         }
     }
 
+    fn check_reduction(known: KnownBits, range: RangeValue) {
+        let (bits, narrowed) = refine_pair(Some(known), Some(range));
+        let (bits, narrowed) = (bits.unwrap(), narrowed.unwrap());
+        let allows = |k: KnownBits, x: u64| {
+            x & k.known_zero().low_u64() == 0 && !x & k.known_one().low_u64() == 0
+        };
+        for x in 0..=width_last(range.width()) {
+            assert!(!narrowed.contains(x) || range.contains(x));
+            assert!(!allows(bits, x) || allows(known, x));
+            assert_eq!(
+                range.contains(x) && allows(known, x),
+                narrowed.contains(x) && allows(bits, x),
+                "range={range:?} known={known:?} x={x}"
+            );
+        }
+    }
+
+    fn check_all_ranges(known: KnownBits, width: u32) {
+        let last = width_last(width);
+        check_reduction(known, RangeValue::empty(width).unwrap());
+        for lo in 0..=last {
+            for hi in 0..=last {
+                let range = RangeValue::from_interval(lo, hi, width)
+                    .or_else(|| RangeValue::from_wrapped(lo, hi, width))
+                    .unwrap();
+                check_reduction(known, range);
+            }
+        }
+    }
+
+    #[test]
+    fn exhaustive_reduction_preserves_joint_membership() {
+        for width in 1..=4 {
+            let last = width_last(width);
+            let masks = (0..=last).flat_map(|z| (0..=last).map(move |o| (z, o)));
+            for (z, o) in masks.filter(|(z, o)| z & o == 0) {
+                let known =
+                    KnownBits::from_masks(width, BitMask::from_u64(z), BitMask::from_u64(o));
+                check_all_ranges(known.unwrap(), width);
+            }
+        }
+    }
+
     #[test]
     fn intersection_never_widens_the_existing_range() {
         let existing = RangeValue::from_wrapped(10, 5, 4).unwrap();

@@ -4,7 +4,7 @@ use super::*;
 
 /// Check whether `prehir` and `hir` compute the same return value for every
 /// input, for the symbolic tier's modeled subset (see [`crate::lower_sym`]'s
-/// scope notes -- acyclic, `Bool`/`Int` only, no `Div`/`Mod`).
+/// scope notes -- acyclic, `Bool`/`Int` only, `Div`/`Mod` only by a literal).
 pub fn check_symbolic_equivalence(prehir: &PreHirFunction, hir: &HirFunction) -> SymbolicOutcome {
     check_symbolic_equivalence_report(prehir, hir).outcome
 }
