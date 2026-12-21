@@ -279,36 +279,39 @@ def merge_times(shards: list[tuple[dict, Path]], out: Path) -> dict[str, float]:
     return total
 
 
+def _track_files(out: Path) -> dict[str, Path]:
+    """Where a merged build keeps each track."""
+    files = {f"boundaries {v}": out / "boundaries" / f"{v}.jsonl" for v in VARIANTS}
+    files["recompile"] = out / "rows" / RECOMPILE_FILE
+    return files
+
+
+def _write_lines(target: Path, lines: list[str], key) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("".join(line + "\n" for line in sorted(lines, key=lambda line: key(json.loads(line)))))
+
+
 def merge_tracks(shards: list[tuple[dict, Path]], out: Path) -> dict[str, str]:
     """Join the tracks of one build's pieces (already merged as one run in
     `out`) into `out/boundaries/<variant>.jsonl` and `out/rows/
     fission.recompile.jsonl`, and their times (merge_times). A track that
     does not cover exactly the build is left out. Returns the tracks left
     out, and why."""
+    files = _track_files(out)
     # A merge into a directory merged before must not keep a track it now
     # rejects.
-    for stale in [out / "boundaries" / f"{v}.jsonl" for v in VARIANTS] + [out / "rows" / RECOMPILE_FILE,
-                                                                          out / TIMING_FILE]:
+    for stale in [*files.values(), out / TIMING_FILE]:
         stale.unlink(missing_ok=True)
     merge_times(shards, out)
+    joined = {f"boundaries {v}": (_boundaries_problem(shards, v), lambda r: (r["project"], r["binary"]))
+              for v in VARIANTS}
+    joined["recompile"] = (_recompile_problem(shards), _key)
     problems = {}
-    for variant in VARIANTS:
-        lines, why = _boundaries_problem(shards, variant)
+    for track, ((lines, why), key) in joined.items():
         if why:
-            problems[f"boundaries {variant}"] = why
-            continue
-        lines.sort(key=lambda line: (json.loads(line)["project"], json.loads(line)["binary"]))
-        target = out / "boundaries" / f"{variant}.jsonl"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("".join(line + "\n" for line in lines))
-    lines, why = _recompile_problem(shards)
-    if why:
-        problems["recompile"] = why
-    else:
-        lines.sort(key=lambda line: _key(json.loads(line)))
-        target = out / "rows" / RECOMPILE_FILE
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("".join(line + "\n" for line in lines))
+            problems[track] = why
+        else:
+            _write_lines(files[track], lines, key)
     return problems
 
 
