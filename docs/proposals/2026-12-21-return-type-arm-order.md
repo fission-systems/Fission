@@ -1,7 +1,8 @@
 # Decompiler Change Proposal: return type must not depend on return order
 
-Status: **proposal; nothing is implemented.** No production code is written
-until the owner approves it. Follows `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md`
+Status: **stage 1 is implemented and measured (section 10); one of its stop
+gates fired.** The code is on a draft PR and is not to be merged until the owner
+decides (section 10). Follows `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md`
 (ADR 0006). It is the prerequisite named in section 4 of
 `docs/proposals/2026-12-20-fcs-selection-on-ties.md` ("taking ties cannot ship
 while return-type recovery depends on arm order"). The experiment it unblocks is
@@ -339,3 +340,66 @@ earlier runs and were not repeated.
   - [x] Confirmed. It claims none.
 - Any new metric/pass/helper does not duplicate an existing owner:
   - [x] Confirmed (no new metric or pass).
+
+## 10. Stage 1 result (implemented 2026-12-21, measured the same day)
+
+Change: `rederive_return_type` drops integer/bool literal returns from the vote
+when any other return supplies a type, then widens an integer result to hold
+every literal by bit pattern (`4294967295` and `-1` both fit 32 bits;
+`4294967296` does not). A pointer- or float-typed literal still votes, and a
+list of literals alone is unchanged. Three unit tests
+(`rederive_return_type_*` in `type_infer.rs`); **negative control done:**
+replacing the "any non-literal exists" test with `false` made two of them fail
+for the stated reason (reversed order gives `u64`, the widening test keeps
+`i32`), and the fix was restored. `cargo test -p fission-midend-normalize`
+(1,047 + 28 tests), `cargo fmt --check` and `cargo clippy -D warnings` are
+clean. `fission-pcode`'s suite was not run locally.
+
+Method. `before` and `after` are two quick-release builds of the same tree,
+differing only by this change. `decomp --all` on the 12 binaries, control
+(`FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1`), compared per function (output is
+deterministic: a second `before` run of one binary is byte-identical); then
+`verify --tier ground-truth --runs 32` on exactly the functions whose output
+changed, both builds. A function whose output is unchanged keeps its verdict;
+that is inferred from the deterministic output, not re-run.
+
+- **Default output changes on 50 of 13,224 functions (0.4%)**, across 9 of the
+  12 binaries. The section 3 prediction of about 189 was too high (it counted
+  fallback decisions, not final printed output). The changes are the return
+  type typedef and the casts/literals that follow it; the direction is mixed
+  (`uint`->`int`, `uint`->`unsigned long long`, `unsigned long long`->`long
+  long`, `unsigned long long`->`bool`, ...).
+- **`verify` on those 50, before against after:** 48 unchanged verdict
+  (`inconclusive` 20, `equivalent` 9, `diverged` 8, `unsupported` 8, `suspect`
+  3), **1 `equivalent` -> `inconclusive`**, 1 `diverged` -> `inconclusive`. No
+  `equivalent` -> `diverged`.
+- **The stop gate of section 5 fired** ("no `equivalent` ->
+  `diverged`/`inconclusive` in the control"): the TinyPKI function at
+  `0x1e140` went from `equivalent` (32 of 32 runs checked) to `inconclusive`
+  (23 of 32; 9 unknown). Cause as `verify` reports it: the printed return type
+  went from `unsigned long long` to `int`, and on 9 runs "the tree returns 32
+  bits but the machine left [a value] in the return register, with bits above
+  the result that are neither zero nor its sign". The tree now returns 32
+  bits, as an `int` function does; on those runs `verify` declines to compare
+  because the register's upper half is not defined by the ABI. That is a
+  conservative harness outcome, not a divergence, and nothing here says the
+  new type is wrong; but the gate was written to stop on exactly this, so it
+  is the owner's call, not a waiver made here. The other change
+  (`razer` function `0x83db`, `diverged` -> `inconclusive`, 22 -> 30 runs
+  checked) is not claimed as an improvement.
+- **The falsifiable prediction of section 5 held.** Tie arm
+  (`FISSION_FCS=1 FISSION_FCS_TIES=1`) against the control, same `after`
+  build, `verify` on the 719 functions whose output differs: **`equivalent` ->
+  `diverged` went from 2 to 1.** The function of anchor A (`0x8db0`) is now
+  `equivalent` 32/32 in both arms; the one left is anchor B (`0xbde06`,
+  `equivalent` -> `diverged`, 31 runs checked). The other eight changes are
+  unchanged from the earlier tie run: 6 `diverged` -> `inconclusive`, 1
+  `diverged` -> `suspect`, 1 `diverged` -> `equivalent` (not claimed as
+  improvements). The 719 is a different population from the earlier 1,163
+  tie admissions (those include bodies identical to the baseline).
+- **Not run:** the sample set (`freshbench sample run`) for this change, the
+  whole M1 corpus, other ISAs, and the full `verify --all` before/after (only
+  the changed functions were verified). No similarity or quality claim is made.
+- **Consequence for the FCS work.** With this change tie selection still
+  cannot ship: anchor B remains (a returned variable typed by its first
+  definition), and the owner has to decide on `0x1e140`.

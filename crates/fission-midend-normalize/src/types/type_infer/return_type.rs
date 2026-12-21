@@ -33,8 +33,28 @@ pub(super) fn rederive_return_type(
         return;
     }
     // Collect ALL non-Unknown return candidates across the whole body.
-    let mut candidates: Vec<NirType> = Vec::new();
-    collect_return_types(body, defs, known_binding_types, &mut candidates);
+    let mut all: Vec<ReturnCandidate> = Vec::new();
+    collect_return_types(body, defs, known_binding_types, &mut all);
+
+    // A literal constrains the return type but does not vote for it: when any
+    // other return supplies a type, choose among those, then make sure the
+    // chosen integer type can hold every literal. Otherwise the choice among
+    // `return (int)x` and `return 4294967295` would follow which of the two
+    // happens to come first in the text.
+    // Only when something else supplies a type; a list of literals alone keeps
+    // voting as it always did.
+    let has_non_literal = all.iter().any(|c| c.literal.is_none());
+    let (candidates, literals): (Vec<NirType>, Vec<i64>) = if has_non_literal {
+        (
+            all.iter()
+                .filter(|c| c.literal.is_none())
+                .map(|c| c.ty.clone())
+                .collect(),
+            all.iter().filter_map(|c| c.literal).collect(),
+        )
+    } else {
+        (all.iter().map(|c| c.ty.clone()).collect(), Vec::new())
+    };
 
     if candidates.is_empty() {
         return;
@@ -44,6 +64,7 @@ pub(super) fn rederive_return_type(
     if candidates.iter().all(|t| t == &candidates[0]) {
         *return_type =
             widen_to_reaching_assignments(&candidates[0], body, defs, known_binding_types);
+        *return_type = widen_to_hold_literals(return_type.clone(), &literals);
         return;
     }
 
@@ -68,12 +89,37 @@ pub(super) fn rederive_return_type(
         .filter(|t| matches!(t, NirType::Int { .. }))
         .collect();
     if !int_candidates.is_empty() && int_candidates.iter().all(|t| *t == int_candidates[0]) {
-        *return_type = int_candidates[0].clone();
+        *return_type = widen_to_hold_literals(int_candidates[0].clone(), &literals);
         return;
     }
 
     // Fall back: use the first non-Unknown candidate.
-    *return_type = candidates[0].clone();
+    *return_type = widen_to_hold_literals(candidates[0].clone(), &literals);
+}
+
+/// Raise an integer return type until it can hold every literal returned.
+///
+/// A literal fits when its bit pattern fits: `4294967295` and `-1` both fit a
+/// 32-bit return (the register write is the same), `4294967296` does not.
+fn widen_to_hold_literals(chosen: NirType, literals: &[i64]) -> NirType {
+    let NirType::Int { bits, signed } = chosen else {
+        return chosen;
+    };
+    let fits = |width: u32, value: i64| {
+        width >= 64 || (value >= -(1i64 << (width - 1)) && value < (1i64 << width))
+    };
+    let mut width = bits;
+    while width < 64 && literals.iter().any(|&value| !fits(width, value)) {
+        width = match width {
+            0..=8 => 16,
+            9..=16 => 32,
+            _ => 64,
+        };
+    }
+    NirType::Int {
+        bits: width,
+        signed,
+    }
 }
 
 /// A returned variable's type comes from its first definition (`defs` keeps one
@@ -509,11 +555,23 @@ fn is_zero_constant_return(expr: &PreHirExpr) -> bool {
 }
 
 /// Collect all non-Unknown return expression types from a statement list.
+/// One returned value's type, and its value when the returned expression is an
+/// integer literal.
+///
+/// A literal's type is the width of the register the p-code wrote, not the
+/// width of the function's value (`mov eax, -1` and a genuine 64-bit
+/// `4294967295` are the same constant), so it is evidence about what the return
+/// must be able to hold, not a vote for its width.
+struct ReturnCandidate {
+    ty: NirType,
+    literal: Option<i64>,
+}
+
 fn collect_return_types(
     stmts: &[PreHirStmt],
     defs: &HashMap<String, DefEntry>,
     known_binding_types: &HashMap<String, NirType>,
-    out: &mut Vec<NirType>,
+    out: &mut Vec<ReturnCandidate>,
 ) {
     for stmt in stmts {
         collect_return_types_stmt(stmt, defs, known_binding_types, out);
@@ -524,7 +582,7 @@ fn collect_return_types_stmt(
     stmt: &PreHirStmt,
     defs: &HashMap<String, DefEntry>,
     known_binding_types: &HashMap<String, NirType>,
-    out: &mut Vec<NirType>,
+    out: &mut Vec<ReturnCandidate>,
 ) {
     match stmt {
         PreHirStmt::Return(Some(expr), _) => {
@@ -546,7 +604,15 @@ fn collect_return_types_stmt(
                 other => expr_type(other),
             };
             if ty != NirType::Unknown {
-                out.push(ty);
+                let literal = match expr {
+                    PreHirExpr::Const(value, ty)
+                        if matches!(ty, NirType::Int { .. } | NirType::Bool) =>
+                    {
+                        Some(*value)
+                    }
+                    _ => None,
+                };
+                out.push(ReturnCandidate { ty, literal });
             }
         }
         PreHirStmt::Block(stmts) => collect_return_types(stmts, defs, known_binding_types, out),
@@ -581,6 +647,7 @@ fn infer_return_type_from_body(
     collect_return_types(stmts, defs, known_binding_types, &mut candidates);
     candidates
         .into_iter()
+        .map(|c| c.ty)
         .find(|t| *t != NirType::Unknown)
         .unwrap_or(NirType::Unknown)
 }
@@ -592,7 +659,9 @@ fn infer_return_type_stmt(
 ) -> Option<NirType> {
     let mut out = Vec::new();
     collect_return_types_stmt(stmt, defs, known_binding_types, &mut out);
-    out.into_iter().find(|t| *t != NirType::Unknown)
+    out.into_iter()
+        .map(|c| c.ty)
+        .find(|t| *t != NirType::Unknown)
 }
 
 fn infer_return_type_stmts(

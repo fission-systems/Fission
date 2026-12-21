@@ -3589,6 +3589,88 @@ mod tests {
         );
     }
 
+    /// A function with two value returns, in the given text order.
+    fn two_return_func(first: PreHirExpr, second: PreHirExpr) -> PreHirFunction {
+        let mut func = make_func(
+            vec![make_typed_binding(
+                "x",
+                NirType::Int {
+                    bits: 64,
+                    signed: true,
+                },
+                NirBindingOrigin::Temp,
+            )],
+            vec![PreHirStmt::If {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("cond".into()),
+                then_body: vec![PreHirStmt::Return(Some(first), Default::default())].into(),
+                else_body: vec![PreHirStmt::Return(Some(second), Default::default())].into(),
+            }],
+            NirType::Unknown,
+        );
+        func.is_64bit = true;
+        func
+    }
+
+    fn int_ty(bits: u32, signed: bool) -> NirType {
+        NirType::Int { bits, signed }
+    }
+
+    fn cast_to_i32_of_x() -> PreHirExpr {
+        PreHirExpr::Cast {
+            ty: int_ty(32, true),
+            expr: Box::new(PreHirExpr::Var("x".into())),
+        }
+    }
+
+    #[test]
+    fn rederive_return_type_is_independent_of_return_order_for_a_literal() {
+        // `return (int)x` against `return 4294967295`: the literal is the
+        // 64-bit register image of `mov eax, -1`. It must not outvote the cast
+        // by coming first.
+        let literal = || PreHirExpr::Const(4_294_967_295, int_ty(64, false));
+        let mut cast_first = two_return_func(cast_to_i32_of_x(), literal());
+        let mut literal_first = two_return_func(literal(), cast_to_i32_of_x());
+
+        super::apply_type_inference_pass(&mut cast_first);
+        super::apply_type_inference_pass(&mut literal_first);
+
+        assert_eq!(cast_first.return_type, int_ty(32, true));
+        assert_eq!(
+            literal_first.return_type, cast_first.return_type,
+            "the return type must not follow which return is written first"
+        );
+    }
+
+    #[test]
+    fn rederive_return_type_widens_to_hold_a_literal_it_cannot_fit() {
+        // 2^32 does not fit 32 bits in any interpretation, so the cast's width
+        // cannot be kept, in either order.
+        let literal = || PreHirExpr::Const(1 << 32, int_ty(64, false));
+        let mut cast_first = two_return_func(cast_to_i32_of_x(), literal());
+        let mut literal_first = two_return_func(literal(), cast_to_i32_of_x());
+
+        super::apply_type_inference_pass(&mut cast_first);
+        super::apply_type_inference_pass(&mut literal_first);
+
+        assert_eq!(cast_first.return_type, int_ty(64, true));
+        assert_eq!(literal_first.return_type, cast_first.return_type);
+    }
+
+    #[test]
+    fn rederive_return_type_keeps_voting_when_every_return_is_a_literal() {
+        // No non-literal return exists: nothing changes (this is the residual
+        // order dependence the proposal records, not one it fixes).
+        let mut func = two_return_func(
+            PreHirExpr::Const(5, int_ty(32, true)),
+            PreHirExpr::Const(1 << 32, int_ty(64, false)),
+        );
+
+        super::apply_type_inference_pass(&mut func);
+
+        assert_eq!(func.return_type, int_ty(32, true));
+    }
+
     #[test]
     fn rederive_return_type_infers_address_of_local_and_global() {
         let i32_ty = NirType::Int {
