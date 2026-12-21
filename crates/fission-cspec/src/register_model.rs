@@ -697,7 +697,7 @@ impl RegisterNamer {
             CallingConvention::WindowsX64
             | CallingConvention::SystemVAmd64
             | CallingConvention::X86_32 => {
-                matches!(name.as_ref(), "rbp" | "ebp" | "bp")
+                matches!(name.as_ref(), "rbp" | "ebp" | "bp" | "bpl")
             }
             CallingConvention::AArch64 => matches!(name.as_ref(), "x29" | "w29" | "fp"),
             CallingConvention::Arm32 => matches!(name.as_ref(), "r11" | "fp"),

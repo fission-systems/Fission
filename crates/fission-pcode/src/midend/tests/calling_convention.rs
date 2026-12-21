@@ -6873,3 +6873,433 @@ fn an_empty_callotherfixup_userop_does_not_end_argument_recovery() {
     assert!(code.contains("sub_401100(17, 34);"), "{code}");
     assert!(!code.contains("x87CheckPending"), "{code}");
 }
+
+fn frame_op(
+    address: u64,
+    opcode: PcodeOpcode,
+    output: Option<Varnode>,
+    inputs: Vec<Varnode>,
+) -> PcodeOp {
+    PcodeOp {
+        seq_num: 0,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    }
+}
+
+/// Renders a one-block function from `ops`, numbering them in order.
+fn render_one_block(options: &MlilPreviewOptions, mut ops: Vec<PcodeOp>) -> String {
+    for (seq, op) in ops.iter_mut().enumerate() {
+        op.seq_num = seq as u32;
+    }
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops,
+        }],
+    };
+    render_mlil_preview(&func, "frame_reader", 0x1000, options).expect("preview render")
+}
+
+/// `addiu sp, sp, -8` and, with a frame pointer, `move s8, sp` (SLEIGH
+/// lowers MIPS `move` as `or s8, sp, zero`); then a load of the word 0x18
+/// above the moved pointer, which is 0x10 above the entry stack pointer: the
+/// first O32 stack argument, `param_5`.
+fn mips32_fifth_argument_reader(through_frame_pointer: bool) -> Vec<PcodeOp> {
+    let (sp, s8, v0, ra) = (reg(0x74, 4), reg(0x78, 4), reg(0x08, 4), reg(0x7c, 4));
+    let base = if through_frame_pointer {
+        s8.clone()
+    } else {
+        sp.clone()
+    };
+    let mut ops = vec![frame_op(
+        0x1000,
+        PcodeOpcode::IntAdd,
+        Some(sp.clone()),
+        vec![sp.clone(), cst(-8, 4)],
+    )];
+    if through_frame_pointer {
+        ops.push(frame_op(
+            0x1004,
+            PcodeOpcode::IntOr,
+            Some(s8),
+            vec![sp, cst(0, 4)],
+        ));
+    }
+    ops.extend([
+        frame_op(
+            0x1008,
+            PcodeOpcode::IntAdd,
+            Some(uniq(0x100, 4)),
+            vec![base, cst(0x18, 4)],
+        ),
+        frame_op(
+            0x1008,
+            PcodeOpcode::Load,
+            Some(v0),
+            vec![cst(3, 8), uniq(0x100, 4)],
+        ),
+        frame_op(0x100c, PcodeOpcode::Return, None, vec![ra]),
+    ]);
+    ops
+}
+
+#[test]
+fn mips32_fp_based_incoming_stack_load_binds_param_5() {
+    let options = preview_options_for(CallingConvention::Mips32);
+    let code = render_one_block(&options, mips32_fifth_argument_reader(true));
+    assert!(code.contains("param_5"), "{code}");
+    assert!(!code.contains("param_18"), "{code}");
+}
+
+#[test]
+fn mips32_sp_based_incoming_stack_load_binds_param_5() {
+    let options = preview_options_for(CallingConvention::Mips32);
+    let code = render_one_block(&options, mips32_fifth_argument_reader(false));
+    assert!(code.contains("param_5"), "{code}");
+    assert!(!code.contains("param_18"), "{code}");
+}
+
+/// `stwu r1, -32(r1)` moves the stack pointer by the frame; the word 8
+/// above the entry stack pointer (above the back chain and LR save word)
+/// is the first SysV stack argument, the ninth.
+#[test]
+fn ppc32_r1_frame_size_is_tracked() {
+    let options = preview_options_for(CallingConvention::PowerPc32);
+    let base = options
+        .cspec_stack_arg_base
+        .expect("PPC32 cspec stack base");
+    let (r1, r3, lr) = (reg(0x04, 4), reg(0x0c, 4), reg(0x1020, 4));
+    let ops = vec![
+        frame_op(
+            0x1000,
+            PcodeOpcode::IntSub,
+            Some(r1.clone()),
+            vec![r1.clone(), cst(32, 4)],
+        ),
+        frame_op(
+            0x1004,
+            PcodeOpcode::IntAdd,
+            Some(uniq(0x100, 4)),
+            vec![r1, cst(32 + base as i64, 4)],
+        ),
+        frame_op(
+            0x1004,
+            PcodeOpcode::Load,
+            Some(r3),
+            vec![cst(3, 8), uniq(0x100, 4)],
+        ),
+        frame_op(0x1008, PcodeOpcode::Return, None, vec![lr]),
+    ];
+    let code = render_one_block(&options, ops);
+    assert!(code.contains("param_9"), "{code}");
+}
+
+/// `stwu r1, -16(r1)` as SLEIGH lowers it (the back chain stored through a
+/// temporary that then becomes `r1`), `mr r31, r1` (`or r31, r1, r1`), and
+/// `lwz r3, 24(r31)`: 8 above the entry stack pointer, the ninth argument.
+#[test]
+fn ppc32_mr_frame_pointer_load_binds_param_9() {
+    let options = preview_options_for(CallingConvention::PowerPc32);
+    let (r1, r3, r31, lr) = (reg(0x04, 4), reg(0x0c, 4), reg(0x7c, 4), reg(0x1020, 4));
+    let chain = uniq(0x1a300, 4);
+    let ops = vec![
+        frame_op(
+            0x1000,
+            PcodeOpcode::IntAdd,
+            Some(chain.clone()),
+            vec![r1.clone(), cst(-16, 4)],
+        ),
+        frame_op(
+            0x1000,
+            PcodeOpcode::Store,
+            None,
+            vec![cst(3, 8), chain.clone(), r1.clone()],
+        ),
+        frame_op(0x1000, PcodeOpcode::Copy, Some(r1.clone()), vec![chain]),
+        frame_op(
+            0x1004,
+            PcodeOpcode::IntOr,
+            Some(r31.clone()),
+            vec![r1.clone(), r1],
+        ),
+        frame_op(
+            0x1008,
+            PcodeOpcode::IntAdd,
+            Some(uniq(0x100, 4)),
+            vec![r31, cst(24, 4)],
+        ),
+        frame_op(
+            0x1008,
+            PcodeOpcode::Load,
+            Some(r3),
+            vec![cst(3, 8), uniq(0x100, 4)],
+        ),
+        frame_op(0x100c, PcodeOpcode::Return, None, vec![lr]),
+    ];
+    let code = render_one_block(&options, ops);
+    assert!(code.contains("param_9"), "{code}");
+}
+
+/// `push ebp; mov ebp, esp; mov eax, [ebp+8]`: the first cdecl argument,
+/// the frame the old `"ebp" | "rbp"` name lists recognized.
+#[test]
+fn x86_ebp_frame_is_still_established() {
+    let options = preview_options_for(CallingConvention::X86_32);
+    let (eax, esp, ebp) = (reg(0x0, 4), reg(0x10, 4), reg(0x14, 4));
+    let ops = vec![
+        frame_op(
+            0x1000,
+            PcodeOpcode::IntSub,
+            Some(esp.clone()),
+            vec![esp.clone(), cst(4, 4)],
+        ),
+        frame_op(
+            0x1000,
+            PcodeOpcode::Store,
+            None,
+            vec![cst(3, 8), esp.clone(), ebp.clone()],
+        ),
+        frame_op(
+            0x1001,
+            PcodeOpcode::Copy,
+            Some(ebp.clone()),
+            vec![esp.clone()],
+        ),
+        frame_op(
+            0x1003,
+            PcodeOpcode::IntAdd,
+            Some(uniq(0x100, 4)),
+            vec![ebp, cst(8, 4)],
+        ),
+        frame_op(
+            0x1003,
+            PcodeOpcode::Load,
+            Some(eax),
+            vec![cst(3, 8), uniq(0x100, 4)],
+        ),
+        frame_op(
+            0x1006,
+            PcodeOpcode::Load,
+            Some(uniq(0x200, 4)),
+            vec![cst(3, 8), esp.clone()],
+        ),
+        frame_op(
+            0x1006,
+            PcodeOpcode::IntAdd,
+            Some(esp.clone()),
+            vec![esp, cst(4, 4)],
+        ),
+        frame_op(0x1006, PcodeOpcode::Return, None, vec![uniq(0x200, 4)]),
+    ];
+    let code = render_one_block(&options, ops);
+    assert!(code.contains("param_1"), "{code}");
+}
+
+/// `stp x29, x30, [sp, #-32]!; mov x29, sp; bl f; ldp x29, x30, [sp], #32;
+/// ret`, as SLEIGH lowers it (the lifted p-code of a real AArch64 prologue).
+/// The prologue saves the caller's `x29` before `mov x29, sp` makes it this
+/// frame's pointer: the saved word is the caller's value, not an address in
+/// this frame.
+#[test]
+fn aarch64_saved_frame_pointer_is_not_an_address_in_this_frame() {
+    let options = preview_options_for(CallingConvention::AArch64);
+    let (sp, x29, x30, x0) = (reg(0x08, 8), reg(0x40e8, 8), reg(0x40f0, 8), reg(0x4000, 8));
+    let (saved_fp, saved_lr, lr_slot) = (uniq(0x77a00, 8), uniq(0x77b00, 8), uniq(0x77c00, 8));
+    let ops = vec![
+        frame_op(
+            0x1000,
+            PcodeOpcode::Copy,
+            Some(saved_fp.clone()),
+            vec![x29.clone()],
+        ),
+        frame_op(
+            0x1000,
+            PcodeOpcode::Copy,
+            Some(saved_lr.clone()),
+            vec![x30.clone()],
+        ),
+        frame_op(
+            0x1000,
+            PcodeOpcode::IntAdd,
+            Some(sp.clone()),
+            vec![sp.clone(), cst(-32, 8)],
+        ),
+        frame_op(
+            0x1000,
+            PcodeOpcode::Store,
+            None,
+            vec![cst(3, 8), sp.clone(), saved_fp],
+        ),
+        frame_op(
+            0x1000,
+            PcodeOpcode::IntAdd,
+            Some(lr_slot.clone()),
+            vec![sp.clone(), cst(8, 8)],
+        ),
+        frame_op(
+            0x1000,
+            PcodeOpcode::Store,
+            None,
+            vec![cst(3, 8), lr_slot, saved_lr],
+        ),
+        frame_op(
+            0x1004,
+            PcodeOpcode::Copy,
+            Some(x29.clone()),
+            vec![sp.clone()],
+        ),
+        frame_op(
+            0x1008,
+            PcodeOpcode::IntAdd,
+            Some(x30.clone()),
+            vec![cst(0x100c, 8), cst(0, 8)],
+        ),
+        frame_op(
+            0x1008,
+            PcodeOpcode::Call,
+            None,
+            vec![Varnode {
+                space_id: 3,
+                offset: 0x2000,
+                size: 8,
+                is_constant: false,
+                constant_val: 0,
+            }],
+        ),
+        frame_op(
+            0x100c,
+            PcodeOpcode::Load,
+            Some(x29.clone()),
+            vec![cst(3, 8), sp.clone()],
+        ),
+        frame_op(
+            0x100c,
+            PcodeOpcode::IntAdd,
+            Some(uniq(0x77d00, 8)),
+            vec![sp.clone(), cst(8, 8)],
+        ),
+        frame_op(
+            0x100c,
+            PcodeOpcode::Load,
+            Some(x30.clone()),
+            vec![cst(3, 8), uniq(0x77d00, 8)],
+        ),
+        frame_op(
+            0x100c,
+            PcodeOpcode::IntAdd,
+            Some(sp.clone()),
+            vec![sp, cst(32, 8)],
+        ),
+        frame_op(0x1010, PcodeOpcode::Return, None, vec![x30, x0]),
+    ];
+    let code = render_one_block(&options, ops);
+    assert!(
+        !code.contains("stack_frame"),
+        "the saved x29 must not make the frame an opaque backing:\n{code}"
+    );
+}
+
+/// `push {r4, lr}; add sp, #16; pop {r4, pc}` (SLEIGH lowers both through
+/// the `mult_addr` register). The `add` undoes a `sub sp` the lifted body
+/// never shows -- a decode that stops at an indirect branch leaves exactly
+/// this -- so pointer provenance places the `pop` above the entry stack
+/// pointer, on words nothing in the function wrote. They are the pushed
+/// registers coming back, not stack arguments.
+#[test]
+fn arm32_pop_through_mult_addr_is_not_an_incoming_argument() {
+    let options = preview_options_for(CallingConvention::Arm32);
+    let (sp, lr, r4, r0, mult) = (
+        reg(0x54, 4),
+        reg(0x58, 4),
+        reg(0x30, 4),
+        reg(0x20, 4),
+        reg(0x80, 4),
+    );
+    let ops = vec![
+        frame_op(
+            0x1000,
+            PcodeOpcode::IntSub,
+            Some(mult.clone()),
+            vec![sp.clone(), cst(4, 4)],
+        ),
+        frame_op(
+            0x1000,
+            PcodeOpcode::Store,
+            None,
+            vec![cst(3, 8), mult.clone(), lr.clone()],
+        ),
+        frame_op(
+            0x1000,
+            PcodeOpcode::IntSub,
+            Some(mult.clone()),
+            vec![mult.clone(), cst(4, 4)],
+        ),
+        frame_op(
+            0x1000,
+            PcodeOpcode::Store,
+            None,
+            vec![cst(3, 8), mult.clone(), r4.clone()],
+        ),
+        frame_op(
+            0x1000,
+            PcodeOpcode::IntSub,
+            Some(mult.clone()),
+            vec![mult.clone(), cst(4, 4)],
+        ),
+        frame_op(
+            0x1000,
+            PcodeOpcode::IntAdd,
+            Some(sp.clone()),
+            vec![mult.clone(), cst(4, 4)],
+        ),
+        frame_op(
+            0x1004,
+            PcodeOpcode::IntAdd,
+            Some(sp.clone()),
+            vec![sp.clone(), cst(16, 4)],
+        ),
+        frame_op(
+            0x1006,
+            PcodeOpcode::Copy,
+            Some(mult.clone()),
+            vec![sp.clone()],
+        ),
+        frame_op(
+            0x1006,
+            PcodeOpcode::Load,
+            Some(r4.clone()),
+            vec![cst(3, 8), mult.clone()],
+        ),
+        frame_op(
+            0x1006,
+            PcodeOpcode::IntAdd,
+            Some(mult.clone()),
+            vec![mult.clone(), cst(4, 4)],
+        ),
+        frame_op(
+            0x1006,
+            PcodeOpcode::Load,
+            Some(lr.clone()),
+            vec![cst(3, 8), mult.clone()],
+        ),
+        frame_op(
+            0x1006,
+            PcodeOpcode::IntAdd,
+            Some(sp.clone()),
+            vec![mult, cst(4, 4)],
+        ),
+        frame_op(0x100a, PcodeOpcode::Copy, Some(r0.clone()), vec![r4]),
+        frame_op(0x100c, PcodeOpcode::Return, None, vec![lr, r0]),
+    ];
+    let code = render_one_block(&options, ops);
+    assert!(
+        !code.contains("param_"),
+        "a pop through mult_addr must not read stack arguments:\n{code}"
+    );
+}

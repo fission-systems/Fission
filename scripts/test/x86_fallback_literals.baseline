@@ -60,14 +60,8 @@ crates/fission-midend-normalize/src/recovery/variable_merge/merge_eligibility.rs
 crates/fission-pcode/src/midend/builder/calls/call_recovery.rs ebp
 crates/fission-pcode/src/midend/builder/calls/call_recovery.rs esp
 crates/fission-pcode/src/midend/builder/calls/call_recovery.rs rsp
-crates/fission-pcode/src/midend/builder/control/terminator.rs esp
-crates/fission-pcode/src/midend/builder/control/terminator.rs rsp
 crates/fission-pcode/src/midend/builder/control/terminator/switch_recovery.rs rbp
 crates/fission-pcode/src/midend/builder/control/terminator/switch_recovery.rs rsp
-crates/fission-pcode/src/midend/builder/entry_analysis.rs ebp
-crates/fission-pcode/src/midend/builder/entry_analysis.rs esp
-crates/fission-pcode/src/midend/builder/entry_analysis.rs rbp
-crates/fission-pcode/src/midend/builder/entry_analysis.rs rsp
 crates/fission-pcode/src/midend/builder/expr/lower_expr.rs ebp
 crates/fission-pcode/src/midend/builder/expr/lower_expr.rs esp
 crates/fission-pcode/src/midend/builder/expr/lower_expr.rs rsp
@@ -99,9 +93,3 @@ crates/fission-pcode/src/midend/builder/materialize/same_block.rs rdx
 crates/fission-pcode/src/midend/builder/materialize/same_block.rs rsi
 crates/fission-pcode/src/midend/builder/materialize/same_block.rs rsp
 crates/fission-pcode/src/midend/builder/materialize/stack_home.rs rsp
-crates/fission-pcode/src/midend/builder/materialize/terminators.rs esp
-crates/fission-pcode/src/midend/builder/materialize/terminators.rs rsp
-crates/fission-pcode/src/midend/builder/memory/stack_slots.rs ebp
-crates/fission-pcode/src/midend/builder/memory/stack_slots.rs esp
-crates/fission-pcode/src/midend/builder/memory/stack_slots.rs rbp
-crates/fission-pcode/src/midend/builder/memory/stack_slots.rs rsp

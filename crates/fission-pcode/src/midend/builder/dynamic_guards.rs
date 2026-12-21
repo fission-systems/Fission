@@ -630,6 +630,11 @@ impl<'a> PointerResolver<'a> {
                             }
                         }
                     }
+                    // A register move: MIPS `move fp, sp` lowers as
+                    // `fp = sp | 0`, PowerPC `mr r31, r1` as `r31 = r1 | r1`.
+                    PcodeOpcode::IntOr => op
+                        .identity_copy_input()
+                        .and_then(|input| self.resolve_input(site, input, budget - 1)),
                     PcodeOpcode::IntSub if op.inputs.len() == 2 => {
                         let base = self.resolve_input(site, 0, budget - 1)?;
                         if is_call_return_address_scaffold_sub(pcode, options, site, op) {

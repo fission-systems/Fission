@@ -88,6 +88,30 @@ enum ReturnRegisterInBlock {
 }
 
 impl<'a> PreviewBuilder<'a> {
+    /// Whether `vn` is the stack pointer: the register namer's fact for a
+    /// register, the x86 lifter's register alias for a UNIQUE-space one.
+    pub(in crate::midend::builder) fn is_stack_pointer_operand(&self, vn: &Varnode) -> bool {
+        match vn.space_id {
+            UNIQUE_SPACE_ID => crate::arch::x86::unique_x86_is_stack_pointer(vn.offset, vn.size),
+            space_id if is_register_space_id(space_id) => {
+                self.register_namer().is_stack_pointer_varnode(vn)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `vn` is the frame pointer, the same way as
+    /// [`Self::is_stack_pointer_operand`].
+    pub(in crate::midend::builder) fn is_frame_pointer_operand(&self, vn: &Varnode) -> bool {
+        match vn.space_id {
+            UNIQUE_SPACE_ID => crate::arch::x86::unique_x86_is_frame_pointer(vn.offset, vn.size),
+            space_id if is_register_space_id(space_id) => {
+                self.register_namer().is_frame_pointer_varnode(vn)
+            }
+            _ => false,
+        }
+    }
+
     pub(in crate::midend::builder) fn stack_pointer_register_name(
         &self,
         vn: &Varnode,

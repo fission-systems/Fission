@@ -2123,8 +2123,7 @@ impl<'a> PreviewBuilder<'a> {
         if op.opcode != PcodeOpcode::Load || op.inputs.len() < 2 {
             return false;
         }
-        self.stack_pointer_register_name(&op.inputs[1])
-            .is_some_and(|name| matches!(name.as_str(), "rsp" | "esp" | "sp"))
+        self.is_stack_pointer_operand(&op.inputs[1])
     }
 
     pub(in crate::midend) fn try_lower_intra_instruction_conditional_return(
