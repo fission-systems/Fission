@@ -397,10 +397,7 @@ impl<'a> PreviewBuilder<'a> {
         reads: &PlannedReads<'_>,
     ) -> bool {
         let name = &copy.join;
-        if reads.clash_beside(copy)
-            || reads.enter_with(merge, name)
-            || reads.leave_with(copy.block, name)
-        {
+        if reads.clash_beside(copy) || reads.enter_with(merge, name) {
             return false;
         }
         let mut seen = BTreeSet::from([merge]);
@@ -462,13 +459,18 @@ impl<'r> PlannedReads<'r> {
             || (self.leaving.iter().flatten()).any(|read| expr_contains_var(read, name))
     }
 
-    /// Whether another copy at the end of the same block uses the variable
-    /// `copy` assigns.
+    /// Whether the variable `copy` assigns is used where it stands: by another
+    /// copy at the end of the block, or by the branch that leaves it.
     fn clash_beside(&self, copy: &SplitJoinCopy) -> bool {
-        self.copies
-            .iter()
-            .filter(|other| other.block == copy.block && !std::ptr::eq(**other, copy))
-            .any(|other| other.join == copy.join || expr_contains_var(&other.value, &copy.join))
+        let is_used_by = |other: &&SplitJoinCopy| {
+            other.join == copy.join || expr_contains_var(&other.value, &copy.join)
+        };
+        self.leave_with(copy.block, &copy.join)
+            || self
+                .copies
+                .iter()
+                .filter(|other| other.block == copy.block && !std::ptr::eq(**other, copy))
+                .any(is_used_by)
     }
 
     /// What `block`, with its terminator, does to the value `name` has on
