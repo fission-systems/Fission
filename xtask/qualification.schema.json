@@ -19,7 +19,6 @@
         "architecture_matrix",
         "workspace_status",
         "cache_inventory",
-        "corpus_inventory",
         "release_qualification",
         "dashboard",
         "reproduction_plan"
@@ -306,98 +305,6 @@
                   },
                   "truncated": {
                     "type": "boolean"
-                  }
-                },
-                "additionalProperties": true
-              },
-              {
-                "type": "object",
-                "required": [
-                  "reason"
-                ],
-                "properties": {
-                  "reason": {
-                    "enum": [
-                      "no_report",
-                      "invalid_or_unavailable"
-                    ]
-                  }
-                },
-                "additionalProperties": true
-              }
-            ]
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "kind": {
-            "const": "corpus_inventory"
-          }
-        }
-      },
-      "then": {
-        "properties": {
-          "evidence": {
-            "anyOf": [
-              {
-                "type": "object",
-                "required": [
-                  "commit",
-                  "manifest_sha256",
-                  "manifest_matches_head",
-                  "entries",
-                  "expectations",
-                  "sources"
-                ],
-                "properties": {
-                  "commit": {
-                    "type": "string",
-                    "pattern": "^[0-9a-f]{40,64}$"
-                  },
-                  "manifest_sha256": {
-                    "type": "string",
-                    "pattern": "^[0-9a-f]{64}$"
-                  },
-                  "manifest_matches_head": {
-                    "type": "boolean"
-                  },
-                  "entries": {
-                    "type": "integer",
-                    "minimum": 0
-                  },
-                  "expectations": {
-                    "type": "object",
-                    "additionalProperties": {
-                      "type": "integer",
-                      "minimum": 0
-                    }
-                  },
-                  "sources": {
-                    "type": "array",
-                    "items": {
-                      "type": "object",
-                      "required": [
-                        "name",
-                        "sha256",
-                        "matches_head"
-                      ],
-                      "properties": {
-                        "name": {
-                          "type": "string"
-                        },
-                        "sha256": {
-                          "type": "string",
-                          "pattern": "^[0-9a-f]{64}$"
-                        },
-                        "matches_head": {
-                          "type": "boolean"
-                        }
-                      },
-                      "additionalProperties": true
-                    }
                   }
                 },
                 "additionalProperties": true

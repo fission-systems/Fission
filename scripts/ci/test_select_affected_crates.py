@@ -2,7 +2,7 @@ import re
 import unittest
 from pathlib import Path
 
-from select_affected_crates import CORE_FALLBACK, PARTITION_MIN_PACKAGES, affected_packages, test_partitions
+from select_affected_crates import CORE_FALLBACK, affected_packages, test_partitions
 
 ROOT = Path("/repo")
 
@@ -115,12 +115,10 @@ class AffectedPackagesTests(unittest.TestCase):
     def test_non_rust_paths_fall_back_to_the_core_floor(self):
         self.assertEqual(select("docs/x.md", "wiki/y.md"), CORE_FALLBACK)
 
-    def test_only_large_cli_sets_split_their_tests(self):
-        others = {f"crate-{n}" for n in range(PARTITION_MIN_PACKAGES - 1)}
-        self.assertEqual(test_partitions(others | {"fission-cli"}), 2)
-        self.assertEqual(test_partitions(set(list(others)[:-1]) | {"fission-cli"}), 1)
-        self.assertEqual(test_partitions(others | {"fission-pcode"}), 1)
-        self.assertEqual(test_partitions({"fission-cli"}), 1)
+    def test_every_cli_set_splits_its_tests(self):
+        self.assertEqual(test_partitions({"fission-cli"}), 2)
+        self.assertEqual(test_partitions({"fission-cli", "fission-dir", "fission-quotient", "fission-wasm"}), 2)
+        self.assertEqual(test_partitions({f"crate-{n}" for n in range(8)}), 1)
 
 
 if __name__ == "__main__":

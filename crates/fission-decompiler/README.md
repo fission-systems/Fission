@@ -30,8 +30,7 @@ import IR types through `fission_decompiler::`. Its own modules:
 rules to JSON offline. The worker binaries `fission_preview_worker` and
 `fission_nir_worker` are declared in `crates/fission-cli/Cargo.toml`.
 
-Used by `fission-cli`, `fission-dir`, `fission-analysis-kernel` and
-`fission-quotient`.
+Used by `fission-cli`, `fission-dir` and `fission-analysis-kernel`.
 
 ## Fixtures
 
