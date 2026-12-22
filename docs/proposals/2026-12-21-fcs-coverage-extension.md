@@ -358,9 +358,75 @@ structuring the repaired functions a second time; planning is about 0.6 s of
 - A join whose name still holds an older value on the edge, as in most loops.
 - A reader that took the bare register name instead of a join's name; most
   unassigned reads in the first bodies are of this kind.
-- A `cond ? a : b` synthesized at a join evaluates `cond` again there. If one arm
-  overwrote an operand of `cond`, it selects the wrong value. Seen in a synthetic
-  fixture while writing the tests; not counted on real binaries.
+- A `cond ? a : b` synthesized at a join evaluates `cond` again there. Mostly
+  fixed, see "Selects at a merge" below.
+
+### Selects at a merge (2026-12-22)
+
+**Cause.** The builder gives a merged register its value at the head of the merge
+as `cond ? a : b`. All three are read at the merge, not where they were computed.
+An arm that overwrites an operand makes the select choose or compute something
+else, and an arm that is also entered from elsewhere is not chosen by `cond` at
+all. This is in the host builder, so every driver had it. A real case (fceumm
+`0x6df63`), before and after:
+
+```c
+xVar0 = 0;  bVar3 = submapper == 0;
+if (!submapper) { xVar2 = (uchar)reg + 1; bVar3 = (uint)xVar2 == 0; xVar0 = (uint)xVar2 % 32; }
+*(uchar *)(&reg) = !bVar3 ? 0 : xVar0;                          // before
+
+*(uchar *)(&reg) = (uchar)(!submapper ? (uint)((uchar)reg + 1) % 32 : 0);   // after
+```
+
+**Fix** (`builder/merge_selects.rs`). After the first lowering, a select is kept
+only if no arm assigns a variable (or may write memory) its condition or its
+values read, and each arm is entered from the branch alone. Any other one that is
+read is replaced in the rebuild that adds the edge copies:
+
+- both edges hold the value in one variable, or compute the same value: the merge
+  reads that;
+- otherwise the merge's variable is assigned at the end of each predecessor, if
+  nothing but the merge can read it there.
+
+**Result**, twelve x86-64 binaries against the build before this fix, `verify
+--tier ground-truth --runs 32` on every function whose output differs:
+
+| | Forced FCS | Default flags |
+|---|---:|---:|
+| functions that differ | 219 | 230 |
+| `equivalent` -> `diverged` | **0** | **0** |
+| any verdict -> `diverged` | **0** | **0** |
+| `diverged` -> `equivalent` | 2 | 2 |
+| `diverged` -> `inconclusive` or `suspect` | 3 | 3 |
+| `suspect` -> `inconclusive` | 1 | 1 |
+| still `diverged` | 42 | 44 |
+| ... `unsupported` or `harness` on both sides (says nothing) | 114 | 115 |
+
+The verify gate has no new divergence and all 25 baseline entries reproduce. In
+six functions whose call counts changed, the calls were compared with the machine
+code: none is missing, and in five the calls that had been printed twice now
+appear as often as in the machine code.
+
+**Shape**, default flags, 230 functions: gotos 4,235 -> 4,214, lines 80,022 ->
+79,777, `if` 6,333 -> 6,297, `switch` 40 -> 39. The lost `switch` (fceumm
+`0x148250`) is now an equal `if` chain: a copy stands before the tests.
+
+**Price.** User time over three binaries, two runs each: 200 s -> 228 s (+14%),
+with up to 20% between runs of one build; a fourth, one run each: 430 s -> 391 s.
+
+**Open.**
+
+- On ten of the binaries about 510 selects were replaced and about 145 that are
+  not proven to hold were left as they were: the write is of a part of the
+  register, is not a statement of its own, or something else reads the merge's
+  variable first.
+- The two selects built inside an expression rather than as a statement
+  (`try_lower_diamond_select_for_varnode`, `triangle_select_arg`) are not checked.
+  A census of all twelve binaries flagged 67 of them.
+- A variable whose address a call was given is not seen to change in that call.
+- A reader of a whole register can be given the name of its low half (iotkit
+  `0x17590`). The selects hid it by assigning the uncut value; the repair keeps
+  that width rather than fix the reader.
 
 ## 3. Stage 2: `switch`
 

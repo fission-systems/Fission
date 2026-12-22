@@ -2084,6 +2084,8 @@ mod join_web_repair_tests;
 #[cfg(test)]
 mod join_web_tests;
 #[cfg(test)]
+mod merge_select_tests;
+#[cfg(test)]
 mod split_join_tests;
 
 /// Expression nodes carried by one statement -- diagnostics only, so a runaway

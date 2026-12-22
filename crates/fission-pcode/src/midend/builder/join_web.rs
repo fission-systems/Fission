@@ -234,6 +234,13 @@ pub(super) struct JoinWebState {
     /// Rebuild only: the edge copies the first lowering was missing (see
     /// `split_joins.rs`).
     pub(super) edge_copies: std::rc::Rc<Vec<super::split_joins::SplitJoinCopy>>,
+    /// The selects emitted at the head of a merge (see `merge_selects.rs`).
+    pub(super) merge_selects: std::collections::BTreeMap<
+        super::merge_selects::MergeKey,
+        super::merge_selects::MergeSelect,
+    >,
+    /// Rebuild only: what replaces those that do not hold at their merge.
+    pub(super) select_repairs: std::rc::Rc<super::merge_selects::SelectRepairs>,
     /// Rebuild only: the webs named by `prepare_join_web_emission`.
     pub(super) applied: Vec<AppliedWeb>,
     /// The build is a pre-pass whose result is read for call arity and

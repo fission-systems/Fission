@@ -46,7 +46,7 @@ pub(super) fn block(ops: Vec<PcodeOp>) -> crate::pcode::PcodeBasicBlock {
     }
 }
 
-pub(super) fn block_at(
+pub(in crate::midend::builder) fn block_at(
     start_address: u64,
     index: u32,
     ops: Vec<PcodeOp>,
@@ -59,13 +59,13 @@ pub(super) fn block_at(
     }
 }
 
-pub(super) fn pcode_function(
+pub(in crate::midend::builder) fn pcode_function(
     blocks: Vec<crate::pcode::PcodeBasicBlock>,
 ) -> crate::pcode::PcodeFunction {
     crate::pcode::PcodeFunction { blocks }
 }
 
-pub(super) fn test_options() -> MlilPreviewOptions {
+pub(in crate::midend::builder) fn test_options() -> MlilPreviewOptions {
     let mut options = MlilPreviewOptions {
         pe_x64_only: true,
         is_64bit: true,

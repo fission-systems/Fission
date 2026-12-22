@@ -49,11 +49,11 @@ pub(super) struct JoinRead {
 }
 
 /// A write that reaches a join, and the variable it was emitted under.
-struct ReachingWrite {
-    site: LoweringSite,
-    name: String,
+pub(super) struct ReachingWrite {
+    pub(super) site: LoweringSite,
+    pub(super) name: String,
     /// The bytes of that variable; at least as many as the storage has.
-    width: u32,
+    pub(super) width: u32,
 }
 
 /// The statements every block was lowered to, by p-code block index.
@@ -227,7 +227,7 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// `block` and every block with a path to it that does not enter `stop`.
-    fn blocks_reaching(&self, block: usize, stop: Option<usize>) -> BTreeSet<usize> {
+    pub(super) fn blocks_reaching(&self, block: usize, stop: Option<usize>) -> BTreeSet<usize> {
         let mut seen = BTreeSet::new();
         let mut pending = vec![block];
         while let Some(next) = pending.pop() {
@@ -266,6 +266,35 @@ impl<'a> PreviewBuilder<'a> {
             name: name.clone(),
             width,
         })
+    }
+
+    /// The write whose variable has the value of `storage` at the end of
+    /// `block`.
+    pub(super) fn carrier_at_end(
+        &self,
+        block: usize,
+        storage: &Varnode,
+        bodies: &LoweredBodies,
+    ) -> Option<ReachingWrite> {
+        let site = self.only_write_reaching_end(block, storage)?;
+        let write = self.emitted_write(site, storage, bodies)?;
+        self.still_holds_at_end(&write, block, bodies)
+            .then_some(write)
+    }
+
+    /// The write of `storage` every path to the end of `block` ran last.
+    pub(super) fn only_write_reaching_end(
+        &self,
+        block: usize,
+        storage: &Varnode,
+    ) -> Option<LoweringSite> {
+        let writes = self.writes_reaching_end(block, storage)?;
+        let mut sites = writes.into_iter();
+        let (block_idx, op_idx) = sites.next()?;
+        sites
+            .next()
+            .is_none()
+            .then_some(LoweringSite { block_idx, op_idx })
     }
 
     /// Whether no path from `write` to the end of `block` assigns its variable
@@ -361,8 +390,9 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    /// Lower the function again with the edge copies `first` is missing, and
-    /// return the result if it is `first` plus those copies. `None` keeps
+    /// Lower the function again with the edge copies `first` is missing and
+    /// without the selects that do not hold at their merge, and return the
+    /// result if it is `first` but for those. `None` keeps
     /// `first`; the caller restores the side channels either way it needs.
     pub(super) fn rebuild_with_split_join_copies(
         &self,
@@ -371,18 +401,22 @@ impl<'a> PreviewBuilder<'a> {
         checkpoint: JoinWebCheckpoint<'a>,
     ) -> Option<(PreviewBuilder<'a>, PreHirFunction)> {
         let name = self.current_function_name.as_deref()?;
-        let copies = self.plan_split_join_copies(first);
-        if copies.is_empty() {
+        let mut copies = self.plan_split_join_copies(first);
+        let repairs = self.plan_select_repairs(&copies);
+        if copies.is_empty() && repairs.at_merge.is_empty() {
             return None;
         }
         if join_web_diag_enabled() {
             eprintln!("[JOINWEB] split-join fn=0x{address:x} copies={copies:?}");
+            eprintln!("[JOINWEB] merge-select fn=0x{address:x} repairs={repairs:?}");
         }
+        copies.extend(repairs.copies.iter().cloned());
         for (name, origin) in &checkpoint.origins {
             record_register_origin(name, origin.0, origin.1);
         }
         let mut fresh = checkpoint.builder;
         fresh.join_web.edge_copies = Rc::new(copies);
+        fresh.join_web.select_repairs = Rc::new(repairs);
         let second = fresh.build_hir_after_prelude(name, address).ok()?;
         if !self.is_first_lowering_plus_copies(&fresh) {
             if join_web_diag_enabled() {
@@ -394,7 +428,8 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// Whether `fresh` lowered every block to this builder's statements, with
-    /// nothing but the planned copies after them.
+    /// the planned selects replaced and nothing but the planned copies after
+    /// them.
     fn is_first_lowering_plus_copies(&self, fresh: &PreviewBuilder<'_>) -> bool {
         let (Some(first), Some(second)) = (self.lowered_bodies(), fresh.lowered_bodies()) else {
             return false;
@@ -405,15 +440,20 @@ impl<'a> PreviewBuilder<'a> {
             .enumerate()
             .all(|(block, (first, second))| {
                 let mut expected = first.as_ref().clone();
+                let replaced = self.replace_repaired_selects(
+                    block,
+                    &fresh.join_web.select_repairs,
+                    &mut expected,
+                );
                 fresh.append_split_join_copies(block, &mut expected);
-                expected == **second
+                replaced && expected == **second
             })
     }
 }
 
 impl ReachingWrite {
     /// The low `size` bytes of the written variable.
-    fn value(&self, size: u32) -> PreHirExpr {
+    pub(super) fn value(&self, size: u32) -> PreHirExpr {
         let read = PreHirExpr::Var(self.name.clone());
         if self.width == size {
             return read;
