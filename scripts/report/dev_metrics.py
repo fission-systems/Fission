@@ -508,6 +508,75 @@ def analyze(raw: dict) -> dict:
     return metrics
 
 
+def _spread(values: list[float]) -> dict:
+    return {"p50": pct(values, 50), "p95": pct(values, 95), "max": max(values, default=None)}
+
+
+def _minutes(delta: timedelta) -> float:
+    return delta.total_seconds() / 60
+
+
+def _job_bounds(job: dict | None) -> tuple[datetime, datetime] | None:
+    """Start and end of a job, or None unless both are zoned and in order."""
+    try:
+        start, end = ts(job.get("started_at")), ts(job.get("completed_at"))
+        zoned = start.tzinfo and end.tzinfo
+        return (start, end) if zoned and start <= end else None
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _only(jobs: list[dict], name: str) -> dict | None:
+    matches = [j for j in jobs if j["name"] == name]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _in_order(*times: datetime) -> bool:
+    return all(a <= b for a, b in zip(times, times[1:]))
+
+
+def _gate_sample(run: dict, now: datetime) -> dict | str:
+    """The timings of one successful first attempt, or why the run is excluded."""
+    jobs = run.get("jobs")
+    if jobs is None:
+        return "missing_or_invalid_timing"
+    passed = [j for j in jobs if j.get("conclusion") == "success"]
+    summary = _only(jobs, "CI Summary")
+    if summary not in passed:
+        return "non_success"
+    if run.get("run_attempt") != 1:
+        return "rerun"
+    created = ts(run["created_at"])
+    detected, summarized = _job_bounds(_only(passed, "Detect changes")), _job_bounds(summary)
+    if None in (detected, summarized) or not _in_order(created, *detected, *summarized, now):
+        return "missing_or_invalid_timing"
+    timed = [(j["name"], _job_bounds(j)) for j in passed if j["name"] != "CI Summary"]
+    observed = [(name, *bounds) for name, bounds in timed
+                if bounds and _in_order(created, *bounds, summarized[0])]
+    return {"created": created, "detect_start": detected[0], "summary": summarized,
+            "tail": max(end for _, _, end in observed), "jobs": observed}
+
+
+def _event_latency(runs: list[dict], now: datetime) -> dict:
+    results = [_gate_sample(run, now) for run in runs]
+    excluded = Counter(r for r in results if isinstance(r, str))
+    samples = [r for r in results if isinstance(r, dict)]
+    last_jobs, durations = Counter(), defaultdict(list)
+    for s in samples:
+        last_jobs.update({name for name, _, end in s["jobs"] if end == s["tail"]})
+        for name, start, end in s["jobs"]:
+            durations[name].append(_minutes(end - start))
+    return {
+        "n": len(samples), "excluded": dict(sorted(excluded.items())),
+        "elapsed_min": _spread([_minutes(s["summary"][1] - s["created"]) for s in samples]),
+        "initial_wait_min": _spread([_minutes(s["detect_start"] - s["created"]) for s in samples]),
+        "pre_summary_gap_min": _spread([_minutes(s["summary"][0] - s["tail"]) for s in samples]),
+        "last_observed_jobs": dict(sorted(last_jobs.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "jobs": {name: {"n": len(values), "duration_min": _spread(values)}
+                 for name, values in sorted(durations.items())},
+    }
+
+
 def gate_latency(raw: dict, since: datetime, now: datetime) -> dict:
     """Successful first-attempt Fast Gate decision latency, not workflow duration.
 
@@ -515,74 +584,9 @@ def gate_latency(raw: dict, since: datetime, now: datetime) -> dict:
     observed successful job(s) before CI Summary starts are a bottleneck
     candidate, not proof of a dependency or the exact critical path.
     """
-    def stats(values: list[float]) -> dict:
-        return {"p50": pct(values, 50), "p95": pct(values, 95),
-                "max": max(values, default=None)}
-
-    def bounds(job: dict) -> tuple[datetime, datetime] | None:
-        try:
-            start, end = ts(job.get("started_at")), ts(job.get("completed_at"))
-            if start and end and start.tzinfo and end.tzinfo and start <= end:
-                return start, end
-        except (ValueError, TypeError, AttributeError):
-            pass
-        return None
-
-    def minutes(delta: timedelta) -> float:
-        return delta.total_seconds() / 60
-
-    out = {}
-    for event in ("pull_request", "merge_group"):
-        elapsed, waits, gaps = [], [], []
-        excluded, last_jobs = Counter(), Counter()
-        durations = defaultdict(list)
-        for run in raw["runs"]:
-            if run["event"] != event or not is_fast_gate(run):
-                continue
-            created = ts(run["created_at"])
-            if not since <= created < now:
-                continue
-            jobs = run.get("jobs")
-            if jobs is None:
-                excluded["missing_or_invalid_timing"] += 1
-                continue
-            summaries = [j for j in jobs if j["name"] == "CI Summary"]
-            if len(summaries) != 1 or summaries[0].get("conclusion") != "success":
-                excluded["non_success"] += 1
-                continue
-            if run.get("run_attempt") != 1:
-                excluded["rerun"] += 1
-                continue
-            summary = bounds(summaries[0])
-            detects = [j for j in jobs if j["name"] == "Detect changes"
-                       and j.get("conclusion") == "success"]
-            detect = bounds(detects[0]) if len(detects) == 1 else None
-            if not summary or not detect or not created <= detect[0] <= detect[1] <= summary[0] <= summary[1] <= now:
-                excluded["missing_or_invalid_timing"] += 1
-                continue
-            observed = []
-            for job in jobs:
-                if job["name"] == "CI Summary" or job.get("conclusion") != "success":
-                    continue
-                timing = bounds(job)
-                if timing and created <= timing[0] <= timing[1] <= summary[0]:
-                    observed.append((job["name"], *timing))
-            tail = max(end for _, _, end in observed)
-            elapsed.append(minutes(summary[1] - created))
-            waits.append(minutes(detect[0] - created))
-            gaps.append(minutes(summary[0] - tail))
-            last_jobs.update({name for name, _, end in observed if end == tail})
-            for name, start, end in observed:
-                durations[name].append(minutes(end - start))
-        out[event] = {
-            "n": len(elapsed), "excluded": dict(sorted(excluded.items())),
-            "elapsed_min": stats(elapsed), "initial_wait_min": stats(waits),
-            "pre_summary_gap_min": stats(gaps),
-            "last_observed_jobs": dict(sorted(last_jobs.items(), key=lambda kv: (-kv[1], kv[0]))),
-            "jobs": {name: {"n": len(values), "duration_min": stats(values)}
-                     for name, values in sorted(durations.items())},
-        }
-    return out
+    runs = [r for r in raw["runs"] if is_fast_gate(r) and since <= ts(r["created_at"]) < now]
+    return {event: _event_latency([r for r in runs if r["event"] == event], now)
+            for event in ("pull_request", "merge_group")}
 
 
 def concurrency(raw: dict, since: datetime, now: datetime) -> dict:
@@ -743,6 +747,31 @@ def pr_line(repo: str, item: dict, extra: str = "") -> str:
     return f"- #{item['number']} {item['title']}{extra}"
 
 
+def _gate_latency_lines(latency: dict) -> list[str]:
+    out = ["## Fast Gate decision latency", "",
+            "Successful first attempts only; elapsed ends at CI Summary, not at advisory job completion. "
+            "Last observed pre-summary jobs are bottleneck candidates, not a dependency critical path.", "",
+            "| Event | n | Decision p50 / p95 (min) | Initial wait p50 / p95 (min) | "
+            "Pre-summary gap p50 / p95 (min) | Excluded |",
+            "|---|---:|---|---|---|---|"]
+    for event, v in latency.items():
+        e, w, g = v["elapsed_min"], v["initial_wait_min"], v["pre_summary_gap_min"]
+        excluded = ", ".join(f"{k}: {n}" for k, n in v["excluded"].items()) or "none"
+        out.append(f"| {event} | {v['n']} | {fmt(e['p50'])} / {fmt(e['p95'])} | "
+                   f"{fmt(w['p50'])} / {fmt(w['p95'])} | {fmt(g['p50'])} / {fmt(g['p95'])} | {excluded} |")
+    for event, v in latency.items():
+        top = list(v["last_observed_jobs"].items())[:5]
+        out += ["", f"**{event}** — last observed jobs (ties counted): "
+                + (", ".join(f"{name}: {count}" for name, count in top) or "none") + "."]
+        slow = sorted(v["jobs"].items(), key=lambda kv: (-kv[1]["duration_min"]["p95"], kv[0]))[:5]
+        out += ["", "| Job | n | Duration p50 / p95 (min) |", "|---|---:|---|"]
+        for name, job in slow:
+            d = job["duration_min"]
+            out.append(f"| {name.replace('|', chr(92) + '|')} | {job['n']} | {fmt(d['p50'])} / {fmt(d['p95'])} |")
+    out.append("")
+    return out
+
+
 def render(metrics: dict, repo: str, sections: set[str]) -> str:
     m = metrics
     w = m["window"]
@@ -825,27 +854,7 @@ def render(metrics: dict, repo: str, sections: set[str]) -> str:
                 f"{m['intervention']['queue_adds_by_actor'] or '{}'}.", ""]
 
     if "flow" in sections and "gate_latency" in m:
-        out += ["## Fast Gate decision latency", "",
-                "Successful first attempts only; elapsed ends at CI Summary, not at advisory job completion. "
-                "Last observed pre-summary jobs are bottleneck candidates, not a dependency critical path.", "",
-                "| Event | n | Decision p50 / p95 (min) | Initial wait p50 / p95 (min) | "
-                "Pre-summary gap p50 / p95 (min) | Excluded |",
-                "|---|---:|---|---|---|---|"]
-        for event, v in m["gate_latency"].items():
-            e, w, g = v["elapsed_min"], v["initial_wait_min"], v["pre_summary_gap_min"]
-            excluded = ", ".join(f"{k}: {n}" for k, n in v["excluded"].items()) or "none"
-            out.append(f"| {event} | {v['n']} | {fmt(e['p50'])} / {fmt(e['p95'])} | "
-                       f"{fmt(w['p50'])} / {fmt(w['p95'])} | {fmt(g['p50'])} / {fmt(g['p95'])} | {excluded} |")
-        for event, v in m["gate_latency"].items():
-            top = list(v["last_observed_jobs"].items())[:5]
-            out += ["", f"**{event}** — last observed jobs (ties counted): "
-                    + (", ".join(f"{name}: {count}" for name, count in top) or "none") + "."]
-            slow = sorted(v["jobs"].items(), key=lambda kv: (-kv[1]["duration_min"]["p95"], kv[0]))[:5]
-            out += ["", "| Job | n | Duration p50 / p95 (min) |", "|---|---:|---|"]
-            for name, job in slow:
-                d = job["duration_min"]
-                out.append(f"| {name.replace('|', chr(92) + '|')} | {job['n']} | {fmt(d['p50'])} / {fmt(d['p95'])} |")
-        out.append("")
+        out += _gate_latency_lines(m["gate_latency"])
 
     if "runners" in sections and "runners" in m:
         r = m["runners"]
