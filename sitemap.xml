@@ -849,6 +849,10 @@
          <lastmod>2026-12-22</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/superpowers/plans/2026-12-22-ci-runner-contention/</loc>
+         <lastmod>2026-12-22</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-16-python-output-design/</loc>
          <lastmod>2026-12-22</lastmod>
     </url>
@@ -866,6 +870,10 @@
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-21-verify-sample-coverage-design/</loc>
+         <lastmod>2026-12-22</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-22-ci-runner-contention-design/</loc>
          <lastmod>2026-12-22</lastmod>
     </url>
     <url>
