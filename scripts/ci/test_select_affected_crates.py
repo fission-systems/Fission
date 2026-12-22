@@ -1,8 +1,14 @@
+import json
 import re
 import unittest
 from pathlib import Path
 
-from select_affected_crates import CORE_FALLBACK, affected_packages, test_partitions
+from select_affected_crates import (
+    CORE_FALLBACK,
+    THREE_WAY_MIN_PACKAGES,
+    affected_packages,
+    test_partitions,
+)
 
 ROOT = Path("/repo")
 
@@ -119,6 +125,27 @@ class AffectedPackagesTests(unittest.TestCase):
         self.assertEqual(test_partitions({"fission-cli"}), 2)
         self.assertEqual(test_partitions({"fission-cli", "fission-dir", "fission-quotient", "fission-wasm"}), 2)
         self.assertEqual(test_partitions({f"crate-{n}" for n in range(8)}), 1)
+
+    def test_only_large_cli_sets_split_three_ways(self):
+        others = {f"crate-{n}" for n in range(THREE_WAY_MIN_PACKAGES - 1)}
+        self.assertEqual(test_partitions(others | {"fission-cli"}), 3)
+        self.assertEqual(test_partitions(others - {"crate-0"} | {"fission-cli"}), 2)
+        self.assertEqual(test_partitions(others | {"fission-pcode"}), 1)
+
+    def test_the_workflow_runs_every_part_of_every_split(self):
+        # A split the matrix does not know would run one job, and a part
+        # missing from the matrix would drop its tests from CI.
+        root = Path(__file__).resolve().parents[2]
+        text = (root / ".github/workflows/reusable-run-tests.yml").read_text(encoding="utf-8")
+        rows = re.findall(r"inputs\.partitions == (\d+) && '(\[.*?\])'", text)
+        parts = {
+            int(count): [job.get("part") for job in json.loads(jobs) if job["lane"] == "core"]
+            for count, jobs in rows
+        }
+        self.assertEqual(parts, {2: [1, 2], 3: [1, 2, 3]})
+        self.assertIn("PARTITION: ${{ matrix.part && format('{0}/{1}', matrix.part, inputs.partitions) || '' }}", text)
+        caller = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("partitions: ${{ fromJSON(needs.changes.outputs.test_partitions || '1') }}", caller)
 
 
 if __name__ == "__main__":

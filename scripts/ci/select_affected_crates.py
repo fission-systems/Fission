@@ -142,9 +142,25 @@ def affected_packages(
 # jobs of 2026-12-20/22, unsplit sets of 4 to 7 packages with fission-cli ran
 # their tests in 396-458 s (medians) after 238-300 s of compiling; sets without
 # it ran theirs in 79 s, where a second job only compiles the same tests again.
+#
+# A third job repeats that compilation once more, so only large sets get one.
+# In 46 split runs of 2026-12-21/22, each part of a set of 28 to 46 packages
+# (n=35) ran its tests for 575 s after 466 s of compiling (medians), and the
+# core jobs were the last to finish; a third part takes about 4 min off the
+# slower one (estimated). At 9 to 11 packages (n=8) that is 2 min. No run had
+# 12 to 16 packages; three had 17.
+THREE_WAY_MIN_PACKAGES = 12
+
+
 def test_partitions(selected: set[str]) -> int:
-    """Number of nextest partitions for the selected packages (1 or 2)."""
-    return 2 if "fission-cli" in selected else 1
+    """Number of nextest partitions for the selected packages (1 to 3).
+
+    Each value above 1 needs its row in the matrix of
+    .github/workflows/reusable-run-tests.yml.
+    """
+    if "fission-cli" not in selected:
+        return 1
+    return 3 if len(selected) >= THREE_WAY_MIN_PACKAGES else 2
 
 
 def main() -> int:
