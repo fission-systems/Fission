@@ -5669,6 +5669,22 @@ mod tests {
     }
 
     #[test]
+    fn phase_strash_shares_every_spelling_of_a_mux() {
+        for case in 0u8..4 {
+            let [t_inverted, e_inverted] = [0, 1].map(|bit| case & (1 << bit) != 0);
+            let mut aig = AigManager::new();
+            let [c, t, e] = [1, 2, 3].map(|id| aig.add_var(id, 1)[0]);
+            let (t, e) = (with_sign(t, t_inverted), with_sign(e, e_inverted));
+            let mux = aig.add_ite(c, t, e);
+            let nodes = aig.node_count();
+            assert_eq!(aig.add_ite(c.not(), e, t), mux, "{case}");
+            assert_eq!(aig.add_ite(c, t.not(), e.not()), mux.not(), "{case}");
+            assert_eq!(aig.add_ite(c.not(), e.not(), t.not()), mux.not(), "{case}");
+            assert_eq!(aig.node_count(), nodes, "{case}");
+        }
+    }
+
+    #[test]
     fn phase_strash_cnf_matches_the_xor_and_mux_truth_tables() {
         let (_, mut cnf, inputs, outputs) = encoded_xor_and_mux();
         let inputs = inputs.map(|lit| cnf.get_cnf_lit(lit));
