@@ -1,6 +1,56 @@
 # RV32 Bitmanip Extension
 
-:andn rd, rs1, rs2 is op0006=0x33 & op1214=0x7 & op2531=0x20 & rd & rs1 & rs2 unimpl
+# Fission: bits of a register, and the mask of a bit index into one
+@if ADDRSIZE == "32"
+@define XBITS "32"
+@define SHMASK "0x1f"
+@else
+@define XBITS "64"
+@define SHMASK "0x3f"
+@endif
+
+@if ADDRSIZE == "32"
+:rev8 rd, rs1 is op0006=0x13 & op1214=0x5 & op2031=0x698 & rd & rs1
+{
+	local x:4 = rs1;
+	rd = ((x << 24) & 0xff000000) | ((x << 8) & 0xff0000) | ((x >> 8) & 0xff00) | ((x >> 24) & 0xff);
+}
+
+:orc.b rd, rs1 is op0006=0x13 & op1214=0x5 & op2031=0x287 & rd & rs1
+{
+	local x:$(XLEN) = rs1;
+	local set:$(XLEN) = ((((x & 0x7f7f7f7f) + 0x7f7f7f7f) | x) & 0x80808080);
+	rd = (set >> 7) * 0xff;
+}
+
+:zext.h rd, rs1 is op0006=0x33 & op1214=0x4 & op2031=0x080 & rd & rs1
+{
+	rd = zext(rs1:2);
+}
+@else
+:rev8 rd, rs1 is op0006=0x13 & op1214=0x5 & op2031=0x6b8 & rd & rs1
+{
+	local x:8 = rs1;
+	rd = ((x << 56) & 0xff00000000000000) | ((x << 40) & 0xff000000000000) | ((x << 24) & 0xff0000000000) | ((x << 8) & 0xff00000000) | ((x >> 8) & 0xff000000) | ((x >> 24) & 0xff0000) | ((x >> 40) & 0xff00) | ((x >> 56) & 0xff);
+}
+
+:orc.b rd, rs1 is op0006=0x13 & op1214=0x5 & op2031=0x287 & rd & rs1
+{
+	local x:$(XLEN) = rs1;
+	local set:$(XLEN) = ((((x & 0x7f7f7f7f7f7f7f7f) + 0x7f7f7f7f7f7f7f7f) | x) & 0x8080808080808080);
+	rd = (set >> 7) * 0xff;
+}
+
+:zext.h rd, rs1 is op0006=0x3b & op1214=0x4 & op2031=0x080 & rd & rs1
+{
+	rd = zext(rs1:2);
+}
+@endif
+
+:andn rd, rs1, rs2 is op0006=0x33 & op1214=0x7 & op2531=0x20 & rd & rs1 & rs2
+{
+	rd = rs1 & ~rs2;
+}
 
 :bdep rd, rs1, rs2 is op0006=0x33 & op1214=0x6 & op2531=0x24 & rd & rs1 & rs2 unimpl
 
@@ -14,7 +64,10 @@
 
 :clmulr rd, rs1, rs2 is op0006=0x33 & op1214=0x2 & op2531=0x5 & rd & rs1 & rs2 unimpl
 
-:clz rd, rs1 is op0006=0x13 & op1214=0x1 & op2024=0x0 & op2531=0x30 & rd & rs1 unimpl
+:clz rd, rs1 is op0006=0x13 & op1214=0x1 & op2024=0x0 & op2531=0x30 & rd & rs1
+{
+	rd = lzcount(rs1);
+}
 
 :cmix rd, rs2, rs1, rs3 is op0006=0x33 & op1214=0x1 & op2526=0x3 & rd & rs1 & rs2 & rs3 unimpl
 
@@ -32,7 +85,10 @@
 
 :crc32c.w rd, rs1 is op0006=0x13 & op1214=0x1 & op2024=0x1a & op2531=0x30 & rd & rs1 unimpl
 
-:ctz rd, rs1 is op0006=0x13 & op1214=0x1 & op2024=0x1 & op2531=0x30 & rd & rs1 unimpl
+:ctz rd, rs1 is op0006=0x13 & op1214=0x1 & op2024=0x1 & op2531=0x30 & rd & rs1
+{
+	rd = popcount(~rs1 & (rs1 - 1));
+}
 
 :fsl  rd, rs1, rs3, rs2 is op0006=0x33 & op1214=0x1 & op2526=0x2 & rd & rs1 & rs2 & rs3 unimpl
 
@@ -52,15 +108,46 @@
 #TODO  fix op2026
 :grevi rd, rs1, op2026 is op0006=0x13 & op1214=0x5 & op2731=0xd & op2026 & rd & rs1 unimpl
 
-:max  rd, rs1, rs2 is op0006=0x33 & op1214=0x6 & op2531=0x5 & rd & rs1 & rs2 unimpl
+:max rd, rs1, rs2 is op0006=0x33 & op1214=0x6 & op2531=0x5 & rd & rs1 & rs2
+{
+	local a:$(XLEN) = rs1;
+	local b:$(XLEN) = rs2;
+	rd = a;
+	if (a s>= b) goto inst_next;
+	rd = b;
+}
 
-:maxu rd, rs1, rs2 is op0006=0x33 & op1214=0x7 & op2531=0x5 & rd & rs1 & rs2 unimpl
+:maxu rd, rs1, rs2 is op0006=0x33 & op1214=0x7 & op2531=0x5 & rd & rs1 & rs2
+{
+	local a:$(XLEN) = rs1;
+	local b:$(XLEN) = rs2;
+	rd = a;
+	if (a >= b) goto inst_next;
+	rd = b;
+}
 
-:min  rd, rs1, rs2 is op0006=0x33 & op1214=0x4 & op2531=0x5 & rd & rs1 & rs2 unimpl
+:min rd, rs1, rs2 is op0006=0x33 & op1214=0x4 & op2531=0x5 & rd & rs1 & rs2
+{
+	local a:$(XLEN) = rs1;
+	local b:$(XLEN) = rs2;
+	rd = a;
+	if (a s<= b) goto inst_next;
+	rd = b;
+}
 
-:minu rd, rs1, rs2 is op0006=0x33 & op1214=0x5 & op2531=0x5 & rd & rs1 & rs2 unimpl
+:minu rd, rs1, rs2 is op0006=0x33 & op1214=0x5 & op2531=0x5 & rd & rs1 & rs2
+{
+	local a:$(XLEN) = rs1;
+	local b:$(XLEN) = rs2;
+	rd = a;
+	if (a <= b) goto inst_next;
+	rd = b;
+}
 
-:orn  rd, rs1, rs2 is op0006=0x33 & op1214=0x6 & op2531=0x20 & rd & rs1 & rs2 unimpl
+:orn rd, rs1, rs2 is op0006=0x33 & op1214=0x6 & op2531=0x20 & rd & rs1 & rs2
+{
+	rd = rs1 | ~rs2;
+}
 
 :pack  rd, rs1, rs2 is op0006=0x33 & op1214=0x4 & op2531=0x4 & rd & rs1 & rs2 unimpl
 
@@ -68,44 +155,92 @@
 
 :packu rd, rs1, rs2 is op0006=0x33 & op1214=0x4 & op2531=0x24 & rd & rs1 & rs2 unimpl
 
-:pcnt rd, rs1 is op0006=0x13 & op1214=0x1 & op2024=0x2 & op2531=0x30 & rd & rs1 unimpl
+:cpop rd, rs1 is op0006=0x13 & op1214=0x1 & op2024=0x2 & op2531=0x30 & rd & rs1
+{
+	rd = popcount(rs1);
+}
 
-:rol  rd, rs1, rs2 is op0006=0x33 & op1214=0x1 & op2531=0x30 & rd & rs1 & rs2 unimpl
+:rol rd, rs1, rs2 is op0006=0x33 & op1214=0x1 & op2531=0x30 & rd & rs1 & rs2
+{
+	local sh:$(XLEN) = rs2 & $(SHMASK);
+	rd = (rs1 << sh) | (rs1 >> ($(XBITS) - sh));
+}
 
-:ror  rd, rs1, rs2 is op0006=0x33 & op1214=0x5 & op2531=0x30 & rd & rs1 & rs2 unimpl
+:ror rd, rs1, rs2 is op0006=0x33 & op1214=0x5 & op2531=0x30 & rd & rs1 & rs2
+{
+	local sh:$(XLEN) = rs2 & $(SHMASK);
+	rd = (rs1 >> sh) | (rs1 << ($(XBITS) - sh));
+}
 
-#TODO  fix op2026
-:rori rd, rs1, op2026 is op0006=0x13 & op1214=0x5 & op2731=0xc & op2026 & rd & rs1 unimpl
+:rori rd, rs1, shamt6 is op0006=0x13 & op1214=0x5 & op2631=0x18 & shamt6 & rd & rs1
+{
+	rd = (rs1 >> shamt6) | (rs1 << ($(XBITS) - shamt6));
+}
 
-:sbclr  rd, rs1, rs2 is op0006=0x33 & op1214=0x1 & op2531=0x24 & rd & rs1 & rs2 unimpl
+:bclr rd, rs1, rs2 is op0006=0x33 & op1214=0x1 & op2531=0x24 & rd & rs1 & rs2
+{
+	rd = rs1 & ~(1 << (rs2 & $(SHMASK)));
+}
 
-#TODO  fix op2026
-:sbclri rd, rs1, op2026 is op0006=0x13 & op1214=0x1 & op2731=0x9 & op2026 & rd & rs1 unimpl
+:bclri rd, rs1, shamt6 is op0006=0x13 & op1214=0x1 & op2631=0x12 & shamt6 & rd & rs1
+{
+	rd = rs1 & ~(1 << shamt6);
+}
 
-:sbext  rd, rs1, rs2 is op0006=0x33 & op1214=0x5 & op2531=0x24 & rd & rs1 & rs2 unimpl
+:bext rd, rs1, rs2 is op0006=0x33 & op1214=0x5 & op2531=0x24 & rd & rs1 & rs2
+{
+	rd = (rs1 >> (rs2 & $(SHMASK))) & 1;
+}
 
-#TODO  fix op2026
-:sbexti rd, rs1, op2026 is op0006=0x13 & op1214=0x5 & op2731=0x9 & op2026 & rd & rs1 unimpl
+:bexti rd, rs1, shamt6 is op0006=0x13 & op1214=0x5 & op2631=0x12 & shamt6 & rd & rs1
+{
+	rd = (rs1 >> shamt6) & 1;
+}
 
-:sbinv  rd, rs1, rs2 is op0006=0x33 & op1214=0x1 & op2531=0x34 & rd & rs1 & rs2 unimpl
+:binv rd, rs1, rs2 is op0006=0x33 & op1214=0x1 & op2531=0x34 & rd & rs1 & rs2
+{
+	rd = rs1 ^ (1 << (rs2 & $(SHMASK)));
+}
 
-#TODO  fix op2026
-:sbinvi rd, rs1, op2026 is op0006=0x13 & op1214=0x1 & op2731=0xd & op2026 & rd & rs1 unimpl
+:binvi rd, rs1, shamt6 is op0006=0x13 & op1214=0x1 & op2631=0x1a & shamt6 & rd & rs1
+{
+	rd = rs1 ^ (1 << shamt6);
+}
 
-:sbset  rd, rs1, rs2 is op0006=0x33 & op1214=0x1 & op2531=0x14 & rd & rs1 & rs2 unimpl
+:bset rd, rs1, rs2 is op0006=0x33 & op1214=0x1 & op2531=0x14 & rd & rs1 & rs2
+{
+	rd = rs1 | (1 << (rs2 & $(SHMASK)));
+}
 
-#TODO  fix op2026
-:sbseti rd, rs1, op2026 is op0006=0x13 & op1214=0x1 & op2731=0x5 & op2026 & rd & rs1 unimpl
+:bseti rd, rs1, shamt6 is op0006=0x13 & op1214=0x1 & op2631=0xa & shamt6 & rd & rs1
+{
+	rd = rs1 | (1 << shamt6);
+}
 
-:sext.b rd, rs1 is op0006=0x13 & op1214=0x1 & op2024=0x4 & op2531=0x30 & rd & rs1 unimpl
+:sext.b rd, rs1 is op0006=0x13 & op1214=0x1 & op2024=0x4 & op2531=0x30 & rd & rs1
+{
+	rd = sext(rs1:1);
+}
 
-:sext.h rd, rs1 is op0006=0x13 & op1214=0x1 & op2024=0x5 & op2531=0x30 & rd & rs1 unimpl
+:sext.h rd, rs1 is op0006=0x13 & op1214=0x1 & op2024=0x5 & op2531=0x30 & rd & rs1
+{
+	rd = sext(rs1:2);
+}
 
-:sh1add rd, rs1, rs2 is op0006=0x33 & op1214=0x2 & op2531=0x10 & rd & rs1 & rs2 unimpl
+:sh1add rd, rs1, rs2 is op0006=0x33 & op1214=0x2 & op2531=0x10 & rd & rs1 & rs2
+{
+	rd = (rs1 << 1) + rs2;
+}
 
-:sh2add rd, rs1, rs2 is op0006=0x33 & op1214=0x4 & op2531=0x10 & rd & rs1 & rs2 unimpl
+:sh2add rd, rs1, rs2 is op0006=0x33 & op1214=0x4 & op2531=0x10 & rd & rs1 & rs2
+{
+	rd = (rs1 << 2) + rs2;
+}
 
-:sh3add rd, rs1, rs2 is op0006=0x33 & op1214=0x6 & op2531=0x10 & rd & rs1 & rs2 unimpl
+:sh3add rd, rs1, rs2 is op0006=0x33 & op1214=0x6 & op2531=0x10 & rd & rs1 & rs2
+{
+	rd = (rs1 << 3) + rs2;
+}
 
 :shfl    rd, rs1, rs2 is op0006=0x33 & op1214=0x1 & op2531=0x4 & rd & rs1 & rs2 unimpl
 
@@ -127,5 +262,8 @@
 #TODO  fix op2025
 :unshfli rd, rs1, op2025 is op0006=0x13 & op1214=0x5 & op2631=0x2 & op2025 & rd & rs1 unimpl
 
-:xnor rd, rs1, rs2 is op0006=0x33 & op1214=0x4 & op2531=0x20 & rd & rs1 & rs2 unimpl
+:xnor rd, rs1, rs2 is op0006=0x33 & op1214=0x4 & op2531=0x20 & rd & rs1 & rs2
+{
+	rd = ~(rs1 ^ rs2);
+}
 

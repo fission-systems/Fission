@@ -172,6 +172,7 @@ define token instr(32)
 	p        = (19,19)
 	rd       = (25,29)
 	rd_d     = (25,29)
+	rd_odd   = (25,29)
 	rd_asr   = (25,29)
 	rd_zero  = (25,29)
 	fsrd     = (25,29)
@@ -238,6 +239,14 @@ attach variables [ rd_d ] [
                                   ];
 
 @endif
+
+# the odd register of the pair ldd, ldda, std and stda name by its even one
+attach variables [ rd_odd ] [
+                                  g1 _ g3 _ g5 _ g7 _
+                                  o1 _ o3 _ o5 _ o7 _
+                                  l1 _ l3 _ l5 _ l7 _
+                                  i1 _ i3 _ i5 _ i7 _
+                                  ];
 
 attach variables [ fccn fccn2 fccn_4 ] [ fcc0 fcc1 fcc2 fcc3 ];
 
@@ -575,7 +584,12 @@ macro unpackflags(ccr) {
 :ldx ea,RD                           is op=3 & RD & op3=0x0b & ea { RD = *:$(SIZE) ea; }
 
 @if SIZE=="8"
-:ldd ea,RD                           is op=3 & RD & op3=0x03 & ea { RD = *:$(SIZE) ea; }
+:ldd ea,RD                           is op=3 & RD & rd_odd & op3=0x03 & ea
+{
+	local pair:8 = *:8 ea;
+	RD = pair >> 32;
+	rd_odd = pair & 0xffffffff;
+}
 @else
 :ldd ea,RD                           is op=3 & RD & rd_d & op3=0x03 & ea { rd_d = *:8 ea; }
 
@@ -589,7 +603,16 @@ macro unpackflags(ccr) {
 :lduwa ea_alt,RD                     is op=3 & RD & op3=0x10 & ea_alt  { RD = zext(*:4 ea_alt); }
 
 :ldxa ea_alt,RD                      is op=3 & RD & op3=0x1b & ea_alt  { RD = *:$(SIZE) ea_alt; }
-:ldda ea_alt,RD                      is op=3 & RD & op3=0x13 & ea_alt  { RD = *:$(SIZE) ea_alt; }
+@if SIZE=="8"
+:ldda ea_alt,RD                      is op=3 & RD & rd_odd & op3=0x13 & ea_alt
+{
+	local pair:8 = *:8 ea_alt;
+	RD = pair >> 32;
+	rd_odd = pair & 0xffffffff;
+}
+@else
+:ldda ea_alt,RD                      is op=3 & RD & rd_d & op3=0x13 & ea_alt  { rd_d = *:8 ea_alt; }
+@endif
 
 #-----------------
 :stb RD,ea                           is op=3 & RD & op3=0x05 & ea { *ea = RD:1; } 
@@ -598,7 +621,7 @@ macro unpackflags(ccr) {
 
 @if SIZE=="8"
 :stx RD,ea                           is op=3 & RD & op3=0x0e & ea { *ea = RD; }
-:std RD,ea                           is op=3 & RD & op3=0x07 & ea { *ea = RD; }
+:std RD,ea                           is op=3 & RD & rd_odd & op3=0x07 & ea { *:8 ea = (RD << 32) | (rd_odd & 0xffffffff); }
 @else
 # size = 4, but this extended store instruction needs to write 8 bytes
 :stx RD,ea                           is op=3 & RD & rd_d & op3=0x0e & ea { *ea = rd_d; }
@@ -606,13 +629,17 @@ macro unpackflags(ccr) {
 @endif
 
 :clrx ea                             is op=3 & rd=0 & op3=0x0e & ea { *ea = 0:8; }
-:clrd ea                             is op=3 & rd=0 & op3=0x07 & ea { *ea = 0:8; }
+:clrd ea                             is op=3 & rd=0 & op3=0x07 & ea { *:8 ea = zext(g1:4); }
 
 :stba RD,ea_alt                      is op=3 & RD & op3=0x15 & ea_alt { *ea_alt = RD:1; } 
 :stha RD,ea_alt                      is op=3 & RD & op3=0x16 & ea_alt { *ea_alt = RD:2; } 
 :stwa RD,ea_alt                      is op=3 & RD & op3=0x14 & ea_alt { *ea_alt = RD:4; } 
 :stxa RD,ea_alt                      is op=3 & RD & op3=0x1e & ea_alt { *ea_alt = RD; } 
-:stda RD,ea_alt                      is op=3 & RD & op3=0x17 & ea_alt { *ea_alt = RD; } 
+@if SIZE=="8"
+:stda RD,ea_alt                      is op=3 & RD & rd_odd & op3=0x17 & ea_alt { *:8 ea_alt = (RD << 32) | (rd_odd & 0xffffffff); }
+@else
+:stda RD,ea_alt                      is op=3 & RD & rd_d & op3=0x17 & ea_alt { *:8 ea_alt = rd_d; }
+@endif
 # ---------------
 
 :sub RS1,regorimm,RD                 is op=2 & RD & op3=0x4 & RS1 & regorimm 
@@ -693,11 +720,11 @@ m_icc: "l"    is cond4=0x3 { tmp:1=(i_nf ^^ i_vf); export tmp; }
 m_icc: "gu"   is cond4=0xc { tmp:1=!(i_cf || i_zf); export tmp; }
 m_icc: "leu"  is cond4=0x4 { tmp:1=(i_cf || i_zf); export tmp; }
 m_icc: "cc"   is cond4=0xd { tmp:1=!(i_cf); export tmp; }
-m_icc: "cs"   is cond4=0x5 { export i_cf; }
+m_icc: "cs"   is cond4=0x5 { tmp:1=i_cf; export tmp; }
 m_icc: "pos"  is cond4=0xe { tmp:1=!(i_nf); export tmp; }
-m_icc: "neg"  is cond4=0x6 { export i_nf; }
+m_icc: "neg"  is cond4=0x6 { tmp:1=i_nf; export tmp; }
 m_icc: "vc"   is cond4=0xf { tmp:1=!(i_vf); export tmp; }
-m_icc: "vs"   is cond4=0x7 { export i_vf; }
+m_icc: "vs"   is cond4=0x7 { tmp:1=i_vf; export tmp; }
 
 m_xcc: "a"    is cond4=0x8 { tmp:1=1; export tmp; }
 m_xcc: "n"    is cond4=0x0 { tmp:1=0; export tmp; }
@@ -710,11 +737,11 @@ m_xcc: "l"    is cond4=0x3 { tmp:1=(x_nf ^^ x_vf); export tmp; }
 m_xcc: "gu"   is cond4=0xc { tmp:1=!(x_cf || x_zf); export tmp; }
 m_xcc: "leu"  is cond4=0x4 { tmp:1=(x_cf || x_zf); export tmp; }
 m_xcc: "cc"   is cond4=0xd { tmp:1=!(x_cf); export tmp; }
-m_xcc: "cs"   is cond4=0x5 { export x_cf; }
+m_xcc: "cs"   is cond4=0x5 { tmp:1=x_cf; export tmp; }
 m_xcc: "pos"  is cond4=0xe { tmp:1=!(x_nf); export tmp; }
-m_xcc: "neg"  is cond4=0x6 { export x_nf; }
+m_xcc: "neg"  is cond4=0x6 { tmp:1=x_nf; export tmp; }
 m_xcc: "vc"   is cond4=0xf { tmp:1=!(x_vf); export tmp; }
-m_xcc: "vs"   is cond4=0x7 { export x_vf; }
+m_xcc: "vs"   is cond4=0x7 { tmp:1=x_vf; export tmp; }
 
 m_cc:m_icc  is cc2_4=1 & cc1_4=0 & cc0_4=0 & m_icc { export m_icc; }
 m_cc:m_xcc  is cc2_4=1 & cc1_4=1 & cc0_4=0 & m_xcc { export m_xcc; }
@@ -741,11 +768,11 @@ icc: "l"    is cond=0x3 { tmp:1=(i_nf ^^ i_vf); export tmp; }
 icc: "gu"   is cond=0xc { tmp:1=!(i_cf || i_zf); export tmp; }
 icc: "leu"  is cond=0x4 { tmp:1=(i_cf || i_zf); export tmp; }
 icc: "cc"   is cond=0xd { tmp:1=!(i_cf); export tmp; }
-icc: "cs"   is cond=0x5 { export i_cf; }
+icc: "cs"   is cond=0x5 { tmp:1=i_cf; export tmp; }
 icc: "pos"  is cond=0xe { tmp:1=!(i_nf); export tmp; }
-icc: "neg"  is cond=0x6 { export i_nf; }
+icc: "neg"  is cond=0x6 { tmp:1=i_nf; export tmp; }
 icc: "vc"   is cond=0xf { tmp:1=!(i_vf); export tmp; }
-icc: "vs"   is cond=0x7 { export i_vf; }
+icc: "vs"   is cond=0x7 { tmp:1=i_vf; export tmp; }
 
 xcc: "a"    is cond=0x8 { tmp:1=1; export tmp; }
 xcc: "ne"   is cond=0x9 { tmp:1=!x_zf; export tmp; }
@@ -757,11 +784,11 @@ xcc: "l"    is cond=0x3 { tmp:1=(x_nf ^^ x_vf); export tmp; }
 xcc: "gu"   is cond=0xc { tmp:1=!(x_cf || x_zf); export tmp; }
 xcc: "leu"  is cond=0x4 { tmp:1=(x_cf || x_zf); export tmp; }
 xcc: "cc"   is cond=0xd { tmp:1=!(x_cf); export tmp; }
-xcc: "cs"   is cond=0x5 { export x_cf; }
+xcc: "cs"   is cond=0x5 { tmp:1=x_cf; export tmp; }
 xcc: "pos"  is cond=0xe { tmp:1=!(x_nf); export tmp; }
-xcc: "neg"  is cond=0x6 { export x_nf; }
+xcc: "neg"  is cond=0x6 { tmp:1=x_nf; export tmp; }
 xcc: "vc"   is cond=0xf { tmp:1=!(x_vf); export tmp; }
-xcc: "vs"   is cond=0x7 { export x_vf; }
+xcc: "vs"   is cond=0x7 { tmp:1=x_vf; export tmp; }
 
 cc: icc  is cc1=0 & cc0=0 & icc { export icc; }
 cc: xcc  is cc1=1 & cc0=0 & xcc { export xcc; }
@@ -771,12 +798,13 @@ d16off: reloc  is d16hi & d16lo [reloc = inst_start+4*((d16hi<<14) | d16lo);] { 
 predict: ",pt"  is p=1 { }
 predict: ",pn"  is p=0 { }
 
-:brz^predict RS1,d16off              is op=0 & a=0 & bit28=0 & rcond2=0x1 & op2=0x3 & RS1 & d16off & predict { delayslot(1); if (RS1 == 0)  goto d16off;}
-:brlez^predict RS1,d16off            is op=0 & a=0 & bit28=0 & rcond2=0x2 & op2=0x3 & RS1 & d16off & predict { delayslot(1); if (RS1 s<= 0) goto d16off;}
-:brlz^predict RS1,d16off             is op=0 & a=0 & bit28=0 & rcond2=0x3 & op2=0x3 & RS1 & d16off & predict { delayslot(1); if (RS1 s< 0)  goto d16off;}
-:brnz^predict RS1,d16off             is op=0 & a=0 & bit28=0 & rcond2=0x5 & op2=0x3 & RS1 & d16off & predict { delayslot(1); if (RS1 != 0)  goto d16off;}
-:brgz^predict RS1,d16off             is op=0 & a=0 & bit28=0 & rcond2=0x6 & op2=0x3 & RS1 & d16off & predict { delayslot(1); if (RS1 s> 0)  goto d16off;}
-:brgez^predict RS1,d16off            is op=0 & a=0 & bit28=0 & rcond2=0x7 & op2=0x3 & RS1 & d16off & predict { delayslot(1); if (RS1 s>= 0) goto d16off;}
+# Fission: the branch condition is read before the delay slot
+:brz^predict RS1,d16off              is op=0 & a=0 & bit28=0 & rcond2=0x1 & op2=0x3 & RS1 & d16off & predict { local taken:1 = (RS1 == 0); delayslot(1); if (taken) goto d16off;}
+:brlez^predict RS1,d16off            is op=0 & a=0 & bit28=0 & rcond2=0x2 & op2=0x3 & RS1 & d16off & predict { local taken:1 = (RS1 s<= 0); delayslot(1); if (taken) goto d16off;}
+:brlz^predict RS1,d16off             is op=0 & a=0 & bit28=0 & rcond2=0x3 & op2=0x3 & RS1 & d16off & predict { local taken:1 = (RS1 s< 0); delayslot(1); if (taken) goto d16off;}
+:brnz^predict RS1,d16off             is op=0 & a=0 & bit28=0 & rcond2=0x5 & op2=0x3 & RS1 & d16off & predict { local taken:1 = (RS1 != 0); delayslot(1); if (taken) goto d16off;}
+:brgz^predict RS1,d16off             is op=0 & a=0 & bit28=0 & rcond2=0x6 & op2=0x3 & RS1 & d16off & predict { local taken:1 = (RS1 s> 0); delayslot(1); if (taken) goto d16off;}
+:brgez^predict RS1,d16off            is op=0 & a=0 & bit28=0 & rcond2=0x7 & op2=0x3 & RS1 & d16off & predict { local taken:1 = (RS1 s>= 0); delayslot(1); if (taken) goto d16off;}
 
 :brz^",a"^predict RS1,d16off         is op=0 & a=1 & bit28=0 & rcond2=0x1 & op2=0x3 & RS1 & d16off & predict { if (RS1 != 0)  goto inst_next; delayslot(1); goto d16off;}
 :brlez^",a"^predict RS1,d16off       is op=0 & a=1 & bit28=0 & rcond2=0x2 & op2=0x3 & RS1 & d16off & predict { if (RS1 s> 0)  goto inst_next; delayslot(1); goto d16off;}
@@ -1031,6 +1059,8 @@ sethidisp: "%hi("^hi^")"  is udisp22 [hi=udisp22<<10;] { export *[const]:$(SIZE)
 :retl                                is op=0x2 & rd=0 & rs1=15 & op3=0x38 & i=1 & simm13=8 & retea   { build retea; delayslot(1); return [retea]; }
 
 casa_ea: [RS1]imm_asi  is i=0 & RS1 & imm_asi { local tmp1:1 = imm_asi; local tmp = RS1+segment(tmp1); export tmp; }
+# ASI_PRIMARY, the ASI of `cas` and `casx`: no segment
+casa_ea: [RS1]"0x80"   is i=0 & RS1 & imm_asi=0x80 { export RS1; }
 casa_ea: [RS1]%ASI     is i=1 & RS1 & ASI     { local tmp = RS1+segment(ASI); export tmp; }
 
 :casa   casa_ea,RS2,RD               is op=0x3 & RD & op3=0x3c & casa_ea & RS2
@@ -1285,10 +1315,10 @@ define pcodeop stqa;
 :fxtoq  fdrs2,fqrd                   is op=0x2 & fqrd & op3=0x34 & opf=0x8c & fdrs2 { fqrd = int2float(fdrs2); }
 
 :fstoi  fsrs2,fsrd                   is op=0x2 & fsrd & op3=0x34 & opf=0xd1 & fsrs2 { fsrd = trunc(fsrs2); }
-:fdtoi  fdrs2,fdrd                   is op=0x2 & fdrd & op3=0x34 & opf=0xd2 & fdrs2 { fdrd = trunc(fdrs2); }
+:fdtoi  fdrs2,fsrd                   is op=0x2 & fsrd & op3=0x34 & opf=0xd2 & fdrs2 { fsrd = trunc(fdrs2); }
 :fqtoi  fqrs2,fqrd                   is op=0x2 & fqrd & op3=0x34 & opf=0xd3 & fqrs2 { fqrd = trunc(fqrs2); }
 
-:fstox  fsrs2,fsrd                   is op=0x2 & fsrd & op3=0x34 & opf=0x81 & fsrs2 { fsrd = trunc(fsrs2); }
+:fstox  fsrs2,fdrd                   is op=0x2 & fdrd & op3=0x34 & opf=0x81 & fsrs2 { fdrd = trunc(fsrs2); }
 :fdtox  fdrs2,fdrd                   is op=0x2 & fdrd & op3=0x34 & opf=0x82 & fdrs2 { fdrd = trunc(fdrs2); }
 :fqtox  fqrs2,fqrd                   is op=0x2 & fqrd & op3=0x34 & opf=0x83 & fqrs2 { fqrd = trunc(fqrs2); }
 

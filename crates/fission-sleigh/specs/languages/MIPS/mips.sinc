@@ -539,6 +539,7 @@ define token instr(32)
     pcrel       = (19,20)
     pcrel2      = (18,20)
     cc          = (18,20)
+    fccTestBit  = (18,20)
     immed1625   = (16,25)
     simmed1625   = (16,25) signed
     simmed1623   = (16,23) signed
@@ -618,6 +619,8 @@ define token instr(32)
     spec2       = (9,10)
     svrs_s1     = (10,10)
     spec3       = (8,10)
+    fccSetBit   = (8,10)
+    fccSetKeep  = (8,10)
     simmed9     = (7,15) signed
     zero2       = (7,10)
     code        = (6,15)
@@ -708,6 +711,10 @@ attach variables [ fsD ftD fdD frD ] [
     f16 f17 f18 f19 f20 f21 f22 f23 f24 f25 f26 f27 f28 f29 f30 f31
 ];
 @endif
+
+# Fission: the eight FP condition codes: FCSR bit 23 for 0, 24 + n for the others
+attach values [ fccTestBit fccSetBit ] [ 23 25 26 27 28 29 30 31 ];
+attach values [ fccSetKeep ] [ 0xff7fffff 0xfdffffff 0xfbffffff 0xf7ffffff 0xefffffff 0xdfffffff 0xbfffffff 0x7fffffff ];
 
 # Only a few Floating Point Control (FCR) registers are defined
 attach variables [ fs_fcr ] [
