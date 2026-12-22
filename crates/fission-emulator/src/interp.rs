@@ -531,7 +531,7 @@ impl PreparedBlock {
             starts_at[base].push((insn.pc, insn.len));
             for (local_i, op) in insn.ops.iter().enumerate() {
                 let mut op = op.clone();
-                remap_relative_branches(&mut op, base, local_i, insn.ops.len());
+                remap_relative_branches(&mut op, base, local_i, insn.ops.len())?;
                 flat.push(op);
             }
             if insn
