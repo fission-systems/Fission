@@ -1,6 +1,7 @@
 # FCS coverage extension: per-edge returns, `switch`, loops
 
-Status: **accepted by the owner 2026-12-21; nothing implemented.** The
+Status: **accepted by the owner 2026-12-21; stage 0 done, the grammar stages
+are not implemented.** The
 decisions of section 7 are taken as proposed. Builds on `docs/proposals/2026-12-19-fcs-p0a-formal-spec.md` (the
 spec; section numbers below without a file are that spec's) and
 `docs/proposals/2026-12-20-fcs-selection-on-ties.md`.
@@ -72,6 +73,55 @@ many functions an extension would admit.
   the stages by functions admitted per unit of risk, not by the first-reason
   table. The order below is the expected one and is revised if stage 0 says
   otherwise.
+
+### Stage 0 result (2026-12-22)
+
+`fcs::census::decline_reasons`, printed under `FISSION_PREVIEW_DIAG=1`, on the
+twelve binaries with every driver asked (`FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1
+FISSION_FCS=1`, `decomp --all`). The first-reason counts reproduce the table of
+section 0. Output with the diagnostics on and off is byte-identical on all
+twelve.
+
+5,067 functions get no body from FCS. The planner itself gives up on 478 of them
+(budget or Exact-mode size); the other 4,589 are blocked before planning:
+
+| Reason | Functions it applies to | Functions it alone blocks |
+|---|---:|---:|
+| a shared `Return` carries a value | 2,481 | 1,377 |
+| cyclic (loops) | 1,714 | 677 |
+| **branch out of the function (`ExternalTarget`)** | 1,407 | **1,070** |
+| `switch` | 247 | 45 |
+| more than 64 blocks | 183 | 1 |
+| indirect jump with no resolved targets | 158 | 61 |
+| virtual or irreducible | 57 | 0 |
+| no successor | 20 | 9 |
+
+The table of section 0 misled on one point: its "unsupported terminator (switch,
+indirect)" row, 1,617 functions, is mostly branches out of the function, such as
+tail calls. A `switch` is in 247.
+
+What supporting them in order would admit (functions with no other blocker):
+
+| Supported so far | Admitted | Of 4,589 |
+|---|---:|---:|
+| external target | 1,070 | 23% |
+| + per-edge return | 2,556 | 56% |
+| + loops | 4,028 | 88% |
+| + `switch` | 4,202 | 92% |
+
+"Admitted" is not "gets a body": the planner's budget still applies.
+
+**Order revised accordingly:**
+
+1. **External target (new, first).** A leaf that leaves the function, like
+   `Return`: the host already turns the terminator into one statement
+   (`emit_unsupported_control_surface`), so FCS carries it as an opaque piece
+   and grows no new region. Checker clause: the statement is the host's for that
+   block, and the block has no successor. Same stop gate as section 2.
+2. Per-edge return (section 2).
+3. Loops (section 4).
+4. `switch` (section 3), last: 174 functions once the others are in. It stays
+   necessary, because forced FCS already loses switches the control recovers.
 
 ## 2. Stage 1: per-edge `return` (the shared `Return` that carries a value)
 

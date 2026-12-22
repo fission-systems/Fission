@@ -9,9 +9,12 @@
 
 use std::collections::HashMap;
 
-use fission_midend_core::ir::StmtOrigin;
+use fission_midend_core::ir::{
+    IndirectControlSurface, StmtOrigin, UnsupportedControlEvidence, UnsupportedControlFamily,
+};
 use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp};
 use fission_midend_structuring::apply_virtual_goto_edge;
+use fission_midend_structuring::fcs::census::decline_reasons;
 use fission_midend_structuring::fcs::cfg::Decline;
 use fission_midend_structuring::fcs::chart::{Config, Mode};
 use fission_midend_structuring::fcs::host::{
@@ -396,4 +399,55 @@ fn emitted_bodies_follow_the_cfg_on_every_valuation() {
     }
     eprintln!("emitted {emitted} ({with_goto} with goto), {runs} runs");
     assert!(emitted == 400 && with_goto >= 1);
+}
+
+/// The outcome names the first failed check; the census names every one.
+#[test]
+fn the_census_reports_every_reason_not_only_the_first() {
+    // 0 -> {1, 2}; 1 -> 1 (loop); 2: switch; 3: unreachable return.
+    let mut host = host_of(&[T::Cond(1, 2), T::Br(1), T::Ret, T::Ret]);
+    host.replace_terminator(
+        2,
+        LoweredTerminator::Switch {
+            origin: StmtOrigin::NONE,
+            expr: PreHirExpr::Var("s".into()),
+            targets: vec![],
+            default_target: None,
+            min_val: 0,
+            proof: None,
+        },
+    );
+    let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+    assert_eq!(outcome.reason(), "unsupported-terminator");
+    let reasons: Vec<_> = decline_reasons(&mut host).into_iter().collect();
+    assert_eq!(reasons, ["cyclic", "switch", "unreachable"]);
+}
+
+/// Admission declines all of these as an unsupported terminator.
+#[test]
+fn the_census_names_each_kind_of_unsupported_terminator() {
+    let mut host = host_of(&[T::Cond(1, 2), T::Ret, T::Ret]);
+    assert!(decline_reasons(&mut host).is_empty());
+    host.replace_terminator(1, LoweredTerminator::Fallthrough(None));
+    let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+    assert_eq!(outcome.reason(), "unsupported-terminator");
+    let reasons: Vec<_> = decline_reasons(&mut host).into_iter().collect();
+    assert_eq!(reasons, ["no-successor"]);
+
+    let unsupported = |failure_family| LoweredTerminator::Unsupported {
+        evidence: UnsupportedControlEvidence {
+            opcode: "Branch".into(),
+            source_block: None,
+            target_expr: None,
+            successor_targets: vec![],
+            failure_family,
+            surface: IndirectControlSurface::BranchInd,
+            confidence: 0,
+        },
+        target_expr: None,
+    };
+    host.replace_terminator(1, unsupported(UnsupportedControlFamily::ExternalTarget));
+    host.replace_terminator(2, unsupported(UnsupportedControlFamily::MissingTargets));
+    let reasons: Vec<_> = decline_reasons(&mut host).into_iter().collect();
+    assert_eq!(reasons, ["external-target", "missing-targets"]);
 }

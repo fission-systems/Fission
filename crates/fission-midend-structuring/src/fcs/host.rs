@@ -246,7 +246,13 @@ pub fn preview_by_fcs<H: StructuringHost>(
         HostOutcome::Emitted { body, .. } => Some(body),
         other => {
             if std::env::var_os("FISSION_PREVIEW_DIAG").is_some() {
-                eprintln!("[DIAG] FCS declined: {}", other.reason());
+                let all: Vec<_> = super::census::decline_reasons(host).into_iter().collect();
+                eprintln!(
+                    "[DIAG] FCS declined: {}; blocks: {}; reasons: {}",
+                    other.reason(),
+                    host.block_count(),
+                    all.join(",")
+                );
             }
             None
         }
@@ -254,7 +260,7 @@ pub fn preview_by_fcs<H: StructuringHost>(
 }
 
 /// A2: virtual blocks, feedback-arc or irreducible edges.
-fn has_virtual_or_irreducible(host: &impl StructuringHost) -> bool {
+pub(super) fn has_virtual_or_irreducible(host: &impl StructuringHost) -> bool {
     let n = host.block_count();
     let map = host.virtual_block_map();
     let identity =
@@ -263,7 +269,7 @@ fn has_virtual_or_irreducible(host: &impl StructuringHost) -> bool {
 }
 
 /// A6: entries into the function that FCS cannot see.
-fn has_out_of_band_entry(host: &impl StructuringHost) -> bool {
+pub(super) fn has_out_of_band_entry(host: &impl StructuringHost) -> bool {
     !host.lsda_landing_pad_labels().is_empty() || !host.active_switch_targets().is_empty()
 }
 

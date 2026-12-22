@@ -14,9 +14,11 @@
 //! - [`chart`]: Exact, Restricted and Bounded region charts (§5);
 //! - [`emit`]: certificate to statements over opaque host-lowered pieces (§7);
 //! - [`check`]: the independent local checker (§7);
+//! - [`census`]: every decline reason of a function (diagnostics only);
 //! - [`host`]: the standalone adapter over a real `StructuringHost`, emitting
 //!   `PreHirStmt` (admission A2/A4-A6, one observed read, one isolated commit).
 
+pub mod census;
 pub mod cert;
 pub mod cfg;
 pub mod chart;
