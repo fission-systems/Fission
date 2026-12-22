@@ -134,17 +134,14 @@ def affected_packages(
 
 
 # Splitting nextest over two Linux jobs pays only where the tests, not their
-# compilation, take the time. In 25 Fast Gate core jobs (2026-12-01/02) every
-# run whose tests took 290-513 s selected fission-cli with at least 7 other
-# packages (its CLI, quotient and fission-dir integration suites); every set
-# without fission-cli ran its tests in 18-32 s, where a second job only
-# compiles the same tests again.
-PARTITION_MIN_PACKAGES = 8
-
-
+# compilation, take the time, and that follows fission-cli (its CLI, quotient
+# and fission-dir integration suites), not the number of packages. In 72 core
+# jobs of 2026-12-20/22, unsplit sets of 4 to 7 packages with fission-cli ran
+# their tests in 396-458 s (medians) after 238-300 s of compiling; sets without
+# it ran theirs in 79 s, where a second job only compiles the same tests again.
 def test_partitions(selected: set[str]) -> int:
     """Number of nextest partitions for the selected packages (1 or 2)."""
-    return 2 if "fission-cli" in selected and len(selected) >= PARTITION_MIN_PACKAGES else 1
+    return 2 if "fission-cli" in selected else 1
 
 
 def main() -> int:

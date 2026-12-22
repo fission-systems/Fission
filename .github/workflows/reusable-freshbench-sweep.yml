@@ -48,6 +48,11 @@ on:
         required: false
         type: number
         default: 56
+      max_parallel:
+        description: "Shards that run at once (256, the matrix limit: all of them)"
+        required: false
+        type: number
+        default: 256
     outputs:
       lost:
         description: "Rows that had output on the last passing main sweep and lost it"
@@ -205,6 +210,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
+      max-parallel: ${{ inputs.max_parallel }}
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     env:
