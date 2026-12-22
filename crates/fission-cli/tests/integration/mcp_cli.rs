@@ -131,7 +131,7 @@ fn an_mcp_session_answers_what_the_cli_answers() {
     for tool in ["fuzz", "call", "sandbox", "patch", "disassemble", "strings"] {
         assert!(tools.contains(&tool), "{tool} is not offered: {tools:?}");
     }
-    for tool in ["debug", "script", "quotient", "mcp", "schema", "skill"] {
+    for tool in ["debug", "script", "mcp", "schema", "skill"] {
         assert!(!tools.contains(&tool), "{tool} must not be a tool");
     }
 

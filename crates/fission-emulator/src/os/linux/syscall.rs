@@ -825,11 +825,22 @@ impl SimProcedure for SysMmap {
         let addr = emu.syscall_arg(0);
         let length = emu.syscall_arg(1);
         let prot = emu.syscall_arg(2);
-        let flags = emu.syscall_arg(3);
+        let raw_flags = emu.syscall_arg(3);
         let fd = emu.syscall_arg(4) as i64;
         let raw_offset = emu.syscall_arg(5);
-        // 32-bit `mmap2` (syscall 192) passes page-shifted offsets.
-        let offset_bytes = if emu.arch.pointer_size == 4 && emu.raw_syscall_number() == 192 {
+        let abi = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&emu.arch);
+        // The guest's flag numbering is not always the generic one (MIPS).
+        let Some(flags) = abi
+            .map(|abi| abi.mmap_flags_to_generic(raw_flags))
+            .unwrap_or(Some(raw_flags))
+        else {
+            emu.set_syscall_return((-MmapError::Unsupported.linux_errno()) as u64)?;
+            return Ok(HleResult::Continue);
+        };
+        // `mmap2` passes page-shifted offsets, and which syscall number that is
+        // depends on the architecture.
+        let raw_number = emu.raw_syscall_number();
+        let offset_bytes = if abi.is_some_and(|abi| abi.is_mmap2(raw_number)) {
             match raw_offset.checked_mul(PAGE_SIZE) {
                 Some(v) => v,
                 None => {

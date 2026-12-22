@@ -619,7 +619,6 @@ dependencies = [
  "fission-loader",
  "fission-mcp",
  "fission-project",
- "fission-quotient",
  "fission-script",
  "fission-signatures",
  "fission-sleigh",
@@ -944,24 +943,6 @@ version = "1.2.0"
 dependencies = [
  "fission-loader",
  "fission-util",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "fission-quotient"
-version = "1.2.0"
-dependencies = [
- "anyhow",
- "fission-decompiler",
- "fission-dir",
- "fission-emulator",
- "fission-loader",
- "fission-pcode-ir",
- "fission-signatures",
- "fission-sleigh",
- "fission-solver",
  "serde",
  "serde_json",
  "thiserror",
