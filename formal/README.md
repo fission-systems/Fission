@@ -316,8 +316,8 @@ Import [Execution](FissionFormal/PCode/Execution.lean) explicitly. The challenge
 root and the existing pure P-code definitions stay unchanged. The execution
 model uses the same `Fission.PCode.add` for modular addition.
 
-A scalar instruction has a single width in bytes. Input and output widths
-agree by construction. Registers and unique temporaries are byte ranges in
+A scalar instruction has a single operand width in bytes. Its result has the
+same width, or one byte for the yes-or-no operations that FVI-18 adds. Registers and unique temporaries are byte ranges in
 separate spaces. LOAD and STORE take an already resolved 64-bit RAM address.
 A fixed layout supplies guest byte order and a read/write predicate for
 each byte. The caller supplies all initial byte values.
@@ -337,7 +337,7 @@ separately. FVI-16 compares this atomic policy with the emulator.
 
 Lazy mapping, shadow state, architecture-specific register effects, wide
 values, intrinsics, traps, decoding and lifting are outside this contract.
-FVI-17 adds control flow. The [examples](Tests/PCodeExecution.lean) exercise the Lean
+FVI-17 adds control flow, and FVI-18 symbolic runs. The [examples](Tests/PCodeExecution.lean) exercise the Lean
 model only. The solver registry denominator and F3 population exclude
 these claims.
 
@@ -360,12 +360,12 @@ byte. All results below are F2.
 | `observe_prefix`, `observe_complete` | The final state is what the completed prefix computes alone. Without a stop every instruction completed. |
 | `observe_refused` | Every denied run reports such an address. |
 
-The [P-code runner](conformance/README.md#p-code-execution-fvi-16-fvi-17)
+The [P-code runner](conformance/README.md#p-code-execution-fvi-16-to-fvi-18)
 executes this model and the emulator on the same programs. A passing run on
 a clean revision gives the named claims of
 [their own list](conformance/pcode_claims.json) F3 for the domain listed
-there: nine from FVI-16 and six from FVI-17. Nothing here is F4: no theorem
-relates the Rust source to the model.
+there: nine from FVI-16, six from FVI-17 and six from FVI-18. Nothing here is
+F4: no theorem relates the Rust source to the model.
 
 ## FVI-17 — P-code control flow
 
@@ -393,8 +393,36 @@ results are F2.
 | `go_protected`, `go_refused` | Write-protected bytes survive loops and exits. A denied run names the first refused byte. |
 | `straight_line` | Without branches a block is the FVI-15 and FVI-16 run, however its operations are grouped. |
 
-Calls, CALLOTHER, symbolic conditions and the interpreter's operation budget
-are not modeled.
+Calls, CALLOTHER and the interpreter's operation budget are not modeled.
+
+## FVI-18 — Symbolic execution of P-code
+
+The model gains the operations that branch conditions are made of: six
+comparisons, INT_CARRY, INT_SCARRY, INT_SBORROW and the boolean operations.
+`test_value` says that they write one byte, 1 or 0.
+
+[Symbolic](FissionFormal/PCode/Symbolic.lean) runs a block when some bytes of
+the start state depend on an input. A value is a constant or an expression of
+the solver model. A path is the list of decisions at branches whose condition
+is an expression, and the state, step count and exit as expressions. `trace`
+follows one input, and `paths` takes both sides of every such branch. All
+results are F2 and hold for every block, layout, start state, choice of input
+bytes and fuel.
+
+| Theorem | Guarantee |
+| --- | --- |
+| `testExpr_eval` | The solver expression that Rust builds for a comparison, a carry or a boolean operation has the value of the operation, at every width. |
+| `sexecute_at`, `sact_at` | A symbolic step, evaluated at an input, is the concrete step on that input's state, also when it is refused. |
+| `trace_run`, `path_run` | The state, step count and exit of a path, evaluated at an input that takes it, are those of that input's own run. |
+| `paths_exact`, `one_path` | Each input satisfies the conditions of exactly one path. |
+| `same_path` | An input satisfies the conditions of another input's path exactly when both have the same path. |
+| `flip` | An input that makes the decisions before a branch and not that one takes the other side there. |
+
+`flip` is what the explorer uses: it asks the solver for such an input. When
+the fuel runs out, a path has decisions and no final state. The solver itself,
+the explorer in `fission-sym`, floats and expressions as RAM addresses are not
+modeled. The [examples](Tests/PCodeSymbolic.lean) show a fork, a loop and a
+refused access.
 
 ## Rust integration tests
 

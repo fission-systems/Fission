@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare P-code execution in Rust and Lean with an integer oracle (FVI-16, FVI-17)."""
+"""Compare P-code execution in Rust and Lean with an integer oracle (FVI-16 to FVI-18)."""
 
 from collections import Counter
 import json
@@ -10,13 +10,18 @@ import re
 import subprocess
 import sys
 
+import pcode_paths as paths
 import pcode_vectors as vectors
 from run import FORMAL, HERE, ROOT, canonical, command, digest, main
 
-CLAIMS = HERE / "pcode_claims.json"
+RECORD = HERE / "pcode_claims.json"
+CLAIMS = vectors.CLAIMS + paths.CLAIMS
 EXPORT = "formal_pcode::export_pcode_programs"
-NUMBER = "(0|[1-9][0-9]*)"
-ANSWER = re.compile(f"{NUMBER} {NUMBER} {NUMBER} (ok|[rwj]@{NUMBER}) ([0-9a-f,]+)\n")
+NUMBER = "(?:0|[1-9][0-9]*)"
+STOP = f"(?:ok|[rwj]@{NUMBER})"
+CELL = f"(?:{NUMBER}|=[0-9a-f.]+)"
+ROW = f"{NUMBER}:{STOP}:{NUMBER}:{CELL}(?:\\|{CELL})*"
+ANSWER = re.compile(f"({NUMBER}) {NUMBER} ({NUMBER}) ({STOP}) ([0-9a-f,]+) (-|{ROW}(?:/{ROW})*)\n")
 
 
 def decode(line, i, program):
@@ -24,13 +29,24 @@ def decode(line, i, program):
     match = ANSWER.fullmatch(line)
     if match is None or match[1] != str(i):
         raise ValueError(f"missing, reordered or malformed row {i}: {line[:100]!r}")
-    finished = int(match[3]) == len(program.insns)
-    if finished != (match[4] == "ok"):
+    finished = int(match[2]) == len(program.insns)
+    if finished != (match[3] == "ok"):
         raise ValueError(f"inconsistent outcome in row {i}: {line[:100]!r}")
     sizes = [2 * len(data) for _, _, data in program.windows]
-    if list(map(len, match[6].split(","))) != sizes:
+    if list(map(len, match[4].split(","))) != sizes:
         raise ValueError(f"wrong windows in row {i}: {line[:100]!r}")
+    check_paths(i, match[5], program)
     return line.rstrip("\n").split(" ", 1)[1]
+
+
+def check_paths(i, field, program):
+    """One row per probe with one cell per probe. A probe is on its own path."""
+    made = [row.rsplit(":", 1)[1].split("|") for row in field.split("/")] if field != "-" else []
+    n = len(program.probes)
+    if [len(row) for row in made] != [n] * n:
+        raise ValueError(f"wrong paths in row {i}: {field[:100]!r}")
+    if any(not row[k].startswith("=") for k, row in enumerate(made)):
+        raise ValueError(f"a run leaves its own path in row {i}: {field[:100]!r}")
 
 
 def answers(path, programs):
@@ -41,24 +57,33 @@ def answers(path, programs):
     return rows
 
 
+def corpus(seed):
+    return vectors.generate(seed) + paths.generate(seed)
+
+
+def claims_of(program):
+    return vectors.claims_of(program) | paths.claims_of(program)
+
+
 def expected(program):
     steps, insns, stop, windows = vectors.simulate(program).seen()
-    return f"{steps} {insns} {stop} {','.join(w.hex() for w in windows)}"
+    return f"{steps} {insns} {stop} {','.join(w.hex() for w in windows)} {paths.answer(program)}"
 
 
 def observation(i, program, rust, lean):
     wanted = expected(program)
     return dict(program=program.wire(i).rstrip(), family=program.family,
-                claims=sorted(vectors.claims_of(program)), expected=wanted, rust=rust, lean=lean,
+                claims=sorted(claims_of(program)), expected=wanted, rust=rust, lean=lean,
                 status="pass" if rust == wanted == lean else "fail")
 
 
 def summary(programs, rows):
     passing = [(p, row) for p, row in zip(programs, rows) if row["status"] == "pass"]
     cells = {(op.kind, op.size, p.endian) for p, _ in passing for op in vectors.ran(p)}
+    symbolic = set().union(*(paths.symbolic_cells(p) for p, _ in passing))
     return dict(count=len(rows), families=dict(Counter(p.family for p in programs)),
                 claims=dict(Counter(name for _, row in passing for name in row["claims"])),
-                cells=len(cells), mismatches=len(rows) - len(passing))
+                cells=len(cells), symbolic_cells=len(symbolic), mismatches=len(rows) - len(passing))
 
 
 def compare(programs, output):
@@ -74,30 +99,44 @@ def compare(programs, output):
     return summary(programs, rows)
 
 
+# Kind and width of each operation that reads a value.
+SYMBOLIC = {(kind, n) for kind in (*vectors.OPS, "cond", *vectors.COMPARISONS, *vectors.CARRIES)
+            for n in range(1, 9)} | {(kind, 1) for kind in vectors.BOOLEANS}
+SIZED = SYMBOLIC | {(kind, n) for kind in vectors.CONTROL for n in range(1, 9)}
+
+
 def require_population(stats):
-    if set(stats["claims"]) != set(vectors.CLAIMS):
+    if set(stats["claims"]) != set(CLAIMS):
         raise ValueError("a claim has no passing observation")
-    # Each sized operation at each width, and BRANCH, in both byte orders.
-    wanted = (len(vectors.OPS + vectors.CONTROL) * 8 + 1) * len(vectors.ENDIANS)
-    if stats["cells"] != wanted:
-        raise ValueError(f"{stats['cells']} of {wanted} operation, width and byte order cells")
+    # BRANCH has no width. No program jumps to an address that depends on an input.
+    wanted = dict(cells=len(SIZED) + 1, symbolic_cells=len(SYMBOLIC))
+    for name, one_order in wanted.items():
+        if stats[name] != one_order * len(vectors.ENDIANS):
+            raise ValueError(f"{stats[name]} {name} of operation, width and byte order, "
+                             f"not {one_order * len(vectors.ENDIANS)}")
+
+
+def first(name, found):
+    """The first program that a planted error answers wrongly."""
+    i = next((i for i, differs in enumerate(found) if differs), None)
+    if i is None:
+        raise ValueError(f"no program detects the {name} error")
+    return i
 
 
 def controls(programs):
-    """The first program that tells each planted error apart from the oracle."""
-    found, seen = {}, [vectors.simulate(p).seen() for p in programs]
-    for mutant in vectors.MUTANTS:
-        differs = (vectors.simulate(p, mutant).seen() != good for p, good in zip(programs, seen))
-        found[mutant] = next((i for i, differ in enumerate(differs) if differ), None)
-        if found[mutant] is None:
-            raise ValueError(f"no program detects the {mutant} error")
-    return found
+    """Each planted error with the first program that tells it apart from the oracle."""
+    seen = [vectors.simulate(p).seen() for p in programs]
+    runs = {name: first(name, (vectors.simulate(p, name).seen() != good
+                               for p, good in zip(programs, seen))) for name in vectors.MUTANTS}
+    followed = {name: first(name, (paths.misled(p, name) for p in programs)) for name in paths.MUTANTS}
+    return dict(run=runs, path=followed)
 
 
 def theorems(record):
     """Every theorem named by the reviewed claims, which must match the compared ones."""
     claims = record["claims"]
-    if set(claims) != set(vectors.CLAIMS):
+    if set(claims) != set(CLAIMS):
         raise ValueError("claims differ from the compared population")
     named = [claim["theorems"] for claim in claims.values()]
     if not all(named):
@@ -142,13 +181,13 @@ class Session:
     def reviewed(self, log):
         """Whether the live theorem statements are the reviewed ones."""
         self.report["stage"] = "theorems"
-        record = json.loads(CLAIMS.read_text())
+        record = json.loads(RECORD.read_text())
         proposed = refresh(record, self.statements(theorems(record), log))
         if proposed != record:
             (self.output / "proposed_claims.json").write_text(json.dumps(proposed, indent=2) + "\n")
             self.report.update(status="stale",
                                error="review the changed statements in proposed_claims.json")
-        self.report["claims_sha256"] = digest(CLAIMS)
+        self.report["claims_sha256"] = digest(RECORD)
         return proposed == record
 
     def backends(self, log):
@@ -181,7 +220,7 @@ def conclude(report):
         return 1
     require_population(report)
     if report["clean_tree"]:
-        report["levels"] = dict.fromkeys(vectors.CLAIMS, "F3")
+        report["levels"] = dict.fromkeys(CLAIMS, "F3")
     return 0
 
 
@@ -190,7 +229,7 @@ def run(output, seed, timeout, report):
     report.update(stage="provenance", suite="pcode", seed=seed, schema_version=1)
     before = session.tree()
     report.update(source_revision=before[0], clean_tree=not before[1], tools=session.tools())
-    programs = vectors.generate(seed)
+    programs = corpus(seed)
     wire = output / "input.txt"
     with wire.open("x") as stream:
         stream.writelines(p.wire(i) for i, p in enumerate(programs))
