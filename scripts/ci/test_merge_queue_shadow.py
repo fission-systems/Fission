@@ -83,6 +83,16 @@ class MergeQueueShadowTests(unittest.TestCase):
         self.raw["runs"].append(later)
         self.decision("prior_run_not_successful")
 
+    def test_newer_source_without_jobs_does_not_yield_to_an_older_pass(self):
+        for conclusion in ("failure", "success"):
+            with self.subTest(conclusion=conclusion):
+                later = run("pull_request", 3, 11, 19)
+                later.update(conclusion=conclusion, jobs=None)
+                self.raw["runs"] = [self.pr, self.group, later]
+                result = self.decision("prior_jobs_unavailable")
+                self.assertEqual(result["rows"][0]["prior_run_id"], 3)
+                self.assertEqual(result["proxy_matched_job_seconds"], 0)
+
     def test_prior_required_summary_must_pass(self):
         self.pr["jobs"][-1]["conclusion"] = "failure"
         self.decision("prior_run_not_successful")

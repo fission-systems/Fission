@@ -61,7 +61,7 @@ def same_repo(name, repo):
     return isinstance(name, str) and name.lower() == repo.lower()
 
 
-def run_reason(run, repo):
+def run_reason(run, repo, need_jobs=True):
     if not same_repo(run.get("repository"), repo) or not same_repo(run.get("head_repository"), repo):
         return "repository_unverified"
     if run.get("path") != WORKFLOW or type(run.get("workflow_id")) is not int:
@@ -74,7 +74,7 @@ def run_reason(run, repo):
         return "pr_association_unknown"
     if not oid(run.get("head_sha")) or not oid(run.get("head_tree")):
         return "head_tree_unavailable"
-    if not isinstance(run.get("jobs"), list):
+    if need_jobs and not isinstance(run.get("jobs"), list):
         return "jobs_unavailable"
     created, updated = stamp(run.get("created_at")), stamp(run.get("updated_at"))
     if created is None or updated is None or updated < created:
@@ -112,9 +112,11 @@ def signature(job):
 
 
 def prior_candidates(target, sources, repo):
+    """Comparable earlier runs, newest first. One whose jobs could not be read
+    stays in the list, so it hides an older pass instead of yielding to it."""
     created = stamp(target["created_at"])
     return sorted(
-        (p for p in sources if not run_reason(p, repo)
+        (p for p in sources if not run_reason(p, repo, need_jobs=False)
          and p["id"] != target["id"]
          and p["workflow_id"] == target["workflow_id"]
          and pr_number(p) == pr_number(target)
@@ -173,7 +175,9 @@ def analyze(raw):
             if name not in jobs:
                 decision = "ambiguous_job_name"
             elif prior is not None:
-                if not prior_passed:
+                if not isinstance(prior.get("jobs"), list):
+                    decision = "prior_jobs_unavailable"
+                elif not prior_passed:
                     decision = "prior_run_not_successful"
                 elif old is None or not passing(old):
                     decision = "prior_job_not_successful"
