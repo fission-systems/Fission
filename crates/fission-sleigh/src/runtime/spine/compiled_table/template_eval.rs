@@ -2156,6 +2156,7 @@ mod tests {
             sla_spaces: spaces,
             sla_default_space_index: None,
             fast_spaces: Default::default(),
+            root_bindings: Default::default(),
             sla_unique_space_index: 0,
             sla_register_space_index: 0,
             sla_uniqbase: 0,
