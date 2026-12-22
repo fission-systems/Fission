@@ -7,6 +7,12 @@ import statistics
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+# Nextest marks a failed, skipped or retried case with one of these children.
+NON_PASSING = (
+    "failure", "error", "skipped", "flakyFailure", "flakyError",
+    "rerunFailure", "rerunError",
+)
+
 
 def seconds(path: Path) -> float:
     value = float(path.read_text().strip())
@@ -15,24 +21,26 @@ def seconds(path: Path) -> float:
     return value
 
 
+def case_key(suite: ET.Element, case: ET.Element, path: Path) -> tuple[str, str]:
+    key = (suite.get("name"), case.get("name"))
+    if not all(key):
+        raise ValueError(f"missing or duplicate test identity: {path}")
+    if any(case.find(tag) is not None for tag in NON_PASSING):
+        raise ValueError(f"non-passing test {key}: {path}")
+    return key
+
+
 def test_ids(path: Path) -> set[tuple[str, str]]:
     """Nextest JUnit identifies a case by binary ID and test name."""
     root = ET.parse(path).getroot()
     if root.tag not in ("testsuites", "testsuite"):
         raise ValueError(f"not a JUnit report: {path}")
-    ids = set()
-    for suite in root.iter("testsuite"):
-        for case in suite.findall("testcase"):
-            key = (suite.get("name"), case.get("name"))
-            if not all(key) or key in ids:
-                raise ValueError(f"missing or duplicate test identity: {path}")
-            if any(case.find(tag) is not None for tag in (
-                "failure", "error", "skipped", "flakyFailure", "flakyError",
-                "rerunFailure", "rerunError",
-            )):
-                raise ValueError(f"non-passing test {key}: {path}")
-            ids.add(key)
-    if not ids or (root.get("tests") is not None and int(root.get("tests")) != len(ids)):
+    keys = [case_key(suite, case, path)
+            for suite in root.iter("testsuite") for case in suite.findall("testcase")]
+    ids = set(keys)
+    if len(ids) != len(keys):
+        raise ValueError(f"missing or duplicate test identity: {path}")
+    if not ids or int(root.get("tests", len(ids))) != len(ids):
         raise ValueError(f"empty or incomplete JUnit report: {path}")
     return ids
 
