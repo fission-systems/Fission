@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "fission-solver-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+fission-solver = { path = ".." }
+
+[[bin]]
+name = "fuzz_smtlib_parser"
+path = "fuzz_targets/fuzz_smtlib_parser.rs"
+test = false
+doc = false
+bench = false
