@@ -6,6 +6,11 @@ decisions of section 7 are taken as proposed. Builds on `docs/proposals/2026-12-
 spec; section numbers below without a file are that spec's) and
 `docs/proposals/2026-12-20-fcs-selection-on-ties.md`.
 
+**2026-12-22:** [ADR 0035](../adr/0035-one-structurer-architecture.md)
+(Proposed) puts these stages into one architecture and moves `switch` after
+loops. Sections 2 to 4 still describe each construct. The admission percentages
+of section 1 leave out the planner's 12-block limit, which that ADR is about.
+
 ## 0. Why, and what "replace" has to mean
 
 The owner's goal is that FCS replaces the existing structuring. Today it cannot
