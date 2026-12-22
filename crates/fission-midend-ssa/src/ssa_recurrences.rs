@@ -59,7 +59,7 @@
 //! brute force for every input at small widths, the loop facts against the
 //! concrete interpreter in `ssa_test_support`.
 
-use crate::midend::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::collections::BTreeSet;
 
 use fission_midend_core::ir::{
@@ -73,15 +73,15 @@ use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
 use super::ssa_value_facts::SsaValueFacts;
 use super::ssa_value_numbering::{NumberingOutcome, SsaAvailability};
-use crate::midend::structuring::loop_analysis::LoopBody;
-use crate::midend::structuring::{CfgAnalysis, DomTree};
+use fission_midend_structuring::cfg_analysis::{CfgAnalysis, DomTree};
+use fission_midend_structuring::loop_analysis::LoopBody;
 
 #[cfg(test)]
 mod tests;
 
 /// A header phi that steps by a constant on every trip round the loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::midend) struct Recurrence {
+pub(crate) struct Recurrence {
     /// The header phi.
     pub value: SsaValueId,
     pub bits: u32,
@@ -93,7 +93,7 @@ pub(in crate::midend) struct Recurrence {
 
 /// How often the back edge is taken each time the loop is entered from outside.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::midend) enum TripFact {
+pub(crate) enum TripFact {
     /// Nothing is claimed.
     Unknown,
     /// Exactly this many times, then control leaves the loop.
@@ -106,7 +106,7 @@ pub(in crate::midend) enum TripFact {
 
 /// Facts about one supported loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::midend) struct LoopFacts {
+pub(crate) struct LoopFacts {
     pub header: u32,
     pub latch: u32,
     /// Blocks of the loop, ascending, header included.
@@ -117,7 +117,7 @@ pub(in crate::midend) struct LoopFacts {
 
 /// Knobs for [`compute_loop_recurrences`].
 #[derive(Debug, Clone)]
-pub(in crate::midend) struct RecurrenceConfig {
+pub(crate) struct RecurrenceConfig {
     /// Maximum block evaluations for the availability analysis.
     pub max_block_visits: usize,
     /// Maximum recurrence steps simulated when no closed form applies.
@@ -135,7 +135,7 @@ impl Default for RecurrenceConfig {
 
 /// Published result of one run.
 #[derive(Debug, Clone)]
-pub(in crate::midend) struct LoopRecurrences {
+pub(crate) struct LoopRecurrences {
     /// Converged, out of budget, or unsupported input.
     pub outcome: NumberingOutcome,
     loops: Vec<LoopFacts>,
@@ -144,7 +144,7 @@ pub(in crate::midend) struct LoopRecurrences {
 impl LoopRecurrences {
     /// Facts for the supported loops, ordered by header. Empty when the
     /// analysis did not converge.
-    pub(in crate::midend) fn loops(&self) -> &[LoopFacts] {
+    pub(crate) fn loops(&self) -> &[LoopFacts] {
         if self.outcome != NumberingOutcome::Converged {
             return &[];
         }
@@ -156,7 +156,7 @@ impl LoopRecurrences {
 
 /// The comparisons an exit test may use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::midend) enum Compare {
+pub(crate) enum Compare {
     Ult,
     Ule,
     Slt,
@@ -167,7 +167,7 @@ pub(in crate::midend) enum Compare {
 
 /// `x CMP bound` (or `bound CMP x`), where `x` is the recurrence plus `offset`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::midend) struct ExitTest {
+pub(crate) struct ExitTest {
     pub compare: Compare,
     /// `true` for `x CMP bound`, `false` for `bound CMP x`.
     pub recurrence_on_left: bool,
@@ -180,7 +180,7 @@ pub(in crate::midend) struct ExitTest {
 
 /// What the solver can say about a recurrence under an exit test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::midend) enum Solved {
+pub(crate) enum Solved {
     /// The test first says "leave" on arrival `k` (0 is the entry itself).
     Leaves(u64),
     /// The test never says "leave".
@@ -198,7 +198,7 @@ fn mask(bits: u32) -> u64 {
 
 impl ExitTest {
     /// Does the loop continue when the recurrence (before `offset`) is `value`?
-    pub(in crate::midend) fn stays(&self, value: u64, bits: u32) -> bool {
+    pub(crate) fn stays(&self, value: u64, bits: u32) -> bool {
         let m = mask(bits);
         let x = value.wrapping_add(self.offset) & m;
         let bound = self.bound & m;
@@ -227,7 +227,7 @@ impl ExitTest {
 /// condition and declines otherwise. Then the sequence is stepped for at most
 /// `budget` arrivals; it repeats after `2^bits / gcd(step, 2^bits)` arrivals,
 /// so reaching that without leaving proves it never does.
-pub(in crate::midend) fn solve_backedge_count(
+pub(crate) fn solve_backedge_count(
     start: u64,
     step: u64,
     test: &ExitTest,
@@ -470,7 +470,7 @@ fn dominates(idom: &[Option<usize>], dominator: usize, mut block: usize) -> bool
 /// `ssa`, `successors`, `predecessors` and `idom` must belong together (the
 /// SSA builder returns the last three's inputs and outputs); `facts` must be
 /// the value facts of the same SSA.
-pub(in crate::midend) fn compute_loop_recurrences(
+pub(crate) fn compute_loop_recurrences(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     successors: &[Vec<usize>],
