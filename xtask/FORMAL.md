@@ -14,9 +14,10 @@ workspace toolchain. Product builds have no new dependencies.
 | Command | Checks and artifacts |
 | --- | --- |
 | `cargo xtask formal check` | Check the toolchain, build with Lake, inspect theorem statements and axiom closure, reconcile inventory and freshness |
-| `cargo xtask formal prove --replay` | Run the model checks and recheck the Foundation, Solver and PCode modules with Lean's own `leanchecker`. Omit `--replay` for the standard kernel build and statement audit |
+| `cargo xtask formal prove --replay` | Run the model checks and recheck the Foundation, Solver, PCode and Replay modules with Lean's own `leanchecker`. Omit `--replay` for the standard kernel build and statement audit |
 | `cargo xtask formal conformance --output target/scalar-new` | Generate vectors, run the Rust and Lean adapters and integer oracle, then verify the fresh bundle against the registry |
-| `cargo xtask formal conformance --suite pcode --output target/pcode-new` | Run the [P-code programs](../formal/conformance/README.md#p-code-execution-fvi-16-fvi-17) through the emulator, the Lean model and the integer oracle. Reports its own claims and never enters the solver registry |
+| `cargo xtask formal conformance --suite pcode --output target/pcode-new` | Run the [P-code programs](../formal/conformance/README.md#p-code-execution-fvi-16-to-fvi-18) through the emulator, the Lean model and the integer oracle. Reports its own claims and never enters the solver registry |
+| `cargo xtask formal conformance --suite replay --output target/replay-new` | The same for the [time travel sessions](../formal/conformance/README.md#time-travel-fvi-19) of a recorded emulator |
 | `cargo xtask formal audit` | Run the model checks and both registry and conformance self-test suites |
 | `cargo xtask formal coverage --evidence target/scalar-new` | Show cumulative counts and levels by stable target ID |
 | `cargo xtask formal impact --base origin/main` | Preview changed files and affected IDs. A plan supplies no proof evidence |
@@ -47,7 +48,8 @@ population. A clean relevant diff reports scalar `not_run`. Use
 `conformance --suite pcode --base REF` runs the P-code programs when a
 shared input, the emulator or the P-code types changed, or when the diff
 is unavailable. Otherwise it reports `not_required` and compares nothing.
-That status is no evidence.
+That status is no evidence. `--suite replay` does the same, and also runs
+when the recorder (`fission-ttd`) or the decoder (`fission-sleigh`) changed.
 
 ## Evidence and exit status
 
@@ -78,11 +80,11 @@ outside successful manifests.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | Requested checks passed, an impact plan was produced or `--base` found no P-code input changed |
+| 0 | Requested checks passed, an impact plan was produced or `--base` found no input of the suite changed |
 | 1 | Rejected inspection or replay, failed self-test, mismatch or regression |
 | 2 | Invalid usage, missing tool, invalid data, setup or build error |
 | 3 | Timeout. `--timeout N` is in seconds per external command, default 300 |
-| 4 | Stale evidence, an unreviewed P-code theorem statement or an empty required population |
+| 4 | Stale evidence, an unreviewed theorem statement of a suite or an empty required population |
 
 Run `cargo test --locked -p xtask formal_interface_contract` for the
 interface snapshots, failure and selection controls. They require Python

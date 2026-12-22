@@ -18,9 +18,11 @@ it is the queue's base and synthetic head. Each main push keeps its own run.
 Superseded updates to the same PR can still cancel older PR runs.
 
 Linux core tests run as two jobs whenever `fission-cli` is selected, whose
-integration suites take most of the time, as three when at least 12 packages
-are selected with it, and as one job otherwise
-(`scripts/ci/select_affected_crates.py`).
+integration suites take most of the time, as three when at least 10 packages
+are selected, and as one job otherwise (`scripts/ci/select_affected_crates.py`).
+Two jobs build the same packages and run half of the tests each. Three jobs each
+build and run their own packages (`scripts/ci/split_packages.py`), which keeps
+packages that turn on each other's features in one job.
 
 CodeQL is not a required check. Pull requests analyse the workflows only; the
 Rust analysis runs on main pushes and weekly, so its findings appear after the

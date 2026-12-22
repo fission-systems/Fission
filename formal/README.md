@@ -337,13 +337,14 @@ separately. FVI-16 compares this atomic policy with the emulator.
 
 Lazy mapping, shadow state, architecture-specific register effects, wide
 values, intrinsics, traps, decoding and lifting are outside this contract.
-FVI-17 adds control flow, and FVI-18 symbolic runs. The [examples](Tests/PCodeExecution.lean) exercise the Lean
+FVI-17 adds control flow, and FVI-18 symbolic runs. FVI-19 is about time travel over any instructions.
+The [examples](Tests/PCodeExecution.lean) exercise the Lean
 model only. The solver registry denominator and F3 population exclude
 these claims.
 
 Run `lake build` here and `cargo xtask formal prove --replay` at the root.
 The strict namespace audit runs during build and live inspection.
-Lean's `leanchecker` rechecks PCode and its execution modules. The
+Lean's `leanchecker` rechecks PCode, its execution modules and Replay. The
 independent comparator backends below cover generated challenges only.
 
 ## FVI-16 — P-code conformance
@@ -423,6 +424,41 @@ the fuel runs out, a path has decisions and no final state. The solver itself,
 the explorer in `fission-sym`, floats and expressions as RAM addresses are not
 modeled. The [examples](Tests/PCodeSymbolic.lean) show a fork, a loop and a
 refused access.
+
+## FVI-19 — Snapshots and time travel
+
+A debugger with a recorded run can seek to any step. [Session](FissionFormal/Replay/Session.lean)
+states how `ttd_seek` and the recorder do it: a snapshot holds the counter and
+the registers of its step, and the writes to memory and taint labels since the
+snapshot before it. A seek puts the machine together from those.
+
+[Machine](FissionFormal/Replay/Machine.lean) has the reference meaning, `line`:
+a run from the start that never travels. A change that a user makes by hand
+belongs to its step, and `line` makes it when it gets there. A run that passes
+such a step without a seek leaves the change out, and so do a record and a
+change at an earlier step. All results are F2. They hold for every
+instruction that computes what it writes from the machine, for every start,
+every limit of the recorder and every order of runs, records, changes, seeks
+and evictions.
+
+| Theorem | Guarantee |
+| --- | --- |
+| `travel` | After any actions, the machine is that of `line` at its step. |
+| `untouched` | Without a change by hand, it is that of the program alone. |
+| `seek_lands` | A seek that is not refused arrives at its target, with the machine of `line` there. |
+| `seek_refused` | A seek is refused exactly when every snapshot is after its target. |
+| `seek_back` | After a seek, the way back is never refused and gives the same machine. |
+| `snapshots` | Neighbouring snapshots are in order, and the writes of the later one lead from one memory to the other and back. |
+| `bounded` | The recorder holds at most as many snapshots as its limit, when that is one or more. |
+| `undo_split`, `redo_split` | Rust's two lists, of memory and of labels, act like one. |
+| `checkpoints` | A checkpoint of the whole machine, as symbolic exploration loads it, brings back exactly the effects before it. |
+
+The [runner](conformance/README.md#time-travel-fvi-19) compares the emulator
+with this model. A pass on a clean revision gives the claims of
+[their list](conformance/replay_claims.json) F3 for the domain stated there.
+Files, input, signals, changes of the memory map, self-modifying code and
+reverse search are not modeled. The [examples](Tests/Replay.lean) work through
+seeks, changes and evictions.
 
 ## Rust integration tests
 
