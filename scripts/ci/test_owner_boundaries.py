@@ -22,6 +22,7 @@ DIRS = [
     "crates/fission-midend-normalize/src",
     "crates/fission-midend-structuring/src",
     "crates/fission-presentation/src",
+    "crates/fission-midend-ssa/src",
 ]
 
 
@@ -77,6 +78,8 @@ class OwnerBoundaryScan(unittest.TestCase):
             ("crates/fission-midend-normalize/src", "use fission_presentation::x;\n"),
             ("crates/fission-presentation/src", "use fission_midend_normalize::x;\n"),
             ("crates/fission-presentation/src", "use fission_pcode::render::y;\n"),
+            ("crates/fission-midend-ssa/src", "use fission_pcode::midend::x;\n"),
+            ("crates/fission-midend-ssa/src", "use fission_midend_normalize::x;\n"),
         ]
         for tools in self.each_searcher():
             for d, src in cases:
