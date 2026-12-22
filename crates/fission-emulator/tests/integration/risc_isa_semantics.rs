@@ -32,6 +32,7 @@ struct Isa {
     language: &'static str,
     big_endian: bool,
     stop: &'static [u8],
+    cases: &'static [Case],
 }
 
 fn run(isa: &Isa, case: &Case) -> Result<u64, String> {
@@ -98,8 +99,9 @@ fn run(isa: &Isa, case: &Case) -> Result<u64, String> {
     emu.read_register_u64(case.out.0).map_err(|e| e.to_string())
 }
 
-fn check(isa: &Isa, cases: &[Case]) {
-    let wrong: Vec<String> = cases
+fn check(isa: &Isa) {
+    let wrong: Vec<String> = isa
+        .cases
         .iter()
         .filter_map(|case| {
             let got = run(isa, case);
@@ -117,72 +119,72 @@ fn check(isa: &Isa, cases: &[Case]) {
         "{}: {} of {} rows wrong:\n{}",
         isa.language,
         wrong.len(),
-        cases.len(),
+        isa.cases.len(),
         wrong.join("\n")
     );
 }
 
+const SPARC: Isa = Isa {
+    language: "sparc:BE:64:default",
+    big_endian: true,
+    stop: &[0x10, 0x80, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00],
+    cases: SPARC_CASES,
+};
+
+const RV64: Isa = Isa {
+    language: "RISCV:LE:64:default",
+    big_endian: false,
+    stop: &[0x6f, 0x00, 0x00, 0x00],
+    cases: RV64_CASES,
+};
+
+const LOONG: Isa = Isa {
+    language: "Loongarch:LE:64:lp64d",
+    big_endian: false,
+    stop: &[0x00, 0x00, 0x00, 0x50],
+    cases: LOONG_CASES,
+};
+
+const PPC: Isa = Isa {
+    language: "PowerPC:LE:64:default",
+    big_endian: false,
+    stop: &[0x00, 0x00, 0x00, 0x48],
+    cases: PPC_CASES,
+};
+
+const MIPS: Isa = Isa {
+    language: "MIPS:BE:64:default",
+    big_endian: true,
+    stop: &[0x10, 0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00],
+    cases: MIPS_CASES,
+};
+
 #[test]
 fn sparc_v9_delay_slots_pairs_and_conversions() {
-    check(
-        &Isa {
-            language: "sparc:BE:64:default",
-            big_endian: true,
-            stop: &[0x10, 0x80, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00],
-        },
-        SPARC,
-    );
+    check(&SPARC);
 }
 
 #[test]
 fn riscv_float_moves_conversions_and_bitmanip() {
-    check(
-        &Isa {
-            language: "RISCV:LE:64:default",
-            big_endian: false,
-            stop: &[0x6f, 0x00, 0x00, 0x00],
-        },
-        RV64,
-    );
+    check(&RV64);
 }
 
 #[test]
 fn loongarch_fused_multiply_store_conditional_and_byte_pick() {
-    check(
-        &Isa {
-            language: "Loongarch:LE:64:lp64d",
-            big_endian: false,
-            stop: &[0x00, 0x00, 0x00, 0x50],
-        },
-        LOONG,
-    );
+    check(&LOONG);
 }
 
 #[test]
 fn powerpc_reservations_xer_and_byte_reverse() {
-    check(
-        &Isa {
-            language: "PowerPC:LE:64:default",
-            big_endian: false,
-            stop: &[0x00, 0x00, 0x00, 0x48],
-        },
-        PPC,
-    );
+    check(&PPC);
 }
 
 #[test]
 fn mips64_word_counts_and_fp_conditions() {
-    check(
-        &Isa {
-            language: "MIPS:BE:64:default",
-            big_endian: true,
-            stop: &[0x10, 0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00],
-        },
-        MIPS,
-    );
+    check(&MIPS);
 }
 
-const SPARC: &[Case] = &[
+const SPARC_CASES: &[Case] = &[
     // brz,pt %o0, 1f; mov 1, %o0; mov 2, %o1; 1: nop
     Case {
         name: "brz_tests_the_register_before_the_delay_slot",
@@ -261,7 +263,7 @@ const SPARC: &[Case] = &[
     },
 ];
 
-const RV64: &[Case] = &[
+const RV64_CASES: &[Case] = &[
     // fmv.d.x fa0, a0; fmv.x.d a0, fa0
     Case {
         name: "fmv_x_d_copies_the_bits",
@@ -992,7 +994,7 @@ const RV64: &[Case] = &[
     },
 ];
 
-const LOONG: &[Case] = &[
+const LOONG_CASES: &[Case] = &[
     // movgr2fr.d $fa0, $a0; movgr2fr.d $fa1, $a1; movgr2fr.d $fa2, $a2; fmadd.d $fa0, $fa0, $fa1, $fa2; movfr2gr.d $a0, $fa0
     Case {
         name: "fmadd_d_adds_the_register",
@@ -1139,7 +1141,7 @@ const LOONG: &[Case] = &[
     },
 ];
 
-const PPC: &[Case] = &[
+const PPC_CASES: &[Case] = &[
     // lwbrx 3, 0, 4
     Case {
         name: "lwbrx_reverses_little_endian_data",
@@ -1214,7 +1216,7 @@ const PPC: &[Case] = &[
     },
 ];
 
-const MIPS: &[Case] = &[
+const MIPS_CASES: &[Case] = &[
     // clz $2, $4
     Case {
         name: "clz_counts_the_low_word",
