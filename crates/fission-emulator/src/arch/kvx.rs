@@ -67,11 +67,9 @@ fn read_word_operand(emu: &mut Emulator, op: &PcodeOp) -> Option<u64> {
     // Both pinned KVX specs pass a 64-bit register to an 8-byte temporary.
     // Read it explicitly: the generic argument collection substitutes zero
     // on read failure, which is not an answer.
-    if op.output.as_ref()?.size != 8
-        || arg.size != 8
-        || arg.is_constant
-        || arg.space_id != emu.state.register_space()
-    {
+    let eight_bytes = op.output.as_ref()?.size == 8 && arg.size == 8;
+    let register = !arg.is_constant && arg.space_id == emu.state.register_space();
+    if !(eight_bytes && register) {
         return None;
     }
     Evaluator::concrete(&mut emu.state, &mut emu.solver)
