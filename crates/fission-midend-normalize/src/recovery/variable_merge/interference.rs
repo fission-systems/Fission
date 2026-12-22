@@ -151,6 +151,26 @@ struct Loop<'a> {
     update: Option<&'a PreHirStmt>,
 }
 
+impl<'a> Loop<'a> {
+    /// What `stmt` repeats; the `init` of a `for` is not part of it.
+    fn of(stmt: &'a PreHirStmt) -> Option<Self> {
+        let (before, after, body, update) = match stmt {
+            PreHirStmt::While { cond, body, .. } => (Some(cond), None, body, None),
+            PreHirStmt::DoWhile { body, cond, .. } => (None, Some(cond), body, None),
+            PreHirStmt::For {
+                cond, update, body, ..
+            } => (cond.as_ref(), None, body, update.as_deref()),
+            _ => return None,
+        };
+        Some(Self {
+            before,
+            after,
+            body,
+            update,
+        })
+    }
+}
+
 struct Interference<'a> {
     /// Group and position within it, by name.
     place: HashMap<&'a str, (usize, usize)>,
@@ -235,41 +255,17 @@ impl<'a> Interference<'a> {
                 join(&mut out, &self.list(else_body, state));
                 return out;
             }
-            PreHirStmt::While { cond, body, .. } => {
-                let parts = Loop {
-                    before: Some(cond),
-                    after: None,
-                    body,
-                    update: None,
-                };
-                return self.repeat(state, parts);
-            }
-            PreHirStmt::DoWhile { body, cond, .. } => {
-                let parts = Loop {
-                    before: None,
-                    after: Some(cond),
-                    body,
-                    update: None,
-                };
-                return self.repeat(state, parts);
-            }
-            PreHirStmt::For {
-                init,
-                cond,
-                update,
-                body,
-                ..
-            } => {
-                if let Some(init) = init {
+            PreHirStmt::While { .. } | PreHirStmt::DoWhile { .. } | PreHirStmt::For { .. } => {
+                if let PreHirStmt::For {
+                    init: Some(init), ..
+                } = stmt
+                {
                     state = self.stmt(init, state);
                 }
-                let parts = Loop {
-                    before: cond.as_ref(),
-                    after: None,
-                    body,
-                    update: update.as_deref(),
+                return match Loop::of(stmt) {
+                    Some(parts) => self.repeat(state, parts),
+                    None => state,
                 };
-                return self.repeat(state, parts);
             }
             PreHirStmt::Switch {
                 expr,

@@ -403,7 +403,7 @@ impl<'a> PreviewBuilder<'a> {
                 );
             }
         }
-        let b = Self {
+        let mut b = Self {
             pcode,
             options,
             binary,
@@ -544,7 +544,6 @@ impl<'a> PreviewBuilder<'a> {
             explicit_def_sites: None,
             diamond_select_depth: 0,
         };
-        let mut b = b;
         // Before any isolated builder is forked from this one: each fork
         // allocates temps from the shared counter, so a name first handed
         // out inside a fork can be handed out again by its sibling.
