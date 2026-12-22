@@ -40,6 +40,7 @@ mod out_param_reload;
 mod register_read_width;
 mod relative_branch_targets;
 mod return_value_paths;
+mod rotated_loop_in_else_arm;
 mod signum_struct;
 mod snapshot_printer;
 mod structuring_conditionals;

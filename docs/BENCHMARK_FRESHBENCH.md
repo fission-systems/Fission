@@ -98,3 +98,6 @@ fission_cli decomp ~/freshbench-data/m1/stripped/gcc-O2/<project>/<binary> --add
 Then generalise to an invariant, implement it at its owner, and remeasure the
 same rows and the whole corpus with the same scorer. `AGENTS.md` has the
 evidence rules.
+
+For a historical example of bounds-aware differential triage (not a quality
+claim or tuning target), see [the O0 audit](validation/2026-12-18-o0-differential-triage.md).
