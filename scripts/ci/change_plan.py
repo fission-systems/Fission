@@ -145,6 +145,14 @@ def is_test_source(path: str) -> bool:
     return bool(TEST_SOURCE.fullmatch(path)) and "/fixtures/" not in path
 
 
+def is_xtask_input(path: str) -> bool:
+    """Read by xtask's tests: what preflight mirrors, and the Lean proofs'
+    tools, which `cargo xtask formal` loads. No other crate's tests read
+    `formal/`, except fission-dir's ignored ones that formal.yml runs.
+    """
+    return path.startswith(PREFLIGHT_MIRRORS + ("formal/",)) and not path.endswith(".md")
+
+
 def git(*args: str) -> bytes:
     return subprocess.check_output(["git", *args])
 
@@ -225,7 +233,7 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
             security = True
         elif path.startswith((".github/workflows/", ".github/actions/", ".github/scripts/", ".github/actionlint.", "scripts/ci/")):
             workflows = True
-        elif path.startswith("scripts/"):
+        elif path.startswith("scripts/") or path.startswith("formal/") and not path.endswith(".md"):
             scripts = True
         elif path.startswith(("crates/", "utils/", ".cargo/")) or path in SHARED:
             rust = True
@@ -264,7 +272,9 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
         "run_script_checks": workflows or scripts or security or event == "workflow_dispatch",
         "run_actionlint": workflows or event == "workflow_dispatch",
         # `lanes`: base-vs-head waits for these tests to succeed.
-        "run_tests": rust or lanes or any(path.startswith(TEST_LANE + PREFLIGHT_MIRRORS) for path in paths),
+        "run_tests": rust or lanes or any(
+            path.startswith(TEST_LANE) or is_xtask_input(path) for path in paths
+        ),
         "run_debugger_tests": native,
         "run_cli_smoke": any(path.startswith(CLI_SMOKE) for path in paths),
         # Any crate in the module's graph can reach for a process, a thread

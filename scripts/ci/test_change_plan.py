@@ -70,6 +70,20 @@ class ChangePlanTests(unittest.TestCase):
         jobs = plan([".github/workflows/codeql.yml", "crates/fission-loader/src/lib.rs"], "pull_request")[1]
         self.assertTrue(jobs["run_tests"] and jobs["run_wasm"])
 
+    def test_lean_proofs_run_the_tools_that_read_them_not_the_workspace(self):
+        # Lean itself runs in formal.yml. Script Checks' release tests and
+        # xtask's tests load the Python under formal/.
+        for path in ("formal/FissionFormal/PCode.lean", "formal/registry/check.py", "formal/registry/review.json"):
+            for event in ("pull_request", "merge_group"):
+                lane, jobs = plan([path], event)
+                self.assertEqual(lane, "scripts", path)
+                self.assertEqual({job for job, on in jobs.items() if on},
+                                 {"run_script_checks", "run_pass_gate", "run_tests"}, path)
+        self.assertFalse(any(plan(["formal/README.md"], "pull_request")[1].values()))
+        # A crate in the same change still decides for itself.
+        jobs = plan(["formal/FissionFormal/PCode.lean", "crates/fission-solver/src/lib.rs"], "pull_request")[1]
+        self.assertTrue(jobs["run_lint"] and jobs["run_solver_diff"] and jobs["run_verify_gate"])
+
     def test_premerge_definitions_keep_the_tests_base_vs_head_waits_for(self):
         # ci.yml's base-vs-head needs test-linux to succeed; without
         # run_tests an edit to its own workflow would never run it.
