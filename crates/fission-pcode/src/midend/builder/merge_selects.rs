@@ -65,6 +65,11 @@ struct Repair {
     copies: Vec<SplitJoinCopy>,
 }
 
+type Repairs = BTreeMap<MergeKey, Repair>;
+
+/// A select that may not hold, with the merge's statements before it.
+type FailingSelect<'r> = (&'r MergeKey, &'r MergeSelect, &'r [PreHirStmt]);
+
 impl<'a> PreviewBuilder<'a> {
     /// The value to assign to a merge's variable: `select.select`, or what a
     /// rebuild puts in its place. `None` when nothing is left to assign.
@@ -89,35 +94,33 @@ impl<'a> PreviewBuilder<'a> {
         if self.join_web.merge_selects.is_empty() {
             return SelectRepairs::default();
         }
-        let Some(bodies) = self.lowered_bodies() else {
-            return SelectRepairs::default();
-        };
-        let failing: Vec<_> = self
-            .join_web
-            .merge_selects
-            .iter()
-            .filter_map(|(key, select)| {
-                let merge = &bodies[key.0];
-                let head = &merge[..select.position(merge)?];
-                (!self.select_holds_at_merge(select, head, &bodies)).then_some((key, select, head))
-            })
-            .collect();
-        if failing.is_empty() {
-            return SelectRepairs::default();
-        }
-        let Some(leaving) = self.reads_leaving_blocks() else {
-            return SelectRepairs::default();
-        };
-        let is_read = |name: &str| {
-            bodies.iter().any(|body| slice_reads_var(body, name))
-                || leaving
-                    .iter()
-                    .flatten()
-                    .any(|read| expr_contains_var(read, name))
-        };
-        let mut repairs: BTreeMap<MergeKey, Repair> = failing
+        self.repairs_of_failing_selects(edge_copies)
+            .unwrap_or_default()
             .into_iter()
-            .filter(|(_, select, _)| is_read(&select.name))
+            .fold(SelectRepairs::default(), |mut planned, (key, repair)| {
+                planned.at_merge.insert(key, repair.at_merge);
+                planned.copies.extend(repair.copies);
+                planned
+            })
+    }
+
+    /// `None` when none fails, or when the lowering cannot be read back.
+    fn repairs_of_failing_selects(&self, edge_copies: &[SplitJoinCopy]) -> Option<Repairs> {
+        let bodies = self.lowered_bodies()?;
+        let failing = self.failing_selects(&bodies);
+        if failing.is_empty() {
+            return None;
+        }
+        let leaving = self.reads_leaving_blocks()?;
+        let first = PlannedReads {
+            bodies: &bodies,
+            leaving: &leaving,
+            copies: Vec::new(),
+            at_merge: Vec::new(),
+        };
+        let mut repairs: Repairs = failing
+            .into_iter()
+            .filter(|(_, select, _)| first.is_read_by_first_lowering(&select.name))
             .filter_map(|(key, select, head)| {
                 let repair = self
                     .read_common_value(select, head, &bodies)
@@ -125,40 +128,46 @@ impl<'a> PreviewBuilder<'a> {
                 Some((*key, repair))
             })
             .collect();
-        // The planned assignments read variables too; dropping one that would
-        // overwrite such a read can only leave others fewer reads to respect.
+        self.drop_repairs_seen_elsewhere(&mut repairs, &first, edge_copies);
+        Some(repairs)
+    }
+
+    fn failing_selects<'r>(&'r self, bodies: &'r LoweredBodies) -> Vec<FailingSelect<'r>> {
+        self.join_web
+            .merge_selects
+            .iter()
+            .filter_map(|(key, select)| {
+                let merge = &bodies[key.0];
+                let head = &merge[..select.position(merge)?];
+                (!self.select_holds_at_merge(select, head, bodies)).then_some((key, select, head))
+            })
+            .collect()
+    }
+
+    /// Keep the repairs whose copies only their merge reads. The planned
+    /// assignments read variables too; dropping one that would overwrite such
+    /// a read can only leave others fewer reads to respect.
+    fn drop_repairs_seen_elsewhere(
+        &self,
+        repairs: &mut Repairs,
+        first: &PlannedReads<'_>,
+        edge_copies: &[SplitJoinCopy],
+    ) {
         loop {
-            let reads = PlannedReads {
-                bodies: &bodies,
-                leaving: &leaving,
-                copies: (repairs.values().flat_map(|repair| &repair.copies))
-                    .chain(edge_copies)
-                    .collect(),
-                at_merge: repairs
-                    .iter()
-                    .filter_map(|(key, repair)| Some((key.0, repair.at_merge.as_ref()?)))
-                    .collect(),
+            let reads = first.with_planned(repairs, edge_copies);
+            let is_seen = |(key, repair): &(&MergeKey, &Repair)| {
+                !(repair.copies.iter()).all(|copy| self.is_read_only_after(key.0, copy, &reads))
             };
             let seen: Vec<MergeKey> = repairs
                 .iter()
-                .filter(|(key, repair)| {
-                    let is_unseen =
-                        |copy: &SplitJoinCopy| self.is_read_only_after(key.0, copy, &reads);
-                    !repair.copies.iter().all(is_unseen)
-                })
+                .filter(is_seen)
                 .map(|(key, _)| *key)
                 .collect();
             if seen.is_empty() {
-                break;
+                return;
             }
             repairs.retain(|key, _| !seen.contains(key));
         }
-        let mut planned = SelectRepairs::default();
-        for (key, repair) in repairs {
-            planned.at_merge.insert(key, repair.at_merge);
-            planned.copies.extend(repair.copies);
-        }
-        planned
     }
 
     /// Put the planned replacements into `body`, the statements the first
@@ -242,58 +251,66 @@ impl<'a> PreviewBuilder<'a> {
             && select
                 .incoming
                 .iter()
-                .all(|(pred, value)| self.holds_at_end(value, &select.storage, *pred, bodies))
+                .all(|edge| self.holds_at_end(edge, &select.storage, bodies))
     }
 
-    /// Whether `value`, lowered at the write of `storage` that reaches the end
-    /// of `pred`, still means the same there.
+    /// Whether the value an edge brings, lowered at the write of `storage` that
+    /// reaches the end of the predecessor, still means the same there.
     fn holds_at_end(
         &self,
-        value: &PreHirExpr,
+        (pred, value): &(usize, PreHirExpr),
         storage: &Varnode,
-        pred: usize,
         bodies: &LoweredBodies,
     ) -> bool {
-        let Some(site) = self.only_write_reaching_end(pred, storage) else {
+        let Some(site) = self.only_write_reaching_end(*pred, storage) else {
             return false;
         };
-        let between = match pred == site.block_idx {
+        let between = match *pred == site.block_idx {
             true => BTreeSet::new(),
-            false => self.blocks_reaching(pred, Some(site.block_idx)),
-        };
-        let written_in = &self.pcode.blocks[site.block_idx];
-        let address = written_in.ops[site.op_idx].address;
-        // Statements know their instruction, not their operation. One of the
-        // write's own instruction runs before the write if it was emitted for
-        // an earlier operation, as the load of `eax = [rcx]` is.
-        let runs_before = |stmt: &PreHirStmt| match stmt {
-            PreHirStmt::Assign {
-                origin,
-                lhs: PreHirLValue::Var(name),
-                ..
-            } => match origin.address() {
-                Some(at) if at == address => {
-                    let emits = |op: &PcodeOp| {
-                        op.output.as_ref().is_some_and(|output| {
-                            self.materialized_vns
-                                .get(&MaterializedVarnodeKey::new(output, op))
-                                == Some(name)
-                        })
-                    };
-                    let (before, after) = written_in.ops.split_at(site.op_idx);
-                    before.iter().any(|op| op.address == address && emits(op))
-                        && !after.iter().any(|op| op.address == address && emits(op))
-                }
-                at => at.is_some_and(|at| at < address),
-            },
-            other => stmt_address(other).is_some_and(|at| at < address),
+            false => self.blocks_reaching(*pred, Some(site.block_idx)),
         };
         let body = &bodies[site.block_idx];
-        let after = body.iter().rposition(runs_before).map_or(0, |at| at + 1);
+        let after = (body.iter())
+            .rposition(|stmt| self.runs_before(stmt, site))
+            .map_or(0, |at| at + 1);
         !may_change(value, &body[after..])
             && between
                 .iter()
                 .all(|&block| !may_change(value, &bodies[block]))
+    }
+
+    /// Whether `stmt` of the block of `write` runs before it. Statements know
+    /// their instruction, not their operation. One of the write's own
+    /// instruction runs before the write if it was emitted for an earlier
+    /// operation, as the load of `eax = [rcx]` is.
+    fn runs_before(&self, stmt: &PreHirStmt, write: LoweringSite) -> bool {
+        let address = self.pcode.blocks[write.block_idx].ops[write.op_idx].address;
+        let Some(at) = stmt_address(stmt) else {
+            return false;
+        };
+        match stmt {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                ..
+            } if at == address => self.is_emitted_only_before(name, write),
+            _ => at < address,
+        }
+    }
+
+    /// Whether, of the operations of the instruction of `write`, one before it
+    /// was emitted under `name` and neither it nor one after it was.
+    fn is_emitted_only_before(&self, name: &String, write: LoweringSite) -> bool {
+        let ops = &self.pcode.blocks[write.block_idx].ops;
+        let address = ops[write.op_idx].address;
+        let emits = |op: &PcodeOp| {
+            op.address == address
+                && op.output.as_ref().is_some_and(|output| {
+                    let key = MaterializedVarnodeKey::new(output, op);
+                    self.materialized_vns.get(&key) == Some(name)
+                })
+        };
+        let (before, after) = ops.split_at(write.op_idx);
+        before.iter().any(emits) && !after.iter().any(emits)
     }
 
     /// The value `write` left in its variable, as wide as the select it
@@ -324,9 +341,9 @@ impl<'a> PreviewBuilder<'a> {
             let write = self.carrier_at_end(*pred, storage, bodies)?;
             Some(self.carried_value(select, &write))
         };
-        let computed = |(pred, value): &(usize, PreHirExpr)| {
-            self.holds_at_end(value, storage, *pred, bodies)
-                .then(|| value.clone())
+        let computed = |edge: &(usize, PreHirExpr)| {
+            self.holds_at_end(edge, storage, bodies)
+                .then(|| edge.1.clone())
         };
         let value = common(select.incoming.iter().map(carried))
             .or_else(|| common(select.incoming.iter().map(computed)))
@@ -350,11 +367,12 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         let mut copies = Vec::new();
-        for (pred, value) in &select.incoming {
+        for edge in &select.incoming {
+            let (pred, value) = edge;
             let value = match self.carrier_at_end(*pred, &select.storage, bodies) {
                 Some(write) if write.name == select.name => continue,
                 Some(write) => self.carried_value(select, &write),
-                None if self.holds_at_end(value, &select.storage, *pred, bodies) => value.clone(),
+                None if self.holds_at_end(edge, &select.storage, bodies) => value.clone(),
                 None => return None,
             };
             copies.push(SplitJoinCopy {
@@ -379,29 +397,23 @@ impl<'a> PreviewBuilder<'a> {
         reads: &PlannedReads<'_>,
     ) -> bool {
         let name = &copy.join;
-        let clashes_beside = reads.copies.iter().any(|other| {
-            other.block == copy.block
-                && !std::ptr::eq(*other, copy)
-                && (other.join == *name || expr_contains_var(&other.value, name))
-        });
-        if clashes_beside || reads.enter_with(merge, name) || reads.leave_with(copy.block, name) {
+        if reads.clash_beside(copy)
+            || reads.enter_with(merge, name)
+            || reads.leave_with(copy.block, name)
+        {
             return false;
         }
-        let mut seen = BTreeSet::new();
+        let mut seen = BTreeSet::from([merge]);
         let mut pending = vec![copy.block];
         while let Some(from) = pending.pop() {
             for &next in self.successors.get(from).into_iter().flatten() {
                 let next = self.pcode_block_idx(next);
-                if next == merge || !seen.insert(next) {
+                if !seen.insert(next) {
                     continue;
                 }
-                if reads.enter_with(next, name) {
-                    return false;
-                }
-                match fate_of(name, &reads.bodies[next]) {
+                match reads.fate_in(next, name) {
                     Fate::Read => return false,
                     Fate::Replaced => {}
-                    Fate::Kept if reads.end_with(next, name) => return false,
                     Fate::Kept => pending.push(next),
                 }
             }
@@ -422,7 +434,55 @@ struct PlannedReads<'r> {
     at_merge: Vec<(usize, &'r PreHirExpr)>,
 }
 
-impl PlannedReads<'_> {
+impl<'r> PlannedReads<'r> {
+    /// These, and what the assignments of `repairs` and `edge_copies` read.
+    fn with_planned<'p>(
+        &self,
+        repairs: &'p Repairs,
+        edge_copies: &'p [SplitJoinCopy],
+    ) -> PlannedReads<'p>
+    where
+        'r: 'p,
+    {
+        PlannedReads {
+            bodies: self.bodies,
+            leaving: self.leaving,
+            copies: (repairs.values().flat_map(|repair| &repair.copies))
+                .chain(edge_copies)
+                .collect(),
+            at_merge: repairs
+                .iter()
+                .filter_map(|(key, repair)| Some((key.0, repair.at_merge.as_ref()?)))
+                .collect(),
+        }
+    }
+
+    fn is_read_by_first_lowering(&self, name: &str) -> bool {
+        self.bodies.iter().any(|body| slice_reads_var(body, name))
+            || (self.leaving.iter().flatten()).any(|read| expr_contains_var(read, name))
+    }
+
+    /// Whether another copy at the end of the same block uses the variable
+    /// `copy` assigns.
+    fn clash_beside(&self, copy: &SplitJoinCopy) -> bool {
+        self.copies
+            .iter()
+            .filter(|other| other.block == copy.block && !std::ptr::eq(**other, copy))
+            .any(|other| other.join == copy.join || expr_contains_var(&other.value, &copy.join))
+    }
+
+    /// What `block`, with its terminator, does to the value `name` has on
+    /// entry.
+    fn fate_in(&self, block: usize, name: &str) -> Fate {
+        if self.enter_with(block, name) {
+            return Fate::Read;
+        }
+        match fate_of(name, &self.bodies[block]) {
+            Fate::Kept if self.end_with(block, name) => Fate::Read,
+            fate => fate,
+        }
+    }
+
     fn enter_with(&self, block: usize, name: &str) -> bool {
         self.at_merge
             .iter()
