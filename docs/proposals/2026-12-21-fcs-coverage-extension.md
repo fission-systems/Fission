@@ -161,6 +161,16 @@ lower on all 48 builds. The four aarch64-clang builds that were slightly higher
 before are now lower; which rows did that was not looked at. `verify` was run on
 x86-64 only.
 
+**Whole M1 corpus, default output** (run 50965905291 against 50925953343): the
+normalize fix changes 50 of 285,875 rows; perfect +0 / -3, distance +198. The
+score drops, so the rows were read. In i686-gcc-O2 (one build) the five changed
+rows are the same defect in the shipped output: `if (g) { log(..); if (g) ..
+}` had lost its second test, one function several times over. In the one
+disassembled, the machine reloads the global after the call and branches on it.
+`verify` cannot show it: all five are `diverged` before and after for another
+reason (four read a local that is never assigned, one stores a wrong byte),
+which is not fixed here. The other 45 rows were not read.
+
 ### 1.2 What FCS does better and worse today (twelve binaries, measured)
 
 Forced FCS against the existing path with every driver asked; 1,997 functions
