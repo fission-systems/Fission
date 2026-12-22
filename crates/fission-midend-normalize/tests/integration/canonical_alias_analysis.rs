@@ -347,7 +347,20 @@ fn pointer_copies_spills_escapes_globals_and_no_strict_aliasing() {
             ),
         ],
         vec![
-            binding("a", u32_ty(), Some(NirBindingOrigin::StackOffset(-8)), None),
+            // Below `esc`, whose address escapes, and so out of its reach.
+            binding(
+                "a",
+                u32_ty(),
+                Some(NirBindingOrigin::StackOffset(-32)),
+                None,
+            ),
+            // Above it: `sink` may see `esc` and this as one object.
+            binding(
+                "after_esc",
+                u32_ty(),
+                Some(NirBindingOrigin::StackOffset(-12)),
+                None,
+            ),
             binding(
                 "esc",
                 u32_ty(),
@@ -420,6 +433,9 @@ fn pointer_copies_spills_escapes_globals_and_no_strict_aliasing() {
     let direct_a = ctx.describe_load(&PreHirExpr::AddressOfLocal("a".into()), &u32_ty());
     let via_p_copy = ctx.describe_deref(&PreHirExpr::Var("p_copy".into()), &u32_ty());
     assert_eq!(direct_a.escape, EscapeStatus::AddressTakenLocal);
+    let after_esc = PreHirExpr::AddressOfLocal("after_esc".into());
+    let after_esc = ctx.describe_load(&after_esc, &u32_ty());
+    assert_eq!(after_esc.escape, EscapeStatus::Escaped);
     assert!(via_p_copy.through_pointer_value);
     assert_eq!(ctx.alias(&direct_a, &via_p_copy), AliasResult::MustAlias);
 

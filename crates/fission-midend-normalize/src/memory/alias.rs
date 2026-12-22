@@ -350,7 +350,8 @@ impl AliasAnalysisContext {
             }
         }
 
-        let address_taken_vars: HashSet<String> = directly_address_taken.clone();
+        let mut address_taken_vars = directly_address_taken;
+        crate::analysis::exposure::extend_with_reached_slots(&mut address_taken_vars, func);
         let mut escaped_vars = directly_escaped;
 
         // Propagate escape backwards along `dst <- source` pointer copies: if
@@ -370,6 +371,7 @@ impl AliasAnalysisContext {
                 escaped_vars.insert(local_name.clone());
             }
         }
+        crate::analysis::exposure::extend_with_reached_slots(&mut escaped_vars, func);
         let frame_intervals: Vec<(String, Option<ByteInterval>)> = locals
             .iter()
             .filter_map(|(name, info)| {

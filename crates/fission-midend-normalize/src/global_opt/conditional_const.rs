@@ -1,3 +1,6 @@
+use super::licm::stmts_write_memory;
+use crate::analysis::exposure::exposed_locals;
+use crate::cleanup::expr_has_side_effects;
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
 
@@ -20,9 +23,54 @@ pub fn apply_conditional_const_pass(func: &mut PreHirFunction) -> bool {
 
     let mut env = HashMap::default();
     let mut ranges = RangeEnv::default();
-    let mut changed = visit_stmts(&mut func.body, &mut env, &mut ranges, &binding_types);
-    changed |= fold_branch_decided_selects(&mut func.body);
+    let scope = Scope {
+        binding_types,
+        exposed: exposed_locals(func),
+    };
+    let mut changed = visit_stmts(&mut func.body, &mut env, &mut ranges, &scope);
+    changed |= fold_branch_decided_selects(func);
     changed
+}
+
+/// What the walk knows about the whole function.
+struct Scope {
+    binding_types: HashMap<String, NirType>,
+    /// Locals a call or a store through a pointer can change.
+    exposed: HashSet<String>,
+}
+
+impl Scope {
+    /// The variables that running `stmts` may change.
+    fn written_by(&self, stmts: &[PreHirStmt], written: &mut HashSet<String>) {
+        collect_written_vars(stmts, written);
+        if stmts_write_memory(stmts) {
+            written.extend(self.exposed.iter().cloned());
+        }
+    }
+
+    /// The variables that evaluating `expr` may change.
+    fn changed_by_expr(&self, expr: &PreHirExpr, written: &mut HashSet<String>) {
+        if expr_has_side_effects(expr) {
+            written.extend(self.exposed.iter().cloned());
+        }
+    }
+
+    /// Drop what is known about the locals that evaluating `expr` may change.
+    fn forget_changed_by(
+        &self,
+        expr: &PreHirExpr,
+        env: &mut HashMap<String, PreHirExpr>,
+        ranges: &mut RangeEnv,
+    ) {
+        if expr_has_side_effects(expr) {
+            self.forget_exposed(env, ranges);
+        }
+    }
+
+    fn forget_exposed(&self, env: &mut HashMap<String, PreHirExpr>, ranges: &mut RangeEnv) {
+        env.retain(|name, _| !self.exposed.contains(name));
+        ranges.retain(|name, _| !self.exposed.contains(name));
+    }
 }
 
 // ── Selects decided by the dominating branch ─────────────────────────────────
@@ -45,18 +93,17 @@ struct PathFact {
 /// Inside the arm the condition's value is a path fact -- the arm is entered
 /// only through that edge -- so the select is exactly the arm's value.
 ///
-/// A fact covers only pure conditions over variables whose address is never
-/// taken (so neither a store nor a call can change them), lives until one of
+/// A fact covers only pure conditions over variables that neither a store nor a
+/// call can change ([`exposed_locals`]), lives until one of
 /// those variables is assigned, and is dropped at a label, where other paths
 /// join without having taken the edge.
 ///
 /// Runs inside this pass and again on the finished layout, because the
 /// layout cleanup is where most tails are copied into the arms.
-pub fn fold_branch_decided_selects(body: &mut [PreHirStmt]) -> bool {
-    let mut address_taken = HashSet::default();
-    collect_address_taken_stmts(body, &mut address_taken);
+pub fn fold_branch_decided_selects(func: &mut PreHirFunction) -> bool {
+    let exposed = exposed_locals(func);
     let mut facts = Vec::new();
-    fold_selects_in_stmts(body, &mut facts, &address_taken)
+    fold_selects_in_stmts(&mut func.body, &mut facts, &exposed)
 }
 
 /// Split a condition into the atoms it decides on the arm where it is
@@ -409,117 +456,6 @@ fn fold_selects_in_expr(expr: &mut PreHirExpr, facts: &[PathFact]) -> bool {
         | PreHirExpr::Const(_, _) => {}
     }
     changed
-}
-
-fn collect_address_taken_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
-    for stmt in stmts {
-        match stmt {
-            PreHirStmt::Assign { lhs, rhs, .. } => {
-                collect_address_taken_expr(rhs, out);
-                match lhs {
-                    PreHirLValue::Var(_) => {}
-                    PreHirLValue::Deref { ptr, .. } => collect_address_taken_expr(ptr, out),
-                    PreHirLValue::Index { base, index, .. } => {
-                        collect_address_taken_expr(base, out);
-                        collect_address_taken_expr(index, out);
-                    }
-                    PreHirLValue::FieldAccess { base, .. } => collect_address_taken_expr(base, out),
-                }
-            }
-            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
-                collect_address_taken_expr(expr, out)
-            }
-            PreHirStmt::VaStart { va_list, .. } => collect_address_taken_expr(va_list, out),
-            PreHirStmt::Block(body) => collect_address_taken_stmts(body, out),
-            PreHirStmt::If {
-                cond,
-                then_body,
-                else_body,
-                ..
-            } => {
-                collect_address_taken_expr(cond, out);
-                collect_address_taken_stmts(then_body, out);
-                collect_address_taken_stmts(else_body, out);
-            }
-            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
-                collect_address_taken_expr(cond, out);
-                collect_address_taken_stmts(body, out);
-            }
-            PreHirStmt::For {
-                init,
-                cond,
-                update,
-                body,
-                ..
-            } => {
-                if let Some(init) = init {
-                    collect_address_taken_stmts(std::slice::from_ref(init.as_ref()), out);
-                }
-                if let Some(cond) = cond {
-                    collect_address_taken_expr(cond, out);
-                }
-                if let Some(update) = update {
-                    collect_address_taken_stmts(std::slice::from_ref(update.as_ref()), out);
-                }
-                collect_address_taken_stmts(body, out);
-            }
-            PreHirStmt::Switch {
-                expr,
-                cases,
-                default,
-                ..
-            } => {
-                collect_address_taken_expr(expr, out);
-                for case in cases {
-                    collect_address_taken_stmts(&case.body, out);
-                }
-                collect_address_taken_stmts(default, out);
-            }
-            PreHirStmt::Return(None, _)
-            | PreHirStmt::Label(_)
-            | PreHirStmt::Goto(_)
-            | PreHirStmt::Break
-            | PreHirStmt::Continue => {}
-        }
-    }
-}
-
-fn collect_address_taken_expr(expr: &PreHirExpr, out: &mut HashSet<String>) {
-    match expr {
-        PreHirExpr::AddressOfLocal(name) => {
-            out.insert(name.clone());
-        }
-        PreHirExpr::Cast { expr: inner, .. }
-        | PreHirExpr::Unary { expr: inner, .. }
-        | PreHirExpr::Load { ptr: inner, .. }
-        | PreHirExpr::PtrOffset { base: inner, .. }
-        | PreHirExpr::AggregateCopy { src: inner, .. }
-        | PreHirExpr::FieldAccess { base: inner, .. } => collect_address_taken_expr(inner, out),
-        PreHirExpr::Binary { lhs, rhs, .. } => {
-            collect_address_taken_expr(lhs, out);
-            collect_address_taken_expr(rhs, out);
-        }
-        PreHirExpr::Call { args, .. } => {
-            for arg in args {
-                collect_address_taken_expr(arg, out);
-            }
-        }
-        PreHirExpr::Index { base, index, .. } => {
-            collect_address_taken_expr(base, out);
-            collect_address_taken_expr(index, out);
-        }
-        PreHirExpr::Select {
-            cond,
-            then_expr,
-            else_expr,
-            ..
-        } => {
-            collect_address_taken_expr(cond, out);
-            collect_address_taken_expr(then_expr, out);
-            collect_address_taken_expr(else_expr, out);
-        }
-        PreHirExpr::Var(_) | PreHirExpr::AddressOfGlobal(_) | PreHirExpr::Const(_, _) => {}
-    }
 }
 
 // ── Relational interval domain ───────────────────────────────────────────────
@@ -908,11 +844,11 @@ fn visit_stmts(
     stmts: &mut [PreHirStmt],
     env: &mut HashMap<String, PreHirExpr>,
     ranges: &mut RangeEnv,
-    binding_types: &HashMap<String, NirType>,
+    scope: &Scope,
 ) -> bool {
     let mut changed = false;
     for stmt in stmts {
-        changed |= visit_stmt(stmt, env, ranges, binding_types);
+        changed |= visit_stmt(stmt, env, ranges, scope);
     }
     changed
 }
@@ -921,7 +857,7 @@ fn visit_stmt(
     stmt: &mut PreHirStmt,
     env: &mut HashMap<String, PreHirExpr>,
     ranges: &mut RangeEnv,
-    binding_types: &HashMap<String, NirType>,
+    scope: &Scope,
 ) -> bool {
     let mut changed = false;
     match stmt {
@@ -935,11 +871,14 @@ fn visit_stmt(
                 env.remove(name);
                 ranges.remove(name);
             }
-            invalidate_call_escaped_locals(rhs, env, ranges);
+            if matches!(lhs, PreHirLValue::Deref { .. }) {
+                scope.forget_exposed(env, ranges);
+            }
+            scope.forget_changed_by(rhs, env, ranges);
         }
         PreHirStmt::Expr(expr, _) => {
             changed |= substitute_expr(expr, env);
-            invalidate_call_escaped_locals(expr, env, ranges);
+            scope.forget_changed_by(expr, env, ranges);
         }
         PreHirStmt::Return(expr, _) => {
             if let Some(e) = expr {
@@ -957,15 +896,15 @@ fn visit_stmt(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                 env,
                 ranges,
-                binding_types,
+                scope,
             );
         }
         PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
             let mut loop_env = env.clone();
             let mut loop_ranges = ranges.clone();
             let mut written = HashSet::default();
-            collect_written_vars(body, &mut written);
-            collect_written_vars_expr(cond, &mut written);
+            scope.written_by(body, &mut written);
+            scope.changed_by_expr(cond, &mut written);
             for v in &written {
                 loop_env.remove(v);
                 loop_ranges.remove(v);
@@ -975,7 +914,7 @@ fn visit_stmt(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                 &mut loop_env,
                 &mut loop_ranges,
-                binding_types,
+                scope,
             );
             // Facts about variables the loop writes do not survive the loop.
             for v in &written {
@@ -994,34 +933,34 @@ fn visit_stmt(
             let mut loop_ranges = ranges.clone();
             let mut written = HashSet::default();
             if let Some(i) = init {
-                collect_written_vars(std::slice::from_ref(i.as_ref()), &mut written);
+                scope.written_by(std::slice::from_ref(i.as_ref()), &mut written);
             }
             if let Some(c) = cond {
-                collect_written_vars_expr(c, &mut written);
+                scope.changed_by_expr(c, &mut written);
             }
             if let Some(u) = update {
-                collect_written_vars(std::slice::from_ref(u.as_ref()), &mut written);
+                scope.written_by(std::slice::from_ref(u.as_ref()), &mut written);
             }
-            collect_written_vars(body, &mut written);
+            scope.written_by(body, &mut written);
             for v in &written {
                 loop_env.remove(v);
                 loop_ranges.remove(v);
             }
 
             if let Some(i) = init {
-                changed |= visit_stmt(i.as_mut(), &mut loop_env, &mut loop_ranges, binding_types);
+                changed |= visit_stmt(i.as_mut(), &mut loop_env, &mut loop_ranges, scope);
             }
             if let Some(c) = cond {
                 changed |= substitute_expr(c, &loop_env);
             }
             if let Some(u) = update {
-                changed |= visit_stmt(u.as_mut(), &mut loop_env, &mut loop_ranges, binding_types);
+                changed |= visit_stmt(u.as_mut(), &mut loop_env, &mut loop_ranges, scope);
             }
             changed |= visit_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                 &mut loop_env,
                 &mut loop_ranges,
-                binding_types,
+                scope,
             );
             for v in &written {
                 env.remove(v);
@@ -1064,20 +1003,20 @@ fn visit_stmt(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                 &mut then_env,
                 &mut then_ranges,
-                binding_types,
+                scope,
             );
             changed |= visit_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                 &mut else_env,
                 &mut else_ranges,
-                binding_types,
+                scope,
             );
 
             // Post-if state: facts about variables written in either arm no
             // longer hold on the joined path.
             let mut written = HashSet::default();
-            collect_written_vars(then_body, &mut written);
-            collect_written_vars(else_body, &mut written);
+            scope.written_by(then_body, &mut written);
+            scope.written_by(else_body, &mut written);
             for v in &written {
                 env.remove(v);
                 ranges.remove(v);
@@ -1096,7 +1035,7 @@ fn visit_stmt(
                 if let PreHirExpr::Var(x) = expr {
                     if case.values.len() == 1 {
                         let val = case.values[0];
-                        if let Some(ty) = binding_types.get(x) {
+                        if let Some(ty) = scope.binding_types.get(x) {
                             case_env.insert(x.clone(), PreHirExpr::Const(val, ty.clone()));
                             if let Some(bits) = int_bits(ty) {
                                 apply_range_constraint(&mut case_ranges, x, CmpKind::Eq, val, bits);
@@ -1108,7 +1047,7 @@ fn visit_stmt(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                     &mut case_env,
                     &mut case_ranges,
-                    binding_types,
+                    scope,
                 );
             }
             let mut def_env = env.clone();
@@ -1117,13 +1056,13 @@ fn visit_stmt(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                 &mut def_env,
                 &mut def_ranges,
-                binding_types,
+                scope,
             );
             let mut written = HashSet::default();
             for case in cases.iter() {
-                collect_written_vars(&case.body, &mut written);
+                scope.written_by(&case.body, &mut written);
             }
-            collect_written_vars(default, &mut written);
+            scope.written_by(default, &mut written);
             for v in &written {
                 env.remove(v);
                 ranges.remove(v);
@@ -1414,74 +1353,19 @@ fn collect_escaped_call_locals(expr: &PreHirExpr, written: &mut HashSet<String>)
     }
 }
 
-fn invalidate_call_escaped_locals(
-    expr: &PreHirExpr,
-    env: &mut HashMap<String, PreHirExpr>,
-    ranges: &mut RangeEnv,
-) {
-    match expr {
-        PreHirExpr::Call { args, .. } => {
-            for arg in args {
-                invalidate_address_of_locals(arg, env, ranges);
-            }
-        }
-        PreHirExpr::Cast { expr: inner, .. }
-        | PreHirExpr::Unary { expr: inner, .. }
-        | PreHirExpr::Load { ptr: inner, .. }
-        | PreHirExpr::PtrOffset { base: inner, .. }
-        | PreHirExpr::FieldAccess { base: inner, .. }
-        | PreHirExpr::AggregateCopy { src: inner, .. } => {
-            invalidate_call_escaped_locals(inner, env, ranges);
-        }
-        PreHirExpr::Binary { lhs, rhs, .. } => {
-            invalidate_call_escaped_locals(lhs, env, ranges);
-            invalidate_call_escaped_locals(rhs, env, ranges);
-        }
-        PreHirExpr::Select {
-            cond,
-            then_expr,
-            else_expr,
-            ..
-        } => {
-            invalidate_call_escaped_locals(cond, env, ranges);
-            invalidate_call_escaped_locals(then_expr, env, ranges);
-            invalidate_call_escaped_locals(else_expr, env, ranges);
-        }
-        PreHirExpr::Index { base, index, .. } => {
-            invalidate_call_escaped_locals(base, env, ranges);
-            invalidate_call_escaped_locals(index, env, ranges);
-        }
-        _ => {}
-    }
-}
-
-fn invalidate_address_of_locals(
-    expr: &PreHirExpr,
-    env: &mut HashMap<String, PreHirExpr>,
-    ranges: &mut RangeEnv,
-) {
-    match expr {
-        PreHirExpr::AddressOfLocal(name) => {
-            env.remove(name);
-            ranges.remove(name);
-        }
-        PreHirExpr::Cast { expr: inner, .. }
-        | PreHirExpr::Unary { expr: inner, .. }
-        | PreHirExpr::PtrOffset { base: inner, .. }
-        | PreHirExpr::FieldAccess { base: inner, .. } => {
-            invalidate_address_of_locals(inner, env, ranges);
-        }
-        PreHirExpr::Binary { lhs, rhs, .. } => {
-            invalidate_address_of_locals(lhs, env, ranges);
-            invalidate_address_of_locals(rhs, env, ranges);
-        }
-        _ => {}
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fold_branch_decided_selects(body: &mut Vec<PreHirStmt>) -> bool {
+        let mut func = PreHirFunction {
+            body: std::mem::take(body),
+            ..Default::default()
+        };
+        let changed = super::fold_branch_decided_selects(&mut func);
+        *body = func.body;
+        changed
+    }
 
     fn u32_ty() -> NirType {
         NirType::Int {

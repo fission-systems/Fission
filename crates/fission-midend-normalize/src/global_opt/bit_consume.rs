@@ -48,20 +48,7 @@ pub fn apply_bit_consume_dead_code_pass(func: &mut PreHirFunction) -> bool {
             multi_def.insert(local.name.clone());
         }
     }
-    multi_def.extend(collect_address_taken_locals(&func.body));
-    let init_stmts: Vec<PreHirStmt> = func
-        .locals
-        .iter()
-        .filter_map(|local| {
-            local
-                .initializer
-                .clone()
-                .map(|expr| PreHirStmt::Expr(expr, Default::default()))
-        })
-        .collect();
-    if !init_stmts.is_empty() {
-        multi_def.extend(collect_address_taken_locals(&init_stmts));
-    }
+    multi_def.extend(crate::analysis::exposure::exposed_locals(func));
 
     // --- Phase 2: build initial consumed seeds from all use sites ---
     let mut consumed: HashMap<String, u64> = HashMap::default();

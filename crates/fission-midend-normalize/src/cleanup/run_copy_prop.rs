@@ -40,117 +40,6 @@ use super::scratch_liveness::is_builder_minted_temp;
 
 const MAX_ROUNDS: usize = 8;
 
-/// Collects every local whose address is taken anywhere in `stmts` (including loop conditions).
-fn collect_addr_taken_locals(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
-    fn walk_expr(expr: &PreHirExpr, out: &mut HashSet<String>) {
-        match expr {
-            PreHirExpr::AddressOfLocal(name) => {
-                out.insert(name.clone());
-            }
-            PreHirExpr::Var(_) | PreHirExpr::AddressOfGlobal(_) | PreHirExpr::Const(..) => {}
-            PreHirExpr::Cast { expr, .. }
-            | PreHirExpr::Unary { expr, .. }
-            | PreHirExpr::Load { ptr: expr, .. }
-            | PreHirExpr::PtrOffset { base: expr, .. }
-            | PreHirExpr::FieldAccess { base: expr, .. }
-            | PreHirExpr::AggregateCopy { src: expr, .. } => walk_expr(expr, out),
-            PreHirExpr::Binary { lhs, rhs, .. } => {
-                walk_expr(lhs, out);
-                walk_expr(rhs, out);
-            }
-            PreHirExpr::Index { base, index, .. } => {
-                walk_expr(base, out);
-                walk_expr(index, out);
-            }
-            PreHirExpr::Select {
-                cond,
-                then_expr,
-                else_expr,
-                ..
-            } => {
-                walk_expr(cond, out);
-                walk_expr(then_expr, out);
-                walk_expr(else_expr, out);
-            }
-            PreHirExpr::Call { args, .. } => {
-                for a in args {
-                    walk_expr(a, out);
-                }
-            }
-        }
-    }
-
-    for s in stmts {
-        match s {
-            PreHirStmt::Assign { lhs, rhs, .. } => {
-                match lhs {
-                    PreHirLValue::Var(_) => {}
-                    PreHirLValue::Deref { ptr, .. } => walk_expr(ptr, out),
-                    PreHirLValue::Index { base, index, .. } => {
-                        walk_expr(base, out);
-                        walk_expr(index, out);
-                    }
-                    PreHirLValue::FieldAccess { base, .. } => walk_expr(base, out),
-                }
-                walk_expr(rhs, out);
-            }
-            PreHirStmt::VaStart { va_list: e, .. }
-            | PreHirStmt::Expr(e, _)
-            | PreHirStmt::Return(Some(e), _) => walk_expr(e, out),
-            PreHirStmt::Block(body) => collect_addr_taken_locals(body, out),
-            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
-                walk_expr(cond, out);
-                collect_addr_taken_locals(body, out);
-            }
-            PreHirStmt::If {
-                cond,
-                then_body,
-                else_body,
-                ..
-            } => {
-                walk_expr(cond, out);
-                collect_addr_taken_locals(then_body, out);
-                collect_addr_taken_locals(else_body, out);
-            }
-            PreHirStmt::For {
-                init,
-                cond,
-                update,
-                body,
-                ..
-            } => {
-                if let Some(i) = init {
-                    collect_addr_taken_locals(std::slice::from_ref(i.as_ref()), out);
-                }
-                if let Some(c) = cond {
-                    walk_expr(c, out);
-                }
-                collect_addr_taken_locals(body, out);
-                if let Some(u) = update {
-                    collect_addr_taken_locals(std::slice::from_ref(u.as_ref()), out);
-                }
-            }
-            PreHirStmt::Switch {
-                expr,
-                cases,
-                default,
-                ..
-            } => {
-                walk_expr(expr, out);
-                for c in cases {
-                    collect_addr_taken_locals(&c.body, out);
-                }
-                collect_addr_taken_locals(default, out);
-            }
-            PreHirStmt::Return(None, _)
-            | PreHirStmt::Label(_)
-            | PreHirStmt::Goto(_)
-            | PreHirStmt::Break
-            | PreHirStmt::Continue => {}
-        }
-    }
-}
-
 /// Propagate aliases and fold single-read temps within straight-line runs.
 pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
     let scratch: HashSet<String> = func
@@ -177,8 +66,7 @@ pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
         .map(|b| b.name.clone())
         .collect();
 
-    let mut addr_taken = HashSet::default();
-    collect_addr_taken_locals(&func.body, &mut addr_taken);
+    let addr_taken = crate::analysis::exposure::exposed_locals(func);
     let types: HashMap<String, NirType> = func
         .params
         .iter()

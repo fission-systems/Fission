@@ -1198,8 +1198,7 @@ fn blocked_pull_dests(
     func: &PreHirFunction,
     global_names: &std::collections::HashSet<String>,
 ) -> HashSet<String> {
-    let mut blocked = HashSet::default();
-    crate::global_opt::collect_address_taken_in_func(func, &mut blocked);
+    let mut blocked = crate::analysis::exposure::exposed_locals(func);
     blocked.extend(func.params.iter().map(|binding| binding.name.clone()));
     blocked.extend(
         func.locals

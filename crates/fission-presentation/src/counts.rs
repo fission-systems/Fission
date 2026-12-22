@@ -149,29 +149,52 @@ pub(super) fn count_uses_in_expr(expr: &HirExpr, name: &str) -> usize {
 
 /// Count every rvalue/address-taken variable use across `stmts` in one pass.
 pub(super) fn count_all_uses_in_stmts(stmts: &[HirStmt], out: &mut HashMap<String, usize>) {
+    visit_names_in_stmts(stmts, &mut |name, _| {
+        *out.entry(name.to_string()).or_insert(0) += 1;
+    });
+}
+
+pub(super) fn count_all_uses_in_expr(expr: &HirExpr, out: &mut HashMap<String, usize>) {
+    visit_names_in_expr(expr, &mut |name, _| {
+        *out.entry(name.to_string()).or_insert(0) += 1;
+    });
+}
+
+/// How an expression names a variable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NameUse {
+    Read,
+    Address,
+}
+
+pub(super) type NameVisitor<'a> = dyn FnMut(&str, NameUse) + 'a;
+
+/// Every variable that `stmts` read or take the address of. A plain assignment
+/// to a variable is not a use of it.
+pub(super) fn visit_names_in_stmts(stmts: &[HirStmt], visit: &mut NameVisitor) {
     for stmt in stmts {
-        count_all_uses_in_stmt(stmt, out);
+        visit_names_in_stmt(stmt, visit);
     }
 }
 
-pub(super) fn count_all_uses_in_stmt(stmt: &HirStmt, out: &mut HashMap<String, usize>) {
+fn visit_names_in_stmt(stmt: &HirStmt, visit: &mut NameVisitor) {
     match stmt {
         HirStmt::Assign { lhs, rhs, .. } => {
-            count_all_uses_in_lvalue(lhs, out);
-            count_all_uses_in_expr(rhs, out);
+            visit_names_in_lvalue(lhs, visit);
+            visit_names_in_expr(rhs, visit);
         }
         HirStmt::Expr(e, _) | HirStmt::Return(Some(e), _) | HirStmt::VaStart { va_list: e, .. } => {
-            count_all_uses_in_expr(e, out);
+            visit_names_in_expr(e, visit);
         }
         HirStmt::Return(None, _)
         | HirStmt::Label(_)
         | HirStmt::Goto(_)
         | HirStmt::Break
         | HirStmt::Continue => {}
-        HirStmt::Block(body) => count_all_uses_in_stmts(body, out),
+        HirStmt::Block(body) => visit_names_in_stmts(body, visit),
         HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
-            count_all_uses_in_expr(cond, out);
-            count_all_uses_in_stmts(body, out);
+            visit_names_in_expr(cond, visit);
+            visit_names_in_stmts(body, visit);
         }
         HirStmt::If {
             cond,
@@ -179,9 +202,9 @@ pub(super) fn count_all_uses_in_stmt(stmt: &HirStmt, out: &mut HashMap<String, u
             else_body,
             ..
         } => {
-            count_all_uses_in_expr(cond, out);
-            count_all_uses_in_stmts(then_body, out);
-            count_all_uses_in_stmts(else_body, out);
+            visit_names_in_expr(cond, visit);
+            visit_names_in_stmts(then_body, visit);
+            visit_names_in_stmts(else_body, visit);
         }
         HirStmt::For {
             init,
@@ -191,15 +214,15 @@ pub(super) fn count_all_uses_in_stmt(stmt: &HirStmt, out: &mut HashMap<String, u
             ..
         } => {
             if let Some(i) = init {
-                count_all_uses_in_stmt(i, out);
+                visit_names_in_stmt(i, visit);
             }
             if let Some(c) = cond {
-                count_all_uses_in_expr(c, out);
+                visit_names_in_expr(c, visit);
             }
             if let Some(u) = update {
-                count_all_uses_in_stmt(u, out);
+                visit_names_in_stmt(u, visit);
             }
-            count_all_uses_in_stmts(body, out);
+            visit_names_in_stmts(body, visit);
         }
         HirStmt::Switch {
             expr,
@@ -207,39 +230,38 @@ pub(super) fn count_all_uses_in_stmt(stmt: &HirStmt, out: &mut HashMap<String, u
             default,
             ..
         } => {
-            count_all_uses_in_expr(expr, out);
+            visit_names_in_expr(expr, visit);
             for case in cases {
-                count_all_uses_in_stmts(&case.body, out);
+                visit_names_in_stmts(&case.body, visit);
             }
-            count_all_uses_in_stmts(default, out);
+            visit_names_in_stmts(default, visit);
         }
     }
 }
 
-pub(super) fn count_all_uses_in_lvalue(lhs: &HirLValue, out: &mut HashMap<String, usize>) {
+fn visit_names_in_lvalue(lhs: &HirLValue, visit: &mut NameVisitor) {
     match lhs {
         HirLValue::Var(_) => {}
-        HirLValue::Deref { ptr, .. } => count_all_uses_in_expr(ptr, out),
+        HirLValue::Deref { ptr, .. } => visit_names_in_expr(ptr, visit),
         HirLValue::Index { base, index, .. } => {
-            count_all_uses_in_expr(base, out);
-            count_all_uses_in_expr(index, out);
+            visit_names_in_expr(base, visit);
+            visit_names_in_expr(index, visit);
         }
-        HirLValue::FieldAccess { base, .. } => count_all_uses_in_expr(base, out),
+        HirLValue::FieldAccess { base, .. } => visit_names_in_expr(base, visit),
     }
 }
 
-pub(super) fn count_all_uses_in_expr(expr: &HirExpr, out: &mut HashMap<String, usize>) {
+pub(super) fn visit_names_in_expr(expr: &HirExpr, visit: &mut NameVisitor) {
     match expr {
-        HirExpr::Var(n) | HirExpr::AddressOfLocal(n) => {
-            *out.entry(n.clone()).or_insert(0) += 1;
-        }
+        HirExpr::Var(name) => visit(name, NameUse::Read),
+        HirExpr::AddressOfLocal(name) => visit(name, NameUse::Address),
         HirExpr::AddressOfGlobal(_) | HirExpr::Const(_, _) => {}
         HirExpr::Unary { expr, .. } | HirExpr::Cast { expr, .. } => {
-            count_all_uses_in_expr(expr, out);
+            visit_names_in_expr(expr, visit);
         }
         HirExpr::Binary { lhs, rhs, .. } => {
-            count_all_uses_in_expr(lhs, out);
-            count_all_uses_in_expr(rhs, out);
+            visit_names_in_expr(lhs, visit);
+            visit_names_in_expr(rhs, visit);
         }
         HirExpr::Select {
             cond,
@@ -247,22 +269,22 @@ pub(super) fn count_all_uses_in_expr(expr: &HirExpr, out: &mut HashMap<String, u
             else_expr,
             ..
         } => {
-            count_all_uses_in_expr(cond, out);
-            count_all_uses_in_expr(then_expr, out);
-            count_all_uses_in_expr(else_expr, out);
+            visit_names_in_expr(cond, visit);
+            visit_names_in_expr(then_expr, visit);
+            visit_names_in_expr(else_expr, visit);
         }
         HirExpr::Call { args, .. } => {
             for a in args {
-                count_all_uses_in_expr(a, out);
+                visit_names_in_expr(a, visit);
             }
         }
         HirExpr::Load { ptr, .. }
         | HirExpr::PtrOffset { base: ptr, .. }
         | HirExpr::FieldAccess { base: ptr, .. }
-        | HirExpr::AggregateCopy { src: ptr, .. } => count_all_uses_in_expr(ptr, out),
+        | HirExpr::AggregateCopy { src: ptr, .. } => visit_names_in_expr(ptr, visit),
         HirExpr::Index { base, index, .. } => {
-            count_all_uses_in_expr(base, out);
-            count_all_uses_in_expr(index, out);
+            visit_names_in_expr(base, visit);
+            visit_names_in_expr(index, visit);
         }
     }
 }

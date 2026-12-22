@@ -64,7 +64,7 @@ pub fn recognize_magic_division_in_function(func: &mut PreHirFunction) -> bool {
         tys.insert(binding.name.clone(), binding.ty.clone());
     }
     let ctx = Ctx {
-        address_taken: collect_address_taken_locals(&func.body),
+        address_taken: crate::analysis::exposure::exposed_locals(func),
         tys,
     };
     recognize_in_stmts(&mut func.body, &ctx)

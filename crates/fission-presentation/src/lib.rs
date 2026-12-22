@@ -18,6 +18,7 @@ mod alias_propagation;
 mod cleanup;
 mod condition_normalization;
 mod counts;
+mod frame_memory;
 mod goto_recovery;
 mod inline;
 mod invariants;
@@ -44,6 +45,7 @@ use fission_midend_core::ir::HirSwitchCase;
 use fission_midend_core::ir::{
     HirBinaryOp, HirExpr, HirFunction, HirLValue, HirStmt, HirUnaryOp, NirBindingOrigin, NirType,
 };
+use frame_memory::exposed_locals;
 use inline::*;
 use invariants::check_hir_presentation_invariants;
 use loop_folds::*;
@@ -68,8 +70,15 @@ pub fn apply_hir_presentation(func: &mut HirFunction) {
 /// of a global -- writing one is the observable effect, whether or not this
 /// function reads it again -- so without the set it silently deleted stores
 /// like `max_flush_loops = rax;` from the emitted C.
+///
+/// A stack variable whose address is taken is memory in the same way: a callee
+/// can write it, so its value does not move across a call. Such names join the
+/// set for every pass.
 pub fn apply_hir_presentation_with_globals(func: &mut HirFunction, globals: &HashSet<String>) {
     let before = func.clone();
+    let mut memory = exposed_locals(func, globals);
+    memory.extend(globals.iter().cloned());
+    let globals = &memory;
     apply_hir_presentation_passes(func, globals);
     if let Err(_violations) = check_hir_presentation_invariants(&before, func, globals) {
         // Prefer mechanical NIR-shaped tree over observationally broken HIR polish.
