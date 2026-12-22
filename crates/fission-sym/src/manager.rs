@@ -465,23 +465,20 @@ impl SimulationManager {
     /// Run on until every decision in `path` has been taken; `None` as soon as
     /// the run goes another way or ends before that.
     fn follow(&mut self, origin: &Arc<SimState>, path: &SimStateHistory) -> Result<Option<Replay>> {
-        let mut decisions = path.decisions.iter().peekable();
-        while let Some(next) = decisions.peek() {
+        let mut left = path.decisions.as_slice();
+        while let Some(next) = left.first() {
             let run = self.run_stretch(&path.constraints[..next.known])?;
-            let mut branches = run.branches.iter().filter(|branch| path.covers(branch));
-            let mut beyond = Vec::new();
-            for branch in branches.by_ref() {
-                match decisions.next() {
-                    Some(decision) if decision.was_taken_by(branch) => {}
-                    Some(_) => return Ok(None),
-                    None => beyond.push(branch.clone()),
-                }
+            let mut branches = run.branches;
+            branches.retain(|branch| path.covers(branch));
+            let mut pairs = left.iter().zip(&branches);
+            if !pairs.all(|(decision, branch)| decision.was_taken_by(branch)) {
+                return Ok(None);
             }
-            if decisions.peek().is_none() {
-                // The branching instruction went on past the last decision,
-                // and there may be more ways to leave it.
+            if branches.len() >= left.len() {
+                // The branching instruction may have gone on past the last
+                // decision, to more ways to leave it.
                 let mut state = self.capture(origin, path.clone())?;
-                let others = self.split(&mut state, &beyond)?;
+                let others = self.split(&mut state, &branches[left.len()..])?;
                 return Ok(Some(Replay {
                     state,
                     ended: run.ended,
@@ -491,6 +488,7 @@ impl SimulationManager {
             if run.ended.is_some() {
                 return Ok(None);
             }
+            left = &left[branches.len()..];
         }
         Ok(None)
     }

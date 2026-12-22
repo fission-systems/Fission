@@ -42,8 +42,10 @@ The explorer's paths were compared with all 256 inputs run concretely.
 
 - No Lean and no claim of a proof in this part.
 - Symbolic pointers with too many targets still use the concrete address
-  without a constraint. Floats still give concrete results, which are now
-  counted.
+  without a constraint. A path condition can then be wrong, and the replay is
+  what keeps such a path out of the report.
+- A floating-point condition that the solver cannot decide stays in
+  `undecided`.
 - Input from a live terminal cannot be read twice. A replay asks again.
 
 ## Approaches
@@ -84,4 +86,7 @@ and records each branch on the way.
 - `crates/fission-emulator/tests/integration/symbolic_control_flow.rs`: the
   same defects at the interpreter, and the carry and borrow expressions
   against the concrete evaluator for all byte values.
-- Each fix was taken out in turn and its tests failed.
+- Each fix was taken out in turn, and a test failed each time.
+- Splitting a run at the first branch of an instruction only is not caught,
+  because it gives the same paths: the replay of that path meets the other
+  branches. Only the choice of the 256 paths tried in a bounded step differs.

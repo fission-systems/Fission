@@ -26,12 +26,16 @@ pub static IS_INTERRUPTED: std::sync::atomic::AtomicBool =
 ///
 /// Like the solver's nodes these belong to the emulator, not to a checkpoint.
 #[derive(Default)]
-struct SymbolicStdinVariables {
+struct SymbolicStdin {
+    /// The variable of every byte read so far on any path.
     variables: BTreeMap<(usize, String), fission_solver::ast::SymNodeId>,
     positions: BTreeMap<fission_solver::ast::SymNodeId, usize>,
+    /// Values installed for a concolic replay, by position: what the read that
+    /// delivers that byte gives the guest.
+    overrides: BTreeMap<usize, u8>,
 }
 
-impl SymbolicStdinVariables {
+impl SymbolicStdin {
     /// The variable of the byte at `position` when it is read under `name`,
     /// which carries the address.
     fn variable(
@@ -365,11 +369,8 @@ pub struct Emulator {
     /// [`Self::note_unanswered_userop`] and consumed by the dispatcher.
     pub(crate) pending_unanswered_userop: Option<(String, UnansweredUseropCause)>,
 
-    /// Values installed for a concolic replay, by position in the symbolic
-    /// standard input: what the read that delivers that byte gives the guest.
-    symbolic_stdin_overrides: BTreeMap<usize, u8>,
-    /// The variable of every standard-input byte read so far on any path.
-    symbolic_stdin_variables: SymbolicStdinVariables,
+    /// The variables of the standard input, and a replay's values for it.
+    symbolic_stdin: SymbolicStdin,
 
     /// Decoded blocks, by entry PC.
     pub block_cache: crate::block_cache::BlockCache,
@@ -918,8 +919,7 @@ impl Emulator {
             symbolic_address_policy: SymbolicAddressPolicy::default(),
             unanswered_userop_policy: UnansweredUseropPolicy::default(),
             pending_unanswered_userop: None,
-            symbolic_stdin_overrides: BTreeMap::new(),
-            symbolic_stdin_variables: SymbolicStdinVariables::default(),
+            symbolic_stdin: SymbolicStdin::default(),
             block_cache: crate::block_cache::BlockCache::new(),
             single_step: false,
             thread_blocks: true,
@@ -1638,11 +1638,11 @@ impl Emulator {
     /// Give the guest these values for its standard input during a concolic
     /// replay, by position in the stream ([`Self::symbolic_stdin_position`]).
     pub fn set_symbolic_stdin_overrides(&mut self, overrides: BTreeMap<usize, u8>) {
-        self.symbolic_stdin_overrides = overrides;
+        self.symbolic_stdin.overrides = overrides;
     }
 
     pub fn clear_symbolic_stdin_overrides(&mut self) {
-        self.symbolic_stdin_overrides.clear();
+        self.symbolic_stdin.overrides.clear();
     }
 
     /// The position in the standard input of the byte `variable` stands for,
@@ -1651,19 +1651,18 @@ impl Emulator {
         &self,
         variable: fission_solver::ast::SymNodeId,
     ) -> Option<usize> {
-        let positions = &self.symbolic_stdin_variables.positions;
-        positions.get(&variable).copied()
+        self.symbolic_stdin.positions.get(&variable).copied()
     }
 
     /// Put a replay's values into the standard-input bytes `chunk`, which the
     /// current read is about to deliver after the `delivered` before them.
     pub(crate) fn override_symbolic_stdin(&self, delivered: usize, chunk: &mut [u8]) {
-        if self.symbolic_stdin_overrides.is_empty() {
+        if self.symbolic_stdin.overrides.is_empty() {
             return;
         }
         let first = self.symbolic_stdin_bytes.saturating_add(delivered);
         for (position, byte) in (first..).zip(chunk) {
-            if let Some(&value) = self.symbolic_stdin_overrides.get(&position) {
+            if let Some(&value) = self.symbolic_stdin.overrides.get(&position) {
                 *byte = value;
             }
         }
@@ -1770,11 +1769,9 @@ impl Emulator {
                 break;
             };
             let position = self.symbolic_stdin_bytes.saturating_add(i);
-            let node = self.symbolic_stdin_variables.variable(
-                &mut self.solver,
-                position,
-                format!("{prefix}_{at}"),
-            );
+            let node =
+                self.symbolic_stdin
+                    .variable(&mut self.solver, position, format!("{prefix}_{at}"));
             self.state.set_shadow_memory(ram, at, node);
             marked += 1;
         }

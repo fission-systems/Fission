@@ -11,8 +11,6 @@
 //! The programs are x86-64 code inserted after the fixture's
 //! `read(0, rsp, 1)`, so `[rsp]` is the first input byte.
 
-use std::collections::BTreeSet;
-
 use fission_emulator::arch::ArchInfo;
 use fission_emulator::observe::ShadowMode;
 use fission_emulator::os::LinuxEnv;
@@ -30,6 +28,12 @@ const LOAD: &[u8] = &[0x0F, 0xB6, 0x04, 0x24];
 /// `mov edi, 1; jmp +5; mov edi, 2`: 1 by falling in, 2 by jumping over the
 /// first seven bytes.
 const ONE_OR_TWO: &[u8] = &[0xBF, 1, 0, 0, 0, 0xEB, 5, 0xBF, 2, 0, 0, 0];
+/// `mov edi, 1; cmp byte [rsp], 0x30; jb +5; mov edi, 2;
+/// cmp byte [rsp], 0x41; jb +3; add edi, 2`: 1, 2 and 4 (3 for no input).
+const TWO_READS_OF_MEMORY: &[u8] = &[
+    0xBF, 1, 0, 0, 0, 0x80, 0x3C, 0x24, 0x30, 0x72, 5, 0xBF, 2, 0, 0, 0, 0x80, 0x3C, 0x24, 0x41,
+    0x72, 3, 0x83, 0xC7, 2,
+];
 /// `mov eax, 60; syscall`: exit with `edi`.
 const EXIT: &[u8] = &[0xB8, 60, 0, 0, 0, 0x0F, 0x05];
 
@@ -101,62 +105,95 @@ fn input_variables(paths: &[SimState]) -> Vec<SymExpr> {
     variables.into_values().collect()
 }
 
-/// Explore `code` and check it against `inputs`, which are to be all of them
-/// or one from every way the program can tell them apart.
-fn check(name: &str, code: &[u8], inputs: &[Vec<u8>]) {
-    let mut concrete = Concrete::new(code);
-    let mut emu = machine(code);
-    let length = inputs[0].len();
-    emu.seed_stdin(&vec![b'A'; length]);
-    let mut manager = SimulationManager::new(emu).with_max_steps(64);
-    manager.explore().expect("explore");
+fn exit_code(path: &SimState) -> u32 {
+    let state = path.path_state.as_ref();
+    let exit = state.and_then(|state| state.exit_code);
+    exit.expect("every path exits")
+}
 
-    for stash in ["active", "undecided", "unverified", "errored"] {
-        let left = manager.stash_len(stash);
-        assert_eq!(left, 0, "{name}: {left} states in {stash}");
+/// A program explored to the end.
+struct Explored {
+    manager: SimulationManager,
+    /// Every path, with its exit code.
+    paths: Vec<(SimState, u32)>,
+    /// The input variables their conditions mention.
+    variables: Vec<SymExpr>,
+}
+
+impl Explored {
+    /// Explore `code` on an input of `length` bytes.
+    fn new(name: &str, code: &[u8], length: usize) -> Self {
+        let mut emu = machine(code);
+        emu.seed_stdin(&vec![b'A'; length]);
+        let mut manager = SimulationManager::new(emu).with_max_steps(64);
+        manager.explore().expect("explore");
+        for stash in ["active", "undecided", "unverified", "errored"] {
+            let left = manager.stash_len(stash);
+            assert_eq!(left, 0, "{name}: {left} states in {stash}");
+        }
+
+        let paths = manager.stashes["deadended"].clone();
+        let variables = input_variables(&paths);
+        assert!(
+            variables.len() <= length,
+            "{name}: {} variables for {length} input bytes",
+            variables.len()
+        );
+        let paths = paths
+            .into_iter()
+            .map(|path| (path.clone(), exit_code(&path)))
+            .collect();
+        Self {
+            manager,
+            paths,
+            variables,
+        }
     }
-    let paths = manager.stashes["deadended"].clone();
-    let exits: Vec<u32> = paths
-        .iter()
-        .map(|path| path.path_state.as_ref().and_then(|state| state.exit_code))
-        .map(|code| code.expect("every path exits"))
-        .collect();
 
-    // The input each path reports leads down it.
-    for (path, exit) in paths.iter().zip(&exits) {
+    /// The input that `path` reports.
+    fn reported_input(&mut self, path: &SimState, length: usize) -> Vec<u8> {
         let mut input = vec![b'A'; length];
-        let solved = manager.solve_inputs(path).expect("a feasible path");
+        let solved = self.manager.solve_inputs(path).expect("a feasible path");
         for (byte, solved) in input.iter_mut().zip(solved) {
             *byte = solved.value as u8;
         }
+        input
+    }
+
+    /// Whether `input` satisfies the condition of `path`.
+    fn is_on(&mut self, path: &SimState, input: &[u8]) -> bool {
+        let mut claim = path.history.constraints.clone();
+        claim.extend(self.variables.iter().zip(input).map(|(variable, &value)| {
+            SymExpr::new_eq(variable.clone(), SymExpr::new_const(u64::from(value), 8))
+        }));
+        match self.manager.emu.solver.check_sat_with_oracle(None, &claim) {
+            Ok(SatResult::Sat) => true,
+            Ok(SatResult::Unsat) => false,
+            other => panic!("the solver did not decide {input:?}: {other:?}"),
+        }
+    }
+}
+
+/// Explore `code` and check it against `inputs`, which are to be all of them
+/// or one from every way the program can tell them apart.
+fn check(name: &str, code: &[u8], inputs: &[Vec<u8>]) {
+    let length = inputs[0].len();
+    let mut concrete = Concrete::new(code);
+    let mut explored = Explored::new(name, code, length);
+    let paths = explored.paths.clone();
+
+    // The input each path reports leads down it.
+    for (path, exit) in &paths {
+        let input = explored.reported_input(path, length);
         let real = concrete.exit(&input);
         assert_eq!(real, *exit, "{name}: the path to {exit} reports {input:?}");
     }
 
     // The conditions split the inputs, and each names its real ending.
-    let variables = input_variables(&paths);
-    assert!(
-        variables.len() <= length,
-        "{name}: {} variables for {length} input bytes",
-        variables.len()
-    );
     for input in inputs {
-        let mut on = BTreeSet::new();
-        for (index, path) in paths.iter().enumerate() {
-            let mut claim = path.history.constraints.clone();
-            for (variable, &value) in variables.iter().zip(input) {
-                let value = SymExpr::new_const(u64::from(value), 8);
-                claim.push(SymExpr::new_eq(variable.clone(), value));
-            }
-            match manager.emu.solver.check_sat_with_oracle(None, &claim) {
-                Ok(SatResult::Sat) => drop(on.insert(index)),
-                Ok(SatResult::Unsat) => {}
-                other => panic!("{name}: the solver did not decide {input:?}: {other:?}"),
-            }
-        }
-        let real = concrete.exit(input);
-        let predicted: Vec<u32> = on.iter().map(|&index| exits[index]).collect();
-        assert_eq!(predicted, [real], "{name}: input {input:?}");
+        let on = paths.iter().filter(|(path, _)| explored.is_on(path, input));
+        let predicted: Vec<u32> = on.map(|&(_, exit)| exit).collect();
+        assert_eq!(predicted, [concrete.exit(input)], "{name}: input {input:?}");
     }
 }
 
@@ -244,14 +281,59 @@ fn two_branches_on_one_byte_split_the_inputs() {
     ]
     .concat();
     check_every_byte("held in a register", &[LOAD, &one, &held, EXIT]);
-    let read_again = [
-        &[0x80, 0x3C, 0x24, 0x30, 0x72, 5][..], // cmp byte [rsp], 0x30; jb
-        &two,
-        &[0x80, 0x3C, 0x24, 0x41, 0x72, 3], // cmp byte [rsp], 0x41; jb
-        &more,
+    check_every_byte("read again from memory", &[TWO_READS_OF_MEMORY, EXIT]);
+}
+
+/// A state that a caller put together is a start of its own. The branches
+/// before it are behind it: a replay from there does not take them again.
+#[test]
+fn a_state_put_together_by_hand_is_explored_from_itself() {
+    let mut emu = machine(&[TWO_READS_OF_MEMORY, EXIT].concat());
+    emu.seed_stdin(b"A");
+    let mut manager = SimulationManager::new(emu).with_max_steps(64);
+    manager.step().expect("step");
+    let active = manager.stashes.get_mut("active").expect("active");
+    assert_eq!(
+        active.len(),
+        2,
+        "one state on each side of the first branch"
+    );
+    for state in active {
+        let always = SymExpr::new_const(1, 1);
+        let machine = state.machine_state.clone();
+        *state = state.with_constraint(always, state.step_index, state.pc, machine);
+    }
+    manager.explore().expect("explore");
+    assert_eq!(manager.stash_len("unverified"), 0);
+    let mut exits: Vec<u32> = manager.stashes["deadended"].iter().map(exit_code).collect();
+    exits.sort_unstable();
+    assert_eq!(exits, [1, 2, 4]);
+}
+
+/// `t[n] = 1; if (t[0x41] == (n == 0x41))` holds for every byte. A pointer
+/// with this many targets is followed to the one of this run alone, so to the
+/// solver `t[0x41]` is 1. It finds an input for `!=`, and the run on that
+/// input goes the other way: where it ends is not the end of that path.
+#[test]
+fn a_replay_that_goes_another_way_is_not_a_path() {
+    let write_and_compare = [
+        &[0x3C, 0x41, 0x0F, 0x94, 0xC3][..], // cmp al, 0x41; sete bl
+        &[0xC6, 0x84, 0x04, 0, 0xFE, 0xFF, 0xFF, 1], // mov byte [rsp+rax-0x200], 1
+        &[0x3A, 0x9C, 0x24, 0x41, 0xFE, 0xFF, 0xFF], // cmp bl, [rsp+0x41-0x200]
+        &[0x74, 7],                          // je
     ]
     .concat();
-    check_every_byte("read again from memory", &[&one, &read_again, EXIT]);
+    let code = [LOAD, &write_and_compare, ONE_OR_TWO, EXIT].concat();
+    let mut concrete = Concrete::new(&code);
+    assert!((0..=255).all(|byte| concrete.exit(&[byte]) == 2));
+
+    let mut emu = machine(&code);
+    emu.seed_stdin(b"A");
+    let mut manager = SimulationManager::new(emu).with_max_steps(64);
+    manager.explore().expect("explore");
+    let exits: Vec<u32> = manager.stashes["deadended"].iter().map(exit_code).collect();
+    assert_eq!(exits, [2], "no input exits with 1");
+    assert_eq!(manager.stash_len("unverified"), 1);
 }
 
 /// `pdep` tests every bit of its mask in a loop inside the instruction, so
