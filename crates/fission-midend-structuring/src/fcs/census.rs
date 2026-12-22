@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use fission_midend_core::ir::UnsupportedControlFamily;
+use fission_midend_core::ir::{MlilPreviewError, UnsupportedControlFamily};
 
 use super::cfg::MAX_BLOCKS;
 use super::host::{has_out_of_band_entry, has_virtual_or_irreducible};
@@ -65,6 +65,23 @@ fn has_unreachable(succ: &[Vec<usize>]) -> bool {
     seen.contains(&false)
 }
 
+/// Whether some predecessor of the return block `join` brings its own value.
+fn return_join_carries_value<H: StructuringHost>(
+    host: &mut H,
+    join: usize,
+    preds: &[usize],
+) -> Result<bool, MlilPreviewError> {
+    for &p in preds {
+        if host
+            .lower_return_join_expr_for_predecessor(p, join)?
+            .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Reasons read off the lowered terminators, on a fork that is thrown away.
 fn terminator_reasons<H: StructuringHost>(host: &mut H) -> BTreeSet<&'static str> {
     let preds = host.predecessors().to_vec();
@@ -73,13 +90,9 @@ fn terminator_reasons<H: StructuringHost>(host: &mut H) -> BTreeSet<&'static str
         for (b, pred) in preds.iter().enumerate() {
             let t = h.lower_block_terminator(b)?;
             out.extend(terminator_reason(&t));
-            if !matches!(t, LoweredTerminator::Return(..)) || pred.len() < 2 {
-                continue;
-            }
-            for &p in pred {
-                if h.lower_return_join_expr_for_predecessor(p, b)?.is_some() {
-                    out.insert("return-join-carries-value");
-                }
+            let shared_return = matches!(t, LoweredTerminator::Return(..)) && pred.len() >= 2;
+            if shared_return && return_join_carries_value(h, b, pred)? {
+                out.insert("return-join-carries-value");
             }
         }
         Ok(out)
