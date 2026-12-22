@@ -245,6 +245,72 @@ exists.
 `verify` on every function whose output differs; any `equivalent` ->
 `diverged` stops the stage.
 
+### Stage 1 result (2026-12-22)
+
+**What was built differs from the grammar above.** There is no `Exit::ReturnAt`.
+The split happens before planning, in the View stage (`fcs/view.rs`): an edge
+with its own value ends the block it leaves. A `Br` predecessor becomes a
+return leaf; an arm of a `Cond` becomes a guard `if (c) return v;` at the end of
+the block's body. A join nobody enters any more is dropped, so the graph never
+grows, and the planner, the emitter and the local checker did not change. (A
+first version gave each edge its own leaf node. It grew the graph, and a random
+6-block test ran out of the Exact budget.)
+
+- `check_view` compares the view with the original CFG edge by edge and shares
+  no code with the split. With the polarity of a guard flipped in the split, the
+  checker rejects the view and three tests fail.
+- An edge whose value is what the join itself returns, into a join with an empty
+  body, keeps the shared join.
+- Still declined (`ReturnJoinCarriesValue`): a join whose body does more than
+  move registers, and a value containing a call with side effects.
+
+**The stop gate fired, and three `equivalent` -> `diverged` were traced.** Two
+defects, neither in the structure FCS chose:
+
+| Cause | Owner | Fix |
+|---|---|---|
+| Two variables live at the same time became one: the merge looked for conflicts only after the copy, and never between names joined through a third | `variable_merge` in `fission-midend-normalize` | a may-analysis over the structured body (`interference.rs`), and every cross pair of two groups is checked before they join |
+| An edge that last wrote only `al` returned those 8 bits where the other edge returned 32 | `lower_return_join_expr_for_predecessor` in `fission-pcode` | the whole register is lowered at that predecessor |
+
+Each has a test that fails without its fix. **Both fixes also change default
+output.**
+
+**After the fixes**, twelve x86-64 binaries, against the build before this
+stage, `verify --tier ground-truth --runs 32` on every function whose output
+differs:
+
+| | Forced FCS | Default flags |
+|---|---:|---:|
+| functions that differ | 936 | 90 |
+| `equivalent` -> `diverged` | **0** | **0** |
+| `diverged` -> `equivalent` | 18 | 4 |
+| `diverged` -> `inconclusive` or `suspect` | 14 | 0 |
+| `suspect` -> `equivalent` | 2 | 1 |
+| `inconclusive` -> `diverged` | 4 | 0 |
+| verdict unchanged | 898 | 85 |
+| ... of those, `unsupported` or `harness` (says nothing) | 258 | 40 |
+
+`verify_gate.py run` + `check`: no new divergence, all 25 baseline entries
+reproduce.
+
+**The four `inconclusive` -> `diverged` are open.**
+
+- One reads a variable that is never assigned on one way into a join: the host
+  makes no copy on that edge when the SSA plan is declined. The defect is in the
+  first body of the default path too, where a later pass happens to repair it.
+  This is the "PHI semantics" half of P1 and it is **not done**.
+- One returns a value whose type was widened to 64 bits.
+- Two read a global function pointer; the old and the new body both look wrong
+  there.
+
+**Shape on the same 936 functions, forced FCS** (counts, not a readability
+claim): lines 45,064 -> 44,449, summed indentation 34,062 -> 32,479, gotos
+1,861 -> 1,861, `else` 1,012 -> 1,060, `return` 2,543 -> 2,581, `switch`
+13 -> 12. Default flags, 90 functions: lines 28,460 -> 28,554 and gotos
+1,852 -> 1,854, the price of keeping variables apart that must not be one.
+
+Not measured: the M1 corpus, and any ISA other than x86-64.
+
 ## 3. Stage 2: `switch`
 
 **What blocks it.** A5 declines a `Switch` terminator because nested `if`s

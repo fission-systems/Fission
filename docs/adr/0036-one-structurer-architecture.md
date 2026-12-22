@@ -175,6 +175,29 @@ verification rows hold. Distance is lower with FCS forced (-0.19%, with the
 existing engine still covering what FCS declines), copies and gotos are lower on
 the functions measured, reach and time are behind.
 
+## What this engine does not decide (owner, 2026-12-22)
+
+Three separate questions, and FCS answers one of them:
+
+| Question | Answered by |
+|---|---|
+| Is it correct? | `verify`, the checkers, proofs |
+| Is it well structured? | FCS |
+| Is it at the level a person would write? | types, idioms, data structures, library knowledge (FKB) |
+
+Equivalence is a constraint on every candidate, not the thing to maximise. It
+cannot pick between `(x << 3) + x`, `x * 9` and `count * sizeof(Record)`: all
+three pass. The same holds inside structuring: forced FCS turned 32 recovered
+`switch`es into nested `if`s, which `verify` cannot object to. So P2 is a loss to
+repair, not an extra, and the conditions above ask for quality and correctness
+separately.
+
+Choosing between correct candidates by level of abstraction belongs to a later
+layer, and it needs evidence: a form that claims more than the binary, its debug
+data or a matched library supports (a `Record` nobody identified) is not a better
+candidate but an invented fact. FCS's part is to leave that layer something to
+choose from, by offering forms with a cost instead of fixing one early.
+
 ## Consequences
 
 - One place decides structure, one checker covers all of it, and a new construct
