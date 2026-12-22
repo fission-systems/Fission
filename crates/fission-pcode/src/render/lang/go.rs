@@ -20,12 +20,14 @@
 //! Symbols the function uses but does not define are listed as
 //! `//fission:extern` comments above it, typed from their first use: Go has
 //! no declaration without a definition, so whoever builds the output
-//! supplies them. The text needs `import "unsafe"`.
+//! supplies them. The text needs `import "unsafe"`, and `import "math"`
+//! when a float constant has no untyped spelling (an infinity, a NaN, or
+//! `-0.0`).
 
 use super::super::{HirExpr, HirFunction, HirLValue, HirUnaryOp, MlilPreviewOptions, NirType};
 use super::common::{self, Prepared, decode_string_literal};
 use super::flatten::{Exit, GotoShape, Machine, flatten};
-use super::types::{Arith, Scalar, TypeEnv, arith, bits_view, promote, wrap_constant};
+use super::types::{Arith, FloatBits, Scalar, TypeEnv, arith, bits_view, promote, wrap_constant};
 use super::walk::{LoopKind, ScopeId, Stmt, for_each_stmt, lower};
 use fission_midend_core::ir::HirBinaryOp;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -50,6 +52,8 @@ struct G {
     atomic: bool,
     /// An untyped integer literal, re-spelled exactly when converted.
     literal: Option<i64>,
+    /// A float constant, folded when converted or negated.
+    float: Option<FloatBits>,
 }
 
 impl G {
@@ -59,6 +63,7 @@ impl G {
             ty,
             atomic,
             literal: None,
+            float: None,
         }
     }
 
@@ -181,7 +186,14 @@ impl<'a> GoEmitter<'a> {
         let body = std::mem::take(&mut self.out).finish();
 
         let mut out = String::new();
-        out.push_str("// Go rendering; needs import \"unsafe\". //fission:extern lines name symbols defined elsewhere.\n");
+        // A Go import nothing uses is an error, and a folded conversion can
+        // drop a literal that spelled `math.`: read the body itself.
+        let imports = if names_package(&body, "math") {
+            "imports \"math\" and \"unsafe\""
+        } else {
+            "import \"unsafe\""
+        };
+        out.push_str(&format!("// Go rendering; needs {imports}. //fission:extern lines name symbols defined elsewhere.\n"));
         for (name, ty) in &self.prepared.globals {
             out.push_str(&format!(
                 "//fission:extern var {} {}\n",
@@ -778,6 +790,10 @@ impl<'a> GoEmitter<'a> {
                         let value = self.conv(value, Scalar::Bool);
                         G::new(format!("!{}", value.operand()), Scalar::Bool, false)
                     }
+                    // Folded: in Go, `-0.0` is the constant zero.
+                    HirUnaryOp::Neg if let Some(constant) = value.float => {
+                        float_literal(constant.negated(), value.ty)
+                    }
                     HirUnaryOp::Neg | HirUnaryOp::BitNot => {
                         let ty = promote(value.ty);
                         if let (Some(constant), true) = (value.literal, ty.is_int()) {
@@ -1055,13 +1071,14 @@ impl<'a> GoEmitter<'a> {
     /// A literal with its type made explicit (where an untyped constant
     /// would take the wrong type from its context).
     fn typed(&self, value: G) -> G {
-        match value.literal {
-            Some(_) => G::new(
+        if value.literal.is_some() || value.float.is_some_and(untyped_float) {
+            G::new(
                 format!("{}({})", go_type(value.ty), value.text),
                 value.ty,
                 true,
-            ),
-            None => value,
+            )
+        } else {
+            value
         }
     }
 
@@ -1085,6 +1102,11 @@ impl<'a> GoEmitter<'a> {
     fn conv(&mut self, value: G, to: Scalar) -> G {
         if value.ty == to {
             return value;
+        }
+        if let Some(constant) = value.float
+            && matches!(to, Scalar::Int { .. } | Scalar::Float { .. })
+        {
+            return convert_float_constant(constant, to);
         }
         let target = go_type(to);
         match (value.ty, to) {
@@ -1122,9 +1144,13 @@ impl<'a> GoEmitter<'a> {
                 let as_int = self.conv(value, Scalar::U64);
                 self.conv(as_int, to)
             }
-            (Scalar::Int { .. }, Scalar::Int { .. } | Scalar::Float { .. })
+            (Scalar::Int { bits, signed }, Scalar::Float { bits: to_bits })
                 if value.literal.is_some() =>
             {
+                let exact = wrap_constant(value.literal.unwrap_or_default(), bits, signed);
+                float_literal(FloatBits::of_int(exact, to_bits), to)
+            }
+            (Scalar::Int { .. }, Scalar::Int { .. }) if value.literal.is_some() => {
                 literal(value.literal.unwrap_or_default(), to)
             }
             (
@@ -1203,14 +1229,10 @@ fn literal(value: i64, ty: Scalar) -> G {
                 ty,
                 atomic: wrapped >= 0,
                 literal: Some(wrapped as i64),
+                float: None,
             }
         }
-        Scalar::Float { .. } => G {
-            text: value.to_string(),
-            ty,
-            atomic: value >= 0,
-            literal: None,
-        },
+        Scalar::Float { bits } => float_literal(FloatBits::of_const(value, bits), ty),
         Scalar::Bool => G::new((value != 0).to_string(), ty, true),
         Scalar::Ptr { .. } => G::new(
             format!("unsafe.Add(nil, uintptr(0x{:x}))", value as u64),
@@ -1218,6 +1240,110 @@ fn literal(value: i64, ty: Scalar) -> G {
             true,
         ),
         Scalar::Agg { size } => G::new(format!("[{size}]byte{{}}"), ty, true),
+    }
+}
+
+/// The float constant `value` as a value of type `ty`: an untyped
+/// decimal where Go has one (`1.0`, `-0.5`, `1e20`), else `math.Inf`,
+/// or the bits for `-0.0` and a NaN (keeping its payload).
+fn float_literal(value: FloatBits, ty: Scalar) -> G {
+    let text = match value.decimal() {
+        Some(decimal) if untyped_float(value) => decimal,
+        None if value.is_infinite() => {
+            let sign = if value.is_negative() { -1 } else { 1 };
+            if value.single {
+                format!("float32(math.Inf({sign}))")
+            } else {
+                format!("math.Inf({sign})")
+            }
+        }
+        _ => float_from_bits(value),
+    };
+    G {
+        atomic: !text.starts_with('-'),
+        text,
+        ty,
+        literal: None,
+        float: Some(value),
+    }
+}
+
+/// The float constant `value` converted to the number type `to`, as C
+/// converts it: folded where the result is a constant Go accepts. Go
+/// rejects a constant conversion that truncates or overflows
+/// (`int32(0.5)`), so any other one converts at run time, from the bits.
+fn convert_float_constant(value: FloatBits, to: Scalar) -> G {
+    match to {
+        Scalar::Float { bits } if let Some(converted) = value.to_width(bits) => {
+            return float_literal(converted, to);
+        }
+        Scalar::Int { bits, signed } if bits <= 64 => {
+            let truncated = value.value().trunc();
+            let half = 2f64.powi(bits as i32 - 1);
+            let (low, high) = if signed {
+                (-half, half)
+            } else {
+                (0.0, 2.0 * half)
+            };
+            // NaN fails both comparisons.
+            if truncated >= low && truncated < high {
+                return literal(truncated as i128 as i64, to);
+            }
+        }
+        _ => {}
+    }
+    G::new(
+        format!("{}({})", go_type(to), float_from_bits(value)),
+        to,
+        true,
+    )
+}
+
+/// A float constant Go can spell as an untyped constant: a finite value
+/// other than `-0.0` (a Go constant has no negative zero).
+fn untyped_float(value: FloatBits) -> bool {
+    value.decimal().is_some() && !value.is_negative_zero()
+}
+
+/// `body` names `package.` outside string literals and comments. The
+/// package names the output uses are reserved (`ident`), so no local
+/// shadows one.
+fn names_package(body: &str, package: &str) -> bool {
+    #[derive(Clone, Copy)]
+    enum Scan {
+        Code,
+        String,
+        Escape,
+        Comment,
+    }
+    let needle = format!("{package}.");
+    let bytes = body.as_bytes();
+    let mut scan = Scan::Code;
+    let mut after_ident = false;
+    for (index, &byte) in bytes.iter().enumerate() {
+        scan = match (scan, byte) {
+            (Scan::Escape, _) => Scan::String,
+            (Scan::String, b'\\') => Scan::Escape,
+            (Scan::String, b'"') | (Scan::Comment, b'\n') => Scan::Code,
+            (Scan::String | Scan::Comment, _) => scan,
+            (Scan::Code, b'"') => Scan::String,
+            (Scan::Code, b'/') if bytes[index..].starts_with(b"//") => Scan::Comment,
+            (Scan::Code, _) if !after_ident && bytes[index..].starts_with(needle.as_bytes()) => {
+                return true;
+            }
+            (Scan::Code, _) => Scan::Code,
+        };
+        after_ident = byte.is_ascii_alphanumeric() || byte == b'_';
+    }
+    false
+}
+
+/// The bits of `value` read back as a float: never a constant expression.
+fn float_from_bits(value: FloatBits) -> String {
+    if value.single {
+        format!("math.Float32frombits(0x{:x})", value.raw)
+    } else {
+        format!("math.Float64frombits(0x{:x})", value.raw)
     }
 }
 
@@ -1274,6 +1400,7 @@ pub(crate) fn ident(name: &str) -> String {
         "var",
         // predeclared names the output spells
         "unsafe",
+        "math",
         "any",
         "bool",
         "byte",
