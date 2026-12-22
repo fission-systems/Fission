@@ -2097,6 +2097,14 @@ const PPC_VECTOR_CASES: &[Case] = &[
         mem: 0x1122334455667788,
         out: ("r3", 0xffffffffffffffff),
     },
+    // xscvdpspn 0, 1; mffprwz 3, 0
+    Case {
+        name: "xscvdpspn_copies_the_word_that_mffprwz_reads",
+        code: "2c0c00f0e600037c",
+        regs: &[("f1", 0x3ff8000000000000)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x3fc00000),
+    },
     // frin 1, 2
     Case {
         name: "frin_rounds_a_half_away_from_zero",

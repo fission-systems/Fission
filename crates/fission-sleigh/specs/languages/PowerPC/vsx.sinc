@@ -479,7 +479,8 @@ DBUILD: val		is DX & DM2 & DC6 [ val = (DC6 << 6) | (DM2 << 5) | DX; ] { export 
 	local b_0:8 = XB[64,64];
 	local r_0:4 = 0;
 	doubleToUnsignedWord(r_0, b_0);
-	XT[64,32] = r_0;
+	local w_0:8 = (zext(r_0) << 32) | zext(r_0);
+	XT[64,64] = w_0;
 }
 
 # ISA-cmt: xvmaddmsp - VSX Vector Multiply-Add Type-M Single-Precision
@@ -687,7 +688,8 @@ define pcodeop xsrsqrtedpOp;
 	local b_0:8 = XB[64,64];
 	local r_0:4 = 0;
 	doubleToSignedWord(r_0, b_0);
-	XT[64,32] = r_0;
+	local w_0:8 = (zext(r_0) << 32) | zext(r_0);
+	XT[64,64] = w_0;
 }
 
 # ISA-cmt: xvmsubmsp - VSX Vector Multiply-Subtract Type-M Single-Precision
@@ -1454,11 +1456,12 @@ define pcodeop xvrespOp;
 	local b_0:8 = XB[64,64];
 	local r_0:4 = 0;
 	doubleToUnsignedWord(r_0, b_0);
+	local w_0:8 = (zext(r_0) << 32) | zext(r_0);
 	local b_1:8 = XB[0,64];
 	local r_1:4 = 0;
 	doubleToUnsignedWord(r_1, b_1);
-	XT[96,32] = r_0;
-	XT[32,32] = r_1;
+	local w_1:8 = (zext(r_1) << 32) | zext(r_1);
+	XT = (zext(w_0) << 64) | zext(w_1);
 }
 
 # ISA-cmt: xvnmaddmsp - VSX Vector Negative Multiply-Add Type-M Single-Precision
@@ -1585,11 +1588,12 @@ define pcodeop xvrsqrtedpOp;
 	local b_0:8 = XB[64,64];
 	local r_0:4 = 0;
 	doubleToSignedWord(r_0, b_0);
+	local w_0:8 = (zext(r_0) << 32) | zext(r_0);
 	local b_1:8 = XB[0,64];
 	local r_1:4 = 0;
 	doubleToSignedWord(r_1, b_1);
-	XT[96,32] = r_0;
-	XT[32,32] = r_1;
+	local w_1:8 = (zext(r_1) << 32) | zext(r_1);
+	XT = (zext(w_0) << 64) | zext(w_1);
 }
 
 # ISA-cmt: xvnmsubmsp - VSX Vector Negative Multiply-Subtract Type-M Single-Precision
@@ -1855,7 +1859,8 @@ define pcodeop xvredpOp;
 {
 	local b_0:8 = XB[64,64];
 	local r_0:4 = float2float(b_0);
-	XT[96,32] = r_0;
+	local w_0:8 = (zext(r_0) << 32) | zext(r_0);
+	XT[64,64] = w_0;
 }
 
 # ISA-cmt: xscvdpuxds - VSX Scalar truncate Double-Precision to integer and Convert to Unsigned Fixed-Point Doubleword format with Saturate
@@ -1963,10 +1968,11 @@ define pcodeop xvredpOp;
 {
 	local b_0:8 = XB[64,64];
 	local r_0:4 = float2float(b_0);
+	local w_0:8 = (zext(r_0) << 32) | zext(r_0);
 	local b_1:8 = XB[0,64];
 	local r_1:4 = float2float(b_1);
-	XT[96,32] = r_0;
-	XT[32,32] = r_1;
+	local w_1:8 = (zext(r_1) << 32) | zext(r_1);
+	XT = (zext(w_0) << 64) | zext(w_1);
 }
 
 # ISA-cmt: xvcvspsxds - VSX Vector truncate Single-Precision to integer and Convert to Signed Fixed-Point Doubleword format with Saturate
@@ -2009,11 +2015,12 @@ define pcodeop xvredpOp;
 	local b_0:8 = XB[64,64];
 	local x_0:16 = zext(b_0);
 	local r_0:4 = int2float(x_0);
+	local w_0:8 = (zext(r_0) << 32) | zext(r_0);
 	local b_1:8 = XB[0,64];
 	local x_1:16 = zext(b_1);
 	local r_1:4 = int2float(x_1);
-	XT[96,32] = r_0;
-	XT[32,32] = r_1;
+	local w_1:8 = (zext(r_1) << 32) | zext(r_1);
+	XT = (zext(w_0) << 64) | zext(w_1);
 }
 
 # ISA-cmt: xvnabssp - VSX Vector Negative Absolute Value Single-Precision
@@ -2040,11 +2047,12 @@ define pcodeop xvredpOp;
 	local b_0:8 = XB[64,64];
 	local x_0:16 = sext(b_0);
 	local r_0:4 = int2float(x_0);
+	local w_0:8 = (zext(r_0) << 32) | zext(r_0);
 	local b_1:8 = XB[0,64];
 	local x_1:16 = sext(b_1);
 	local r_1:4 = int2float(x_1);
-	XT[96,32] = r_0;
-	XT[32,32] = r_1;
+	local w_1:8 = (zext(r_1) << 32) | zext(r_1);
+	XT = (zext(w_0) << 64) | zext(w_1);
 }
 
 # ISA-cmt: xvnegsp - VSX Vector Negate Single-Precision
@@ -2281,7 +2289,8 @@ define pcodeop vsx300_80;
 {
 	local b_0:8 = XB[64,64];
 	local r_0:4 = float2float(b_0);
-	XT[96,32] = r_0;
+	local w_0:8 = (zext(r_0) << 32) | zext(r_0);
+	XT[64,64] = w_0;
 }
 
 :xscvspdpn XT,XB 			is $(NOTVLE) & OP=60 & BITS_16_20=0 & XOP_2_10=331 & XB & XT

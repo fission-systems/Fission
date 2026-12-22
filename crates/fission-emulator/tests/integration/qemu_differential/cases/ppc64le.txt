@@ -577,6 +577,7 @@ vabsduw/db vector: vmr 5, 3; vabsduw 5, 2, 5
 # VSX: vs34 to vs37 are v2 to v5. A scalar result is doubleword 0; 1 is undefined and cleared.
 xxsldwi/0 vector: xxsldwi 37, 34, 35, 0
 xxsldwi/1 vector: xxsldwi 37, 34, 35, 1
+xxsldwi/2 vector: xxsldwi 37, 34, 35, 2
 xxsldwi/3 vector: xxsldwi 37, 34, 35, 3
 xxsel vector: xxsel 37, 34, 35, 36
 xxpermdi/0 vector: xxpermdi 37, 34, 35, 0
@@ -601,7 +602,7 @@ xvmaddasp vector single: xvmaddasp 37, 34, 35
 xvcmpeqsp vector single: xvcmpeqsp 37, 34, 35
 xvcmpeqsp. vector single: xvcmpeqsp. 37, 34, 35
 xvsubsp vector single: xvsubsp 37, 34, 35
-xscvdpuxws vector double: xscvdpuxws 37, 35; xxspltw 37, 37, 1
+xscvdpuxws vector double: xscvdpuxws 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
 xvmaddmsp vector single: xvmaddmsp 37, 34, 35
 xsrdpi vector double: xsrdpi 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
 xsrsqrtedp vector double: xsrsqrtedp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
@@ -613,7 +614,7 @@ xvmsubasp vector single: xvmsubasp 37, 34, 35
 xvcmpgesp vector single: xvcmpgesp 37, 34, 35
 xvcmpgesp. vector single: xvcmpgesp. 37, 34, 35
 xvdivsp vector single: xvdivsp 37, 34, 35
-xscvdpsxws vector double: xscvdpsxws 37, 35; xxspltw 37, 37, 1
+xscvdpsxws vector double: xscvdpsxws 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
 xvmsubmsp vector single: xvmsubmsp 37, 34, 35
 xsrdpiz vector double: xsrdpiz 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
 xsredp vector double: xsredp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
@@ -667,14 +668,14 @@ xvrspim vector single: xvrspim 37, 35
 xvmaxsp vector single: xvmaxsp 37, 34, 35
 xvnmaddasp vector single: xvnmaddasp 37, 34, 35
 xvminsp vector single: xvminsp 37, 34, 35
-xvcvdpuxws vector double: xvcvdpuxws 37, 35; vmrgew 5, 5, 5
+xvcvdpuxws vector double: xvcvdpuxws 37, 35
 xvnmaddmsp vector single: xvnmaddmsp 37, 34, 35
 xvrdpi vector double: xvrdpi 37, 35
 xvrsqrtedp vector double: xvrsqrtedp 37, 35
 xvsqrtdp vector double: xvsqrtdp 37, 35
 xvcpsgnsp vector single: xvcpsgnsp 37, 34, 35
 xvnmsubasp vector single: xvnmsubasp 37, 34, 35
-xvcvdpsxws vector double: xvcvdpsxws 37, 35; vmrgew 5, 5, 5
+xvcvdpsxws vector double: xvcvdpsxws 37, 35
 xvnmsubmsp vector single: xvnmsubmsp 37, 34, 35
 xvrdpiz vector double: xvrdpiz 37, 35
 xvredp vector double: xvredp 37, 35
@@ -691,7 +692,7 @@ xvnmsubadp vector double: xvnmsubadp 37, 34, 35
 xvcvsxwdp vector: xvcvsxwdp 37, 35
 xvnmsubmdp vector double: xvnmsubmdp 37, 34, 35
 xvrdpim vector double: xvrdpim 37, 35
-xscvdpsp vector double: xscvdpsp 37, 35; xxspltw 37, 37, 0
+xscvdpsp vector double: xscvdpsp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
 xscvdpuxds vector double: xscvdpuxds 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
 xscvspdp vector single: xscvspdp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
 xscvdpsxds vector double: xscvdpsxds 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
@@ -701,12 +702,12 @@ xsnabsdp vector double: xsnabsdp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40,
 xscvsxddp vector: xscvsxddp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
 xsnegdp vector double: xsnegdp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
 xvcvspuxds vector single: xvcvspuxds 37, 35
-xvcvdpsp vector double: xvcvdpsp 37, 35; vmrgew 5, 5, 5
+xvcvdpsp vector double: xvcvdpsp 37, 35
 xvcvspsxds vector single: xvcvspsxds 37, 35
 xvabssp vector single: xvabssp 37, 35
-xvcvuxdsp vector: xvcvuxdsp 37, 35; vmrgew 5, 5, 5
+xvcvuxdsp vector: xvcvuxdsp 37, 35
 xvnabssp vector single: xvnabssp 37, 35
-xvcvsxdsp vector: xvcvsxdsp 37, 35; vmrgew 5, 5, 5
+xvcvsxdsp vector: xvcvsxdsp 37, 35
 xvnegsp vector single: xvnegsp 37, 35
 xvcvdpuxds vector double: xvcvdpuxds 37, 35
 xvcvspdp vector single: xvcvspdp 37, 35
@@ -717,7 +718,7 @@ xvnabsdp vector double: xvnabsdp 37, 35
 xvcvsxddp vector: xvcvsxddp 37, 35
 xvnegdp vector double: xvnegdp 37, 35
 xsaddsp vector double: xsrsp 34, 34; xsrsp 35, 35; xsaddsp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
-xscvdpspn vector double: xsrsp 35, 35; xscvdpspn 37, 35; xxspltw 37, 37, 0
+xscvdpspn vector double: xsrsp 35, 35; xscvdpspn 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
 xscvspdpn vector single: xscvspdpn 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
 xscvsxdsp vector: xscvsxdsp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
 xscvuxdsp vector: xscvuxdsp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
@@ -863,7 +864,7 @@ xsaddsp/fpr: frsp 1, 1; frsp 2, 2; xsaddsp 1, 1, 2
 xxpermdi/fpr vector: xxlor 1, 34, 34; xxpermdi 1, 1, 35, 2; xxlor 37, 1, 1
 xxsel/ta vector: xxsel 37, 37, 35, 36
 xvadddp/ta vector double: xvadddp 37, 37, 35
-xvcvdpsp/t vector double: xvcvdpsp 37, 37; vmrgew 5, 5, 5
+xvcvdpsp/t vector double: xvcvdpsp 37, 37
 xvcvsxwdp/t vector: xvcvsxwdp 37, 37
 xxpermdi/ta vector: xxpermdi 37, 35, 37, 3
 xxmrghw/ta vector: xxmrghw 37, 37, 35

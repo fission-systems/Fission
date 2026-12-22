@@ -10,7 +10,8 @@ Most of `vsx.sinc` was a user operation per instruction. Each is now p-code, wit
 operations (ADR 0036) where a lane is not a float, from the Power ISA 2.07 B, Book I, chapter 7; the
 ISA 3.0 instructions are not in that manual and were checked against QEMU only. A scalar uses
 doubleword 0 of a register, where the floating-point registers are. Doubleword 1 of a scalar result
-is undefined in ISA 2.07, and is left alone.
+is undefined in ISA 2.07, and is left alone. The word next to a word result is too, but a processor
+puts a copy there and compiled code reads it (`xscvdpspn` then `mffprwz`), so that is what it gets.
 
 These computed something else:
 
@@ -152,6 +153,9 @@ def elements(name, n, lanes, code, reads="AB", target="XT", source=None, out=Non
     every write: the target may be a source. `source` and `out` give another size and places."""
     size_in, places = source or (n, lanes)
     size_out, targets = out or (n, lanes)
+    # ISA 2.07 leaves the other word of a word result's doubleword undefined, where a processor puts
+    # a copy. Compilers read it.
+    copied = size_out == 4 and len(targets) < 4
     lines, writes = [], []
     for i, (p, q) in enumerate(zip(places, targets, strict=True)):
         def rename(text, i=i):
@@ -161,7 +165,11 @@ def elements(name, n, lanes, code, reads="AB", target="XT", source=None, out=Non
         for r in reads:
             lines.append(f"local {r.lower()}_{i}:{size_in} = {at('XT' if r == 'T' else 'X' + r, size_in, p)};")
         lines += [rename(line.strip()) + ";" for line in code.split(";") if line.strip()]
-        writes.append(f"{at(target, size_out, q)} = r_{i};")
+        if copied:
+            lines.append(f"local w_{i}:8 = (zext(r_{i}) << 32) | zext(r_{i});")
+        writes.append(f"{at(target, 8, q // 2)} = w_{i};" if copied else f"{at(target, size_out, q)} = r_{i};")
+    if copied and len(targets) == 2:
+        writes = [f"{target} = {joined(('w_0', 'w_1'), 8)};"]
     if size_out * len(targets) == 16:
         writes = [f"{target} = {joined([f'r_{i}' for i in range(len(targets))], size_out)};"]
     VSX.add(name, "\n".join(lines + writes) + "\n" + also)
@@ -248,7 +256,7 @@ def compares():
 
 def conversions():
     one, two, four = (0,), (0, 1), (0, 1, 2, 3)
-    # To integers. A word result is in word 1 of the register, or in words 0 and 2.
+    # To integers. A word result is in word 1 of the register, or in words 0 and 2; see `elements`.
     wide = {8: "", 4: "local z:8 = float2float(b); "}
     integer = {("s", "ds"): (8, "SignedDoubleword"), ("u", "ds"): (8, "UnsignedDoubleword"),
                ("s", "ws"): (4, "SignedWord"), ("u", "ws"): (4, "UnsignedWord")}
