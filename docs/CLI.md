@@ -899,14 +899,18 @@ fission_cli sandbox ./crackme.elf --stdin-mock X --sym-explore \
 ```
 
 Inputs are named `stdin_<address>` after the buffer byte they were read into,
-in read order; `inputs: null` means the solver found the path unsatisfiable or
-could not decide. `--sym-max-steps` bounds the rounds (default 64); at most 64
+in read order; a program that reads into one buffer twice has two inputs of
+the same name, the first read first. `inputs: null` means the solver found the
+path unsatisfiable or could not decide. `--sym-max-steps` bounds the rounds (default 64); at most 64
 states are listed, and the rest are counted in `omitted`. The report also
 carries `reasons` (outcome/failure counters such as `solver_unknown` or
 `replay_fallback`) and `replay_successes` / `replay_fallbacks` when non-zero.
-Forks whose solver model could not be replayed are parked in the `unverified`
-stash and listed under `unverified` (when present); they are never reported
-as `found`. Run failures are parked in `errored`, not `deadended`.
+Every fork is checked by running the program again from the start of the
+exploration on the input the solver gives for it. A fork whose run does not
+take its path is parked in the `unverified` stash and listed under
+`unverified` (when present); it is never reported as `found`. Run failures
+are parked in `errored`, not `deadended`. Give the program its input with
+`--stdin-mock` or `--stdin-file`: a terminal is asked again on every such run.
 
 Additional symbolic inputs for `--sym-explore`:
 
