@@ -568,8 +568,9 @@ pub fn check<B: PartialEq, T: PartialEq>(
 
 // ---- the view -------------------------------------------------------------
 
-/// The original function, as [`check_view`] reads it.
-struct Original<'a> {
+/// A view next to the original function, as [`check_view`] compares them.
+struct Comparison<'a> {
+    view: &'a View,
     cfg: &'a Cfg,
     tables: &'a HostTables,
     own: &'a EdgeReturns,
@@ -598,10 +599,11 @@ fn read_guard<'a>(stmt: &'a PreHirStmt, cond: &PreHirExpr) -> Option<(u8, &'a Pr
     }
 }
 
-impl Original<'_> {
+impl Comparison<'_> {
     /// The edge `b -> x` is realized by the way out of node `at`: a `return`
     /// with the edge's own value, or the edge itself.
-    fn leaves_by(&self, view: &View, at: usize, b: usize, x: usize) -> bool {
+    fn leaves_by(&self, at: usize, b: usize, x: usize) -> bool {
+        let view = self.view;
         match (self.own.get(&(b, x)), view.cfg.term(at)) {
             (Some(value), Term::Ret) => view.tables.terms[at].as_ref() == Some(value),
             (None, Term::Br(to)) => view.blocks[to] == x,
@@ -611,11 +613,11 @@ impl Original<'_> {
 
     /// One arm of block `b` leaves by a guard at the end of node `at`, and the
     /// other is the node's way out.
-    fn is_guarded(&self, view: &View, at: usize, b: usize, targets: [usize; 2]) -> bool {
+    fn is_guarded(&self, at: usize, b: usize, targets: [usize; 2]) -> bool {
         let Some(HostTerm::Cond(cond, _)) = &self.tables.terms[b] else {
             return false;
         };
-        let Some((last, rest)) = view.tables.bodies[at].split_last() else {
+        let Some((last, rest)) = self.view.tables.bodies[at].split_last() else {
             return false;
         };
         let Some((slot, PreHirStmt::Return(value, _))) = read_guard(last, cond) else {
@@ -626,22 +628,33 @@ impl Original<'_> {
             self.own.get(&(b, left)),
             Some(HostTerm::Ret(want, _)) if want == value
         );
-        states_the_edge && rest == self.tables.bodies[b] && self.leaves_by(view, at, b, other)
+        states_the_edge && rest == self.tables.bodies[b] && self.leaves_by(at, b, other)
+    }
+
+    fn same_body(&self, at: usize, b: usize) -> bool {
+        self.view.tables.bodies[at] == self.tables.bodies[b]
+    }
+
+    fn same_body_and_term(&self, at: usize, b: usize) -> bool {
+        self.same_body(at, b) && self.view.tables.terms[at] == self.tables.terms[b]
+    }
+
+    /// The edge `b -> x` has no value of its own, and node `to` is block `x`.
+    fn enters(&self, b: usize, x: usize, to: usize) -> bool {
+        !self.own.contains_key(&(b, x)) && self.view.blocks[to] == x
     }
 
     /// Node `at` is block `b`: its body, its terminator, and each of its edges
     /// where it was or at the `return` it has of its own.
-    fn is_block(&self, view: &View, at: usize, b: usize) -> bool {
-        let same_body = view.tables.bodies[at] == self.tables.bodies[b];
-        let same_term = view.tables.terms[at] == self.tables.terms[b];
-        match (self.cfg.term(b), view.cfg.term(at)) {
-            (Term::Br(x), _) => same_body && self.leaves_by(view, at, b, x),
+    fn is_block(&self, at: usize, b: usize) -> bool {
+        match (self.cfg.term(b), self.view.cfg.term(at)) {
+            (Term::Br(x), _) => self.same_body(at, b) && self.leaves_by(at, b, x),
             (Term::Cond(t, f), Term::Cond(to_t, to_f)) => {
-                let enters = |x, to: usize| !self.own.contains_key(&(b, x)) && view.blocks[to] == x;
-                same_body && same_term && enters(t, to_t) && enters(f, to_f)
+                let arms = [(t, to_t), (f, to_f)];
+                self.same_body_and_term(at, b) && arms.iter().all(|&(x, to)| self.enters(b, x, to))
             }
-            (Term::Cond(t, f), _) => self.is_guarded(view, at, b, [t, f]),
-            (Term::Ret, is) => same_body && same_term && is == Term::Ret,
+            (Term::Cond(t, f), _) => self.is_guarded(at, b, [t, f]),
+            (Term::Ret, is) => is == Term::Ret && self.same_body_and_term(at, b),
         }
     }
 
@@ -650,6 +663,19 @@ impl Original<'_> {
         b != 0
             && self.cfg.term(b) == Term::Ret
             && super::cfg::bits(self.cfg.pred(b)).all(|p| self.own.contains_key(&(p, b)))
+    }
+
+    /// Block `b` stands at one node that is it, or is rightly missing.
+    fn check_place(&self, b: usize) -> Result<(), CheckError> {
+        let nodes = self.view.blocks.iter().enumerate();
+        let places: Vec<usize> = nodes.filter(|&(_, x)| *x == b).map(|(i, _)| i).collect();
+        match places.as_slice() {
+            &[at] if self.is_block(at, b) => Ok(()),
+            &[at] => err(Clause::Edge, format!("node {at} is not block {b}")),
+            [] if self.may_be_absent(b) => Ok(()),
+            [] => err(Clause::Own, format!("block {b} is missing from the view")),
+            _ => err(Clause::Own, format!("block {b} stands at two nodes")),
+        }
     }
 }
 
@@ -663,28 +689,22 @@ pub fn check_view(
     view: &View,
 ) -> Result<(), CheckError> {
     let n = view.blocks.len();
-    if view.cfg.n() != n || view.tables.bodies.len() != n || view.tables.terms.len() != n {
+    let sizes = [
+        view.cfg.n(),
+        view.tables.bodies.len(),
+        view.tables.terms.len(),
+    ];
+    if sizes != [n; 3] {
         return err(Clause::Prov, "the view's table does not cover every node");
     }
     if view.blocks[0] != 0 {
         return err(Clause::Edge, "the view does not start at block 0");
     }
-    let original = Original { cfg, tables, own };
-    for b in 0..cfg.n() {
-        let mut places = (0..n).filter(|&i| view.blocks[i] == b);
-        let first = places.next();
-        if places.next().is_some() {
-            return err(Clause::Own, format!("block {b} stands at two nodes"));
-        }
-        match first {
-            Some(at) if !original.is_block(view, at, b) => {
-                return err(Clause::Edge, format!("node {at} is not block {b}"));
-            }
-            None if !original.may_be_absent(b) => {
-                return err(Clause::Own, format!("block {b} is missing from the view"));
-            }
-            _ => {}
-        }
-    }
-    Ok(())
+    let compared = Comparison {
+        view,
+        cfg,
+        tables,
+        own,
+    };
+    (0..cfg.n()).try_for_each(|b| compared.check_place(b))
 }

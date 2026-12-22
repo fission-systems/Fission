@@ -567,7 +567,8 @@ fn trace_with_values(
 fn host_with_values(terms: &[T], own: &[(usize, usize)]) -> MockVirtualGotoHost {
     let mut host = host_of(terms);
     for &(pred, join) in own {
-        host.set_return_value(pred, join, edge_value(pred, join));
+        host.return_values
+            .insert((pred, join), edge_value(pred, join));
     }
     host
 }
@@ -615,13 +616,13 @@ fn an_edge_without_a_value_still_enters_the_join() {
 fn edges_that_carry_the_joins_own_value_share_its_return() {
     let mut host = host_of(&[T::Cond(1, 2), T::Br(3), T::Br(3), T::Ret]);
     let shared = PreHirExpr::Var("x".into());
-    host.replace_stmts(3, vec![]);
+    host.stmts[3] = vec![];
     host.replace_terminator(
         3,
         LoweredTerminator::Return(Some(shared.clone()), StmtOrigin::NONE),
     );
-    host.set_return_value(1, 3, shared.clone());
-    host.set_return_value(2, 3, shared);
+    host.return_values.insert((1, 3), shared.clone());
+    host.return_values.insert((2, 3), shared);
     let body = structure_by_fcs(&mut host, &config()).unwrap().unwrap();
     assert_eq!(format!("{body:?}").matches("Return(").count(), 1);
 }
@@ -643,9 +644,9 @@ fn a_value_that_cannot_replace_the_join_is_declined() {
         rhs: call(),
     };
     let mut join_acts = host_with_values(&terms, &[(1, 3)]);
-    join_acts.replace_stmts(3, vec![effect]);
+    join_acts.stmts[3] = vec![effect];
     let mut value_acts = host_of(&terms);
-    value_acts.set_return_value(1, 3, call());
+    value_acts.return_values.insert((1, 3), call());
     for mut host in [join_acts, value_acts] {
         let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
         assert!(

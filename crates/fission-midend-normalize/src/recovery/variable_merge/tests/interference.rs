@@ -298,13 +298,17 @@ fn random_body(rng: &mut u64, depth: usize, in_loop: bool) -> Vec<PreHirStmt> {
             _ => see(b),
         });
     }
-    match next(rng) % 8 {
-        0 => out.push(give(NAMES[next(rng) % 5])),
-        1 if in_loop => out.push(PreHirStmt::Break),
-        2 if in_loop => out.push(PreHirStmt::Continue),
-        _ => {}
-    }
+    out.extend(random_exit(rng, in_loop));
     out
+}
+
+fn random_exit(rng: &mut u64, in_loop: bool) -> Option<PreHirStmt> {
+    match next(rng) % 8 {
+        0 => Some(give(NAMES[next(rng) % 5])),
+        1 if in_loop => Some(PreHirStmt::Break),
+        2 if in_loop => Some(PreHirStmt::Continue),
+        _ => None,
+    }
 }
 
 /// Random structured bodies whose names all start with values of their own.

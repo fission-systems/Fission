@@ -55,25 +55,17 @@ pub(crate) struct MockVirtualGotoHost {
     active_loops: FxHashSet<usize>,
     extra_absorbed: Vec<usize>,
     block_addrs: Vec<u64>,
-    stmts: Vec<Vec<PreHirStmt>>,
+    pub(crate) stmts: Vec<Vec<PreHirStmt>>,
     terminators: Vec<LoweredTerminator>,
     cache_terminators: bool,
     next_temp: usize,
-    return_values: std::collections::HashMap<(usize, usize), PreHirExpr>,
+    /// The value the edge `(pred, join)` carries into the `return` at `join`.
+    pub(crate) return_values: std::collections::HashMap<(usize, usize), PreHirExpr>,
 }
 
 impl MockVirtualGotoHost {
     pub(crate) fn replace_terminator(&mut self, block: usize, terminator: LoweredTerminator) {
         self.terminators[block] = terminator;
-    }
-
-    pub(crate) fn replace_stmts(&mut self, block: usize, stmts: Vec<PreHirStmt>) {
-        self.stmts[block] = stmts;
-    }
-
-    /// The value the edge `pred -> join` carries into the `return` at `join`.
-    pub(crate) fn set_return_value(&mut self, pred: usize, join: usize, value: PreHirExpr) {
-        self.return_values.insert((pred, join), value);
     }
 
     pub(crate) fn new(

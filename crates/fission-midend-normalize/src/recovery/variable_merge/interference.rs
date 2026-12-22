@@ -142,6 +142,15 @@ struct Exits {
     continues: State,
 }
 
+/// A loop: `before` is tested on the way in and `after` at the end of the body.
+/// One with neither ends by `break`.
+struct Loop<'a> {
+    before: Option<&'a PreHirExpr>,
+    after: Option<&'a PreHirExpr>,
+    body: &'a [PreHirStmt],
+    update: Option<&'a PreHirStmt>,
+}
+
 struct Interference<'a> {
     /// Group and position within it, by name.
     place: HashMap<&'a str, (usize, usize)>,
@@ -227,10 +236,22 @@ impl<'a> Interference<'a> {
                 return out;
             }
             PreHirStmt::While { cond, body, .. } => {
-                return self.repeat(state, Some(cond), None, body, None);
+                let parts = Loop {
+                    before: Some(cond),
+                    after: None,
+                    body,
+                    update: None,
+                };
+                return self.repeat(state, parts);
             }
             PreHirStmt::DoWhile { body, cond, .. } => {
-                return self.repeat(state, None, Some(cond), body, None);
+                let parts = Loop {
+                    before: None,
+                    after: Some(cond),
+                    body,
+                    update: None,
+                };
+                return self.repeat(state, parts);
             }
             PreHirStmt::For {
                 init,
@@ -242,7 +263,13 @@ impl<'a> Interference<'a> {
                 if let Some(init) = init {
                     state = self.stmt(init, state);
                 }
-                return self.repeat(state, cond.as_ref(), None, body, update.as_deref());
+                let parts = Loop {
+                    before: cond.as_ref(),
+                    after: None,
+                    body,
+                    update: update.as_deref(),
+                };
+                return self.repeat(state, parts);
             }
             PreHirStmt::Switch {
                 expr,
@@ -264,32 +291,29 @@ impl<'a> Interference<'a> {
                 join(self.labels.entry(label).or_default(), &state);
                 return None;
             }
-            PreHirStmt::Break => {
-                if let Some(exits) = self.exits.last_mut() {
-                    join(&mut exits.breaks, &state);
-                }
-                return None;
-            }
-            PreHirStmt::Continue => {
-                if let Some(exits) = self.exits.last_mut() {
-                    join(&mut exits.continues, &state);
-                }
-                return None;
-            }
+            PreHirStmt::Break => return self.exit(|exits| &mut exits.breaks, &state),
+            PreHirStmt::Continue => return self.exit(|exits| &mut exits.continues, &state),
         }
         state
     }
 
-    /// A loop, until going round adds nothing. `before` is tested on the way in
-    /// and `after` at the end of the body; a loop with neither ends by `break`.
-    fn repeat(
-        &mut self,
-        entry: State,
-        before: Option<&'a PreHirExpr>,
-        after: Option<&'a PreHirExpr>,
-        body: &'a [PreHirStmt],
-        update: Option<&'a PreHirStmt>,
-    ) -> State {
+    /// `state` leaves by `way` out of the innermost loop or switch; nothing
+    /// goes on from here.
+    fn exit(&mut self, way: fn(&mut Exits) -> &mut State, state: &State) -> State {
+        if let Some(exits) = self.exits.last_mut() {
+            join(way(exits), state);
+        }
+        None
+    }
+
+    /// Goes round until that adds nothing.
+    fn repeat(&mut self, entry: State, parts: Loop<'a>) -> State {
+        let Loop {
+            before,
+            after,
+            body,
+            update,
+        } = parts;
         let mut head = entry;
         loop {
             if let Some(cond) = before {
