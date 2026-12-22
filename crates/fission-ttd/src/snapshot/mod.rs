@@ -58,6 +58,10 @@ pub struct ExecutionSnapshot {
     pub shadow_deltas: Vec<ShadowDelta>,
     /// Thread ID that was executing
     pub thread_id: u32,
+    /// Whether the machine was changed at this step after it was reached: by
+    /// hand, or by an exit that retires no instruction. A run that only
+    /// arrives at the step does not have the change.
+    pub changed: bool,
 }
 
 impl ExecutionSnapshot {
@@ -70,6 +74,7 @@ impl ExecutionSnapshot {
             memory_deltas: Vec::new(),
             shadow_deltas: Vec::new(),
             thread_id,
+            changed: false,
         }
     }
 
