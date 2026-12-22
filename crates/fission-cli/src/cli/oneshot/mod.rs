@@ -33,7 +33,6 @@ mod patch;
 mod pcode_diagnostics;
 mod pcode_stages;
 mod pcode_topology;
-mod quotient;
 mod raw_pcode;
 mod rust_decomp;
 #[cfg(feature = "script")]
@@ -260,7 +259,6 @@ fn dispatch(parsed: ParsedInvocation) -> Result<()> {
         ParsedInvocation::Mcp => crate::cli::mcp::run_mcp(),
         ParsedInvocation::Languages(args) => languages::run(&args),
         ParsedInvocation::Call(args) => call::run(&args),
-        ParsedInvocation::Quotient(args) => quotient::run(&args),
         ParsedInvocation::Evidence(args) => evidence::run(&args),
         ParsedInvocation::Fid(args) => fid::run(&args),
         ParsedInvocation::Fuzz(args) => fuzz::run(&args),

@@ -29,7 +29,6 @@ fn analyses_a_program(invocation: &ParsedInvocation) -> bool {
         | ParsedInvocation::Sandbox(_)
         | ParsedInvocation::Verify(_)
         | ParsedInvocation::Call(_)
-        | ParsedInvocation::Quotient(_)
         | ParsedInvocation::Evidence(_)
         | ParsedInvocation::Fid(_)
         | ParsedInvocation::Fuzz(_) => true,

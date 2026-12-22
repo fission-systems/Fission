@@ -9,7 +9,6 @@ They are written in Rust (standard library only).
 | `cargo xtask arch matrix --report probe.jsonl` | Aggregate an existing support_matrix_probe.py report by architecture, format and bit width. Without a report, return incomplete. |
 | `cargo xtask workspace status` | Current checkout status and registered Git worktrees, without paths or scanning other checkouts. |
 | `cargo xtask cache stats --limit 1000` | Bounded logical file size inventory under this checkout's target directory. |
-| `cargo xtask corpus check` | WBCQ manifest and declared C source identity against HEAD, including SHA-256. |
 | `cargo xtask qualify --commit HEAD --stage pre-tag --evidence FILE` | Inspect a caller-supplied release gate checklist for a specific commit. |
 | `cargo xtask dashboard summary REPORT...` | Aggregate local version-1 evidence envelopes by kind and reported status. |
 | `cargo xtask repro plan --record DIR` | Inspect a previously recorded manifest/result and log availability, without replaying its arguments. |
@@ -55,18 +54,16 @@ means only that the caller supplied a complete passing checklist.
 
 - Exit 0: inspection completed; inspect status and limitations. Partial
   observations and review-only reproduction plans are not qualification.
-- Exit 1: supplied evidence reports a failed/pending/skipped release check or
-  changed corpus bytes.
+- Exit 1: supplied evidence reports a failed/pending/skipped release check.
 - Exit 2: invalid command-line syntax.
 - Exit 3: absent, invalid or incomplete evidence.
 
 Architecture rows report observations only, not semantic correctness or a
 complete ISA support tier. Lifter, emulator, symbolic execution and equivalence
 are explicitly unmeasured by the existing support probe. A missing/failed
-architecture identification is not attributed to a guessed ISA. The corpus
-command covers only the WBCQ declared source inventory; it is not a semantic
-test, binary replay or FreshBench corpus check. Cache byte counts are logical
-sizes, not unique disk allocation, remote cache hits or reclaimable space.
+architecture identification is not attributed to a guessed ISA. Cache byte
+counts are logical sizes, not unique disk allocation, remote cache hits or
+reclaimable space.
 
 Dashboard totals preserve the producer's reported status, never infer a
 combined pass verdict, and reject duplicate byte-identical reports. Reproduction
