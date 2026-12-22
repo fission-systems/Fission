@@ -71,33 +71,40 @@ def package_flags(packages: set[str]) -> dict[str, bool]:
     return {g.flag: g.package in packages for g in GATES if g.package}
 
 
+def gate_record(gate: Gate, facts: dict[str, bool], impact: dict[str, bool]) -> dict:
+    reasons = matching_clauses(gate, facts)
+    owner = gate.package if impact.get(gate.flag, False) else None
+    return {
+        "flag": gate.flag,
+        "selected": bool(reasons or owner),
+        "path_reasons": reasons,
+        "package_reason": owner,
+        "required_jobs": list(gate.jobs),
+        "parent_flag": gate.parent,
+    }
+
+
+def require_parents(selected: list[dict]) -> None:
+    flags = {record["flag"] for record in selected}
+    for record in selected:
+        parent = record["parent_flag"]
+        if parent and parent not in flags:
+            raise ValueError(f"selected subcheck without parent: {record['flag']}")
+
+
 def resolve(facts: dict[str, bool], packages: set[str]) -> dict:
     """Explain the final path/impact union without making a reuse decision."""
     paths = path_flags(facts)
     if packages and not paths["run_tests"]:
         raise ValueError("package impact supplied when test selection is disabled")
     impact = package_flags(packages)
-    records = []
-    for gate in GATES:
-        reasons = matching_clauses(gate, facts)
-        owner = gate.package if impact.get(gate.flag, False) else None
-        records.append({
-            "flag": gate.flag,
-            "selected": bool(reasons or owner),
-            "path_reasons": reasons,
-            "package_reason": owner,
-            "required_jobs": list(gate.jobs),
-            "parent_flag": gate.parent,
-        })
-    by_flag = {record["flag"]: record for record in records}
-    for record in records:
-        parent = record["parent_flag"]
-        if record["selected"] and parent and not by_flag[parent]["selected"]:
-            raise ValueError(f"selected subcheck without parent: {record['flag']}")
+    records = [gate_record(gate, facts, impact) for gate in GATES]
+    selected = [record for record in records if record["selected"]]
+    require_parents(selected)
     return {
         "schema_version": 1,
         "kind": "selection_only",
         "affected_packages": sorted(packages),
         "gates": records,
-        "required_jobs": sorted({job for r in records if r["selected"] for job in r["required_jobs"]}),
+        "required_jobs": sorted({job for r in selected for job in r["required_jobs"]}),
     }
