@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from change_plan import PREFLIGHT_MIRRORS, PREMERGE, TEST_LANE, is_test_source
+from change_plan import PREMERGE, TEST_LANE, is_test_source, is_xtask_input
 from gate_registry import package_flags
 
 
@@ -61,12 +61,13 @@ def affected_packages(
     tested: set[str] = set()
     test_lane = False
     full_workspace = False
-    # `cargo xtask preflight` replays these files' CI steps, and its tests
+    # `cargo xtask formal` loads the Python under formal/, and
+    # `cargo xtask preflight` replays the other files' CI steps, and its tests
     # fail when a step drifts from what it runs (#1541 added an env var to the
     # nextest step; only the merge queue noticed). Added to, not instead of,
     # whatever else the change selects.
-    preflight = "xtask" in packages and any(
-        path.strip().removeprefix("./").startswith(PREFLIGHT_MIRRORS) for path in changed_paths
+    xtask = "xtask" in packages and any(
+        is_xtask_input(path.strip().removeprefix("./")) for path in changed_paths
     )
 
     for raw_path in changed_paths:
@@ -104,7 +105,7 @@ def affected_packages(
             # Unknown checked-in resources or a deleted/new crate need the broad
             # workspace lane until an owner mapping is added here.
             full_workspace = True
-        elif path.startswith((".github/", "docs/", "wiki/", "scripts/", "benchmark/", "vendor/")) or path.endswith(".md"):
+        elif path.startswith((".github/", "docs/", "wiki/", "scripts/", "benchmark/", "vendor/", "formal/")) or path.endswith(".md"):
             continue
         else:
             # Unknown paths are rust-adjacent in the lane classifier. Preserve
@@ -122,15 +123,15 @@ def affected_packages(
                 selected.add(dependent)
                 pending.append(dependent)
         selected |= tested
-    elif preflight and not test_lane:
-        # CI scripts no Rust lane runs: only xtask's tests read them.
+    elif xtask and not test_lane:
+        # CI scripts no Rust lane runs, or Lean proofs: only xtask's tests read them.
         selected = set()
     else:
         # A Rust lane without a crate or resource owner retains the previous
         # core package floor. Unknown paths are handled by full_workspace.
         selected = CORE_FALLBACK & set(packages)
 
-    if preflight:
+    if xtask:
         selected.add("xtask")
     return selected
 

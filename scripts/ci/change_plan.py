@@ -147,6 +147,14 @@ def is_test_source(path: str) -> bool:
     return bool(TEST_SOURCE.fullmatch(path)) and "/fixtures/" not in path
 
 
+def is_xtask_input(path: str) -> bool:
+    """Read by xtask's tests: what preflight mirrors, and the Lean proofs'
+    tools, which `cargo xtask formal` loads. No other crate's tests read
+    `formal/`, except fission-dir's ignored ones that formal.yml runs.
+    """
+    return path.startswith(PREFLIGHT_MIRRORS + ("formal/",)) and not path.endswith(".md")
+
+
 def git(*args: str) -> bytes:
     return subprocess.check_output(["git", *args])
 
@@ -227,7 +235,7 @@ def classify_facts(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
             security = True
         elif path.startswith((".github/workflows/", ".github/actions/", ".github/scripts/", ".github/actionlint.", "scripts/ci/")):
             workflows = True
-        elif path.startswith("scripts/"):
+        elif path.startswith("scripts/") or path.startswith("formal/") and not path.endswith(".md"):
             scripts = True
         elif path.startswith(("crates/", "utils/", ".cargo/")) or path in SHARED:
             rust = True
@@ -254,7 +262,7 @@ def classify_facts(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
         "sleigh_series_match": any(path.startswith(SLEIGH_SERIES) for path in paths),
         "rust": rust,
         "built_rust": built_rust,
-        "test_lane_match": any(path.startswith(TEST_LANE + PREFLIGHT_MIRRORS) for path in paths),
+        "test_lane_match": any(path.startswith(TEST_LANE) or is_xtask_input(path) for path in paths),
         "cli_smoke_match": any(path.startswith(CLI_SMOKE) for path in paths),
         "wasm_match": any(path.startswith(WASM) for path in paths),
         "security": security,

@@ -62,6 +62,22 @@ class AffectedPackagesTests(unittest.TestCase):
         self.assertEqual(select("scripts/ci/verify_gate.py"), CORE_FALLBACK | {"xtask"})
         self.assertEqual(select(".github/workflows/reusable-base-head.yml"), CORE_FALLBACK)
 
+    def test_lean_proofs_select_xtask_and_whatever_else_changed(self):
+        self.assertEqual(select("formal/FissionFormal/PCode.lean", "formal/README.md"), {"xtask"})
+        self.assertEqual(select("formal/lakefile.toml", "crates/leaf/src/lib.rs"), {"leaf", "mid", "top", "xtask"})
+        self.assertEqual(select("formal/lakefile.toml", ".github/workflows/ci.yml"), CORE_FALLBACK | {"xtask"})
+        # Positive control: a directory nobody has mapped is still fail-safe.
+        self.assertEqual(select("unmapped/x.lean"), {p["name"] for p in METADATA["packages"]})
+
+    def test_only_the_lean_tests_read_the_proofs(self):
+        # What the rule above rests on: those tests are `#[ignore]`d ("needs
+        # Lean") and formal.yml runs them. A new reader must be selected too.
+        repo = Path(__file__).resolve().parents[2]
+        reach = re.compile(r'"(?:[^"\n]*/)?formal(?:/[^"\n]*)?"\s*\)')
+        found = {f.relative_to(repo).as_posix() for f in repo.glob("crates/**/*.rs")
+                 if any("../formal" in m[0] or m[0].startswith('"formal/') for m in reach.finditer(f.read_text(errors="replace")))}
+        self.assertEqual(found, {"crates/fission-dir/src/formal/tests.rs"})
+
     def test_test_sources_select_only_their_own_crate(self):
         for path in ("crates/leaf/tests/integration/main.rs", "crates/leaf/benches/throughput.rs"):
             self.assertEqual(select(path), {"leaf"}, path)
