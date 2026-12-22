@@ -5253,7 +5253,7 @@ fn dag_bin_op(expr: &SymExpr, a: DagNodeId, b: DagNodeId) -> DagOp {
 mod tests {
     use super::*;
     use crate::ast::SymExpr;
-    use crate::cnf::CnfBuilder;
+    use crate::cnf::{CnfBuilder, Lit};
     use crate::sat::SatSolver;
     use crate::solver::{SatResult, Solver};
 
@@ -5609,63 +5609,71 @@ mod tests {
         }
     }
 
-    #[test]
-    fn phase_strash_reuses_complemented_xor_and_mux_after_cnf() {
+    fn with_sign(lit: AigLit, inverted: bool) -> AigLit {
+        if inverted {
+            lit.not()
+        } else {
+            lit
+        }
+    }
+
+    /// `x ^ y` and `x ? y : z` over fresh variables, already encoded to CNF.
+    fn encoded_xor_and_mux() -> (AigManager, CnfBuilder, [AigLit; 3], [AigLit; 2]) {
         let mut aig = AigManager::new();
-        let x = aig.add_var(1, 1)[0];
-        let y = aig.add_var(2, 1)[0];
-        let z = aig.add_var(3, 1)[0];
-        let xor = aig.add_xor(x, y);
-        let mux = aig.add_ite(x, y, z);
+        let [x, y, z] = [1, 2, 3].map(|id| aig.add_var(id, 1)[0]);
+        let outputs = [aig.add_xor(x, y), aig.add_ite(x, y, z)];
         let mut cnf = CnfBuilder::new();
         aig.to_cnf(&mut cnf);
+        (aig, cnf, [x, y, z], outputs)
+    }
+
+    #[test]
+    fn phase_strash_reuses_complemented_xor_and_mux_after_cnf() {
+        let (mut aig, mut cnf, [x, y, z], [xor, mux]) = encoded_xor_and_mux();
         let old_nodes = aig.nodes.clone();
         let old_clauses = cnf.clauses.len();
-        for a in [x, x.not()] {
-            for b in [y, y.not()] {
-                let expected = if a.is_inverted() ^ b.is_inverted() {
-                    xor.not()
-                } else {
-                    xor
-                };
-                assert_eq!(aig.add_xor(a, b), expected);
-                assert_eq!(aig.add_xor(b, a), expected);
-            }
+        for (a_inverted, b_inverted) in [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let (a, b) = (with_sign(x, a_inverted), with_sign(y, b_inverted));
+            let expected = with_sign(xor, a_inverted ^ b_inverted);
+            assert_eq!(aig.add_xor(a, b), expected);
+            assert_eq!(aig.add_xor(b, a), expected);
         }
-        for condition in [x, x.not()] {
-            let (t, e) = if condition.is_inverted() {
-                (z, y)
-            } else {
-                (y, z)
-            };
+        for (condition, t, e) in [(x, y, z), (x.not(), z, y)] {
             assert_eq!(aig.add_ite(condition, t, e), mux);
             assert_eq!(aig.add_ite(condition, t.not(), e.not()), mux.not());
         }
         assert_eq!(aig.nodes, old_nodes);
         aig.to_cnf(&mut cnf);
         assert_eq!(cnf.clauses.len(), old_clauses);
+    }
 
-        let inputs = [x, y, z].map(|lit| cnf.get_cnf_lit(lit));
-        let outputs = [xor, mux].map(|lit| cnf.get_cnf_lit(lit));
+    #[test]
+    fn phase_strash_cnf_matches_the_xor_and_mux_truth_tables() {
+        let (_, mut cnf, inputs, outputs) = encoded_xor_and_mux();
+        let inputs = inputs.map(|lit| cnf.get_cnf_lit(lit));
+        let [xor, mux] = outputs.map(|lit| cnf.get_cnf_lit(lit));
         let mut sat = SatSolver::new();
         for clause in cnf.clauses.drain(..) {
             assert!(sat.add_clause(clause.0));
         }
         for assignment in 0u8..8 {
-            let [a, b, c] = [0, 1, 2].map(|bit| assignment & (1 << bit) != 0);
-            let assumptions = [a, b, c]
-                .into_iter()
-                .zip(inputs)
-                .map(|(value, lit)| if value { lit } else { lit.not() })
-                .collect::<Vec<_>>();
-            for (expected, output) in [a ^ b, if a { b } else { c }].into_iter().zip(outputs) {
-                let correct = if expected { output } else { output.not() };
-                let mut probe = assumptions.clone();
+            let values = [0, 1, 2].map(|bit| assignment & (1 << bit) != 0);
+            let [a, b, c] = values;
+            let mut fixes = |output: Lit, value: bool| {
+                let correct = if value { output } else { output.not() };
+                let mut probe: Vec<_> = inputs
+                    .into_iter()
+                    .zip(values)
+                    .map(|(lit, value)| if value { lit } else { lit.not() })
+                    .collect();
                 probe.push(correct);
-                assert!(sat.solve_with_assumptions(None, &probe));
-                *probe.last_mut().unwrap() = correct.not();
-                assert!(!sat.solve_with_assumptions(None, &probe));
-            }
+                let possible = sat.solve_with_assumptions(None, &probe);
+                probe[inputs.len()] = correct.not();
+                possible && !sat.solve_with_assumptions(None, &probe)
+            };
+            assert!(fixes(xor, a ^ b), "xor {values:?}");
+            assert!(fixes(mux, if a { b } else { c }), "mux {values:?}");
         }
     }
 
@@ -5689,27 +5697,25 @@ mod tests {
 
     #[test]
     fn phase_strash_constant_mux_arms_need_at_most_one_gate() {
-        for data_inverted in [false, true] {
-            for select_inverted in [false, true] {
-                for constant in [AigLit::FALSE, AigLit::TRUE] {
-                    for constant_then in [false, true] {
-                        let mut aig = AigManager::new();
-                        let c = AigLit::new(aig.add_var(1, 1)[0].index(), select_inverted);
-                        let d = AigLit::new(aig.add_var(2, 1)[0].index(), data_inverted);
-                        let (t, e) = if constant_then {
-                            (constant, d)
-                        } else {
-                            (d, constant)
-                        };
-                        let before = aig.node_count();
-                        let out = aig.add_ite(c, t, e);
-                        assert_eq!(aig.node_count(), before + 1);
-                        assert_eq!(aig.add_ite(c, t.not(), e.not()), out.not());
-                        assert_eq!(aig.add_ite(c.not(), e, t), out);
-                        assert_eq!(aig.node_count(), before + 1);
-                    }
-                }
-            }
+        // Each bit of `case` picks one of the four independent choices.
+        for case in 0u8..16 {
+            let [data_inverted, select_inverted, constant_true, constant_then] =
+                [0, 1, 2, 3].map(|bit| case & (1 << bit) != 0);
+            let mut aig = AigManager::new();
+            let c = with_sign(aig.add_var(1, 1)[0], select_inverted);
+            let d = with_sign(aig.add_var(2, 1)[0], data_inverted);
+            let constant = with_sign(AigLit::FALSE, constant_true);
+            let (t, e) = if constant_then {
+                (constant, d)
+            } else {
+                (d, constant)
+            };
+            let before = aig.node_count();
+            let out = aig.add_ite(c, t, e);
+            assert_eq!(aig.node_count(), before + 1);
+            assert_eq!(aig.add_ite(c, t.not(), e.not()), out.not());
+            assert_eq!(aig.add_ite(c.not(), e, t), out);
+            assert_eq!(aig.node_count(), before + 1);
         }
     }
 
