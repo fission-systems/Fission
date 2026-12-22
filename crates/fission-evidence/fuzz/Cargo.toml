@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "fission-evidence-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+fission-evidence = { path = ".." }
+
+[[bin]]
+name = "fuzz_runtime_trace"
+path = "fuzz_targets/fuzz_runtime_trace.rs"
+test = false
+doc = false
+bench = false

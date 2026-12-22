@@ -118,7 +118,7 @@ common fragment with canonical clauses and a final empty addition.
 They provide no claim about arbitrary hints, general RAT, certificate
 parsing, unrestricted SymExpr lowering or implementation refinement.
 
-## FVI-16 P-code execution
+## P-code execution (FVI-16, FVI-17)
 
 ```bash
 python3 formal/conformance/pcode_run.py --output target/pcode-504 --seed 504
@@ -135,16 +135,23 @@ Four evaluators, two of them in Rust, answer each program:
   answer with integers and byte dictionaries.
 - [The Rust test](../../crates/fission-emulator/tests/integration/formal_pcode.rs)
   runs `Emulator::interpret_translation_block`, the path guest code takes,
-  and `Evaluator::step` one op at a time. It fails unless both give the same
+  with and without threaded runs. It also runs `Evaluator::step` one op at a
+  time and resolves distances itself. It fails unless all three give the same
   answer, and unless a refused op leaves the whole machine state as it was.
-- [Lean](PCodeObserve.lean) runs `observe` on the FVI-15 model.
+- [Lean](PCodeObserve.lean) runs `runInsns`, the reference meaning of a
+  block. `flat_block` proves it equal to the interpreter's flat list, and
+  `straight_line` to the `observe` of FVI-16 when there is no branch.
 
-An answer is the number of completed ops, `ok` or the first refused address
-with its access, and every byte of the observed windows. The runner accepts
-one well-formed answer per program in order. It requires a passing program
-for each claim and for each operation, width and byte order. It also requires
-the programs to detect seven errors planted in the oracle, such as ignored
-byte order, an unchecked last byte or a store that is partly written.
+A program is a list of guest instructions, each with any number of ops. An
+answer is the number of completed ops, the number of instructions that ended,
+how the block ended, and every byte of the observed windows. A block ends
+with `ok`, with the guest address it left for, or with the first refused
+address and its access. The runner accepts one well-formed answer per program
+in order. It requires a passing program for each claim and for each
+operation, width and byte order. It also requires the programs to detect
+thirteen errors planted in the oracle. Examples are an unchecked last byte, a
+distance counted from the next op, a small address taken for a distance and a
+condition that tests its low byte only.
 
 | Family | Programs per seed | Scope |
 | --- | ---: | --- |
@@ -153,10 +160,17 @@ byte order, an unchecked last byte or a store that is partly written.
 | page | 4,400 | Every split of an access over two pages, under all 25 pairs of permissions or missing pages |
 | edge | 64 | The last bytes of each space |
 | random | 1,024 | Two to eight ops over shared windows |
+| place | 430 | Every branch from one op to another in instructions of one to five ops, taken 0, 1 or 3 times |
+| cond | 448 | One nonzero byte at each place of the operand, at widths 1–8 |
+| exit | 984 | Direct exits to 14 addresses, among them 0–6 and values just above 2^32, and indirect ones at widths 1–8 |
+| loop | 480 | Counted loops over random ops, entered in the middle of straight code |
+| empty | 22 | Instructions without ops, also right after a branch |
+| flow | 2,048 | Random instructions with random branches |
 
-The F3 claims cover widths of 1–8 bytes, register, temporary and constant
-operands, constant RAM addresses, and page permissions that are enforced and
-fixed for the run. A register or temporary operand lies on one side of the
+The F3 claims cover blocks that end, widths of 1–8 bytes, register, temporary
+and constant operands, constant RAM addresses, and page permissions that are
+enforced and fixed for the run. A branch stays in its instruction or leaves
+the block. A register or temporary operand lies on one side of the
 emulator's flat stores (32 KiB and 2 MiB). Everything else is unclaimed. In
 particular these known differences are excluded, and a
 [Rust test](../../crates/fission-emulator/tests/integration/formal_pcode.rs)
@@ -167,6 +181,11 @@ pins the emulator's side of them:
 | Width 0, or above 8 | Stops with `invalidWidth` | Executes |
 | Access past 2^64 | Stops with `overflow` | Wraps to address 0, or reports an unmapped page when permissions are enforced |
 | Operand across the end of a flat store | One byte space | Kept apart from the flat store, so a narrower read does not see it |
+| Distance out of the instruction | Stops with `unsupported` at that op | Refuses the whole block before it runs |
+| Block that never ends | No result, for any fuel | Stops at the operation budget or the instruction limit |
+
+The emulator's count of guest instructions is not compared. It counts an
+instruction again each time a branch goes back to its first op.
 
 `report.json` lists `levels` only after a pass on a tree without uncommitted
 changes, because a level belongs to one revision.
