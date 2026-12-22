@@ -110,6 +110,13 @@ mod tests {
         stmts.extend(body);
         stmts.push(HirStmt::Return(Some(var(slot)), Default::default()));
         let mut func = HirFunction {
+            params: vec![NirBinding {
+                name: "list".into(),
+                ty: NirType::Ptr(Box::new(INT)),
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::ParamIndex(0)),
+                initializer: None,
+            }],
             locals: slots.into_iter().map(local).collect(),
             return_type: INT,
             body: stmts,
@@ -137,13 +144,21 @@ mod tests {
     }
 
     #[test]
-    fn a_local_whose_address_is_in_memory_is_not_moved_across_any_call() {
+    fn the_address_need_not_be_an_argument_of_the_call() {
+        // p = &local_20; *slot = p; step();
         let body = vec![
-            assign("local_28", HirExpr::AddressOfLocal("local_10".into())),
-            call("give", vec![HirExpr::AddressOfLocal("local_28".into())]),
+            assign("p", HirExpr::AddressOfLocal("local_20".into())),
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Deref {
+                    ptr: Box::new(var("list")),
+                    ty: INT,
+                },
+                rhs: var("p"),
+            },
             call("step", vec![]),
         ];
-        assert_eq!(returned("local_10", body), var("local_10"));
+        assert_eq!(returned("local_18", body), var("local_18"));
     }
 
     #[test]
