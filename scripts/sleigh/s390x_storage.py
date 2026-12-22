@@ -67,47 +67,67 @@ COMPARE_LOOP = f"""local i:8 = 0; <next> local x:1 = *:1 (to + i); local y:1 = *
     if ((x == y) && (i < len)) goto <next>; {UNSIGNED}"""
 
 
-def storage_constructors():
+class Storage:
     """MVC, CLC, NC, OC and XC. Operands with the same base register overlap by a distance known here, and are then
     processed byte by byte, as the manual has it; with different ones an overlap within a piece is not modelled."""
-    lines = []
 
-    def add(name, opcode, code, n=None, same=False, always=""):
+    def __init__(self):
+        self.lines = []
+
+    def add(self, name, opcode, code, n=None, same=False, always=""):
         length = f"c_i8={n - 1}" if n else "c_i8"
         shown = "" if n in (1, 2, 4, 8) else ",len"
         pattern = f"c_op8={opcode:#x} & {length} & BDA6 & BDB6" + (" & c_i8" if n and shown else "") + (f" & {SAME_BASE}" if same else "")
-        lines.append(f":{name} BDA6,BDB6{shown} is {pattern} {'[ len = c_i8 + 1; ] ' if shown else ''}"
-                     f"{{ local to:8 = BDA6; local from:8 = BDB6; {flat(code)} {always}}}")
+        self.lines.append(f":{name} BDA6,BDB6{shown} is {pattern} {'[ len = c_i8 + 1; ] ' if shown else ''}"
+                          f"{{ local to:8 = BDA6; local from:8 = BDB6; {flat(code)} {always}}}")
 
-    def either(n, straight, loop):
-        return f"if ((GAP - 1) < {n - 1}:8) goto <bytes>; {straight} goto <done>; <bytes> {loop} <done>"
+    def moves(self):
+        for n in STRAIGHT:
+            self.add("mvc", 0xD2, moved(n), n)
+            if n > 1:
+                self.add("mvc", 0xD2, either(n, moved(n), move_loop(f"{n}:8")), n, same=True)
+        self.add("mvc", 0xD2, move_loop("len"))
 
-    def overlapping(name, op, opcode, n):
-        if n == 1 or name == "xc":
-            return
-        straight = combined(op, n) + " all = any != 0;"
-        loop = combine_loop(op, f"{n}:8").replace("any", "one") + " all = one != 0;"
-        add(name, opcode, f"local all:1; {either(n, straight, loop)}", n, same=True, always=condition("!all", "all"))
+    def compares(self):
+        for n in range(1, 17):
+            self.add("clc", 0xD5, compared(n), n)
+        self.add("clc", 0xD5, COMPARE_LOOP)
 
-    for n in STRAIGHT:
-        add("mvc", 0xD2, moved(n), n)
-        if n > 1:
-            add("mvc", 0xD2, either(n, moved(n), move_loop(f"{n}:8")), n, same=True)
-    add("mvc", 0xD2, move_loop("len"))
-    for n in range(1, 17):
-        add("clc", 0xD5, compared(n), n)
-    add("clc", 0xD5, COMPARE_LOOP)
-    for name, (op, opcode) in OPERATIONS.items():
+    def combines(self, name, op, opcode):
         code = condition("any == 0", "any != 0")
         for n in STRAIGHT:
-            add(name, opcode, combined(op, n), n, always=code)
-            overlapping(name, op, opcode, n)
-        add(name, opcode, combine_loop(op, "len"), always=code)
-    for n in CLEARED:
-        start = f"local all:1 = 0; if (GAP != 0) goto <other>; {cleared(n)} goto <done>; <other>"
-        loop = combine_loop("^", f"{n}:8").replace("any", "one") + " all = one != 0;"
-        add("xc", 0xD7, f"{start} {loop} <done>", n, same=True, always=condition("!all", "all"))
-    return GAP + "\n".join(lines) + "\n"
+            self.add(name, opcode, combined(op, n), n, always=code)
+            if n > 1 and name != "xc":
+                straight = combined(op, n) + " all = any != 0;"
+                self.add(name, opcode, f"local all:1; {either(n, straight, combine_all(op, n))}", n, same=True, always=ALL)
+        self.add(name, opcode, combine_loop(op, "len"), always=code)
+
+    def clears(self):
+        for n in CLEARED:
+            start = f"local all:1 = 0; if (GAP != 0) goto <other>; {cleared(n)} goto <done>; <other>"
+            self.add("xc", 0xD7, f"{start} {combine_all('^', n)} <done>", n, same=True, always=ALL)
+
+
+# The condition code of a combination whose result is not zero when `all`
+ALL = condition("!all", "all")
+
+
+def combine_all(op, n):
+    return combine_loop(op, f"{n}:8").replace("any", "one") + " all = one != 0;"
+
+
+def either(n, straight, loop):
+    return f"if ((GAP - 1) < {n - 1}:8) goto <bytes>; {straight} goto <done>; <bytes> {loop} <done>"
+
+
+def storage_constructors():
+    storage = Storage()
+    storage.moves()
+    storage.compares()
+    for name, (op, opcode) in OPERATIONS.items():
+        storage.combines(name, op, opcode)
+    storage.clears()
+    return GAP + "\n".join(storage.lines) + "\n"
 
 
 def strings(spec):

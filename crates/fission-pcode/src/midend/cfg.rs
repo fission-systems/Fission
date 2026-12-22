@@ -608,46 +608,63 @@ fn forward_edges_need_blocks(edges: &[RelForward], op_count: usize) -> bool {
             .any(|(i, a)| edges[i + 1..].iter().any(|b| overlap(a, b)))
 }
 
+/// The branches of a block that stay inside their instruction, by its address.
+#[derive(Default)]
+struct LocalBranches {
+    /// Loops that only scan temporaries.
+    scans: HashSet<u64>,
+    /// Every other loop.
+    loops: HashSet<u64>,
+    forward: HashMap<u64, Vec<RelForward>>,
+}
+
+impl LocalBranches {
+    fn add(&mut self, block: &crate::pcode::PcodeBasicBlock, src_idx: usize) {
+        let op = &block.ops[src_idx];
+        if let Some(head) = backward_branch_target(block, src_idx) {
+            let kind = if is_scan_of_temporaries(block, head, src_idx) {
+                &mut self.scans
+            } else {
+                &mut self.loops
+            };
+            kind.insert(op.address);
+        } else if let Some(target) = relative_forward_branch_in_block(block, src_idx, op) {
+            self.forward
+                .entry(op.address)
+                .or_default()
+                .push(RelForward {
+                    src_idx,
+                    dst_end: target.unwrap_or(block.ops.len()),
+                    unconditional: op.opcode == PcodeOpcode::Branch,
+                });
+        }
+    }
+}
+
 /// Instructions in `block` whose intra-instruction control flow cannot be lowered as
 /// non-overlapping single-`CBranch` linear skips (for example AArch64 `fmax` / `FMADD`
 /// `FPProcessNaNs3` NaN-select ladders with unconditional forward `Branch`es or
 /// overlapping/crossing forward `CBranch`es), nor as a scan loop over temporaries.
 fn split_qualifying_addresses(block: &crate::pcode::PcodeBasicBlock) -> HashSet<u64> {
-    let mut scan_addrs: HashSet<u64> = HashSet::default();
-    let mut loop_addrs: HashSet<u64> = HashSet::default();
-    let mut by_addr: HashMap<u64, Vec<RelForward>> = HashMap::default();
+    let mut branches = LocalBranches::default();
     for (op_idx, op) in block.ops.iter().enumerate() {
-        if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
-            continue;
-        }
-        if let Some(head) = backward_branch_target(block, op_idx) {
-            if is_scan_of_temporaries(block, head, op_idx) {
-                scan_addrs.insert(op.address);
-            } else {
-                loop_addrs.insert(op.address);
-            }
-            continue;
-        }
-        if let Some(dst_opt) = relative_forward_branch_in_block(block, op_idx, op) {
-            by_addr.entry(op.address).or_default().push(RelForward {
-                src_idx: op_idx,
-                dst_end: dst_opt.unwrap_or(block.ops.len()),
-                unconditional: op.opcode == PcodeOpcode::Branch,
-            });
+        if matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+            branches.add(block, op_idx);
         }
     }
-
-    by_addr
+    let LocalBranches {
+        scans,
+        mut loops,
+        forward,
+    } = branches;
+    let ladders = forward
         .into_iter()
         .filter(|(addr, edges)| {
-            if scan_addrs.contains(addr) || loop_addrs.contains(addr) {
-                return false;
-            }
-            forward_edges_need_blocks(edges, block.ops.len())
+            !scans.contains(addr) && forward_edges_need_blocks(edges, block.ops.len())
         })
-        .map(|(addr, _)| addr)
-        .chain(loop_addrs.iter().copied())
-        .collect()
+        .map(|(addr, _)| addr);
+    loops.extend(ladders);
+    loops
 }
 
 /// Split basic blocks that embed multi-arm / crossing intra-instruction branches, or a loop
