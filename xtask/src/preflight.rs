@@ -84,6 +84,7 @@ const NOT_LOCAL: [(&str, &str); 22] = [
     ("run_advisories", "Advisory scans (non-blocking)"),
     ("run_native_diff", "Native differential (pre-merge lane)"),
     ("run_decode_diff", "Decode differential (pre-merge lane)"),
+    ("run_qemu_diff", "QEMU differential (pre-merge lane)"),
     ("run_single_binary", "Single-binary gate"),
     ("run_release_cli", "Release CLI build (Linux, shared)"),
 ];
