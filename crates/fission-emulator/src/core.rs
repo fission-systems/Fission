@@ -3144,7 +3144,7 @@ impl Emulator {
     /// where the block boundaries fell.
     pub fn step_instruction(&mut self) -> Result<RunOutcome> {
         let saved = std::mem::replace(&mut self.single_step, true);
-        let outcome = self.run_inner(None);
+        let outcome = self.run_on_timeline(None);
         self.single_step = saved;
         outcome
     }
@@ -5241,7 +5241,7 @@ impl Emulator {
     /// that only wants the final state and not fine for a debugger front
     /// end, which has to tell a breakpoint from a finished program.
     pub fn resume(&mut self) -> Result<RunOutcome> {
-        self.run_inner(None)
+        self.run_on_timeline(None)
     }
 
     pub fn run(&mut self) -> Result<()> {
@@ -5257,14 +5257,14 @@ impl Emulator {
     /// trigger the HLE-trap path itself, e.g. an internal `memcpy`/`malloc`
     /// call).
     pub fn run_until_pc(&mut self, stop_pc: u64) -> Result<RunOutcome> {
-        self.run_inner(Some(stop_pc))
+        self.run_on_timeline(Some(stop_pc))
     }
 
-    fn run_inner(&mut self, stop_pc: Option<u64>) -> Result<RunOutcome> {
-        let result = self.run_loop(stop_pc);
-        // A run that went over a recorded change without it is the timeline
-        // from there on, also when it ended in an error. A replay of the
-        // recording is not.
+    /// [`Self::run_inner`], and what it means for the recording: a run that
+    /// went over a recorded change without it is the timeline from there on,
+    /// also when it ended in an error. A replay of the recording is not.
+    fn run_on_timeline(&mut self, stop_pc: Option<u64>) -> Result<RunOutcome> {
+        let result = self.run_inner(stop_pc);
         if !self.ttd_replaying
             && !self.replay_quiet
             && let Some(step) = self.ttd_missed_change()
@@ -5274,7 +5274,7 @@ impl Emulator {
         result
     }
 
-    fn run_loop(&mut self, stop_pc: Option<u64>) -> Result<RunOutcome> {
+    fn run_inner(&mut self, stop_pc: Option<u64>) -> Result<RunOutcome> {
         tracing::info!("Sandbox execution started at PC=0x{:X}", self.pc);
         self.halt_requested = false;
         self.memory_fault = None;
