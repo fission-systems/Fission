@@ -1,0 +1,328 @@
+# LA64 with the base floating-point extension.
+# `<name> [single] [word] [divisor] [in-range]: <instruction>; ...`, one case per line
+# (options: ../state.rs).
+# Inputs $a0-$a3 and $fa0-$fa2, memory at $a4, scratch $t0-$t2, $ra and $fcc0-$fcc7.
+
+# Integer
+add.w: add.w $a0, $a0, $a1
+add.d: add.d $a0, $a0, $a1
+sub.w: sub.w $a0, $a0, $a1
+sub.d: sub.d $a0, $a0, $a1
+slt: slt $a0, $a0, $a1
+sltu: sltu $a0, $a0, $a1
+and: and $a0, $a0, $a1
+or: or $a0, $a0, $a1
+xor: xor $a0, $a0, $a1
+nor: nor $a0, $a0, $a1
+andn: andn $a0, $a0, $a1
+orn: orn $a0, $a0, $a1
+mul.w: mul.w $a0, $a0, $a1
+mulh.w: mulh.w $a0, $a0, $a1
+mulh.wu: mulh.wu $a0, $a0, $a1
+mul.d: mul.d $a0, $a0, $a1
+mulh.d: mulh.d $a0, $a0, $a1
+mulh.du: mulh.du $a0, $a0, $a1
+mulw.d.w: mulw.d.w $a0, $a0, $a1
+mulw.d.wu: mulw.d.wu $a0, $a0, $a1
+sll.w: sll.w $a0, $a0, $a1
+srl.w: srl.w $a0, $a0, $a1
+sra.w: sra.w $a0, $a0, $a1
+sll.d: sll.d $a0, $a0, $a1
+srl.d: srl.d $a0, $a0, $a1
+sra.d: sra.d $a0, $a0, $a1
+rotr.w: rotr.w $a0, $a0, $a1
+rotr.d: rotr.d $a0, $a0, $a1
+maskeqz: maskeqz $a0, $a0, $a1
+masknez: masknez $a0, $a0, $a1
+div.w word divisor: div.w $a0, $a0, $a1
+div.wu word divisor: div.wu $a0, $a0, $a1
+mod.w word divisor: mod.w $a0, $a0, $a1
+mod.wu word divisor: mod.wu $a0, $a0, $a1
+div.d word divisor: div.d $a0, $a0, $a1
+div.du word divisor: div.du $a0, $a0, $a1
+mod.d word divisor: mod.d $a0, $a0, $a1
+mod.du word divisor: mod.du $a0, $a0, $a1
+addi.w: addi.w $a0, $a0, -5
+addi.d: addi.d $a0, $a0, -5
+addu16i.d: addu16i.d $a0, $a0, -5
+slti: slti $a0, $a0, 7
+sltui: sltui $a0, $a0, 7
+andi: andi $a0, $a0, 255
+ori: ori $a0, $a0, 255
+xori: xori $a0, $a0, 255
+slli.w: slli.w $a0, $a0, 5
+srli.w: srli.w $a0, $a0, 5
+srai.w: srai.w $a0, $a0, 5
+rotri.w: rotri.w $a0, $a0, 5
+slli.d: slli.d $a0, $a0, 37
+srli.d: srli.d $a0, $a0, 37
+srai.d: srai.d $a0, $a0, 37
+rotri.d: rotri.d $a0, $a0, 37
+lu52i.d: lu52i.d $a0, $a0, -5
+lu12i.w: lu12i.w $a0, -5
+lu32i.d: lu32i.d $a0, -5
+pcaddi: pcaddi $a0, -5
+pcaddu12i: pcaddu12i $a0, -5
+pcaddu18i: pcaddu18i $a0, -5
+pcalau12i: pcalau12i $a0, -5
+alsl.w: alsl.w $a0, $a0, $a1, 3
+alsl.wu: alsl.wu $a0, $a0, $a1, 3
+alsl.d: alsl.d $a0, $a0, $a1, 3
+clo.w: clo.w $a0, $a0
+clz.w: clz.w $a0, $a0
+cto.w: cto.w $a0, $a0
+ctz.w: ctz.w $a0, $a0
+clo.d: clo.d $a0, $a0
+clz.d: clz.d $a0, $a0
+cto.d: cto.d $a0, $a0
+ctz.d: ctz.d $a0, $a0
+revb.2h: revb.2h $a0, $a0
+revb.4h: revb.4h $a0, $a0
+revb.2w: revb.2w $a0, $a0
+revb.d: revb.d $a0, $a0
+revh.2w: revh.2w $a0, $a0
+revh.d: revh.d $a0, $a0
+bitrev.4b: bitrev.4b $a0, $a0
+bitrev.8b: bitrev.8b $a0, $a0
+bitrev.w: bitrev.w $a0, $a0
+bitrev.d: bitrev.d $a0, $a0
+ext.w.b: ext.w.b $a0, $a0
+ext.w.h: ext.w.h $a0, $a0
+bytepick.w.0: bytepick.w $a0, $a0, $a1, 0
+bytepick.w.1: bytepick.w $a0, $a0, $a1, 1
+bytepick.w.2: bytepick.w $a0, $a0, $a1, 2
+bytepick.w.3: bytepick.w $a0, $a0, $a1, 3
+bytepick.d.0: bytepick.d $a0, $a0, $a1, 0
+bytepick.d.1: bytepick.d $a0, $a0, $a1, 1
+bytepick.d.3: bytepick.d $a0, $a0, $a1, 3
+bytepick.d.4: bytepick.d $a0, $a0, $a1, 4
+bytepick.d.7: bytepick.d $a0, $a0, $a1, 7
+bstrins.w: bstrins.w $a0, $a1, 19, 7
+bstrpick.w: bstrpick.w $a0, $a1, 31, 7
+bstrins.d: bstrins.d $a0, $a1, 45, 7
+bstrpick.d: bstrpick.d $a0, $a1, 45, 7
+crc.w.b.w: crc.w.b.w $a0, $a0, $a1
+crcc.w.b.w: crcc.w.b.w $a0, $a0, $a1
+crc.w.h.w: crc.w.h.w $a0, $a0, $a1
+crcc.w.h.w: crcc.w.h.w $a0, $a0, $a1
+crc.w.w.w: crc.w.w.w $a0, $a0, $a1
+crcc.w.w.w: crcc.w.w.w $a0, $a0, $a1
+crc.w.d.w: crc.w.d.w $a0, $a0, $a1
+crcc.w.d.w: crcc.w.d.w $a0, $a0, $a1
+
+# Branches
+beq: beq $a0, $a1, 1f; addi.d $a2, $a2, 1; 1: addi.d $a3, $a3, 1
+bne: bne $a0, $a1, 1f; addi.d $a2, $a2, 1; 1: addi.d $a3, $a3, 1
+blt: blt $a0, $a1, 1f; addi.d $a2, $a2, 1; 1: addi.d $a3, $a3, 1
+bge: bge $a0, $a1, 1f; addi.d $a2, $a2, 1; 1: addi.d $a3, $a3, 1
+bltu: bltu $a0, $a1, 1f; addi.d $a2, $a2, 1; 1: addi.d $a3, $a3, 1
+bgeu: bgeu $a0, $a1, 1f; addi.d $a2, $a2, 1; 1: addi.d $a3, $a3, 1
+beqz: beqz $a0, 1f; addi.d $a2, $a2, 1; 1: addi.d $a3, $a3, 1
+bnez: bnez $a0, 1f; addi.d $a2, $a2, 1; 1: addi.d $a3, $a3, 1
+jirl: pcaddi $ra, 0; jirl $ra, $ra, 12; addi.d $a2, $a2, 1; pcaddi $t0, 0; sub.d $a0, $t0, $ra
+
+# Memory
+ld.b: ld.b $a0, $a4, 8
+ld.bu: ld.bu $a0, $a4, 8
+ld.h: ld.h $a0, $a4, 8
+ld.hu: ld.hu $a0, $a4, 8
+ld.w: ld.w $a0, $a4, 8
+ld.wu: ld.wu $a0, $a4, 8
+ld.d: ld.d $a0, $a4, 8
+st.b: st.b $a0, $a4, 8
+st.h: st.h $a0, $a4, 8
+st.w: st.w $a0, $a4, 8
+st.d: st.d $a0, $a4, 8
+ldptr.w: ldptr.w $a0, $a4, 8
+ldptr.d: ldptr.d $a0, $a4, 8
+stptr.w: stptr.w $a0, $a4, 8
+stptr.d: stptr.d $a0, $a4, 8
+ldx.b: ori $t0, $zero, 8; ldx.b $a0, $a4, $t0
+ldx.bu: ori $t0, $zero, 8; ldx.bu $a0, $a4, $t0
+ldx.h: ori $t0, $zero, 8; ldx.h $a0, $a4, $t0
+ldx.hu: ori $t0, $zero, 8; ldx.hu $a0, $a4, $t0
+ldx.w: ori $t0, $zero, 8; ldx.w $a0, $a4, $t0
+ldx.wu: ori $t0, $zero, 8; ldx.wu $a0, $a4, $t0
+ldx.d: ori $t0, $zero, 8; ldx.d $a0, $a4, $t0
+stx.b: ori $t0, $zero, 8; stx.b $a0, $a4, $t0
+stx.h: ori $t0, $zero, 8; stx.h $a0, $a4, $t0
+stx.w: ori $t0, $zero, 8; stx.w $a0, $a4, $t0
+stx.d: ori $t0, $zero, 8; stx.d $a0, $a4, $t0
+ldle.w: ldle.w $a0, $a4, $a4
+ldle.d: ldle.d $a0, $a4, $a4
+stle.w: stle.w $a0, $a4, $a4
+stle.d: stle.d $a0, $a4, $a4
+ldgt.w: ldgt.w $a0, $a4, $zero
+ldgt.d: ldgt.d $a0, $a4, $zero
+stgt.w: stgt.w $a0, $a4, $zero
+stgt.d: stgt.d $a0, $a4, $zero
+ll_sc.w: ll.w $a0, $a4, 0; sc.w $a1, $a4, 0
+amswap_db.w: amswap_db.w $a0, $a1, $a4
+amadd_db.w: amadd_db.w $a0, $a1, $a4
+amand_db.w: amand_db.w $a0, $a1, $a4
+amor_db.w: amor_db.w $a0, $a1, $a4
+amxor_db.w: amxor_db.w $a0, $a1, $a4
+ammax_db.w: ammax_db.w $a0, $a1, $a4
+ammin_db.w: ammin_db.w $a0, $a1, $a4
+amswap.w: amswap.w $a0, $a1, $a4
+amadd.w: amadd.w $a0, $a1, $a4
+amand.w: amand.w $a0, $a1, $a4
+amor.w: amor.w $a0, $a1, $a4
+amxor.w: amxor.w $a0, $a1, $a4
+ammax.w: ammax.w $a0, $a1, $a4
+ammin.w: ammin.w $a0, $a1, $a4
+ammax.wu: ammax.wu $a0, $a1, $a4
+ammin.wu: ammin.wu $a0, $a1, $a4
+ammax_db.wu: ammax_db.wu $a0, $a1, $a4
+ammin_db.wu: ammin_db.wu $a0, $a1, $a4
+ll_sc.d: ll.d $a0, $a4, 0; sc.d $a1, $a4, 0
+amswap_db.d: amswap_db.d $a0, $a1, $a4
+amadd_db.d: amadd_db.d $a0, $a1, $a4
+amand_db.d: amand_db.d $a0, $a1, $a4
+amor_db.d: amor_db.d $a0, $a1, $a4
+amxor_db.d: amxor_db.d $a0, $a1, $a4
+ammax_db.d: ammax_db.d $a0, $a1, $a4
+ammin_db.d: ammin_db.d $a0, $a1, $a4
+amswap.d: amswap.d $a0, $a1, $a4
+amadd.d: amadd.d $a0, $a1, $a4
+amand.d: amand.d $a0, $a1, $a4
+amor.d: amor.d $a0, $a1, $a4
+amxor.d: amxor.d $a0, $a1, $a4
+ammax.d: ammax.d $a0, $a1, $a4
+ammin.d: ammin.d $a0, $a1, $a4
+ammax.du: ammax.du $a0, $a1, $a4
+ammin.du: ammin.du $a0, $a1, $a4
+ammax_db.du: ammax_db.du $a0, $a1, $a4
+ammin_db.du: ammin_db.du $a0, $a1, $a4
+
+# Floating point
+fadd.s single: fadd.s $fa0, $fa0, $fa1
+fsub.s single: fsub.s $fa0, $fa0, $fa1
+fmul.s single: fmul.s $fa0, $fa0, $fa1
+fdiv.s single: fdiv.s $fa0, $fa0, $fa1
+fmax.s single: fmax.s $fa0, $fa0, $fa1
+fmin.s single: fmin.s $fa0, $fa0, $fa1
+fmaxa.s single: fmaxa.s $fa0, $fa0, $fa1
+fmina.s single: fmina.s $fa0, $fa0, $fa1
+fcopysign.s single: fcopysign.s $fa0, $fa0, $fa1
+fmadd.s single: fmadd.s $fa0, $fa0, $fa1, $fa2
+fmsub.s single: fmsub.s $fa0, $fa0, $fa1, $fa2
+fnmadd.s single: fnmadd.s $fa0, $fa0, $fa1, $fa2
+fnmsub.s single: fnmsub.s $fa0, $fa0, $fa1, $fa2
+fabs.s single: fabs.s $fa0, $fa0
+fneg.s single: fneg.s $fa0, $fa0
+fsqrt.s single: fsqrt.s $fa0, $fa0
+frecip.s single: frecip.s $fa0, $fa0
+frsqrt.s single: frsqrt.s $fa0, $fa0
+fmov.s single: fmov.s $fa0, $fa0
+frint.s single: frint.s $fa0, $fa0
+fclass.s single: fclass.s $fa0, $fa0
+flogb.s single: flogb.s $fa0, $fa0
+fscaleb.s single: movgr2fr.d $fa1, $a1; fscaleb.s $fa0, $fa0, $fa1
+fcmp.caf.s single: fcmp.caf.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.cun.s single: fcmp.cun.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.ceq.s single: fcmp.ceq.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.cueq.s single: fcmp.cueq.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.clt.s single: fcmp.clt.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.cult.s single: fcmp.cult.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.cle.s single: fcmp.cle.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.cule.s single: fcmp.cule.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.cne.s single: fcmp.cne.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.cor.s single: fcmp.cor.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.cune.s single: fcmp.cune.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.saf.s single: fcmp.saf.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.sun.s single: fcmp.sun.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.seq.s single: fcmp.seq.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.sueq.s single: fcmp.sueq.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.slt.s single: fcmp.slt.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.sult.s single: fcmp.sult.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.sle.s single: fcmp.sle.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.sule.s single: fcmp.sule.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.sne.s single: fcmp.sne.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.sor.s single: fcmp.sor.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.sune.s single: fcmp.sune.s $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+ftint.w.s single: ftint.w.s $fa1, $fa0; movfr2gr.s $a0, $fa1; fmov.d $fa1, $fa2
+ftintrm.w.s single: ftintrm.w.s $fa1, $fa0; movfr2gr.s $a0, $fa1; fmov.d $fa1, $fa2
+ftintrp.w.s single: ftintrp.w.s $fa1, $fa0; movfr2gr.s $a0, $fa1; fmov.d $fa1, $fa2
+ftintrz.w.s single: ftintrz.w.s $fa1, $fa0; movfr2gr.s $a0, $fa1; fmov.d $fa1, $fa2
+ftintrne.w.s single: ftintrne.w.s $fa1, $fa0; movfr2gr.s $a0, $fa1; fmov.d $fa1, $fa2
+ffint.s.w single: movgr2fr.d $fa1, $a0; ffint.s.w $fa0, $fa1; fmov.d $fa1, $fa2
+ftint.l.s single: ftint.l.s $fa1, $fa0; movfr2gr.d $a0, $fa1; fmov.d $fa1, $fa2
+ftintrm.l.s single: ftintrm.l.s $fa1, $fa0; movfr2gr.d $a0, $fa1; fmov.d $fa1, $fa2
+ftintrp.l.s single: ftintrp.l.s $fa1, $fa0; movfr2gr.d $a0, $fa1; fmov.d $fa1, $fa2
+ftintrz.l.s single: ftintrz.l.s $fa1, $fa0; movfr2gr.d $a0, $fa1; fmov.d $fa1, $fa2
+ftintrne.l.s single: ftintrne.l.s $fa1, $fa0; movfr2gr.d $a0, $fa1; fmov.d $fa1, $fa2
+ffint.s.l single: movgr2fr.d $fa1, $a0; ffint.s.l $fa0, $fa1; fmov.d $fa1, $fa2
+fadd.d: fadd.d $fa0, $fa0, $fa1
+fsub.d: fsub.d $fa0, $fa0, $fa1
+fmul.d: fmul.d $fa0, $fa0, $fa1
+fdiv.d: fdiv.d $fa0, $fa0, $fa1
+fmax.d: fmax.d $fa0, $fa0, $fa1
+fmin.d: fmin.d $fa0, $fa0, $fa1
+fmaxa.d: fmaxa.d $fa0, $fa0, $fa1
+fmina.d: fmina.d $fa0, $fa0, $fa1
+fcopysign.d: fcopysign.d $fa0, $fa0, $fa1
+fmadd.d: fmadd.d $fa0, $fa0, $fa1, $fa2
+fmsub.d: fmsub.d $fa0, $fa0, $fa1, $fa2
+fnmadd.d: fnmadd.d $fa0, $fa0, $fa1, $fa2
+fnmsub.d: fnmsub.d $fa0, $fa0, $fa1, $fa2
+fabs.d: fabs.d $fa0, $fa0
+fneg.d: fneg.d $fa0, $fa0
+fsqrt.d: fsqrt.d $fa0, $fa0
+frecip.d: frecip.d $fa0, $fa0
+frsqrt.d: frsqrt.d $fa0, $fa0
+fmov.d: fmov.d $fa0, $fa0
+frint.d: frint.d $fa0, $fa0
+fclass.d: fclass.d $fa0, $fa0
+flogb.d: flogb.d $fa0, $fa0
+fscaleb.d: movgr2fr.d $fa1, $a1; fscaleb.d $fa0, $fa0, $fa1
+fcmp.caf.d: fcmp.caf.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.cun.d: fcmp.cun.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.ceq.d: fcmp.ceq.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.cueq.d: fcmp.cueq.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.clt.d: fcmp.clt.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.cult.d: fcmp.cult.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.cle.d: fcmp.cle.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.cule.d: fcmp.cule.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.cne.d: fcmp.cne.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.cor.d: fcmp.cor.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.cune.d: fcmp.cune.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.saf.d: fcmp.saf.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.sun.d: fcmp.sun.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.seq.d: fcmp.seq.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.sueq.d: fcmp.sueq.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.slt.d: fcmp.slt.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.sult.d: fcmp.sult.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.sle.d: fcmp.sle.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.sule.d: fcmp.sule.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.sne.d: fcmp.sne.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.sor.d: fcmp.sor.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+fcmp.sune.d: fcmp.sune.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3; andi $a0, $a0, 1
+ftint.w.d: ftint.w.d $fa1, $fa0; movfr2gr.s $a0, $fa1; fmov.d $fa1, $fa2
+ftintrm.w.d: ftintrm.w.d $fa1, $fa0; movfr2gr.s $a0, $fa1; fmov.d $fa1, $fa2
+ftintrp.w.d: ftintrp.w.d $fa1, $fa0; movfr2gr.s $a0, $fa1; fmov.d $fa1, $fa2
+ftintrz.w.d: ftintrz.w.d $fa1, $fa0; movfr2gr.s $a0, $fa1; fmov.d $fa1, $fa2
+ftintrne.w.d: ftintrne.w.d $fa1, $fa0; movfr2gr.s $a0, $fa1; fmov.d $fa1, $fa2
+ffint.d.w: movgr2fr.d $fa1, $a0; ffint.d.w $fa0, $fa1; fmov.d $fa1, $fa2
+ftint.l.d: ftint.l.d $fa1, $fa0; movfr2gr.d $a0, $fa1; fmov.d $fa1, $fa2
+ftintrm.l.d: ftintrm.l.d $fa1, $fa0; movfr2gr.d $a0, $fa1; fmov.d $fa1, $fa2
+ftintrp.l.d: ftintrp.l.d $fa1, $fa0; movfr2gr.d $a0, $fa1; fmov.d $fa1, $fa2
+ftintrz.l.d: ftintrz.l.d $fa1, $fa0; movfr2gr.d $a0, $fa1; fmov.d $fa1, $fa2
+ftintrne.l.d: ftintrne.l.d $fa1, $fa0; movfr2gr.d $a0, $fa1; fmov.d $fa1, $fa2
+ffint.d.l: movgr2fr.d $fa1, $a0; ffint.d.l $fa0, $fa1; fmov.d $fa1, $fa2
+fcvt.s.d: fcvt.s.d $fa1, $fa0; movfr2gr.s $a0, $fa1; fmov.d $fa1, $fa2
+fcvt.d.s single: fcvt.d.s $fa1, $fa0; movfr2gr.d $a0, $fa1; fmov.d $fa1, $fa2
+fsel: fcmp.clt.d $fcc3, $fa0, $fa1; fsel $fa0, $fa1, $fa2, $fcc3
+bceqz: fcmp.clt.d $fcc3, $fa0, $fa1; bceqz $fcc3, 1f; addi.d $a2, $a2, 1; 1: addi.d $a3, $a3, 1
+bcnez: fcmp.clt.d $fcc3, $fa0, $fa1; bcnez $fcc3, 1f; addi.d $a2, $a2, 1; 1: addi.d $a3, $a3, 1
+movgr2cf: movgr2cf $fcc2, $a0; movcf2gr $a1, $fcc2; andi $a1, $a1, 1
+movcf2gr: fcmp.clt.d $fcc3, $fa0, $fa1; movcf2gr $a0, $fcc3
+movcf2fr: fcmp.clt.d $fcc3, $fa0, $fa1; movcf2fr $fa0, $fcc3; movfr2cf $fcc4, $fa0; movcf2gr $a0, $fcc4; andi $a0, $a0, 1
+movgr2fr.w: movgr2fr.w $fa0, $a0
+movgr2frh.w: movgr2frh.w $fa0, $a0
+movfrh2gr.s: movfrh2gr.s $a0, $fa0
+movfr2gr.s single: movfr2gr.s $a0, $fa0
+fld.s single: fld.s $fa0, $a4, 8
+fld.d: fld.d $fa0, $a4, 8
+fst.s single: fst.s $fa0, $a4, 8
+fst.d: fst.d $fa0, $a4, 8

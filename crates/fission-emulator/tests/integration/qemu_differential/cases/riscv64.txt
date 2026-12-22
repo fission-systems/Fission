@@ -1,0 +1,257 @@
+# RV64GC with Zba, Zbb and Zbs.
+# `<name> [single] [word] [divisor] [in-range]: <instruction>; ...`, one case per line
+# (options: ../state.rs).
+# Inputs a0-a3 and fa0-fa2, memory at a4, scratch t0-t2, ra and ft0-ft2.
+
+# Integer
+add: add a0, a0, a1
+sub: sub a0, a0, a1
+and: and a0, a0, a1
+or: or a0, a0, a1
+xor: xor a0, a0, a1
+sll: sll a0, a0, a1
+srl: srl a0, a0, a1
+sra: sra a0, a0, a1
+slt: slt a0, a0, a1
+sltu: sltu a0, a0, a1
+addw: addw a0, a0, a1
+subw: subw a0, a0, a1
+sllw: sllw a0, a0, a1
+srlw: srlw a0, a0, a1
+sraw: sraw a0, a0, a1
+mul: mul a0, a0, a1
+mulh: mulh a0, a0, a1
+mulhsu: mulhsu a0, a0, a1
+mulhu: mulhu a0, a0, a1
+mulw: mulw a0, a0, a1
+div: div a0, a0, a1
+divu: divu a0, a0, a1
+rem: rem a0, a0, a1
+remu: remu a0, a0, a1
+divw: divw a0, a0, a1
+divuw: divuw a0, a0, a1
+remw: remw a0, a0, a1
+remuw: remuw a0, a0, a1
+addi: addi a0, a0, -5
+addiw: addiw a0, a0, -5
+andi: andi a0, a0, -16
+ori: ori a0, a0, 255
+xori: xori a0, a0, -1
+slti: slti a0, a0, 7
+sltiu: sltiu a0, a0, 7
+slli: slli a0, a0, 37
+srli: srli a0, a0, 37
+srai: srai a0, a0, 37
+slliw: slliw a0, a0, 5
+srliw: srliw a0, a0, 5
+sraiw: sraiw a0, a0, 5
+lui: lui a0, 0x80000
+auipc: auipc a0, 0x80000
+
+# Branches and jumps
+beq: beq a0, a1, 1f; addi a2, a2, 1; 1: addi a3, a3, 1
+bne: bne a0, a1, 1f; addi a2, a2, 1; 1: addi a3, a3, 1
+blt: blt a0, a1, 1f; addi a2, a2, 1; 1: addi a3, a3, 1
+bge: bge a0, a1, 1f; addi a2, a2, 1; 1: addi a3, a3, 1
+bltu: bltu a0, a1, 1f; addi a2, a2, 1; 1: addi a3, a3, 1
+bgeu: bgeu a0, a1, 1f; addi a2, a2, 1; 1: addi a3, a3, 1
+jal: jal t1, 1f; addi a2, a2, 1; 1: auipc t2, 0; sub a0, t2, t1
+jalr: auipc t1, 0; jalr t1, 12(t1); addi a2, a2, 1; auipc t2, 0; sub a0, t2, t1
+c.jalr: .option push; .option rvc; auipc ra, 0; addi ra, ra, 12; c.jalr ra; c.nop; addi a2, a2, 1; .option pop; auipc t2, 0; sub a0, t2, ra
+
+# Compressed
+c.add: .option push; .option rvc; c.add a0, a1; c.nop; .option pop
+c.addi: .option push; .option rvc; c.addi a0, -5; c.nop; .option pop
+c.addiw: .option push; .option rvc; c.addiw a0, -5; c.nop; .option pop
+c.addw: .option push; .option rvc; c.addw a0, a1; c.nop; .option pop
+c.and: .option push; .option rvc; c.and a0, a1; c.nop; .option pop
+c.andi: .option push; .option rvc; c.andi a0, -16; c.nop; .option pop
+c.li: .option push; .option rvc; c.li a0, -7; c.nop; .option pop
+c.lui: .option push; .option rvc; c.lui a0, 0xfffe1; c.nop; .option pop
+c.mv: .option push; .option rvc; c.mv a0, a1; c.nop; .option pop
+c.or: .option push; .option rvc; c.or a0, a1; c.nop; .option pop
+c.slli: .option push; .option rvc; c.slli a0, 37; c.nop; .option pop
+c.srai: .option push; .option rvc; c.srai a0, 37; c.nop; .option pop
+c.srli: .option push; .option rvc; c.srli a0, 37; c.nop; .option pop
+c.sub: .option push; .option rvc; c.sub a0, a1; c.nop; .option pop
+c.subw: .option push; .option rvc; c.subw a0, a1; c.nop; .option pop
+c.xor: .option push; .option rvc; c.xor a0, a1; c.nop; .option pop
+c.ld: .option push; .option rvc; c.ld a0, 8(a4); c.nop; .option pop
+c.lw: .option push; .option rvc; c.lw a0, 4(a4); c.nop; .option pop
+c.sd: .option push; .option rvc; c.sd a0, 8(a4); c.nop; .option pop
+c.sw: .option push; .option rvc; c.sw a0, 4(a4); c.nop; .option pop
+c.fld: .option push; .option rvc; c.fld fa0, 8(a4); c.nop; .option pop
+c.fsd: .option push; .option rvc; c.fsd fa0, 8(a4); c.nop; .option pop
+
+# Memory
+lb: lb a0, 8(a4)
+lbu: lbu a0, 8(a4)
+lh: lh a0, 8(a4)
+lhu: lhu a0, 8(a4)
+lw: lw a0, 8(a4)
+lwu: lwu a0, 8(a4)
+ld: ld a0, 8(a4)
+sb: sb a0, 8(a4)
+sh: sh a0, 8(a4)
+sw: sw a0, 8(a4)
+sd: sd a0, 8(a4)
+flw single: flw fa0, 8(a4)
+fld: fld fa0, 8(a4)
+fsw single: fsw fa0, 8(a4)
+fsd: fsd fa0, 8(a4)
+lr_sc.w: lr.w a0, (a4); sc.w a2, a1, (a4)
+amoswap.w: amoswap.w a0, a1, (a4)
+amoadd.w: amoadd.w a0, a1, (a4)
+amoxor.w: amoxor.w a0, a1, (a4)
+amoand.w: amoand.w a0, a1, (a4)
+amoor.w: amoor.w a0, a1, (a4)
+amomin.w: amomin.w a0, a1, (a4)
+amomax.w: amomax.w a0, a1, (a4)
+amominu.w: amominu.w a0, a1, (a4)
+amomaxu.w: amomaxu.w a0, a1, (a4)
+lr_sc.d: lr.d a0, (a4); sc.d a2, a1, (a4)
+amoswap.d: amoswap.d a0, a1, (a4)
+amoadd.d: amoadd.d a0, a1, (a4)
+amoxor.d: amoxor.d a0, a1, (a4)
+amoand.d: amoand.d a0, a1, (a4)
+amoor.d: amoor.d a0, a1, (a4)
+amomin.d: amomin.d a0, a1, (a4)
+amomax.d: amomax.d a0, a1, (a4)
+amominu.d: amominu.d a0, a1, (a4)
+amomaxu.d: amomaxu.d a0, a1, (a4)
+
+# Zba, Zbb, Zbs
+andn: andn a0, a0, a1
+orn: orn a0, a0, a1
+xnor: xnor a0, a0, a1
+max: max a0, a0, a1
+maxu: maxu a0, a0, a1
+min: min a0, a0, a1
+minu: minu a0, a0, a1
+rol: rol a0, a0, a1
+ror: ror a0, a0, a1
+rolw: rolw a0, a0, a1
+rorw: rorw a0, a0, a1
+bclr: bclr a0, a0, a1
+bext: bext a0, a0, a1
+binv: binv a0, a0, a1
+bset: bset a0, a0, a1
+sh1add: sh1add a0, a0, a1
+sh2add: sh2add a0, a0, a1
+sh3add: sh3add a0, a0, a1
+add.uw: add.uw a0, a0, a1
+sh1add.uw: sh1add.uw a0, a0, a1
+sh2add.uw: sh2add.uw a0, a0, a1
+sh3add.uw: sh3add.uw a0, a0, a1
+clz: clz a0, a0
+ctz: ctz a0, a0
+cpop: cpop a0, a0
+clzw: clzw a0, a0
+ctzw: ctzw a0, a0
+cpopw: cpopw a0, a0
+sext.b: sext.b a0, a0
+sext.h: sext.h a0, a0
+zext.h: zext.h a0, a0
+rev8: rev8 a0, a0
+orc.b: orc.b a0, a0
+rori: rori a0, a0, 37
+bclri: bclri a0, a0, 37
+bexti: bexti a0, a0, 37
+binvi: binvi a0, a0, 37
+bseti: bseti a0, a0, 37
+slli.uw: slli.uw a0, a0, 37
+roriw: roriw a0, a0, 5
+
+# Floating point
+fadd.s single: fadd.s fa0, fa0, fa1
+fsub.s single: fsub.s fa0, fa0, fa1
+fmul.s single: fmul.s fa0, fa0, fa1
+fdiv.s single: fdiv.s fa0, fa0, fa1
+fsgnj.s single: fsgnj.s fa0, fa0, fa1
+fsgnjn.s single: fsgnjn.s fa0, fa0, fa1
+fsgnjx.s single: fsgnjx.s fa0, fa0, fa1
+fmin.s single: fmin.s fa0, fa0, fa1
+fmax.s single: fmax.s fa0, fa0, fa1
+fmadd.s single: fmadd.s fa0, fa0, fa1, fa2
+fmsub.s single: fmsub.s fa0, fa0, fa1, fa2
+fnmadd.s single: fnmadd.s fa0, fa0, fa1, fa2
+fnmsub.s single: fnmsub.s fa0, fa0, fa1, fa2
+fsqrt.s single: fsqrt.s fa0, fa0
+fclass.s single: fclass.s a0, fa0
+feq.s single: feq.s a0, fa0, fa1
+flt.s single: flt.s a0, fa0, fa1
+fle.s single: fle.s a0, fa0, fa1
+fcvt.w.s.rne single: fcvt.w.s a0, fa0, rne
+fcvt.w.s.rtz single: fcvt.w.s a0, fa0, rtz
+fcvt.w.s.rdn single: fcvt.w.s a0, fa0, rdn
+fcvt.w.s.rup single: fcvt.w.s a0, fa0, rup
+fcvt.w.s.rmm single: fcvt.w.s a0, fa0, rmm
+fcvt.s.w single: fcvt.s.w fa0, a0
+fcvt.wu.s.rne single: fcvt.wu.s a0, fa0, rne
+fcvt.wu.s.rtz single: fcvt.wu.s a0, fa0, rtz
+fcvt.wu.s.rdn single: fcvt.wu.s a0, fa0, rdn
+fcvt.wu.s.rup single: fcvt.wu.s a0, fa0, rup
+fcvt.wu.s.rmm single: fcvt.wu.s a0, fa0, rmm
+fcvt.s.wu single: fcvt.s.wu fa0, a0
+fcvt.l.s.rne single: fcvt.l.s a0, fa0, rne
+fcvt.l.s.rtz single: fcvt.l.s a0, fa0, rtz
+fcvt.l.s.rdn single: fcvt.l.s a0, fa0, rdn
+fcvt.l.s.rup single: fcvt.l.s a0, fa0, rup
+fcvt.l.s.rmm single: fcvt.l.s a0, fa0, rmm
+fcvt.s.l single: fcvt.s.l fa0, a0
+fcvt.lu.s.rne single: fcvt.lu.s a0, fa0, rne
+fcvt.lu.s.rtz single: fcvt.lu.s a0, fa0, rtz
+fcvt.lu.s.rdn single: fcvt.lu.s a0, fa0, rdn
+fcvt.lu.s.rup single: fcvt.lu.s a0, fa0, rup
+fcvt.lu.s.rmm single: fcvt.lu.s a0, fa0, rmm
+fcvt.s.lu single: fcvt.s.lu fa0, a0
+fcvt.w.s.dyn single: fsrmi 2; fcvt.w.s a0, fa0, dyn; fsrmi 0
+fadd.d: fadd.d fa0, fa0, fa1
+fsub.d: fsub.d fa0, fa0, fa1
+fmul.d: fmul.d fa0, fa0, fa1
+fdiv.d: fdiv.d fa0, fa0, fa1
+fsgnj.d: fsgnj.d fa0, fa0, fa1
+fsgnjn.d: fsgnjn.d fa0, fa0, fa1
+fsgnjx.d: fsgnjx.d fa0, fa0, fa1
+fmin.d: fmin.d fa0, fa0, fa1
+fmax.d: fmax.d fa0, fa0, fa1
+fmadd.d: fmadd.d fa0, fa0, fa1, fa2
+fmsub.d: fmsub.d fa0, fa0, fa1, fa2
+fnmadd.d: fnmadd.d fa0, fa0, fa1, fa2
+fnmsub.d: fnmsub.d fa0, fa0, fa1, fa2
+fsqrt.d: fsqrt.d fa0, fa0
+fclass.d: fclass.d a0, fa0
+feq.d: feq.d a0, fa0, fa1
+flt.d: flt.d a0, fa0, fa1
+fle.d: fle.d a0, fa0, fa1
+fcvt.w.d.rne: fcvt.w.d a0, fa0, rne
+fcvt.w.d.rtz: fcvt.w.d a0, fa0, rtz
+fcvt.w.d.rdn: fcvt.w.d a0, fa0, rdn
+fcvt.w.d.rup: fcvt.w.d a0, fa0, rup
+fcvt.w.d.rmm: fcvt.w.d a0, fa0, rmm
+fcvt.d.w: fcvt.d.w fa0, a0
+fcvt.wu.d.rne: fcvt.wu.d a0, fa0, rne
+fcvt.wu.d.rtz: fcvt.wu.d a0, fa0, rtz
+fcvt.wu.d.rdn: fcvt.wu.d a0, fa0, rdn
+fcvt.wu.d.rup: fcvt.wu.d a0, fa0, rup
+fcvt.wu.d.rmm: fcvt.wu.d a0, fa0, rmm
+fcvt.d.wu: fcvt.d.wu fa0, a0
+fcvt.l.d.rne: fcvt.l.d a0, fa0, rne
+fcvt.l.d.rtz: fcvt.l.d a0, fa0, rtz
+fcvt.l.d.rdn: fcvt.l.d a0, fa0, rdn
+fcvt.l.d.rup: fcvt.l.d a0, fa0, rup
+fcvt.l.d.rmm: fcvt.l.d a0, fa0, rmm
+fcvt.d.l: fcvt.d.l fa0, a0
+fcvt.lu.d.rne: fcvt.lu.d a0, fa0, rne
+fcvt.lu.d.rtz: fcvt.lu.d a0, fa0, rtz
+fcvt.lu.d.rdn: fcvt.lu.d a0, fa0, rdn
+fcvt.lu.d.rup: fcvt.lu.d a0, fa0, rup
+fcvt.lu.d.rmm: fcvt.lu.d a0, fa0, rmm
+fcvt.d.lu: fcvt.d.lu fa0, a0
+fcvt.w.d.dyn: fsrmi 2; fcvt.w.d a0, fa0, dyn; fsrmi 0
+fcvt.s.d: fcvt.s.d fa0, fa0
+fcvt.d.s single: fcvt.d.s ft0, fa0; fmv.x.d a0, ft0
+fmv.x.w single: fmv.x.w a0, fa0
+fmv.w.x single: fmv.w.x fa0, a0
+fmv.x.d: fmv.x.d a0, fa0
+fmv.d.x: fmv.d.x fa0, a0

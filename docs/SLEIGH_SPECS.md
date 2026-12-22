@@ -80,7 +80,7 @@ To promote an entry in Fission (`<processor>/<entry_id>`):
 
 | Oracle | What it verifies | Report in the PR |
 |---|---|---|
-| Execution (`QEMU`, `Unicorn`, or `binutils-gdb` `sim/`) | Registers, flags, and memory after execution against random/representative inputs | Forms tested, input coverage, and any known unmodeled differences (`fission_cli verify --tier ground-truth` where applicable) |
+| Execution (`QEMU`, `Unicorn`, or `binutils-gdb` `sim/`) | Registers, flags, and memory after execution against random/representative inputs | Forms tested, input coverage, and any known unmodeled differences (`fission_cli verify --tier ground-truth` where applicable). For RV64, LA64, PPC64LE, MIPS64 and SPARC V9, add the instruction to `crates/fission-emulator/tests/integration/qemu_differential/cases/` and drop the baseline lines the fix removes |
 | Reference CPU core (e.g., MAME debugger) | Architectural state transitions step-by-step | Same as above |
 | Reference disassembler (`llvm-objdump`, `objdump`) | Decode and operand syntax only (`tests/integration/decode_differential`) | Disassembly agreement across assembled/real byte streams (note: does not verify flags, carry/borrow, signedness, or delay slots) |
 | ISA architecture manual alone | Constructor encodings and p-code side effects | Hand-checked instruction vectors and unit/lift tests |

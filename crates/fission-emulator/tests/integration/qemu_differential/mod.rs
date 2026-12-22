@@ -1,0 +1,485 @@
+//! Instructions of the ISAs no CI runner executes, on QEMU against Fission's
+//! lift and interpreter.
+//!
+//! # Why
+//!
+//! `native_differential` holds the x86-64 and AArch64 specs against real
+//! CPUs. The other specs had no such check: the decode differential compares
+//! lengths and mnemonics, and a LoongArch `fmadd` that added a register
+//! *number* decodes correctly. QEMU does not read SLEIGH either, so where the
+//! two differ, one of them is wrong.
+//!
+//! # Who is right
+//!
+//! The architecture manual, not QEMU. A difference is a question; the answer
+//! goes into `baseline.txt` as a verdict with the manual section it rests on
+//! (`baseline.rs`), or the spec is fixed and there is no line.
+//!
+//! # How
+//!
+//! `cases/<isa>.txt` lists instructions as assembly text. llvm-mc assembles
+//! one guest program with a slot per case: load the inputs from a state
+//! record (`state.rs`), run the case, store the results in the record, and
+//! loop over the case's records. QEMU runs the whole program and writes the
+//! records out. Fission's emulator runs the same bytes slot by slot, so one
+//! that fails does not hide the next. The results are then compared field by
+//! field.
+//!
+//! The loads and stores around a case go through the lift under test too. A
+//! defect there differs in every case, which cannot be missed.
+//!
+//! # Running
+//!
+//! ```bash
+//! FISSION_LLVM_MC=/usr/bin/llvm-mc FISSION_QEMU_DIR=/usr/bin \
+//!   cargo nextest run -p fission-emulator --test integration --run-ignored only \
+//!   -E 'test(/^qemu_differential::/)' --no-capture
+//! ```
+//!
+//! Knobs: `FISSION_QEMU_DIFF_STATES` (records per case, default 1500, at most
+//! 2047), `FISSION_QEMU_DIFF_SEED`, and `FISSION_QEMU_DIFF_ALL`, which prints
+//! every differing state instead of one per case.
+
+mod baseline;
+mod elf;
+mod isa;
+#[allow(dead_code)] // `new` and `fill` serve the native differential
+#[path = "../../native_differential/rng.rs"]
+mod rng;
+mod state;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use fission_emulator::MachineState;
+use fission_emulator::arch::ArchInfo;
+use fission_emulator::core::Emulator;
+use fission_emulator::os::BareMetalEnv;
+use fission_emulator::pcode::page_map::prot;
+use fission_loader::loader::{DataBuffer, LoadedBinary, LoadedBinaryBuilder, SectionInfo};
+use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+use elf::{CODE_BASE, DATA_BASE};
+use isa::Isa;
+use rng::Rng;
+use state::{Options, RECORD};
+
+const DEFAULT_STATES: u64 = 1500;
+/// The loop counters are loaded with one immediate instruction.
+const MAX_STATES: u64 = 2047;
+const DEFAULT_SEED: u64 = 0x5eed_de0c_0de0_0001;
+/// Bytes of code per case, and where in them the loop tail starts.
+const SLOT: usize = 512;
+const TAIL: usize = 448;
+
+struct Case {
+    name: String,
+    options: Options,
+    asm: String,
+}
+
+/// `<name> [option ...]: <instruction>; <instruction>...`
+fn parse_cases(text: &str) -> Result<Vec<Case>, String> {
+    let mut names = BTreeSet::new();
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|line| {
+            let (head, asm) = line
+                .split_once(": ")
+                .ok_or(format!("no `: ` in `{line}`"))?;
+            let mut words = head.split_whitespace();
+            let name = words.next().ok_or(format!("no name in `{line}`"))?;
+            let mut options = Options::default();
+            for word in words {
+                match word {
+                    "single" => options.single = true,
+                    "word" => options.word = true,
+                    "divisor" => options.divisor = true,
+                    "in-range" => options.in_range = true,
+                    other => return Err(format!("unknown option `{other}` in `{line}`")),
+                }
+            }
+            if !names.insert(name.to_string()) {
+                return Err(format!("`{name}` is listed twice"));
+            }
+            Ok(Case {
+                name: name.to_string(),
+                options,
+                asm: asm.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// The guest program: slot 0 enters, slot `i + 1` runs case `i`, the last exits.
+fn program(isa: &Isa, cases: &[Case], states: u64, bytes: usize) -> String {
+    let count = isa.count.replace("{states}", &states.to_string());
+    let exit = isa.exit.replace("{len64k}", &(bytes >> 16).to_string());
+    let jump = |label: String| isa.jump.replace("{label}", &label);
+    let mut out = format!(
+        "{}\n{}\n{}\n",
+        isa.directives,
+        isa.enter,
+        jump("case0".into())
+    );
+    for (i, case) in cases.iter().enumerate() {
+        let slot = (i + 1) * SLOT;
+        let next = isa.next.replace("{label}", &format!("body{i}"));
+        out += &format!(
+            ".org {slot}\ncase{i}:\n{count}\nbody{i}:\n{}\n{}\n{}\n{}\n.org {}\ntail{i}:\n{next}\n{}\n",
+            isa.load,
+            case.asm,
+            isa.save,
+            jump(format!("tail{i}")),
+            slot + TAIL,
+            jump(format!("case{}", i + 1)),
+        );
+    }
+    out += &format!(
+        ".org {}\ncase{}:\n{exit}\n",
+        (cases.len() + 1) * SLOT,
+        cases.len()
+    );
+    out.replace(';', "\n")
+}
+
+fn run_tool(command: &mut Command) -> Vec<u8> {
+    let output = command
+        .output()
+        .unwrap_or_else(|e| panic!("{command:?}: {e}"));
+    assert!(
+        output.status.success(),
+        "{command:?}: {}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+fn assemble(isa: &Isa, llvm_mc: &Path, scratch: &Path, source: &str) -> Vec<u8> {
+    let input = scratch.join("program.s");
+    std::fs::write(&input, source).expect("write the program");
+    let object = run_tool(
+        Command::new(llvm_mc)
+            .arg(format!("-triple={}", isa.triple))
+            .arg(format!("-mattr={}", isa.attributes))
+            .args(["-filetype=obj", "-o", "-"])
+            .arg(&input),
+    );
+    elf::text_section(&object, isa.big_endian).unwrap_or_else(|e| panic!("{}: {e}", isa.name))
+}
+
+fn run_qemu(isa: &Isa, qemu_dir: &Path, scratch: &Path, text: &[u8], records: &[u8]) -> Vec<u8> {
+    let image = scratch.join("program.elf");
+    std::fs::write(&image, elf::executable(isa, text, records)).expect("write the executable");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let mut command = Command::new(qemu_dir.join(format!("qemu-{}-static", isa.qemu)));
+    if !isa.cpu.is_empty() {
+        command.args(["-cpu", isa.cpu]);
+    }
+    let out = run_tool(command.arg(&image));
+    assert_eq!(
+        out.len(),
+        records.len(),
+        "{}: QEMU's output is short",
+        isa.name
+    );
+    out
+}
+
+/// Fission's emulator over the same program.
+struct Machine {
+    emu: Emulator,
+    ram: u64,
+}
+
+impl Machine {
+    fn new(isa: &Isa, text: &[u8]) -> Self {
+        let binary = raw_binary(isa, text);
+        let load_spec = binary.load_spec().expect("raw load spec").clone();
+        assert_eq!(load_spec.pair.language_id.as_str(), isa.language);
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .expect("frontends")
+            .into_iter()
+            .next()
+            .expect("a frontend");
+        let arch = ArchInfo::from_language_id(isa.language, Some(&binary)).expect("ArchInfo");
+        let env = Box::new(BareMetalEnv::new());
+        let mut emu =
+            Emulator::new(MachineState::new(), binary, sleigh, arch, env).expect("emulator");
+        let ram = emu.state.ram_space();
+        let pages = |len: usize| (len as u64).next_multiple_of(0x1000);
+        let map = &mut emu.state.page_map;
+        map.map_region(CODE_BASE, pages(text.len()), prot::RWX, true);
+        map.map_region(DATA_BASE, 0x1000, prot::RW, true);
+        emu.state.write_space(ram, CODE_BASE, text).unwrap();
+        Self { emu, ram }
+    }
+
+    /// Run case `index` once, over `record`, at the address QEMU's first
+    /// record has.
+    fn run(&mut self, isa: &Isa, index: usize, record: &mut [u8]) -> Result<(), String> {
+        let emu = &mut self.emu;
+        emu.state.write_space(self.ram, DATA_BASE, record).unwrap();
+        emu.write_register_u64(isa.record_register, DATA_BASE)
+            .map_err(|e| format!("{e:#}"))?;
+        emu.pc = CODE_BASE + ((index + 1) * SLOT) as u64;
+        let end = emu.pc + TAIL as u64;
+        let outcome = emu.run_until_pc(end).map_err(|e| format!("{e:#}"))?;
+        if emu.pc != end {
+            return Err(format!("stopped at {:#x}: {outcome:?}", emu.pc));
+        }
+        let result = emu
+            .state
+            .read_space(self.ram, DATA_BASE, RECORD)
+            .map_err(|e| format!("{e:#}"))?;
+        record.copy_from_slice(&result);
+        Ok(())
+    }
+}
+
+fn raw_binary(isa: &Isa, text: &[u8]) -> LoadedBinary {
+    LoadedBinaryBuilder::new("raw.bin".into(), DataBuffer::Heap(text.to_vec()))
+        .format("raw")
+        .is_64bit(true)
+        .image_base(CODE_BASE)
+        .entry_point(CODE_BASE)
+        .add_section(SectionInfo {
+            name: ".text".into(),
+            virtual_address: CODE_BASE,
+            virtual_size: text.len() as u64,
+            file_offset: 0,
+            file_size: text.len() as u64,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .arch_spec(isa.language)
+        .build()
+        .expect("build raw binary")
+}
+
+fn env_u64(name: &str, default: u64) -> u64 {
+    match std::env::var(name) {
+        Ok(text) if !text.trim().is_empty() => {
+            let text = text.trim();
+            let parsed = match text.strip_prefix("0x") {
+                Some(hex) => u64::from_str_radix(hex, 16),
+                None => text.parse(),
+            };
+            parsed.unwrap_or_else(|e| panic!("{name}={text}: {e}"))
+        }
+        _ => default,
+    }
+}
+
+/// llvm-mc and the directory of the QEMU binaries, if both are here.
+fn tools(isa: &Isa) -> Option<(PathBuf, PathBuf)> {
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let found = var("FISSION_LLVM_MC").zip(var("FISSION_QEMU_DIR"));
+    let usable = found.filter(|(mc, dir)| {
+        mc.is_file() && dir.join(format!("qemu-{}-static", isa.qemu)).is_file()
+    });
+    if usable.is_none() {
+        fission_core::test_inputs::absent(&format!(
+            "llvm-mc and qemu-{}-static (set FISSION_LLVM_MC and FISSION_QEMU_DIR)",
+            isa.qemu
+        ));
+    }
+    usable
+}
+
+/// One case's comparison: how many states differed, in which fields.
+#[derive(Default)]
+struct Finding {
+    states: u64,
+    fields: BTreeSet<String>,
+    example: String,
+}
+
+/// An error in which Fission says it does not model something: an instruction
+/// the spec does not have, a user operation without a handler, a NaN rule
+/// nobody has read in the manual yet. That is an unknown, not a wrong result.
+fn is_refusal(error: &str) -> bool {
+    [
+        "DecodeNoMatch",
+        "unanswered userop",
+        "has not been checked against its manual",
+    ]
+    .iter()
+    .any(|text| error.contains(text))
+}
+
+fn compare(isa: &Isa) {
+    let Some((llvm_mc, qemu_dir)) = tools(isa) else {
+        return;
+    };
+    let states = env_u64("FISSION_QEMU_DIFF_STATES", DEFAULT_STATES);
+    assert!(
+        (1..=MAX_STATES).contains(&states),
+        "FISSION_QEMU_DIFF_STATES={states}"
+    );
+    let seed = env_u64("FISSION_QEMU_DIFF_SEED", DEFAULT_SEED);
+    let cases = parse_cases(isa.cases).unwrap_or_else(|e| panic!("cases/{}.txt: {e}", isa.name));
+    let entries = baseline::parse(include_str!("baseline.txt")).unwrap();
+
+    let per_case = states as usize * RECORD;
+    let mut inputs = Vec::new();
+    for case in &cases {
+        for i in 0..states {
+            let mut rng = Rng::for_case(seed, &case.name, i);
+            inputs.extend(state::record(isa, case.options, &mut rng));
+        }
+    }
+    // The guest passes write() a length it loads with one instruction.
+    inputs.resize(inputs.len().next_multiple_of(0x1_0000), 0);
+
+    let scratch = std::env::temp_dir().join(format!(
+        "fission-qemu-diff-{}-{}",
+        isa.name,
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&scratch).expect("scratch dir");
+    let source = program(isa, &cases, states, inputs.len());
+    let text = assemble(isa, &llvm_mc, &scratch, &source);
+    let qemu = run_qemu(isa, &qemu_dir, &scratch, &text, &inputs);
+    std::fs::remove_dir_all(&scratch).expect("remove the scratch dir");
+
+    let mut machine = Machine::new(isa, &text);
+    let mut findings: BTreeMap<&str, Finding> = BTreeMap::new();
+    let mut refused_states = 0;
+    let all = std::env::var_os("FISSION_QEMU_DIFF_ALL").is_some();
+    for (index, case) in cases.iter().enumerate() {
+        let mut refused = 0;
+        for i in 0..states as usize {
+            let at = index * per_case + i * RECORD;
+            let mut record = inputs[at..at + RECORD].to_vec();
+            let input = state::describe(isa, &record);
+            let found = match machine.run(isa, index, &mut record) {
+                Ok(()) => state::differences(isa, case.options, &qemu[at..at + RECORD], &record)
+                    .into_iter()
+                    .map(|(f, q, v)| (f, format!("qemu {q:#x} fission {v:#x}")))
+                    .collect(),
+                // A case that is refused in every state checks nothing, so it
+                // needs a baseline line like a wrong result does.
+                Err(e) if is_refusal(&e) => {
+                    refused += 1;
+                    if refused < states {
+                        continue;
+                    }
+                    vec![("refused".to_string(), e.replace('\n', " "))]
+                }
+                Err(e) => vec![("error".to_string(), e.replace('\n', " "))],
+            };
+            if all {
+                for (field, values) in &found {
+                    println!(
+                        "DIFF {} {} {field}: {values} | {input}",
+                        isa.name, case.name
+                    );
+                }
+            }
+            let Some(first) = found.first() else {
+                continue;
+            };
+            let finding = findings.entry(&case.name).or_default();
+            if finding.states == 0 {
+                finding.example = format!("{}: {} | {input}", first.0, first.1);
+            }
+            finding.states = refused.max(finding.states + 1);
+            finding.fields.extend(found.into_iter().map(|(f, _)| f));
+        }
+        refused_states += refused;
+    }
+
+    println!(
+        "SUMMARY isa={} cases={} states={} refused states={refused_states} differing cases={}",
+        isa.name,
+        cases.len(),
+        cases.len() as u64 * states,
+        findings.len()
+    );
+    let mut differing = Vec::new();
+    for (name, finding) in findings {
+        let fields: Vec<&str> = finding.fields.iter().map(String::as_str).collect();
+        println!(
+            "   {} {name} {} in {}/{states} states\n     {}",
+            isa.name,
+            fields.join(","),
+            finding.states,
+            finding.example
+        );
+        differing.push((name.to_string(), finding.fields));
+    }
+    if let Err(problems) = baseline::check(&entries, isa.name, &differing) {
+        panic!(
+            "QEMU differential failed; look each new difference up in the manual, then fix the \
+             spec or add a baseline line with the verdict:\n  {}",
+            problems.join("\n  ")
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs llvm-mc and qemu-riscv64-static (FISSION_LLVM_MC, FISSION_QEMU_DIR)"]
+fn riscv64() {
+    compare(&isa::RISCV64);
+}
+
+#[test]
+#[ignore = "needs llvm-mc and qemu-loongarch64-static (FISSION_LLVM_MC, FISSION_QEMU_DIR)"]
+fn loongarch64() {
+    compare(&isa::LOONGARCH64);
+}
+
+#[test]
+#[ignore = "needs llvm-mc and qemu-ppc64le-static (FISSION_LLVM_MC, FISSION_QEMU_DIR)"]
+fn ppc64le() {
+    compare(&isa::PPC64LE);
+}
+
+#[test]
+#[ignore = "needs llvm-mc and qemu-mips64-static (FISSION_LLVM_MC, FISSION_QEMU_DIR)"]
+fn mips64() {
+    compare(&isa::MIPS64);
+}
+
+#[test]
+#[ignore = "needs llvm-mc and qemu-sparc64-static (FISSION_LLVM_MC, FISSION_QEMU_DIR)"]
+fn sparc64() {
+    compare(&isa::SPARC64);
+}
+
+#[test]
+fn every_case_file_parses() {
+    for isa in isa::ALL {
+        let cases = parse_cases(isa.cases).unwrap_or_else(|e| panic!("{}: {e}", isa.name));
+        assert!(cases.len() > 50, "{}: {} cases", isa.name, cases.len());
+    }
+    assert!(parse_cases("a: nop\na: nop").is_err());
+    assert!(parse_cases("a sngle: nop").is_err());
+}
+
+/// A baseline line whose case was renamed or removed would only be noticed
+/// where QEMU runs.
+#[test]
+fn every_baseline_line_names_a_case() {
+    for entry in baseline::parse(include_str!("baseline.txt")).unwrap() {
+        let isa = isa::ALL.iter().find(|i| i.name == entry.isa);
+        let isa = isa.unwrap_or_else(|| panic!("baseline.txt:{}: unknown ISA", entry.line));
+        let prefix = entry.case.trim_end_matches('*');
+        let cases = parse_cases(isa.cases).unwrap();
+        assert!(
+            cases.iter().any(|c| c.name.starts_with(prefix)),
+            "baseline.txt:{}: no case `{}`",
+            entry.line,
+            entry.case
+        );
+    }
+}

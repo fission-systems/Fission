@@ -1,0 +1,228 @@
+# SPARC V9.
+# `<name> [single] [word] [divisor] [in-range]: <instruction>; ...`, one case per line
+# (options: ../state.rs).
+# Inputs %o0-%o3 and %f0, %f2, %f4, memory at %o4, scratch %g1-%g3 and the condition codes.
+# Results include %ccr and %y;
+# `mulscc` leaves the high word and xcc undefined, so its case clears them.
+
+# Integer
+add: add %o0, %o1, %o0
+addcc: addcc %o0, %o1, %o0
+addc: addcc %o2, %o3, %g0; addc %o0, %o1, %o0
+addccc: addcc %o2, %o3, %g0; addccc %o0, %o1, %o0
+sub: sub %o0, %o1, %o0
+subcc: subcc %o0, %o1, %o0
+subc: addcc %o2, %o3, %g0; subc %o0, %o1, %o0
+subccc: addcc %o2, %o3, %g0; subccc %o0, %o1, %o0
+and: and %o0, %o1, %o0
+andcc: andcc %o0, %o1, %o0
+andn: andn %o0, %o1, %o0
+andncc: andncc %o0, %o1, %o0
+or: or %o0, %o1, %o0
+orcc: orcc %o0, %o1, %o0
+orn: orn %o0, %o1, %o0
+orncc: orncc %o0, %o1, %o0
+xor: xor %o0, %o1, %o0
+xorcc: xorcc %o0, %o1, %o0
+xnor: xnor %o0, %o1, %o0
+xnorcc: xnorcc %o0, %o1, %o0
+mulx: mulx %o0, %o1, %o0
+sll: sll %o0, %o1, %o0
+srl: srl %o0, %o1, %o0
+sra: sra %o0, %o1, %o0
+sllx: sllx %o0, %o1, %o0
+srlx: srlx %o0, %o1, %o0
+srax: srax %o0, %o1, %o0
+umul: umul %o0, %o1, %o0
+umulcc: umulcc %o0, %o1, %o0
+smul: smul %o0, %o1, %o0
+smulcc: smulcc %o0, %o1, %o0
+taddcc: taddcc %o0, %o1, %o0
+tsubcc: tsubcc %o0, %o1, %o0
+sdivx word divisor: sdivx %o0, %o1, %o0
+udivx word divisor: udivx %o0, %o1, %o0
+udiv divisor: wr %g0, 1, %y; udiv %o0, %o1, %o0
+udivcc divisor: wr %g0, 1, %y; udivcc %o0, %o1, %o0
+sdiv divisor: wr %g0, 1, %y; sdiv %o0, %o1, %o0
+sdivcc divisor: wr %g0, 1, %y; sdivcc %o0, %o1, %o0
+sethi: sethi 0x3fffff, %o0
+popc: popc %o0, %o0
+mulscc: wr %o2, 0, %y; addcc %o2, %o3, %g0; mulscc %o0, %o1, %o0; srl %o0, 0, %o0; rd %ccr, %g1; and %g1, 15, %g1; wr %g1, 0, %ccr
+move.icc: cmp %o0, %o1; move %icc, 1, %o2
+move.xcc: cmp %o0, %o1; move %xcc, 1, %o2
+movne.icc: cmp %o0, %o1; movne %icc, 1, %o2
+movne.xcc: cmp %o0, %o1; movne %xcc, 1, %o2
+movg.icc: cmp %o0, %o1; movg %icc, 1, %o2
+movg.xcc: cmp %o0, %o1; movg %xcc, 1, %o2
+movle.icc: cmp %o0, %o1; movle %icc, 1, %o2
+movle.xcc: cmp %o0, %o1; movle %xcc, 1, %o2
+movge.icc: cmp %o0, %o1; movge %icc, 1, %o2
+movge.xcc: cmp %o0, %o1; movge %xcc, 1, %o2
+movl.icc: cmp %o0, %o1; movl %icc, 1, %o2
+movl.xcc: cmp %o0, %o1; movl %xcc, 1, %o2
+movgu.icc: cmp %o0, %o1; movgu %icc, 1, %o2
+movgu.xcc: cmp %o0, %o1; movgu %xcc, 1, %o2
+movleu.icc: cmp %o0, %o1; movleu %icc, 1, %o2
+movleu.xcc: cmp %o0, %o1; movleu %xcc, 1, %o2
+movcc.icc: cmp %o0, %o1; movcc %icc, 1, %o2
+movcc.xcc: cmp %o0, %o1; movcc %xcc, 1, %o2
+movcs.icc: cmp %o0, %o1; movcs %icc, 1, %o2
+movcs.xcc: cmp %o0, %o1; movcs %xcc, 1, %o2
+movpos.icc: cmp %o0, %o1; movpos %icc, 1, %o2
+movpos.xcc: cmp %o0, %o1; movpos %xcc, 1, %o2
+movneg.icc: cmp %o0, %o1; movneg %icc, 1, %o2
+movneg.xcc: cmp %o0, %o1; movneg %xcc, 1, %o2
+movvc.icc: cmp %o0, %o1; movvc %icc, 1, %o2
+movvc.xcc: cmp %o0, %o1; movvc %xcc, 1, %o2
+movvs.icc: cmp %o0, %o1; movvs %icc, 1, %o2
+movvs.xcc: cmp %o0, %o1; movvs %xcc, 1, %o2
+movrz: movrz %o0, 1, %o2
+movrlez: movrlez %o0, 1, %o2
+movrlz: movrlz %o0, 1, %o2
+movrnz: movrnz %o0, 1, %o2
+movrgz: movrgz %o0, 1, %o2
+movrgez: movrgez %o0, 1, %o2
+
+# Branches, with a delay slot that changes what the branch tests
+be: cmp %o0, %o1; be 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+be.xcc: cmp %o0, %o1; be,pt %xcc, 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+be.a: cmp %o0, %o1; be,a,pt %xcc, 1f; add %o3, 1, %o3; add %o2, 1, %o2; 1: nop
+bne: cmp %o0, %o1; bne 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bne.xcc: cmp %o0, %o1; bne,pt %xcc, 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bne.a: cmp %o0, %o1; bne,a,pt %xcc, 1f; add %o3, 1, %o3; add %o2, 1, %o2; 1: nop
+bg: cmp %o0, %o1; bg 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bg.xcc: cmp %o0, %o1; bg,pt %xcc, 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bg.a: cmp %o0, %o1; bg,a,pt %xcc, 1f; add %o3, 1, %o3; add %o2, 1, %o2; 1: nop
+ble: cmp %o0, %o1; ble 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+ble.xcc: cmp %o0, %o1; ble,pt %xcc, 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+ble.a: cmp %o0, %o1; ble,a,pt %xcc, 1f; add %o3, 1, %o3; add %o2, 1, %o2; 1: nop
+bge: cmp %o0, %o1; bge 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bge.xcc: cmp %o0, %o1; bge,pt %xcc, 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bge.a: cmp %o0, %o1; bge,a,pt %xcc, 1f; add %o3, 1, %o3; add %o2, 1, %o2; 1: nop
+bl: cmp %o0, %o1; bl 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bl.xcc: cmp %o0, %o1; bl,pt %xcc, 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bl.a: cmp %o0, %o1; bl,a,pt %xcc, 1f; add %o3, 1, %o3; add %o2, 1, %o2; 1: nop
+bgu: cmp %o0, %o1; bgu 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bgu.xcc: cmp %o0, %o1; bgu,pt %xcc, 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bgu.a: cmp %o0, %o1; bgu,a,pt %xcc, 1f; add %o3, 1, %o3; add %o2, 1, %o2; 1: nop
+bleu: cmp %o0, %o1; bleu 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bleu.xcc: cmp %o0, %o1; bleu,pt %xcc, 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bleu.a: cmp %o0, %o1; bleu,a,pt %xcc, 1f; add %o3, 1, %o3; add %o2, 1, %o2; 1: nop
+bcc: cmp %o0, %o1; bcc 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bcc.xcc: cmp %o0, %o1; bcc,pt %xcc, 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bcc.a: cmp %o0, %o1; bcc,a,pt %xcc, 1f; add %o3, 1, %o3; add %o2, 1, %o2; 1: nop
+bcs: cmp %o0, %o1; bcs 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bcs.xcc: cmp %o0, %o1; bcs,pt %xcc, 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bcs.a: cmp %o0, %o1; bcs,a,pt %xcc, 1f; add %o3, 1, %o3; add %o2, 1, %o2; 1: nop
+bpos: cmp %o0, %o1; bpos 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bpos.xcc: cmp %o0, %o1; bpos,pt %xcc, 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bpos.a: cmp %o0, %o1; bpos,a,pt %xcc, 1f; add %o3, 1, %o3; add %o2, 1, %o2; 1: nop
+bneg: cmp %o0, %o1; bneg 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bneg.xcc: cmp %o0, %o1; bneg,pt %xcc, 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bneg.a: cmp %o0, %o1; bneg,a,pt %xcc, 1f; add %o3, 1, %o3; add %o2, 1, %o2; 1: nop
+bvc: cmp %o0, %o1; bvc 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bvc.xcc: cmp %o0, %o1; bvc,pt %xcc, 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bvc.a: cmp %o0, %o1; bvc,a,pt %xcc, 1f; add %o3, 1, %o3; add %o2, 1, %o2; 1: nop
+bvs: cmp %o0, %o1; bvs 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bvs.xcc: cmp %o0, %o1; bvs,pt %xcc, 1f; cmp %o2, %o3; add %o2, 1, %o2; 1: nop
+bvs.a: cmp %o0, %o1; bvs,a,pt %xcc, 1f; add %o3, 1, %o3; add %o2, 1, %o2; 1: nop
+brz: brz,pt %o0, 1f; mov %o1, %o0; add %o2, 1, %o2; 1: nop
+brz.a: brz,a,pt %o0, 1f; mov %o1, %o0; add %o2, 1, %o2; 1: nop
+brlez: brlez,pt %o0, 1f; mov %o1, %o0; add %o2, 1, %o2; 1: nop
+brlez.a: brlez,a,pt %o0, 1f; mov %o1, %o0; add %o2, 1, %o2; 1: nop
+brlz: brlz,pt %o0, 1f; mov %o1, %o0; add %o2, 1, %o2; 1: nop
+brlz.a: brlz,a,pt %o0, 1f; mov %o1, %o0; add %o2, 1, %o2; 1: nop
+brnz: brnz,pt %o0, 1f; mov %o1, %o0; add %o2, 1, %o2; 1: nop
+brnz.a: brnz,a,pt %o0, 1f; mov %o1, %o0; add %o2, 1, %o2; 1: nop
+brgz: brgz,pt %o0, 1f; mov %o1, %o0; add %o2, 1, %o2; 1: nop
+brgz.a: brgz,a,pt %o0, 1f; mov %o1, %o0; add %o2, 1, %o2; 1: nop
+brgez: brgez,pt %o0, 1f; mov %o1, %o0; add %o2, 1, %o2; 1: nop
+brgez.a: brgez,a,pt %o0, 1f; mov %o1, %o0; add %o2, 1, %o2; 1: nop
+
+# Memory
+ldub: ldub [%o4+8], %o0
+ldsb: ldsb [%o4+8], %o0
+lduh: lduh [%o4+8], %o0
+ldsh: ldsh [%o4+8], %o0
+lduw: lduw [%o4+8], %o0
+ldsw: ldsw [%o4+8], %o0
+ldx: ldx [%o4+8], %o0
+ldd: ldd [%o4+8], %o0
+ldstub: ldstub [%o4+8], %o0
+swap: swap [%o4+8], %o0
+stb: stb %o0, [%o4+8]
+sth: sth %o0, [%o4+8]
+stw: stw %o0, [%o4+8]
+stx: stx %o0, [%o4+8]
+std: std %o0, [%o4+8]
+std.o2: std %o2, [%o4+8]
+ldd.o2: ldd [%o4+8], %o2
+cas: cas [%o4], %o1, %o0
+cas.hit: lduw [%o4], %o1; cas [%o4], %o1, %o0
+casx: casx [%o4], %o1, %o0
+casx.hit: ldx [%o4], %o1; casx [%o4], %o1, %o0
+ld.f: ld [%o4+8], %f1
+ldd.f: ldd [%o4+8], %f0
+st.f: st %f1, [%o4+8]
+std.f: std %f0, [%o4+8]
+
+# Floating point
+fadds single: fadds %f0, %f2, %f0
+fsubs single: fsubs %f0, %f2, %f0
+fmuls single: fmuls %f0, %f2, %f0
+fdivs single: fdivs %f0, %f2, %f0
+faddd: faddd %f0, %f2, %f0
+fsubd: fsubd %f0, %f2, %f0
+fmuld: fmuld %f0, %f2, %f0
+fdivd: fdivd %f0, %f2, %f0
+fsqrts single: fsqrts %f0, %f3
+fabss single: fabss %f0, %f3
+fnegs single: fnegs %f0, %f3
+fmovs single: fmovs %f0, %f3
+fsqrtd: fsqrtd %f0, %f2
+fabsd: fabsd %f0, %f2
+fnegd: fnegd %f0, %f2
+fmovd: fmovd %f0, %f2
+fsmuld single: fsmuld %f0, %f2, %f4; std %f4, [%o4]; ldx [%o4], %o0; fmovd %f0, %f4
+fstod single: fstod %f0, %f2; std %f2, [%o4]; ldx [%o4], %o0; fmovd %f0, %f2
+fdtos: fdtos %f0, %f3; st %f3, [%o4]; lduw [%o4], %o0; fmovd %f0, %f2
+fitos single: st %o0, [%o4]; ld [%o4], %f3; fitos %f3, %f0
+fitod: st %o0, [%o4]; ld [%o4], %f3; fitod %f3, %f0; fmovd %f0, %f2
+fxtos single: stx %o0, [%o4]; ldd [%o4], %f2; fxtos %f2, %f0
+fxtod: stx %o0, [%o4]; ldd [%o4], %f2; fxtod %f2, %f0
+fstoi single in-range: fstoi %f0, %f3; st %f3, [%o4]; ldsw [%o4], %o0; fmovd %f0, %f2
+fdtoi in-range: fdtoi %f0, %f3; st %f3, [%o4]; ldsw [%o4], %o0; fmovd %f0, %f2
+fstox single in-range: fstox %f0, %f2; std %f2, [%o4]; ldx [%o4], %o0; fmovd %f0, %f2
+fdtox in-range: fdtox %f0, %f2; std %f2, [%o4]; ldx [%o4], %o0; fmovd %f0, %f2
+fcmps.u single: fcmps %fcc2, %f0, %f2; movu %fcc2, 1, %o2
+fcmps.g single: fcmps %fcc2, %f0, %f2; movg %fcc2, 1, %o2
+fcmps.ug single: fcmps %fcc2, %f0, %f2; movug %fcc2, 1, %o2
+fcmps.l single: fcmps %fcc2, %f0, %f2; movl %fcc2, 1, %o2
+fcmps.ul single: fcmps %fcc2, %f0, %f2; movul %fcc2, 1, %o2
+fcmps.lg single: fcmps %fcc2, %f0, %f2; movlg %fcc2, 1, %o2
+fcmps.ne single: fcmps %fcc2, %f0, %f2; movne %fcc2, 1, %o2
+fcmps.e single: fcmps %fcc2, %f0, %f2; move %fcc2, 1, %o2
+fcmps.ue single: fcmps %fcc2, %f0, %f2; movue %fcc2, 1, %o2
+fcmps.ge single: fcmps %fcc2, %f0, %f2; movge %fcc2, 1, %o2
+fcmps.uge single: fcmps %fcc2, %f0, %f2; movuge %fcc2, 1, %o2
+fcmps.le single: fcmps %fcc2, %f0, %f2; movle %fcc2, 1, %o2
+fcmps.ule single: fcmps %fcc2, %f0, %f2; movule %fcc2, 1, %o2
+fcmps.o single: fcmps %fcc2, %f0, %f2; movo %fcc2, 1, %o2
+fcmpd.u: fcmpd %fcc2, %f0, %f2; movu %fcc2, 1, %o2
+fcmpd.g: fcmpd %fcc2, %f0, %f2; movg %fcc2, 1, %o2
+fcmpd.ug: fcmpd %fcc2, %f0, %f2; movug %fcc2, 1, %o2
+fcmpd.l: fcmpd %fcc2, %f0, %f2; movl %fcc2, 1, %o2
+fcmpd.ul: fcmpd %fcc2, %f0, %f2; movul %fcc2, 1, %o2
+fcmpd.lg: fcmpd %fcc2, %f0, %f2; movlg %fcc2, 1, %o2
+fcmpd.ne: fcmpd %fcc2, %f0, %f2; movne %fcc2, 1, %o2
+fcmpd.e: fcmpd %fcc2, %f0, %f2; move %fcc2, 1, %o2
+fcmpd.ue: fcmpd %fcc2, %f0, %f2; movue %fcc2, 1, %o2
+fcmpd.ge: fcmpd %fcc2, %f0, %f2; movge %fcc2, 1, %o2
+fcmpd.uge: fcmpd %fcc2, %f0, %f2; movuge %fcc2, 1, %o2
+fcmpd.le: fcmpd %fcc2, %f0, %f2; movle %fcc2, 1, %o2
+fcmpd.ule: fcmpd %fcc2, %f0, %f2; movule %fcc2, 1, %o2
+fcmpd.o: fcmpd %fcc2, %f0, %f2; movo %fcc2, 1, %o2
+fb.l: fcmpd %fcc0, %f0, %f2; nop; fbl 1f; nop; add %o2, 1, %o2; 1: nop
+fmovdl: fcmpd %fcc1, %f0, %f2; fmovdl %fcc1, %f4, %f0
+rdy: umul %o0, %o1, %o0; rd %y, %o1
+rdccr: addcc %o0, %o1, %g0; rd %ccr, %o0

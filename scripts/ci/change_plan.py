@@ -72,6 +72,12 @@ DECODE_DIFF = (
     "crates/fission-sleigh/", ".github/actions/setup-decode-oracles/",
     ".github/workflows/decode-differential.yml",
 )
+# What the QEMU differential checks: the SLEIGH lift and the p-code interpreter,
+# like the native differential, on ISAs no runner executes.
+QEMU_DIFF = NATIVE_DIFF[:-2] + (
+    "crates/fission-emulator/tests/integration/qemu_differential/",
+    ".github/actions/setup-decode-oracles/", ".github/actions/setup-qemu-user/",
+)
 # What `fission_cli verify` exercises on the gate's fixtures: the decompiler
 # that produced the code, the loader and static facts it starts from, the
 # PreHIR/HIR evaluators and harness (fission-dir), the emulator that runs the
@@ -239,6 +245,7 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
         "run_solver_diff": lanes or before_merge and (full or any(path.startswith("crates/fission-solver/") for path in paths)),
         "run_native_diff": lanes or before_merge and (full or any(path.startswith(NATIVE_DIFF) for path in paths)),
         "run_decode_diff": lanes or before_merge and (full or any(path.startswith(DECODE_DIFF) for path in paths)),
+        "run_qemu_diff": lanes or before_merge and (full or any(path.startswith(QEMU_DIFF) for path in paths)),
         "run_loader_fixtures": loader_fixtures,
         "run_decomp_corpus": decomp_corpus,
         "run_verify_gate": verify_gate,
