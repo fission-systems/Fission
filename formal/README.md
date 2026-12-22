@@ -336,8 +336,8 @@ A fault commits no part of that instruction. Unsupported instructions stop
 separately. FVI-16 compares this atomic policy with the emulator.
 
 Lazy mapping, shadow state, architecture-specific register effects, wide
-values, control flow, intrinsics, traps, decoding and lifting are outside
-this contract. The [examples](Tests/PCodeExecution.lean) exercise the Lean
+values, intrinsics, traps, decoding and lifting are outside this contract.
+FVI-17 adds control flow. The [examples](Tests/PCodeExecution.lean) exercise the Lean
 model only. The solver registry denominator and F3 population exclude
 these claims.
 
@@ -360,11 +360,41 @@ byte. All results below are F2.
 | `observe_prefix`, `observe_complete` | The final state is what the completed prefix computes alone. Without a stop every instruction completed. |
 | `observe_refused` | Every denied run reports such an address. |
 
-The [P-code runner](conformance/README.md#fvi-16-p-code-execution) executes
-this model and the emulator on the same programs. A passing run on a clean
-revision gives nine named claims F3 for the domain listed there. They live
-in [their own list](conformance/pcode_claims.json). Nothing here is F4: no
-theorem relates the Rust source to the model.
+The [P-code runner](conformance/README.md#p-code-execution-fvi-16-fvi-17)
+executes this model and the emulator on the same programs. A passing run on
+a clean revision gives the named claims of
+[their own list](conformance/pcode_claims.json) F3 for the domain listed
+there: nine from FVI-16 and six from FVI-17. Nothing here is F4: no theorem
+relates the Rust source to the model.
+
+## FVI-17 — P-code control flow
+
+[Flow](FissionFormal/PCode/Flow.lean) adds BRANCH, CBRANCH, BRANCHIND and
+RETURN to a block of guest instructions. A branch goes a distance within its
+own instruction or leaves the block for a guest address. P-code encodes the
+two differently, so the value never decides which one is meant.
+
+`runInsns` is the reference meaning: each instruction runs alone, and the
+next one starts where the previous one ended. `runBlock` is what the
+interpreter does: it resolves all distances first and runs one flat list.
+Both take a number of steps (fuel), and `none` means that it ran out. All
+results are F2.
+
+| Theorem | Guarantee |
+| --- | --- |
+| `flat_block` | `runBlock` and `runInsns` give the same result for every block, state and fuel. |
+| `resolve_spec`, `act_inside` | A distance resolves exactly to the operation it names or to the end of its instruction, and never leaves the instruction. |
+| `place_addr`, `go_leave` | A guest address is never taken for a distance. Leaving ends the run with the state of that moment. |
+| `act_cond`, `read_zero` | A conditional branch goes on exactly when every byte of its operand is zero, in both byte orders. |
+| `act_jump` | An indirect branch leaves for the zero-extended word it reads. |
+| `act_control` | No branch changes the state. |
+| `go_fuel` | More fuel never changes a finished run. |
+| `countdown_run` | A loop that counts a slot down ends after exactly as many rounds as the slot said. |
+| `go_protected`, `go_refused` | Write-protected bytes survive loops and exits. A denied run names the first refused byte. |
+| `straight_line` | Without branches a block is the FVI-15 and FVI-16 run, however its operations are grouped. |
+
+Calls, CALLOTHER, symbolic conditions and the interpreter's operation budget
+are not modeled.
 
 ## Rust integration tests
 

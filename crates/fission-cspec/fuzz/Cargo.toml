@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "fission-cspec-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+fission-cspec = { path = ".." }
+
+[[bin]]
+name = "fuzz_spec_xml"
+path = "fuzz_targets/fuzz_spec_xml.rs"
+test = false
+doc = false
+bench = false

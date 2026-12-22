@@ -1,0 +1,24 @@
+<dwarf>
+  <register_mappings>
+    <register_mapping dwarf="0" ghidra="r0" auto_count="15"/>
+    <register_mapping dwarf="15" ghidra="r15" stackpointer="true"/>
+    <register_mapping dwarf="16" ghidra="f0"/>
+    <register_mapping dwarf="17" ghidra="f2"/>
+    <register_mapping dwarf="18" ghidra="f4"/>
+    <register_mapping dwarf="19" ghidra="f6"/>
+    <register_mapping dwarf="20" ghidra="f1"/>
+    <register_mapping dwarf="21" ghidra="f3"/>
+    <register_mapping dwarf="22" ghidra="f5"/>
+    <register_mapping dwarf="23" ghidra="f7"/>
+    <register_mapping dwarf="24" ghidra="f8"/>
+    <register_mapping dwarf="25" ghidra="f10"/>
+    <register_mapping dwarf="26" ghidra="f12"/>
+    <register_mapping dwarf="27" ghidra="f14"/>
+    <register_mapping dwarf="28" ghidra="f9"/>
+    <register_mapping dwarf="29" ghidra="f11"/>
+    <register_mapping dwarf="30" ghidra="f13"/>
+    <register_mapping dwarf="31" ghidra="f15"/>
+    <register_mapping dwarf="48" ghidra="a0" auto_count="16"/>
+  </register_mappings>
+  <call_frame_cfa value="0"/>
+</dwarf>
