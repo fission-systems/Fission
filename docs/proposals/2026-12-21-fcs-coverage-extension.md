@@ -153,6 +153,14 @@ fixed in normalize, with tests that failed first. The default output of the
 twelve binaries (13,224 functions) does not change, and the 6 are
 `inconclusive` again.
 
+**Whole M1 corpus, forced FCS** (285,875 rows, run 50965901998, against the
+forced run before this change, 50932139336): 8,493 outputs changed, perfect
++349 / -48, distance -2,435. Against the default run 50925953343: perfect
+110,126 -> 110,948 (+822), distance 8,568,059 -> 8,551,558 (-16,501, -0.19%),
+lower on all 48 builds. The four aarch64-clang builds that were slightly higher
+before are now lower; which rows did that was not looked at. `verify` was run on
+x86-64 only.
+
 ### 1.2 What FCS does better and worse today (twelve binaries, measured)
 
 Forced FCS against the existing path with every driver asked; 1,997 functions
