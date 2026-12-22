@@ -115,7 +115,7 @@ The certified fallback is what makes this safe: it is not a second path but the
 worst certificate. If Check refuses a body, that is a bug in FCS and is reported
 as one; the user then gets the existing linear output.
 
-### 5. Nothing restructures afterwards (open)
+### 5. Nothing restructures afterwards (accepted by the owner 2026-12-22)
 
 `tail_dup`, `guard_invert`, `join_layout` and `sink_span` do not run on an FCS
 body. If one of them does something a reader wants, it becomes a rule or a cost
@@ -133,6 +133,27 @@ This is where the copies left in FCS output come from. On ten of the binaries
 The other 257 lines are not traced. `tail_dup` buys three gotos with 26 copied
 calls here; which of the two is worth more belongs in one cost function, not in a
 pass that cannot see the alternative.
+
+**Implemented 2026-12-22** as `BlockLayout::Decided`, which the structuring pass
+sets when an FCS body is the one committed. Removing jumps, labels and
+statements that do nothing still runs; the `else` around code that needs none is
+still unwrapped. Twelve x86-64 binaries, forced FCS, the four rewrites on against
+off: 655 functions differ, no `equivalent` -> `diverged` (one `diverged` and one
+`inconclusive` became `equivalent`; 303 of the 655 are `unsupported` or `harness`
+and say nothing). Default output is byte-identical on all twelve.
+
+| On those 655 functions | Rewrites on | Rewrites off |
+|---|---:|---:|
+| lines | 12,503 | 11,163 |
+| summed indentation | 8,376 | 4,864 |
+| calls printed | 2,754 | 2,151 |
+| `return` | 1,575 | 847 |
+| **gotos** | **8** | **122** |
+
+The gotos are the price, in 87 functions: a tail that two unrelated arms share
+and that no nesting reaches. Copying a short one reads better than a jump in some
+of them. That choice is now visible to one engine and belongs in Plan's cost
+(P5). Counts, not a readability claim.
 
 ## Roadmap (owner, 2026-12-22)
 

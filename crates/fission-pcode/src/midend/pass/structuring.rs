@@ -4,6 +4,7 @@ use crate::midend::structuring::irreducible::{compute_fas_virtual_gotos, compute
 use fission_midend_core::ir::{IrInvariant, IrInvariantSet, PassContract};
 use fission_midend_prehir::{PreHirStmt, pre_hir_body_expr_nodes_fit_budget};
 // ADR 0012: admission / SESE / collapse free-fns owned by midend-structuring.
+use fission_midend_structuring::cleanup::BlockLayout;
 use fission_midend_structuring::{
     StructuringAdmissionInput, StructuringAdmissionReason, StructuringHost,
     apply_blockgraph_collapse_admission_gate, blockgraph_collapse_admission_enabled,
@@ -421,7 +422,7 @@ fn try_alternative_structurings(
         normalized_seen.borrow_mut().push((body.clone(), quality));
         quality
     };
-    let post_layout = |body: &Vec<PreHirStmt>| {
+    let post_layout = |body: &Vec<PreHirStmt>, layout: BlockLayout| {
         let mut function = quality_shell.clone();
         function.body =
             crate::midend::structuring::finalize_structured_body(&protected, body.clone());
@@ -431,11 +432,12 @@ fn try_alternative_structurings(
         let cleaned = fission_midend_structuring::cleanup::finalize_post_layout_body(
             &protected,
             function.body,
+            layout,
         );
         measure(&cleaned)
     };
 
-    #[derive(Debug, Clone, Copy)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum AlternativeDriver {
         MatchFold,
         Dream,
@@ -445,6 +447,15 @@ fn try_alternative_structurings(
         RegionIdentifier,
         Sailr,
         Fcs,
+    }
+
+    impl AlternativeDriver {
+        fn block_layout(self) -> BlockLayout {
+            match self {
+                Self::Fcs => BlockLayout::Decided,
+                _ => BlockLayout::Open,
+            }
+        }
     }
 
     let mut best_quality = baseline_quality;
@@ -514,8 +525,13 @@ fn try_alternative_structurings(
         let improves = (raw_improves || tie) && candidate_normalized.gotos <= baseline_norm.gotos;
         // Laying both bodies out runs normalize on each, so it is done only
         // when its answer can still decide the admission.
-        let post_layout_pair = (require_post_layout && improves)
-            .then(|| (post_layout(best_body), post_layout(&candidate.body)));
+        let post_layout_pair = (require_post_layout && improves).then(|| {
+            let best_layout = winner.map_or_else(Default::default, |best| best.block_layout());
+            (
+                post_layout(best_body, best_layout),
+                post_layout(&candidate.body, driver.block_layout()),
+            )
+        });
         let max_guard_admitted = !max_guard_required
             || (quality.has_proportional_max_guard_growth(best_quality)
                 && candidate_normalized.has_proportional_max_guard_growth(&baseline_norm));
@@ -832,6 +848,7 @@ fn try_alternative_structurings(
             if diag {
                 eprintln!("[DIAG] {name} committed after admission");
             }
+            ir.builder.block_layout = winner.map_or_else(Default::default, |by| by.block_layout());
             body
         }
         Ok(None) => {
@@ -1074,6 +1091,7 @@ impl NirPass for OrphanGotoRepairPass {
                 }
 
                 ir.set_structured_body(fallback_result);
+                ir.builder.block_layout = BlockLayout::Open;
                 return Ok(PassResult::Changed);
             } else {
                 return Ok(PassResult::NoChange);
