@@ -957,14 +957,102 @@ fn retain_assumptions_across(assumptions: &mut Vec<ConditionAssumption>, stmts: 
     if assumptions.is_empty() {
         return;
     }
-    assumptions.retain(|assumption| {
-        let names = crate::guarded_tail_pure::expr_var_names(&assumption.expr);
-        let reads_memory = expr_reads_memory(&assumption.expr);
-        stmts.iter().all(|stmt| {
-            !names.iter().any(|name| stmt_defines_var(stmt, name))
-                && !(reads_memory && stmt_may_write_memory(stmt))
-        })
-    });
+    assumptions.retain(|assumption| expr_value_survives(&assumption.expr, stmts));
+}
+
+/// Whether `expr` still has the same value after running `stmts`.
+fn expr_value_survives(expr: &PreHirExpr, stmts: &[PreHirStmt]) -> bool {
+    let names = crate::guarded_tail_pure::expr_var_names(expr);
+    let reads_memory = expr_reads_memory(expr);
+    stmts.iter().all(|stmt| {
+        !names.iter().any(|name| stmt_defines_var(stmt, name))
+            && !(reads_memory && stmt_may_write_memory(stmt))
+    })
+}
+
+/// Whether merge variables assigned at the end of the promoted `if` hold, at
+/// every read they replace, what the replaced binding holds there.
+///
+/// Promotion alone never needs a merge variable: `if (c) goto L; middle; L:`
+/// and `if (!c) { middle } L:` leave every name with the same value. Renaming
+/// the reads behind `L` is an extra step with three obligations:
+///
+/// - the promoted `if` runs before each renamed read, so no other jump lands
+///   on the join or on a label between the join and the read;
+/// - the value copied into the arm that runs the middle is unchanged between
+///   its definition and the end of the middle;
+/// - the value copied into the other arm is the one the binding holds at the
+///   guard: nothing rewrites the binding or its operands, and no jump lands, in
+///   between.
+///
+/// `exported` lists bindings a read behind the join needs.
+pub(crate) fn guarded_tail_merges_are_exact(
+    body: &[PreHirStmt],
+    if_idx: usize,
+    witness: &RegionShapeWitness,
+    middle: &[PreHirStmt],
+    exported: &[GuardedTailExportedBinding],
+) -> bool {
+    let Some(last_read) = exported
+        .iter()
+        .flat_map(|binding| binding.read_sites.iter().map(|read| read.stmt_idx))
+        .max()
+    else {
+        return true;
+    };
+    let tail_start = witness.label_idx + 1;
+    let sites = label_ref_sites(body);
+    let is_jumped_to_from = |label: &str, counts: &dyn Fn(usize) -> bool| {
+        sites
+            .get(label)
+            .is_some_and(|refs| refs.iter().any(|(idx, _, _)| counts(*idx)))
+    };
+
+    let mut join_labels = crate::cleanup::collect_defined_labels(&body[if_idx + 1..tail_start]);
+    join_labels.insert(witness.target_label.clone());
+    for (from, to) in &witness.external_redirects {
+        join_labels.extend([from.clone(), to.clone()]);
+    }
+    if join_labels
+        .iter()
+        .any(|label| is_jumped_to_from(label, &|idx| idx < if_idx || idx >= tail_start))
+    {
+        return false;
+    }
+
+    for pos in tail_start..=tail_start + last_read {
+        // A jump out of an earlier tail statement has passed the promoted `if`.
+        // One from this statement or a later one may run the read again after
+        // the tail has changed the binding.
+        if crate::cleanup::collect_defined_labels(std::slice::from_ref(&body[pos]))
+            .iter()
+            .any(|label| is_jumped_to_from(label, &|idx| idx < tail_start || idx >= pos))
+        {
+            return false;
+        }
+    }
+
+    exported.iter().all(|binding| {
+        if !expr_value_survives(
+            &binding.replacement_source,
+            &middle[binding.def_stmt_idx + 1..],
+        ) {
+            return false;
+        }
+        let Some(def_idx) = guarded_tail_preexisting_def(body, if_idx, &binding.binding_name)
+        else {
+            return false;
+        };
+        let PreHirStmt::Assign { rhs, .. } = &body[def_idx] else {
+            return false;
+        };
+        let between = &body[def_idx + 1..if_idx];
+        expr_value_survives(rhs, between)
+            && !slice_defines_var(between, &binding.binding_name)
+            && !crate::cleanup::collect_defined_labels(between)
+                .iter()
+                .any(|label| sites.contains_key(label))
+    })
 }
 
 fn expr_reads_memory(expr: &PreHirExpr) -> bool {
@@ -1090,14 +1178,27 @@ pub fn find_guarded_tail_preexisting_source(
     if_idx: usize,
     binding_name: &str,
 ) -> Option<PreHirExpr> {
-    for stmt in body[..if_idx].iter().rev() {
+    match &body[guarded_tail_preexisting_def(body, if_idx, binding_name)?] {
+        PreHirStmt::Assign { rhs, .. } => Some(rhs.clone()),
+        _ => None,
+    }
+}
+
+/// The nearest pure assignment to `binding_name` in front of the guard, with no
+/// branch or loop in between.
+fn guarded_tail_preexisting_def(
+    body: &[PreHirStmt],
+    if_idx: usize,
+    binding_name: &str,
+) -> Option<usize> {
+    for (idx, stmt) in body[..if_idx].iter().enumerate().rev() {
         match stmt {
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
                 ..
             } if name == binding_name && expr_is_pure_value(rhs) => {
-                return Some(rhs.clone());
+                return Some(idx);
             }
             PreHirStmt::Return(_, _)
             | PreHirStmt::Break
