@@ -2416,7 +2416,8 @@ stacked PRs the base is the parent branch named in the event. For a merge group
 it is the queue's base and synthetic head. Each main push keeps its own run.
 Superseded updates to the same PR can still cancel older PR runs.</p>
 <p>Linux core tests run as two jobs whenever <code>fission-cli</code> is selected, whose
-integration suites take most of the time, and as one job otherwise
+integration suites take most of the time, as three when at least 12 packages
+are selected with it, and as one job otherwise
 (<code>scripts/ci/select_affected_crates.py</code>).</p>
 <p>CodeQL is not a required check. Pull requests analyse the workflows only; the
 Rust analysis runs on main pushes and weekly, so its findings appear after the
