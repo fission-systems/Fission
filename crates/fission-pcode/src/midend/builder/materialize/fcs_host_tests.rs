@@ -681,3 +681,83 @@ fn a_shared_return_join_that_carries_a_value_is_declined() {
         );
     }
 }
+
+/// `if (rcx == 1) return 9; goto 0x9000` where `0x9000` is outside the
+/// function: a tail jump.
+fn tail_jump_or_return() -> PcodeFunction {
+    let returned = register(0);
+    let cond = varnode(0x900);
+    let mut b0 = block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntEqual,
+                Some(cond.clone()),
+                vec![register(PARAM_REG), constant(1)],
+            ),
+            op(1, PcodeOpcode::CBranch, None, vec![constant(0x3000), cond]),
+        ],
+    );
+    b0.successors = vec![1, 2];
+    let b1 = block_at(
+        0x2000,
+        1,
+        vec![op(2, PcodeOpcode::Branch, None, vec![constant(0x9000)])],
+    );
+    let b2 = block_at(
+        0x3000,
+        2,
+        vec![
+            op(
+                3,
+                PcodeOpcode::Copy,
+                Some(returned.clone()),
+                vec![constant(9)],
+            ),
+            op(4, PcodeOpcode::Return, None, vec![returned]),
+        ],
+    );
+    pcode_function(vec![b0, b1, b2])
+}
+
+/// The real host's statement for a tail jump is placed as a leaf, exactly as
+/// the host makes it, and the preview leaves the host alone.
+#[test]
+fn a_tail_jump_is_placed_as_the_host_states_it() {
+    let pcode = tail_jump_or_return();
+    let options = test_options();
+    let want = baseline(&mut prepared_any(&pcode, &options));
+
+    let mut host = prepared_any(&pcode, &options);
+    let LoweredTerminator::Unsupported {
+        evidence,
+        target_expr,
+    } = host.lower_block_terminator(1).unwrap()
+    else {
+        panic!("the fixture must end block 1 in a transfer out of the function");
+    };
+    let jump = format!(
+        "{:?}",
+        host.emit_unsupported_control_surface(evidence, target_expr)
+    );
+
+    let mut previewed = prepared_any(&pcode, &options);
+    let preview = preview_by_fcs(&mut previewed, &HostConfig::default())
+        .unwrap()
+        .expect("a tail jump is admitted");
+    assert_eq!(baseline(&mut previewed), want, "a preview changed the host");
+
+    let mut committed = prepared_any(&pcode, &options);
+    let (plan, body) =
+        body_of(structure_by_fcs_detailed(&mut committed, &HostConfig::default()).unwrap());
+    assert_eq!(plan.cost.g, 0);
+    let text = format!("{body:?}");
+    assert_eq!(format!("{preview:?}"), text);
+    assert_eq!(
+        text.matches(&jump).count(),
+        1,
+        "{jump}\nnot once in\n{text}"
+    );
+}

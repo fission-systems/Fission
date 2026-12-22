@@ -434,7 +434,29 @@ fn the_census_names_each_kind_of_unsupported_terminator() {
     let reasons: Vec<_> = decline_reasons(&mut host).into_iter().collect();
     assert_eq!(reasons, ["no-successor"]);
 
-    let unsupported = |failure_family| LoweredTerminator::Unsupported {
+    // An external target is a reason only on a block that keeps a successor.
+    let mut host = host_of(&[T::Br(1), T::Cond(2, 3), T::Ret, T::Ret]);
+    host.replace_terminator(
+        0,
+        unsupported(UnsupportedControlFamily::ExternalTarget, None),
+    );
+    host.replace_terminator(
+        2,
+        unsupported(UnsupportedControlFamily::MissingTargets, None),
+    );
+    host.replace_terminator(
+        3,
+        unsupported(UnsupportedControlFamily::ExternalTarget, None),
+    );
+    let reasons: Vec<_> = decline_reasons(&mut host).into_iter().collect();
+    assert_eq!(reasons, ["external-target", "missing-targets"]);
+}
+
+fn unsupported(
+    failure_family: UnsupportedControlFamily,
+    target_expr: Option<PreHirExpr>,
+) -> LoweredTerminator {
+    LoweredTerminator::Unsupported {
         evidence: UnsupportedControlEvidence {
             opcode: "Branch".into(),
             source_block: None,
@@ -444,10 +466,54 @@ fn the_census_names_each_kind_of_unsupported_terminator() {
             surface: IndirectControlSurface::BranchInd,
             confidence: 0,
         },
-        target_expr: None,
+        target_expr,
+    }
+}
+
+/// A branch out of the function is a leaf like `Return`: the host's statement
+/// for it is placed once, and nothing after it runs.
+#[test]
+fn a_branch_out_of_the_function_is_placed_like_a_return() {
+    let terms = [T::Cond(1, 2), T::Ret, T::Cond(3, 4), T::Ret, T::Ret];
+    let mut host = host_of(&terms);
+    let callee = PreHirExpr::Var("callee".into());
+    host.replace_terminator(
+        1,
+        unsupported(
+            UnsupportedControlFamily::ExternalTarget,
+            Some(callee.clone()),
+        ),
+    );
+    let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+    let HostOutcome::Emitted { body, .. } = outcome else {
+        panic!("expected a body, got {outcome:?}");
     };
-    host.replace_terminator(1, unsupported(UnsupportedControlFamily::ExternalTarget));
-    host.replace_terminator(2, unsupported(UnsupportedControlFamily::MissingTargets));
-    let reasons: Vec<_> = decline_reasons(&mut host).into_iter().collect();
-    assert_eq!(reasons, ["external-target", "missing-targets"]);
+    for vals in every_valuation(terms.len()) {
+        assert_eq!(run(&body, &vals), cfg_trace(&terms, &vals));
+    }
+    let text = format!("{body:?}");
+    assert_eq!(text.matches(&format!("{callee:?}")).count(), 1, "{text}");
+}
+
+/// Three transfers that must not become leaves: one that keeps a successor,
+/// one whose targets are unknown, and one the host's statement does not end.
+#[test]
+fn a_transfer_that_may_stay_in_the_function_is_declined() {
+    let callee = || Some(PreHirExpr::Var("callee".into()));
+    let external = UnsupportedControlFamily::ExternalTarget;
+    for (block, t) in [
+        (0, unsupported(external, callee())),
+        (
+            2,
+            unsupported(UnsupportedControlFamily::MissingTargets, callee()),
+        ),
+        (2, unsupported(external, None)),
+    ] {
+        let mut host = host_of(&[T::Br(1), T::Cond(2, 3), T::Ret, T::Ret]);
+        host.replace_terminator(block, t);
+        match structure_by_fcs_detailed(&mut host, &config()).unwrap() {
+            HostOutcome::Declined(HostDecline::UnsupportedTerminator(b)) => assert_eq!(b, block),
+            other => panic!("block {block}: expected a decline, got {other:?}"),
+        }
+    }
 }

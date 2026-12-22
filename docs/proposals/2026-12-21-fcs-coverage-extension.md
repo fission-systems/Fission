@@ -1,7 +1,7 @@
 # FCS coverage extension: per-edge returns, `switch`, loops
 
-Status: **accepted by the owner 2026-12-21; stage 0 done, the grammar stages
-are not implemented.** The
+Status: **accepted by the owner 2026-12-21; stage 0 and the external-target
+stage are done, the grammar stages are not implemented.** The
 decisions of section 7 are taken as proposed. Builds on `docs/proposals/2026-12-19-fcs-p0a-formal-spec.md` (the
 spec; section numbers below without a file are that spec's) and
 `docs/proposals/2026-12-20-fcs-selection-on-ties.md`.
@@ -36,8 +36,11 @@ A driver replaces another only when, on the same functions:
 2. **coverage**: it commits a body wherever the existing driver does, or
    declines to exactly the existing driver's output (FCS already declines that
    way);
-3. **quality**: whole-M1-corpus FreshBench numbers no worse in total
-   distance, with gotos and line counts reported next to them. No claim from
+3. **better, not equal** (owner, 2026-12-22: it must have something the existing
+   structuring does not). On the whole M1 corpus total distance is lower, and
+   three properties that can be stated without a benchmark hold in total:
+   fewer gotos, fewer machine instructions printed in more than one place, and
+   no recovered `switch` lost. The standing is in section 1.2. No claim from
    the sample set.
 
 4. **cost**: structuring CPU as the only structurer no higher than today's.
@@ -122,6 +125,65 @@ What supporting them in order would admit (functions with no other blocker):
 3. Loops (section 4).
 4. `switch` (section 3), last: 174 functions once the others are in. It stays
    necessary, because forced FCS already loses switches the control recovers.
+
+### 1.1 External target: result (2026-12-22)
+
+Implemented as an instance of the `Ret` leaf, so the planner, the certificate
+and the checker are unchanged. Three guards, each with a test that fails when
+it is off: the host calls the target external; the block has no successor; the
+host's statement ends in `return` on every path. Anything else is declined as
+before, unresolved indirect jumps included, because they may land in this
+function.
+
+Forced FCS on the twelve binaries, before against after (`verify --tier
+ground-truth --runs 32`): 737 functions changed (1,070 were blocked by this
+alone); 0 `equivalent` -> `diverged`, 212 `equivalent` on both sides, 0 new
+divergences. 296 of the 737 are `harness` and 119 `unsupported`, so they say
+nothing.
+
+**A defect it uncovered.** The first run had 6 `inconclusive` -> `diverged`.
+The PreHIR agreed with the machine and the HIR did not: `if (g) { f(); if (g)
+.. }` lost its second test, with `g` a global that `f` can change. The condition
+folding in `cleanup/condexe.rs` keeps a fact across a call unless the name is
+address-taken, and nobody told it which names are file-scope storage
+(`global_storage_names`, already used by other passes for the same reason). It
+is not FCS's defect; FCS's nesting exposed it. The sibling pass in that file
+deleted `if (c) g = 1; else g = 2;` when one read of `g` followed. Both are
+fixed in normalize, with tests that failed first. The default output of the
+twelve binaries (13,224 functions) does not change, and the 6 are
+`inconclusive` again.
+
+### 1.2 What FCS does better and worse today (twelve binaries, measured)
+
+Forced FCS against the existing path with every driver asked; 1,997 functions
+differ. Counts are totals over those functions.
+
+| | Existing | FCS |
+|---|---:|---:|
+| gotos | 42 | 18 |
+| `else` | 2,151 | 1,441 |
+| indentation levels, summed over lines | 19,416 | 15,440 |
+| lines | 33,076 | 30,468 |
+| **`switch`** | **32** | **0** |
+
+611 of the 2,608 lines come from one function.
+
+Against the default output (2,025 functions differ), counting by instruction
+address: lines that repeat an instruction already printed go from 4,118 to
+2,887, and repeated calls from 667 to 553 (fewer in 89 functions, more in 31).
+
+**Better, and why.** FCS places every block once, and its checker refuses
+anything else. The existing path copies a shared tail into each arm that
+reaches it. A reader then compares copies to learn that they are the same code,
+and one call in the binary looks like several. That is a reason that does not
+depend on a score.
+
+**Worse.** Every `switch` the existing path recovers in these functions is
+lost. FCS costs more CPU (section 0, criterion 4). And the repeats that remain
+under FCS are made after it, by later passes: they are not traced yet.
+
+These are counts, not a readability claim, and the functions FCS declines are
+not in them. Both items under "worse" have to go before the default can move.
 
 ## 2. Stage 1: per-edge `return` (the shared `Return` that carries a value)
 

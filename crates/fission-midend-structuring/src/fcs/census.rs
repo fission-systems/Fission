@@ -11,13 +11,13 @@ use std::collections::BTreeSet;
 use fission_midend_core::ir::{MlilPreviewError, UnsupportedControlFamily};
 
 use super::cfg::MAX_BLOCKS;
-use super::host::{has_out_of_band_entry, has_virtual_or_irreducible};
+use super::host::{has_out_of_band_entry, has_virtual_or_irreducible, leaves_function};
 use crate::host::StructuringHost;
 use crate::linear_types::LoweredTerminator;
 
 /// The word for a terminator the FCS grammar has no form for. The host's own
-/// evidence tells a branch out of the function (a tail call) from a dispatch
-/// whose targets it could not resolve.
+/// evidence tells a branch out of the function from a dispatch whose targets it
+/// could not resolve; an unconditional one is supported and never asked here.
 fn terminator_reason(t: &LoweredTerminator) -> Option<&'static str> {
     match t {
         LoweredTerminator::Switch { .. } => Some("switch"),
@@ -89,8 +89,12 @@ fn terminator_reasons<H: StructuringHost>(host: &mut H) -> BTreeSet<&'static str
         let mut out = BTreeSet::new();
         for (b, pred) in preds.iter().enumerate() {
             let t = h.lower_block_terminator(b)?;
-            out.extend(terminator_reason(&t));
-            let shared_return = matches!(t, LoweredTerminator::Return(..)) && pred.len() >= 2;
+            let leaves = leaves_function(h, b, &t);
+            if !leaves {
+                out.extend(terminator_reason(&t));
+            }
+            let is_leaf = leaves || matches!(t, LoweredTerminator::Return(..));
+            let shared_return = is_leaf && pred.len() >= 2;
             if shared_return && return_join_carries_value(h, b, pred)? {
                 out.insert("return-join-carries-value");
             }

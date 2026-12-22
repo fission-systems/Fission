@@ -586,9 +586,13 @@ impl StructuringHost for MockVirtualGotoHost {
     fn emit_unsupported_control_surface(
         &mut self,
         _evidence: UnsupportedControlEvidence,
-        _target_expr: Option<PreHirExpr>,
+        target_expr: Option<PreHirExpr>,
     ) -> PreHirStmt {
-        PreHirStmt::Break
+        // As the real host: a recovered tail call returns the callee's value.
+        match target_expr {
+            Some(e) => PreHirStmt::Return(Some(e), Default::default()),
+            None => PreHirStmt::Break,
+        }
     }
 }
 

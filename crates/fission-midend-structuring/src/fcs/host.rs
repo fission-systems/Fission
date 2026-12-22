@@ -14,7 +14,7 @@
 //!   `lower_isolated`, which commits only on `Ok(Some(_))`, and this adapter
 //!   returns `Some` only after the independent checker accepted the output.
 
-use fission_midend_core::ir::{MlilPreviewError, StmtOrigin};
+use fission_midend_core::ir::{MlilPreviewError, StmtOrigin, UnsupportedControlFamily};
 use fission_midend_prehir::{PreHirExpr, PreHirStmt, negate_expr};
 
 use std::collections::BTreeSet;
@@ -28,12 +28,17 @@ use crate::host::StructuringHost;
 use crate::linear_types::LoweredTerminator;
 
 /// A host-lowered terminator that FCS carries opaquely: the condition of a
-/// `Cond` block (the host's snapshot variable, never re-lowered) or the value
-/// of a `Ret` block.
+/// `Cond` block (the host's snapshot variable, never re-lowered), the value
+/// of a `Ret` block, or the statement of a block that leaves the function by a
+/// jump. The last two are the same leaf to the planner and the checker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostTerm {
     Cond(PreHirExpr, StmtOrigin),
     Ret(Option<PreHirExpr>, StmtOrigin),
+    /// What `emit_unsupported_control_surface` made of a branch out of the
+    /// function (`return callee(..)`, or a call followed by `return`). Every
+    /// path through it ends in a `Return` ([`ends_in_return`]).
+    Leave(PreHirStmt),
 }
 
 /// A block body exactly as `lower_block_stmts` returned it.
@@ -45,8 +50,9 @@ pub type HostBody = Vec<PreHirStmt>;
 pub enum HostDecline {
     /// The abstract CFG was not admitted (cycle, unreachable block, size...).
     Admission(Decline),
-    /// A block ends in a `Switch`, an unsupported transfer, or has no
-    /// successor and no return (A5). Carries the block index.
+    /// A block ends in a `Switch`, an unsupported transfer that is not a
+    /// branch out of the function, or has no successor and no return (A5).
+    /// Carries the block index.
     UnsupportedTerminator(usize),
     /// Virtual blocks, feedback-arc or irreducible edges (A2).
     VirtualOrIrreducible,
@@ -284,6 +290,29 @@ fn static_admission(host: &impl StructuringHost) -> Result<(), HostDecline> {
     }
 }
 
+/// Whether block `b` ends in a branch out of the function: the host says the
+/// target is external and the CFG gives the block no successor. A conditional
+/// branch to an external target keeps its fall-through edge and is not one; a
+/// jump whose targets are merely unresolved may land in this function.
+pub(super) fn leaves_function(
+    host: &impl StructuringHost,
+    b: usize,
+    t: &LoweredTerminator,
+) -> bool {
+    matches!(t, LoweredTerminator::Unsupported { evidence, .. }
+        if evidence.failure_family == UnsupportedControlFamily::ExternalTarget)
+        && host.successors().get(b).is_some_and(Vec::is_empty)
+}
+
+/// Whether running `stmt` always ends the function by a `Return` in it.
+fn ends_in_return(stmt: &PreHirStmt) -> bool {
+    match stmt {
+        PreHirStmt::Return(..) => true,
+        PreHirStmt::Block(body) => body.last().is_some_and(ends_in_return),
+        _ => false,
+    }
+}
+
 /// A4 and A5: one abstract terminator per block, or the reason there is none.
 fn terms_of(
     host: &impl StructuringHost,
@@ -314,6 +343,7 @@ fn terms_of(
                 Term::Cond(t, f)
             }
             LoweredTerminator::Return(..) => Term::Ret,
+            t if leaves_function(host, b, t) => Term::Ret,
             LoweredTerminator::Fallthrough(None)
             | LoweredTerminator::Switch { .. }
             | LoweredTerminator::Unsupported { .. } => {
@@ -337,11 +367,24 @@ fn successors_agree(host: &impl StructuringHost, cfg: &Cfg) -> bool {
         })
 }
 
-/// The opaque table entry of one lowered terminator.
-fn host_term(t: &LoweredTerminator) -> Option<HostTerm> {
+/// The opaque table entry of block `b`'s lowered terminator. A branch out of
+/// the function gets one only if the host's statement for it ends the path:
+/// whatever is printed after a leaf must not run.
+fn host_term<H: StructuringHost>(
+    host: &mut H,
+    b: usize,
+    t: &LoweredTerminator,
+) -> Option<HostTerm> {
     match t {
         LoweredTerminator::Cond { cond, origin, .. } => Some(HostTerm::Cond(cond.clone(), *origin)),
         LoweredTerminator::Return(e, origin) => Some(HostTerm::Ret(e.clone(), *origin)),
+        LoweredTerminator::Unsupported {
+            evidence,
+            target_expr,
+        } if leaves_function(host, b, t) => {
+            let stmt = host.emit_unsupported_control_surface(evidence.clone(), target_expr.clone());
+            ends_in_return(&stmt).then_some(HostTerm::Leave(stmt))
+        }
         _ => None,
     }
 }
@@ -356,14 +399,17 @@ fn capture<H: StructuringHost>(
 ) -> Result<(HostTables, Vec<LoweredTerminator>), MlilPreviewError> {
     let mut bodies: Vec<Option<HostBody>> = vec![None; n];
     let mut lowered: Vec<Option<LoweredTerminator>> = vec![None; n];
+    let mut terms: Vec<Option<HostTerm>> = vec![None; n];
     for &b in blocks {
         bodies[b] = Some(host.lower_block_stmts(b)?);
-        lowered[b] = Some(host.lower_block_terminator(b)?);
+        let t = host.lower_block_terminator(b)?;
+        terms[b] = host_term(host, b, &t);
+        lowered[b] = Some(t);
     }
     let lowered: Vec<LoweredTerminator> = lowered.into_iter().flatten().collect();
     let tables = Tables {
         bodies: bodies.into_iter().flatten().collect(),
-        terms: lowered.iter().map(host_term).collect(),
+        terms,
     };
     Ok((tables, lowered))
 }
@@ -379,7 +425,10 @@ fn to_pre_hir(host: &impl StructuringHost, stmts: &[Stmt<HostBody, HostTerm>]) -
             Stmt::Return(HostTerm::Ret(expr, origin)) => {
                 out.push(PreHirStmt::Return(expr.clone(), *origin))
             }
-            Stmt::Return(_) => unreachable!("a Return statement carries a Ret terminator"),
+            Stmt::Return(HostTerm::Leave(stmt)) => out.push(stmt.clone()),
+            Stmt::Return(HostTerm::Cond(..)) => {
+                unreachable!("a Return statement carries a Ret or Leave terminator")
+            }
             Stmt::If {
                 cond: HostTerm::Cond(expr, origin),
                 negated,
@@ -470,6 +519,10 @@ fn attempt<H: StructuringHost>(host: &mut H, cfg: &Cfg, plan: &Plan, blocks: &[u
     match terms_of(host, &lowered) {
         Ok(t) if (0..n).all(|b| t[b] == cfg.term(b)) => {}
         _ => return Attempt::Declined(HostDecline::TableDrift),
+    }
+    let unplaceable = |b: &usize| cfg.term(*b) == Term::Ret && tables.terms[*b].is_none();
+    if let Some(b) = (0..n).find(unplaceable) {
+        return Attempt::Declined(HostDecline::UnsupportedTerminator(b));
     }
     let Ok(stmts) = materialize(cfg, &plan.cert, &tables) else {
         return Attempt::Declined(HostDecline::TableDrift);
