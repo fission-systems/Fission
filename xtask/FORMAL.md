@@ -16,7 +16,7 @@ workspace toolchain. Product builds have no new dependencies.
 | `cargo xtask formal check` | Check the toolchain, build with Lake, inspect theorem statements and axiom closure, reconcile inventory and freshness |
 | `cargo xtask formal prove --replay` | Run the model checks and recheck the Foundation, Solver and PCode modules with Lean's own `leanchecker`. Omit `--replay` for the standard kernel build and statement audit |
 | `cargo xtask formal conformance --output target/scalar-new` | Generate vectors, run the Rust and Lean adapters and integer oracle, then verify the fresh bundle against the registry |
-| `cargo xtask formal conformance --suite pcode --output target/pcode-new` | Run the [P-code programs](../formal/conformance/README.md#fvi-16-p-code-execution) through the emulator, the Lean model and the integer oracle. Reports its own claims and never enters the solver registry |
+| `cargo xtask formal conformance --suite pcode --output target/pcode-new` | Run the [P-code programs](../formal/conformance/README.md#p-code-execution-fvi-16-fvi-17) through the emulator, the Lean model and the integer oracle. Reports its own claims and never enters the solver registry |
 | `cargo xtask formal audit` | Run the model checks and both registry and conformance self-test suites |
 | `cargo xtask formal coverage --evidence target/scalar-new` | Show cumulative counts and levels by stable target ID |
 | `cargo xtask formal impact --base origin/main` | Preview changed files and affected IDs. A plan supplies no proof evidence |

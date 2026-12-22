@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from gate_registry import package_flags
+
 
 ROOT = Path(__file__).resolve().parents[2]
 CORE_FALLBACK = {
@@ -151,23 +153,8 @@ def main() -> int:
     ordered = sorted(selected)
     print(f"crates={','.join(ordered)}")
     print(f"test_partitions={test_partitions(selected)}")
-    print(f"run_cli_smoke={'true' if 'fission-cli' in selected else 'false'}")
-    print(
-        "run_interactive_runtime_tests="
-        f"{'true' if 'fission-dynamic' in selected else 'false'}"
-    )
-    print(
-        "run_script_emulator_tests="
-        f"{'true' if 'fission-script' in selected else 'false'}"
-    )
-    print(
-        "run_emulator_softfloat_check="
-        f"{'true' if 'fission-emulator' in selected else 'false'}"
-    )
-    print(
-        "run_cli_alt_feature_checks="
-        f"{'true' if 'fission-cli' in selected else 'false'}"
-    )
+    for flag, enabled in package_flags(selected).items():
+        print(f"{flag}={str(enabled).lower()}")
     print(f"Selected affected packages: {', '.join(ordered)}", file=sys.stderr)
     return 0
 

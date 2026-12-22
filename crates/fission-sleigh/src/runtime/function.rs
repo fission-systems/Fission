@@ -888,14 +888,18 @@ pub(super) fn build_instruction_cfg_snapshot_with_owners(
     // merge point. It only happens when instruction streams overlap.
     let overlapping =
         has_overlapping_instructions(reachable_instruction_addresses, instruction_lengths);
+    // Same terminators the leader scan used: an instruction-internal relative
+    // `Branch` does not end the instruction's flow.
     let ends_flow = |addr: u64| {
         ops_by_addr.get(&addr).is_some_and(|ops_at| {
-            ops_at.iter().any(|op| {
-                matches!(
-                    op.opcode,
-                    PcodeOpcode::Branch | PcodeOpcode::BranchInd | PcodeOpcode::Return
-                )
-            })
+            instruction_cfg_split_ops(ops_at, ops, &op_seq_to_idx, instruction_lengths)
+                .iter()
+                .any(|op| {
+                    matches!(
+                        op.opcode,
+                        PcodeOpcode::Branch | PcodeOpcode::BranchInd | PcodeOpcode::Return
+                    )
+                })
         })
     };
     if overlapping {
@@ -1232,6 +1236,39 @@ mod instruction_cfg_tests {
         let merge = by_start(0x1008).index;
         assert_eq!(by_start(0x1002).successors, vec![merge]);
         assert_eq!(by_start(0x1006).successors, vec![merge]);
+    }
+
+    /// An instruction-internal `Branch` (x86 `bsf`/`cmov`/`rep`, ARM IT) does
+    /// not end the block, so the chain keeps going to the next instruction.
+    #[test]
+    fn internal_branch_does_not_end_the_chain_in_overlapping_code() {
+        let (reachable, lengths, _) = overlapping_streams();
+        let ops = vec![
+            op_at(0, PcodeOpcode::CBranch, 0x1000, vec![const_vn(0x1006)]),
+            // Relative branch over one op of its own instruction.
+            op_at(1, PcodeOpcode::Branch, 0x1002, vec![const_vn(2)]),
+            op_at(2, PcodeOpcode::Copy, 0x1002, vec![]),
+            op_at(3, PcodeOpcode::Copy, 0x1002, vec![]),
+            op_at(4, PcodeOpcode::Copy, 0x1006, vec![]),
+            op_at(5, PcodeOpcode::Copy, 0x1007, vec![]),
+            op_at(6, PcodeOpcode::Return, 0x1008, vec![]),
+        ];
+        let blocks = build_cfg_blocks(
+            0x1000,
+            &reachable,
+            &lengths,
+            ops,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+        );
+        let block = blocks
+            .iter()
+            .find(|block| block.start_address == 0x1002)
+            .expect("block at 0x1002");
+        let mut addresses: Vec<u64> = block.ops.iter().map(|op| op.address).collect();
+        addresses.dedup();
+        assert_eq!(addresses, vec![0x1002, 0x1007]);
     }
 
     #[test]

@@ -1,9 +1,10 @@
-//! The Rust side of the Lean comparison of scalar P-code execution (FVI-16).
+//! The Rust side of the Lean comparison of P-code execution (FVI-16, FVI-17).
 //!
-//! Each input line is a program over small windows of register, temporary and
-//! guest memory. It runs through the block interpreter, the path guest code
-//! takes, and again through the evaluator one op at a time. The two must agree
-//! before the answer is written. Expected results stay in the runner:
+//! Each input line is a block of guest instructions over small windows of
+//! register, temporary and guest memory. It runs through the block
+//! interpreter, the path guest code takes, with and without threaded runs. It
+//! runs again through the evaluator one op at a time. All must agree before
+//! the answer is written. Expected results stay in the runner:
 //! `formal/conformance/pcode_run.py`, which also describes the format.
 
 use fission_emulator::block::GuestInsn;
@@ -17,6 +18,9 @@ use fission_solver::Solver;
 use std::io::{BufRead, Write};
 
 const PC: u64 = 0x10_0000;
+
+/// More than any program needs, so that a wrong branch fails and never hangs.
+const LIMIT: u64 = 4096;
 
 /// An emulator to run blocks in. No byte of an image is involved: every
 /// program brings its own state.
@@ -70,8 +74,26 @@ fn op(opcode: PcodeOpcode, output: Option<Varnode>, inputs: Vec<Varnode>) -> Pco
     }
 }
 
+/// `@a` is guest address `a`, `+k` and `-k` are distances in ops. The lifter
+/// encodes them the same way.
+fn target(state: &MachineState, text: &str) -> Varnode {
+    match text.strip_prefix('@') {
+        Some(address) => Varnode {
+            space_id: state.ram_space(),
+            offset: address.parse().expect("guest address"),
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        },
+        None => Varnode::constant(text.parse().expect("distance"), 4),
+    }
+}
+
 fn parse_op(state: &MachineState, text: &str) -> PcodeOp {
     let fields: Vec<&str> = text.split(':').collect();
+    if let ["goto", to] = fields[..] {
+        return op(PcodeOpcode::Branch, None, vec![target(state, to)]);
+    }
     let size: u32 = fields[1].parse().expect("operand size");
     let vn = |text: &str| slot(state, text, size);
     let pointer = |text: &str| constant(text.parse().expect("address"), 8);
@@ -81,6 +103,9 @@ fn parse_op(state: &MachineState, text: &str) -> PcodeOp {
         ("add", [dst, a, b]) => op(PcodeOpcode::IntAdd, Some(vn(dst)), vec![vn(a), vn(b)]),
         ("load", [dst, at]) => op(PcodeOpcode::Load, Some(vn(dst)), vec![ram(), pointer(at)]),
         ("store", [at, src]) => op(PcodeOpcode::Store, None, vec![ram(), pointer(at), vn(src)]),
+        ("cond", [a, to]) => op(PcodeOpcode::CBranch, None, vec![target(state, to), vn(a)]),
+        ("jump", [a]) => op(PcodeOpcode::BranchInd, None, vec![vn(a)]),
+        ("ret", [a]) => op(PcodeOpcode::Return, None, vec![vn(a)]),
         _ => panic!("malformed op {text}"),
     }
 }
@@ -96,13 +121,13 @@ fn unhex(text: &str) -> Vec<u8> {
 struct Program {
     state: MachineState,
     windows: Vec<(u64, u64, usize)>,
-    ops: Vec<PcodeOp>,
+    insns: Vec<GuestInsn>,
 }
 
-/// `text` is `endian pages windows ops`.
+/// `text` is `endian pages windows instructions`.
 fn parse(base: &MachineState, text: &str) -> Program {
     let fields: Vec<&str> = text.split(' ').collect();
-    let [endian, pages, windows, ops] = fields[..] else {
+    let [endian, pages, windows, insns] = fields[..] else {
         panic!("malformed program {text}");
     };
     let mut layout = base.spaces_layout.clone();
@@ -119,11 +144,26 @@ fn parse(base: &MachineState, text: &str) -> Program {
         .split(',')
         .map(|window| fill_window(&mut state, window))
         .collect();
-    let ops = ops.split(';').map(|text| parse_op(&state, text)).collect();
+    let insns = insns
+        .split('|')
+        .zip(0u64..)
+        .map(|(text, i)| GuestInsn {
+            pc: PC + 4 * i,
+            len: 4,
+            ops: parse_insn(&state, text),
+        })
+        .collect();
     Program {
         state,
         windows,
-        ops,
+        insns,
+    }
+}
+
+fn parse_insn(state: &MachineState, text: &str) -> Vec<PcodeOp> {
+    match text {
+        "-" => Vec::new(),
+        _ => text.split(';').map(|op| parse_op(state, op)).collect(),
     }
 }
 
@@ -158,17 +198,18 @@ fn fill_window(state: &mut MachineState, window: &str) -> (u64, u64, usize) {
     (id, offset, bytes.len())
 }
 
-/// How a program ended: ops completed, the refused access if any, and every
-/// observed byte.
+/// How a program ended: ops completed, instructions ended, where control went
+/// or which access was refused, and every observed byte.
 #[derive(Debug, PartialEq)]
 struct Outcome {
-    completed: usize,
-    stop: String,
+    steps: u64,
+    ended: usize,
+    exit: String,
     windows: Vec<Vec<u8>>,
 }
 
 /// Only a page fault is a stop the model knows. Anything else fails the run.
-fn stop(error: &anyhow::Error) -> String {
+fn refusal(error: &anyhow::Error) -> String {
     let (addr, kind) = match error.downcast_ref::<PageFault>() {
         Some(PageFault::NotMapped { addr, kind } | PageFault::Prot { addr, kind, .. }) => {
             (addr, kind)
@@ -182,67 +223,119 @@ fn stop(error: &anyhow::Error) -> String {
     }
 }
 
-fn outcome(program: &Program, state: &MachineState, completed: usize, stop: String) -> Outcome {
-    let windows = program
-        .windows
-        .iter()
-        .map(|&(space, at, len)| state.read_space_readonly(space, at, len).unwrap())
-        .collect();
-    Outcome {
-        completed,
-        stop,
-        windows,
+fn observed(program: &Program, state: &MachineState) -> Vec<Vec<u8>> {
+    let read = |&(space, at, len)| state.read_space_readonly(space, at, len).unwrap();
+    program.windows.iter().map(read).collect()
+}
+
+/// Where one op sends control. Distances are resolved here, apart from the
+/// interpreter's own resolution: the evaluator only says whether to go.
+enum Next {
+    Op(usize),
+    Leave(u64),
+}
+
+fn step(state: &mut MachineState, insn: &GuestInsn, i: usize) -> anyhow::Result<Next> {
+    let mut solver = Solver::new();
+    let op = &insn.ops[i];
+    let goes = |address: Option<u64>| match address {
+        Some(address) => Next::Leave(address),
+        None => Next::Op((i as i64 + op.inputs[0].constant_val) as usize),
+    };
+    Ok(match Evaluator::concrete(state, &mut solver).step(op)? {
+        StepResult::Next => Next::Op(i + 1),
+        StepResult::Branch(address) => goes(Some(address)),
+        StepResult::BranchRel(_) => goes(None),
+        StepResult::CBranch {
+            condition_val: true,
+            true_addr,
+            ..
+        } => goes(true_addr),
+        StepResult::CBranch { .. } => Next::Op(i + 1),
+        StepResult::CallOther { .. } => panic!("no program has a CALLOTHER"),
+    })
+}
+
+/// Run one instruction from its first op to its end. `Some` is how it ended
+/// the block instead.
+fn run_alone(state: &mut MachineState, insn: &GuestInsn, steps: &mut u64) -> Option<String> {
+    let mut i = 0;
+    while i < insn.ops.len() {
+        assert!(*steps < LIMIT, "the evaluator does not end");
+        let before = state.clone();
+        let next = match step(state, insn, i) {
+            Ok(next) => next,
+            Err(error) => {
+                let op = &insn.ops[i];
+                assert!(state.exact_eq(&before), "a refused op left a trace: {op:?}");
+                return Some(refusal(&error));
+            }
+        };
+        *steps += 1;
+        match next {
+            Next::Op(next) => i = next,
+            Next::Leave(address) => return Some(format!("j@{address}")),
+        }
     }
+    None
 }
 
 fn by_evaluator(program: &Program) -> Outcome {
     let mut state = program.state.clone();
-    let mut solver = Solver::new();
-    for (done, op) in program.ops.iter().enumerate() {
-        let before = state.clone();
-        match Evaluator::concrete(&mut state, &mut solver).step(op) {
-            Ok(step) => assert!(matches!(step, StepResult::Next), "{op:?} left the block"),
-            Err(error) => {
-                assert!(state.exact_eq(&before), "a refused op left a trace: {op:?}");
-                return outcome(program, &state, done, stop(&error));
-            }
-        }
+    let (mut steps, mut ended, mut exit) = (0, 0, None);
+    while exit.is_none() && ended < program.insns.len() {
+        exit = run_alone(&mut state, &program.insns[ended], &mut steps);
+        ended += usize::from(exit.is_none());
     }
-    outcome(program, &state, program.ops.len(), "ok".into())
+    Outcome {
+        steps,
+        ended,
+        exit: exit.unwrap_or("ok".into()),
+        windows: observed(program, &state),
+    }
 }
 
 fn by_interpreter(emu: &mut Emulator, program: &Program) -> Outcome {
-    let insns: Vec<GuestInsn> = program
-        .ops
-        .iter()
-        .zip(0u64..)
-        .map(|(op, i)| GuestInsn {
-            pc: PC + 4 * i,
-            len: 4,
-            ops: vec![op.clone()],
-        })
-        .collect();
-    let end = PC + 4 * insns.len() as u64;
+    let count = program.insns.len();
     emu.state = program.state.clone();
-    let (completed, stop) = match emu.interpret_translation_block(&insns) {
-        Ok(InterpExit::FallThrough(pc)) if pc == end => (insns.len(), "ok".into()),
-        Ok(_) => panic!("scalar ops left the block"),
-        Err(error) => ((emu.pc - PC) as usize / 4, stop(&error)),
+    (emu.inst_count, emu.max_inst) = (0, Some(LIMIT));
+    let before = emu.pcode_ops;
+    let result = emu.interpret_translation_block(&program.insns);
+    let started = emu.pcode_ops - before;
+    // The instruction that left or stopped is the last one that started.
+    let at = (emu.pc.wrapping_sub(PC) / 4) as usize;
+    let (steps, ended, exit) = match result {
+        Ok(InterpExit::FallThrough(pc)) if pc == PC + 4 * count as u64 => {
+            (started, count, "ok".into())
+        }
+        Ok(InterpExit::Branch(address)) => (started, at, format!("j@{address}")),
+        Ok(_) => panic!("the block ended in a way the model does not have"),
+        Err(error) => (started - 1, at, refusal(&error)),
     };
-    outcome(program, &emu.state, completed, stop)
+    Outcome {
+        steps,
+        ended,
+        exit,
+        windows: observed(program, &emu.state),
+    }
 }
 
 fn observe(emu: &mut Emulator, line: &str) -> String {
     let (id, text) = line.split_once(' ').expect("id and program");
     let program = parse(&emu.state, text);
-    let seen = by_interpreter(emu, &program);
-    assert_eq!(seen, by_evaluator(&program), "engines disagree on {line}");
-    let bytes: Vec<String> = seen
-        .windows
-        .iter()
-        .map(|window| window.iter().map(|b| format!("{b:02x}")).collect())
-        .collect();
-    format!("{id} {} {} {}", seen.completed, seen.stop, bytes.join(","))
+    let seen = by_evaluator(&program);
+    for threaded in [true, false] {
+        emu.thread_blocks = threaded;
+        let ran = by_interpreter(emu, &program);
+        assert_eq!(
+            ran, seen,
+            "threaded: {threaded}, engines disagree on {line}"
+        );
+    }
+    let hex = |window: &Vec<u8>| window.iter().map(|b| format!("{b:02x}")).collect();
+    let bytes: Vec<String> = seen.windows.iter().map(hex).collect();
+    let bytes = bytes.join(",");
+    format!("{id} {} {} {} {bytes}", seen.steps, seen.ended, seen.exit)
 }
 
 /// Answers worked out by hand, so the adapter is checked without the runner.
@@ -253,30 +346,48 @@ fn programs_report_bytes_and_stops() {
         // 0x1234 + 0x00ff carries into the high byte. Constants are masked.
         (
             "0 le - r:0:3412000000 add:2:r2:r0:i16711935",
-            "0 1 ok 3412331300",
+            "0 1 1 ok 3412331300",
         ),
         (
             "1 be - r:0:1234000000 add:2:r2:r0:i16711935",
-            "1 1 ok 1234133300",
+            "1 1 1 ok 1234133300",
         ),
         // The second input overlaps the destination and is read first.
         (
             "2 le - u:4094:01020300 copy:2:u4095:u4094",
-            "2 1 ok 01010200",
+            "2 1 1 ok 01010200",
         ),
         // A store refused at its third byte writes nothing, and what ran
         // before it stays.
         (
-            "3 le 1=rw,2=r m:8190:aabbccdd,r:0:0000 copy:1:r0:i7;store:4:8190:i1;copy:1:r1:i9",
-            "3 1 w@8192 aabbccdd,0700",
+            "3 le 1=rw,2=r m:8190:aabbccdd,r:0:0000 copy:1:r0:i7|store:4:8190:i1|copy:1:r1:i9",
+            "3 1 1 w@8192 aabbccdd,0700",
         ),
         (
             "4 le 1=w m:4096:aa,r:0:55 load:1:r0:4096",
-            "4 0 r@4096 aa,55",
+            "4 0 0 r@4096 aa,55",
         ),
         (
             "5 le - r:0:55 store:8:18446744073709551608:i1",
-            "5 0 w@18446744073709551608 55",
+            "5 0 0 w@18446744073709551608 55",
+        ),
+        // 255 rounds down from 255, then the loop's last test falls through.
+        // The empty instruction ends too, and the jump goes to address 1.
+        (
+            "6 le - r:0:ff00 add:1:r0:r0:i255;add:1:r1:r1:i1;cond:1:r0:-2|-|goto:@1",
+            "6 766 2 j@1 00ff",
+        ),
+        // Any byte of the operand decides. The branch skips to the end of its
+        // own instruction, and the next one leaves for a zero-extended word.
+        (
+            "7 be - r:0:010000 cond:2:r0:+2;copy:1:r2:i9|ret:2:r0",
+            "7 2 1 j@256 010000",
+        ),
+        // The first round goes around the store, the second is refused there.
+        // Its five completed ops stay and the instruction did not end.
+        (
+            "8 le 1=rw r:0:00 cond:1:r0:+2;goto:+2;store:1:8192:i3;add:1:r0:r0:i1;cond:1:r0:-4",
+            "8 5 0 w@8192 01",
         ),
     ] {
         assert_eq!(observe(emu, line), expected, "{line}");
@@ -330,7 +441,7 @@ fn behavior_outside_the_compared_domain() {
         .page_map
         .map_region(u64::MAX - 0xfff, 0x1000, prot::RW, true);
     let error = step(&mut state, past()).expect_err("unmapped");
-    assert_eq!(stop(&error), format!("w@{}", u64::MAX));
+    assert_eq!(refusal(&error), format!("w@{}", u64::MAX));
 
     // A slot across the end of a flat store is kept in the paged space whole,
     // so a read of its low half alone does not see it.

@@ -64,7 +64,7 @@ class Interface(unittest.TestCase):
     def test_replay_includes_pcode_and_rejects_missing_execution(self):
         with patch("formal.evidence.capture") as capture:
             modules = formal.replay(30)
-            for suffix in ("", ".Memory", ".Execution", ".Observe"):
+            for suffix in ("", ".Memory", ".Execution", ".Observe", ".Flow"):
                 name = "FissionFormal.PCode" + suffix
                 self.assertIn(name, modules)
                 capture.assert_any_call([os.environ.get("FISSION_LAKE", "lake"),
