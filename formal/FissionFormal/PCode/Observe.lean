@@ -58,17 +58,22 @@ structure Outcome where
   stop : Option Stop
   refused : Option Nat
 
-def Fault.byte (l : Layout) (n : Nat) : Fault → Option Nat
-  | .denied a p => Execution.refused l a p n
+/-- How many bytes an operation reads per operand, and how many it writes. -/
+def Op.width (_ : Op n m) : Access → Nat
+  | .read => n
+  | .write => m
+
+def Fault.byte (l : Layout) (width : Access → Nat) : Fault → Option Nat
+  | .denied a p => Execution.refused l a p (width a)
   | _ => none
 
 def observe (l : Layout) (s : State) : List Instr → Outcome
   | [] => ⟨s, 0, none, none⟩
   | .unsupported :: _ => ⟨s, 0, some .unsupported, none⟩
-  | .scalar n op :: rest =>
+  | .scalar _ op :: rest =>
     match execute l s op with
     | .ok t => { observe l t rest with completed := (observe l t rest).completed + 1 }
-    | .error f => ⟨s, 0, some (.fault f), f.byte l n⟩
+    | .error f => ⟨s, 0, some (.fault f), f.byte l op.width⟩
 
 /-- Observation adds facts to `run` and changes none of its results. -/
 theorem observe_run (l : Layout) (s : State) (xs : List Instr) :
@@ -106,11 +111,11 @@ theorem observe_complete (l : Layout) (s : State) (xs : List Instr)
         simp [ih t h]
 
 /-- Operand reads and the final write are the only sources of a denial, and
-each checks a range as wide as the instruction. -/
-theorem execute_denied {op : Op n} (h : execute l s op = .error (.denied a p)) :
-    check l a p n = some (.denied a p) := by
+each checks a range as wide as its access. -/
+theorem execute_denied {op : Op n m} (h : execute l s op = .error (.denied a p)) :
+    check l a p (op.width a) = some (.denied a p) := by
   have fetched : ∀ q, fetch l s q n = .error (.denied a p) →
-      check l a p n = some (.denied a p) := by
+      check l a p (op.width a) = some (.denied a p) := by
     intro q hq
     unfold fetch at hq
     split at hq
@@ -120,19 +125,19 @@ theorem execute_denied {op : Op n} (h : execute l s op = .error (.denied a p)) :
       exact hc
     · cases hq
   have read : ∀ x : Input n, operand l s x = .error (.denied a p) →
-      check l a p n = some (.denied a p) := by
+      check l a p (op.width a) = some (.denied a p) := by
     intro x hx
     cases x with
     | imm => cases hx
     | slot src => exact fetched _ hx
   have evaluated : eval l s op = .error (.denied a p) →
-      check l a p n = some (.denied a p) := by
+      check l a p (op.width a) = some (.denied a p) := by
     intro he
     cases op with
     | copy _ x => exact read x he
     | store _ x => exact read x he
     | load _ ptr => exact fetched _ he
-    | intAdd _ x y =>
+    | intAdd _ x y | test _ _ x y =>
       simp only [eval] at he
       cases hx : operand l s x with
       | error f => rw [hx] at he; cases he; exact read x hx

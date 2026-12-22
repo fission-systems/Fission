@@ -360,6 +360,40 @@ fn carries_borrows_and_ptradd_have_expressions() {
     }
 }
 
+/// The machine takes any nonzero byte for true: `1 && 2` is 1, although the
+/// two have no bit in common.
+#[test]
+fn a_boolean_operand_is_true_when_it_is_not_zero() {
+    let to = Some(register(8));
+    agrees_with_the_evaluator(op(O::BoolNegate, to.clone(), vec![register(0)]));
+    for opcode in [O::BoolAnd, O::BoolOr, O::BoolXor] {
+        for other in [0, 1, 2, 0x80, 0xFF] {
+            for inputs in [
+                vec![register(0), number(other)],
+                vec![number(other), register(0)],
+            ] {
+                agrees_with_the_evaluator(op(opcode, to.clone(), inputs));
+            }
+        }
+    }
+}
+
+/// The destination of a branch is an address, not eight bytes to read: the
+/// last seven addresses are as good as any.
+#[test]
+fn a_symbolic_branch_reaches_the_last_addresses() {
+    for to in [u64::MAX - 7, u64::MAX - 6, u64::MAX] {
+        for condition in [0, 1] {
+            let mut m = Machine::new();
+            m.symbolic(&register(0), condition);
+            let exit = m.run(vec![vec![branch_if(register(0), address(to))]]);
+            let expected = if condition == 0 { PC + 4 } else { to };
+            assert_eq!(left_at(&exit), expected);
+            assert_eq!(m.emu.sym_events.len(), 1);
+        }
+    }
+}
+
 /// An op with no symbolic model leaves a constant where a dependency was. The
 /// report has to say so.
 #[test]

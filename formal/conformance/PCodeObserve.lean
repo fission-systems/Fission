@@ -1,9 +1,9 @@
-import FissionFormal.PCode.Flow
+import FissionFormal.PCode.Symbolic
 
 /-! Execute only the Lean P-code model. No expected value is supplied.
 `pcode_vectors.py` describes the program format. -/
 
-open Fission.PCode.Execution
+open Fission.PCode.Execution Fission.PCode.Symbolic
 
 private def bad (what text : String) : IO α := throw (IO.userError s!"invalid {what} {text.quote}")
 
@@ -40,13 +40,22 @@ private def target (s : String) : IO Target := do
   | "-" => return .rel (-k)
   | _ => bad "target" s
 
+private def tests : List (String × Test) :=
+  [("eq", .eq), ("ne", .ne), ("ult", .ult), ("ule", .ule), ("slt", .slt), ("sle", .sle),
+   ("carry", .carry), ("scarry", .scarry), ("sborrow", .sborrow),
+   ("and", .and), ("or", .or), ("xor", .xor)]
+
 private def sized (n : Nat) (s : String) : List String → IO Ctl
   | ["copy", d, a] => return .data n (.copy (← slot d) (← input n a))
   | ["add", d, a, b] => return .data n (.intAdd (← slot d) (← input n a) (← input n b))
   | ["load", d, p] => return .data n (.load (← slot d) (← pointer p))
   | ["store", p, a] => return .data n (.store (← pointer p) (← input n a))
+  | ["not", d, a] => return .data n (.test .eq (← slot d) (← input n a) (.imm 0))
   | ["cond", a, t] => return .cond n (← input n a) (← target t)
   | ["jump", a] | ["ret", a] => return .jump n (← input n a)
+  | [name, d, a, b] => do
+    let some t := tests.lookup name | bad "operation" s
+    return .data n (.test t (← slot d) (← input n a) (← input n b))
   | _ => bad "operation" s
 
 private def operation (s : String) : IO Ctl := do
@@ -99,6 +108,12 @@ private def permits (pages : List (Nat × String)) (a : Access) (space : Space) 
     | some p => p.contains (if a == .read then 'r' else 'w')
     | none => false
 
+/-- The entries of a list, which is `-` when it is empty. -/
+private def entries (s : String) : List String := if s == "-" then [] else s.splitOn ","
+
+private def place (s : String) : IO (Space × Nat) :=
+  return (← spaceOf (s.take 1).toString, ← nat (s.drop 1).toString)
+
 private def exit : Exit → IO String
   | .next => return "ok"
   | .jump a => return s!"j@{a.toNat}"
@@ -106,22 +121,57 @@ private def exit : Exit → IO String
   | .stop (.fault (.denied .write _)) (some i) => return s!"w@{i}"
   | .stop reason _ => bad "stop" s!"{repr reason}"
 
+private def shown (windows : List Window) (between : String) (s : State) : String :=
+  String.intercalate between (windows.map fun w =>
+    String.join ((List.range w.bytes.size).map fun i => hex (s w.space (w.offset + i))))
+
+private structure Program where
+  layout : Layout
+  windows : List Window
+  insns : List (List Ctl)
+  inputs : List (Space × Nat)
+  probes : List (Array (BitVec 8))
+
+private def fuel := 4096
+
+/-- The path of the run from `probe`, put to every probe: the first decision
+that one does not make, or the bytes that it ends with. -/
+private def row (p : Program) (probe : Array (BitVec 8)) : IO String := do
+  let env (probe : Array (BitVec 8)) : Fission.Solver.Env := fun k => (probe[k]?.getD 0).setWidth _
+  let start := begin (initial p.windows) fun space i => p.inputs.idxOf? (space, i)
+  let path := trace p.layout (flatten 0 p.insns) (env probe) fuel start 0
+  let some halt := path.halt | throw (IO.userError "a path that does not end")
+  let cells := p.probes.map fun other =>
+    match path.decisions.findIdx? (!·.holds (env other)) with
+    | some k => toString k
+    | none => "=" ++ shown p.windows "." (halt.state.at (env other))
+  let ended ← exit (halt.exit.at (env probe))
+  return s!"{halt.steps}:{ended}:{path.decisions.length}:{String.intercalate "|" cells}"
+
+private def program (endian pages windows insns inputs probes : String) : IO Program := do
+  let endian ← match endian with
+    | "le" => pure Endian.little
+    | "be" => pure Endian.big
+    | _ => bad "byte order" endian
+  let pages ← (entries pages).mapM page
+  let windows ← (windows.splitOn ",").mapM window
+  let insns ← (insns.splitOn "|").mapM insn
+  return ⟨⟨endian, permits pages⟩, windows, insns, ← (entries inputs).mapM place,
+    ← (entries probes).mapM bytes⟩
+
+private def answer (line : String) : IO String := do
+  let [id, endian, pages, windows, insns, inputs, probes] :=
+    line.trimAscii.toString.splitOn " " | bad "program" line
+  let p ← program endian pages windows insns inputs probes
+  let some (h, ended) := runInsns p.layout p.insns fuel (initial p.windows)
+    | bad "program that does not end" line
+  let rows ← p.probes.mapM (row p)
+  let paths := if rows.isEmpty then "-" else String.intercalate "/" rows
+  return s!"{id} {h.steps} {ended} {← exit h.exit} {shown p.windows "," h.state} {paths}"
+
 def main : IO Unit := do
   let stdin ← IO.getStdin
   repeat
     let line ← stdin.getLine
     if line.isEmpty then break
-    let [id, endian, pages, windows, insns] := line.trimAscii.toString.splitOn " "
-      | bad "program" line
-    let endian ← match endian with
-      | "le" => pure Endian.little
-      | "be" => pure Endian.big
-      | _ => bad "byte order" endian
-    let pages ← if pages == "-" then pure [] else (pages.splitOn ",").mapM page
-    let windows ← (windows.splitOn ",").mapM window
-    let insns ← (insns.splitOn "|").mapM insn
-    let some (h, ended) := runInsns ⟨endian, permits pages⟩ insns 4096 (initial windows)
-      | bad "program that does not end" line
-    let seen := windows.map fun w =>
-      String.join ((List.range w.bytes.size).map fun i => hex (h.state w.space (w.offset + i)))
-    IO.println s!"{id} {h.steps} {ended} {← exit h.exit} {String.intercalate "," seen}"
+    IO.println (← answer line)

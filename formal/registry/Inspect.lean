@@ -6,6 +6,7 @@ open Lean
 run_cmd auditNamespace `Fission.Foundation
 run_cmd auditNamespace `Fission.Solver
 run_cmd auditNamespace `Fission.PCode.Execution
+run_cmd auditNamespace `Fission.PCode.Symbolic
 
 run_cmd do
   let env ← getEnv

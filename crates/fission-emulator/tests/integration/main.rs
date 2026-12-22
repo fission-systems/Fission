@@ -39,6 +39,7 @@ mod direct_memory_observation;
 mod elf32_dyn;
 mod float_varnodes;
 mod formal_pcode;
+mod formal_pcode_paths;
 mod format_c;
 mod from_image;
 mod fuzz_support;

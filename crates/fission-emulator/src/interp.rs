@@ -1856,13 +1856,18 @@ impl Emulator {
                     size: out_bits,
                 })
             }
-            PcodeOpcode::IntCarry | PcodeOpcode::IntSCarry | PcodeOpcode::IntSBorrow => {
+            PcodeOpcode::IntCarry
+            | PcodeOpcode::IntSCarry
+            | PcodeOpcode::IntSBorrow
+            | PcodeOpcode::BoolAnd
+            | PcodeOpcode::BoolOr
+            | PcodeOpcode::BoolXor => {
                 if !self.snapshot_any_symbolic(snapshot, &[0, 1]) {
                     return None;
                 }
                 let a = self.snapshot_operand_value(op, snapshot, 0)?;
                 let b = self.snapshot_operand_value(op, snapshot, 1)?;
-                Some(crate::shadow_ops::overflow_expression(op.opcode, a, b))
+                Some(crate::shadow_ops::one_bit_expression(op.opcode, a, b))
             }
             PcodeOpcode::PtrAdd => {
                 if !self.snapshot_any_symbolic(snapshot, &[0, 1, 2]) {
@@ -1908,8 +1913,11 @@ impl Emulator {
                 if vn.is_constant {
                     return Vec::new();
                 }
+                // A branch's destination is an operand too, and it can be
+                // one of the last addresses.
                 (0..u64::from(vn.size).min(64))
-                    .map(|i| self.state.get_shadow_memory(vn.space_id, vn.offset + i))
+                    .map(|i| vn.offset.wrapping_add(i))
+                    .map(|at| self.state.get_shadow_memory(vn.space_id, at))
                     .collect()
             })
             .collect();
@@ -2184,8 +2192,8 @@ impl Emulator {
         // output's expression is that slice (`Extract`) or that join
         // (`Concat`) of the inputs' expressions: a byte of the input's shadow
         // can be its whole value, so moving shadow bytes across would give
-        // the output the wrong value. The carries, borrows and `PTRADD` are
-        // built whole the same way.
+        // the output the wrong value. The carries, borrows, booleans and
+        // `PTRADD` are built whole the same way.
         if matches!(
             op.opcode,
             PcodeOpcode::SubPiece
@@ -2193,6 +2201,9 @@ impl Emulator {
                 | PcodeOpcode::IntCarry
                 | PcodeOpcode::IntSCarry
                 | PcodeOpcode::IntSBorrow
+                | PcodeOpcode::BoolAnd
+                | PcodeOpcode::BoolOr
+                | PcodeOpcode::BoolXor
                 | PcodeOpcode::PtrAdd
         ) {
             let Some(out) = op.output.as_ref().filter(|o| !o.is_constant) else {
@@ -2291,9 +2302,6 @@ impl Emulator {
             | PcodeOpcode::FloatNotEqual
             | PcodeOpcode::FloatLess
             | PcodeOpcode::FloatLessEqual
-            | PcodeOpcode::BoolAnd
-            | PcodeOpcode::BoolOr
-            | PcodeOpcode::BoolXor
             | PcodeOpcode::PtrSub => {
                 if let Some(out) = &op.output {
                     if !out.is_constant && op.inputs.len() >= 2 {
@@ -2329,11 +2337,6 @@ impl Emulator {
                             PcodeOpcode::FloatNotEqual => SymBinOpKind::FloatNeq as u32,
                             PcodeOpcode::FloatLess => SymBinOpKind::FloatLt as u32,
                             PcodeOpcode::FloatLessEqual => SymBinOpKind::FloatLe as u32,
-                            // A boolean's operands are 0 or 1, so the bitwise
-                            // expression is the boolean one.
-                            PcodeOpcode::BoolAnd => SymBinOpKind::And as u32,
-                            PcodeOpcode::BoolOr => SymBinOpKind::Or as u32,
-                            PcodeOpcode::BoolXor => SymBinOpKind::Xor as u32,
                             // A field offset into a structure: an addition.
                             PcodeOpcode::PtrSub => SymBinOpKind::Add as u32,
                             _ => unreachable!(),
