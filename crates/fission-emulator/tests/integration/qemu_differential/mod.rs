@@ -495,6 +495,18 @@ fn loongarch64() {
 }
 
 #[test]
+#[ignore = "needs llvm-mc and qemu-loongarch64-static (FISSION_LLVM_MC, FISSION_QEMU_DIR)"]
+fn loongarch64_lsx() {
+    compare(&isa::LOONGARCH64_LSX);
+}
+
+#[test]
+#[ignore = "needs llvm-mc and qemu-loongarch64-static (FISSION_LLVM_MC, FISSION_QEMU_DIR)"]
+fn loongarch64_lasx() {
+    compare(&isa::LOONGARCH64_LASX);
+}
+
+#[test]
 #[ignore = "needs llvm-mc and qemu-ppc64le-static (FISSION_LLVM_MC, FISSION_QEMU_DIR)"]
 fn ppc64le() {
     compare(&isa::PPC64LE);

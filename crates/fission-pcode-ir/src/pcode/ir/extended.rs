@@ -72,6 +72,11 @@ extended_ops! {
     Sub = "lane_sub",
     /// `(a, b, lane)`: products, modulo the lane.
     Mul = "lane_mul",
+    /// `(a, b, lane)`: signed quotients, toward zero; the lowest value over -1
+    /// wraps to itself, and a zero divisor gives 0.
+    DivSigned = "lane_div_s",
+    /// `(a, b, lane)`: unsigned quotients; a zero divisor gives 0.
+    DivUnsigned = "lane_div_u",
     /// `(a, b, lane)`: signed minima.
     MinSigned = "lane_min_s",
     /// `(a, b, lane)`: unsigned minima.
@@ -221,6 +226,8 @@ impl ExtendedOp {
             Op::Add
             | Op::Sub
             | Op::Mul
+            | Op::DivSigned
+            | Op::DivUnsigned
             | Op::MinSigned
             | Op::MinUnsigned
             | Op::MaxSigned
@@ -388,6 +395,11 @@ impl ExtendedOp {
         match self {
             Op::Sub => a.unsigned().wrapping_sub(b.unsigned()),
             Op::Mul => a.unsigned().wrapping_mul(b.unsigned()),
+            Op::DivSigned => match b.signed() {
+                0 => 0,
+                divisor => a.signed().wrapping_div(divisor) as u128,
+            },
+            Op::DivUnsigned => a.unsigned().checked_div(b.unsigned()).unwrap_or(0),
             Op::MinSigned => a.signed().min(b.signed()) as u128,
             Op::MinUnsigned => a.unsigned().min(b.unsigned()),
             Op::MaxSigned => a.signed().max(b.signed()) as u128,
@@ -581,6 +593,29 @@ mod tests {
                 0x8001_7fff_ff00_ff80,
             ),
         ]);
+    }
+
+    #[test]
+    fn quotients_are_as_documented() {
+        use ExtendedOp as Op;
+        // The lowest value over -1, a negative dividend, and a zero divisor.
+        let (a, b) = (0x8000_fff9_8000_0007, 0xffff_0002_0000_0002);
+        check(vec![
+            (
+                Op::DivSigned,
+                vec![(a, 8), (b, 8), (2, 1)],
+                8,
+                0x8000_fffd_0000_0003,
+            ),
+            (
+                Op::DivUnsigned,
+                vec![(a, 8), (b, 8), (2, 1)],
+                8,
+                0x0000_7ffc_0000_0003,
+            ),
+        ]);
+        let lowest = [(1 << 127, 16), (u128::MAX, 16), (16, 1)];
+        assert_eq!(run(Op::DivSigned, &lowest, 16), Ok(1 << 127));
     }
 
     #[test]
