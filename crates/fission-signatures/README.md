@@ -41,8 +41,7 @@ tables; `zstd`, `go-merge`, `pack-text`, `ordinals-extract`, `pack-ordinals`, `p
 `--allow-missing-base` is passed.
 
 Used by `fission-cli`, `fission-decompiler`, `fission-loader`,
-`fission-midend-normalize`, `fission-pcode`, `fission-quotient` and
-`fission-static`.
+`fission-midend-normalize`, `fission-pcode` and `fission-static`.
 
 ## Testing
 
