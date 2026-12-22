@@ -6,6 +6,9 @@ mod heritage_contracts;
 mod run;
 mod stages;
 
+#[cfg(test)]
+pub(crate) use run::cleanup_func_stmt_list;
+
 pub use context::{GLOBAL_SYMBOL_CONTEXT, PROTECTED_LSDA_LABELS};
 pub use context::{
     GlobalSymbolContext, NormalizeContext, NormalizeContextGuard, global_storage_names,

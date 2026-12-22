@@ -804,6 +804,15 @@ pub fn normalize_function_body(body: &mut Vec<PreHirStmt>) {
     cleanup_stmt_list(body, "<body>", 0);
 }
 
+/// Names a store through a pointer or a call may change without assigning them:
+/// locals whose address is taken, and file-scope storage.
+fn names_memory_may_change(func: &PreHirFunction) -> HashSet<String> {
+    let mut names = HashSet::default();
+    crate::global_opt::collect_address_taken_in_func(func, &mut names);
+    names.extend(super::global_storage_names());
+    names
+}
+
 pub fn cleanup_func_stmt_list(func: &mut PreHirFunction) {
     let preserved_temps = preserved_materialization_names(&func.locals);
     // Scale round_limit by body size: large bodies (>500 stmts) converge in
@@ -817,8 +826,7 @@ pub fn cleanup_func_stmt_list(func: &mut PreHirFunction) {
     let defined_labels: HashSet<String> = crate::cleanup::utils::collect_defined_labels(&func.body)
         .into_iter()
         .collect();
-    let mut address_taken = HashSet::default();
-    crate::global_opt::collect_address_taken_in_func(func, &mut address_taken);
+    let address_taken = names_memory_may_change(func);
     let binding_types = binding_type_map(func);
     cleanup_stmt_list_with_options_and_preserved(
         &mut func.body,
@@ -1867,8 +1875,7 @@ pub fn run_cleanup_family_passes(
             wave_stats::add_cleanup_stmt_fold(1);
             changed |= run_pass_logged(func, &format!("cleanup_stmt_fold_{stage}"), perf, |f| {
                 let before = hir_shape(f);
-                let mut address_taken = HashSet::default();
-                crate::global_opt::collect_address_taken_in_func(f, &mut address_taken);
+                let address_taken = names_memory_may_change(f);
                 let binding_types = binding_type_map(f);
                 cleanup_stmt_list_with_options(
                     &mut f.body,
@@ -2425,6 +2432,7 @@ fn cleanup_stmt_list(stmts: &mut Vec<PreHirStmt>, func_name: &str, depth: usize)
     // every nested list, which cannot see a `&local` taken outside itself.
     let mut address_taken = HashSet::default();
     crate::global_opt::collect_address_taken_in_stmts(stmts, &mut address_taken);
+    address_taken.extend(super::global_storage_names());
     let global_refs = if depth == 0 {
         let mut refs = crate::cleanup::utils::collect_referenced_labels(stmts);
         PROTECTED_LSDA_LABELS.with(|protected| {
