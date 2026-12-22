@@ -7,17 +7,17 @@ use fission_midend_core::ir::FrameReach;
 /// address is taken anywhere, and the stack slots such an address reaches
 /// ([`FrameReach`]).
 ///
-/// A name that is read but never written may be the stack pointer
-/// (`use(rsp - 40)`), so it reaches every slot.
+/// A register that is read but never written may be the stack pointer
+/// (`use(rsp - 40)`), so it reaches every slot, unless the prologue only saves
+/// it ([`saves_of_entry_values`]).
 pub(super) fn exposed_locals(func: &HirFunction, globals: &HashSet<String>) -> HashSet<String> {
     let mut addressed = HashSet::new();
-    let mut read = HashSet::new();
-    let mut visit = |name: &str, how: NameUse| {
-        let names = match how {
-            NameUse::Address => &mut addressed,
-            NameUse::Read => &mut read,
-        };
-        names.insert(name.to_string());
+    let mut reads = HashMap::<String, usize>::new();
+    let mut visit = |name: &str, how: NameUse| match how {
+        NameUse::Address => {
+            addressed.insert(name.to_string());
+        }
+        NameUse::Read => *reads.entry(name.to_string()).or_default() += 1,
     };
     visit_names_in_stmts(&func.body, &mut visit);
     for initializer in func.locals.iter().filter_map(|l| l.initializer.as_ref()) {
@@ -25,15 +25,40 @@ pub(super) fn exposed_locals(func: &HirFunction, globals: &HashSet<String>) -> H
     }
 
     let frame = FrameReach::new(func.locals.iter().map(|l| (l.name.as_str(), l.origin)));
+    let reached = frame.from_addresses(|name| addressed.contains(name));
+    let mut exposed: HashSet<String> = reached.map(str::to_string).collect();
+    exposed.extend(addressed);
+
     let slots: HashSet<&str> = frame.all().collect();
-    let reached: Vec<String> = if reads_an_unknown_value(func, globals, &slots, &read) {
-        slots.iter().map(|name| name.to_string()).collect()
-    } else {
-        let reached = frame.from_addresses(|name| addressed.contains(name));
-        reached.map(str::to_string).collect()
-    };
-    addressed.extend(reached);
-    addressed
+    let private = |slot: &str| slots.contains(slot) && !exposed.contains(slot);
+    let saves = saves_of_entry_values(func, |slot| private(slot) && !reads.contains_key(slot));
+    reads.retain(|name, count| *count > saves.get(name.as_str()).copied().unwrap_or(0));
+    if reads_an_unknown_value(func, globals, &slots, &reads) {
+        exposed.extend(slots.into_iter().map(str::to_string));
+    }
+    exposed
+}
+
+/// How often the body stores a variable, as it is, to a slot that `is_unread`:
+/// the prologue saving a register (`local_8 = ra`). Whatever such a value is,
+/// nothing in the function uses it as an address.
+fn saves_of_entry_values(
+    func: &HirFunction,
+    is_unread: impl Fn(&str) -> bool,
+) -> HashMap<&str, usize> {
+    let mut saves = HashMap::new();
+    for stmt in &func.body {
+        if let HirStmt::Assign {
+            lhs: HirLValue::Var(slot),
+            rhs: HirExpr::Var(register),
+            ..
+        } = stmt
+            && is_unread(slot)
+        {
+            *saves.entry(register.as_str()).or_default() += 1;
+        }
+    }
+    saves
 }
 
 /// Whether the body reads a name nothing gives a value: not a parameter, not a
@@ -42,7 +67,7 @@ fn reads_an_unknown_value(
     func: &HirFunction,
     globals: &HashSet<String>,
     slots: &HashSet<&str>,
-    read: &HashSet<String>,
+    reads: &HashMap<String, usize>,
 ) -> bool {
     let mut assigned = HashMap::new();
     count_defs_in_stmts(&func.body, &mut assigned);
@@ -55,7 +80,7 @@ fn reads_an_unknown_value(
         .chain(assigned.keys().chain(globals).map(String::as_str))
         .chain(slots.iter().copied())
         .collect();
-    read.iter().any(|name| !known.contains(name.as_str()))
+    reads.keys().any(|name| !known.contains(name.as_str()))
 }
 
 #[cfg(test)]
@@ -168,5 +193,23 @@ mod tests {
         // Control: a call without an address changes no local.
         let constant = HirExpr::Const(1, INT);
         assert_eq!(returned("local_18", body(constant)), HirExpr::Const(7, INT));
+    }
+
+    #[test]
+    fn a_register_the_prologue_saves_is_not_an_address() {
+        let save = |rest: Vec<HirStmt>| {
+            let mut body = vec![assign("local_10", var("ra"))];
+            body.extend(rest);
+            body
+        };
+        let step = || call("step", vec![]);
+        let kept = var("local_18");
+        let folded = HirExpr::Const(7, INT);
+        assert_eq!(returned("local_18", save(vec![step()])), folded);
+        // Controls: the value is read back, or a callee can find it.
+        let read_back = call("fill", vec![var("local_10")]);
+        assert_eq!(returned("local_18", save(vec![read_back])), kept);
+        let found = call("fill", vec![HirExpr::AddressOfLocal("local_10".into())]);
+        assert_eq!(returned("local_18", save(vec![found])), kept);
     }
 }
