@@ -876,6 +876,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fission-midend-ssa"
+version = "1.2.0"
+dependencies = [
+ "fission-cspec",
+ "fission-midend-core",
+ "fission-midend-prehir",
+ "fission-midend-structuring",
+ "fission-pcode-ir",
+ "rustc-hash",
+]
+
+[[package]]
 name = "fission-midend-structuring"
 version = "1.2.0"
 dependencies = [
@@ -895,6 +907,7 @@ dependencies = [
  "fission-midend-core",
  "fission-midend-normalize",
  "fission-midend-prehir",
+ "fission-midend-ssa",
  "fission-midend-structuring",
  "fission-pcode-ir",
  "fission-presentation",

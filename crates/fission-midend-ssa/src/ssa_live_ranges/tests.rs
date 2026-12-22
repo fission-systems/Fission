@@ -10,8 +10,8 @@
 //! * The existing hull covers and guard crossings: shown to contain the exact
 //!   ones, and how much more they contain is counted.
 
-use super::super::ssa_test_support::*;
 use super::*;
+use crate::ssa_test_support::*;
 use fission_midend_core::ir::{SSA_ENTRY_PREDECESSOR, SsaDynamicGuardKind, SsaValueDefinition};
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -23,6 +23,7 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | `crates/fission-midend-prehir` | Mutable flat PreHIR AST used by static normalize and structuring; not the DIR product (ADR 0014) |
 | `crates/fission-midend-normalize` | Normalize owner (**owns** normalize pipeline source; ADR 0012) |
 | `crates/fission-midend-structuring` | Structuring free-function owners + pcode PreviewBuilder residual (ADR 0012) |
+| `crates/fission-midend-ssa` | Scalar and memory SSA analyses over a lifted p-code function: SSA construction, value numbering, value facts, recurrences, live ranges, dynamic guards; builder-independent (depends on `fission-midend-core`, `-prehir`, `-structuring`, `fission-pcode-ir`, `fission-cspec`) |
 | `crates/fission-presentation` | HIR presentation owner: readability-only polish of a tree clone before print, plus its structural firewall (ADR 0011, 0028; depends on `fission-midend-core` only) |
 | `crates/fission-dir` | Internal verification tool: checks the printed output against the p-code with the emulator and solver (`verify`, `call`); not an output surface (ADR 0021). The retired DIR-product native reconstructor and `DirPipeline` were removed (#2380); `product.rs` now holds the verification contract (`PcodeFoundation`, `ValidationVerdict`, `AssuranceReport`) |
 | [`crates/fission-signatures`](https://github.com/fission-systems/Fission/tree/main/crates/fission-signatures) | Signature datasets / lookup |

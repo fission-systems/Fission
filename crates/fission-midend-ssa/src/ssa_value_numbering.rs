@@ -73,7 +73,7 @@
 //! every published equality on generated functions, with negative controls and
 //! a comparison against the existing block-local p-code CSE.
 
-use crate::midend::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::collections::BTreeMap;
 
 use fission_midend_core::ir::{
@@ -93,11 +93,11 @@ mod tests;
 
 /// A congruence class of SSA values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(in crate::midend) struct ValueClassId(pub u32);
+pub(crate) struct ValueClassId(pub u32);
 
 /// Why facts may or may not be consumed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::midend) enum NumberingOutcome {
+pub(crate) enum NumberingOutcome {
     /// Facts satisfy the contract in the module docs.
     Converged,
     /// Availability did not reach a fixed point within budget; no facts.
@@ -108,7 +108,7 @@ pub(in crate::midend) enum NumberingOutcome {
 
 /// Knobs for [`number_ssa_values`].
 #[derive(Debug, Clone)]
-pub(in crate::midend) struct ValueNumberingConfig {
+pub(crate) struct ValueNumberingConfig {
     /// Maximum block evaluations spent on the availability fixed point.
     pub max_block_visits: usize,
     /// Maximum class members scanned when looking for a redundancy leader.
@@ -129,7 +129,7 @@ impl Default for ValueNumberingConfig {
 /// Immediately before the operation at `site` executes, `leader`'s storage
 /// contains the value the operation is about to write into `value`'s storage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::midend) struct Redundancy {
+pub(crate) struct Redundancy {
     pub site: SsaOpSite,
     pub value: SsaValueId,
     pub leader: SsaValueId,
@@ -145,14 +145,14 @@ pub(in crate::midend) struct Redundancy {
 /// operation may write storage that is itself never held (a RAM cell).
 /// `COPY` operations are never reported: copying a value is not recomputing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::midend) struct OperationRedundancy {
+pub(crate) struct OperationRedundancy {
     pub site: SsaOpSite,
     pub leader: SsaOpSite,
 }
 
 /// Work accounting, reported by the differential tests.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(in crate::midend) struct ValueNumberingStats {
+pub(crate) struct ValueNumberingStats {
     /// Block evaluations spent on the availability fixed point.
     pub block_visits: usize,
     /// Congruence classes allocated (including helper classes for wide accesses).
@@ -291,7 +291,7 @@ impl ClassTable {
 
 /// Published result of one numbering run.
 #[derive(Debug, Clone)]
-pub(in crate::midend) struct SsaValueNumbering {
+pub(crate) struct SsaValueNumbering {
     pub outcome: NumberingOutcome,
     pub stats: ValueNumberingStats,
     class_of: Vec<Option<ValueClassId>>,
@@ -426,7 +426,7 @@ impl SsaValueNumbering {
 
     /// The congruence class of `value`; `None` when there are no facts or the
     /// value sits in a block the entry cannot reach.
-    pub(in crate::midend) fn class_of(&self, value: SsaValueId) -> Option<ValueClassId> {
+    pub(crate) fn class_of(&self, value: SsaValueId) -> Option<ValueClassId> {
         if !self.is_converged() {
             return None;
         }
@@ -434,7 +434,10 @@ impl SsaValueNumbering {
     }
 
     /// SSA values in `class`, in ascending id order.
-    pub(in crate::midend) fn members(&self, class: ValueClassId) -> &[SsaValueId] {
+    // No caller, tests included; `fission-pcode`'s crate-wide `allow(dead_code)`
+    // hid that before ADR 0035 moved this module here.
+    #[allow(dead_code)]
+    pub(crate) fn members(&self, class: ValueClassId) -> &[SsaValueId] {
         if !self.is_converged() {
             return &[];
         }
@@ -444,7 +447,7 @@ impl SsaValueNumbering {
     }
 
     /// Operations that recompute an available value, in program order.
-    pub(in crate::midend) fn redundancies(&self) -> &[Redundancy] {
+    pub(crate) fn redundancies(&self) -> &[Redundancy] {
         if !self.is_converged() {
             return &[];
         }
@@ -453,7 +456,7 @@ impl SsaValueNumbering {
 
     /// Whole operations that recompute an earlier operation's still-held
     /// output, in program order.
-    pub(in crate::midend) fn operation_redundancies(&self) -> &[OperationRedundancy] {
+    pub(crate) fn operation_redundancies(&self) -> &[OperationRedundancy] {
         if !self.is_converged() {
             return &[];
         }
@@ -463,7 +466,7 @@ impl SsaValueNumbering {
     /// The values whose storage provably holds them immediately before the
     /// operation at `site` executes, in ascending id order. Empty when there
     /// are no facts.
-    pub(in crate::midend) fn clean_holders_before(
+    pub(crate) fn clean_holders_before(
         &self,
         pcode: &PcodeFunction,
         ssa: &NirScalarSsa,
@@ -483,7 +486,7 @@ impl SsaValueNumbering {
 
     /// Groups of two or more held values of one class before `site`: within a
     /// group, every storage contains the same bytes at that point.
-    pub(in crate::midend) fn equal_groups_before(
+    pub(crate) fn equal_groups_before(
         &self,
         pcode: &PcodeFunction,
         ssa: &NirScalarSsa,
@@ -699,7 +702,7 @@ fn is_commutative_integer(opcode: PcodeOpcode) -> bool {
 /// holder per storage (see the module docs, "Effect guards"). It is shared by
 /// every analysis that reads values through the scalar SSA.
 #[derive(Debug, Clone, Default)]
-pub(in crate::midend) struct SsaAvailability {
+pub(crate) struct SsaAvailability {
     model: Model,
     /// Holder per storage at block entry, before the block's phis.
     held_in: Vec<Option<Vec<u32>>>,
@@ -713,7 +716,7 @@ pub(in crate::midend) struct SsaAvailability {
 impl SsaAvailability {
     /// Run the availability analysis for `ssa`, the scalar SSA of `pcode`,
     /// over the CFG the SSA was built on.
-    pub(in crate::midend) fn compute(
+    pub(crate) fn compute(
         pcode: &PcodeFunction,
         ssa: &NirScalarSsa,
         successors: &[Vec<usize>],
@@ -872,20 +875,20 @@ impl SsaAvailability {
     }
 
     /// Blocks reachable from the entry, in reverse postorder.
-    pub(in crate::midend) fn reverse_postorder(&self) -> &[usize] {
+    pub(crate) fn reverse_postorder(&self) -> &[usize] {
         &self.rpo
     }
 
     /// The holder state on entry to `block`, before its phis; `None` when the
     /// entry cannot reach the block. Advance it with [`Self::enter_block`]
     /// and [`Self::step`].
-    pub(in crate::midend) fn block_entry(&self, block: usize) -> Option<Vec<u32>> {
+    pub(crate) fn block_entry(&self, block: usize) -> Option<Vec<u32>> {
         self.held_in.get(block)?.clone()
     }
 
     /// Apply the effects of entering `block` (its phis, and an opaque
     /// block's up-front kills) to a holder state.
-    pub(in crate::midend) fn enter_block(
+    pub(crate) fn enter_block(
         &self,
         held: &mut [u32],
         block: usize,
@@ -896,23 +899,17 @@ impl SsaAvailability {
     }
 
     /// Apply the effects of the operation at `site` to a holder state.
-    pub(in crate::midend) fn step(
-        &self,
-        held: &mut [u32],
-        site: SsaOpSite,
-        op: &PcodeOp,
-        ssa: &NirScalarSsa,
-    ) {
+    pub(crate) fn step(&self, held: &mut [u32], site: SsaOpSite, op: &PcodeOp, ssa: &NirScalarSsa) {
         self.model.step(held, site, op, ssa);
     }
 
     /// Does the storage of `value` hold exactly `value` under `held`?
-    pub(in crate::midend) fn is_held(&self, held: &[u32], value: SsaValueId) -> bool {
+    pub(crate) fn is_held(&self, held: &[u32], value: SsaValueId) -> bool {
         self.model.is_held(held, value)
     }
 
     /// Is `value` still held where control leaves `block`?
-    pub(in crate::midend) fn held_at_exit(&self, block: usize, value: SsaValueId) -> bool {
+    pub(crate) fn held_at_exit(&self, block: usize, value: SsaValueId) -> bool {
         self.held_out
             .get(block)
             .and_then(Option::as_ref)
@@ -922,7 +919,7 @@ impl SsaAvailability {
     /// The SSA values whose storage provably holds them immediately before
     /// the operation at `site` executes, in ascending id order. Empty for a
     /// site the entry cannot reach.
-    pub(in crate::midend) fn holders_before(
+    pub(crate) fn holders_before(
         &self,
         pcode: &PcodeFunction,
         ssa: &NirScalarSsa,
@@ -953,13 +950,13 @@ impl SsaAvailability {
 
     /// Is `op` an operation after which no register or temporary can be
     /// assumed to hold what it held before (a call or a user op)?
-    pub(in crate::midend) fn is_barrier(op: &PcodeOp) -> bool {
+    pub(crate) fn is_barrier(op: &PcodeOp) -> bool {
         Model::is_barrier(op)
     }
 
     /// May a value in `storage_space` ever be held, under this function's
     /// address-space numbering? `false` for RAM-like spaces.
-    pub(in crate::midend) fn tracks_value(&self, value: SsaValueId) -> bool {
+    pub(crate) fn tracks_value(&self, value: SsaValueId) -> bool {
         self.model
             .value_storage
             .get(value.0 as usize)
@@ -967,7 +964,7 @@ impl SsaAvailability {
     }
 
     /// Does `block` contain an instruction-local branch?
-    pub(in crate::midend) fn is_opaque(&self, block: usize) -> bool {
+    pub(crate) fn is_opaque(&self, block: usize) -> bool {
         self.model.opaque.get(block).copied().unwrap_or(true)
     }
 }
@@ -976,7 +973,7 @@ impl SsaAvailability {
 ///
 /// `successors` and `idom` must be the CFG and immediate dominators the SSA
 /// was built on (`build_scalar_ssa_with_dominators` returns both).
-pub(in crate::midend) fn number_ssa_values(
+pub(crate) fn number_ssa_values(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     successors: &[Vec<usize>],

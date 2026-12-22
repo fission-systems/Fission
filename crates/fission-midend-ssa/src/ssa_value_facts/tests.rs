@@ -7,8 +7,8 @@
 //! an independent concretization is checked exhaustively at small widths in
 //! `fission-midend-prehir`.
 
-use super::super::ssa_test_support::*;
 use super::*;
+use crate::ssa_test_support::*;
 use fission_pcode_ir::pcode::optimizer::DefUseTracker;
 use std::collections::BTreeMap;
 

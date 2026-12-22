@@ -496,7 +496,7 @@ jobs:
     uses: ./.github/workflows/reusable-run-tests.yml
     with:
       os: macos-latest
-      crates: "fission-midend-structuring,fission-pcode,fission-loader"
+      crates: "fission-midend-structuring,fission-midend-ssa,fission-pcode,fission-loader"
       profile: debug
       evidence_name: macos
 

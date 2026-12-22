@@ -3,11 +3,10 @@
 //! Shared by the CFG pre-passes and the builder's call/terminator lowering, so
 //! neither depends on the other's internals.
 
-use super::*;
-
+use fission_midend_core::ir::PreviewTypeContext;
 /// The symbol the loader, relocation or IAT tables name for `address`, or
 /// `None` when nothing names it or the address is ambiguous.
-pub(in crate::midend) fn resolve_call_target_address(
+pub fn resolve_call_target_address(
     address: u64,
     type_context: Option<&PreviewTypeContext>,
 ) -> Option<String> {

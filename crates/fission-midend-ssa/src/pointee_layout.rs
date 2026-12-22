@@ -24,18 +24,21 @@
 //! anything needing execution or satisfiability. Answering them here is what
 //! would make this a hundred times slower.
 
-use super::*;
+use crate::varnode_key::VarnodeKey;
+use fission_midend_core::ir::NirType;
 use fission_midend_core::ir::StructField;
+use fission_pcode_ir::{PcodeFunction, PcodeOpcode, Varnode};
+use rustc_hash::FxHashMap as HashMap;
 
 /// A dereference of some base: how far in, and how wide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Access {
-    pub(super) offset: i64,
-    pub(super) size: u32,
+pub(crate) struct Access {
+    pub(crate) offset: i64,
+    pub(crate) size: u32,
 }
 
 /// Accesses observed against each base value.
-pub(super) type LayoutMap = HashMap<VarnodeKey, Vec<Access>>;
+pub(crate) type LayoutMap = HashMap<VarnodeKey, Vec<Access>>;
 
 fn const_offset(vn: &Varnode) -> Option<i64> {
     if !vn.is_constant {
@@ -57,7 +60,7 @@ fn const_offset(vn: &Varnode) -> Option<i64> {
 }
 
 /// Observe every `(base, offset, width)` a function dereferences.
-pub(super) fn collect(pcode: &PcodeFunction) -> LayoutMap {
+pub(crate) fn collect(pcode: &PcodeFunction) -> LayoutMap {
     // value -> (base it was derived from, constant distance from that base)
     let mut derived: HashMap<VarnodeKey, (VarnodeKey, i64)> = HashMap::default();
     let mut out: LayoutMap = HashMap::default();
@@ -123,7 +126,7 @@ pub(super) fn collect(pcode: &PcodeFunction) -> LayoutMap {
 /// scalar dereference and says nothing about a surrounding struct. And a
 /// negative offset means the base points into the middle of something, so the
 /// extent measured from it is not the object's size.
-pub(super) fn aggregate_for(accesses: &[Access]) -> Option<NirType> {
+pub(crate) fn aggregate_for(accesses: &[Access]) -> Option<NirType> {
     if accesses.len() < 2 {
         return None;
     }
@@ -157,7 +160,8 @@ pub(super) fn aggregate_for(accesses: &[Access]) -> Option<NirType> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PcodeOp;
+    use fission_pcode_ir::PcodeOp;
+    use fission_pcode_ir::space::{RUST_SLEIGH_REGISTER_SPACE_ID, UNIQUE_SPACE_ID};
 
     fn reg(offset: u64, size: u32) -> Varnode {
         Varnode {
@@ -198,7 +202,7 @@ mod tests {
     }
     fn func(ops: Vec<PcodeOp>) -> PcodeFunction {
         PcodeFunction {
-            blocks: vec![crate::pcode::PcodeBasicBlock {
+            blocks: vec![fission_pcode_ir::PcodeBasicBlock {
                 index: 0,
                 start_address: 0x1000,
                 successors: Vec::new(),

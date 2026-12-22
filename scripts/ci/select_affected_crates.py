@@ -16,6 +16,7 @@ CORE_FALLBACK = {
     "fission-midend-core",
     "fission-midend-normalize",
     "fission-midend-structuring",
+    "fission-midend-ssa",
     "fission-pcode",
     "fission-pcode-ir",
     "fission-cspec",
