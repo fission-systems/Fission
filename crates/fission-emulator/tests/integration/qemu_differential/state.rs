@@ -106,7 +106,9 @@ fn double(rng: &mut Rng, options: Options) -> f64 {
     } else {
         small
     };
-    if options.in_range && (!value.is_finite() || value.abs() > f64::from(1 << 30)) {
+    // A NaN is in no range.
+    let in_range = value.abs() <= f64::from(1 << 30);
+    if options.in_range && !in_range {
         small / 4.0
     } else {
         value
@@ -201,18 +203,11 @@ fn compare_word(name: &str, qemu: u64, fission: u64) -> Option<Difference> {
     (qemu != fission).then(|| (name.to_string(), qemu, fission))
 }
 
-/// Two NaNs with different payloads are `<field>~nan`.
-fn compare_float(
-    isa: &Isa,
-    options: Options,
-    name: &str,
-    qemu: u64,
-    fission: u64,
-) -> Option<Difference> {
-    let (qemu, qemu_nan) = float_result(isa, options, qemu);
-    let (fission, fission_nan) = float_result(isa, options, fission);
-    let tag = if qemu_nan && fission_nan { "~nan" } else { "" };
-    compare_word(&format!("{name}{tag}"), qemu, fission)
+/// Two floats as `float_result` gives them. Two NaNs with different payloads
+/// are `<field>~nan`.
+fn compare_float(name: &str, qemu: (u64, bool), fission: (u64, bool)) -> Option<Difference> {
+    let tag = if qemu.1 && fission.1 { "~nan" } else { "" };
+    compare_word(&format!("{name}{tag}"), qemu.0, fission.0)
 }
 
 /// The result fields in which two finished records differ.
@@ -224,7 +219,11 @@ pub fn differences(isa: &Isa, options: Options, qemu: &[u8], fission: &[u8]) -> 
     };
     let float = |(name, offset): (&str, usize)| {
         let (q, f) = at(offset);
-        compare_float(isa, options, name, q, f)
+        compare_float(
+            name,
+            float_result(isa, options, q),
+            float_result(isa, options, f),
+        )
     };
     let integers = ["r0", "r1", "r2", "r3"].into_iter().zip((128..).step_by(8));
     let floats = ["f0", "f1", "f2"].into_iter().zip((160..).step_by(8));

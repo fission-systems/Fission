@@ -74,6 +74,7 @@ const SLOT: usize = 512;
 const TAIL: usize = 448;
 
 struct Case {
+    index: usize,
     name: String,
     options: Options,
     asm: String,
@@ -99,7 +100,8 @@ fn parse_cases(text: &str) -> Result<Vec<Case>, String> {
     text.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|line| {
+        .enumerate()
+        .map(|(index, line)| {
             let (head, asm) = line
                 .split_once(": ")
                 .ok_or(format!("no `: ` in `{line}`"))?;
@@ -110,6 +112,7 @@ fn parse_cases(text: &str) -> Result<Vec<Case>, String> {
                 return Err(format!("`{name}` is listed twice"));
             }
             Ok(Case {
+                index,
                 name: name.to_string(),
                 options,
                 asm: asm.to_string(),
@@ -163,49 +166,70 @@ fn run_tool(command: &mut Command) -> Vec<u8> {
     output.stdout
 }
 
-fn assemble(isa: &Isa, llvm_mc: &Path, scratch: &Path, source: &str) -> Vec<u8> {
-    let input = scratch.join("program.s");
-    std::fs::write(&input, source).expect("write the program");
-    let object = run_tool(
-        Command::new(llvm_mc)
-            .arg(format!("-triple={}", isa.triple))
-            .arg(format!("-mattr={}", isa.attributes))
-            .args(["-filetype=obj", "-o", "-"])
-            .arg(&input),
-    );
-    elf::text_section(&object, isa.big_endian).unwrap_or_else(|e| panic!("{}: {e}", isa.name))
+/// The external programs: llvm-mc, and the directory of the static QEMUs.
+struct Tools {
+    llvm_mc: PathBuf,
+    qemu_dir: PathBuf,
 }
 
-fn run_qemu(isa: &Isa, qemu_dir: &Path, scratch: &Path, text: &[u8], records: &[u8]) -> Vec<u8> {
-    let image = scratch.join("program.elf");
-    std::fs::write(&image, elf::executable(isa, text, records)).expect("write the executable");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+impl Tools {
+    fn assemble(&self, isa: &Isa, scratch: &Path, source: &str) -> Vec<u8> {
+        let input = scratch.join("program.s");
+        std::fs::write(&input, source).expect("write the program");
+        let object = run_tool(
+            Command::new(&self.llvm_mc)
+                .arg(format!("-triple={}", isa.triple))
+                .arg(format!("-mattr={}", isa.attributes))
+                .args(["-filetype=obj", "-o", "-"])
+                .arg(&input),
+        );
+        elf::text_section(&object, isa.big_endian).unwrap_or_else(|e| panic!("{}: {e}", isa.name))
     }
-    let mut command = Command::new(qemu_dir.join(format!("qemu-{}-static", isa.qemu)));
-    if !isa.cpu.is_empty() {
-        command.args(["-cpu", isa.cpu]);
+
+    fn run_qemu(&self, isa: &Isa, scratch: &Path, executable: &[u8]) -> Vec<u8> {
+        let image = scratch.join("program.elf");
+        std::fs::write(&image, executable).expect("write the executable");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+        }
+        let mut command = Command::new(self.qemu_dir.join(format!("qemu-{}-static", isa.qemu)));
+        if !isa.cpu.is_empty() {
+            command.args(["-cpu", isa.cpu]);
+        }
+        run_tool(command.arg(&image))
     }
-    let out = run_tool(command.arg(&image));
-    assert_eq!(
-        out.len(),
-        records.len(),
-        "{}: QEMU's output is short",
-        isa.name
-    );
-    out
+
+    /// The code assembled from `source`, and the records as it leaves them on
+    /// QEMU.
+    fn run(&self, isa: &Isa, source: &str, inputs: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let name = format!("fission-qemu-diff-{}-{}", isa.name, std::process::id());
+        let scratch = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&scratch).expect("scratch dir");
+        let text = self.assemble(isa, &scratch, source);
+        let out = self.run_qemu(isa, &scratch, &elf::executable(isa, &text, inputs));
+        std::fs::remove_dir_all(&scratch).expect("remove the scratch dir");
+        assert_eq!(
+            out.len(),
+            inputs.len(),
+            "{}: QEMU's output is short",
+            isa.name
+        );
+        (text, out)
+    }
 }
 
 /// Fission's emulator over the same program.
-struct Machine {
+struct Machine<'a> {
+    isa: &'a Isa,
     emu: Emulator,
     ram: u64,
 }
 
-impl Machine {
-    fn new(isa: &Isa, text: &[u8]) -> Self {
+impl<'a> Machine<'a> {
+    fn new(isa: &'a Isa, text: &[u8]) -> Self {
         let binary = raw_binary(isa, text);
         let load_spec = binary.load_spec().expect("raw load spec").clone();
         assert_eq!(load_spec.pair.language_id.as_str(), isa.language);
@@ -224,15 +248,15 @@ impl Machine {
         map.map_region(CODE_BASE, pages(text.len()), prot::RWX, true);
         map.map_region(DATA_BASE, 0x1000, prot::RW, true);
         emu.state.write_space(ram, CODE_BASE, text).unwrap();
-        Self { emu, ram }
+        Self { isa, emu, ram }
     }
 
     /// Run case `index` once, over `record`, at the address QEMU's first
     /// record has.
-    fn run(&mut self, isa: &Isa, index: usize, record: &mut [u8]) -> Result<(), String> {
+    fn run(&mut self, index: usize, record: &mut [u8]) -> Result<(), String> {
         let emu = &mut self.emu;
         emu.state.write_space(self.ram, DATA_BASE, record).unwrap();
-        emu.write_register_u64(isa.record_register, DATA_BASE)
+        emu.write_register_u64(self.isa.record_register, DATA_BASE)
             .map_err(|e| format!("{e:#}"))?;
         emu.pc = CODE_BASE + ((index + 1) * SLOT) as u64;
         let end = emu.pc + TAIL as u64;
@@ -284,17 +308,17 @@ fn env_u64(name: &str, default: u64) -> u64 {
     }
 }
 
-/// llvm-mc and the directory of the QEMU binaries, if both are here.
-fn tools(isa: &Isa) -> Option<(PathBuf, PathBuf)> {
+/// The tools `isa` needs, if they are here.
+fn tools(isa: &Isa) -> Option<Tools> {
     let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let found = var("FISSION_LLVM_MC").zip(var("FISSION_QEMU_DIR"));
-    let usable = found.filter(|(mc, dir)| {
-        mc.is_file() && dir.join(format!("qemu-{}-static", isa.qemu)).is_file()
-    });
+    let qemu = format!("qemu-{}-static", isa.qemu);
+    let usable = found
+        .map(|(llvm_mc, qemu_dir)| Tools { llvm_mc, qemu_dir })
+        .filter(|t| t.llvm_mc.is_file() && t.qemu_dir.join(&qemu).is_file());
     if usable.is_none() {
         fission_core::test_inputs::absent(&format!(
-            "llvm-mc and qemu-{}-static (set FISSION_LLVM_MC and FISSION_QEMU_DIR)",
-            isa.qemu
+            "llvm-mc and {qemu} (set FISSION_LLVM_MC and FISSION_QEMU_DIR)"
         ));
     }
     usable
@@ -354,7 +378,7 @@ fn is_refusal(error: &str) -> bool {
 }
 
 fn compare(isa: &Isa) {
-    let Some((llvm_mc, qemu_dir)) = tools(isa) else {
+    let Some(tools) = tools(isa) else {
         return;
     };
     let states = env_u64("FISSION_QEMU_DIFF_STATES", DEFAULT_STATES);
@@ -375,7 +399,8 @@ fn compare(isa: &Isa) {
     }
     // The guest passes write() a length it loads with one instruction.
     inputs.resize(inputs.len().next_multiple_of(0x1_0000), 0);
-    let (text, qemu) = on_qemu(isa, &llvm_mc, &qemu_dir, &cases, states, &inputs);
+    let source = program(isa, &cases, states, inputs.len());
+    let (text, qemu) = tools.run(isa, &source, &inputs);
 
     let mut machine = Machine::new(isa, &text);
     let per_case = states as usize * RECORD;
@@ -383,9 +408,8 @@ fn compare(isa: &Isa) {
     let findings: Vec<(&str, Finding)> = cases
         .iter()
         .zip(sides)
-        .enumerate()
-        .map(|(index, (case, (inputs, qemu)))| {
-            let finding = compare_case(isa, &mut machine, index, case, inputs, qemu);
+        .map(|(case, (inputs, qemu))| {
+            let finding = compare_case(&mut machine, case, inputs, qemu);
             (case.name.as_str(), finding)
         })
         .collect();
@@ -405,41 +429,13 @@ fn compare(isa: &Isa) {
     }
 }
 
-/// The program's code, and the records as QEMU leaves them.
-fn on_qemu(
-    isa: &Isa,
-    llvm_mc: &Path,
-    qemu_dir: &Path,
-    cases: &[Case],
-    states: u64,
-    inputs: &[u8],
-) -> (Vec<u8>, Vec<u8>) {
-    let scratch = std::env::temp_dir().join(format!(
-        "fission-qemu-diff-{}-{}",
-        isa.name,
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&scratch).expect("scratch dir");
-    let source = program(isa, cases, states, inputs.len());
-    let text = assemble(isa, llvm_mc, &scratch, &source);
-    let out = run_qemu(isa, qemu_dir, &scratch, &text, inputs);
-    std::fs::remove_dir_all(&scratch).expect("remove the scratch dir");
-    (text, out)
-}
-
 /// Run one case's records in Fission and hold them against QEMU's.
-fn compare_case(
-    isa: &Isa,
-    machine: &mut Machine,
-    index: usize,
-    case: &Case,
-    inputs: &[u8],
-    qemu: &[u8],
-) -> Finding {
+fn compare_case(machine: &mut Machine, case: &Case, inputs: &[u8], qemu: &[u8]) -> Finding {
+    let isa = machine.isa;
     let mut finding = Finding::default();
     for (input, qemu) in inputs.chunks(RECORD).zip(qemu.chunks(RECORD)) {
         let mut record = input.to_vec();
-        let found = match machine.run(isa, index, &mut record) {
+        let found = match machine.run(case.index, &mut record) {
             Ok(()) => state::differences(isa, case.options, qemu, &record)
                 .into_iter()
                 .map(|(field, q, f)| (field, format!("qemu {q:#x} fission {f:#x}")))
