@@ -13,6 +13,8 @@
 use super::cert::{Arm, Edge, Exit, Region};
 use super::cfg::{Cfg, Term};
 use super::emit::{Stmt, Tables};
+use super::view::{EdgeReturns, HostTables, HostTerm, View};
+use fission_midend_prehir::{PreHirExpr, PreHirStmt, negate_expr};
 
 /// The clause of RFC §7 that rejected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -562,4 +564,127 @@ pub fn check<B: PartialEq, T: PartialEq>(
     check_realized_edges(cfg, &items)?;
     // C-scope.
     scope(&items, &mut Vec::new())
+}
+
+// ---- the view -------------------------------------------------------------
+
+/// The original function, as [`check_view`] reads it.
+struct Original<'a> {
+    cfg: &'a Cfg,
+    tables: &'a HostTables,
+    own: &'a EdgeReturns,
+}
+
+/// What `if (test) return value;` at the end of a node says: which arm of
+/// `cond` leaves, and with what.
+fn read_guard<'a>(stmt: &'a PreHirStmt, cond: &PreHirExpr) -> Option<(u8, &'a PreHirStmt)> {
+    let PreHirStmt::If {
+        cond: test,
+        then_body,
+        else_body,
+        ..
+    } = stmt
+    else {
+        return None;
+    };
+    let slot = match test == cond {
+        true => 0,
+        false if *test == negate_expr(cond.clone()) => 1,
+        false => return None,
+    };
+    match (then_body.as_slice(), else_body.is_empty()) {
+        ([leaf], true) => Some((slot, leaf)),
+        _ => None,
+    }
+}
+
+impl Original<'_> {
+    /// The edge `b -> x` is realized by the way out of node `at`: a `return`
+    /// with the edge's own value, or the edge itself.
+    fn leaves_by(&self, view: &View, at: usize, b: usize, x: usize) -> bool {
+        match (self.own.get(&(b, x)), view.cfg.term(at)) {
+            (Some(value), Term::Ret) => view.tables.terms[at].as_ref() == Some(value),
+            (None, Term::Br(to)) => view.blocks[to] == x,
+            _ => false,
+        }
+    }
+
+    /// One arm of block `b` leaves by a guard at the end of node `at`, and the
+    /// other is the node's way out.
+    fn is_guarded(&self, view: &View, at: usize, b: usize, targets: [usize; 2]) -> bool {
+        let Some(HostTerm::Cond(cond, _)) = &self.tables.terms[b] else {
+            return false;
+        };
+        let Some((last, rest)) = view.tables.bodies[at].split_last() else {
+            return false;
+        };
+        let Some((slot, PreHirStmt::Return(value, _))) = read_guard(last, cond) else {
+            return false;
+        };
+        let (left, other) = (targets[slot as usize], targets[1 - slot as usize]);
+        let states_the_edge = matches!(
+            self.own.get(&(b, left)),
+            Some(HostTerm::Ret(want, _)) if want == value
+        );
+        states_the_edge && rest == self.tables.bodies[b] && self.leaves_by(view, at, b, other)
+    }
+
+    /// Node `at` is block `b`: its body, its terminator, and each of its edges
+    /// where it was or at the `return` it has of its own.
+    fn is_block(&self, view: &View, at: usize, b: usize) -> bool {
+        let same_body = view.tables.bodies[at] == self.tables.bodies[b];
+        let same_term = view.tables.terms[at] == self.tables.terms[b];
+        match (self.cfg.term(b), view.cfg.term(at)) {
+            (Term::Br(x), _) => same_body && self.leaves_by(view, at, b, x),
+            (Term::Cond(t, f), Term::Cond(to_t, to_f)) => {
+                let enters = |x, to: usize| !self.own.contains_key(&(b, x)) && view.blocks[to] == x;
+                same_body && same_term && enters(t, to_t) && enters(f, to_f)
+            }
+            (Term::Cond(t, f), _) => self.is_guarded(view, at, b, [t, f]),
+            (Term::Ret, is) => same_body && same_term && is == Term::Ret,
+        }
+    }
+
+    /// Block `b` may be missing only if nothing enters it any more.
+    fn may_be_absent(&self, b: usize) -> bool {
+        b != 0
+            && self.cfg.term(b) == Term::Ret
+            && super::cfg::bits(self.cfg.pred(b)).all(|p| self.own.contains_key(&(p, b)))
+    }
+}
+
+/// Accept iff `view` is the original CFG with exactly the edges in `own`
+/// replaced by a `return` where they leave: every block once with its body and
+/// terminator, every edge realized once.
+pub fn check_view(
+    cfg: &Cfg,
+    tables: &HostTables,
+    own: &EdgeReturns,
+    view: &View,
+) -> Result<(), CheckError> {
+    let n = view.blocks.len();
+    if view.cfg.n() != n || view.tables.bodies.len() != n || view.tables.terms.len() != n {
+        return err(Clause::Prov, "the view's table does not cover every node");
+    }
+    if view.blocks[0] != 0 {
+        return err(Clause::Edge, "the view does not start at block 0");
+    }
+    let original = Original { cfg, tables, own };
+    for b in 0..cfg.n() {
+        let mut places = (0..n).filter(|&i| view.blocks[i] == b);
+        let first = places.next();
+        if places.next().is_some() {
+            return err(Clause::Own, format!("block {b} stands at two nodes"));
+        }
+        match first {
+            Some(at) if !original.is_block(view, at, b) => {
+                return err(Clause::Edge, format!("node {at} is not block {b}"));
+            }
+            None if !original.may_be_absent(b) => {
+                return err(Clause::Own, format!("block {b} is missing from the view"));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }

@@ -450,13 +450,15 @@ pub(crate) fn split_return_joins(
     Ok(given)
 }
 
-/// Whether `body` is assignments to variables, none making a call that
-/// could have an effect, followed by its `return`.
+/// Whether `body` is register moves followed by its `return`.
 fn is_register_move_return(body: &[PreHirStmt]) -> bool {
-    let Some((PreHirStmt::Return(_, _), rest)) = body.split_last() else {
-        return false;
-    };
-    rest.iter().all(|stmt| {
+    matches!(body.split_last(), Some((PreHirStmt::Return(_, _), rest)) if is_register_moves(rest))
+}
+
+/// Whether `body` is assignments to variables, none making a call that
+/// could have an effect.
+pub(crate) fn is_register_moves(body: &[PreHirStmt]) -> bool {
+    body.iter().all(|stmt| {
         matches!(
             stmt,
             PreHirStmt::Assign {

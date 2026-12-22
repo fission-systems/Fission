@@ -11,7 +11,8 @@ use std::collections::BTreeSet;
 use fission_midend_core::ir::{MlilPreviewError, UnsupportedControlFamily};
 
 use super::cfg::MAX_BLOCKS;
-use super::host::{has_out_of_band_entry, has_virtual_or_irreducible, leaves_function};
+use super::host::{has_out_of_band_entry, has_virtual_or_irreducible};
+use super::view::{edges_with_own_return, host_term, leaves_function};
 use crate::host::StructuringHost;
 use crate::linear_types::LoweredTerminator;
 
@@ -65,21 +66,25 @@ fn has_unreachable(succ: &[Vec<usize>]) -> bool {
     seen.contains(&false)
 }
 
-/// Whether some predecessor of the return block `join` brings its own value.
-fn return_join_carries_value<H: StructuringHost>(
+/// Whether the edges into the return block `join` carry values that can be
+/// stated neither by its shared `return` nor by one of their own.
+fn return_join_is_blocked<H: StructuringHost>(
     host: &mut H,
-    join: usize,
+    (join, term): (usize, &LoweredTerminator),
     preds: &[usize],
 ) -> Result<bool, MlilPreviewError> {
+    let mut values = Vec::new();
     for &p in preds {
-        if host
-            .lower_return_join_expr_for_predecessor(p, join)?
-            .is_some()
-        {
-            return Ok(true);
+        if let Some(value) = host.lower_return_join_expr_for_predecessor(p, join)? {
+            values.push((p, value));
         }
     }
-    Ok(false)
+    if values.is_empty() {
+        return Ok(false);
+    }
+    let body = host.lower_block_stmts(join)?;
+    let term = host_term(host, join, term);
+    Ok(edges_with_own_return(&body, term.as_ref(), &values).is_none())
 }
 
 /// Reasons read off the lowered terminators, on a fork that is thrown away.
@@ -95,7 +100,7 @@ fn terminator_reasons<H: StructuringHost>(host: &mut H) -> BTreeSet<&'static str
             }
             let is_leaf = leaves || matches!(t, LoweredTerminator::Return(..));
             let shared_return = is_leaf && pred.len() >= 2;
-            if shared_return && return_join_carries_value(h, b, pred)? {
+            if shared_return && return_join_is_blocked(h, (b, &t), pred)? {
                 out.insert("return-join-carries-value");
             }
         }

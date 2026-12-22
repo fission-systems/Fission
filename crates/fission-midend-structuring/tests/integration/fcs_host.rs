@@ -12,14 +12,17 @@ use std::collections::HashMap;
 use fission_midend_core::ir::{
     IndirectControlSurface, StmtOrigin, UnsupportedControlEvidence, UnsupportedControlFamily,
 };
-use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp};
+use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp, negate_expr};
 use fission_midend_structuring::apply_virtual_goto_edge;
 use fission_midend_structuring::fcs::census::decline_reasons;
 use fission_midend_structuring::fcs::cfg::Decline;
 use fission_midend_structuring::fcs::chart::{Config, Mode};
+use fission_midend_structuring::fcs::check::check_view;
 use fission_midend_structuring::fcs::host::{
     CaptureOrder, HostConfig, HostDecline, HostOutcome, structure_by_fcs, structure_by_fcs_detailed,
 };
+use fission_midend_structuring::fcs::view::{EdgeReturns, HostTerm, View, split_returns};
+use fission_midend_structuring::fcs::{Cfg, Clause, Tables, Term};
 use fission_midend_structuring::linear_types::LoweredTerminator;
 
 use super::virtual_goto_soundness::{MockVirtualGotoHost, assign_const};
@@ -128,9 +131,19 @@ fn step(
             exec(body, vals, trace, fuel)
         }
         PreHirStmt::Goto(l) => Flow::Goto(l.clone()),
-        PreHirStmt::Return(..) => Flow::Ret,
+        PreHirStmt::Return(value, _) => {
+            if let Some(value) = value {
+                trace.push(returns(value));
+            }
+            Flow::Ret
+        }
         other => panic!("unexpected statement {other:?}"),
     }
+}
+
+/// How a trace states the value a `return` gives.
+fn returns(value: &PreHirExpr) -> String {
+    format!("return {value:?}")
 }
 
 /// Where a `goto l` lands in `list`: the label's position, if it is there.
@@ -489,7 +502,11 @@ fn a_branch_out_of_the_function_is_placed_like_a_return() {
         panic!("expected a body, got {outcome:?}");
     };
     for vals in every_valuation(terms.len()) {
-        assert_eq!(run(&body, &vals), cfg_trace(&terms, &vals));
+        let mut want = cfg_trace(&terms, &vals);
+        if want.last().is_some_and(|b| b == "b1") {
+            want.push(returns(&callee));
+        }
+        assert_eq!(run(&body, &vals), want);
     }
     let text = format!("{body:?}");
     assert_eq!(text.matches(&format!("{callee:?}")).count(), 1, "{text}");
@@ -516,4 +533,226 @@ fn a_transfer_that_may_stay_in_the_function_is_declined() {
             other => panic!("block {block}: expected a decline, got {other:?}"),
         }
     }
+}
+
+// ---- a shared `return` whose edges carry values (ADR 0036, P1) -------------
+
+/// The value the edge `pred -> join` carries.
+fn edge_value(pred: usize, join: usize) -> PreHirExpr {
+    PreHirExpr::Var(format!("v{pred}_{join}"))
+}
+
+/// What the function does when the edges in `own` return where they are: the
+/// blocks up to the edge, then its value.
+fn trace_with_values(
+    terms: &[T],
+    own: &[(usize, usize)],
+    vals: &HashMap<String, bool>,
+) -> Vec<String> {
+    let blocks = cfg_trace(terms, vals);
+    let index = |name: &String| name[1..].parse::<usize>().unwrap();
+    let mut out = Vec::new();
+    for pair in blocks.windows(2) {
+        out.push(pair[0].clone());
+        let edge = (index(&pair[0]), index(&pair[1]));
+        if own.contains(&edge) {
+            out.push(returns(&edge_value(edge.0, edge.1)));
+            return out;
+        }
+    }
+    out.extend(blocks.last().cloned());
+    out
+}
+
+fn host_with_values(terms: &[T], own: &[(usize, usize)]) -> MockVirtualGotoHost {
+    let mut host = host_of(terms);
+    for &(pred, join) in own {
+        host.set_return_value(pred, join, edge_value(pred, join));
+    }
+    host
+}
+
+fn assert_follows_with_values(terms: &[T], own: &[(usize, usize)]) -> Vec<PreHirStmt> {
+    let mut host = host_with_values(terms, own);
+    let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+    let HostOutcome::Emitted { body, .. } = outcome else {
+        panic!("{terms:?} with {own:?}: {outcome:?}");
+    };
+    for vals in every_valuation(terms.len()) {
+        assert_eq!(
+            run(&body, &vals),
+            trace_with_values(terms, own, &vals),
+            "{terms:?} with {own:?}: {body:#?}"
+        );
+    }
+    body
+}
+
+/// Both arms jump to one `return`, each with its own value; both survive.
+#[test]
+fn each_edge_into_a_shared_return_returns_its_own_value() {
+    let terms = [T::Cond(1, 2), T::Br(3), T::Br(3), T::Ret];
+    let body = assert_follows_with_values(&terms, &[(1, 3), (2, 3)]);
+    assert!(!has_goto(&body));
+}
+
+/// Three ways in: a conditional's arm and a jump with values of their own, and
+/// one the host has no answer for, which still enters the join.
+#[test]
+fn an_edge_without_a_value_still_enters_the_join() {
+    let terms = [T::Cond(1, 2), T::Cond(4, 3), T::Br(4), T::Br(4), T::Ret];
+    let body = assert_follows_with_values(&terms, &[(1, 4), (2, 4)]);
+    assert_eq!(
+        format!("{body:?}").matches("\"b4\"").count(),
+        1,
+        "the join is placed once"
+    );
+}
+
+/// The join states the same value and does nothing else: one `return` is
+/// enough, and the reader sees one.
+#[test]
+fn edges_that_carry_the_joins_own_value_share_its_return() {
+    let mut host = host_of(&[T::Cond(1, 2), T::Br(3), T::Br(3), T::Ret]);
+    let shared = PreHirExpr::Var("x".into());
+    host.replace_stmts(3, vec![]);
+    host.replace_terminator(
+        3,
+        LoweredTerminator::Return(Some(shared.clone()), StmtOrigin::NONE),
+    );
+    host.set_return_value(1, 3, shared.clone());
+    host.set_return_value(2, 3, shared);
+    let body = structure_by_fcs(&mut host, &config()).unwrap().unwrap();
+    assert_eq!(format!("{body:?}").matches("Return(").count(), 1);
+}
+
+/// Skipping the join would lose an effect, or the value would run a call the
+/// block already made: neither `return` is right, so there is no body.
+#[test]
+fn a_value_that_cannot_replace_the_join_is_declined() {
+    let call = || PreHirExpr::Call {
+        origin: None,
+        target: "f".into(),
+        args: vec![],
+        ty: fission_midend_core::ir::NirType::Unknown,
+    };
+    let terms = [T::Cond(1, 2), T::Br(3), T::Br(3), T::Ret];
+    let effect = PreHirStmt::Assign {
+        origin: Default::default(),
+        lhs: PreHirLValue::Var("r".into()),
+        rhs: call(),
+    };
+    let mut join_acts = host_with_values(&terms, &[(1, 3)]);
+    join_acts.replace_stmts(3, vec![effect]);
+    let mut value_acts = host_of(&terms);
+    value_acts.set_return_value(1, 3, call());
+    for mut host in [join_acts, value_acts] {
+        let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+        assert!(
+            matches!(
+                outcome,
+                HostOutcome::Declined(HostDecline::ReturnJoinCarriesValue(3))
+            ),
+            "{outcome:?}"
+        );
+        let reasons: Vec<_> = decline_reasons(&mut host).into_iter().collect();
+        assert_eq!(reasons, ["return-join-carries-value"]);
+    }
+}
+
+/// Random CFGs, random subsets of the edges into shared returns.
+#[test]
+fn values_on_random_edges_reach_the_reader_on_those_edges_only() {
+    let mut rng = 0x51ed_270b_9f0a_11c3u64;
+    let (mut split, mut with_goto) = (0, 0);
+    for _ in 0..300 {
+        let terms = random_terms(&mut rng, 6);
+        let edges = terms.iter().enumerate().flat_map(|(b, t)| match *t {
+            T::Br(x) => vec![(b, x)],
+            T::Cond(x, y) => vec![(b, x), (b, y)],
+            T::Ret => vec![],
+        });
+        let edges: Vec<(usize, usize)> = edges.collect();
+        let shared = |j: usize| {
+            matches!(terms[j], T::Ret) && edges.iter().filter(|(_, x)| *x == j).count() >= 2
+        };
+        let mut own = edges.clone();
+        own.retain(|&(_, j)| shared(j) && next(&mut rng) % 3 != 0);
+        let body = assert_follows_with_values(&terms, &own);
+        split += !own.is_empty() as usize;
+        with_goto += has_goto(&body) as usize;
+    }
+    eprintln!("300 CFGs, {split} with values on edges, {with_goto} with goto");
+    assert!(split >= 100 && with_goto >= 1);
+}
+
+/// The checker compares the graph to plan with the original edge by edge; each
+/// of these says something the host did not.
+#[test]
+fn the_checker_rejects_a_view_that_changes_the_function() {
+    // 0 -> {1, 2}; 1 -> {4, 3}; 2 -> 4; 3 -> 4; 4 returns.
+    let cfg = Cfg::new(vec![
+        Term::Cond(1, 2),
+        Term::Cond(4, 3),
+        Term::Br(4),
+        Term::Br(4),
+        Term::Ret,
+    ])
+    .unwrap();
+    let ret = |v: &str| HostTerm::Ret(Some(PreHirExpr::Var(v.into())), StmtOrigin::NONE);
+    let test = |b| Some(HostTerm::Cond(cond_var(b), StmtOrigin::NONE));
+    let tables = Tables {
+        bodies: (0..5).map(|b| vec![assign_const("b", b)]).collect(),
+        terms: vec![test(0), test(1), None, None, Some(ret("r"))],
+    };
+    let own = EdgeReturns::from([((1, 4), ret("v1")), ((2, 4), ret("v2"))]);
+    let good = split_returns(&cfg, &tables, &own).unwrap();
+    assert_eq!(check_view(&cfg, &tables, &own, &good), Ok(()));
+    let verdict =
+        |own: &EdgeReturns, view: &View| check_view(&cfg, &tables, own, view).map_err(|e| e.clause);
+    let rejects = |what: &str, clause: Clause, change: &dyn Fn(&mut View)| {
+        let mut view = good.clone();
+        change(&mut view);
+        assert_eq!(verdict(&own, &view), Err(clause), "{what}");
+    };
+    let swap_guard = |view: &mut View, cond: PreHirExpr, value: &str| {
+        let leaf = PreHirStmt::Return(Some(PreHirExpr::Var(value.into())), StmtOrigin::NONE);
+        *view.tables.bodies[1].last_mut().unwrap() = PreHirStmt::If {
+            cond,
+            then_body: vec![leaf].into(),
+            else_body: vec![].into(),
+            origin: StmtOrigin::NONE,
+        };
+    };
+    rejects("one edge's value on another", Clause::Edge, &|v| {
+        swap_guard(v, cond_var(1), "v2")
+    });
+    rejects("the wrong arm leaves", Clause::Edge, &|v| {
+        swap_guard(v, negate_expr(cond_var(1)), "v1")
+    });
+    rejects("another block's test", Clause::Edge, &|v| {
+        swap_guard(v, cond_var(0), "v1")
+    });
+    rejects("a guard that is gone", Clause::Edge, &|v| {
+        v.tables.bodies[1].pop();
+    });
+    rejects("the join's value on an edge", Clause::Edge, &|v| {
+        v.tables.terms[2] = Some(ret("r"))
+    });
+    rejects("a changed body", Clause::Edge, &|v| {
+        v.tables.bodies[3].clear()
+    });
+    rejects("swapped arms", Clause::Edge, &|v| {
+        let mut t: Vec<Term> = (0..v.cfg.n()).map(|b| v.cfg.term(b)).collect();
+        t[0] = Term::Cond(2, 1);
+        v.cfg = Cfg::new(t).unwrap();
+    });
+    rejects("a block that stands twice", Clause::Own, &|v| {
+        v.blocks[3] = 0
+    });
+    // An edge that returns on its own although the host gave it no value.
+    let mut more = own.clone();
+    more.insert((3, 4), ret("r"));
+    let view = split_returns(&cfg, &tables, &more).unwrap();
+    assert_eq!(verdict(&own, &view), Err(Clause::Edge));
 }

@@ -114,7 +114,7 @@ fn diamond(carrier: u64) -> PcodeFunction {
 }
 
 /// `rcx = (rcx == 1) ? 9 : 7; rax = rcx; return rax` with the `Return` itself
-/// shared by both arms (FCS declines it, see the test of that name). The join's
+/// shared by both arms. The join's
 /// carrier is the parameter register itself. That is the shape in which a
 /// named aggregate parameter type makes the SSA plan decline (the joined
 /// storage is the only candidate and its layout cannot be carried), so the
@@ -246,8 +246,11 @@ fn pcode_result(pcode: &PcodeFunction, carrier: u64, arg: u64) -> u64 {
                     uniq.insert(o.output.as_ref().unwrap().offset, r);
                 }
                 PcodeOpcode::Copy => {
-                    let r = value(&o.inputs[0], &regs, &uniq);
-                    regs.insert(o.output.as_ref().unwrap().offset, r);
+                    let to = o.output.as_ref().unwrap();
+                    let written = u64::MAX >> (64 - 8 * to.size);
+                    let kept = regs.get(&to.offset).copied().unwrap_or(0) & !written;
+                    let r = value(&o.inputs[0], &regs, &uniq) & written;
+                    regs.insert(to.offset, kept | r);
                 }
                 PcodeOpcode::CBranch => {
                     let taken = value(&o.inputs[1], &regs, &uniq) != 0;
@@ -278,7 +281,10 @@ fn eval(e: &PreHirExpr, vars: &BTreeMap<String, u64>) -> u64 {
     match e {
         PreHirExpr::Const(c, _) => *c as u64,
         PreHirExpr::Var(v) => vars[v],
-        PreHirExpr::Cast { expr, .. } => eval(expr, vars),
+        PreHirExpr::Cast {
+            ty: NirType::Int { bits, .. },
+            expr,
+        } => eval(expr, vars) & (u64::MAX >> (64 - bits)),
         PreHirExpr::Unary {
             op: PreHirUnaryOp::Not,
             expr,
@@ -290,6 +296,16 @@ fn eval(e: &PreHirExpr, vars: &BTreeMap<String, u64>) -> u64 {
             rhs,
             ..
         } => u64::from(eval(lhs, vars) == eval(rhs, vars)),
+        PreHirExpr::Binary { op, lhs, rhs, .. } => {
+            let (l, r) = (eval(lhs, vars), eval(rhs, vars));
+            match op {
+                PreHirBinaryOp::Or => l | r,
+                PreHirBinaryOp::And => l & r,
+                PreHirBinaryOp::Shl => l << r,
+                PreHirBinaryOp::Shr => l >> r,
+                other => panic!("fixture operator {other:?}"),
+            }
+        }
         PreHirExpr::Select {
             cond,
             then_expr,
@@ -659,27 +675,106 @@ fn the_research_preview_matches_the_commit_and_leaves_the_host_alone() {
     }
 }
 
-/// A `Return` shared by two arms whose value the host recovers per incoming
-/// edge is declined: one opaque `Return` for every edge would not be the
-/// host's meaning (measured on a real function that computed its result
-/// lazily in the predecessor). Both SSA variants.
+/// `if (rcx == 1) rcx = 9; rax = rcx; return rax` with the `Return` entered by
+/// an arm of the conditional itself: that edge has no block to end in a
+/// `return`, so it leaves by a guard.
+fn return_join_entered_by_an_arm(carrier: u64) -> PcodeFunction {
+    let (returned, cond) = (register(0), varnode(0x900));
+    let copy = |seq, to: Varnode, from: Varnode| op(seq, PcodeOpcode::Copy, Some(to), vec![from]);
+    let test = vec![register(carrier), constant(1)];
+    let mut b0 = block_at(
+        0x1000,
+        0,
+        vec![
+            op(0, PcodeOpcode::IntEqual, Some(cond.clone()), test),
+            op(1, PcodeOpcode::CBranch, None, vec![constant(0x3000), cond]),
+        ],
+    );
+    b0.successors = vec![1, 2];
+    let join = block_at(
+        0x2000,
+        1,
+        vec![
+            copy(2, returned.clone(), register(carrier)),
+            op(3, PcodeOpcode::Return, None, vec![returned]),
+        ],
+    );
+    let mut nine = block_at(
+        0x3000,
+        2,
+        vec![
+            copy(4, register(carrier), constant(9)),
+            op(5, PcodeOpcode::Branch, None, vec![constant(0x2000)]),
+        ],
+    );
+    nine.successors = vec![1];
+    pcode_function(vec![b0, join, nine])
+}
+
+/// A `Return` shared by several ways in, whose value the host recovers per
+/// incoming edge: each edge returns its own value, on every run what the p-code
+/// returns. (One opaque `Return` for all of them lost a computation on a real
+/// function.) Both SSA variants; the preview leaves the host alone.
 #[test]
-fn a_shared_return_join_that_carries_a_value_is_declined() {
-    let pcode = shared_return_join(PARAM_REG);
+fn each_edge_into_a_shared_return_join_returns_what_the_pcode_does() {
     let options = test_options();
     let context = declining_context();
-    for plan_accepted in [true, false] {
-        let ctx = (!plan_accepted).then_some(&context);
-        let mut builder = prepared(&pcode, &options, ctx, plan_accepted);
-        let outcome = structure_by_fcs_detailed(&mut builder, &HostConfig::default()).unwrap();
-        assert!(
-            matches!(
-                outcome,
-                HostOutcome::Declined(HostDecline::ReturnJoinCarriesValue(3))
-            ),
-            "plan_accepted={plan_accepted}: {outcome:?}"
-        );
+    for (shape, pcode) in [
+        ("jumps", shared_return_join(PARAM_REG)),
+        ("an arm", return_join_entered_by_an_arm(PARAM_REG)),
+    ] {
+        for plan_accepted in [true, false] {
+            let ctx = (!plan_accepted).then_some(&context);
+            let fresh = || prepared(&pcode, &options, ctx, plan_accepted);
+            let want = baseline(&mut fresh());
+            let mut previewed = fresh();
+            let preview = preview_by_fcs(&mut previewed, &HostConfig::default())
+                .unwrap()
+                .unwrap_or_else(|| panic!("{shape}, plan_accepted={plan_accepted}: declined"));
+            assert_eq!(baseline(&mut previewed), want, "a preview changed the host");
+            let (_, body) =
+                body_of(structure_by_fcs_detailed(&mut fresh(), &HostConfig::default()).unwrap());
+            assert_eq!(format!("{preview:?}"), format!("{body:?}"));
+            assert!(!has_goto(&body), "{body:#?}");
+            assert_body_matches_pcode(&pcode, &body);
+        }
     }
+}
+
+/// `rax = rcx; al = 5; if (rcx != 0x80000000) rax = 7; return rax`: the arm that keeps
+/// `al = 5` returns the bits of `rcx` around it.
+#[test]
+fn an_edge_that_last_wrote_part_of_the_return_register_returns_all_of_it() {
+    let (rax, cond) = (register(0), varnode(0x900));
+    let al = Varnode {
+        size: 1,
+        ..rax.clone()
+    };
+    let copy = |seq, to: Varnode, from: Varnode| op(seq, PcodeOpcode::Copy, Some(to), vec![from]);
+    // One of `ARGS`, with bits above the ones `al` writes.
+    let test = vec![register(PARAM_REG), constant(0x8000_0000)];
+    let mut b0 = block_at(
+        0x1000,
+        0,
+        vec![
+            copy(0, rax.clone(), register(PARAM_REG)),
+            copy(1, al, Varnode::constant(5, 1)),
+            op(2, PcodeOpcode::IntEqual, Some(cond.clone()), test),
+            op(3, PcodeOpcode::CBranch, None, vec![constant(0x3000), cond]),
+        ],
+    );
+    b0.successors = vec![1, 2];
+    let mut b1 = block_at(0x2000, 1, vec![copy(4, rax, constant(7))]);
+    b1.successors = vec![2];
+    // As lifted: the operand is the return address, not the value.
+    let ret = op(5, PcodeOpcode::Return, None, vec![varnode(0x908)]);
+    let b2 = block_at(0x3000, 2, vec![ret]);
+    let pcode = pcode_function(vec![b0, b1, b2]);
+    let options = test_options();
+    let mut builder = prepared_any(&pcode, &options);
+    let (_, body) =
+        body_of(structure_by_fcs_detailed(&mut builder, &HostConfig::default()).unwrap());
+    assert_body_matches_pcode(&pcode, &body);
 }
 
 /// `if (rcx == 1) return 9; goto 0x9000` where `0x9000` is outside the

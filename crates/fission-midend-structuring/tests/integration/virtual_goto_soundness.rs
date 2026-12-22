@@ -59,11 +59,21 @@ pub(crate) struct MockVirtualGotoHost {
     terminators: Vec<LoweredTerminator>,
     cache_terminators: bool,
     next_temp: usize,
+    return_values: std::collections::HashMap<(usize, usize), PreHirExpr>,
 }
 
 impl MockVirtualGotoHost {
     pub(crate) fn replace_terminator(&mut self, block: usize, terminator: LoweredTerminator) {
         self.terminators[block] = terminator;
+    }
+
+    pub(crate) fn replace_stmts(&mut self, block: usize, stmts: Vec<PreHirStmt>) {
+        self.stmts[block] = stmts;
+    }
+
+    /// The value the edge `pred -> join` carries into the `return` at `join`.
+    pub(crate) fn set_return_value(&mut self, pred: usize, join: usize, value: PreHirExpr) {
+        self.return_values.insert((pred, join), value);
     }
 
     pub(crate) fn new(
@@ -104,6 +114,7 @@ impl MockVirtualGotoHost {
             terminators,
             cache_terminators: true,
             next_temp: 0,
+            return_values: Default::default(),
         }
     }
 }
@@ -256,10 +267,10 @@ impl StructuringHost for MockVirtualGotoHost {
     }
     fn lower_return_join_expr_for_predecessor(
         &mut self,
-        _pred_idx: usize,
-        _join_idx: usize,
+        pred_idx: usize,
+        join_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        Ok(None)
+        Ok(self.return_values.get(&(pred_idx, join_idx)).cloned())
     }
     fn lower_linear_body(
         &mut self,
