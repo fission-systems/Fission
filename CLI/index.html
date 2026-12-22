@@ -3595,14 +3595,18 @@ the input values that drive execution down it:</p>
 </span><span id="__span-37-3"><a id="__codelineno-37-3" name="__codelineno-37-3" href="#__codelineno-37-3"></a><span class="c1"># "symbolic": { "found": [ { "pc": 4194466, "inputs": [ { "name": "stdin_140737488350712", "value": 65 } ] } ], ... }</span>
 </span></code></pre></div>
 <p>Inputs are named <code>stdin_&lt;address&gt;</code> after the buffer byte they were read into,
-in read order; <code>inputs: null</code> means the solver found the path unsatisfiable or
-could not decide. <code>--sym-max-steps</code> bounds the rounds (default 64); at most 64
+in read order; a program that reads into one buffer twice has two inputs of
+the same name, the first read first. <code>inputs: null</code> means the solver found the
+path unsatisfiable or could not decide. <code>--sym-max-steps</code> bounds the rounds (default 64); at most 64
 states are listed, and the rest are counted in <code>omitted</code>. The report also
 carries <code>reasons</code> (outcome/failure counters such as <code>solver_unknown</code> or
 <code>replay_fallback</code>) and <code>replay_successes</code> / <code>replay_fallbacks</code> when non-zero.
-Forks whose solver model could not be replayed are parked in the <code>unverified</code>
-stash and listed under <code>unverified</code> (when present); they are never reported
-as <code>found</code>. Run failures are parked in <code>errored</code>, not <code>deadended</code>.</p>
+Every fork is checked by running the program again from the start of the
+exploration on the input the solver gives for it. A fork whose run does not
+take its path is parked in the <code>unverified</code> stash and listed under
+<code>unverified</code> (when present); it is never reported as <code>found</code>. Run failures
+are parked in <code>errored</code>, not <code>deadended</code>. Give the program its input with
+<code>--stdin-mock</code> or <code>--stdin-file</code>: a terminal is asked again on every such run.</p>
 <p>Additional symbolic inputs for <code>--sym-explore</code>:</p>
 <ul>
 <li><code>--sym-argv</code>: Linux ELF <code>argv[1..]</code> strings are symbolic.</li>
