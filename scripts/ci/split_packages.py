@@ -51,24 +51,26 @@ SECONDS = {
 DEFAULT_SECONDS = 25
 
 
+def seconds(names: set[str]) -> int:
+    return sum(SECONDS.get(name, DEFAULT_SECONDS) for name in names)
+
+
+def inseparable(names: set[str]) -> list[set[str]]:
+    """The groups to place: fission-cli's first, then the longest first."""
+    together = names & WITH_CLI
+    single = sorted(names - together, key=lambda name: (-seconds({name}), name))
+    return [group for group in (together, *({name} for name in single)) if group]
+
+
 def package_part(packages: set[str] | list[str], part: int, parts: int) -> list[str]:
     """Part `part` of `parts`; part 1 holds fission-cli and WITH_CLI."""
-    names = set(packages)
     if not 1 <= part <= parts:
         raise ValueError(f"no part {part} of {parts}")
-    together = names & WITH_CLI
-    groups = [together] if together else []
-    groups += [{name} for name in names - together]
+    groups = inseparable(set(packages))
     if len(groups) < parts:
-        raise ValueError(f"{len(names)} packages do not fill {parts} parts")
-
-    def seconds(group: set[str]) -> int:
-        return sum(SECONDS.get(name, DEFAULT_SECONDS) for name in group)
-
-    # The longest group first, each into the part with the least work so far.
-    # The fission-cli group is placed before the others, so it opens part 1.
+        raise ValueError(f"{len(set(packages))} packages do not fill {parts} parts")
     split: list[set[str]] = [set() for _ in range(parts)]
-    for group in sorted(groups, key=lambda g: (g is not together, -seconds(g), min(g))):
+    for group in groups:
         min(split, key=seconds).update(group)
     return sorted(split[part - 1])
 

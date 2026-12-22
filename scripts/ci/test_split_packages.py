@@ -32,14 +32,12 @@ def dependency_tables(manifest):
 
 def requested_features(manifest):
     """Workspace packages a manifest asks for named features of."""
-    for table in dependency_tables(manifest):
-        for name, spec in table.items():
-            if isinstance(spec, dict) and spec.get("features"):
-                yield spec.get("package", name)
-    for enabled in manifest.get("features", {}).values():
-        for feature in enabled:
-            if "/" in feature:
-                yield feature.split("/")[0].rstrip("?")
+    specs = [item for table in dependency_tables(manifest) for item in table.items()]
+    in_dependencies = {spec.get("package", name) for name, spec in specs
+                       if isinstance(spec, dict) and spec.get("features")}
+    enabled = [feature for features in manifest.get("features", {}).values() for feature in features]
+    in_features = {feature.split("/")[0].rstrip("?") for feature in enabled if "/" in feature}
+    return in_dependencies | in_features
 
 
 class SplitPackagesTests(unittest.TestCase):
