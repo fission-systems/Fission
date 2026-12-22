@@ -1,4 +1,8 @@
-"""FVI-16 scalar P-code programs and an integer oracle. No dependency on the two backends."""
+"""P-code programs (FVI-16, FVI-17) and an integer oracle. No dependency on the two backends.
+
+A program is a list of guest instructions, each a list of operations. The
+oracle runs them the way SLEIGH defines them, one instruction at a time.
+"""
 
 from dataclasses import dataclass, replace
 import hashlib
@@ -9,13 +13,18 @@ PAGE = 0x1000
 TOP = 1 << 64
 ENDIANS = ("le", "be")
 OPS = ("copy", "add", "load", "store")
+CONTROL = ("cond", "jump", "ret")  # Sized control operations. BRANCH has no operand.
+LIMIT = 512  # Operations a generated program may run.
 # `n` is mapped without any access. An absent page is not mapped at all.
 PERMISSIONS = ("n", "r", "w", "rw")
 MUTANTS = ("order", "last_byte", "subtract", "partial_store", "late_read", "base_address",
-           "lost_prefix")
-OP_CLAIMS = {"add": "int_add"}
+           "lost_prefix", "from_next", "from_start", "low_byte", "address_is_distance",
+           "end_leaves_block", "signed_jump")
+OP_CLAIMS = {"add": "int_add", "cond": "cond_branch", "jump": "exit_indirect",
+             "ret": "exit_indirect"}
 CLAIMS = ("copy", "int_add", "load", "store", "overlap", "round_trip", "sequence",
-          "fault_read", "fault_write")
+          "fault_read", "fault_write", "goto", "cond_branch", "exit_direct", "exit_indirect",
+          "loop", "block")
 
 
 @dataclass(frozen=True)
@@ -40,17 +49,45 @@ class Op:
 
 
 @dataclass(frozen=True)
+class Control:
+    """`to` is `@a` for guest address a, `+k` or `-k` for a distance in operations."""
+    kind: str
+    size: int | None = None
+    a: str | None = None
+    to: str | None = None
+
+    def wire(self):
+        return ":".join(str(x) for x in (self.kind, self.size, self.a, self.to) if x is not None)
+
+    def reads(self):
+        return [place(self.a)] if self.a else []
+
+
+def goto(to):
+    return Control("goto", to=to)
+
+
+def cond(size, a, to):
+    return Control("cond", size, a, to)
+
+
+@dataclass(frozen=True)
 class Program:
     endian: str
     pages: tuple    # (page number, permission)
     windows: tuple  # (space, offset, initial bytes)
-    ops: tuple
+    insns: tuple    # of tuples of operations
     family: str = ""
+
+    @property
+    def ops(self):
+        return tuple(op for insn in self.insns for op in insn)
 
     def wire(self, i):
         pages = ",".join(f"{n}={p}" for n, p in self.pages) or "-"
         windows = ",".join(f"{s}:{o}:{d.hex()}" for s, o, d in self.windows)
-        return f"{i} {self.endian} {pages} {windows} {';'.join(op.wire() for op in self.ops)}\n"
+        insns = "|".join(";".join(op.wire() for op in insn) or "-" for insn in self.insns)
+        return f"{i} {self.endian} {pages} {windows} {insns}\n"
 
 
 def place(operand):
@@ -64,6 +101,14 @@ def sha256(text):
 
 class Refused(Exception):
     pass
+
+
+class Left(Exception):
+    """Control left the block for a guest address."""
+
+
+class Endless(Exception):
+    """The program ran past `LIMIT`."""
 
 
 class Machine:
@@ -113,23 +158,84 @@ class Machine:
             total = sum(values)
         self.store(*op.writes(), op.size, total)
 
+    def distance(self, op, i, count):
+        """How far a direct branch at operation `i` of `count` goes. An address leaves."""
+        address, k = op.to[0] == "@", int(op.to.replace("@", ""))
+        if address and not (self.mutant == "address_is_distance" and 0 < i + k <= count):
+            raise Left(k)
+        return k + (self.mutant == "from_next") - i * (self.mutant == "from_start")
+
+    def control(self, op, i, count):
+        """The next operation of the instruction after the control operation `op`."""
+        if op.kind == "goto":
+            return i + self.distance(op, i, count)
+        value = self.value(*op.reads()[0], op.size)
+        if op.kind != "cond":
+            wide = self.mutant == "signed_jump" and value >> 8 * op.size - 1
+            raise Left((value - (wide << 8 * op.size)) % TOP)
+        if self.mutant == "low_byte":
+            value %= 256
+        return i + (self.distance(op, i, count) if value else 1)
+
+    def next(self, op, i, count):
+        if isinstance(op, Control):
+            return self.control(op, i, count)
+        self.step(op)
+        return i + 1
+
+
+@dataclass
+class Run:
+    """What a run shows, and the moves it made: (operation, its index, the next index)."""
+    moves: list
+    insns: int = 0
+    stop: str = "ok"
+    windows: tuple = ()
+
+    def seen(self):
+        return len(self.moves), self.insns, self.stop, self.windows
+
+
+def run_insn(m, insn, moves):
+    """Run one instruction from its first operation to its end, and record each move."""
+    i = 0
+    while 0 <= i < len(insn):
+        if len(moves) == LIMIT:
+            raise Endless
+        try:
+            to = m.next(insn[i], i, len(insn))
+        except Left:
+            moves.append((insn[i], i, None))
+            raise
+        moves.append((insn[i], i, to))
+        i = to
+
+
+def skipped(insn, moves):
+    """Whether a branch, not the last operation, ended the instruction that just ran."""
+    return bool(insn) and moves[-1][2] != moves[-1][1] + 1
+
 
 def simulate(program, mutant=None):
-    """(completed instructions, stop, final bytes of every window)."""
     m = Machine(program, mutant)
-    start = dict(m.bytes)
-    done, stop = 0, "ok"
-    for op in program.ops:
-        try:
-            m.step(op)
-        except Refused as fault:
-            stop = "{}@{}".format(*fault.args)
-            if mutant == "lost_prefix":
-                m.bytes = start
-            break
-        done += 1
-    return done, stop, tuple(bytes(m.bytes[s, o + i] for i in range(len(d)))
-                             for s, o, d in program.windows)
+    start, run = dict(m.bytes), Run([])
+    try:
+        for insn in program.insns:
+            run_insn(m, insn, run.moves)
+            run.insns += 1
+            if mutant == "end_leaves_block" and skipped(insn, run.moves):
+                break
+    except Left as left:
+        run.stop = f"j@{left.args[0]}"
+    except Refused as fault:
+        run.stop = "{}@{}".format(*fault.args)
+        if mutant == "lost_prefix":
+            m.bytes = start
+    except Endless:
+        run.stop = "endless"
+    run.windows = tuple(bytes(m.bytes[s, o + i] for i in range(len(d)))
+                        for s, o, d in program.windows)
+    return run
 
 
 def overlapping(op):
@@ -139,24 +245,31 @@ def overlapping(op):
 
 
 def reloads(store, load):
-    """Whether two neighbours store a word and load the same word back."""
+    """Whether two operations in a row store a word and load the same word back."""
     return ((store.kind, load.kind) == ("store", "load")
             and (store.dst, store.size) == (load.a, load.size))
 
 
-def completed(program):
-    return program.ops[:simulate(program)[0]]
+def ran(program):
+    """Every operation that completed, in order."""
+    return [op for op, _, _ in simulate(program).moves]
 
 
 def claims_of(program):
     """The claims whose statement this program's observed run exercises."""
-    done, stop, _ = simulate(program)
-    ran = program.ops[:done]
-    exercised = dict(overlap=any(map(overlapping, ran)),
-                     round_trip=any(map(reloads, ran, ran[1:])),
-                     fault_read=stop.startswith("r"), fault_write=stop.startswith("w"),
-                     sequence=0 < done < len(program.ops))
-    return ({OP_CLAIMS.get(op.kind, op.kind) for op in ran}
+    run = simulate(program)
+    done = [op for op, _, _ in run.moves]
+    data = [op for op in done if isinstance(op, Op)]
+    straight = len(data) == len(done)
+    branches = [move for move in run.moves if move[0].kind in ("goto", "cond")]
+    inside = [(i, to) for op, i, to in branches if to is not None]
+    exercised = dict(
+        overlap=any(map(overlapping, data)), round_trip=any(map(reloads, done, done[1:])),
+        fault_read=run.stop[0] == "r", fault_write=run.stop[0] == "w",
+        sequence=run.stop[0] in "rw" and bool(done) and straight,
+        exit_direct=len(inside) < len(branches), loop=any(to < i for i, to in inside),
+        block=bool(inside) and len(program.insns) > 1)
+    return ({OP_CLAIMS.get(op.kind, op.kind) for op in done}
             | {name for name, holds in exercised.items() if holds})
 
 
@@ -176,7 +289,20 @@ class Builder:
         return tuple((s, o, self.rng.randbytes(SPAN)) for s, o in [*base, *extra])
 
     def program(self, endian, ops, pages=((1, "rw"), (2, "rw")), extra=()):
-        return Program(endian, tuple(pages), self.windows(*extra), tuple(ops))
+        """A straight line of instructions with one operation each."""
+        return Program(endian, tuple(pages), self.windows(*extra), tuple((op,) for op in ops))
+
+    def block(self, endian, insns, **slots):
+        """`slots` gives initial bytes to registers, such as `r64=b"\\1"`."""
+        windows = []
+        for space, base, data in self.windows():
+            data = bytearray(data)
+            for name, value in slots.items():
+                if name[0] == space:
+                    at = int(name[1:]) - base
+                    data[at:at + len(value)] = value
+            windows.append((space, base, bytes(data)))
+        return Program(endian, ((1, "rw"), (2, "rw")), tuple(windows), tuple(map(tuple, insns)))
 
     def constant(self, size):
         """Extremes, sign boundaries, carries, and payloads wider than the operand."""
@@ -240,35 +366,180 @@ def edge_programs(b):
         yield b.program(endian, [Op("load", n, f"r{REG}", at)])
 
 
+def random_op(b):
+    rng, n = b.rng, b.rng.randrange(1, 9)
+
+    def slot():
+        space, base = rng.choice((("r", REG), ("u", TEMP)))
+        return f"{space}{base + rng.randrange(SPAN - n + 1)}"
+
+    def source():
+        return slot() if rng.random() < .7 else b.constant(n)
+
+    def pointer():
+        return RAM + rng.randrange(SPAN - n + 1)
+
+    kind = rng.choice(OPS)
+    return Op(kind, n, *{
+        "copy": lambda: (slot(), source()),
+        "add": lambda: (slot(), source(), source()),
+        "load": lambda: (slot(), pointer()),
+        "store": lambda: (pointer(), source()),
+    }[kind]())
+
+
+def random_pages(rng):
+    second = rng.choice(("rw", "rw", "rw", "r", "w", "n"))
+    return tuple([(1, "rw"), (2, second)][:rng.choice((1, 2, 2, 2))])
+
+
 def random_programs(b):
-    rng = b.rng
     for _ in range(1024):
-        def slot(n):
-            space, base = rng.choice((("r", REG), ("u", TEMP)))
-            return f"{space}{base + rng.randrange(SPAN - n + 1)}"
+        ops = [random_op(b) for _ in range(b.rng.randrange(2, 9))]
+        yield b.program(b.rng.choice(ENDIANS), ops, random_pages(b.rng))
 
-        def source(n):
-            return slot(n) if rng.random() < .7 else b.constant(n)
 
-        def pointer(n):
-            return RAM + rng.randrange(SPAN - n + 1)
+# --- Programs with control flow. `mark(k)` counts how often operation k runs.
 
-        ops = []
-        for _ in range(rng.randrange(2, 9)):
-            kind, n = rng.choice(OPS), rng.randrange(1, 9)
-            ops.append({
-                "copy": lambda: Op(kind, n, slot(n), source(n)),
-                "add": lambda: Op(kind, n, slot(n), source(n), source(n)),
-                "load": lambda: Op(kind, n, slot(n), pointer(n)),
-                "store": lambda: Op(kind, n, pointer(n), source(n)),
-            }[kind]())
-        second = rng.choice(("rw", "rw", "rw", "r", "w", "n"))
-        pages = [(1, "rw"), (2, second)][:rng.choice((1, 2, 2, 2))]
-        yield b.program(rng.choice(ENDIANS), ops, pages)
+COUNTER = f"r{REG}"
+# Small addresses look like distances. So do these after a cut to 32 bits.
+ADDRESSES = (*range(7), 0x10_0000, 2**32 - 1, 2**32 + 1, 2**32 + 2, 2**63, TOP - 2, TOP - 1)
+
+
+def mark(k):
+    return Op("add", 1, f"r{REG + 8 + k}", f"r{REG + 8 + k}", "i1")
+
+
+def down(n):
+    return Op("add", n, COUNTER, COUNTER, f"i{TOP - 1}")
+
+
+def number(endian, n, value):
+    return (value % (1 << 8 * n)).to_bytes(n, {"le": "little", "be": "big"}[endian])
+
+
+def place_programs(b):
+    """Every branch from one operation to another in instructions of up to five."""
+    corners = [(count, i, j) for count in range(1, 6) for i in range(count)
+               for j in range(count + 1)]
+    for endian, (at, (count, i, j)) in product(ENDIANS, enumerate(corners)):
+        n, to = 1 + at % 8, f"{j - i:+}"
+        for taken in (0, 1, 3) if j != i else (0,):  # A branch taken to itself never ends.
+            ops = [mark(k) for k in range(count)]
+            ops[i] = cond(n, COUNTER, to)
+            if j < i:
+                ops[i - 1] = down(n)
+            yield b.block(endian, [[mark(8)], ops, [mark(9)]],
+                          **{COUNTER: number(endian, n, taken + (j < i))})
+        if j > i:
+            ops[i] = goto(to)
+            yield b.block(endian, [[mark(8)], ops, [mark(9)]])
+
+
+def lone_bytes(b, n):
+    """Words with one nonzero byte, at each place, and the zero word."""
+    for at in range(n + 1):
+        yield bytes(b.rng.randrange(1, 256) if i == at else 0 for i in range(n))
+
+
+def slot_conditions(b):
+    for endian, n, slot in product(ENDIANS, range(1, 9), (COUNTER, f"u{TEMP + 2}")):
+        for word, to in ((word, to) for word in lone_bytes(b, n) for to in ("+2", "@4096")):
+            yield b.block(endian, [[cond(n, slot, to), mark(0)], [mark(1)]], **{slot: word})
+
+
+def constant_conditions(b):
+    """Constants with and without a nonzero low byte."""
+    for endian, n, value, mask in product(ENDIANS, range(1, 9), (0, 1, TOP - 1), (TOP - 1, ~255)):
+        yield b.block(endian, [[cond(n, f"i{value & mask}", "+2"), mark(0)], [mark(1)]])
+
+
+def cond_programs(b):
+    """One byte decides, wherever it is in the operand."""
+    yield from slot_conditions(b)
+    yield from constant_conditions(b)
+
+
+def direct_exits(b):
+    for endian, a, i, rest in product(ENDIANS, ADDRESSES, range(3), range(3)):
+        for branch in (goto(f"@{a}"), cond(1, "i1", f"@{a}")):
+            ops = [mark(k) for k in range(i + rest)]
+            yield b.block(endian, [[mark(8)], [*ops[:i], branch, *ops[i:]], [mark(9)]])
+
+
+def indirect_exits(b):
+    for endian, n, kind in product(ENDIANS, range(1, 9), ("jump", "ret")):
+        values = (0, 1, -1, 1 << 8 * n - 1, b.rng.getrandbits(64))
+        for value, slot in product(values, (COUNTER, f"u{TEMP + 2}", None)):
+            slots = {slot: number(endian, n, value)} if slot else {}
+            leave = Control(kind, n, slot or f"i{value % TOP}")
+            yield b.block(endian, [[mark(0), leave, mark(1)], [mark(2)]], **slots)
+
+
+def exit_programs(b):
+    """Direct and indirect exits. The rest of the block does not run."""
+    yield from direct_exits(b)
+    yield from indirect_exits(b)
+
+
+def loop_programs(b):
+    """Loops into the middle of straight code, over bodies of any operations."""
+    for endian, n, rounds, size in product(ENDIANS, range(1, 9), (1, 2, 5), range(5)):
+        lead = [mark(k) for k in range(b.rng.randrange(4))]
+        body = [op for op in (random_op(b) for _ in range(size)) if not clobbers(op, n)]
+        # The second write to the same register makes the first one dead.
+        body += [mark(6), Op("copy", 1, f"r{REG + 21}", "i1"), Op("copy", 1, f"r{REG + 21}", "i2")]
+        back = len(body) + 1
+        until = [*lead, *body, down(n), cond(n, COUNTER, f"-{back}"), mark(7)]
+        test = [*lead, *body, down(n), cond(n, COUNTER, "+2"), goto("+2"), goto(f"-{back + 2}")]
+        for ops in (until, test):
+            yield b.block(endian, [[mark(8)], ops, [mark(9)]],
+                          **{COUNTER: number(endian, n, rounds)})
+
+
+def clobbers(op, n):
+    space, at = op.writes()
+    return space == "r" and at < REG + n
+
+
+def empty_programs(b):
+    """Instructions without operations, also right where a branch ends."""
+    skip, stay = [goto("+2"), mark(0)], [cond(1, "i0", "+0"), mark(1)]
+    for endian, insns in product(ENDIANS, (
+            [[]], [[], []], [[], [mark(0)]], [[mark(0)], []], [[mark(0)], [], [], [mark(1)]],
+            [skip, [], [mark(2)]], [skip, []], [[], skip, [], stay], [skip, skip, [], skip],
+            [[], [goto("@1")], []], [[], [], [Control("jump", 4, COUNTER)], [mark(0)]])):
+        yield b.block(endian, insns)
+
+
+def random_control(b, i, count):
+    rng, n = b.rng, b.rng.randrange(1, 9)
+    kind = rng.choice(("goto", "goto", "cond", "cond", "cond", "jump", "ret"))
+    a = rng.choice((f"r{REG + rng.randrange(SPAN - n + 1)}", b.constant(n)))
+    away = rng.random() < .1
+    to = f"@{rng.choice(ADDRESSES)}" if away else f"{rng.randrange(count + 1) - i:+}"
+    return {"goto": goto(to), "cond": cond(n, a, to)}.get(kind, Control(kind, n, a))
+
+
+def flow_programs(b):
+    """Random instructions with random branches, if they end."""
+    found = 0
+    while found < 2048:
+        insns = []
+        for _ in range(b.rng.randrange(1, 5)):
+            count = b.rng.randrange(7)
+            insns.append([random_control(b, i, count) if b.rng.random() < .3 else random_op(b)
+                          for i in range(count)])
+        program = replace(b.block(b.rng.choice(ENDIANS), insns), pages=random_pages(b.rng))
+        if simulate(program).stop != "endless":
+            found += 1
+            yield program
 
 
 FAMILIES = dict(value=value_programs, overlap=overlap_programs, page=page_programs,
-                edge=edge_programs, random=random_programs)
+                edge=edge_programs, random=random_programs, place=place_programs,
+                cond=cond_programs, exit=exit_programs, loop=loop_programs,
+                empty=empty_programs, flow=flow_programs)
 
 
 def generate(seed):

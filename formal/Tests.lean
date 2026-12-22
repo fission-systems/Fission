@@ -1,6 +1,7 @@
 import Tests.Axioms
 import Tests.PCodeExecution
 import Tests.PCodeObserve
+import Tests.PCodeFlow
 import Tests.Foundation
 import Tests.Solver
 import Tests.Structural
