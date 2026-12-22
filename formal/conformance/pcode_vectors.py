@@ -5,7 +5,6 @@ oracle runs them the way SLEIGH defines them, one instruction at a time.
 """
 
 from dataclasses import dataclass, replace
-import hashlib
 from itertools import product
 import random
 
@@ -132,10 +131,6 @@ class Program:
 def place(operand):
     """(space, offset) of a slot, or a constant's payload under space `i`."""
     return operand[0], int(operand[1:])
-
-
-def sha256(text):
-    return hashlib.sha256(text.encode()).hexdigest()
 
 
 class Refused(Exception):
