@@ -107,20 +107,6 @@ define pcodeop hd_cgxtr;
 define pcodeop hd_cgxtr_cc;
 define pcodeop hd_cgxtra;
 define pcodeop hd_cgxtra_cc;
-define pcodeop hd_cksm;
-define pcodeop hd_cksm_1;
-define pcodeop hd_cksm_2;
-define pcodeop hd_cksm_cc;
-define pcodeop hd_clcl;
-define pcodeop hd_clcl_1;
-define pcodeop hd_clcl_2;
-define pcodeop hd_clcl_3;
-define pcodeop hd_clcl_cc;
-define pcodeop hd_clcle;
-define pcodeop hd_clcle_1;
-define pcodeop hd_clcle_2;
-define pcodeop hd_clcle_3;
-define pcodeop hd_clcle_cc;
 define pcodeop hd_clclu;
 define pcodeop hd_clclu_1;
 define pcodeop hd_clclu_2;
@@ -201,9 +187,7 @@ define pcodeop hd_cuxtr_1;
 define pcodeop hd_cvb;
 define pcodeop hd_cvbg;
 define pcodeop hd_cvby;
-define pcodeop hd_cvd;
 define pcodeop hd_cvdg;
-define pcodeop hd_cvdy;
 define pcodeop hd_cxfr;
 define pcodeop hd_cxfr_1;
 define pcodeop hd_cxftr;
@@ -460,19 +444,8 @@ define pcodeop hd_mse;
 define pcodeop hd_mser;
 define pcodeop hd_msta;
 define pcodeop hd_mvcdk;
-define pcodeop hd_mvcin;
 define pcodeop hd_mvck;
 define pcodeop hd_mvck_cc;
-define pcodeop hd_mvcl;
-define pcodeop hd_mvcl_1;
-define pcodeop hd_mvcl_2;
-define pcodeop hd_mvcl_3;
-define pcodeop hd_mvcl_cc;
-define pcodeop hd_mvcle;
-define pcodeop hd_mvcle_1;
-define pcodeop hd_mvcle_2;
-define pcodeop hd_mvcle_3;
-define pcodeop hd_mvcle_cc;
 define pcodeop hd_mvclu;
 define pcodeop hd_mvclu_1;
 define pcodeop hd_mvclu_2;
@@ -481,15 +454,12 @@ define pcodeop hd_mvclu_cc;
 define pcodeop hd_mvcos;
 define pcodeop hd_mvcp;
 define pcodeop hd_mvcp_cc;
-define pcodeop hd_mvcrl;
 define pcodeop hd_mvcs;
 define pcodeop hd_mvcs_cc;
 define pcodeop hd_mvcsk;
-define pcodeop hd_mvn;
 define pcodeop hd_mvo;
 define pcodeop hd_mvpg;
 define pcodeop hd_mvpg_cc;
-define pcodeop hd_mvz;
 define pcodeop hd_mxd;
 define pcodeop hd_mxd_1;
 define pcodeop hd_mxdr;
@@ -512,7 +482,6 @@ define pcodeop hd_niai;
 define pcodeop hd_nnpa;
 define pcodeop hd_nnpa_cc;
 define pcodeop hd_ntstg;
-define pcodeop hd_pack;
 define pcodeop hd_palb;
 define pcodeop hd_pc;
 define pcodeop hd_pcc;
@@ -730,7 +699,6 @@ define pcodeop hd_tpi;
 define pcodeop hd_tpi_cc;
 define pcodeop hd_tprot;
 define pcodeop hd_tprot_cc;
-define pcodeop hd_tr;
 define pcodeop hd_trace;
 define pcodeop hd_tracg;
 define pcodeop hd_trap2;
@@ -746,9 +714,6 @@ define pcodeop hd_trot;
 define pcodeop hd_trot_1;
 define pcodeop hd_trot_2;
 define pcodeop hd_trot_cc;
-define pcodeop hd_trt;
-define pcodeop hd_trt_1;
-define pcodeop hd_trt_cc;
 define pcodeop hd_trte;
 define pcodeop hd_trte_1;
 define pcodeop hd_trte_2;
@@ -770,7 +735,6 @@ define pcodeop hd_trtt_2;
 define pcodeop hd_trtt_cc;
 define pcodeop hd_tsch;
 define pcodeop hd_tsch_cc;
-define pcodeop hd_unpk;
 define pcodeop hd_unpka;
 define pcodeop hd_unpka_cc;
 define pcodeop hd_unpku;
@@ -902,9 +866,9 @@ REL_c_ys24_35: reloc is c_ys24_35 [ reloc = inst_start + 2 * c_ys24_35; ] { expo
 :cit c_yrl36,c_ys16_31,1 is c_y40_47=236 & c_y32_35=0 & c_y0_11=114 & c_yrl36 & c_ys16_31 & c_y12_15=1 {  }
 :cit c_yrl36,c_ys16_31,14 is c_y40_47=236 & c_y32_35=0 & c_y0_11=114 & c_yrl36 & c_ys16_31 & c_y12_15=14 { local x:4 = c_yrl36; local y:4 = c_ys16_31; if (!((x == y) || (x s< y) || (x s> y))) goto inst_next; trap(); }
 :cit c_yrl36,c_ys16_31,15 is c_y40_47=236 & c_y32_35=0 & c_y0_11=114 & c_yrl36 & c_ys16_31 & c_y12_15=15 { local x:4 = c_yrl36; local y:4 = c_ys16_31; if (!((x == y) || (x s< y) || (x s> y))) goto inst_next; trap(); }
-:cksm b_yrl4,b_yr0 is b_y8_31=11682048 & b_yrl4 & b_yr0 & b_yrp0 { local o0:4 = hd_cksm(b_yrl4, b_yr0, b_yrp0); local o1:8 = hd_cksm_1(b_yrl4, b_yr0, b_yrp0); local o2:8 = hd_cksm_2(b_yrl4, b_yr0, b_yrp0); local cc:1 = hd_cksm_cc(b_yrl4, b_yr0, b_yrp0); b_yrl4 = o0; b_yr0 = o1; b_yrp0 = o2; ccFrom(cc); }
-:clcl a_yr4,a_yr0 is a_y8_15=15 & a_yr4 & a_yrp4 & a_yr0 & a_yrp0 { local o0:8 = hd_clcl(a_yr4, a_yrp4, a_yr0, a_yrp0); local o1:8 = hd_clcl_1(a_yr4, a_yrp4, a_yr0, a_yrp0); local o2:8 = hd_clcl_2(a_yr4, a_yrp4, a_yr0, a_yrp0); local o3:8 = hd_clcl_3(a_yr4, a_yrp4, a_yr0, a_yrp0); local cc:1 = hd_clcl_cc(a_yr4, a_yrp4, a_yr0, a_yrp0); a_yr4 = o0; a_yrp4 = o1; a_yr0 = o2; a_yrp0 = o3; ccFrom(cc); }
-:clcle b_yr20,b_yr16,Ab_12_0 is b_y24_31=169 & b_yr20 & b_yrp20 & b_yr16 & b_yrp16 & Ab_12_0 { local o0:8 = hd_clcle(b_yr20, b_yrp20, b_yr16, b_yrp16, Ab_12_0); local o1:8 = hd_clcle_1(b_yr20, b_yrp20, b_yr16, b_yrp16, Ab_12_0); local o2:8 = hd_clcle_2(b_yr20, b_yrp20, b_yr16, b_yrp16, Ab_12_0); local o3:8 = hd_clcle_3(b_yr20, b_yrp20, b_yr16, b_yrp16, Ab_12_0); local cc:1 = hd_clcle_cc(b_yr20, b_yrp20, b_yr16, b_yrp16, Ab_12_0); b_yr20 = o0; b_yrp20 = o1; b_yr16 = o2; b_yrp16 = o3; ccFrom(cc); }
+:cksm b_yrl4,b_yr0 is b_y8_31=11682048 & b_yrl4 & b_yr0 & b_yrp0 { local at:8 = b_yr0; local n:8 = b_yrp0; local sum:8 = zext(b_yrl4); local k:8 = 0; <next> if (n == 0) goto <done>; sum = sum + (zext(*:1 at) << (24 - (k * 8))); sum = (sum & 0xffffffff) + (sum >> 32); k = (k + 1) & 3; at = at + 1; n = n - 1; goto <next>; <done> b_yrl4 = sum:4; b_yr0 = at; b_yrp0 = n; CC0 = 1; CC1 = 0; CC2 = 0; CC3 = 0; ccAux(); }
+:clcl a_yr4,a_yr0 is a_y8_15=15 & a_yr4 & a_yrp4 & a_yr0 & a_yrp0 { local to:8 = a_yr4; local n1:8 = a_yrp4 & 0xffffff; local from:8 = a_yr0; local n2:8 = a_yrp0 & 0xffffff; local word:8 = a_yrp0 >> 24; local pad:1 = word:1; local x:1 = pad; local y:1 = pad; <next> x = pad; y = pad; if ((n1 | n2) == 0) goto <done>; if (n1 == 0) goto <second>; x = *:1 to; <second> if (n2 == 0) goto <both>; y = *:1 from; <both> if (x != y) goto <done>; local s1:8 = zext(n1 != 0); local s2:8 = zext(n2 != 0); to = to + s1; n1 = n1 - s1; from = from + s2; n2 = n2 - s2; goto <next>; <done> CC0 = x == y; CC1 = x < y; CC2 = x > y; CC3 = 0; ccAux(); a_yr4 = to; a_yrp4 = (a_yrp4 & ~0xffffff) | n1; a_yr0 = from; a_yrp0 = (a_yrp0 & ~0xffffff) | n2; }
+:clcle b_yr20,b_yr16,Ab_12_0 is b_y24_31=169 & b_yr20 & b_yrp20 & b_yr16 & b_yrp16 & Ab_12_0 { local to:8 = b_yr20; local n1:8 = b_yrp20; local from:8 = b_yr16; local n2:8 = b_yrp16; local pad:1 = Ab_12_0:1; local x:1 = pad; local y:1 = pad; <next> x = pad; y = pad; if ((n1 | n2) == 0) goto <done>; if (n1 == 0) goto <second>; x = *:1 to; <second> if (n2 == 0) goto <both>; y = *:1 from; <both> if (x != y) goto <done>; local s1:8 = zext(n1 != 0); local s2:8 = zext(n2 != 0); to = to + s1; n1 = n1 - s1; from = from + s2; n2 = n2 - s2; goto <next>; <done> CC0 = x == y; CC1 = x < y; CC2 = x > y; CC3 = 0; ccAux(); b_yr20 = to; b_yrp20 = n1; b_yr16 = from; b_yrp16 = n2; }
 :clclu c_yr36,c_yr32,Ac_28_8 is c_y40_47=235 & c_y0_7=143 & c_yr36 & c_yrp36 & c_yr32 & c_yrp32 & Ac_28_8 { local o0:8 = hd_clclu(c_yr36, c_yrp36, c_yr32, c_yrp32, Ac_28_8); local o1:8 = hd_clclu_1(c_yr36, c_yrp36, c_yr32, c_yrp32, Ac_28_8); local o2:8 = hd_clclu_2(c_yr36, c_yrp36, c_yr32, c_yrp32, Ac_28_8); local o3:8 = hd_clclu_3(c_yr36, c_yrp36, c_yr32, c_yrp32, Ac_28_8); local cc:1 = hd_clclu_cc(c_yr36, c_yrp36, c_yr32, c_yrp32, Ac_28_8); c_yr36 = o0; c_yrp36 = o1; c_yr32 = o2; c_yrp32 = o3; ccFrom(cc); }
 :clfdtr b_yrl4,b_y12_15,b_yf0,b_y8_11 is b_y16_31=47427 & b_yrl4 & b_y12_15 & b_yf0 & b_y8_11 { local imm_b_y12_15:8 = b_y12_15; local imm_b_y8_11:8 = b_y8_11; local o0:4 = hd_clfdtr(imm_b_y12_15, b_yf0, imm_b_y8_11, fpc); local cc:1 = hd_clfdtr_cc(imm_b_y12_15, b_yf0, imm_b_y8_11, fpc); b_yrl4 = o0; ccFrom(cc); }
 :clfit c_yrl36,c_y16_31,0 is c_y40_47=236 & c_y32_35=0 & c_y0_11=115 & c_yrl36 & c_y16_31 & c_y12_15=0 {  }
@@ -991,9 +955,9 @@ REL_c_ys24_35: reloc is c_ys24_35 [ reloc = inst_start + 2 * c_ys24_35; ] { expo
 :cvb b_yrl20,Ab_12_0_x16 is b_y24_31=79 & b_yrl20 & Ab_12_0_x16 { local o0:4 = hd_cvb(b_yrl20, Ab_12_0_x16); b_yrl20 = o0; }
 :cvbg c_yr36,Ac_28_8_x32 is c_y40_47=227 & c_y0_7=14 & c_yr36 & Ac_28_8_x32 { local o0:8 = hd_cvbg(c_yr36, Ac_28_8_x32); c_yr36 = o0; }
 :cvby c_yrl36,Ac_28_8_x32 is c_y40_47=227 & c_y0_7=6 & c_yrl36 & Ac_28_8_x32 { local o0:4 = hd_cvby(c_yrl36, Ac_28_8_x32); c_yrl36 = o0; }
-:cvd b_yrl20,Ab_12_0_x16 is b_y24_31=78 & b_yrl20 & Ab_12_0_x16 { hd_cvd(b_yrl20, Ab_12_0_x16); }
+:cvd b_yrl20,Ab_12_0_x16 is b_y24_31=78 & b_yrl20 & Ab_12_0_x16 { local v:8 = sext(b_yrl20); local negative:8 = zext(v s< 0); local u:8 = (v ^ (-negative)) + negative; local d:8 = 12 + negative; d = d | ((u % 10) << 4); u = u / 10; d = d | ((u % 10) << 8); u = u / 10; d = d | ((u % 10) << 12); u = u / 10; d = d | ((u % 10) << 16); u = u / 10; d = d | ((u % 10) << 20); u = u / 10; d = d | ((u % 10) << 24); u = u / 10; d = d | ((u % 10) << 28); u = u / 10; d = d | ((u % 10) << 32); u = u / 10; d = d | ((u % 10) << 36); u = u / 10; d = d | ((u % 10) << 40); u = u / 10; *:8 Ab_12_0_x16 = d; }
 :cvdg c_yr36,Ac_28_8_x32 is c_y40_47=227 & c_y0_7=46 & c_yr36 & Ac_28_8_x32 { hd_cvdg(c_yr36, Ac_28_8_x32); }
-:cvdy c_yrl36,Ac_28_8_x32 is c_y40_47=227 & c_y0_7=38 & c_yrl36 & Ac_28_8_x32 { hd_cvdy(c_yrl36, Ac_28_8_x32); }
+:cvdy c_yrl36,Ac_28_8_x32 is c_y40_47=227 & c_y0_7=38 & c_yrl36 & Ac_28_8_x32 { local v:8 = sext(c_yrl36); local negative:8 = zext(v s< 0); local u:8 = (v ^ (-negative)) + negative; local d:8 = 12 + negative; d = d | ((u % 10) << 4); u = u / 10; d = d | ((u % 10) << 8); u = u / 10; d = d | ((u % 10) << 12); u = u / 10; d = d | ((u % 10) << 16); u = u / 10; d = d | ((u % 10) << 20); u = u / 10; d = d | ((u % 10) << 24); u = u / 10; d = d | ((u % 10) << 28); u = u / 10; d = d | ((u % 10) << 32); u = u / 10; d = d | ((u % 10) << 36); u = u / 10; d = d | ((u % 10) << 40); u = u / 10; *:8 Ac_28_8_x32 = d; }
 :cxfr b_yf4,b_yrl0 is b_y8_31=11777536 & b_yf4 & b_yfq4 & b_yrl0 { local o0:8 = hd_cxfr(b_yrl0); local o1:8 = hd_cxfr_1(b_yrl0); b_yf4 = o0; b_yfq4 = o1; }
 :cxftr b_yf4,b_y12_15,b_yrl0,b_y8_11 is b_y16_31=47449 & b_yf4 & b_yfq4 & b_y12_15 & b_yrl0 & b_y8_11 { local imm_b_y12_15:8 = b_y12_15; local imm_b_y8_11:8 = b_y8_11; local o0:8 = hd_cxftr(imm_b_y12_15, b_yrl0, imm_b_y8_11, fpc); local o1:8 = hd_cxftr_1(imm_b_y12_15, b_yrl0, imm_b_y8_11, fpc); b_yf4 = o0; b_yfq4 = o1; }
 :cxgr b_yf4,b_yr0 is b_y8_31=11781632 & b_yf4 & b_yfq4 & b_yr0 { local o0:8 = hd_cxgr(b_yr0); local o1:8 = hd_cxgr_1(b_yr0); b_yf4 = o0; b_yfq4 = o1; }
@@ -1166,10 +1130,10 @@ REL_c_ys24_35: reloc is c_ys24_35 [ reloc = inst_start + 2 * c_ys24_35; ] { expo
 :lzrf c_yrl36,Ac_28_8_x32 is c_y40_47=227 & c_y0_7=59 & c_yrl36 & Ac_28_8_x32 { local v:4 = *:4 Ac_28_8_x32; c_yrl36 = v & 0xffffff00; }
 :lzrg c_yr36,Ac_28_8_x32 is c_y40_47=227 & c_y0_7=42 & c_yr36 & Ac_28_8_x32 { local v:8 = *:8 Ac_28_8_x32; c_yr36 = v & 0xffffffffffffff00; }
 :mad c_yf12,c_yf36,Ac_28_16_x32 is c_y40_47=237 & c_y0_11=62 & c_yf12 & c_yf36 & Ac_28_16_x32 { local o0:8 = hd_mad(c_yf12, c_yf36, Ac_28_16_x32); c_yf12 = o0; }
-:madb c_yf12,c_yf36,Ac_28_16_x32 is c_y40_47=237 & c_y0_11=30 & c_yf12 & c_yf36 & Ac_28_16_x32 { local m:8 = *:8 Ac_28_16_x32; c_yf12 = (c_yf36 f* m) f+ c_yf12; }
+:madb c_yf12,c_yf36,Ac_28_16_x32 is c_y40_47=237 & c_y0_11=30 & c_yf12 & c_yf36 & Ac_28_16_x32 { local v:8 = *:8 Ac_28_16_x32; c_yf12 = fused_multiply_add(c_yf36, v, c_yf12); }
 :madr b_yf12,b_yf4,b_yf0 is b_y16_31=45886 & b_y8_11=0 & b_yf12 & b_yf4 & b_yf0 { local o0:8 = hd_madr(b_yf12, b_yf4, b_yf0); b_yf12 = o0; }
 :mae c_yfs12,c_yfs36,Ac_28_16_x32 is c_y40_47=237 & c_y0_11=46 & c_yfs12 & c_yfs36 & Ac_28_16_x32 { local o0:4 = hd_mae(c_yfs12, c_yfs36, Ac_28_16_x32); c_yfs12 = o0; }
-:maeb c_yfs12,c_yfs36,Ac_28_16_x32 is c_y40_47=237 & c_y0_11=14 & c_yfs12 & c_yfs36 & Ac_28_16_x32 { local m:4 = *:4 Ac_28_16_x32; c_yfs12 = (c_yfs36 f* m) f+ c_yfs12; }
+:maeb c_yfs12,c_yfs36,Ac_28_16_x32 is c_y40_47=237 & c_y0_11=14 & c_yfs12 & c_yfs36 & Ac_28_16_x32 { local v:4 = *:4 Ac_28_16_x32; c_yfs12 = fused_multiply_add(c_yfs36, v, c_yfs12); }
 :maer b_yfs12,b_yfs4,b_yfs0 is b_y16_31=45870 & b_y8_11=0 & b_yfs12 & b_yfs4 & b_yfs0 { local o0:4 = hd_maer(b_yfs12, b_yfs4, b_yfs0); b_yfs12 = o0; }
 :may c_yf12,c_yf36,Ac_28_16_x32 is c_y40_47=237 & c_y0_11=58 & c_yf12 & c_yf36 & Ac_28_16_x32 { local o0:8 = hd_may(c_yf12, c_yf36, Ac_28_16_x32); c_yf12 = o0; }
 :mayh c_yf12,c_yf36,Ac_28_16_x32 is c_y40_47=237 & c_y0_11=60 & c_yf12 & c_yf36 & Ac_28_16_x32 { local o0:8 = hd_mayh(c_yf12, c_yf36, Ac_28_16_x32); c_yf12 = o0; }
@@ -1191,27 +1155,27 @@ REL_c_ys24_35: reloc is c_ys24_35 [ reloc = inst_start + 2 * c_ys24_35; ] { expo
 :mp Ac_28_16_l36,Ac_12_0_l32 is c_y40_47=252 & Ac_28_16_l36 & c_y36_39 & Ac_12_0_l32 & c_y32_35 { local len_Ac_28_16_l36:8 = c_y36_39; len_Ac_28_16_l36 = len_Ac_28_16_l36 + 1; local len_Ac_12_0_l32:8 = c_y32_35; len_Ac_12_0_l32 = len_Ac_12_0_l32 + 1; hd_mp(Ac_28_16_l36, len_Ac_28_16_l36, Ac_12_0_l32, len_Ac_12_0_l32); }
 :msch Ab_12_0 is b_y16_31=45618 & Ab_12_0 { hd_msch(Ab_12_0, r1l); local cc:1 = hd_msch_cc(Ab_12_0, r1l); ccFrom(cc); }
 :msd c_yf12,c_yf36,Ac_28_16_x32 is c_y40_47=237 & c_y0_11=63 & c_yf12 & c_yf36 & Ac_28_16_x32 { local o0:8 = hd_msd(c_yf12, c_yf36, Ac_28_16_x32); c_yf12 = o0; }
-:msdb c_yf12,c_yf36,Ac_28_16_x32 is c_y40_47=237 & c_y0_11=31 & c_yf12 & c_yf36 & Ac_28_16_x32 { local m:8 = *:8 Ac_28_16_x32; c_yf12 = (c_yf36 f* m) f- c_yf12; }
+:msdb c_yf12,c_yf36,Ac_28_16_x32 is c_y40_47=237 & c_y0_11=31 & c_yf12 & c_yf36 & Ac_28_16_x32 { local v:8 = *:8 Ac_28_16_x32; c_yf12 = fused_multiply_sub(c_yf36, v, c_yf12); }
 :msdr b_yf12,b_yf4,b_yf0 is b_y16_31=45887 & b_y8_11=0 & b_yf12 & b_yf4 & b_yf0 { local o0:8 = hd_msdr(b_yf12, b_yf4, b_yf0); b_yf12 = o0; }
 :mse c_yfs12,c_yfs36,Ac_28_16_x32 is c_y40_47=237 & c_y0_11=47 & c_yfs12 & c_yfs36 & Ac_28_16_x32 { local o0:4 = hd_mse(c_yfs12, c_yfs36, Ac_28_16_x32); c_yfs12 = o0; }
-:mseb c_yfs12,c_yfs36,Ac_28_16_x32 is c_y40_47=237 & c_y0_11=15 & c_yfs12 & c_yfs36 & Ac_28_16_x32 { local m:4 = *:4 Ac_28_16_x32; c_yfs12 = (c_yfs36 f* m) f- c_yfs12; }
+:mseb c_yfs12,c_yfs36,Ac_28_16_x32 is c_y40_47=237 & c_y0_11=15 & c_yfs12 & c_yfs36 & Ac_28_16_x32 { local v:4 = *:4 Ac_28_16_x32; c_yfs12 = fused_multiply_sub(c_yfs36, v, c_yfs12); }
 :mser b_yfs12,b_yfs4,b_yfs0 is b_y16_31=45871 & b_y8_11=0 & b_yfs12 & b_yfs4 & b_yfs0 { local o0:4 = hd_mser(b_yfs12, b_yfs4, b_yfs0); b_yfs12 = o0; }
 :msta b_yr4 is b_y8_31=11683584 & b_y0_3=0 & b_yr4 & b_yrp4 { hd_msta(b_yr4, b_yrp4); }
 :mvcdk Ac_28_16,Ac_12_0 is c_y32_47=58639 & Ac_28_16 & Ac_12_0 { hd_mvcdk(Ac_28_16, Ac_12_0, r0l, r1l); }
-:mvcin Ac_28_16_l32,Ac_12_0 is c_y40_47=232 & Ac_28_16_l32 & c_y32_39 & Ac_12_0 { local len_Ac_28_16_l32:8 = c_y32_39; len_Ac_28_16_l32 = len_Ac_28_16_l32 + 1; hd_mvcin(Ac_28_16_l32, len_Ac_28_16_l32, Ac_12_0); }
+:mvcin Ac_28_16_l32,Ac_12_0 is c_y40_47=232 & Ac_28_16_l32 & c_y32_39 & Ac_12_0 { local to:8 = Ac_28_16_l32; local from:8 = Ac_12_0; local n:8 = c_y32_39; n = n + 1; local i:8 = 0; <next> *:1 (to + i) = *:1 (from - i); i = i + 1; if (i < n) goto <next>; }
 :mvck Ac_28_16_r36,Ac_12_0,c_yr32 is c_y40_47=217 & Ac_28_16_r36 & c_yr36 & Ac_12_0 & c_yr32 { hd_mvck(Ac_28_16_r36, c_yr36, Ac_12_0, c_yr32); local cc:1 = hd_mvck_cc(Ac_28_16_r36, c_yr36, Ac_12_0, c_yr32); ccFrom(cc); }
-:mvcl a_yr4,a_yr0 is a_y8_15=14 & a_yr4 & a_yrp4 & a_yr0 & a_yrp0 { local o0:8 = hd_mvcl(a_yr4, a_yrp4, a_yr0, a_yrp0); local o1:8 = hd_mvcl_1(a_yr4, a_yrp4, a_yr0, a_yrp0); local o2:8 = hd_mvcl_2(a_yr4, a_yrp4, a_yr0, a_yrp0); local o3:8 = hd_mvcl_3(a_yr4, a_yrp4, a_yr0, a_yrp0); local cc:1 = hd_mvcl_cc(a_yr4, a_yrp4, a_yr0, a_yrp0); a_yr4 = o0; a_yrp4 = o1; a_yr0 = o2; a_yrp0 = o3; ccFrom(cc); }
-:mvcle b_yr20,b_yr16,Ab_12_0 is b_y24_31=168 & b_yr20 & b_yrp20 & b_yr16 & b_yrp16 & Ab_12_0 { local o0:8 = hd_mvcle(b_yr20, b_yrp20, b_yr16, b_yrp16, Ab_12_0); local o1:8 = hd_mvcle_1(b_yr20, b_yrp20, b_yr16, b_yrp16, Ab_12_0); local o2:8 = hd_mvcle_2(b_yr20, b_yrp20, b_yr16, b_yrp16, Ab_12_0); local o3:8 = hd_mvcle_3(b_yr20, b_yrp20, b_yr16, b_yrp16, Ab_12_0); local cc:1 = hd_mvcle_cc(b_yr20, b_yrp20, b_yr16, b_yrp16, Ab_12_0); b_yr20 = o0; b_yrp20 = o1; b_yr16 = o2; b_yrp16 = o3; ccFrom(cc); }
+:mvcl a_yr4,a_yr0 is a_y8_15=14 & a_yr4 & a_yrp4 & a_yr0 & a_yrp0 { local to:8 = a_yr4; local n1:8 = a_yrp4 & 0xffffff; local from:8 = a_yr0; local n2:8 = a_yrp0 & 0xffffff; local word:8 = a_yrp0 >> 24; local pad:1 = word:1; CC0 = n1 == n2; CC1 = n1 < n2; CC2 = n1 > n2; CC3 = 0; ccAux(); local used:8 = n1; if (n1 <= n2) goto <known>; used = n2; <known> local ahead:8 = to - from; CC3 = (ahead != 0) & (ahead < used); CC0 = CC0 & !CC3; CC1 = CC1 & !CC3; CC2 = CC2 & !CC3; ccAux(); if (CC3) goto <refused>; <next> if (n1 == 0) goto <done>; local b:1 = pad; if (n2 == 0) goto <store>; b = *:1 from; from = from + 1; n2 = n2 - 1; <store> *:1 to = b; to = to + 1; n1 = n1 - 1; goto <next>; <done> a_yr4 = to; a_yrp4 = (a_yrp4 & ~0xffffff) | n1; a_yr0 = from; a_yrp0 = (a_yrp0 & ~0xffffff) | n2; <refused> }
+:mvcle b_yr20,b_yr16,Ab_12_0 is b_y24_31=168 & b_yr20 & b_yrp20 & b_yr16 & b_yrp16 & Ab_12_0 { local to:8 = b_yr20; local n1:8 = b_yrp20; local from:8 = b_yr16; local n2:8 = b_yrp16; local pad:1 = Ab_12_0:1; CC0 = n1 == n2; CC1 = n1 < n2; CC2 = n1 > n2; CC3 = 0; ccAux(); <next> if (n1 == 0) goto <done>; local b:1 = pad; if (n2 == 0) goto <store>; b = *:1 from; from = from + 1; n2 = n2 - 1; <store> *:1 to = b; to = to + 1; n1 = n1 - 1; goto <next>; <done> b_yr20 = to; b_yrp20 = n1; b_yr16 = from; b_yrp16 = n2; }
 :mvclu c_yr36,c_yr32,Ac_28_8 is c_y40_47=235 & c_y0_7=142 & c_yr36 & c_yrp36 & c_yr32 & c_yrp32 & Ac_28_8 { local o0:8 = hd_mvclu(c_yr36, c_yrp36, c_yr32, c_yrp32, Ac_28_8); local o1:8 = hd_mvclu_1(c_yr36, c_yrp36, c_yr32, c_yrp32, Ac_28_8); local o2:8 = hd_mvclu_2(c_yr36, c_yrp36, c_yr32, c_yrp32, Ac_28_8); local o3:8 = hd_mvclu_3(c_yr36, c_yrp36, c_yr32, c_yrp32, Ac_28_8); local cc:1 = hd_mvclu_cc(c_yr36, c_yrp36, c_yr32, c_yrp32, Ac_28_8); c_yr36 = o0; c_yrp36 = o1; c_yr32 = o2; c_yrp32 = o3; ccFrom(cc); }
 :mvcos Ac_28_16,Ac_12_0,c_yr36 is c_y40_47=200 & c_y32_35=0 & Ac_28_16 & Ac_12_0 & c_yr36 { hd_mvcos(Ac_28_16, Ac_12_0, c_yr36, r0l); }
 :mvcp Ac_28_16_r36,Ac_12_0,c_yr32 is c_y40_47=218 & Ac_28_16_r36 & c_yr36 & Ac_12_0 & c_yr32 { hd_mvcp(Ac_28_16_r36, c_yr36, Ac_12_0, c_yr32); local cc:1 = hd_mvcp_cc(Ac_28_16_r36, c_yr36, Ac_12_0, c_yr32); ccFrom(cc); }
-:mvcrl Ac_28_16,Ac_12_0 is c_y32_47=58634 & Ac_28_16 & Ac_12_0 { hd_mvcrl(Ac_28_16, Ac_12_0, r0l); }
+:mvcrl Ac_28_16,Ac_12_0 is c_y32_47=58634 & Ac_28_16 & Ac_12_0 { local to:8 = Ac_28_16; local from:8 = Ac_12_0; local n:1 = r0l:1; local i:8 = zext(n); <next> *:1 (to + i) = *:1 (from + i); i = i - 1; if (i s>= 0) goto <next>; }
 :mvcs Ac_28_16_r36,Ac_12_0,c_yr32 is c_y40_47=219 & Ac_28_16_r36 & c_yr36 & Ac_12_0 & c_yr32 { hd_mvcs(Ac_28_16_r36, c_yr36, Ac_12_0, c_yr32); local cc:1 = hd_mvcs_cc(Ac_28_16_r36, c_yr36, Ac_12_0, c_yr32); ccFrom(cc); }
 :mvcsk Ac_28_16,Ac_12_0 is c_y32_47=58638 & Ac_28_16 & Ac_12_0 { hd_mvcsk(Ac_28_16, Ac_12_0, r0l, r1l); }
-:mvn Ac_28_16_l32,Ac_12_0 is c_y40_47=209 & Ac_28_16_l32 & c_y32_39 & Ac_12_0 { local len_Ac_28_16_l32:8 = c_y32_39; len_Ac_28_16_l32 = len_Ac_28_16_l32 + 1; hd_mvn(Ac_28_16_l32, len_Ac_28_16_l32, Ac_12_0); }
+:mvn Ac_28_16_l32,Ac_12_0 is c_y40_47=209 & Ac_28_16_l32 & c_y32_39 & Ac_12_0 { local to:8 = Ac_28_16_l32; local from:8 = Ac_12_0; local n:8 = c_y32_39; n = n + 1; local i:8 = 0; <next> *:1 (to + i) = (*:1 (to + i) & 0xf0) | (*:1 (from + i) & 0x0f); i = i + 1; if (i < n) goto <next>; }
 :mvo Ac_28_16_l36,Ac_12_0_l32 is c_y40_47=241 & Ac_28_16_l36 & c_y36_39 & Ac_12_0_l32 & c_y32_35 { local len_Ac_28_16_l36:8 = c_y36_39; len_Ac_28_16_l36 = len_Ac_28_16_l36 + 1; local len_Ac_12_0_l32:8 = c_y32_35; len_Ac_12_0_l32 = len_Ac_12_0_l32 + 1; hd_mvo(Ac_28_16_l36, len_Ac_28_16_l36, Ac_12_0_l32, len_Ac_12_0_l32); }
 :mvpg b_yr4,b_yr0 is b_y8_31=11686912 & b_yr4 & b_yr0 { hd_mvpg(b_yr4, b_yr0, r0l); local cc:1 = hd_mvpg_cc(b_yr4, b_yr0, r0l); ccFrom(cc); }
-:mvz Ac_28_16_l32,Ac_12_0 is c_y40_47=211 & Ac_28_16_l32 & c_y32_39 & Ac_12_0 { local len_Ac_28_16_l32:8 = c_y32_39; len_Ac_28_16_l32 = len_Ac_28_16_l32 + 1; hd_mvz(Ac_28_16_l32, len_Ac_28_16_l32, Ac_12_0); }
+:mvz Ac_28_16_l32,Ac_12_0 is c_y40_47=211 & Ac_28_16_l32 & c_y32_39 & Ac_12_0 { local to:8 = Ac_28_16_l32; local from:8 = Ac_12_0; local n:8 = c_y32_39; n = n + 1; local i:8 = 0; <next> *:1 (to + i) = (*:1 (to + i) & 0x0f) | (*:1 (from + i) & 0xf0); i = i + 1; if (i < n) goto <next>; }
 :mxdb c_yf36,Ac_28_16_x32 is c_y40_47=237 & c_y0_15=7 & c_yf36 & c_yfq36 & Ac_28_16_x32 { local m:8 = *:8 Ac_28_16_x32; local x:16 = float2float(c_yf36); local y:16 = float2float(m); local res:16 = x f* y; c_yf36 = res(8); c_yfq36 = res:8; }
 :mxdr a_yf4,a_yf0 is a_y8_15=39 & a_yf4 & a_yfq4 & a_yf0 { local o0:8 = hd_mxdr(a_yf4, a_yfq4, a_yf0); local o1:8 = hd_mxdr_1(a_yf4, a_yfq4, a_yf0); a_yf4 = o0; a_yfq4 = o1; }
 :mxtr b_yf4,b_yf0,b_yf12 is b_y16_31=46040 & b_y8_11=0 & b_yf4 & b_yfq4 & b_yf0 & b_yfq0 & b_yf12 & b_yfq12 { local o0:8 = hd_mxtr(b_yf0, b_yfq0, b_yf12, b_yfq12, fpc); local o1:8 = hd_mxtr_1(b_yf0, b_yfq0, b_yf12, b_yfq12, fpc); b_yf4 = o0; b_yfq4 = o1; }
@@ -1225,7 +1189,7 @@ REL_c_ys24_35: reloc is c_ys24_35 [ reloc = inst_start + 2 * c_ys24_35; ] { expo
 :niai b_y4_7,b_y0_3 is b_y8_31=11729408 & b_y4_7 & b_y0_3 { local imm_b_y4_7:8 = b_y4_7; local imm_b_y0_3:8 = b_y0_3; hd_niai(imm_b_y4_7, imm_b_y0_3); }
 :nnpa is b_y0_31=3107651584 { local o0:8 = hd_nnpa(r0, r1); local cc:1 = hd_nnpa_cc(r0, r1); r0 = o0; ccFrom(cc); }
 :ntstg c_yr36,Ac_28_8_x32 is c_y40_47=227 & c_y0_7=37 & c_yr36 & Ac_28_8_x32 { hd_ntstg(c_yr36, Ac_28_8_x32); }
-:pack Ac_28_16_l36,Ac_12_0_l32 is c_y40_47=242 & Ac_28_16_l36 & c_y36_39 & Ac_12_0_l32 & c_y32_35 { local len_Ac_28_16_l36:8 = c_y36_39; len_Ac_28_16_l36 = len_Ac_28_16_l36 + 1; local len_Ac_12_0_l32:8 = c_y32_35; len_Ac_12_0_l32 = len_Ac_12_0_l32 + 1; hd_pack(Ac_28_16_l36, len_Ac_28_16_l36, Ac_12_0_l32, len_Ac_12_0_l32); }
+:pack Ac_28_16_l36,Ac_12_0_l32 is c_y40_47=242 & Ac_28_16_l36 & c_y36_39 & Ac_12_0_l32 & c_y32_35 { local n:8 = c_y36_39; local m:8 = c_y32_35; local to:8 = Ac_28_16_l36 + n; local from:8 = Ac_12_0_l32 + m; local b:1 = *:1 from; *:1 to = (b << 4) | (b >> 4); local r:1; <next> if (n == 0) goto <done>; r = 0; if (m == 0) goto <store>; m = m - 1; from = from - 1; b = *:1 from; r = b & 0xf; if (m == 0) goto <store>; m = m - 1; from = from - 1; b = *:1 from; r = r | (b << 4); <store> n = n - 1; to = to - 1; *:1 to = r; goto <next>; <done> }
 :palb is b_y0_31=2991063040 { hd_palb(); }
 :pc Ab_12_0 is b_y16_31=45592 & Ab_12_0 { hd_pc(Ab_12_0); }
 :pcc is b_y0_31=3106668544 { hd_pcc(r0l, r1); local cc:1 = hd_pcc_cc(r0l, r1); ccFrom(cc); }
@@ -1387,7 +1351,7 @@ REL_c_ys24_35: reloc is c_ys24_35 [ reloc = inst_start + 2 * c_ys24_35; ] { expo
 :tpei b_yr4,b_yr0 is b_y8_31=12165376 & b_yr4 & b_yr0 { local o0:8 = hd_tpei(b_yr0); local cc:1 = hd_tpei_cc(b_yr0); b_yr4 = o0; ccFrom(cc); }
 :tpi Ab_12_0 is b_y16_31=45622 & Ab_12_0 { hd_tpi(Ab_12_0); local cc:1 = hd_tpi_cc(Ab_12_0); ccFrom(cc); }
 :tprot Ac_28_16,Ac_12_0 is c_y32_47=58625 & Ac_28_16 & Ac_12_0 { hd_tprot(Ac_28_16, Ac_12_0); local cc:1 = hd_tprot_cc(Ac_28_16, Ac_12_0); ccFrom(cc); }
-:tr Ac_28_16_l32,Ac_12_0 is c_y40_47=220 & Ac_28_16_l32 & c_y32_39 & Ac_12_0 { local len_Ac_28_16_l32:8 = c_y32_39; len_Ac_28_16_l32 = len_Ac_28_16_l32 + 1; hd_tr(Ac_28_16_l32, len_Ac_28_16_l32, Ac_12_0); }
+:tr Ac_28_16_l32,Ac_12_0 is c_y40_47=220 & Ac_28_16_l32 & c_y32_39 & Ac_12_0 { local to:8 = Ac_28_16_l32; local from:8 = Ac_12_0; local n:8 = c_y32_39; n = n + 1; local i:8 = 0; <next> local b:1 = *:1 (to + i); local v:1 = *:1 (from + zext(b)); *:1 (to + i) = v; i = i + 1; if (i < n) goto <next>; }
 :trace b_yrl20,b_yrl16,Ab_12_0 is b_y24_31=153 & b_yrl20 & b_yrl16 & Ab_12_0 { hd_trace(b_yrl20, b_yrl16, Ab_12_0); }
 :tracg c_yr36,c_yr32,Ac_28_8 is c_y40_47=235 & c_y0_7=15 & c_yr36 & c_yr32 & Ac_28_8 { hd_tracg(c_yr36, c_yr32, Ac_28_8); }
 :trap2 is a_y0_15=511 { hd_trap2(); }
@@ -1397,7 +1361,7 @@ REL_c_ys24_35: reloc is c_ys24_35 [ reloc = inst_start + 2 * c_ys24_35; ] { expo
 :troo b_yr4,b_yr0 is b_y8_31=12161792 & b_yr4 & b_yrp4 & b_yr0 { local o0:8 = hd_troo(b_yr4, b_yrp4, b_yr0, r0l, r1); local o1:8 = hd_troo_1(b_yr4, b_yrp4, b_yr0, r0l, r1); local o2:8 = hd_troo_2(b_yr4, b_yrp4, b_yr0, r0l, r1); local cc:1 = hd_troo_cc(b_yr4, b_yrp4, b_yr0, r0l, r1); b_yr4 = o0; b_yrp4 = o1; b_yr0 = o2; ccFrom(cc); }
 :trot b_yr4,b_yr0,b_y12_15 is b_y16_31=47506 & b_y8_11=0 & b_yr4 & b_yrp4 & b_yr0 & b_y12_15 { local imm_b_y12_15:8 = b_y12_15; local o0:8 = hd_trot(b_yr4, b_yrp4, b_yr0, imm_b_y12_15, r0l, r1); local o1:8 = hd_trot_1(b_yr4, b_yrp4, b_yr0, imm_b_y12_15, r0l, r1); local o2:8 = hd_trot_2(b_yr4, b_yrp4, b_yr0, imm_b_y12_15, r0l, r1); local cc:1 = hd_trot_cc(b_yr4, b_yrp4, b_yr0, imm_b_y12_15, r0l, r1); b_yr4 = o0; b_yrp4 = o1; b_yr0 = o2; ccFrom(cc); }
 :trot b_yr4,b_yr0 is b_y8_31=12161536 & b_yr4 & b_yrp4 & b_yr0 { local o0:8 = hd_trot(b_yr4, b_yrp4, b_yr0, r0l, r1); local o1:8 = hd_trot_1(b_yr4, b_yrp4, b_yr0, r0l, r1); local o2:8 = hd_trot_2(b_yr4, b_yrp4, b_yr0, r0l, r1); local cc:1 = hd_trot_cc(b_yr4, b_yrp4, b_yr0, r0l, r1); b_yr4 = o0; b_yrp4 = o1; b_yr0 = o2; ccFrom(cc); }
-:trt Ac_28_16_l32,Ac_12_0 is c_y40_47=221 & Ac_28_16_l32 & c_y32_39 & Ac_12_0 { local len_Ac_28_16_l32:8 = c_y32_39; len_Ac_28_16_l32 = len_Ac_28_16_l32 + 1; local o0:4 = hd_trt(Ac_28_16_l32, len_Ac_28_16_l32, Ac_12_0); local o1:8 = hd_trt_1(Ac_28_16_l32, len_Ac_28_16_l32, Ac_12_0); local cc:1 = hd_trt_cc(Ac_28_16_l32, len_Ac_28_16_l32, Ac_12_0); r0l = o0; r1 = o1; ccFrom(cc); }
+:trt Ac_28_16_l32,Ac_12_0 is c_y40_47=221 & Ac_28_16_l32 & c_y32_39 & Ac_12_0 { local to:8 = Ac_28_16_l32; local from:8 = Ac_12_0; local n:8 = c_y32_39; n = n + 1; local i:8 = 0; <next> local b:1 = *:1 (to + i); local v:1 = *:1 (from + zext(b)); if (v != 0) goto <hit>; i = i + 1; if (i < n) goto <next>; goto <done>; <hit> r1 = to + i; r2 = (r2 & ~0xff) | zext(v); <done> CC0 = i == n; CC1 = (i + 1) < n; CC2 = (i + 1) == n; CC3 = 0; ccAux(); }
 :trte b_yr4,b_yr0,b_y12_15 is b_y16_31=47551 & b_y8_11=0 & b_yr0 & b_yr4 & b_yrp4 & b_y12_15 { local imm_b_y12_15:8 = b_y12_15; local o0:8 = hd_trte(b_yr4, b_yrp4, imm_b_y12_15, r1); local o1:8 = hd_trte_1(b_yr4, b_yrp4, imm_b_y12_15, r1); local o2:8 = hd_trte_2(b_yr4, b_yrp4, imm_b_y12_15, r1); local cc:1 = hd_trte_cc(b_yr4, b_yrp4, imm_b_y12_15, r1); b_yr0 = o0; b_yr4 = o1; b_yrp4 = o2; ccFrom(cc); }
 :trte b_yr4,b_yr0 is b_y8_31=12173056 & b_yr0 & b_yr4 & b_yrp4 { local o0:8 = hd_trte(b_yr4, b_yrp4, r1); local o1:8 = hd_trte_1(b_yr4, b_yrp4, r1); local o2:8 = hd_trte_2(b_yr4, b_yrp4, r1); local cc:1 = hd_trte_cc(b_yr4, b_yrp4, r1); b_yr0 = o0; b_yr4 = o1; b_yrp4 = o2; ccFrom(cc); }
 :trto b_yr4,b_yr0,b_y12_15 is b_y16_31=47505 & b_y8_11=0 & b_yr4 & b_yrp4 & b_yr0 & b_y12_15 { local imm_b_y12_15:8 = b_y12_15; local o0:8 = hd_trto(b_yr4, b_yrp4, b_yr0, imm_b_y12_15, r0l, r1); local o1:8 = hd_trto_1(b_yr4, b_yrp4, b_yr0, imm_b_y12_15, r0l, r1); local o2:8 = hd_trto_2(b_yr4, b_yrp4, b_yr0, imm_b_y12_15, r0l, r1); local cc:1 = hd_trto_cc(b_yr4, b_yrp4, b_yr0, imm_b_y12_15, r0l, r1); b_yr4 = o0; b_yrp4 = o1; b_yr0 = o2; ccFrom(cc); }
@@ -1409,7 +1373,7 @@ REL_c_ys24_35: reloc is c_ys24_35 [ reloc = inst_start + 2 * c_ys24_35; ] { expo
 :trtt b_yr4,b_yr0 is b_y8_31=12161024 & b_yr4 & b_yrp4 & b_yr0 { local o0:8 = hd_trtt(b_yr4, b_yrp4, b_yr0, r0l, r1); local o1:8 = hd_trtt_1(b_yr4, b_yrp4, b_yr0, r0l, r1); local o2:8 = hd_trtt_2(b_yr4, b_yrp4, b_yr0, r0l, r1); local cc:1 = hd_trtt_cc(b_yr4, b_yrp4, b_yr0, r0l, r1); b_yr4 = o0; b_yrp4 = o1; b_yr0 = o2; ccFrom(cc); }
 :ts Ab_12_0 is b_y16_31=37632 & Ab_12_0 { local v:1 = *:1 Ab_12_0; *:1 Ab_12_0 = 0xff; CC0 = (v & 0x80) == 0; CC1 = (v & 0x80) != 0; CC2 = 0; CC3 = 0; ccAux(); }
 :tsch Ab_12_0 is b_y16_31=45621 & Ab_12_0 { hd_tsch(Ab_12_0, r1l); local cc:1 = hd_tsch_cc(Ab_12_0, r1l); ccFrom(cc); }
-:unpk Ac_28_16_l36,Ac_12_0_l32 is c_y40_47=243 & Ac_28_16_l36 & c_y36_39 & Ac_12_0_l32 & c_y32_35 { local len_Ac_28_16_l36:8 = c_y36_39; len_Ac_28_16_l36 = len_Ac_28_16_l36 + 1; local len_Ac_12_0_l32:8 = c_y32_35; len_Ac_12_0_l32 = len_Ac_12_0_l32 + 1; hd_unpk(Ac_28_16_l36, len_Ac_28_16_l36, Ac_12_0_l32, len_Ac_12_0_l32); }
+:unpk Ac_28_16_l36,Ac_12_0_l32 is c_y40_47=243 & Ac_28_16_l36 & c_y36_39 & Ac_12_0_l32 & c_y32_35 { local n:8 = c_y36_39; local m:8 = c_y32_35; local to:8 = Ac_28_16_l36 + n; local from:8 = Ac_12_0_l32 + m; local b:1 = *:1 from; *:1 to = (b << 4) | (b >> 4); local r:1; <next> if (n == 0) goto <done>; b = 0; if (m == 0) goto <low>; m = m - 1; from = from - 1; b = *:1 from; <low> n = n - 1; to = to - 1; *:1 to = b | 0xf0; if (n == 0) goto <done>; n = n - 1; to = to - 1; *:1 to = (b >> 4) | 0xf0; goto <next>; <done> }
 :unpka Ac_28_16_l32,Ac_12_0 is c_y40_47=234 & Ac_28_16_l32 & c_y32_39 & Ac_12_0 { local len_Ac_28_16_l32:8 = c_y32_39; len_Ac_28_16_l32 = len_Ac_28_16_l32 + 1; hd_unpka(Ac_28_16_l32, len_Ac_28_16_l32, Ac_12_0); local cc:1 = hd_unpka_cc(Ac_28_16_l32, len_Ac_28_16_l32, Ac_12_0); ccFrom(cc); }
 :unpku Ac_28_16_l32,Ac_12_0 is c_y40_47=226 & Ac_28_16_l32 & c_y32_39 & Ac_12_0 { local len_Ac_28_16_l32:8 = c_y32_39; len_Ac_28_16_l32 = len_Ac_28_16_l32 + 1; hd_unpku(Ac_28_16_l32, len_Ac_28_16_l32, Ac_12_0); local cc:1 = hd_unpku_cc(Ac_28_16_l32, len_Ac_28_16_l32, Ac_12_0); ccFrom(cc); }
 :upt is a_y0_15=258 { local o0:8 = hd_upt(r0, r1, r2, r3, r4, r5); local o1:8 = hd_upt_1(r0, r1, r2, r3, r4, r5); local o2:8 = hd_upt_2(r0, r1, r2, r3, r4, r5); local o3:8 = hd_upt_3(r0, r1, r2, r3, r4, r5); local o4:8 = hd_upt_4(r0, r1, r2, r3, r4, r5); local cc:1 = hd_upt_cc(r0, r1, r2, r3, r4, r5); r0 = o0; r1 = o1; r2 = o2; r3 = o3; r5 = o4; ccFrom(cc); }

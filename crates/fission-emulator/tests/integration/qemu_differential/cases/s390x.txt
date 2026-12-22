@@ -1,0 +1,1429 @@
+# IBM z/Architecture, the general instructions and binary floating point.
+# `<name> [single] [word] [divisor] [in-range]: <instruction>; ...`, one case per line
+# (options: ../state.rs).
+# Inputs %r2-%r5 and %f0, %f2, %f4, memory at %r6 (the integer inputs are also at %r12),
+# scratch %r0 (zero), %r1, %r7-%r11, %r14, %r15 and %f6. Every case starts with a
+# condition code from the low bits of %r5, which it keeps or replaces.
+
+# Integer, register and register
+ar: ar %r2, %r3
+agr: agr %r2, %r3
+agfr: agfr %r2, %r3
+alr: alr %r2, %r3
+algr: algr %r2, %r3
+algfr: algfr %r2, %r3
+alcr: alcr %r2, %r3
+alcgr: alcgr %r2, %r3
+sr: sr %r2, %r3
+sgr: sgr %r2, %r3
+sgfr: sgfr %r2, %r3
+slr: slr %r2, %r3
+slgr: slgr %r2, %r3
+slgfr: slgfr %r2, %r3
+slbr: slbr %r2, %r3
+slbgr: slbgr %r2, %r3
+nr: nr %r2, %r3
+ngr: ngr %r2, %r3
+or: or %r2, %r3
+ogr: ogr %r2, %r3
+xr: xr %r2, %r3
+xgr: xgr %r2, %r3
+cr: cr %r2, %r3
+cgr: cgr %r2, %r3
+cgfr: cgfr %r2, %r3
+clr: clr %r2, %r3
+clgr: clgr %r2, %r3
+clgfr: clgfr %r2, %r3
+lr: lr %r2, %r3
+lgr: lgr %r2, %r3
+lgfr: lgfr %r2, %r3
+llgfr: llgfr %r2, %r3
+lghr: lghr %r2, %r3
+lgbr: lgbr %r2, %r3
+lhr: lhr %r2, %r3
+lbr: lbr %r2, %r3
+llghr: llghr %r2, %r3
+llgcr: llgcr %r2, %r3
+llhr: llhr %r2, %r3
+llcr: llcr %r2, %r3
+ltr: ltr %r2, %r3
+ltgr: ltgr %r2, %r3
+ltgfr: ltgfr %r2, %r3
+lcr: lcr %r2, %r3
+lcgr: lcgr %r2, %r3
+lcgfr: lcgfr %r2, %r3
+lpr: lpr %r2, %r3
+lpgr: lpgr %r2, %r3
+lpgfr: lpgfr %r2, %r3
+lnr: lnr %r2, %r3
+lngr: lngr %r2, %r3
+lngfr: lngfr %r2, %r3
+msr: msr %r2, %r3
+msgr: msgr %r2, %r3
+msgfr: msgfr %r2, %r3
+llgtr: llgtr %r2, %r3
+lrvr: lrvr %r2, %r3
+lrvgr: lrvgr %r2, %r3
+chhr: chhr %r2, %r3
+chlr: chlr %r2, %r3
+clhhr: clhhr %r2, %r3
+clhlr: clhlr %r2, %r3
+popcnt: popcnt %r2, %r3
+popcnt.8: popcnt %r2, %r3, 8
+flogr: flogr %r4, %r2; lgr %r3, %r5
+
+# Integer, three registers
+ark: ark %r2, %r3, %r4
+agrk: agrk %r2, %r3, %r4
+alrk: alrk %r2, %r3, %r4
+algrk: algrk %r2, %r3, %r4
+srk: srk %r2, %r3, %r4
+sgrk: sgrk %r2, %r3, %r4
+slrk: slrk %r2, %r3, %r4
+slgrk: slgrk %r2, %r3, %r4
+nrk: nrk %r2, %r3, %r4
+ngrk: ngrk %r2, %r3, %r4
+ork: ork %r2, %r3, %r4
+ogrk: ogrk %r2, %r3, %r4
+xrk: xrk %r2, %r3, %r4
+xgrk: xgrk %r2, %r3, %r4
+ncrk: ncrk %r2, %r3, %r4
+ncgrk: ncgrk %r2, %r3, %r4
+ocrk: ocrk %r2, %r3, %r4
+ocgrk: ocgrk %r2, %r3, %r4
+nnrk: nnrk %r2, %r3, %r4
+nngrk: nngrk %r2, %r3, %r4
+nork: nork %r2, %r3, %r4
+nogrk: nogrk %r2, %r3, %r4
+nxrk: nxrk %r2, %r3, %r4
+nxgrk: nxgrk %r2, %r3, %r4
+msrkc: msrkc %r2, %r3, %r4
+msgrkc: msgrkc %r2, %r3, %r4
+ahhhr: ahhhr %r2, %r3, %r4
+ahhlr: ahhlr %r2, %r3, %r4
+shhhr: shhhr %r2, %r3, %r4
+shhlr: shhlr %r2, %r3, %r4
+alhhhr: alhhhr %r2, %r3, %r4
+alhhlr: alhhlr %r2, %r3, %r4
+slhhhr: slhhhr %r2, %r3, %r4
+slhhlr: slhhlr %r2, %r3, %r4
+mlgr: mlgr %r2, %r4
+mlr: mlr %r2, %r4
+mr: mr %r2, %r4
+mgrk: mgrk %r2, %r3, %r4
+
+# Integer, register and storage
+a: a %r2, 8(%r6)
+ay: ay %r2, 8(%r6)
+ag: ag %r2, 8(%r6)
+agf: agf %r2, 8(%r6)
+ah: ah %r2, 8(%r6)
+ahy: ahy %r2, 8(%r6)
+agh: agh %r2, 8(%r6)
+al: al %r2, 8(%r6)
+aly: aly %r2, 8(%r6)
+alg: alg %r2, 8(%r6)
+algf: algf %r2, 8(%r6)
+alc: alc %r2, 8(%r6)
+alcg: alcg %r2, 8(%r6)
+s: s %r2, 8(%r6)
+sy: sy %r2, 8(%r6)
+sg: sg %r2, 8(%r6)
+sgf: sgf %r2, 8(%r6)
+sh: sh %r2, 8(%r6)
+shy: shy %r2, 8(%r6)
+sgh: sgh %r2, 8(%r6)
+sl: sl %r2, 8(%r6)
+sly: sly %r2, 8(%r6)
+slg: slg %r2, 8(%r6)
+slgf: slgf %r2, 8(%r6)
+slb: slb %r2, 8(%r6)
+slbg: slbg %r2, 8(%r6)
+n: n %r2, 8(%r6)
+ny: ny %r2, 8(%r6)
+ng: ng %r2, 8(%r6)
+o: o %r2, 8(%r6)
+oy: oy %r2, 8(%r6)
+og: og %r2, 8(%r6)
+x: x %r2, 8(%r6)
+xy: xy %r2, 8(%r6)
+xg: xg %r2, 8(%r6)
+c: c %r2, 8(%r6)
+cy: cy %r2, 8(%r6)
+cg: cg %r2, 8(%r6)
+cgf: cgf %r2, 8(%r6)
+ch: ch %r2, 8(%r6)
+chy: chy %r2, 8(%r6)
+cgh: cgh %r2, 8(%r6)
+cl: cl %r2, 8(%r6)
+cly: cly %r2, 8(%r6)
+clg: clg %r2, 8(%r6)
+clgf: clgf %r2, 8(%r6)
+l: l %r2, 8(%r6)
+ly: ly %r2, 8(%r6)
+lg: lg %r2, 8(%r6)
+lgf: lgf %r2, 8(%r6)
+llgf: llgf %r2, 8(%r6)
+lgh: lgh %r2, 8(%r6)
+lh: lh %r2, 8(%r6)
+lhy: lhy %r2, 8(%r6)
+llgh: llgh %r2, 8(%r6)
+llh: llh %r2, 8(%r6)
+lgb: lgb %r2, 9(%r6)
+lb: lb %r2, 9(%r6)
+llgc: llgc %r2, 9(%r6)
+llc: llc %r2, 9(%r6)
+lt: lt %r2, 8(%r6)
+ltg: ltg %r2, 8(%r6)
+ltgf: ltgf %r2, 8(%r6)
+ms: ms %r2, 8(%r6)
+msy: msy %r2, 8(%r6)
+msg: msg %r2, 8(%r6)
+msgf: msgf %r2, 8(%r6)
+mh: mh %r2, 8(%r6)
+mhy: mhy %r2, 8(%r6)
+mgh: mgh %r2, 8(%r6)
+msc: msc %r2, 8(%r6)
+msgc: msgc %r2, 8(%r6)
+llgt: llgt %r2, 8(%r6)
+ic: ic %r2, 9(%r6)
+icy: icy %r2, 9(%r6)
+lrv: lrv %r2, 8(%r6)
+lrvg: lrvg %r2, 8(%r6)
+lrvh: lrvh %r2, 8(%r6)
+lbh: lbh %r2, 9(%r6)
+lhh: lhh %r2, 8(%r6)
+lfh: lfh %r2, 8(%r6)
+llch: llch %r2, 9(%r6)
+llhh: llhh %r2, 8(%r6)
+chf: chf %r2, 8(%r6)
+clhf: clhf %r2, 8(%r6)
+llzrgf: llzrgf %r2, 8(%r6)
+lzrf: lzrf %r2, 8(%r6)
+lzrg: lzrg %r2, 8(%r6)
+lat: oi 16(%r6), 1; lat %r2, 16(%r6)
+lgat: oi 16(%r6), 1; lgat %r2, 16(%r6)
+llgfat: oi 16(%r6), 1; llgfat %r2, 16(%r6)
+llgtat: oi 17(%r6), 1; llgtat %r2, 16(%r6)
+lfhat: oi 16(%r6), 1; lfhat %r2, 16(%r6)
+mlg: mlg %r2, 8(%r6)
+ml: ml %r2, 8(%r6)
+m: m %r2, 8(%r6)
+mfy: mfy %r2, 8(%r6)
+mg: mg %r2, 8(%r6)
+st: st %r2, 8(%r6)
+sty: sty %r2, 8(%r6)
+stg: stg %r2, 8(%r6)
+sth: sth %r2, 8(%r6)
+sthy: sthy %r2, 8(%r6)
+stc: stc %r2, 8(%r6)
+stcy: stcy %r2, 8(%r6)
+strv: strv %r2, 8(%r6)
+strvg: strvg %r2, 8(%r6)
+strvh: strvh %r2, 8(%r6)
+stch: stch %r2, 8(%r6)
+sthh: sthh %r2, 8(%r6)
+stfh: stfh %r2, 8(%r6)
+index.negative: lghi %r1, 24; ly %r2, -8(%r1,%r6)
+base.index: lghi %r1, 24; l %r2, 4(%r1,%r6)
+la: la %r2, 100(%r3,%r4)
+lay: lay %r2, -100(%r3,%r4)
+la.zero: la %r2, 100(%r3)
+
+# Integer, immediate
+ahi: ahi %r2, -5
+ahi.2: ahi %r2, 32767
+aghi: aghi %r2, -5
+aghi.2: aghi %r2, -32768
+afi: afi %r2, -5
+afi.2: afi %r2, 2147483647
+agfi: agfi %r2, -5
+agfi.2: agfi %r2, -2147483648
+alfi: alfi %r2, 5
+alfi.2: alfi %r2, 4294967295
+algfi: algfi %r2, 5
+algfi.2: algfi %r2, 4294967295
+slfi: slfi %r2, 5
+slfi.2: slfi %r2, 4294967295
+slgfi: slgfi %r2, 5
+slgfi.2: slgfi %r2, 4294967295
+chi: chi %r2, -1
+chi.2: chi %r2, 31
+cghi: cghi %r2, -1
+cghi.2: cghi %r2, 31
+cfi: cfi %r2, -1
+cfi.2: cfi %r2, 65535
+cgfi: cgfi %r2, -1
+cgfi.2: cgfi %r2, 65535
+clfi: clfi %r2, 1
+clfi.2: clfi %r2, 4294967295
+clgfi: clgfi %r2, 1
+clgfi.2: clgfi %r2, 4294967295
+lhi: lhi %r2, -1
+lghi: lghi %r2, -1
+lgfi: lgfi %r2, -5
+mhi: mhi %r2, -3
+mghi: mghi %r2, -3
+msfi: msfi %r2, -3
+msgfi: msgfi %r2, -70000
+aih: aih %r2, -5
+aih.2: aih %r2, 2147483647
+alsih: alsih %r2, -5
+alsih.2: alsih %r2, 2147483647
+alsihn: alsihn %r2, -5
+cih: cih %r2, -1
+cih.2: cih %r2, 1
+clih: clih %r2, 1
+clih.2: clih %r2, 4294967295
+ahik: ahik %r2, %r3, -7
+aghik: aghik %r2, %r3, -7
+alhsik: alhsik %r2, %r3, -7
+alghsik: alghsik %r2, %r3, -7
+iihh: iihh %r2, 33025
+nihh: nihh %r2, 33025
+oihh: oihh %r2, 33025
+llihh: llihh %r2, 33025
+tmhh: tmhh %r2, 33025
+tmhh.one: tmhh %r2, 1
+iihl: iihl %r2, 33025
+nihl: nihl %r2, 33025
+oihl: oihl %r2, 33025
+llihl: llihl %r2, 33025
+tmhl: tmhl %r2, 33025
+tmhl.one: tmhl %r2, 1
+iilh: iilh %r2, 33025
+nilh: nilh %r2, 33025
+oilh: oilh %r2, 33025
+llilh: llilh %r2, 33025
+tmlh: tmlh %r2, 33025
+tmlh.one: tmlh %r2, 1
+iill: iill %r2, 33025
+nill: nill %r2, 33025
+oill: oill %r2, 33025
+llill: llill %r2, 33025
+tmll: tmll %r2, 33025
+tmll.one: tmll %r2, 1
+iihf: iihf %r2, 2147549185
+nihf: nihf %r2, 2147549185
+oihf: oihf %r2, 2147549185
+xihf: xihf %r2, 2147549185
+iilf: iilf %r2, 2147549185
+nilf: nilf %r2, 2147549185
+oilf: oilf %r2, 2147549185
+xilf: xilf %r2, 2147549185
+llihf: llihf %r2, 2147549185
+llilf: llilf %r2, 2147549185
+
+# Storage and immediate
+mvi: mvi 8(%r6), 129
+mviy: mviy 8(%r6), 129
+ni: ni 8(%r6), 143
+niy: niy 8(%r6), 143
+oi: oi 8(%r6), 129
+oiy: oiy 8(%r6), 129
+xi: xi 8(%r6), 255
+xiy: xiy 8(%r6), 255
+cli: cli 8(%r6), 127
+cliy: cliy 8(%r6), 127
+tm: tm 8(%r6), 129
+tmy: tmy 8(%r6), 129
+mvhhi: mvhhi 8(%r6), -2
+mvhi: mvhi 8(%r6), -2
+mvghi: mvghi 8(%r6), -2
+chhsi: chhsi 8(%r6), -1
+chsi: chsi 8(%r6), -1
+cghsi: cghsi 8(%r6), -1
+clhhsi: clhhsi 8(%r6), 65535
+clfhsi: clfhsi 8(%r6), 65535
+clghsi: clghsi 8(%r6), 65535
+asi: asi 8(%r6), -5
+agsi: agsi 8(%r6), -5
+alsi: alsi 8(%r6), -5
+algsi: algsi 8(%r6), -5
+asi.2: asi 8(%r6), 5
+agsi.2: agsi 8(%r6), 127
+alsi.2: alsi 8(%r6), 5
+algsi.2: algsi 8(%r6), 5
+ts: ts 8(%r6)
+
+# Storage and storage
+mvc.1: mvc 32(1,%r6), 0(%r6)
+clc.1: clc 32(1,%r6), 0(%r6)
+nc.1: nc 32(1,%r6), 0(%r6)
+oc.1: oc 32(1,%r6), 0(%r6)
+xc.1: xc 32(1,%r6), 0(%r6)
+mvc.2: mvc 32(2,%r6), 0(%r6)
+clc.2: clc 32(2,%r6), 0(%r6)
+nc.2: nc 32(2,%r6), 0(%r6)
+oc.2: oc 32(2,%r6), 0(%r6)
+xc.2: xc 32(2,%r6), 0(%r6)
+mvc.3: mvc 32(3,%r6), 0(%r6)
+clc.3: clc 32(3,%r6), 0(%r6)
+nc.3: nc 32(3,%r6), 0(%r6)
+oc.3: oc 32(3,%r6), 0(%r6)
+xc.3: xc 32(3,%r6), 0(%r6)
+mvc.4: mvc 32(4,%r6), 0(%r6)
+clc.4: clc 32(4,%r6), 0(%r6)
+nc.4: nc 32(4,%r6), 0(%r6)
+oc.4: oc 32(4,%r6), 0(%r6)
+xc.4: xc 32(4,%r6), 0(%r6)
+mvc.5: mvc 32(5,%r6), 0(%r6)
+clc.5: clc 32(5,%r6), 0(%r6)
+nc.5: nc 32(5,%r6), 0(%r6)
+oc.5: oc 32(5,%r6), 0(%r6)
+xc.5: xc 32(5,%r6), 0(%r6)
+mvc.8: mvc 32(8,%r6), 0(%r6)
+clc.8: clc 32(8,%r6), 0(%r6)
+nc.8: nc 32(8,%r6), 0(%r6)
+oc.8: oc 32(8,%r6), 0(%r6)
+xc.8: xc 32(8,%r6), 0(%r6)
+mvc.16: mvc 32(16,%r6), 0(%r6)
+clc.16: clc 32(16,%r6), 0(%r6)
+nc.16: nc 32(16,%r6), 0(%r6)
+oc.16: oc 32(16,%r6), 0(%r6)
+xc.16: xc 32(16,%r6), 0(%r6)
+mvc.24: mvc 32(24,%r6), 0(%r6)
+clc.24: clc 32(24,%r6), 0(%r6)
+nc.24: nc 32(24,%r6), 0(%r6)
+oc.24: oc 32(24,%r6), 0(%r6)
+xc.24: xc 32(24,%r6), 0(%r6)
+mvc.32: mvc 32(32,%r6), 0(%r6)
+clc.32: clc 32(32,%r6), 0(%r6)
+nc.32: nc 32(32,%r6), 0(%r6)
+oc.32: oc 32(32,%r6), 0(%r6)
+xc.32: xc 32(32,%r6), 0(%r6)
+mvc.overlap: mvc 1(24,%r6), 0(%r6)
+mvc.overlap8: mvc 1(8,%r6), 0(%r6)
+mvc.overlap4: mvc 1(4,%r6), 0(%r6)
+mvc.back: mvc 0(24,%r6), 1(%r6)
+xc.self: xc 8(40,%r6), 8(%r6)
+clc.equal: clc 8(40,%r6), 8(%r6)
+clc.near: xc 0(16,%r6), 0(%r6); mvc 16(16,%r6), 0(%r6); mvc 27(1,%r6), 40(%r6); clc 0(16,%r6), 16(%r6)
+ex.mvc: larl %r1, 2f; nilf %r3, 15; ex %r3, 0(%r1); j 3f; 2: mvc 32(1,%r6), 0(%r6); 3:
+exrl.mvc: nilf %r3, 15; exrl %r3, 2f; j 3f; 2: mvc 32(1,%r6), 0(%r6); 3:
+exrl.clc: nilf %r3, 15; exrl %r3, 2f; j 3f; 2: clc 32(1,%r6), 0(%r6); 3:
+exrl.xc: nilf %r3, 15; exrl %r3, 2f; j 3f; 2: xc 32(1,%r6), 0(%r6); 3:
+srst: mvi 33(%r6), 0; la %r2, 34(%r6); lgr %r3, %r6; 2: srst %r2, %r3; jo 2b; sgr %r2, %r6; sgr %r3, %r6; lghi %r7, 0
+srst.short: la %r2, 5(%r6); lgr %r3, %r6; 2: srst %r2, %r3; jo 2b; sgr %r2, %r6; sgr %r3, %r6
+clst: mvc 32(16,%r6), 0(%r6); mvi 15(%r6), 0; mvc 40(1,%r6), 60(%r6); mvi 47(%r6), 0; lgr %r2, %r6; la %r3, 32(%r6); 2: clst %r2, %r3; jo 2b; lghi %r2, 0; lghi %r3, 0; je 3f; lgr %r2, %r6; la %r3, 32(%r6); clst %r2, %r3; sgr %r2, %r6; sgr %r3, %r6; 3:
+mvst: mvi 20(%r6), 0; lgr %r3, %r6; la %r2, 32(%r6); 2: mvst %r2, %r3; jo 2b; sgr %r2, %r6; lghi %r3, 0
+
+# Division
+dsgr divisor: lgr %r5, %r3; lgr %r3, %r2; dsgr %r2, %r5
+dsgfr divisor: lgr %r5, %r3; lgr %r3, %r2; dsgfr %r2, %r5
+dsg divisor: lgr %r5, %r3; lgr %r3, %r2; stg %r5, 8(%r6); dsg %r2, 8(%r6)
+dsgf divisor: lgr %r5, %r3; lgr %r3, %r2; st %r5, 8(%r6); dsgf %r2, 8(%r6)
+dlgr divisor: lgr %r5, %r3; lgr %r3, %r2; lghi %r2, 0; dlgr %r2, %r5
+dlg divisor: lgr %r5, %r3; lgr %r3, %r2; lghi %r2, 0; stg %r5, 8(%r6); dlg %r2, 8(%r6)
+dlgr.wide: lgr %r5, %r3; oihh %r5, 32768; lgr %r3, %r2; lgr %r2, %r4; nihh %r2, 32767; dlgr %r2, %r5
+dlr divisor: lgr %r5, %r3; lgr %r3, %r2; lghi %r2, 0; dlr %r2, %r5
+dl divisor: lgr %r5, %r3; lgr %r3, %r2; lghi %r2, 0; st %r5, 8(%r6); dl %r2, 8(%r6)
+dlr.wide: lgr %r5, %r3; oilh %r5, 32768; lgr %r3, %r2; lgr %r2, %r4; nilh %r2, 32767; dlr %r2, %r5
+dr divisor: lgr %r5, %r3; lgr %r3, %r2; srag %r2, %r2, 32; lgfr %r3, %r3; srag %r2, %r3, 32; dr %r2, %r5
+d divisor: lgr %r5, %r3; lgr %r3, %r2; lgfr %r3, %r3; srag %r2, %r3, 32; st %r5, 8(%r6); d %r2, 8(%r6)
+
+# Shifts and rotates
+sll: sll %r2, 0(%r3)
+sll.i: sll %r2, 7
+sll.31: sll %r2, 31
+sll.40: sll %r2, 40
+srl: srl %r2, 0(%r3)
+srl.i: srl %r2, 7
+srl.31: srl %r2, 31
+srl.40: srl %r2, 40
+sla: sla %r2, 0(%r3)
+sla.i: sla %r2, 7
+sla.31: sla %r2, 31
+sla.40: sla %r2, 40
+sra: sra %r2, 0(%r3)
+sra.i: sra %r2, 7
+sra.31: sra %r2, 31
+sra.40: sra %r2, 40
+sllg: sllg %r2, %r3, 0(%r4)
+sllg.i: sllg %r2, %r3, 7
+sllg.33: sllg %r2, %r3, 33
+sllg.neg: sllg %r2, %r3, -3
+srlg: srlg %r2, %r3, 0(%r4)
+srlg.i: srlg %r2, %r3, 7
+srlg.33: srlg %r2, %r3, 33
+srlg.neg: srlg %r2, %r3, -3
+slag: slag %r2, %r3, 0(%r4)
+slag.i: slag %r2, %r3, 7
+slag.33: slag %r2, %r3, 33
+slag.neg: slag %r2, %r3, -3
+srag: srag %r2, %r3, 0(%r4)
+srag.i: srag %r2, %r3, 7
+srag.33: srag %r2, %r3, 33
+srag.neg: srag %r2, %r3, -3
+rllg: rllg %r2, %r3, 0(%r4)
+rllg.i: rllg %r2, %r3, 7
+rllg.33: rllg %r2, %r3, 33
+rllg.neg: rllg %r2, %r3, -3
+sllk: sllk %r2, %r3, 0(%r4)
+sllk.i: sllk %r2, %r3, 7
+sllk.33: sllk %r2, %r3, 33
+sllk.neg: sllk %r2, %r3, -3
+srlk: srlk %r2, %r3, 0(%r4)
+srlk.i: srlk %r2, %r3, 7
+srlk.33: srlk %r2, %r3, 33
+srlk.neg: srlk %r2, %r3, -3
+slak: slak %r2, %r3, 0(%r4)
+slak.i: slak %r2, %r3, 7
+slak.33: slak %r2, %r3, 33
+slak.neg: slak %r2, %r3, -3
+srak: srak %r2, %r3, 0(%r4)
+srak.i: srak %r2, %r3, 7
+srak.33: srak %r2, %r3, 33
+srak.neg: srak %r2, %r3, -3
+rll: rll %r2, %r3, 0(%r4)
+rll.i: rll %r2, %r3, 7
+rll.33: rll %r2, %r3, 33
+rll.neg: rll %r2, %r3, -3
+sldl: sldl %r2, 0(%r4)
+sldl.i: sldl %r2, 7
+sldl.40: sldl %r2, 40
+srdl: srdl %r2, 0(%r4)
+srdl.i: srdl %r2, 7
+srdl.40: srdl %r2, 40
+srda: srda %r2, 0(%r4)
+srda.i: srda %r2, 7
+srda.40: srda %r2, 40
+slda: slda %r2, 0(%r4)
+slda.i: slda %r2, 7
+slda.40: slda %r2, 40
+risbg.0: risbg %r2, %r3, 8, 23, 5
+risbg.z0: risbg %r2, %r3, 8, 151, 5
+risbg.1: risbg %r2, %r3, 40, 55, 0
+risbg.z1: risbg %r2, %r3, 40, 183, 0
+risbg.2: risbg %r2, %r3, 60, 3, 33
+risbg.z2: risbg %r2, %r3, 60, 131, 33
+risbg.3: risbg %r2, %r3, 0, 31, 32
+risbg.z3: risbg %r2, %r3, 0, 159, 32
+risbgn.0: risbgn %r2, %r3, 8, 23, 5
+risbgn.z0: risbgn %r2, %r3, 8, 151, 5
+risbgn.1: risbgn %r2, %r3, 40, 55, 0
+risbgn.z1: risbgn %r2, %r3, 40, 183, 0
+risbgn.2: risbgn %r2, %r3, 60, 3, 33
+risbgn.z2: risbgn %r2, %r3, 60, 131, 33
+risbgn.3: risbgn %r2, %r3, 0, 31, 32
+risbgn.z3: risbgn %r2, %r3, 0, 159, 32
+risbhg.0: risbhg %r2, %r3, 8, 23, 5
+risbhg.z0: risbhg %r2, %r3, 8, 151, 5
+risbhg.1: risbhg %r2, %r3, 8, 23, 0
+risbhg.z1: risbhg %r2, %r3, 8, 151, 0
+risbhg.2: risbhg %r2, %r3, 28, 3, 33
+risbhg.z2: risbhg %r2, %r3, 28, 131, 33
+risbhg.3: risbhg %r2, %r3, 0, 31, 32
+risbhg.z3: risbhg %r2, %r3, 0, 159, 32
+risblg.0: risblg %r2, %r3, 8, 23, 5
+risblg.z0: risblg %r2, %r3, 8, 151, 5
+risblg.1: risblg %r2, %r3, 8, 23, 0
+risblg.z1: risblg %r2, %r3, 8, 151, 0
+risblg.2: risblg %r2, %r3, 28, 3, 33
+risblg.z2: risblg %r2, %r3, 28, 131, 33
+risblg.3: risblg %r2, %r3, 0, 31, 32
+risblg.z3: risblg %r2, %r3, 0, 159, 32
+rnsbg.0: rnsbg %r2, %r3, 8, 23, 5
+rnsbg.t0: rnsbg %r2, %r3, 136, 23, 5
+rnsbg.1: rnsbg %r2, %r3, 40, 55, 0
+rnsbg.t1: rnsbg %r2, %r3, 168, 55, 0
+rnsbg.2: rnsbg %r2, %r3, 60, 3, 33
+rnsbg.t2: rnsbg %r2, %r3, 188, 3, 33
+rnsbg.3: rnsbg %r2, %r3, 0, 31, 32
+rnsbg.t3: rnsbg %r2, %r3, 128, 31, 32
+rosbg.0: rosbg %r2, %r3, 8, 23, 5
+rosbg.t0: rosbg %r2, %r3, 136, 23, 5
+rosbg.1: rosbg %r2, %r3, 40, 55, 0
+rosbg.t1: rosbg %r2, %r3, 168, 55, 0
+rosbg.2: rosbg %r2, %r3, 60, 3, 33
+rosbg.t2: rosbg %r2, %r3, 188, 3, 33
+rosbg.3: rosbg %r2, %r3, 0, 31, 32
+rosbg.t3: rosbg %r2, %r3, 128, 31, 32
+rxsbg.0: rxsbg %r2, %r3, 8, 23, 5
+rxsbg.t0: rxsbg %r2, %r3, 136, 23, 5
+rxsbg.1: rxsbg %r2, %r3, 40, 55, 0
+rxsbg.t1: rxsbg %r2, %r3, 168, 55, 0
+rxsbg.2: rxsbg %r2, %r3, 60, 3, 33
+rxsbg.t2: rxsbg %r2, %r3, 188, 3, 33
+rxsbg.3: rxsbg %r2, %r3, 0, 31, 32
+rxsbg.t3: rxsbg %r2, %r3, 128, 31, 32
+
+# Insert, store and compare characters under mask
+icm.0: icm %r2, 0, 8(%r6)
+icm.1: icm %r2, 1, 8(%r6)
+icm.2: icm %r2, 2, 8(%r6)
+icm.3: icm %r2, 3, 8(%r6)
+icm.4: icm %r2, 4, 8(%r6)
+icm.5: icm %r2, 5, 8(%r6)
+icm.6: icm %r2, 6, 8(%r6)
+icm.7: icm %r2, 7, 8(%r6)
+icm.8: icm %r2, 8, 8(%r6)
+icm.9: icm %r2, 9, 8(%r6)
+icm.10: icm %r2, 10, 8(%r6)
+icm.11: icm %r2, 11, 8(%r6)
+icm.12: icm %r2, 12, 8(%r6)
+icm.13: icm %r2, 13, 8(%r6)
+icm.14: icm %r2, 14, 8(%r6)
+icm.15: icm %r2, 15, 8(%r6)
+icmy.0: icmy %r2, 0, 8(%r6)
+icmy.1: icmy %r2, 1, 8(%r6)
+icmy.2: icmy %r2, 2, 8(%r6)
+icmy.3: icmy %r2, 3, 8(%r6)
+icmy.4: icmy %r2, 4, 8(%r6)
+icmy.5: icmy %r2, 5, 8(%r6)
+icmy.6: icmy %r2, 6, 8(%r6)
+icmy.7: icmy %r2, 7, 8(%r6)
+icmy.8: icmy %r2, 8, 8(%r6)
+icmy.9: icmy %r2, 9, 8(%r6)
+icmy.10: icmy %r2, 10, 8(%r6)
+icmy.11: icmy %r2, 11, 8(%r6)
+icmy.12: icmy %r2, 12, 8(%r6)
+icmy.13: icmy %r2, 13, 8(%r6)
+icmy.14: icmy %r2, 14, 8(%r6)
+icmy.15: icmy %r2, 15, 8(%r6)
+icmh.0: icmh %r2, 0, 8(%r6)
+icmh.1: icmh %r2, 1, 8(%r6)
+icmh.2: icmh %r2, 2, 8(%r6)
+icmh.3: icmh %r2, 3, 8(%r6)
+icmh.4: icmh %r2, 4, 8(%r6)
+icmh.5: icmh %r2, 5, 8(%r6)
+icmh.6: icmh %r2, 6, 8(%r6)
+icmh.7: icmh %r2, 7, 8(%r6)
+icmh.8: icmh %r2, 8, 8(%r6)
+icmh.9: icmh %r2, 9, 8(%r6)
+icmh.10: icmh %r2, 10, 8(%r6)
+icmh.11: icmh %r2, 11, 8(%r6)
+icmh.12: icmh %r2, 12, 8(%r6)
+icmh.13: icmh %r2, 13, 8(%r6)
+icmh.14: icmh %r2, 14, 8(%r6)
+icmh.15: icmh %r2, 15, 8(%r6)
+stcm.0: stcm %r2, 0, 8(%r6)
+stcm.1: stcm %r2, 1, 8(%r6)
+stcm.2: stcm %r2, 2, 8(%r6)
+stcm.3: stcm %r2, 3, 8(%r6)
+stcm.4: stcm %r2, 4, 8(%r6)
+stcm.5: stcm %r2, 5, 8(%r6)
+stcm.6: stcm %r2, 6, 8(%r6)
+stcm.7: stcm %r2, 7, 8(%r6)
+stcm.8: stcm %r2, 8, 8(%r6)
+stcm.9: stcm %r2, 9, 8(%r6)
+stcm.10: stcm %r2, 10, 8(%r6)
+stcm.11: stcm %r2, 11, 8(%r6)
+stcm.12: stcm %r2, 12, 8(%r6)
+stcm.13: stcm %r2, 13, 8(%r6)
+stcm.14: stcm %r2, 14, 8(%r6)
+stcm.15: stcm %r2, 15, 8(%r6)
+stcmy.0: stcmy %r2, 0, 8(%r6)
+stcmy.1: stcmy %r2, 1, 8(%r6)
+stcmy.2: stcmy %r2, 2, 8(%r6)
+stcmy.3: stcmy %r2, 3, 8(%r6)
+stcmy.4: stcmy %r2, 4, 8(%r6)
+stcmy.5: stcmy %r2, 5, 8(%r6)
+stcmy.6: stcmy %r2, 6, 8(%r6)
+stcmy.7: stcmy %r2, 7, 8(%r6)
+stcmy.8: stcmy %r2, 8, 8(%r6)
+stcmy.9: stcmy %r2, 9, 8(%r6)
+stcmy.10: stcmy %r2, 10, 8(%r6)
+stcmy.11: stcmy %r2, 11, 8(%r6)
+stcmy.12: stcmy %r2, 12, 8(%r6)
+stcmy.13: stcmy %r2, 13, 8(%r6)
+stcmy.14: stcmy %r2, 14, 8(%r6)
+stcmy.15: stcmy %r2, 15, 8(%r6)
+stcmh.0: stcmh %r2, 0, 8(%r6)
+stcmh.1: stcmh %r2, 1, 8(%r6)
+stcmh.2: stcmh %r2, 2, 8(%r6)
+stcmh.3: stcmh %r2, 3, 8(%r6)
+stcmh.4: stcmh %r2, 4, 8(%r6)
+stcmh.5: stcmh %r2, 5, 8(%r6)
+stcmh.6: stcmh %r2, 6, 8(%r6)
+stcmh.7: stcmh %r2, 7, 8(%r6)
+stcmh.8: stcmh %r2, 8, 8(%r6)
+stcmh.9: stcmh %r2, 9, 8(%r6)
+stcmh.10: stcmh %r2, 10, 8(%r6)
+stcmh.11: stcmh %r2, 11, 8(%r6)
+stcmh.12: stcmh %r2, 12, 8(%r6)
+stcmh.13: stcmh %r2, 13, 8(%r6)
+stcmh.14: stcmh %r2, 14, 8(%r6)
+stcmh.15: stcmh %r2, 15, 8(%r6)
+clm.0: clm %r2, 0, 8(%r6)
+clm.1: clm %r2, 1, 8(%r6)
+clm.2: clm %r2, 2, 8(%r6)
+clm.3: clm %r2, 3, 8(%r6)
+clm.4: clm %r2, 4, 8(%r6)
+clm.5: clm %r2, 5, 8(%r6)
+clm.6: clm %r2, 6, 8(%r6)
+clm.7: clm %r2, 7, 8(%r6)
+clm.8: clm %r2, 8, 8(%r6)
+clm.9: clm %r2, 9, 8(%r6)
+clm.10: clm %r2, 10, 8(%r6)
+clm.11: clm %r2, 11, 8(%r6)
+clm.12: clm %r2, 12, 8(%r6)
+clm.13: clm %r2, 13, 8(%r6)
+clm.14: clm %r2, 14, 8(%r6)
+clm.15: clm %r2, 15, 8(%r6)
+clmy.0: clmy %r2, 0, 8(%r6)
+clmy.1: clmy %r2, 1, 8(%r6)
+clmy.2: clmy %r2, 2, 8(%r6)
+clmy.3: clmy %r2, 3, 8(%r6)
+clmy.4: clmy %r2, 4, 8(%r6)
+clmy.5: clmy %r2, 5, 8(%r6)
+clmy.6: clmy %r2, 6, 8(%r6)
+clmy.7: clmy %r2, 7, 8(%r6)
+clmy.8: clmy %r2, 8, 8(%r6)
+clmy.9: clmy %r2, 9, 8(%r6)
+clmy.10: clmy %r2, 10, 8(%r6)
+clmy.11: clmy %r2, 11, 8(%r6)
+clmy.12: clmy %r2, 12, 8(%r6)
+clmy.13: clmy %r2, 13, 8(%r6)
+clmy.14: clmy %r2, 14, 8(%r6)
+clmy.15: clmy %r2, 15, 8(%r6)
+clmh.0: clmh %r2, 0, 8(%r6)
+clmh.1: clmh %r2, 1, 8(%r6)
+clmh.2: clmh %r2, 2, 8(%r6)
+clmh.3: clmh %r2, 3, 8(%r6)
+clmh.4: clmh %r2, 4, 8(%r6)
+clmh.5: clmh %r2, 5, 8(%r6)
+clmh.6: clmh %r2, 6, 8(%r6)
+clmh.7: clmh %r2, 7, 8(%r6)
+clmh.8: clmh %r2, 8, 8(%r6)
+clmh.9: clmh %r2, 9, 8(%r6)
+clmh.10: clmh %r2, 10, 8(%r6)
+clmh.11: clmh %r2, 11, 8(%r6)
+clmh.12: clmh %r2, 12, 8(%r6)
+clmh.13: clmh %r2, 13, 8(%r6)
+clmh.14: clmh %r2, 14, 8(%r6)
+clmh.15: clmh %r2, 15, 8(%r6)
+
+# Conditional load, store and select
+locgro: locgro %r2, %r3
+locro: locro %r2, %r3
+locfhro: locfhro %r2, %r3
+locgo: locgo %r2, 8(%r6)
+loco: loco %r2, 8(%r6)
+locfho: locfho %r2, 8(%r6)
+stocgo: stocgo %r2, 8(%r6)
+stoco: stoco %r2, 8(%r6)
+stocfho: stocfho %r2, 8(%r6)
+locghio: locghio %r2, -7
+lochio: lochio %r2, -7
+lochhio: lochhio %r2, -7
+selgro: selgro %r2, %r3, %r4
+selro: selro %r2, %r3, %r4
+selfhro: selfhro %r2, %r3, %r4
+locgrh: locgrh %r2, %r3
+locrh: locrh %r2, %r3
+locfhrh: locfhrh %r2, %r3
+locgh: locgh %r2, 8(%r6)
+loch: loch %r2, 8(%r6)
+locfhh: locfhh %r2, 8(%r6)
+stocgh: stocgh %r2, 8(%r6)
+stoch: stoch %r2, 8(%r6)
+stocfhh: stocfhh %r2, 8(%r6)
+locghih: locghih %r2, -7
+lochih: lochih %r2, -7
+lochhih: lochhih %r2, -7
+selgrh: selgrh %r2, %r3, %r4
+selrh: selrh %r2, %r3, %r4
+selfhrh: selfhrh %r2, %r3, %r4
+locgrnle: locgrnle %r2, %r3
+locrnle: locrnle %r2, %r3
+locfhrnle: locfhrnle %r2, %r3
+locgnle: locgnle %r2, 8(%r6)
+locnle: locnle %r2, 8(%r6)
+locfhnle: locfhnle %r2, 8(%r6)
+stocgnle: stocgnle %r2, 8(%r6)
+stocnle: stocnle %r2, 8(%r6)
+stocfhnle: stocfhnle %r2, 8(%r6)
+locghinle: locghinle %r2, -7
+lochinle: lochinle %r2, -7
+lochhinle: lochhinle %r2, -7
+selgrnle: selgrnle %r2, %r3, %r4
+selrnle: selrnle %r2, %r3, %r4
+selfhrnle: selfhrnle %r2, %r3, %r4
+locgrl: locgrl %r2, %r3
+locrl: locrl %r2, %r3
+locfhrl: locfhrl %r2, %r3
+locgl: locgl %r2, 8(%r6)
+locl: locl %r2, 8(%r6)
+locfhl: locfhl %r2, 8(%r6)
+stocgl: stocgl %r2, 8(%r6)
+stocl: stocl %r2, 8(%r6)
+stocfhl: stocfhl %r2, 8(%r6)
+locghil: locghil %r2, -7
+lochil: lochil %r2, -7
+lochhil: lochhil %r2, -7
+selgrl: selgrl %r2, %r3, %r4
+selrl: selrl %r2, %r3, %r4
+selfhrl: selfhrl %r2, %r3, %r4
+locgrnhe: locgrnhe %r2, %r3
+locrnhe: locrnhe %r2, %r3
+locfhrnhe: locfhrnhe %r2, %r3
+locgnhe: locgnhe %r2, 8(%r6)
+locnhe: locnhe %r2, 8(%r6)
+locfhnhe: locfhnhe %r2, 8(%r6)
+stocgnhe: stocgnhe %r2, 8(%r6)
+stocnhe: stocnhe %r2, 8(%r6)
+stocfhnhe: stocfhnhe %r2, 8(%r6)
+locghinhe: locghinhe %r2, -7
+lochinhe: lochinhe %r2, -7
+lochhinhe: lochhinhe %r2, -7
+selgrnhe: selgrnhe %r2, %r3, %r4
+selrnhe: selrnhe %r2, %r3, %r4
+selfhrnhe: selfhrnhe %r2, %r3, %r4
+locgrlh: locgrlh %r2, %r3
+locrlh: locrlh %r2, %r3
+locfhrlh: locfhrlh %r2, %r3
+locglh: locglh %r2, 8(%r6)
+loclh: loclh %r2, 8(%r6)
+locfhlh: locfhlh %r2, 8(%r6)
+stocglh: stocglh %r2, 8(%r6)
+stoclh: stoclh %r2, 8(%r6)
+stocfhlh: stocfhlh %r2, 8(%r6)
+locghilh: locghilh %r2, -7
+lochilh: lochilh %r2, -7
+lochhilh: lochhilh %r2, -7
+selgrlh: selgrlh %r2, %r3, %r4
+selrlh: selrlh %r2, %r3, %r4
+selfhrlh: selfhrlh %r2, %r3, %r4
+locgrne: locgrne %r2, %r3
+locrne: locrne %r2, %r3
+locfhrne: locfhrne %r2, %r3
+locgne: locgne %r2, 8(%r6)
+locne: locne %r2, 8(%r6)
+locfhne: locfhne %r2, 8(%r6)
+stocgne: stocgne %r2, 8(%r6)
+stocne: stocne %r2, 8(%r6)
+stocfhne: stocfhne %r2, 8(%r6)
+locghine: locghine %r2, -7
+lochine: lochine %r2, -7
+lochhine: lochhine %r2, -7
+selgrne: selgrne %r2, %r3, %r4
+selrne: selrne %r2, %r3, %r4
+selfhrne: selfhrne %r2, %r3, %r4
+locgre: locgre %r2, %r3
+locre: locre %r2, %r3
+locfhre: locfhre %r2, %r3
+locge: locge %r2, 8(%r6)
+loce: loce %r2, 8(%r6)
+locfhe: locfhe %r2, 8(%r6)
+stocge: stocge %r2, 8(%r6)
+stoce: stoce %r2, 8(%r6)
+stocfhe: stocfhe %r2, 8(%r6)
+locghie: locghie %r2, -7
+lochie: lochie %r2, -7
+lochhie: lochhie %r2, -7
+selgre: selgre %r2, %r3, %r4
+selre: selre %r2, %r3, %r4
+selfhre: selfhre %r2, %r3, %r4
+locgrnlh: locgrnlh %r2, %r3
+locrnlh: locrnlh %r2, %r3
+locfhrnlh: locfhrnlh %r2, %r3
+locgnlh: locgnlh %r2, 8(%r6)
+locnlh: locnlh %r2, 8(%r6)
+locfhnlh: locfhnlh %r2, 8(%r6)
+stocgnlh: stocgnlh %r2, 8(%r6)
+stocnlh: stocnlh %r2, 8(%r6)
+stocfhnlh: stocfhnlh %r2, 8(%r6)
+locghinlh: locghinlh %r2, -7
+lochinlh: lochinlh %r2, -7
+lochhinlh: lochhinlh %r2, -7
+selgrnlh: selgrnlh %r2, %r3, %r4
+selrnlh: selrnlh %r2, %r3, %r4
+selfhrnlh: selfhrnlh %r2, %r3, %r4
+locgrhe: locgrhe %r2, %r3
+locrhe: locrhe %r2, %r3
+locfhrhe: locfhrhe %r2, %r3
+locghe: locghe %r2, 8(%r6)
+loche: loche %r2, 8(%r6)
+locfhhe: locfhhe %r2, 8(%r6)
+stocghe: stocghe %r2, 8(%r6)
+stoche: stoche %r2, 8(%r6)
+stocfhhe: stocfhhe %r2, 8(%r6)
+locghihe: locghihe %r2, -7
+lochihe: lochihe %r2, -7
+lochhihe: lochhihe %r2, -7
+selgrhe: selgrhe %r2, %r3, %r4
+selrhe: selrhe %r2, %r3, %r4
+selfhrhe: selfhrhe %r2, %r3, %r4
+locgrnl: locgrnl %r2, %r3
+locrnl: locrnl %r2, %r3
+locfhrnl: locfhrnl %r2, %r3
+locgnl: locgnl %r2, 8(%r6)
+locnl: locnl %r2, 8(%r6)
+locfhnl: locfhnl %r2, 8(%r6)
+stocgnl: stocgnl %r2, 8(%r6)
+stocnl: stocnl %r2, 8(%r6)
+stocfhnl: stocfhnl %r2, 8(%r6)
+locghinl: locghinl %r2, -7
+lochinl: lochinl %r2, -7
+lochhinl: lochhinl %r2, -7
+selgrnl: selgrnl %r2, %r3, %r4
+selrnl: selrnl %r2, %r3, %r4
+selfhrnl: selfhrnl %r2, %r3, %r4
+locgrle: locgrle %r2, %r3
+locrle: locrle %r2, %r3
+locfhrle: locfhrle %r2, %r3
+locgle: locgle %r2, 8(%r6)
+locle: locle %r2, 8(%r6)
+locfhle: locfhle %r2, 8(%r6)
+stocgle: stocgle %r2, 8(%r6)
+stocle: stocle %r2, 8(%r6)
+stocfhle: stocfhle %r2, 8(%r6)
+locghile: locghile %r2, -7
+lochile: lochile %r2, -7
+lochhile: lochhile %r2, -7
+selgrle: selgrle %r2, %r3, %r4
+selrle: selrle %r2, %r3, %r4
+selfhrle: selfhrle %r2, %r3, %r4
+locgrnh: locgrnh %r2, %r3
+locrnh: locrnh %r2, %r3
+locfhrnh: locfhrnh %r2, %r3
+locgnh: locgnh %r2, 8(%r6)
+locnh: locnh %r2, 8(%r6)
+locfhnh: locfhnh %r2, 8(%r6)
+stocgnh: stocgnh %r2, 8(%r6)
+stocnh: stocnh %r2, 8(%r6)
+stocfhnh: stocfhnh %r2, 8(%r6)
+locghinh: locghinh %r2, -7
+lochinh: lochinh %r2, -7
+lochhinh: lochhinh %r2, -7
+selgrnh: selgrnh %r2, %r3, %r4
+selrnh: selrnh %r2, %r3, %r4
+selfhrnh: selfhrnh %r2, %r3, %r4
+locgrno: locgrno %r2, %r3
+locrno: locrno %r2, %r3
+locfhrno: locfhrno %r2, %r3
+locgno: locgno %r2, 8(%r6)
+locno: locno %r2, 8(%r6)
+locfhno: locfhno %r2, 8(%r6)
+stocgno: stocgno %r2, 8(%r6)
+stocno: stocno %r2, 8(%r6)
+stocfhno: stocfhno %r2, 8(%r6)
+locghino: locghino %r2, -7
+lochino: lochino %r2, -7
+lochhino: lochhino %r2, -7
+selgrno: selgrno %r2, %r3, %r4
+selrno: selrno %r2, %r3, %r4
+selfhrno: selfhrno %r2, %r3, %r4
+
+# Branches
+jo: jo 2f; lghi %r2, 1; 2:
+jgo: jgo 2f; lghi %r2, 1; 2:
+bor: larl %r1, 2f; bor %r1; lghi %r2, 1; 2:
+bo: larl %r1, 2f; bo 0(%r1); lghi %r2, 1; 2:
+bio: larl %r1, 2f; stg %r1, 8(%r6); bio 8(%r6); lghi %r2, 1; 2: mvghi 8(%r6), 0
+jh: jh 2f; lghi %r2, 1; 2:
+jgh: jgh 2f; lghi %r2, 1; 2:
+bhr: larl %r1, 2f; bhr %r1; lghi %r2, 1; 2:
+bh: larl %r1, 2f; bh 0(%r1); lghi %r2, 1; 2:
+bih: larl %r1, 2f; stg %r1, 8(%r6); bih 8(%r6); lghi %r2, 1; 2: mvghi 8(%r6), 0
+jnle: jnle 2f; lghi %r2, 1; 2:
+jgnle: jgnle 2f; lghi %r2, 1; 2:
+bnler: larl %r1, 2f; bnler %r1; lghi %r2, 1; 2:
+bnle: larl %r1, 2f; bnle 0(%r1); lghi %r2, 1; 2:
+binle: larl %r1, 2f; stg %r1, 8(%r6); binle 8(%r6); lghi %r2, 1; 2: mvghi 8(%r6), 0
+jl: jl 2f; lghi %r2, 1; 2:
+jgl: jgl 2f; lghi %r2, 1; 2:
+blr: larl %r1, 2f; blr %r1; lghi %r2, 1; 2:
+bl: larl %r1, 2f; bl 0(%r1); lghi %r2, 1; 2:
+bil: larl %r1, 2f; stg %r1, 8(%r6); bil 8(%r6); lghi %r2, 1; 2: mvghi 8(%r6), 0
+jnhe: jnhe 2f; lghi %r2, 1; 2:
+jgnhe: jgnhe 2f; lghi %r2, 1; 2:
+bnher: larl %r1, 2f; bnher %r1; lghi %r2, 1; 2:
+bnhe: larl %r1, 2f; bnhe 0(%r1); lghi %r2, 1; 2:
+binhe: larl %r1, 2f; stg %r1, 8(%r6); binhe 8(%r6); lghi %r2, 1; 2: mvghi 8(%r6), 0
+jlh: jlh 2f; lghi %r2, 1; 2:
+jglh: jglh 2f; lghi %r2, 1; 2:
+blhr: larl %r1, 2f; blhr %r1; lghi %r2, 1; 2:
+blh: larl %r1, 2f; blh 0(%r1); lghi %r2, 1; 2:
+bilh: larl %r1, 2f; stg %r1, 8(%r6); bilh 8(%r6); lghi %r2, 1; 2: mvghi 8(%r6), 0
+jne: jne 2f; lghi %r2, 1; 2:
+jgne: jgne 2f; lghi %r2, 1; 2:
+bner: larl %r1, 2f; bner %r1; lghi %r2, 1; 2:
+bne: larl %r1, 2f; bne 0(%r1); lghi %r2, 1; 2:
+bine: larl %r1, 2f; stg %r1, 8(%r6); bine 8(%r6); lghi %r2, 1; 2: mvghi 8(%r6), 0
+je: je 2f; lghi %r2, 1; 2:
+jge: jge 2f; lghi %r2, 1; 2:
+ber: larl %r1, 2f; ber %r1; lghi %r2, 1; 2:
+be: larl %r1, 2f; be 0(%r1); lghi %r2, 1; 2:
+bie: larl %r1, 2f; stg %r1, 8(%r6); bie 8(%r6); lghi %r2, 1; 2: mvghi 8(%r6), 0
+jnlh: jnlh 2f; lghi %r2, 1; 2:
+jgnlh: jgnlh 2f; lghi %r2, 1; 2:
+bnlhr: larl %r1, 2f; bnlhr %r1; lghi %r2, 1; 2:
+bnlh: larl %r1, 2f; bnlh 0(%r1); lghi %r2, 1; 2:
+binlh: larl %r1, 2f; stg %r1, 8(%r6); binlh 8(%r6); lghi %r2, 1; 2: mvghi 8(%r6), 0
+jhe: jhe 2f; lghi %r2, 1; 2:
+jghe: jghe 2f; lghi %r2, 1; 2:
+bher: larl %r1, 2f; bher %r1; lghi %r2, 1; 2:
+bhe: larl %r1, 2f; bhe 0(%r1); lghi %r2, 1; 2:
+bihe: larl %r1, 2f; stg %r1, 8(%r6); bihe 8(%r6); lghi %r2, 1; 2: mvghi 8(%r6), 0
+jnl: jnl 2f; lghi %r2, 1; 2:
+jgnl: jgnl 2f; lghi %r2, 1; 2:
+bnlr: larl %r1, 2f; bnlr %r1; lghi %r2, 1; 2:
+bnl: larl %r1, 2f; bnl 0(%r1); lghi %r2, 1; 2:
+binl: larl %r1, 2f; stg %r1, 8(%r6); binl 8(%r6); lghi %r2, 1; 2: mvghi 8(%r6), 0
+jle: jle 2f; lghi %r2, 1; 2:
+jgle: jgle 2f; lghi %r2, 1; 2:
+bler: larl %r1, 2f; bler %r1; lghi %r2, 1; 2:
+ble: larl %r1, 2f; ble 0(%r1); lghi %r2, 1; 2:
+bile: larl %r1, 2f; stg %r1, 8(%r6); bile 8(%r6); lghi %r2, 1; 2: mvghi 8(%r6), 0
+jnh: jnh 2f; lghi %r2, 1; 2:
+jgnh: jgnh 2f; lghi %r2, 1; 2:
+bnhr: larl %r1, 2f; bnhr %r1; lghi %r2, 1; 2:
+bnh: larl %r1, 2f; bnh 0(%r1); lghi %r2, 1; 2:
+binh: larl %r1, 2f; stg %r1, 8(%r6); binh 8(%r6); lghi %r2, 1; 2: mvghi 8(%r6), 0
+jno: jno 2f; lghi %r2, 1; 2:
+jgno: jgno 2f; lghi %r2, 1; 2:
+bnor: larl %r1, 2f; bnor %r1; lghi %r2, 1; 2:
+bno: larl %r1, 2f; bno 0(%r1); lghi %r2, 1; 2:
+bino: larl %r1, 2f; stg %r1, 8(%r6); bino 8(%r6); lghi %r2, 1; 2: mvghi 8(%r6), 0
+crjh: crjh %r2, %r3, 2f; lghi %r2, 1; 2:
+crbh: larl %r1, 2f; crbh %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+crjl: crjl %r2, %r3, 2f; lghi %r2, 1; 2:
+crbl: larl %r1, 2f; crbl %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+crjlh: crjlh %r2, %r3, 2f; lghi %r2, 1; 2:
+crblh: larl %r1, 2f; crblh %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+crje: crje %r2, %r3, 2f; lghi %r2, 1; 2:
+crbe: larl %r1, 2f; crbe %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+crjhe: crjhe %r2, %r3, 2f; lghi %r2, 1; 2:
+crbhe: larl %r1, 2f; crbhe %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+crjle: crjle %r2, %r3, 2f; lghi %r2, 1; 2:
+crble: larl %r1, 2f; crble %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+cgrjh: cgrjh %r2, %r3, 2f; lghi %r2, 1; 2:
+cgrbh: larl %r1, 2f; cgrbh %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+cgrjl: cgrjl %r2, %r3, 2f; lghi %r2, 1; 2:
+cgrbl: larl %r1, 2f; cgrbl %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+cgrjlh: cgrjlh %r2, %r3, 2f; lghi %r2, 1; 2:
+cgrblh: larl %r1, 2f; cgrblh %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+cgrje: cgrje %r2, %r3, 2f; lghi %r2, 1; 2:
+cgrbe: larl %r1, 2f; cgrbe %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+cgrjhe: cgrjhe %r2, %r3, 2f; lghi %r2, 1; 2:
+cgrbhe: larl %r1, 2f; cgrbhe %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+cgrjle: cgrjle %r2, %r3, 2f; lghi %r2, 1; 2:
+cgrble: larl %r1, 2f; cgrble %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+clrjh: clrjh %r2, %r3, 2f; lghi %r2, 1; 2:
+clrbh: larl %r1, 2f; clrbh %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+clrjl: clrjl %r2, %r3, 2f; lghi %r2, 1; 2:
+clrbl: larl %r1, 2f; clrbl %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+clrjlh: clrjlh %r2, %r3, 2f; lghi %r2, 1; 2:
+clrblh: larl %r1, 2f; clrblh %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+clrje: clrje %r2, %r3, 2f; lghi %r2, 1; 2:
+clrbe: larl %r1, 2f; clrbe %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+clrjhe: clrjhe %r2, %r3, 2f; lghi %r2, 1; 2:
+clrbhe: larl %r1, 2f; clrbhe %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+clrjle: clrjle %r2, %r3, 2f; lghi %r2, 1; 2:
+clrble: larl %r1, 2f; clrble %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+clgrjh: clgrjh %r2, %r3, 2f; lghi %r2, 1; 2:
+clgrbh: larl %r1, 2f; clgrbh %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+clgrjl: clgrjl %r2, %r3, 2f; lghi %r2, 1; 2:
+clgrbl: larl %r1, 2f; clgrbl %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+clgrjlh: clgrjlh %r2, %r3, 2f; lghi %r2, 1; 2:
+clgrblh: larl %r1, 2f; clgrblh %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+clgrje: clgrje %r2, %r3, 2f; lghi %r2, 1; 2:
+clgrbe: larl %r1, 2f; clgrbe %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+clgrjhe: clgrjhe %r2, %r3, 2f; lghi %r2, 1; 2:
+clgrbhe: larl %r1, 2f; clgrbhe %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+clgrjle: clgrjle %r2, %r3, 2f; lghi %r2, 1; 2:
+clgrble: larl %r1, 2f; clgrble %r2, %r3, 0(%r1); lghi %r2, 1; 2:
+cijh: cijh %r2, -1, 2f; lghi %r2, 1; 2:
+cibh: larl %r1, 2f; cibh %r2, -1, 0(%r1); lghi %r2, 1; 2:
+cijl: cijl %r2, -1, 2f; lghi %r2, 1; 2:
+cibl: larl %r1, 2f; cibl %r2, -1, 0(%r1); lghi %r2, 1; 2:
+cijlh: cijlh %r2, -1, 2f; lghi %r2, 1; 2:
+ciblh: larl %r1, 2f; ciblh %r2, -1, 0(%r1); lghi %r2, 1; 2:
+cije: cije %r2, -1, 2f; lghi %r2, 1; 2:
+cibe: larl %r1, 2f; cibe %r2, -1, 0(%r1); lghi %r2, 1; 2:
+cijhe: cijhe %r2, -1, 2f; lghi %r2, 1; 2:
+cibhe: larl %r1, 2f; cibhe %r2, -1, 0(%r1); lghi %r2, 1; 2:
+cijle: cijle %r2, -1, 2f; lghi %r2, 1; 2:
+cible: larl %r1, 2f; cible %r2, -1, 0(%r1); lghi %r2, 1; 2:
+cgijh: cgijh %r2, 31, 2f; lghi %r2, 1; 2:
+cgibh: larl %r1, 2f; cgibh %r2, 31, 0(%r1); lghi %r2, 1; 2:
+cgijl: cgijl %r2, 31, 2f; lghi %r2, 1; 2:
+cgibl: larl %r1, 2f; cgibl %r2, 31, 0(%r1); lghi %r2, 1; 2:
+cgijlh: cgijlh %r2, 31, 2f; lghi %r2, 1; 2:
+cgiblh: larl %r1, 2f; cgiblh %r2, 31, 0(%r1); lghi %r2, 1; 2:
+cgije: cgije %r2, 31, 2f; lghi %r2, 1; 2:
+cgibe: larl %r1, 2f; cgibe %r2, 31, 0(%r1); lghi %r2, 1; 2:
+cgijhe: cgijhe %r2, 31, 2f; lghi %r2, 1; 2:
+cgibhe: larl %r1, 2f; cgibhe %r2, 31, 0(%r1); lghi %r2, 1; 2:
+cgijle: cgijle %r2, 31, 2f; lghi %r2, 1; 2:
+cgible: larl %r1, 2f; cgible %r2, 31, 0(%r1); lghi %r2, 1; 2:
+clijh: clijh %r2, 255, 2f; lghi %r2, 1; 2:
+clibh: larl %r1, 2f; clibh %r2, 255, 0(%r1); lghi %r2, 1; 2:
+clijl: clijl %r2, 255, 2f; lghi %r2, 1; 2:
+clibl: larl %r1, 2f; clibl %r2, 255, 0(%r1); lghi %r2, 1; 2:
+clijlh: clijlh %r2, 255, 2f; lghi %r2, 1; 2:
+cliblh: larl %r1, 2f; cliblh %r2, 255, 0(%r1); lghi %r2, 1; 2:
+clije: clije %r2, 255, 2f; lghi %r2, 1; 2:
+clibe: larl %r1, 2f; clibe %r2, 255, 0(%r1); lghi %r2, 1; 2:
+clijhe: clijhe %r2, 255, 2f; lghi %r2, 1; 2:
+clibhe: larl %r1, 2f; clibhe %r2, 255, 0(%r1); lghi %r2, 1; 2:
+clijle: clijle %r2, 255, 2f; lghi %r2, 1; 2:
+clible: larl %r1, 2f; clible %r2, 255, 0(%r1); lghi %r2, 1; 2:
+clgijh: clgijh %r2, 31, 2f; lghi %r2, 1; 2:
+clgibh: larl %r1, 2f; clgibh %r2, 31, 0(%r1); lghi %r2, 1; 2:
+clgijl: clgijl %r2, 31, 2f; lghi %r2, 1; 2:
+clgibl: larl %r1, 2f; clgibl %r2, 31, 0(%r1); lghi %r2, 1; 2:
+clgijlh: clgijlh %r2, 31, 2f; lghi %r2, 1; 2:
+clgiblh: larl %r1, 2f; clgiblh %r2, 31, 0(%r1); lghi %r2, 1; 2:
+clgije: clgije %r2, 31, 2f; lghi %r2, 1; 2:
+clgibe: larl %r1, 2f; clgibe %r2, 31, 0(%r1); lghi %r2, 1; 2:
+clgijhe: clgijhe %r2, 31, 2f; lghi %r2, 1; 2:
+clgibhe: larl %r1, 2f; clgibhe %r2, 31, 0(%r1); lghi %r2, 1; 2:
+clgijle: clgijle %r2, 31, 2f; lghi %r2, 1; 2:
+clgible: larl %r1, 2f; clgible %r2, 31, 0(%r1); lghi %r2, 1; 2:
+bras: bras %r2, 2f; 1: lghi %r3, 1; 2: larl %r1, 1b; sgr %r2, %r1
+brasl: brasl %r2, 2f; 1: lghi %r3, 1; 2: larl %r1, 1b; sgr %r2, %r1
+basr: larl %r1, 2f; basr %r2, %r1; 1: lghi %r3, 1; 2: larl %r1, 1b; sgr %r2, %r1
+bas: larl %r1, 2f; bas %r2, 0(%r1); 1: lghi %r3, 1; 2: larl %r1, 1b; sgr %r2, %r1
+basr.same: larl %r1, 2f; basr %r1, %r1; 1: lghi %r3, 1; 2: larl %r2, 1b; sgr %r2, %r1
+balr: larl %r1, 2f; balr %r2, %r1; 1: lghi %r3, 1; 2: larl %r1, 1b; sgr %r2, %r1
+brct: brct %r2, 2f; lghi %r3, 1; 2:
+brctg: brctg %r2, 2f; lghi %r3, 1; 2:
+brcth: brcth %r2, 2f; lghi %r3, 1; 2:
+bct: larl %r1, 2f; bct %r2, 0(%r1); lghi %r3, 1; 2:
+bctg: larl %r1, 2f; bctg %r2, 0(%r1); lghi %r3, 1; 2:
+bctr: larl %r1, 2f; bctr %r2, %r1; lghi %r3, 1; 2:
+bctr.0: bctr %r2, 0
+bctgr: larl %r1, 2f; bctgr %r2, %r1; lghi %r3, 1; 2:
+bctgr.0: bctgr %r2, 0
+brxh: brxh %r2, %r4, 2f; lghi %r3, 1; 2:
+brxh.odd: brxh %r2, %r5, 2f; lghi %r3, 1; 2:
+brxh.same: brxh %r3, %r3, 2f; lghi %r2, 1; 2:
+brxle: brxle %r2, %r4, 2f; lghi %r3, 1; 2:
+brxle.odd: brxle %r2, %r5, 2f; lghi %r3, 1; 2:
+brxle.same: brxle %r3, %r3, 2f; lghi %r2, 1; 2:
+brxhg: brxhg %r2, %r4, 2f; lghi %r3, 1; 2:
+brxhg.odd: brxhg %r2, %r5, 2f; lghi %r3, 1; 2:
+brxhg.same: brxhg %r3, %r3, 2f; lghi %r2, 1; 2:
+brxlg: brxlg %r2, %r4, 2f; lghi %r3, 1; 2:
+brxlg.odd: brxlg %r2, %r5, 2f; lghi %r3, 1; 2:
+brxlg.same: brxlg %r3, %r3, 2f; lghi %r2, 1; 2:
+bxh: larl %r1, 2f; bxh %r2, %r4, 0(%r1); lghi %r3, 1; 2:
+bxle: larl %r1, 2f; bxle %r2, %r4, 0(%r1); lghi %r3, 1; 2:
+bxhg: larl %r1, 2f; bxhg %r2, %r4, 0(%r1); lghi %r3, 1; 2:
+bxleg: larl %r1, 2f; bxleg %r2, %r4, 0(%r1); lghi %r3, 1; 2:
+crt: lghi %r2, 1; crth %r2, %r2; crtl %r2, %r2; crtlh %r2, %r2
+cgrt: lghi %r2, 1; cgrth %r2, %r2; cgrtl %r2, %r2; cgrtlh %r2, %r2
+clrt: lghi %r2, 1; clrth %r2, %r2; clrtl %r2, %r2; clrtlh %r2, %r2
+clgrt: lghi %r2, 1; clgrth %r2, %r2; clgrtl %r2, %r2; clgrtlh %r2, %r2
+
+# Atomic and multiple
+cs: l %r2, 8(%r6); xr %r1, %r1; tmll %r5, 4; je 2f; lgr %r2, %r4; 2: cs %r2, %r3, 8(%r6)
+csy: l %r2, 8(%r6); xr %r1, %r1; tmll %r5, 4; je 2f; lgr %r2, %r4; 2: csy %r2, %r3, 8(%r6)
+csg: lg %r2, 8(%r6); xr %r1, %r1; tmll %r5, 4; je 2f; lgr %r2, %r4; 2: csg %r2, %r3, 8(%r6)
+cds: lm %r2, %r3, 16(%r6); tmll %r5, 4; je 2f; lgr %r2, %r4; 2: cds %r2, %r4, 16(%r6)
+cdsy: lm %r2, %r3, 16(%r6); tmll %r5, 4; je 2f; lgr %r2, %r4; 2: cdsy %r2, %r4, 16(%r6)
+cdsg: lmg %r2, %r3, 16(%r6); tmll %r5, 4; je 2f; lgr %r2, %r4; 2: cdsg %r2, %r4, 16(%r6)
+laa: laa %r2, %r3, 8(%r6)
+laag: laag %r2, %r3, 8(%r6)
+laal: laal %r2, %r3, 8(%r6)
+laalg: laalg %r2, %r3, 8(%r6)
+lan: lan %r2, %r3, 8(%r6)
+lang: lang %r2, %r3, 8(%r6)
+lao: lao %r2, %r3, 8(%r6)
+laog: laog %r2, %r3, 8(%r6)
+lax: lax %r2, %r3, 8(%r6)
+laxg: laxg %r2, %r3, 8(%r6)
+lpq: lpq %r2, 16(%r6)
+stpq: stpq %r2, 16(%r6)
+lmg: lmg %r2, %r4, 8(%r6)
+lm: lm %r2, %r4, 8(%r6)
+lmh: lmh %r2, %r4, 8(%r6)
+lmy: lmy %r2, %r4, 8(%r6)
+stmg: stmg %r2, %r4, 8(%r6)
+stm: stm %r2, %r4, 8(%r6)
+stmh: stmh %r2, %r4, 8(%r6)
+stmy: stmy %r2, %r4, 8(%r6)
+lmg.wrap: lgr %r8, %r14; lmg %r14, %r3, 8(%r6); lgr %r4, %r14; lgr %r5, %r15
+lmg.base: lmg %r5, %r7, 0(%r6); lgr %r2, %r5; lgr %r3, %r6; lgr %r4, %r7; la %r6, 64(%r12)
+lpdg: lpdg %r2, 8(%r6), 24(%r6)
+lpd: lpd %r2, 8(%r6), 24(%r6)
+ipm: ipm %r2
+
+# Longer storage operations
+mvcle: la %r2, 32(%r6); lgr %r4, %r6; nilf %r3, 15; nihf %r3, 0; lgr %r5, %r3; ahi %r5, 0; 2: mvcle %r2, %r4, 64; jo 2b; sgr %r2, %r6; sgr %r4, %r6
+mvcl: la %r2, 32(%r6); lgr %r4, %r6; nilf %r3, 15; lgr %r5, %r3; mvcl %r2, %r4; sgr %r2, %r6; sgr %r4, %r6
+mvcin: mvcin 32(16,%r6), 15(%r6)
+mvn: mvn 32(16,%r6), 0(%r6)
+mvz: mvz 32(16,%r6), 0(%r6)
+mvc.overlap2: mvc 2(24,%r6), 0(%r6)
+mvc.overlap.long: mvc 1(63,%r6), 0(%r6)
+nc.overlap: nc 1(16,%r6), 0(%r6)
+oc.overlap: oc 3(16,%r6), 0(%r6)
+xc.overlap: xc 1(8,%r6), 0(%r6)
+xc.overlap40: xc 1(40,%r6), 0(%r6)
+xc.self.1: xc 0(1,%r6), 0(%r6)
+xc.bases.1: la %r1, 0(%r6); xc 0(1,%r6), 0(%r1)
+xc.self.6: xc 0(6,%r6), 0(%r6)
+xc.bases.6: la %r1, 0(%r6); xc 0(6,%r6), 0(%r1)
+xc.self.33: xc 0(33,%r6), 0(%r6)
+xc.bases.33: la %r1, 0(%r6); xc 0(33,%r6), 0(%r1)
+xc.self.37: xc 0(37,%r6), 0(%r6)
+xc.bases.37: la %r1, 0(%r6); xc 0(37,%r6), 0(%r1)
+xc.self.40: xc 0(40,%r6), 0(%r6)
+xc.bases.40: la %r1, 0(%r6); xc 0(40,%r6), 0(%r1)
+xc.self.64: xc 0(64,%r6), 0(%r6)
+xc.bases.64: la %r1, 0(%r6); xc 0(64,%r6), 0(%r1)
+mvc.bases.7: la %r1, 64(%r6); mvc 0(7,%r1), 0(%r6); mvc 0(64,%r6), 64(%r6)
+clc.eq.7: mvc 64(7,%r6), 0(%r6); mvc 67(4,%r6), 60(%r6); clc 0(7,%r6), 64(%r6); mvc 64(64,%r6), 0(%r6)
+mvc.bases.9: la %r1, 64(%r6); mvc 0(9,%r1), 0(%r6); mvc 0(64,%r6), 64(%r6)
+clc.eq.9: mvc 64(9,%r6), 0(%r6); mvc 69(4,%r6), 60(%r6); clc 0(9,%r6), 64(%r6); mvc 64(64,%r6), 0(%r6)
+mvc.bases.13: la %r1, 64(%r6); mvc 0(13,%r1), 0(%r6); mvc 0(64,%r6), 64(%r6)
+clc.eq.13: mvc 64(13,%r6), 0(%r6); mvc 73(4,%r6), 60(%r6); clc 0(13,%r6), 64(%r6); mvc 64(64,%r6), 0(%r6)
+mvc.bases.21: la %r1, 64(%r6); mvc 0(21,%r1), 0(%r6); mvc 0(64,%r6), 64(%r6)
+clc.eq.21: mvc 64(21,%r6), 0(%r6); mvc 81(4,%r6), 60(%r6); clc 0(21,%r6), 64(%r6); mvc 64(64,%r6), 0(%r6)
+mvc.bases.33: la %r1, 64(%r6); mvc 0(33,%r1), 0(%r6); mvc 0(64,%r6), 64(%r6)
+clc.eq.33: mvc 64(33,%r6), 0(%r6); mvc 93(4,%r6), 60(%r6); clc 0(33,%r6), 64(%r6); mvc 64(64,%r6), 0(%r6)
+mvc.bases.40: la %r1, 64(%r6); mvc 0(40,%r1), 0(%r6); mvc 0(64,%r6), 64(%r6)
+clc.eq.40: mvc 64(40,%r6), 0(%r6); mvc 100(4,%r6), 60(%r6); clc 0(40,%r6), 64(%r6); mvc 64(64,%r6), 0(%r6)
+clcle: la %r2, 32(%r6); lgr %r4, %r6; nilf %r3, 15; nihf %r3, 0; nilf %r5, 15; nihf %r5, 0; mvc 32(16,%r6), 0(%r6); mvc 40(1,%r6), 60(%r6); 2: clcle %r2, %r4, 64; jo 2b; sgr %r2, %r6; sgr %r4, %r6
+clcle.pad: la %r2, 8(%r6); lgr %r4, %r6; lghi %r3, 9; lghi %r5, 0; mvc 8(9,%r6), 60(%r6); mvi 9(%r6), 5; mvc 8(1,%r6), 9(%r6); 2: clcle %r2, %r4, 5; jo 2b; sgr %r2, %r6; sgr %r4, %r6
+clcl: la %r2, 32(%r6); lgr %r4, %r6; nilf %r3, 15; nilf %r5, 0xff00000f; mvc 32(16,%r6), 0(%r6); mvc 40(1,%r6), 60(%r6); clcl %r2, %r4; sgr %r2, %r6; sgr %r4, %r6
+mvcl.pad: la %r2, 32(%r6); lgr %r4, %r6; nilf %r3, 15; nilf %r5, 0xff00000f; mvcl %r2, %r4; sgr %r2, %r6; sgr %r4, %r6
+mvcl.destructive: la %r2, 3(%r6); lgr %r4, %r6; nilf %r3, 15; lgr %r5, %r3; mvcl %r2, %r4; sgr %r2, %r6; sgr %r4, %r6
+cksm: lgr %r4, %r6; nilf %r5, 31; nihf %r5, 0; 2: cksm %r2, %r4; jo 2b; sgr %r4, %r6
+trt: lghi %r1, 0; nilf %r3, 0x1f1f1f1f; st %r3, 0(%r6); trt 0(4,%r6), 0(%r6); je 2f; sgr %r1, %r6; 2: lgr %r3, %r1
+trt.none: lghi %r1, 0; xc 8(48,%r6), 8(%r6); nc 0(4,%r6), 8(%r6); mvi 3(%r6), 8; mvi 1(%r6), 2; mvi 2(%r6), 1; mvi 8(%r6), 0; mvc 8(1,%r6), 60(%r6); mvi 0(%r6), 1; trt 0(4,%r6), 0(%r6); je 2f; sgr %r1, %r6; 2: lgr %r3, %r1
+mvcrl: lghi %r0, 11; mvcrl 3(%r6), 0(%r6); lghi %r0, 0
+cvdy: cvdy %r3, 8(%r6)
+pack.short: pack 32(3,%r6), 0(9,%r6)
+pack.pad: pack 32(9,%r6), 0(3,%r6)
+unpk.short: unpk 32(3,%r6), 0(9,%r6)
+unpk.pad: unpk 32(12,%r6), 0(3,%r6)
+pack.one: pack 32(1,%r6), 0(1,%r6)
+tr: tr 0(4,%r6), 0(%r12)
+cvd: cvd %r3, 8(%r6)
+pack: pack 32(8,%r6), 0(8,%r6)
+unpk: unpk 32(8,%r6), 0(8,%r6)
+
+# Binary floating point
+adbr: adbr %f0, %f2
+adb: std %f2, 8(%r6); adb %f0, 8(%r6)
+sdbr: sdbr %f0, %f2
+sdb: std %f2, 8(%r6); sdb %f0, 8(%r6)
+ddbr: ddbr %f0, %f2
+ddb: std %f2, 8(%r6); ddb %f0, 8(%r6)
+cdbr: cdbr %f0, %f2
+cdb: std %f2, 8(%r6); cdb %f0, 8(%r6)
+kdbr: kdbr %f0, %f2
+kdb: std %f2, 8(%r6); kdb %f0, 8(%r6)
+mdbr: mdbr %f0, %f2
+mdb: std %f2, 8(%r6); mdb %f0, 8(%r6)
+ltdbr: ltdbr %f0, %f2
+lcdbr: lcdbr %f0, %f2
+lpdbr: lpdbr %f0, %f2
+lndbr: lndbr %f0, %f2
+sqdbr: sqdbr %f0, %f2
+sqdb: std %f2, 8(%r6); sqdb %f0, 8(%r6)
+madbr: madbr %f0, %f2, %f4
+madb: std %f4, 8(%r6); madb %f0, %f2, 8(%r6)
+msdbr: msdbr %f0, %f2, %f4
+msdb: std %f4, 8(%r6); msdb %f0, %f2, 8(%r6)
+cdfbr: cdfbr %f0, %r2
+cfdbr.0: cfdbr %r2, 0, %f0
+cfdbr.1: cfdbr %r2, 1, %f0
+cfdbr.3: cfdbr %r2, 3, %f0
+cfdbr.4: cfdbr %r2, 4, %f0
+cfdbr.5: cfdbr %r2, 5, %f0
+cfdbr.6: cfdbr %r2, 6, %f0
+cfdbr.7: cfdbr %r2, 7, %f0
+cdgbr: cdgbr %f0, %r2
+cgdbr.0: cgdbr %r2, 0, %f0
+cgdbr.1: cgdbr %r2, 1, %f0
+cgdbr.3: cgdbr %r2, 3, %f0
+cgdbr.4: cgdbr %r2, 4, %f0
+cgdbr.5: cgdbr %r2, 5, %f0
+cgdbr.6: cgdbr %r2, 6, %f0
+cgdbr.7: cgdbr %r2, 7, %f0
+cdlfbr: cdlfbr %f0, 0, %r2, 0
+clfdbr.0: clfdbr %r2, 0, %f0, 0
+clfdbr.1: clfdbr %r2, 1, %f0, 0
+clfdbr.3: clfdbr %r2, 3, %f0, 0
+clfdbr.4: clfdbr %r2, 4, %f0, 0
+clfdbr.5: clfdbr %r2, 5, %f0, 0
+clfdbr.6: clfdbr %r2, 6, %f0, 0
+clfdbr.7: clfdbr %r2, 7, %f0, 0
+cdlgbr: cdlgbr %f0, 0, %r2, 0
+clgdbr.0: clgdbr %r2, 0, %f0, 0
+clgdbr.1: clgdbr %r2, 1, %f0, 0
+clgdbr.3: clgdbr %r2, 3, %f0, 0
+clgdbr.4: clgdbr %r2, 4, %f0, 0
+clgdbr.5: clgdbr %r2, 5, %f0, 0
+clgdbr.6: clgdbr %r2, 6, %f0, 0
+clgdbr.7: clgdbr %r2, 7, %f0, 0
+fidbr.0: fidbr %f0, 0, %f2
+fidbr.1: fidbr %f0, 1, %f2
+fidbr.3: fidbr %f0, 3, %f2
+fidbr.4: fidbr %f0, 4, %f2
+fidbr.5: fidbr %f0, 5, %f2
+fidbr.6: fidbr %f0, 6, %f2
+fidbr.7: fidbr %f0, 7, %f2
+tcdb.fff: tcdb %f0, 4095
+tcdb.aaa: tcdb %f0, 2730
+tcdb.555: tcdb %f0, 1365
+tcdb.f: tcdb %f0, 15
+tcdb.f00: tcdb %f0, 3840
+tcdb.f0: tcdb %f0, 240
+tcdb.3: tcdb %f0, 3
+tcdb.c00: tcdb %f0, 3072
+ldr: ldr %f0, %f2
+lzdr: lzdr %f0
+ld: ld %f0, 8(%r6)
+ldy: ldy %f0, 8(%r6)
+std: std %f0, 8(%r6)
+stdy: stdy %f0, 8(%r6)
+aebr single: aebr %f0, %f2
+aeb single: ste %f2, 8(%r6); aeb %f0, 8(%r6)
+sebr single: sebr %f0, %f2
+seb single: ste %f2, 8(%r6); seb %f0, 8(%r6)
+debr single: debr %f0, %f2
+deb single: ste %f2, 8(%r6); deb %f0, 8(%r6)
+cebr single: cebr %f0, %f2
+ceb single: ste %f2, 8(%r6); ceb %f0, 8(%r6)
+kebr single: kebr %f0, %f2
+keb single: ste %f2, 8(%r6); keb %f0, 8(%r6)
+meebr single: meebr %f0, %f2
+meeb single: ste %f2, 8(%r6); meeb %f0, 8(%r6)
+ltebr single: ltebr %f0, %f2
+lcebr single: lcebr %f0, %f2
+lpebr single: lpebr %f0, %f2
+lnebr single: lnebr %f0, %f2
+sqebr single: sqebr %f0, %f2
+sqeb single: ste %f2, 8(%r6); sqeb %f0, 8(%r6)
+maebr single: maebr %f0, %f2, %f4
+maeb single: ste %f4, 8(%r6); maeb %f0, %f2, 8(%r6)
+msebr single: msebr %f0, %f2, %f4
+mseb single: ste %f4, 8(%r6); mseb %f0, %f2, 8(%r6)
+cefbr single: cefbr %f0, %r2
+cfebr.0 single: cfebr %r2, 0, %f0
+cfebr.1 single: cfebr %r2, 1, %f0
+cfebr.3 single: cfebr %r2, 3, %f0
+cfebr.4 single: cfebr %r2, 4, %f0
+cfebr.5 single: cfebr %r2, 5, %f0
+cfebr.6 single: cfebr %r2, 6, %f0
+cfebr.7 single: cfebr %r2, 7, %f0
+cegbr single: cegbr %f0, %r2
+cgebr.0 single: cgebr %r2, 0, %f0
+cgebr.1 single: cgebr %r2, 1, %f0
+cgebr.3 single: cgebr %r2, 3, %f0
+cgebr.4 single: cgebr %r2, 4, %f0
+cgebr.5 single: cgebr %r2, 5, %f0
+cgebr.6 single: cgebr %r2, 6, %f0
+cgebr.7 single: cgebr %r2, 7, %f0
+celfbr single: celfbr %f0, 0, %r2, 0
+clfebr.0 single: clfebr %r2, 0, %f0, 0
+clfebr.1 single: clfebr %r2, 1, %f0, 0
+clfebr.3 single: clfebr %r2, 3, %f0, 0
+clfebr.4 single: clfebr %r2, 4, %f0, 0
+clfebr.5 single: clfebr %r2, 5, %f0, 0
+clfebr.6 single: clfebr %r2, 6, %f0, 0
+clfebr.7 single: clfebr %r2, 7, %f0, 0
+celgbr single: celgbr %f0, 0, %r2, 0
+clgebr.0 single: clgebr %r2, 0, %f0, 0
+clgebr.1 single: clgebr %r2, 1, %f0, 0
+clgebr.3 single: clgebr %r2, 3, %f0, 0
+clgebr.4 single: clgebr %r2, 4, %f0, 0
+clgebr.5 single: clgebr %r2, 5, %f0, 0
+clgebr.6 single: clgebr %r2, 6, %f0, 0
+clgebr.7 single: clgebr %r2, 7, %f0, 0
+fiebr.0 single: fiebr %f0, 0, %f2
+fiebr.1 single: fiebr %f0, 1, %f2
+fiebr.3 single: fiebr %f0, 3, %f2
+fiebr.4 single: fiebr %f0, 4, %f2
+fiebr.5 single: fiebr %f0, 5, %f2
+fiebr.6 single: fiebr %f0, 6, %f2
+fiebr.7 single: fiebr %f0, 7, %f2
+tceb.fff single: tceb %f0, 4095
+tceb.aaa single: tceb %f0, 2730
+tceb.555 single: tceb %f0, 1365
+tceb.f single: tceb %f0, 15
+tceb.f00 single: tceb %f0, 3840
+tceb.f0 single: tceb %f0, 240
+tceb.3 single: tceb %f0, 3
+tceb.c00 single: tceb %f0, 3072
+ler single: ler %f0, %f2
+lzer single: lzer %f0
+le: le %f0, 8(%r6)
+ley: ley %f0, 8(%r6)
+ste: ste %f0, 8(%r6)
+stey: stey %f0, 8(%r6)
+ldebr: ldebr %f0, %f2
+ldeb: ldeb %f0, 8(%r6)
+ledbr: ledbr %f0, %f2
+lde: lde %f0, 8(%r6)
+lder: lder %f0, %f2
+ldebr.s single: ldebr %f0, %f2
+ldgr: ldgr %f0, %r2
+lgdr: lgdr %r2, %f0
+lcdfr: lcdfr %f0, %f2
+lpdfr: lpdfr %f0, %f2
+lndfr: lndfr %f0, %f2
+cpsdr: cpsdr %f0, %f2, %f4
+mdebr: mdebr %f0, %f2
+mdeb: mdeb %f0, 8(%r6)
+srnm.add.1: srnm 1; adbr %f0, %f2; srnm 0
+srnm.cgdbr.1: srnm 1; cgdbr %r2, 0, %f0; srnm 0
+srnm.add.2: srnm 2; adbr %f0, %f2; srnm 0
+srnm.cgdbr.2: srnm 2; cgdbr %r2, 0, %f0; srnm 0
+srnm.add.3: srnm 3; adbr %f0, %f2; srnm 0
+srnm.cgdbr.3: srnm 3; cgdbr %r2, 0, %f0; srnm 0
+sfpc: nilf %r2, 3; sfpc %r2; efpc %r3; lghi %r1, 0; sfpc %r1
+stfpc: stfpc 8(%r6)
+
+# Quad precision: the pair of registers 0 and 2 is an operand, 4 and 6 the other
+axbr: lxdbr %f4, %f4; lxdbr %f0, %f0; axbr %f0, %f4
+sxbr: lxdbr %f4, %f4; lxdbr %f0, %f0; sxbr %f0, %f4
+mxbr: lxdbr %f4, %f4; lxdbr %f0, %f0; mxbr %f0, %f4
+dxbr: lxdbr %f4, %f4; lxdbr %f0, %f0; dxbr %f0, %f4
+cxbr: lxdbr %f4, %f4; lxdbr %f0, %f0; cxbr %f0, %f4
+kxbr: lxdbr %f4, %f4; lxdbr %f0, %f0; kxbr %f0, %f4
+ltxbr: ldr %f6, %f0; ltxbr %f0, %f4
+lcxbr: ldr %f6, %f0; lcxbr %f0, %f4
+lpxbr: ldr %f6, %f0; lpxbr %f0, %f4
+lnxbr: ldr %f6, %f0; lnxbr %f0, %f4
+sqxbr: lxdbr %f4, %f4; sqxbr %f0, %f4
+lxr: ldr %f6, %f0; lxr %f0, %f4
+lzxr: lzxr %f0
+lxdbr: lxdbr %f0, %f4
+lxebr single: lxebr %f0, %f4
+lxdb: lxdb %f0, 8(%r6)
+lxeb: lxeb %f0, 8(%r6)
+mxdbr: mxdbr %f0, %f4
+mxdb: mxdb %f0, 8(%r6)
+ldxbr: lxdbr %f4, %f4; ldxbr %f0, %f4
+lexbr: lxdbr %f4, %f4; lexbr %f0, %f4
+cxfbr: cxfbr %f0, %r2
+cxlfbr: cxlfbr %f0, 0, %r2, 0
+cxgbr: cxgbr %f0, %r2
+cxlgbr: cxlgbr %f0, 0, %r2, 0
+cfxbr.1: lxdbr %f4, %f4; cfxbr %r2, 1, %f4
+cgxbr.1: lxdbr %f4, %f4; cgxbr %r2, 1, %f4
+clfxbr.1: lxdbr %f4, %f4; clfxbr %r2, 1, %f4, 0
+clgxbr.1: lxdbr %f4, %f4; clgxbr %r2, 1, %f4, 0
+fixbr.1: lxdbr %f4, %f4; fixbr %f0, 1, %f4
+cfxbr.4: lxdbr %f4, %f4; cfxbr %r2, 4, %f4
+cgxbr.4: lxdbr %f4, %f4; cgxbr %r2, 4, %f4
+clfxbr.4: lxdbr %f4, %f4; clfxbr %r2, 4, %f4, 0
+clgxbr.4: lxdbr %f4, %f4; clgxbr %r2, 4, %f4, 0
+fixbr.4: lxdbr %f4, %f4; fixbr %f0, 4, %f4
+cfxbr.5: lxdbr %f4, %f4; cfxbr %r2, 5, %f4
+cgxbr.5: lxdbr %f4, %f4; cgxbr %r2, 5, %f4
+clfxbr.5: lxdbr %f4, %f4; clfxbr %r2, 5, %f4, 0
+clgxbr.5: lxdbr %f4, %f4; clgxbr %r2, 5, %f4, 0
+fixbr.5: lxdbr %f4, %f4; fixbr %f0, 5, %f4
+cfxbr.6: lxdbr %f4, %f4; cfxbr %r2, 6, %f4
+cgxbr.6: lxdbr %f4, %f4; cgxbr %r2, 6, %f4
+clfxbr.6: lxdbr %f4, %f4; clfxbr %r2, 6, %f4, 0
+clgxbr.6: lxdbr %f4, %f4; clgxbr %r2, 6, %f4, 0
+fixbr.6: lxdbr %f4, %f4; fixbr %f0, 6, %f4
+cfxbr.7: lxdbr %f4, %f4; cfxbr %r2, 7, %f4
+cgxbr.7: lxdbr %f4, %f4; cgxbr %r2, 7, %f4
+clfxbr.7: lxdbr %f4, %f4; clfxbr %r2, 7, %f4, 0
+clgxbr.7: lxdbr %f4, %f4; clgxbr %r2, 7, %f4, 0
+fixbr.7: lxdbr %f4, %f4; fixbr %f0, 7, %f4
+tcxb.fff: lxdbr %f0, %f0; tcxb %f0, 4095
+tcxb.aaa: lxdbr %f0, %f0; tcxb %f0, 2730
+tcxb.f: lxdbr %f0, %f0; tcxb %f0, 15
+tcxb.f00: lxdbr %f0, %f0; tcxb %f0, 3840

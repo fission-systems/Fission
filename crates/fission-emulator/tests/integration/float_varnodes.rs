@@ -1115,7 +1115,7 @@ fn an_unverified_default_nan_refuses_invalid_operations() {
         "a NaN operand propagates"
     );
     // The imported families whose manuals were not checked use it.
-    for arch in [ArchInfo::s390x(), ArchInfo::alpha_unix(), ArchInfo::rx32()] {
+    for arch in [ArchInfo::alpha_unix(), ArchInfo::rx32()] {
         assert_eq!(arch.default_nan, DefaultNan::Unverified, "{}", arch.name);
     }
 }
@@ -1227,7 +1227,6 @@ fn an_unverified_nan_policy_refuses_nan_propagation() {
         .is_nan()
     );
     for arch in [
-        ArchInfo::s390x(),
         ArchInfo::alpha_unix(),
         ArchInfo::microblaze32(true),
         ArchInfo::nios2(false),
