@@ -27,6 +27,29 @@ unless decompilation, GED and type scoring all produced data and no tool call
 failed. Enabled nextest suites fail if they discover no tests. An
 enabled lane whose job is skipped, cancelled or failed makes `CI Summary` fail.
 
+### Incremental gate registry
+
+`scripts/ci/gate_registry.py` defines the Fast Gate path/event predicates,
+package-triggered selectors, direct required job IDs and subcheck parents.
+`change_plan.py` computes path facts, while `select_affected_crates.py` retains
+Cargo reverse-dependency closure and derives feature flags from the registry.
+The existing key-value output used by Actions and xtask preflight is unchanged.
+
+For a local list of changed paths (one repository-relative path per line), use:
+
+```sh
+python3 scripts/ci/change_plan.py --classify changed-paths.txt --event merge_group --explain
+```
+
+This emits versioned JSON with the path/event reasons, affected packages,
+package-triggered reasons, partition count, and direct required jobs. It
+resolves Cargo metadata only when the test lane is selected. It is a
+selection-only diagnostic, not a result, provenance record or authorization
+to reuse checks. The workflow still owns scheduling, compound producer
+conditions, and CI Summary enforcement; the registry tests check the direct
+flag-to-job contract against that workflow. In particular, a gate not selected
+by the planner is not proven safe to reuse across commits.
+
 The native debugger lane exercises Linux, Windows and macOS processes on hosted
 runners. The macOS job enables Developer Tools and signs the test executable.
 Run this job on a real PR before making the merge queue required. The solver
@@ -71,6 +94,37 @@ against the built CLI and validate real JSON responses against the published
 schemas. MkDocs diagnostics are compared with the event base. A newly broken local link
 fails the required check, including on a merge candidate. See the
 [fixture replay guide](VERIFY_REPLAY.md) for the separate native comparison job.
+
+### Merge queue evidence shadow observation
+
+The manual **Merge queue evidence shadow** workflow runs only on main, outside
+the required Fast Gate dependency graph. It uses a read-only token and queries
+at most 50 recent pull-request runs and 50 merge-group runs from the last seven
+days, with first-attempt job listings and Git commit tree IDs. Its JSON
+snapshots and report are retained for 14 days for replay. The collection
+reports API errors and truncation; it is not an exhaustive population.
+
+A source proxy match requires the same repository, Fast Gate workflow ID,
+PR association, reported Git tree and a uniquely named successful prior job
+with matching runner labels and ordered step names. The prior completed run
+must predate the merge-group run and have passed both control checks. A more
+recent comparable failed run is not replaced by an older successful one.
+The actual merge-group job still executes; failed or timed-out matches are
+counterexamples, not savings. The report counts non-control observed jobs
+(including advisory jobs) and job occupancy, not critical-path or billing savings.
+
+The API run head is **not** verified checkout provenance, particularly for
+pull-request merge refs. A full tracked-tree match is only a conservative
+source comparison; external resources, toolchain, runner, event/base context,
+affected test population and transitive inputs are not proven identical.
+A missing source, incomplete observation or ambiguous job is not a match.
+The report deliberately authorizes **zero** reuse for all outcomes.
+
+Before a real reuse policy can be considered, require independently verified
+checkout and gate-input fingerprints, trusted execution provenance, complete
+test-population identity, dependency and external-resource invalidation, and
+a validated fail-closed policy. Do not turn the shadow report into a required
+check or replace any actual Fast Gate result with its output.
 
 ## What a required check may depend on
 
@@ -395,7 +449,7 @@ unstripped copies separately.
 The sweep is cut so that its slowest shard, not the number of builds, sets
 the wall time. `freshbench_sweep.py plan` reads
 `scripts/ci/freshbench_sweep_costs.json`, the measured decompile wall of every
-binary and score time of every build (regenerate it with
+binary and the score and other tracks' time of every build (regenerate it with
 `freshbench_sweep.py costs` from `freshbench-runs` artifacts; only the plan
 reads it, so a stale file costs time, never rows). A build whose estimate
 would hold up the night is split into pieces: disjoint sets of its binaries,
@@ -450,6 +504,36 @@ rows re-scored each night, until a new scorer pin starts a new one.
 - blocks on a missing build (a piece that failed or did not merge, named with
   the reason) or on a row that had output on that baseline and has none now.
   Score deltas are observational.
+
+FreshBench's other two tracks run in the same shards, on each piece's corpus
+view (`scripts/ci/freshbench_tracks.py`):
+- function boundaries, right after the piece's `sweep run`: `freshbench
+  boundaries`, given no addresses, lists the functions `fission_cli` finds
+  in each stripped binary, as built and with the unwind tables removed;
+- recompilation, once every piece of the shard has decompiled: the piece's
+  outputs (its `sweep run` checkpoints) are written as the records
+  `freshbench recompile` reads, and it compiles each one as printed with its
+  build's own compiler and flags and compares the instructions. It runs in
+  the build image FreshBench's `ci/pins.env` names at the pinned commit
+  (`BUILD_IMAGE_CROSS`, pinned by digest), which each shard downloads in the
+  background while it decompiles.
+
+Each piece records its tracks' time (`tracks_timing.json`); merged, a build's
+total is the tracks' cost `freshbench_sweep.py costs` puts in the plan's
+table.
+
+`merge` keeps a build's track only when it covers exactly the build: a
+boundary row for every binary in both variants, and one recompile line for
+every row with output, recompiling that output. A track left out is named in
+the report and never blocks: a track that fails on a piece, or whose file does
+not parse, is left out the same way, and its shard only warns. The report job then renders FreshBench's results
+site from the merged runs (`freshbench_sweep.py site`, artifact
+`freshbench-site`) as FreshBench's pages workflow does: `freshbench report`
+with the whole corpus as the denominator, all rows and renamed-clone
+deduplicated (`corpus/m1/duplicates-<arch>.json` at the pinned commit), and
+`freshbench speed`. A track some build lacks is left off the site entirely and
+named in its notes. The site is a CI measurement of one tool, never an
+official FreshBench ranking.
 
 A complete passing run with a new scorer or corpus establishes the next
 baseline. See [the benchmark guide](BENCHMARK_FRESHBENCH.md).

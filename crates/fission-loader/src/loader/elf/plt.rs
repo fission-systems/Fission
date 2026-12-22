@@ -11,7 +11,11 @@
 //!   br x17`, optionally led by `bti c`.
 //! - ARM: `add ip, pc, #a; add ip, ip, #b [; add ip, ip, #c];
 //!   ldr pc, [ip, #off]!`.
+//! - Thumb-2: `movw ip, #lo16; movt ip, #hi16; add ip, pc; ldr.w pc, [ip]`.
 //! - RISC-V: `auipc t3, hi; ld|lw t3, lo(t3); jalr t1, t3`.
+//! - LoongArch: `pcalau12i $t3, hi; ld.d|ld.w $t3, $t3, lo; jirl $t1, $t3, 0`.
+//! - MIPS: `lui $t7, hi; lw|ld $t9, lo($t7); jr $t9`.
+//! - s390x: `larl %r1, slot; lg %r1, disp(%r1); br %r1`.
 //!
 //! The resolver stub at the head of `.plt` (PLT0) jumps through a reserved GOT
 //! slot no relocation names, so it never resolves to an import.
@@ -37,20 +41,46 @@ pub(super) fn decode_entries(
     base: u64,
     bytes: &[u8],
     got_plt: Option<u64>,
+    endian: Endian,
 ) -> Vec<PltEntry> {
     match machine {
         EM_X86_64 => decode_x86(base, bytes, true, None),
         EM_386 => decode_x86(base, bytes, false, got_plt),
         EM_AARCH64 => decode_aarch64(base, bytes),
-        EM_ARM => decode_arm(base, bytes),
+        EM_ARM => {
+            let mut entries = decode_arm(base, bytes, endian);
+            entries.extend(decode_thumb2(base, bytes, endian));
+            entries.sort_by_key(|e| e.address);
+            entries.dedup_by_key(|e| e.address);
+            entries
+        }
         EM_RISCV => decode_riscv(base, bytes),
+        EM_LOONGARCH => decode_loongarch(base, bytes),
+        EM_MIPS => decode_mips(base, bytes, endian),
+        EM_S390 => decode_s390x(base, bytes),
         _ => Vec::new(),
     }
 }
 
 fn word(bytes: &[u8], index: usize) -> Option<u32> {
+    word_with_endian(bytes, index, Endian::Little)
+}
+
+fn word_with_endian(bytes: &[u8], index: usize, endian: Endian) -> Option<u32> {
     let at = index.checked_mul(4)?;
-    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+    let raw: [u8; 4] = bytes.get(at..at + 4)?.try_into().ok()?;
+    Some(match endian {
+        Endian::Little => u32::from_le_bytes(raw),
+        Endian::Big => u32::from_be_bytes(raw),
+    })
+}
+
+fn halfword_with_endian(bytes: &[u8], offset: usize, endian: Endian) -> Option<u16> {
+    let raw: [u8; 2] = bytes.get(offset..offset + 2)?.try_into().ok()?;
+    Some(match endian {
+        Endian::Little => u16::from_le_bytes(raw),
+        Endian::Big => u16::from_be_bytes(raw),
+    })
 }
 
 /// `jmp *disp32(%ebx)` anywhere in an entry: `ff a3` and a signed 32-bit
@@ -127,11 +157,11 @@ fn arm_immediate(insn: u32) -> u64 {
     u64::from((insn & 0xff).rotate_right(((insn >> 8) & 0xf) * 2))
 }
 
-fn decode_arm(base: u64, bytes: &[u8]) -> Vec<PltEntry> {
+fn decode_arm(base: u64, bytes: &[u8], endian: Endian) -> Vec<PltEntry> {
     const AL: u32 = 0xe000_0000;
     let mut entries = Vec::new();
     for index in 0..bytes.len() / 4 {
-        let Some(first) = word(bytes, index) else {
+        let Some(first) = word_with_endian(bytes, index, endian) else {
             continue;
         };
         // `add Rd, pc, #imm`, condition always.
@@ -144,13 +174,17 @@ fn decode_arm(base: u64, bytes: &[u8]) -> Vec<PltEntry> {
         let mut cursor = index + 1;
         // One or two `add Rd, Rd, #imm`, then the `ldr pc, [Rd, #off]!`.
         let mut adds = 0;
-        while adds < 2 && word(bytes, cursor).is_some_and(|insn| insn & 0xffff_f000 == add_to_self)
+        while adds < 2
+            && word_with_endian(bytes, cursor, endian)
+                .is_some_and(|insn| insn & 0xffff_f000 == add_to_self)
         {
-            offset = offset.wrapping_add(arm_immediate(word(bytes, cursor).unwrap_or(0)));
+            offset = offset.wrapping_add(arm_immediate(
+                word_with_endian(bytes, cursor, endian).unwrap_or(0),
+            ));
             cursor += 1;
             adds += 1;
         }
-        let Some(load) = word(bytes, cursor) else {
+        let Some(load) = word_with_endian(bytes, cursor, endian) else {
             continue;
         };
         // `ldr pc, [Rd, #+-imm12]!`: P=1, B=0, W=1, L=1, Rt=pc.
@@ -214,6 +248,194 @@ fn decode_riscv(base: u64, bytes: &[u8]) -> Vec<PltEntry> {
     entries
 }
 
+/// `pcalau12i rd, si20; ld.d|ld.w rd, rd, si12; jirl rd', rd, 0`.
+fn decode_loongarch(base: u64, bytes: &[u8]) -> Vec<PltEntry> {
+    let mut entries = Vec::new();
+    for index in 0..bytes.len() / 4 {
+        let (Some(pcala), Some(load), Some(jump)) = (
+            word(bytes, index),
+            word(bytes, index + 1),
+            word(bytes, index + 2),
+        ) else {
+            continue;
+        };
+        // `pcalau12i rd, si20` (op25_31 = 0x0d)
+        if pcala & 0xfe00_0000 != 0x1a00_0000 {
+            continue;
+        }
+        let register = pcala & 0x1f;
+        // `ld.w` (op22_31 = 0xa2) or `ld.d` (op22_31 = 0xa3) with rj == rd == register
+        let load_op = load >> 22;
+        let is_load = matches!(load_op, 0xa2 | 0xa3)
+            && (load & 0x1f) == register
+            && ((load >> 5) & 0x1f) == register;
+        // `jirl rd', register, 0` (op26_31 = 0x13, rj = register, offs16 = 0)
+        let is_jump = jump & 0xfc00_0000 == 0x4c00_0000
+            && ((jump >> 5) & 0x1f) == register
+            && ((jump >> 10) & 0xffff) == 0;
+        if !(is_load && is_jump) {
+            continue;
+        }
+        let address = base.wrapping_add((index * 4) as u64);
+        let page =
+            (address & !0xfff).wrapping_add_signed(sign_extend((pcala >> 5) & 0xf_ffff, 20) << 12);
+        let low = sign_extend((load >> 10) & 0xfff, 12);
+        entries.push(PltEntry {
+            address,
+            got_slot: page.wrapping_add_signed(low),
+            size: 16,
+        });
+    }
+    entries
+}
+
+/// Decode Thumb-2 `movw Rd, #lo16; movt Rd, #hi16; add Rd, pc; ldr.w pc, [Rd]`.
+fn decode_thumb_mov_imm16(hw1: u16, hw2: u16) -> Option<(u16, u16, bool)> {
+    let is_movw = (hw1 & 0xfbf0) == 0xf240;
+    let is_movt = (hw1 & 0xfbf0) == 0xf2c0;
+    if !(is_movw || is_movt) || (hw2 & 0x8000) != 0 {
+        return None;
+    }
+    let imm4 = u32::from(hw1 & 0x000f);
+    let i = u32::from((hw1 >> 10) & 0x1);
+    let imm3 = u32::from((hw2 >> 12) & 0x7);
+    let rd = (hw2 >> 8) & 0xf;
+    let imm8 = u32::from(hw2 & 0x00ff);
+    let imm16 = ((imm4 << 12) | (i << 11) | (imm3 << 8) | imm8) as u16;
+    Some((rd, imm16, is_movt))
+}
+
+fn decode_thumb2(base: u64, bytes: &[u8], endian: Endian) -> Vec<PltEntry> {
+    let mut entries = Vec::new();
+    let mut offset = 0usize;
+    while offset + 14 <= bytes.len() {
+        let (Some(w0), Some(w1), Some(t0), Some(t1), Some(add), Some(l0), Some(l1)) = (
+            halfword_with_endian(bytes, offset, endian),
+            halfword_with_endian(bytes, offset + 2, endian),
+            halfword_with_endian(bytes, offset + 4, endian),
+            halfword_with_endian(bytes, offset + 6, endian),
+            halfword_with_endian(bytes, offset + 8, endian),
+            halfword_with_endian(bytes, offset + 10, endian),
+            halfword_with_endian(bytes, offset + 12, endian),
+        ) else {
+            break;
+        };
+        let (Some((rd_w, lo16, false)), Some((rd_t, hi16, true))) = (
+            decode_thumb_mov_imm16(w0, w1),
+            decode_thumb_mov_imm16(t0, t1),
+        ) else {
+            offset += 2;
+            continue;
+        };
+        if rd_w != rd_t {
+            offset += 2;
+            continue;
+        }
+        // `add Rd, pc` (T2 16-bit encoding: 01000100 D 1111 Rd)
+        let expected_add = 0x4478 | ((rd_w & 0x8) << 4) | (rd_w & 0x7);
+        // `ldr.w pc, [Rd, #imm12]`
+        let expected_ldr0 = 0xf8d0 | rd_w;
+        if add != expected_add || l0 != expected_ldr0 || (l1 & 0xf000) != 0xf000 {
+            offset += 2;
+            continue;
+        }
+        let add_addr = base.wrapping_add((offset + 8) as u64);
+        let disp = u32::from(hi16) << 16 | u32::from(lo16);
+        let ldr_off = u64::from(l1 & 0x0fff);
+        // On Thumb-2, `add Rd, pc` reads `add_addr + 4`.
+        let got_slot = add_addr
+            .wrapping_add(4)
+            .wrapping_add_signed(i64::from(disp as i32))
+            .wrapping_add(ldr_off);
+        entries.push(PltEntry {
+            address: base.wrapping_add(offset as u64),
+            got_slot,
+            size: 16,
+        });
+        offset += 14;
+    }
+    entries
+}
+
+/// `lui rd, hi; lw|ld t9, lo(rd); jr t9`.
+fn decode_mips(base: u64, bytes: &[u8], endian: Endian) -> Vec<PltEntry> {
+    let mut entries = Vec::new();
+    for index in 0..bytes.len() / 4 {
+        let (Some(lui), Some(load), Some(jump)) = (
+            word_with_endian(bytes, index, endian),
+            word_with_endian(bytes, index + 1, endian),
+            word_with_endian(bytes, index + 2, endian),
+        ) else {
+            continue;
+        };
+        // `lui rt, imm16`: opcode 0x0f, rs = 0
+        if (lui >> 21) != (0x0f << 5) {
+            continue;
+        }
+        let page_reg = (lui >> 16) & 0x1f;
+        // `lw` (0x23) or `ld` (0x37) from page_reg into target_reg
+        let load_op = load >> 26;
+        if !matches!(load_op, 0x23 | 0x37) || ((load >> 21) & 0x1f) != page_reg {
+            continue;
+        }
+        let target_reg = (load >> 16) & 0x1f;
+        // `jr rs`: SPECIAL (0), rs = target_reg, rt = 0, rd = 0, funct = 8
+        let expected_jr = (target_reg << 21) | 0x08;
+        if jump != expected_jr {
+            continue;
+        }
+        let high = i64::from(((lui & 0xffff) << 16) as i32);
+        let low = sign_extend(load & 0xffff, 16);
+        entries.push(PltEntry {
+            address: base.wrapping_add((index * 4) as u64),
+            got_slot: (high.wrapping_add(low)) as u64,
+            size: 16,
+        });
+    }
+    entries
+}
+
+/// s390x 64-bit big-endian `.plt`: `larl %r1, slot; lg %r1, disp(%r1); br %r1`.
+fn decode_s390x(base: u64, bytes: &[u8]) -> Vec<PltEntry> {
+    let mut entries = Vec::new();
+    let mut offset = 0usize;
+    while offset + 14 <= bytes.len() {
+        let Some(chunk) = bytes.get(offset..offset + 14) else {
+            break;
+        };
+        // `larl %r1, ri32`: C0 10 <ri32_be>
+        // `lg %r1, disp(%r1)`: E3 10 1 <dl12> <dh8> 04 (with base=%r1, index=0)
+        // `br %r1`: 07 F1
+        if chunk[0] == 0xc0
+            && chunk[1] == 0x10
+            && chunk[6] == 0xe3
+            && chunk[7] == 0x10
+            && (chunk[8] & 0xf0) == 0x10
+            && chunk[11] == 0x04
+            && chunk[12] == 0x07
+            && chunk[13] == 0xf1
+        {
+            let ri32 = i32::from_be_bytes([chunk[2], chunk[3], chunk[4], chunk[5]]);
+            let dl = u32::from(chunk[8] & 0x0f) << 8 | u32::from(chunk[9]);
+            let dh = u32::from(chunk[10]) << 12;
+            let disp20 = sign_extend(dh | dl, 20);
+            let address = base.wrapping_add(offset as u64);
+            let target = address
+                .wrapping_add_signed(i64::from(ri32).wrapping_mul(2))
+                .wrapping_add_signed(disp20);
+            entries.push(PltEntry {
+                address,
+                got_slot: target,
+                size: 14,
+            });
+            offset += 14;
+        } else {
+            offset += 2;
+        }
+    }
+    entries
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,7 +457,7 @@ mod tests {
             0xd61f_0220,
         ]);
         // adrp x16 with immlo=1: 0x9000_0010 | (1 << 29) = 0xb000_0010.
-        let entries = decode_entries(EM_AARCH64, 0x1000, &code, None);
+        let entries = decode_entries(EM_AARCH64, 0x1000, &code, None, Endian::Little);
         assert_eq!(
             entries,
             vec![PltEntry {
@@ -252,7 +474,7 @@ mod tests {
     #[test]
     fn an_aarch64_adrp_ldr_pair_without_a_branch_is_not_an_entry() {
         let code = words(&[0x9000_0010, 0xf940_0611, 0x9100_2210, 0xd503_201f]);
-        assert!(decode_entries(EM_AARCH64, 0x1000, &code, None).is_empty());
+        assert!(decode_entries(EM_AARCH64, 0x1000, &code, None, Endian::Little).is_empty());
     }
 
     /// `ldr pc, [ip, #-imm]!` (U clear) subtracts, and a second `add` adds a
@@ -265,7 +487,7 @@ mod tests {
             0xe28c_ca02, // add ip, ip, #0x2000   (imm8=2 ror 20)
             0xe53c_f010, // ldr pc, [ip, #-0x10]!
         ]);
-        let entries = decode_entries(EM_ARM, 0x4000, &code, None);
+        let entries = decode_entries(EM_ARM, 0x4000, &code, None, Endian::Little);
         assert_eq!(
             entries,
             vec![PltEntry {
@@ -279,7 +501,7 @@ mod tests {
 
     #[test]
     fn a_machine_without_a_decoder_has_no_entries() {
-        assert!(decode_entries(EM_PPC64, 0x1000, &[0u8; 64], None).is_empty());
+        assert!(decode_entries(EM_PPC64, 0x1000, &[0u8; 64], None, Endian::Big).is_empty());
     }
 
     /// i386 PIC entry `jmp *0xc(%ebx); push $0; jmp plt0` and the resolver
@@ -294,7 +516,7 @@ mod tests {
             0xff, 0xa3, 0xfc, 0xff, 0xff, 0xff, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
             0x90, 0x90,
         ]);
-        let entries = decode_entries(EM_386, 0x1cb0, &code, Some(0x5ec0));
+        let entries = decode_entries(EM_386, 0x1cb0, &code, Some(0x5ec0), Endian::Little);
         assert_eq!(
             entries
                 .iter()
@@ -303,6 +525,90 @@ mod tests {
             vec![(0x1cb0, 0x5ecc), (0x1cc0, 0x5ebc)]
         );
         // Without a known GOT base a PIC entry is not guessed at.
-        assert!(decode_entries(EM_386, 0x1cb0, &code, None).is_empty());
+        assert!(decode_entries(EM_386, 0x1cb0, &code, None, Endian::Little).is_empty());
+    }
+
+    #[test]
+    fn loongarch_plt_stub_decodes_ld_d_and_ld_w_got_slots() {
+        // pcalau12i $t3 (r15), +2 pages; ld.d $t3, $t3, 0x20; jirl $t1 (r13), $t3, 0; nop
+        let la64 = words(&[
+            0x1a00_0000 | (2 << 5) | 15,
+            0x28c0_0000 | (0x20 << 10) | (15 << 5) | 15,
+            0x4c00_0000 | (15 << 5) | 13,
+            0x0340_0000,
+        ]);
+        assert_eq!(
+            decode_entries(EM_LOONGARCH, 0x12000_0400, &la64, None, Endian::Little),
+            vec![PltEntry {
+                address: 0x12000_0400,
+                got_slot: 0x12000_2020,
+                size: 16,
+            }]
+        );
+
+        // Negative lo12: ld.w $t3, $t3, -8 from page +1 -> 0x10ff8
+        let neg_lo = (-8i32 as u32) & 0xfff;
+        let la32 = words(&[
+            0x1a00_0000 | (1 << 5) | 15,
+            0x2880_0000 | (neg_lo << 10) | (15 << 5) | 15,
+            0x4c00_0000 | (15 << 5) | 13,
+            0x0340_0000,
+        ]);
+        assert_eq!(
+            decode_entries(EM_LOONGARCH, 0x10020, &la32, None, Endian::Little),
+            vec![PltEntry {
+                address: 0x10020,
+                got_slot: 0x10ff8,
+                size: 16,
+            }]
+        );
+    }
+
+    #[test]
+    fn thumb2_mips_and_s390x_plt_stubs_decode() {
+        // Thumb-2 from `llvm-mc -triple=thumbv7-linux-gnueabihf`:
+        // movw r12, #0x1234; movt r12, #0x0001; add r12, pc; ldr.w pc, [r12]
+        let thumb2 = [
+            0x41, 0xf2, 0x34, 0x2c, 0xc0, 0xf2, 0x01, 0x0c, 0xfc, 0x44, 0xdc, 0xf8, 0x00, 0xf0,
+            0x00, 0xbf,
+        ];
+        assert_eq!(
+            decode_entries(EM_ARM, 0x1000, &thumb2, None, Endian::Little),
+            vec![PltEntry {
+                address: 0x1000,
+                // add_addr (0x1008) + 4 + 0x0001_1234
+                got_slot: 0x12240,
+                size: 16,
+            }]
+        );
+
+        // MIPS big-endian from `llvm-mc -triple=mips-linux-gnu`:
+        // lui $15, 1; lw $25, 0x20($15); jr $25; nop
+        let mips_be: Vec<u8> = [0x3c0f_0001u32, 0x8df9_0020, 0x0320_0008, 0x0000_0000]
+            .into_iter()
+            .flat_map(u32::to_be_bytes)
+            .collect();
+        assert_eq!(
+            decode_entries(EM_MIPS, 0x400500, &mips_be, None, Endian::Big),
+            vec![PltEntry {
+                address: 0x400500,
+                got_slot: 0x10020,
+                size: 16,
+            }]
+        );
+
+        // s390x big-endian from `llvm-mc -triple=s390x-linux-gnu`:
+        // larl %r1, .+0x100 (ri32=0x80); lg %r1, 0(%r1); br %r1
+        let s390x = [
+            0xc0, 0x10, 0x00, 0x00, 0x00, 0x80, 0xe3, 0x10, 0x10, 0x00, 0x00, 0x04, 0x07, 0xf1,
+        ];
+        assert_eq!(
+            decode_entries(EM_S390, 0x1000, &s390x, None, Endian::Big),
+            vec![PltEntry {
+                address: 0x1000,
+                got_slot: 0x1100,
+                size: 14,
+            }]
+        );
     }
 }

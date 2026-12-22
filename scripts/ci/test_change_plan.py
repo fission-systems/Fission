@@ -129,7 +129,8 @@ class ChangePlanTests(unittest.TestCase):
 
     def test_sweep_changes_run_the_sweep_smoke_before_merge(self):
         for path in (".github/workflows/freshbench-sweep.yml", "scripts/ci/freshbench_sweep.py",
-                     "scripts/ci/freshbench_sweep_costs.json", "scripts/ci/freshbench_corpus.py"):
+                     "scripts/ci/freshbench_sweep_costs.json", "scripts/ci/freshbench_tracks.py",
+                     "scripts/ci/freshbench_corpus.py"):
             self.assertTrue(plan([path], "pull_request")[1]["run_sweep_smoke"], path)
             self.assertTrue(plan([path], "merge_group")[1]["run_sweep_smoke"], path)
             self.assertFalse(plan([path], "push")[1]["run_sweep_smoke"], path)
@@ -171,7 +172,6 @@ class ChangePlanTests(unittest.TestCase):
 
     def test_cli_contract_and_replay_gates_are_selected_for_their_owners(self):
         self.assertTrue(plan(["crates/fission-cli/src/cli/contract/schema.rs"], "merge_group")[1]["run_doc_checks"])
-        self.assertTrue(plan(["crates/fission-quotient/src/report.rs"], "pull_request")[1]["run_doc_checks"])
         self.assertTrue(plan(["crates/fission-dir/src/eval.rs"], "pull_request")[1]["run_replay_checks"])
         self.assertFalse(plan(["docs/CLI.md"], "merge_group")[1]["run_replay_checks"])
 

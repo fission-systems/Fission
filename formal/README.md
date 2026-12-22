@@ -113,7 +113,7 @@ not yet required by branch protection or by the release publish job.
 
 * Pull requests and merge groups check the event's candidate SHA against
   its base SHA. The [xtask interface](../xtask/FORMAL.md) builds the
-  theorem roots, audits axioms and the registry, and runs all scalar vectors
+  theorem roots, audits axioms and the registry, and runs all scalar and circuit vectors
   for any impacted rule or unknown diff. An empty selection still runs the
   proofs and compares registry coverage. Missing base evidence forces full
   conformance and a failed observation. Inspect `check.json` for selection
@@ -183,7 +183,8 @@ records the F2 scope. Rust represents 1–512 bits in eight limbs and
 publishes scalar bounds through 64 bits. The proofs use mathematical
 bitvectors. They assume faithful projection of limbs and typed operands.
 This Known Bits theorem excludes the Rust code, mutable DAG cache,
-Range and combined reduction. `dag.facts` and `dag.opaque` stay open.
+Range and combined reduction. FVI-13 proves `dag.facts` for the typed
+scalar model separately. `dag.opaque` remains open.
 
 Run `cargo xtask formal prove --replay` and
 `cargo test --locked -p fission-solver --lib known_bits` from the repository
@@ -251,7 +252,11 @@ model checks and assumption rollback. Expected contradictions require
 
 The [AIG model](FissionFormal/Solver/AIG.lean) evaluates a topologically
 ordered arena. `addAnd_sound` covers constant, identity and complement
-folds, unordered pair reuse and fresh gates. The [bit circuits](FissionFormal/Solver/BitBlast.lean)
+folds, unordered pair reuse, one level of absorption or restriction and
+fresh gates. An exact structural match wins over a local rewrite and a
+replacement pair is not rewritten again. `addXor_sound` and `addIte_sound`
+cover phase normalization and constant mux arms. The rewrite counters and
+the node budget stay outside the model. The [bit circuits](FissionFormal/Solver/BitBlast.lean)
 include the seven-AND adder and modular ripple addition of zero-padded
 slices. The [CNF model](FissionFormal/Solver/CNF.lean) compiles signed
 wires and multiple assertions. Its main guarantees are
@@ -278,8 +283,118 @@ cargo test --locked -p fission-solver --test integration -- aig_cnf:: drat_check
 ```
 
 The Rust tests also check reconstructed values, unassigned inputs, rejected
-proofs and budget exhaustion. They provide separate evidence. The existing
-scalar conformance runner awards no F3 credit for these circuit targets.
+proofs and budget exhaustion. They provide separate evidence. The standalone
+Rust tests alone confer no F3 credit.
+
+## FVI-14 — Rust–Lean circuit conformance
+
+The [shared runner](conformance/README.md#fvi-14-circuit-observations)
+checks 21 circuit targets alongside the 23 scalar IDs. Run
+`cargo xtask formal conformance --output target/fvi-14` with a fresh
+output directory, then `cargo xtask formal report --evidence target/fvi-14`.
+Only a complete, current, replayed match permits F3. A proof-only audit
+retains F2 for circuit targets. F3 is finite evidence within the listed
+fixtures, with no Rust refinement or solver-wide correctness claim.
+
+## FVI-13 — Cached analysis on the scalar DAG
+
+After any finite sequence of canonical insertions and mode requests,
+every cached mask and range contains the corresponding value in every
+environment. `DAG.pass_after` uses those facts to prove value preservation
+for the typed pass. `DAG.run_after` includes the existing abstract alias
+cache and both failure paths. See the [model boundary](SOLVER_REWRITES.md#fvi-13-canonical-scalar-dag)
+and [executable examples](Tests/DAGCache.lean).
+
+Run `lake build` in this directory. From the repository root run
+`cargo xtask formal prove --replay` and
+`cargo test --locked -p fission-solver --test integration -- known_bits:: range:: word_simplify:: dag_lowering_bounds:: dag_lowering_review_fixes::`.
+The Rust tests exercise the implementation separately.
+
+## FVI-15 — P-code execution foundation
+
+Import [Execution](FissionFormal/PCode/Execution.lean) explicitly. The challenge
+root and the existing pure P-code definitions stay unchanged. The execution
+model uses the same `Fission.PCode.add` for modular addition.
+
+A scalar instruction has a single width in bytes. Input and output widths
+agree by construction. Registers and unique temporaries are byte ranges in
+separate spaces. LOAD and STORE take an already resolved 64-bit RAM address.
+A fixed layout supplies guest byte order and a read/write predicate for
+each byte. The caller supplies all initial byte values.
+
+| Scope (F2, model only) | Guarantee |
+| --- | --- |
+| [Storage](FissionFormal/PCode/Memory.lean), any byte count | `pack_unpack` and `unpack_pack` are inverses. `write_byte` describes aliasing. `read_write` and `read_disjoint` hold for both byte orders. |
+| COPY, INT_ADD, LOAD, STORE, 1–8 bytes | `execute_ok` characterizes success. `execute_value` and `execute_frame` give the destination value and unchanged bytes. `intAdd_value` uses both original operands. |
+| RAM transfer | `round_trip` proves completion and the entire final state of a STORE followed by LOAD under explicit width and access conditions. `store_load` covers any successfully read source. |
+| Finite straight-line lists | `run_fault` and `run_append` preserve the completed prefix and stop at the first error. `run_protected` preserves every write-protected byte, including on early exit. |
+
+Width validation precedes source reads (left to right), then destination
+validation. Each access checks the end-exclusive bound against 2^64 before
+permissions. Denial identifies the requested range by its base and mode.
+A fault commits no part of that instruction. Unsupported instructions stop
+separately. FVI-16 compares this atomic policy with the emulator.
+
+Lazy mapping, shadow state, architecture-specific register effects, wide
+values, intrinsics, traps, decoding and lifting are outside this contract.
+FVI-17 adds control flow. The [examples](Tests/PCodeExecution.lean) exercise the Lean
+model only. The solver registry denominator and F3 population exclude
+these claims.
+
+Run `lake build` here and `cargo xtask formal prove --replay` at the root.
+The strict namespace audit runs during build and live inspection.
+Lean's `leanchecker` rechecks PCode and its execution modules. The
+independent comparator backends below cover generated challenges only.
+
+## FVI-16 — P-code conformance
+
+[Observe](FissionFormal/PCode/Observe.lean) states what a run exposes: final
+bytes, the number of completed instructions, the stop and the first refused
+byte. All results below are F2.
+
+| Theorem | Guarantee |
+| --- | --- |
+| `refused_spec` | The reported address is in the range, refused, and every earlier byte of the range is allowed. |
+| `check_denied` | A check denies exactly when the range ends by 2^64 and has a refused byte. |
+| `observe_run` | State and stop are those of `run`. |
+| `observe_prefix`, `observe_complete` | The final state is what the completed prefix computes alone. Without a stop every instruction completed. |
+| `observe_refused` | Every denied run reports such an address. |
+
+The [P-code runner](conformance/README.md#p-code-execution-fvi-16-fvi-17)
+executes this model and the emulator on the same programs. A passing run on
+a clean revision gives the named claims of
+[their own list](conformance/pcode_claims.json) F3 for the domain listed
+there: nine from FVI-16 and six from FVI-17. Nothing here is F4: no theorem
+relates the Rust source to the model.
+
+## FVI-17 — P-code control flow
+
+[Flow](FissionFormal/PCode/Flow.lean) adds BRANCH, CBRANCH, BRANCHIND and
+RETURN to a block of guest instructions. A branch goes a distance within its
+own instruction or leaves the block for a guest address. P-code encodes the
+two differently, so the value never decides which one is meant.
+
+`runInsns` is the reference meaning: each instruction runs alone, and the
+next one starts where the previous one ended. `runBlock` is what the
+interpreter does: it resolves all distances first and runs one flat list.
+Both take a number of steps (fuel), and `none` means that it ran out. All
+results are F2.
+
+| Theorem | Guarantee |
+| --- | --- |
+| `flat_block` | `runBlock` and `runInsns` give the same result for every block, state and fuel. |
+| `resolve_spec`, `act_inside` | A distance resolves exactly to the operation it names or to the end of its instruction, and never leaves the instruction. |
+| `place_addr`, `go_leave` | A guest address is never taken for a distance. Leaving ends the run with the state of that moment. |
+| `act_cond`, `read_zero` | A conditional branch goes on exactly when every byte of its operand is zero, in both byte orders. |
+| `act_jump` | An indirect branch leaves for the zero-extended word it reads. |
+| `act_control` | No branch changes the state. |
+| `go_fuel` | More fuel never changes a finished run. |
+| `countdown_run` | A loop that counts a slot down ends after exactly as many rounds as the slot said. |
+| `go_protected`, `go_refused` | Write-protected bytes survive loops and exits. A denied run names the first refused byte. |
+| `straight_line` | Without branches a block is the FVI-15 and FVI-16 run, however its operations are grouped. |
+
+Calls, CALLOTHER, symbolic conditions and the interpreter's operation budget
+are not modeled.
 
 ## Rust integration tests
 

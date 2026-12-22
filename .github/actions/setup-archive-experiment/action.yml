@@ -1,0 +1,41 @@
+name: Setup Nextest Archive Experiment
+description: Prepare identical Linux test environments for the opt-in archive A/B experiment
+
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-utils
+    - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      with:
+        toolchain: stable
+    - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
+      with:
+        tool: cargo-nextest@0.9.154
+    - name: Install system dependencies
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends libssl-dev build-essential file pkg-config
+    - name: Record execution identity
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p archive-evidence
+        # Some integration tests embed CARGO_MANIFEST_DIR and CARGO_BIN_EXE.
+        # Require identical absolute checkout/target paths, not just source SHA.
+        {
+          printf 'run=%s/%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+          git rev-parse HEAD
+          pwd -P
+          rustc -Vv
+          cargo -V
+          cargo nextest --version
+          uname -m
+          nproc
+          printf 'runner-image=%s\n' "${ImageVersion:-unknown}"
+          lscpu | grep '^Model name:'
+          printf 'crates=%s\nprofile=%s\nthreads=%s\nbuild-jobs=%s\n' "$CRATES" "$PROFILE" "$NEXTEST_TEST_THREADS" "$CARGO_BUILD_JOBS"
+          sha256sum Cargo.lock .config/nextest.toml resources.lock
+        } > archive-evidence/identity.txt
+        # Cold target / no sccache on either arm. Resource setup is common.
+        test ! -e target

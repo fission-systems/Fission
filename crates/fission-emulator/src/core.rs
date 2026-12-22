@@ -16,6 +16,48 @@ use std::sync::Arc;
 pub static IS_INTERRUPTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// The solver variable of each standard-input byte.
+///
+/// A path is explored by running it again from its start, and what an earlier
+/// run learned about a byte has to be about the same variable the next one
+/// reads: the same position in the stream, read to the same address, is the
+/// same variable in every run. Two reads into one buffer are different
+/// positions, so they stay two variables though they share a name.
+///
+/// Like the solver's nodes these belong to the emulator, not to a checkpoint.
+#[derive(Default)]
+struct SymbolicStdin {
+    /// The variable of every byte read so far on any path.
+    variables: BTreeMap<(usize, String), fission_solver::ast::SymNodeId>,
+    positions: BTreeMap<fission_solver::ast::SymNodeId, usize>,
+    /// Values installed for a concolic replay, by position: what the read that
+    /// delivers that byte gives the guest.
+    overrides: BTreeMap<usize, u8>,
+}
+
+impl SymbolicStdin {
+    /// The variable of the byte at `position` when it is read under `name`,
+    /// which carries the address.
+    fn variable(
+        &mut self,
+        solver: &mut fission_solver::Solver,
+        position: usize,
+        name: String,
+    ) -> fission_solver::ast::SymNodeId {
+        let bits = crate::bit_width_from_byte_size(1);
+        let read = (position, name);
+        if let Some(&known) = self.variables.get(&read)
+            && solver.nodes().contains_key(&known)
+        {
+            return known;
+        }
+        let variable = solver.register_var(read.1.clone(), bits);
+        self.variables.insert(read, variable);
+        self.positions.insert(variable, position);
+        variable
+    }
+}
+
 /// Aggregate cap on symbolic stdin byte variables registered across an emulator run.
 pub const MAX_SYMBOLIC_STDIN_BYTES: usize = 64 * 1024;
 
@@ -191,7 +233,8 @@ pub struct Emulator {
     /// Taint sources, interned label sets, and what reached a sink. Only
     /// meaningful under [`crate::observe::ShadowMode::Taint`].
     pub taint: crate::taint::TaintState,
-    /// Aggregate count of symbolic stdin bytes registered across this run.
+    /// Aggregate count of symbolic stdin bytes registered across this run:
+    /// the position of the next one.
     pub(crate) symbolic_stdin_bytes: usize,
     /// Aggregate count of bytes marked through [`Self::taint_range`] across this run.
     pub(crate) taint_marked_bytes: u64,
@@ -326,10 +369,8 @@ pub struct Emulator {
     /// [`Self::note_unanswered_userop`] and consumed by the dispatcher.
     pub(crate) pending_unanswered_userop: Option<(String, UnansweredUseropCause)>,
 
-    /// Model values installed for a concolic replay, keyed by the guest
-    /// destination address of a symbolic input byte. Applied when an OS read
-    /// writes into that address so repeated reads observe the same model.
-    pub(crate) symbolic_input_overrides: BTreeMap<u64, u8>,
+    /// The variables of the standard input, and a replay's values for it.
+    symbolic_stdin: SymbolicStdin,
 
     /// Decoded blocks, by entry PC.
     pub block_cache: crate::block_cache::BlockCache,
@@ -539,15 +580,25 @@ const X86_FALLBACK_USEROPS: &[(u32, &str)] = &[
     (20, "XRELEASE"),
 ];
 
+/// A branch whose outcome depends on symbolic input.
+///
+/// One instruction can record several (`bsf` tests a bit per turn of a loop in
+/// its own p-code), in the order they ran.
 #[derive(Clone, Debug)]
 pub struct SymBranch {
+    /// Instructions started when the branch ran, its own included.
     pub step_index: u64,
+    /// The branching instruction.
     pub pc: u64,
     pub condition_val_taken: bool,
-    /// The SymNodeId of the boolean condition AST node, if the condition was tainted/symbolic.
+    /// The condition's node. Under [`crate::observe::ShadowMode::Symbolic`] a
+    /// one-bit expression, true when the branch is taken.
     pub condition_node: Option<fission_solver::ast::SymNodeId>,
-    /// Target if we inverted the condition (if false it would be rel_idx, if true it would be fallback rel_idx)
+    /// Where the way not taken goes when it stays inside the instruction: an
+    /// op index in the translation block. `alt_addr` is then `None`.
     pub alt_rel_idx: Option<usize>,
+    /// Where the way not taken goes when it leaves the instruction. For an
+    /// indirect branch, the concrete target.
     pub alt_addr: Option<u64>,
     /// Concrete candidate targets for a symbolic indirect branch/call/return.
     /// Empty for a conditional branch.
@@ -868,7 +919,7 @@ impl Emulator {
             symbolic_address_policy: SymbolicAddressPolicy::default(),
             unanswered_userop_policy: UnansweredUseropPolicy::default(),
             pending_unanswered_userop: None,
-            symbolic_input_overrides: BTreeMap::new(),
+            symbolic_stdin: SymbolicStdin::default(),
             block_cache: crate::block_cache::BlockCache::new(),
             single_step: false,
             thread_blocks: true,
@@ -1155,14 +1206,16 @@ impl Emulator {
     /// `None` means the architecture's number has no counterpart -- an honest
     /// "unknown syscall", and better than translating it into an unrelated one.
     pub fn syscall_number(&mut self) -> Option<u64> {
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
+        let abi = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch)?;
         let raw = self.read_register_u64(abi.number).unwrap_or(0);
         abi.canonical_number(raw)
     }
 
     /// The raw number the guest put in the number register, for reporting.
     pub fn raw_syscall_number(&mut self) -> u64 {
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
+        let Some(abi) = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch) else {
+            return 0;
+        };
         self.read_register_u64(abi.number).unwrap_or(0)
     }
 
@@ -1172,11 +1225,36 @@ impl Emulator {
     /// architecture's *call* registers. x86-64 passes the fourth argument in
     /// `R10` here and `RCX` there, because `syscall` clobbers `RCX`.
     pub fn syscall_arg(&mut self, n: usize) -> u64 {
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
+        let Some(abi) = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch) else {
+            return 0;
+        };
+        if n >= abi.register_arg_count() {
+            return self.read_syscall_stack_arg(&abi, n).unwrap_or(0);
+        }
         abi.args
             .get(n)
             .and_then(|reg| self.read_register_u64(reg).ok())
             .unwrap_or(0)
+    }
+
+    /// Argument `n` of a syscall whose ABI passes it on the user stack.
+    fn read_syscall_stack_arg(
+        &mut self,
+        abi: &crate::os::linux::syscall_conv::SyscallAbi,
+        n: usize,
+    ) -> Option<u64> {
+        let offset = abi.stack_arg_offset(n)?;
+        let width = usize::from(self.arch.pointer_size).min(8);
+        let sp = self.read_stack_pointer();
+        let ram = self.state.ram_space();
+        let bytes = self
+            .state
+            .read_space(ram, sp.checked_add(offset)?, width)
+            .ok()?;
+        Some(crate::pcode::state::decode_u64(
+            &bytes,
+            self.state.spaces_layout.big_endian,
+        ))
     }
 
     /// All six argument registers, for a report.
@@ -1188,10 +1266,62 @@ impl Emulator {
         out
     }
 
-    /// Where a syscall's result goes.
+    /// Where a syscall's result goes, encoding errors according to the guest
+    /// ABI's [`crate::os::linux::syscall_conv::SyscallErrorConvention`].
     pub fn set_syscall_return(&mut self, value: u64) -> Result<()> {
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
-        self.write_register_u64(abi.result, value)
+        use crate::os::linux::syscall_conv::{SyscallAbi, SyscallErrorConvention};
+        let abi = SyscallAbi::try_for_arch(&self.arch).ok_or_else(|| {
+            anyhow::anyhow!(
+                "no Linux syscall ABI registered for architecture `{}`",
+                self.arch.name
+            )
+        })?;
+        let errno = crate::os::linux::decode_linux_syscall_errno(value, self.arch.pointer_size);
+        // The number the guest sees: MIPS and SPARC number errnos above 34
+        // differently, so an unlisted one is an error here, not a wrong number.
+        let guest_errno = match errno {
+            Some(errno) if abi.error_convention != SyscallErrorConvention::NegativeErrno => {
+                Some(abi.errno_to_guest(errno).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "errno {errno} has no number for the `{}` syscall ABI",
+                        abi.abi_name
+                    )
+                })?)
+            }
+            _ => None,
+        };
+        match abi.error_convention {
+            SyscallErrorConvention::NegativeErrno => self.write_register_u64(abi.result, value),
+            SyscallErrorConvention::MipsA3Flag => {
+                if let Some(errno) = guest_errno {
+                    self.write_register_u64("a3", 1)?;
+                    self.write_register_u64(abi.result, errno)
+                } else {
+                    self.write_register_u64("a3", 0)?;
+                    self.write_register_u64(abi.result, value)
+                }
+            }
+            SyscallErrorConvention::PowerPcCr0So => {
+                let cr0 = self.read_register_u64("cr0").unwrap_or(0);
+                if let Some(errno) = guest_errno {
+                    // `ppc_common.sinc`: setCrBit(cr0, 3, 1) sets bit 0 (0x01).
+                    self.write_register_u64("cr0", cr0 | 0x01)?;
+                    self.write_register_u64(abi.result, errno)
+                } else {
+                    self.write_register_u64("cr0", cr0 & !0x01)?;
+                    self.write_register_u64(abi.result, value)
+                }
+            }
+            SyscallErrorConvention::SparcCarryFlag => {
+                let failed = u64::from(guest_errno.is_some());
+                self.write_register_u64("i_cf", failed)?;
+                // A 64-bit wrapper tests `%xcc`, whose condition reads `x_cf`.
+                if self.arch.pointer_size == 8 {
+                    self.write_register_u64("x_cf", failed)?;
+                }
+                self.write_register_u64(abi.result, guest_errno.unwrap_or(value))
+            }
+        }
     }
 
     /// Set the FS segment base, in both places that can be asked for it.
@@ -1505,20 +1635,37 @@ impl Emulator {
         }
     }
 
-    /// Install per-address concrete input values used during a concolic
-    /// replay. Returns the number of override bytes installed.
-    pub fn set_symbolic_input_overrides(&mut self, overrides: BTreeMap<u64, u8>) -> usize {
-        let count = overrides.len();
-        self.symbolic_input_overrides = overrides;
-        count
+    /// Give the guest these values for its standard input during a concolic
+    /// replay, by position in the stream ([`Self::symbolic_stdin_position`]).
+    pub fn set_symbolic_stdin_overrides(&mut self, overrides: BTreeMap<usize, u8>) {
+        self.symbolic_stdin.overrides = overrides;
     }
 
-    pub fn clear_symbolic_input_overrides(&mut self) {
-        self.symbolic_input_overrides.clear();
+    pub fn clear_symbolic_stdin_overrides(&mut self) {
+        self.symbolic_stdin.overrides.clear();
     }
 
-    pub(crate) fn symbolic_input_override(&self, addr: u64) -> Option<u8> {
-        self.symbolic_input_overrides.get(&addr).copied()
+    /// The position in the standard input of the byte `variable` stands for,
+    /// or `None` when it is not one.
+    pub fn symbolic_stdin_position(
+        &self,
+        variable: fission_solver::ast::SymNodeId,
+    ) -> Option<usize> {
+        self.symbolic_stdin.positions.get(&variable).copied()
+    }
+
+    /// Put a replay's values into the standard-input bytes `chunk`, which the
+    /// current read is about to deliver after the `delivered` before them.
+    pub(crate) fn override_symbolic_stdin(&self, delivered: usize, chunk: &mut [u8]) {
+        if self.symbolic_stdin.overrides.is_empty() {
+            return;
+        }
+        let first = self.symbolic_stdin_bytes.saturating_add(delivered);
+        for (position, byte) in (first..).zip(chunk) {
+            if let Some(&value) = self.symbolic_stdin.overrides.get(&position) {
+                *byte = value;
+            }
+        }
     }
 
     /// Restore a machine-state checkpoint that carries no full guest-runtime
@@ -1599,8 +1746,9 @@ impl Emulator {
 
     /// Mark transferred stdin bytes in symbolic shadow memory (when not in
     /// pure taint mode, which owns shadow slots via [`Self::taint_range`]),
-    /// honoring [`MAX_SYMBOLIC_STDIN_BYTES`] and guest address bounds.
-    pub(crate) fn mark_symbolic_stdin_range(&mut self, addr: u64, len: usize) {
+    /// honoring [`MAX_SYMBOLIC_STDIN_BYTES`] and guest address bounds. Each
+    /// byte's variable is named `{prefix}_{address}`.
+    pub(crate) fn mark_symbolic_stdin_range(&mut self, addr: u64, len: usize, prefix: &str) {
         if matches!(self.shadow_mode, crate::observe::ShadowMode::Taint) || len == 0 {
             return;
         }
@@ -1620,9 +1768,10 @@ impl Emulator {
             let Some(at) = addr.checked_add(i as u64) else {
                 break;
             };
-            let node = self
-                .solver
-                .register_var(format!("stdin_{at}"), crate::bit_width_from_byte_size(1));
+            let position = self.symbolic_stdin_bytes.saturating_add(i);
+            let node =
+                self.symbolic_stdin
+                    .variable(&mut self.solver, position, format!("{prefix}_{at}"));
             self.state.set_shadow_memory(ram, at, node);
             marked += 1;
         }
@@ -2453,6 +2602,29 @@ impl Emulator {
         }
     }
 
+    /// Decode whether the guest's current syscall return state represents an
+    /// error under its ABI's [`crate::os::linux::syscall_conv::SyscallErrorConvention`].
+    pub(crate) fn read_syscall_errno(&mut self) -> Option<i64> {
+        use crate::os::linux::syscall_conv::{SyscallAbi, SyscallErrorConvention};
+        let abi = SyscallAbi::try_for_arch(&self.arch)?;
+        let ret = self.read_register_u64(abi.result).ok()?;
+        match abi.error_convention {
+            SyscallErrorConvention::NegativeErrno => {
+                crate::os::linux::decode_linux_syscall_errno(ret, self.arch.pointer_size)
+            }
+            SyscallErrorConvention::MipsA3Flag => {
+                (self.read_register_u64("a3").unwrap_or(0) != 0).then(|| abi.errno_from_guest(ret))
+            }
+            SyscallErrorConvention::PowerPcCr0So => {
+                (self.read_register_u64("cr0").unwrap_or(0) & 0x01 != 0)
+                    .then(|| abi.errno_from_guest(ret))
+            }
+            SyscallErrorConvention::SparcCarryFlag => (self.read_register_u64("i_cf").unwrap_or(0)
+                != 0)
+                .then(|| abi.errno_from_guest(ret)),
+        }
+    }
+
     pub(crate) fn flush_resumed_blocked_syscall(&mut self) {
         let task_id = self.current_tid;
         let Some(event_id) = self.blocked_syscall_events.remove(&task_id) else {
@@ -2461,11 +2633,11 @@ impl Emulator {
         if self.observers.is_empty() {
             return;
         }
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
+        let Some(abi) = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch) else {
+            return;
+        };
         let ret = self.read_register_u64(abi.result).ok();
-        let errno = ret.and_then(|value| {
-            crate::os::linux::decode_linux_syscall_errno(value, self.arch.pointer_size)
-        });
+        let errno = self.read_syscall_errno();
         let outcome = match errno {
             Some(err) => crate::observe::CallOutcome::error(
                 ret,

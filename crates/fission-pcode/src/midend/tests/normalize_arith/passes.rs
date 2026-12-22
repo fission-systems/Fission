@@ -619,6 +619,7 @@ fn subfloat_flow_narrowing_elides_redundant_casts() {
         name: "test_subfloat".to_string(),
         int_param_offsets: Vec::new(),
         float_param_offsets: Vec::new(),
+        float_param_regs: Vec::new(),
         float_shares_int_slots: false,
         params: vec![
             PreHirBinding {
@@ -711,6 +712,7 @@ fn normalize_or_compare_simplifies_zero_comparisons() {
         is_big_endian: false,
         int_param_offsets: Vec::new(),
         float_param_offsets: Vec::new(),
+        float_param_regs: Vec::new(),
         float_shares_int_slots: false,
         params: vec![],
         locals: vec![

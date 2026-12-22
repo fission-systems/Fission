@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "fission-ttd-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+fission-ttd = { path = ".." }
+
+[[bin]]
+name = "fuzz_trace_container"
+path = "fuzz_targets/fuzz_trace_container.rs"
+test = false
+doc = false
+bench = false

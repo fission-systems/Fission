@@ -1,9 +1,10 @@
 use crate::exploration::ExplorationTechnique;
-use crate::state::SimState;
-use anyhow::Result;
-use fission_emulator::core::{Emulator, RunOutcome};
-use fission_solver::{SatResult, SymExpr};
-use std::collections::HashMap;
+use crate::state::{BranchSide, SimState, SimStateHistory};
+use anyhow::{Context, Result};
+use fission_emulator::core::{Emulator, RunOutcome, SymBranch};
+use fission_solver::{SatResult, SymExpr, SymNodeId};
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 /// What the solver established about one path's constraints.
 ///
@@ -34,10 +35,10 @@ pub struct SimulationManager {
     pub max_steps: u64,
     /// How many `step()` calls have completed in this explore session.
     pub steps_taken: u64,
-    /// Distinct solver models that were replayed from the pre-step checkpoint.
+    /// Solver models whose replay took the path they were solved for.
     pub replay_successes: u64,
-    /// Forks that fell back to a forced alternate PC because a model could
-    /// not be replayed (no model, concrete-only path, or replay divergence).
+    /// Forks parked in `unverified` because no replay took their path: no
+    /// model, no input to put it in, or a run that went another way.
     pub replay_fallbacks: u64,
     /// Outcome/failure reason counts for the report.
     pub reasons: std::collections::BTreeMap<String, usize>,
@@ -148,268 +149,19 @@ impl SimulationManager {
             .get_mut("active")
             .map(std::mem::take)
             .unwrap_or_default();
-        let mut next_active = Vec::new();
-        let mut next_deadended = Vec::new();
-        let mut next_unsat = Vec::new();
-        let mut next_undecided = Vec::new();
-        let mut next_errored = Vec::new();
-        let mut next_unverified = Vec::new();
-        let mut next_length_limited = Vec::new();
-        let mut next_budget_limited = Vec::new();
-
+        let mut reached = Vec::new();
         for state in active_states {
-            // Restore the full versioned path snapshot (RAM, registers, OS state,
-            // heap cursor, clocks, signals, exit status, stdin, and flush stale
-            // cached decoded blocks).
-            state.restore_into(&mut self.emu)?;
-
-            // Run until the next symbolic branch or halt (Phase D gate).
-            // The solver sees this path's conditions while symbolic
-            // addresses/indirect targets are evaluated during the run.
-            self.emu.solver.clear_assertions();
-            for constraint in &state.history.constraints {
-                self.emu
-                    .solver
-                    .try_assert(constraint.clone())
-                    .map_err(|error| anyhow::anyhow!("path constraint is invalid: {error}"))?;
-            }
-            let path_limit = self
-                .techniques
-                .iter()
-                .filter_map(|technique| technique.max_path_instructions())
-                .min();
-            let original_max_inst = self.emu.max_inst;
-            let limited_by_path_limiter = path_limit
-                .is_some_and(|limit| original_max_inst.is_none_or(|current| limit < current));
-            if let Some(limit) = path_limit {
-                self.emu.max_inst = Some(match original_max_inst {
-                    Some(current) => current.min(limit),
-                    None => limit,
-                });
-            }
-            self.emu.sym_events.clear();
-            self.emu.sym_stop_requested = false;
-            self.emu.halt_requested = false;
-            let run_result = self.emu.resume();
-            let gate_stopped = self.emu.sym_stop_requested;
-            self.emu.max_inst = original_max_inst;
-            self.emu.solver.clear_assertions();
-            // Clear stop so subsequent forks can run again.
-            self.emu.sym_stop_requested = false;
-
-            let outcome = match run_result {
-                Ok(outcome) => outcome,
-                Err(error) => {
-                    self.note_reason("run_error");
-                    tracing::warn!(%error, "symbolic state run failed");
-                    next_errored.push(
-                        SimState::capture_from_emulator(&self.emu)?
-                            .with_history(state.history.clone()),
-                    );
-                    continue;
-                }
-            };
-            match outcome {
-                RunOutcome::SymGate => {}
-                RunOutcome::HitBreakpoint(_) if gate_stopped && !self.emu.sym_events.is_empty() => {
-                }
-                RunOutcome::HitBudget => {
-                    let stopped = SimState::capture_from_emulator(&self.emu)?
-                        .with_history(state.history.clone());
-                    if limited_by_path_limiter {
-                        self.note_reason("length_limit");
-                        next_length_limited.push(stopped);
-                    } else {
-                        self.note_reason("budget_hit");
-                        next_budget_limited.push(stopped);
-                    }
-                    continue;
-                }
-                other => {
-                    let reason = match other {
-                        RunOutcome::Halted | RunOutcome::ProcessExited => "exited",
-                        RunOutcome::HitBreakpoint(_) => "breakpoint",
-                        RunOutcome::HitWatchpoint(_) => "watchpoint",
-                        RunOutcome::Interrupted => "interrupted",
-                        RunOutcome::LoopExit => "loop_exit",
-                        RunOutcome::Returned => "returned",
-                        RunOutcome::Stepped => "stepped",
-                        RunOutcome::Unimplemented { .. } => "unimplemented",
-                        RunOutcome::SymGate | RunOutcome::HitBudget => unreachable!(),
-                    };
-                    self.note_reason(reason);
-                    next_deadended.push(
-                        SimState::capture_from_emulator(&self.emu)?
-                            .with_history(state.history.clone()),
-                    );
-                    continue;
-                }
-            }
-
-            let branches = std::mem::take(&mut self.emu.sym_events);
-            let Some(branch) = branches.into_iter().next() else {
-                self.note_reason("no_symbolic_branch");
-                next_deadended.push(
-                    SimState::capture_from_emulator(&self.emu)?.with_history(state.history.clone()),
-                );
-                continue;
-            };
-            let forks: Vec<(SymExpr, u64, bool)> = if !branch.indirect_targets.is_empty() {
-                let Some(node) = branch.target_node.or(branch.condition_node) else {
-                    next_deadended.push(
-                        SimState::capture_from_emulator(&self.emu)?
-                            .with_history(state.history.clone()),
-                    );
-                    continue;
-                };
-                let Some(target_expr) = self.emu.solver.nodes().get(&node).cloned() else {
-                    next_deadended.push(
-                        SimState::capture_from_emulator(&self.emu)?
-                            .with_history(state.history.clone()),
-                    );
-                    continue;
-                };
-                let width = target_expr.get_bit_width();
-                branch
-                    .indirect_targets
-                    .iter()
-                    .map(|&target| {
-                        (
-                            SymExpr::new_eq(target_expr.clone(), SymExpr::new_const(target, width)),
-                            target,
-                            true,
-                        )
-                    })
-                    .collect()
-            } else {
-                let Some(cond_node) = branch.condition_node else {
-                    next_deadended.push(
-                        SimState::capture_from_emulator(&self.emu)?
-                            .with_history(state.history.clone()),
-                    );
-                    continue;
-                };
-                let Some(cond_expr) = self.emu.solver.nodes().get(&cond_node).cloned() else {
-                    next_deadended.push(
-                        SimState::capture_from_emulator(&self.emu)?
-                            .with_history(state.history.clone()),
-                    );
-                    continue;
-                };
-
-                let true_expr = cond_expr.clone();
-                let false_expr = SymExpr::Eq(
-                    Box::new(cond_expr),
-                    Box::new(SymExpr::Const { val: 0, size: 1 }),
-                );
-                let concrete_pc = self.emu.pc;
-                let alt_pc = branch.alt_addr.unwrap_or(concrete_pc);
-                let (concrete_constraint, alt_constraint) = if branch.condition_val_taken {
-                    (true_expr, false_expr)
-                } else {
-                    (false_expr, true_expr)
-                };
-                vec![
-                    (concrete_constraint, concrete_pc, branch.condition_val_taken),
-                    (alt_constraint, alt_pc, !branch.condition_val_taken),
-                ]
-            };
-
-            let post_branch =
-                SimState::capture_from_emulator(&self.emu)?.with_history(state.history.clone());
-            let branch_pc = branch.pc;
-            let mut path_constraints = state.history.constraints.clone();
-
-            // Prune only what the solver proved impossible. A path it could
-            // not decide is kept, but not explored: exploring it would let a
-            // technique report a target reached on a path nobody showed to
-            // exist.
-            for (constraint, target_pc, expected_taken) in forks {
-                let mut fallback =
-                    post_branch.fork_from_checkpoint(constraint.clone(), target_pc)?;
-                let feasibility = self.path_feasibility(&fallback);
-                match feasibility {
-                    PathFeasibility::Feasible => {
-                        path_constraints.truncate(state.history.constraints.len());
-                        path_constraints.push(constraint.clone());
-                        let mut history = state.history.clone();
-                        history.constraints.push(constraint);
-                        history.branch_pcs.push(branch_pc);
-                        let model = self.solve_constraints_for(&state, &path_constraints);
-                        let replay = match model.as_deref() {
-                            Some(inputs) if !inputs.is_empty() => self.replay_from_checkpoint(
-                                &state,
-                                &history,
-                                inputs,
-                                branch.pc,
-                                expected_taken,
-                                target_pc,
-                            )?,
-                            _ => None,
-                        };
-                        if let Some(replayed) = replay {
-                            self.replay_successes = self.replay_successes.saturating_add(1);
-                            next_active.push(replayed);
-                        } else {
-                            self.replay_fallbacks = self.replay_fallbacks.saturating_add(1);
-                            self.note_reason("replay_fallback");
-                            fallback.replay_verified = false;
-                            fallback.history = history;
-                            next_unverified.push(fallback);
-                        }
-                    }
-                    PathFeasibility::Infeasible => {
-                        self.note_reason("path_infeasible");
-                        next_unsat.push(fallback);
-                    }
-                    PathFeasibility::Undecided(reason) => {
-                        let category = if reason.contains("panicked") {
-                            "solver_panic"
-                        } else if reason.starts_with("solver error") {
-                            "solver_error"
-                        } else {
-                            "solver_unknown"
-                        };
-                        self.note_reason(category);
-                        tracing::warn!(pc = fallback.pc, %reason, "path feasibility undecided");
-                        next_undecided.push(fallback);
-                    }
-                }
-            }
+            self.advance(state, &mut reached)?;
         }
-
-        self.stashes
-            .entry("active".to_string())
-            .or_default()
-            .extend(next_active);
-        self.stashes
-            .entry("deadended".to_string())
-            .or_default()
-            .extend(next_deadended);
-        self.stashes
-            .entry("unsat".to_string())
-            .or_default()
-            .extend(next_unsat);
-        self.stashes
-            .entry("undecided".to_string())
-            .or_default()
-            .extend(next_undecided);
-        self.stashes
-            .entry("errored".to_string())
-            .or_default()
-            .extend(next_errored);
-        self.stashes
-            .entry("unverified".to_string())
-            .or_default()
-            .extend(next_unverified);
-        self.stashes
-            .entry("length_limited".to_string())
-            .or_default()
-            .extend(next_length_limited);
-        self.stashes
-            .entry("budget_limited".to_string())
-            .or_default()
-            .extend(next_budget_limited);
+        for stash in STEP_STASHES {
+            self.stashes.entry(stash.to_string()).or_default();
+        }
+        for (stash, state) in reached {
+            self.stashes
+                .entry(stash.to_string())
+                .or_default()
+                .push(state);
+        }
 
         let mut techniques = std::mem::take(&mut self.techniques);
         for tech in techniques.iter_mut() {
@@ -418,6 +170,206 @@ impl SimulationManager {
         self.techniques = techniques;
 
         Ok(())
+    }
+
+    /// Run `state` to its next symbolic branch or its end, and put every path
+    /// that leaves there into `reached`, each with the stash it belongs in.
+    fn advance(
+        &mut self,
+        mut state: SimState,
+        reached: &mut Vec<(&'static str, SimState)>,
+    ) -> Result<()> {
+        let origin = state.replay_origin();
+        // Restore the full versioned path snapshot (RAM, registers, OS state,
+        // heap cursor, clocks, signals, exit status, stdin, and flush stale
+        // cached decoded blocks).
+        state.restore_into(&mut self.emu)?;
+        let run = self.run_stretch(&state.history.constraints)?;
+        let mut followed = self.capture(&origin, state.history)?;
+        if run.branches.is_empty() {
+            reached.push((self.stash_for(run.ended), followed));
+            return Ok(());
+        }
+
+        // Prune only what the solver proved impossible. A path it could not
+        // decide is kept, but not explored: exploring it would let a technique
+        // report a target reached on a path nobody showed to exist.
+        let others = self.split(&mut followed, &run.branches)?;
+        let mut untried = VecDeque::from([followed]);
+        untried.extend(others);
+        for _ in 0..MAX_FORKS_PER_STEP {
+            let Some(mut path) = untried.pop_front() else {
+                return Ok(());
+            };
+            match self.path_feasibility(&path) {
+                PathFeasibility::Feasible => {}
+                PathFeasibility::Infeasible => {
+                    self.note_reason("path_infeasible");
+                    reached.push(("unsat", path));
+                    continue;
+                }
+                PathFeasibility::Undecided(reason) => {
+                    self.note_undecided(&path, &reason);
+                    reached.push(("undecided", path));
+                    continue;
+                }
+            }
+            if let Some(replay) = self.replay(&origin, &path)? {
+                self.replay_successes = self.replay_successes.saturating_add(1);
+                reached.push((self.stash_for(replay.ended), replay.state));
+                untried.extend(replay.others);
+            } else {
+                self.replay_fallbacks = self.replay_fallbacks.saturating_add(1);
+                self.note_reason("replay_fallback");
+                path.replay_verified = false;
+                reached.push(("unverified", path));
+            }
+        }
+        for path in untried {
+            self.note_reason("fork_limit");
+            reached.push(("undecided", path));
+        }
+        Ok(())
+    }
+
+    fn note_undecided(&mut self, path: &SimState, reason: &str) {
+        let category = if reason.contains("panicked") {
+            "solver_panic"
+        } else if reason.starts_with("solver error") {
+            "solver_error"
+        } else {
+            "solver_unknown"
+        };
+        self.note_reason(category);
+        tracing::warn!(pc = path.pc, %reason, "path feasibility undecided");
+    }
+
+    /// The stash of a state whose run ended as `ended` says, counting why.
+    fn stash_for(&mut self, ended: Option<Ended>) -> &'static str {
+        let Some(Ended { stash, reason }) = ended else {
+            return "active";
+        };
+        self.note_reason(reason);
+        stash
+    }
+
+    /// The emulator's state as the end of a path from `origin`.
+    fn capture(&self, origin: &Arc<SimState>, history: SimStateHistory) -> Result<SimState> {
+        let mut state = SimState::capture_from_emulator(&self.emu)?.with_history(history);
+        state.origin = Some(Arc::clone(origin));
+        Ok(state)
+    }
+
+    /// Run on from where the emulator is to the end of the next instruction
+    /// with a symbolic branch, or to wherever the run ends before that.
+    ///
+    /// `known` is what the path has decided so far: the solver sees it while
+    /// symbolic addresses and indirect targets are evaluated during the run.
+    fn run_stretch(&mut self, known: &[SymExpr]) -> Result<Stretch> {
+        self.emu.solver.clear_assertions();
+        for constraint in known {
+            self.emu
+                .solver
+                .try_assert(constraint.clone())
+                .map_err(|error| anyhow::anyhow!("path constraint is invalid: {error}"))?;
+        }
+        let configured = self.emu.max_inst;
+        let path_limit = self
+            .techniques
+            .iter()
+            .filter_map(|technique| technique.max_path_instructions())
+            .min();
+        let limited_by_technique =
+            path_limit.is_some_and(|limit| configured.is_none_or(|current| limit < current));
+        if limited_by_technique {
+            self.emu.max_inst = path_limit;
+        }
+        self.emu.sym_events.clear();
+        self.emu.sym_stop_requested = false;
+        self.emu.halt_requested = false;
+        let run = self.emu.resume();
+        let branches = std::mem::take(&mut self.emu.sym_events);
+        let at_branch = self.emu.sym_stop_requested && !branches.is_empty();
+        self.emu.max_inst = configured;
+        self.emu.solver.clear_assertions();
+        // Clear stop so subsequent forks can run again.
+        self.emu.sym_stop_requested = false;
+
+        let ended = match run {
+            Err(error) => {
+                tracing::warn!(%error, "symbolic state run failed");
+                Some(("errored", "run_error"))
+            }
+            Ok(RunOutcome::SymGate | RunOutcome::HitBreakpoint(_)) if at_branch => None,
+            Ok(RunOutcome::HitBudget) if limited_by_technique => {
+                Some(("length_limited", "length_limit"))
+            }
+            Ok(RunOutcome::HitBudget) => Some(("budget_limited", "budget_hit")),
+            Ok(other) => Some(("deadended", ending(&other))),
+        };
+        let ended = ended.map(|(stash, reason)| Ended { stash, reason });
+        Ok(Stretch { branches, ended })
+    }
+
+    /// Record `branches` in the history of `followed`, the state of the run
+    /// that took them, and return the paths that go another way at one of
+    /// them. Those have the address they would go on from, but not the state
+    /// they would have there: only a replay gives that.
+    fn split(&self, followed: &mut SimState, branches: &[SymBranch]) -> Result<Vec<SimState>> {
+        let mut others = Vec::new();
+        for branch in branches {
+            let (taken, ways) = self.ways(branch)?;
+            for way in ways {
+                let mut other = followed.fork_from_checkpoint(way.constraint.clone(), way.pc)?;
+                other.origin = followed.origin.clone();
+                other.history = followed.history.clone();
+                other.history.decide(branch, way.side, way.constraint);
+                others.push(other);
+            }
+            followed
+                .history
+                .decide(branch, BranchSide::taken_by(branch), taken);
+        }
+        Ok(others)
+    }
+
+    /// What going the way the run went at `branch` says about the input, and
+    /// the other ways there are.
+    fn ways(&self, branch: &SymBranch) -> Result<(SymExpr, Vec<Way>)> {
+        let expression = |node: Option<fission_solver::SymNodeId>| {
+            node.and_then(|node| self.emu.solver.nodes().get(&node).cloned())
+                .with_context(|| format!("the branch at 0x{:x} has no expression", branch.pc))
+        };
+        if branch.indirect_targets.is_empty() {
+            let holds = expression(branch.condition_node)?;
+            let fails = SymExpr::new_eq(holds.clone(), SymExpr::new_const(0, 1));
+            let (taken, constraint) = if branch.condition_val_taken {
+                (holds, fails)
+            } else {
+                (fails, holds)
+            };
+            let other = Way {
+                side: BranchSide::Condition(!branch.condition_val_taken),
+                constraint,
+                pc: branch.alt_addr.unwrap_or(branch.pc),
+            };
+            return Ok((taken, vec![other]));
+        }
+        let target = expression(branch.target_node.or(branch.condition_node))?;
+        let went = branch
+            .alt_addr
+            .with_context(|| format!("the branch at 0x{:x} went nowhere", branch.pc))?;
+        let is = |to| {
+            let width = target.get_bit_width();
+            SymExpr::new_eq(target.clone(), SymExpr::new_const(to, width))
+        };
+        let others = branch.indirect_targets.iter().filter(|&&to| to != went);
+        let ways = others.map(|&to| Way {
+            side: BranchSide::Target(Some(to)),
+            constraint: is(to),
+            pc: to,
+        });
+        Ok((is(went), ways.collect()))
     }
 
     /// Step until no states remain in the `active` stash, a technique completes,
@@ -444,21 +396,19 @@ impl SimulationManager {
     /// one assignment, from the solver's model, that drives execution down
     /// the path its constraints record. `None` when the path is not
     /// satisfiable (or the solver could not decide). Inputs are the
-    /// variables the constraints mention -- `stdin_<address>` for a byte
-    /// read from standard input -- in order of the address in the name, so
-    /// stdin bytes come out in the order the program read them.
+    /// variables the constraints mention: first the ones symbolic from the
+    /// start (`argv1_<address>`, `sym_<address>`) by address, then the bytes
+    /// read from standard input (`stdin_<address>`) in the order the program
+    /// read them, so two reads into one buffer give two inputs of one name.
     pub fn solve_inputs(&mut self, state: &SimState) -> Option<Vec<SolvedInput>> {
-        self.solve_constraints_for(state, &state.history.constraints)
+        let model = self.solve_model(state)?;
+        Some(model.into_iter().map(|(_, input)| input).collect())
     }
 
-    fn solve_constraints_for(
-        &mut self,
-        state: &SimState,
-        constraints: &[SymExpr],
-    ) -> Option<Vec<SolvedInput>> {
-        let mut vars: std::collections::BTreeMap<fission_solver::SymNodeId, String> =
-            Default::default();
-        for constraint in constraints {
+    /// [`Self::solve_inputs`] with each input's variable.
+    fn solve_model(&mut self, state: &SimState) -> Option<Vec<(SymNodeId, SolvedInput)>> {
+        let mut vars: std::collections::BTreeMap<SymNodeId, String> = Default::default();
+        for constraint in &state.history.constraints {
             constraint.visit_preorder(&mut |expr| {
                 if let SymExpr::Var { id, name, .. } = expr {
                     vars.insert(*id, name.clone());
@@ -471,120 +421,171 @@ impl SimulationManager {
         let solved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.emu
                 .solver
-                .check_sat_with_oracle(Some(&state.machine_state), constraints)
+                .check_sat_with_oracle(Some(&state.machine_state), &state.history.constraints)
         }));
-        if !matches!(solved, Ok(Ok(fission_solver::SatResult::Sat))) {
+        if !matches!(solved, Ok(Ok(SatResult::Sat))) {
             return None;
         }
-        let mut inputs: Vec<SolvedInput> = vars
+        let mut inputs: Vec<(SymNodeId, SolvedInput)> = vars
             .into_iter()
             .filter_map(|(id, name)| {
                 let value = self.emu.solver.get_value(id)?;
-                Some(SolvedInput { name, value })
+                Some((id, SolvedInput { name, value }))
             })
             .collect();
-        inputs.sort_by_key(|input| (input_order(&input.name), input.name.clone()));
+        inputs.sort_by_cached_key(|(id, input)| {
+            let position = self.emu.symbolic_stdin_position(*id);
+            let address = input_address(&input.name).unwrap_or(u64::MAX);
+            (position, address, input.name.clone())
+        });
         Some(inputs)
     }
 
-    /// Restore the pre-step checkpoint, install the solver-model input
-    /// values without clearing their symbolic shadows, and execute again.
-    /// The replay is accepted only when it stops at the same branch, on the
-    /// expected side, and at the expected target PC.
-    fn replay_from_checkpoint(
-        &mut self,
-        state: &SimState,
-        history: &crate::state::SimStateHistory,
-        inputs: &[SolvedInput],
-        expected_branch_pc: u64,
-        expected_taken: bool,
-        expected_target_pc: u64,
-    ) -> Result<Option<SimState>> {
-        state.restore_into(&mut self.emu)?;
-        let injected = inject_model_inputs(&mut self.emu, inputs)?;
-        if injected == 0 {
-            return Ok(None);
-        }
-        self.emu.solver.clear_assertions();
-        for constraint in &history.constraints {
-            self.emu
-                .solver
-                .try_assert(constraint.clone())
-                .map_err(|error| anyhow::anyhow!("replay constraint is invalid: {error}"))?;
-        }
-        let path_limit = self
-            .techniques
-            .iter()
-            .filter_map(|technique| technique.max_path_instructions())
-            .min();
-        let original_max_inst = self.emu.max_inst;
-        if let Some(limit) = path_limit {
-            self.emu.max_inst = Some(match original_max_inst {
-                Some(current) => current.min(limit),
-                None => limit,
-            });
-        }
-        self.emu.sym_events.clear();
-        self.emu.sym_stop_requested = false;
-        self.emu.halt_requested = false;
-        let run = self.emu.resume();
-        let stop_requested = self.emu.sym_stop_requested;
-        self.emu.max_inst = original_max_inst;
-        self.emu.clear_symbolic_input_overrides();
-        self.emu.solver.clear_assertions();
-        self.emu.sym_stop_requested = false;
-        let gate_stopped = matches!(&run, Ok(RunOutcome::SymGate))
-            || (matches!(&run, Ok(RunOutcome::HitBreakpoint(_)))
-                && stop_requested
-                && !self.emu.sym_events.is_empty());
-        if !gate_stopped {
-            return Ok(None);
-        }
-        let branches = std::mem::take(&mut self.emu.sym_events);
-        let Some(replayed) = branches.into_iter().next() else {
+    /// Run `path` from the start of the exploration on an input that the
+    /// solver says takes it. Accepted only when the run takes every decision
+    /// of the path, in order; then it is the path, and its state is the one
+    /// that input really leads to.
+    ///
+    /// From the start, not from the last branch: the state there was computed
+    /// from an earlier input, in registers and memory the new one would have
+    /// changed too.
+    fn replay(&mut self, origin: &Arc<SimState>, path: &SimState) -> Result<Option<Replay>> {
+        let Some(model) = self.solve_model(path) else {
             return Ok(None);
         };
-        if replayed.pc != expected_branch_pc
-            || replayed.condition_val_taken != expected_taken
-            || self.emu.pc != expected_target_pc
-        {
+        origin.restore_into(&mut self.emu)?;
+        if !self.install_model(&model)? {
             return Ok(None);
         }
-        let child = SimState::capture_from_emulator(&self.emu)?.with_history(history.clone());
-        Ok(Some(child))
+        let replay = self.follow(origin, &path.history);
+        self.emu.clear_symbolic_stdin_overrides();
+        replay
+    }
+
+    /// Run on until every decision in `path` has been taken; `None` as soon as
+    /// the run goes another way or ends before that.
+    fn follow(&mut self, origin: &Arc<SimState>, path: &SimStateHistory) -> Result<Option<Replay>> {
+        let mut left = path.decisions.as_slice();
+        while let Some(next) = left.first() {
+            let run = self.run_stretch(&path.constraints[..next.known])?;
+            let mut branches = run.branches;
+            branches.retain(|branch| path.covers(branch));
+            let mut pairs = left.iter().zip(&branches);
+            if !pairs.all(|(decision, branch)| decision.was_taken_by(branch)) {
+                return Ok(None);
+            }
+            if branches.len() >= left.len() {
+                // The branching instruction may have gone on past the last
+                // decision, to more ways to leave it.
+                let mut state = self.capture(origin, path.clone())?;
+                let others = self.split(&mut state, &branches[left.len()..])?;
+                return Ok(Some(Replay {
+                    state,
+                    ended: run.ended,
+                    others,
+                }));
+            }
+            if run.ended.is_some() {
+                return Ok(None);
+            }
+            left = &left[branches.len()..];
+        }
+        Ok(None)
+    }
+
+    /// Give the guest the model's inputs: standard-input bytes when it reads
+    /// them, and bytes that were symbolic before the exploration started where
+    /// they are in memory, keeping their variables. Returns whether there was
+    /// anywhere to put one.
+    fn install_model(&mut self, model: &[(SymNodeId, SolvedInput)]) -> Result<bool> {
+        let ram = self.emu.state.ram_space();
+        let mut stdin = std::collections::BTreeMap::new();
+        let mut installed = false;
+        for (variable, input) in model {
+            let value = input.value as u8;
+            if let Some(position) = self.emu.symbolic_stdin_position(*variable) {
+                stdin.insert(position, value);
+                installed = true;
+            }
+            if let Some(at) = input_address(&input.name)
+                && self.emu.state.get_shadow_memory(ram, at) == Some(*variable)
+            {
+                self.emu
+                    .state
+                    .write_space_preserving_shadow(ram, at, &[value])?;
+                installed = true;
+            }
+        }
+        self.emu.set_symbolic_stdin_overrides(stdin);
+        Ok(installed)
     }
 }
 
-/// Install solved input bytes into guest RAM while preserving the symbolic
-/// variable shadow on each byte. Inputs are named `{prefix}_{address}`.
-fn inject_model_inputs(emu: &mut Emulator, inputs: &[SolvedInput]) -> Result<usize> {
-    let ram = emu.state.ram_space();
-    let mut overrides = std::collections::BTreeMap::new();
-    let mut injected = 0usize;
-    for input in inputs {
-        let Some(addr) = model_input_address(&input.name) else {
-            continue;
-        };
-        emu.state
-            .write_space_preserving_shadow(ram, addr, &[input.value as u8])?;
-        overrides.insert(addr, input.value as u8);
-        injected += 1;
-    }
-    emu.set_symbolic_input_overrides(overrides);
-    Ok(injected)
+/// The run of one path up to and including one instruction with symbolic
+/// branches.
+struct Stretch {
+    /// The branches it took in that instruction, in order.
+    branches: Vec<SymBranch>,
+    /// Why the run cannot go on; `None` when it only stopped at a branch.
+    ended: Option<Ended>,
 }
 
-fn model_input_address(name: &str) -> Option<u64> {
-    let (prefix, suffix) = name.rsplit_once('_')?;
-    let address_text = suffix.strip_prefix("0x").unwrap_or(suffix);
-    let radix = if suffix.starts_with("0x") { 16 } else { 10 };
-    let address = u64::from_str_radix(address_text, radix).ok()?;
-    let known_source = prefix == "stdin"
-        || prefix == "stdin_console"
-        || prefix == "sym"
-        || prefix.starts_with("argv")
-        || prefix.starts_with("file");
-    known_source.then_some(address)
+/// Why a path's run is over, and the stash that says so.
+struct Ended {
+    stash: &'static str,
+    reason: &'static str,
+}
+
+/// A way to go at a symbolic branch.
+struct Way {
+    side: BranchSide,
+    /// What going there says about the input.
+    constraint: SymExpr,
+    /// Where it leads, or the branch itself when that is inside the
+    /// instruction.
+    pc: u64,
+}
+
+/// A path replayed to its last decision.
+struct Replay {
+    state: SimState,
+    ended: Option<Ended>,
+    /// The other ways to go at branches the replay met after that decision,
+    /// in the same instruction.
+    others: Vec<SimState>,
+}
+
+/// Most paths tried for one state in one step. One instruction can hold a
+/// loop with a symbolic branch in every turn; what is left at the limit is
+/// parked in `undecided`.
+const MAX_FORKS_PER_STEP: usize = 256;
+
+/// The stashes a step sorts states into, there from the first step on.
+const STEP_STASHES: [&str; 8] = [
+    "active",
+    "deadended",
+    "unsat",
+    "undecided",
+    "errored",
+    "unverified",
+    "length_limited",
+    "budget_limited",
+];
+
+/// How a run that is over ended, for the report.
+fn ending(outcome: &RunOutcome) -> &'static str {
+    match outcome {
+        RunOutcome::Halted | RunOutcome::ProcessExited => "exited",
+        RunOutcome::HitBreakpoint(_) => "breakpoint",
+        RunOutcome::HitWatchpoint(_) => "watchpoint",
+        RunOutcome::Interrupted => "interrupted",
+        RunOutcome::LoopExit => "loop_exit",
+        RunOutcome::Returned => "returned",
+        RunOutcome::Stepped => "stepped",
+        RunOutcome::Unimplemented { .. } => "unimplemented",
+        RunOutcome::SymGate => "no_symbolic_branch",
+        RunOutcome::HitBudget => "budget_hit",
+    }
 }
 
 impl SimulationManager {
@@ -652,11 +653,7 @@ pub struct SolvedInput {
     pub value: u64,
 }
 
-/// The number at the end of an input's name (`stdin_4198400` -> 4198400),
-/// so inputs sort by the address they were read into.
-fn input_order(name: &str) -> u64 {
-    name.rsplit('_')
-        .next()
-        .and_then(|tail| tail.parse().ok())
-        .unwrap_or(u64::MAX)
+/// The address in an input's name (`stdin_4198400` -> 4198400).
+fn input_address(name: &str) -> Option<u64> {
+    name.rsplit_once('_')?.1.parse().ok()
 }

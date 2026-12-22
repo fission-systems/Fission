@@ -107,8 +107,6 @@ pub enum ParsedInvocation {
     Call(CallArgs),
     /// A known API's prototype from the bundled type library
     Api(ApiArgs),
-    /// The minimal observable state machine of a step function (experimental)
-    Quotient(QuotientArgs),
     /// Import runtime traces and explain what they say about a function
     Evidence(EvidenceArgs),
     /// Build FID databases from the user's own libraries
@@ -306,160 +304,6 @@ pub enum FidCommand {
         #[arg(long)]
         force: bool,
     },
-}
-
-/// `fission_cli quotient`: the minimal observable state machine of one step
-/// function (experimental, RFC #1093).
-#[derive(Args, Clone, Debug, PartialEq, Eq)]
-#[command(
-    long_about = "Compute the minimal observable state machine of a step function (experimental).\n\nThe function is treated as one step of a protocol or state machine: each call receives fresh inputs in argument registers and a pointer to a context buffer that persists between calls. Instead of structuring its control-flow graph, the command learns the smallest machine with the same observable behaviour -- the result of every call, for every input sequence -- and asks the solver to certify it.\n\nThe lifted P-code is executed symbolically to get every feasible path of one call; branch sides no input or state can take (opaque predicates) are pruned. Context fields that reach a branch or the result become control state; the rest become data registers with symbolic updates. The emulator answers the learner's queries, and every pair of states comes with an input sequence the emulator re-ran to tell them apart. `status` says how far the result reaches: `proved_under_model` (the solver refuted every distinguishing word up to the reported horizon: --horizon, deepened for results towards states + --max-states), `empirically_consistent` (the solver could not decide; probes found no difference), `partial_frontier` (more than --max-states states), `refuted` (a data effect the control states cannot express) or `unsupported_semantics` (calls, user-defined operations, globals or other effects outside the model).\n\nThis runs the binary's code (emulated, not on the host): use it only on binaries you are allowed to execute.",
-    after_help = "Examples:\n  fission_cli quotient proto.elf --name parser_step --json\n  fission_cli quotient proto.elf --addr 0x401130 --input cmd:1:8 --context-bytes 16 --horizon 6 --json"
-)]
-pub struct QuotientArgs {
-    /// Path to the binary (ELF or PE)
-    pub binary: PathBuf,
-
-    /// Address of the step function
-    #[arg(long, value_parser = parse_hex_address, required_unless_present = "name", conflicts_with = "name")]
-    pub addr: Option<u64>,
-
-    /// Name of the step function (exact, as `list` prints it)
-    #[arg(long)]
-    pub name: Option<String>,
-
-    /// An input port, `NAME:ARG:BITS`: the low BITS of integer argument ARG
-    /// (0-based), drawn afresh at every step; repeatable. Default `input:1:32`
-    #[arg(long = "input", value_name = "NAME:ARG:BITS", value_parser = parse_input_port)]
-    pub inputs: Vec<QuotientInputArg>,
-
-    /// Integer argument (0-based) that carries the context pointer
-    #[arg(long, default_value_t = 0)]
-    pub context_arg: usize,
-
-    /// Size of the context buffer, zero-filled at the start
-    #[arg(long, default_value_t = 8, conflicts_with = "context_init")]
-    pub context_bytes: usize,
-
-    /// Initial context bytes as hex (e.g. `0100000000000000`); its length is
-    /// the context size
-    #[arg(long, value_name = "HEX", value_parser = parse_hex_bytes)]
-    pub context_init: Option<HexBytes>,
-
-    /// Bits of the return register that are observed
-    #[arg(long, default_value_t = 32)]
-    pub output_bits: u32,
-
-    /// A context pointer field with a memory region of its own:
-    /// `FIELD=HEX` (the region's initial bytes) or `FIELD:SIZE` (zeroed);
-    /// repeatable. Fields the step dereferences without one are found and
-    /// given a zeroed region automatically.
-    #[arg(long = "region", value_name = "FIELD=HEX|FIELD:SIZE", value_parser = parse_region)]
-    pub regions: Vec<QuotientRegionArg>,
-
-    /// Shortest input words the certificate covers (H); the result check is
-    /// deepened from here towards states + --max-states
-    #[arg(long, default_value_t = 4)]
-    pub horizon: u32,
-
-    /// Largest machine to learn (K_max); past it the result is partial
-    #[arg(long, default_value_t = 32)]
-    pub max_states: usize,
-
-    /// SAT conflicts per solver query; past it the query is undecided
-    #[arg(long, default_value_t = 200_000)]
-    pub conflict_budget: u64,
-
-    /// Instruction budget for each emulated step
-    #[arg(long, default_value_t = 1_000_000)]
-    pub max_inst: u64,
-
-    /// Output in JSON format
-    #[arg(short, long)]
-    pub json: bool,
-}
-
-/// One `--region` of `quotient`: a context pointer field and its region's
-/// initial bytes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct QuotientRegionArg {
-    pub field: u32,
-    pub initial: Vec<u8>,
-}
-
-/// `FIELD=HEX` or `FIELD:SIZE`; FIELD and SIZE are decimal or `0x` hex.
-pub fn parse_region(s: &str) -> Result<QuotientRegionArg, String> {
-    let number = |text: &str| -> Result<u32, String> {
-        let t = text.trim();
-        match t.strip_prefix("0x") {
-            Some(hex) => u32::from_str_radix(hex, 16),
-            None => t.parse::<u32>(),
-        }
-        .map_err(|e| format!("`{s}`: {e}"))
-    };
-    let (field, initial) = if let Some((field, hex)) = s.split_once('=') {
-        (number(field)?, parse_hex_bytes(hex)?.0)
-    } else if let Some((field, size)) = s.split_once(':') {
-        let size = number(size)?;
-        if size == 0 || size > 1 << 16 {
-            return Err(format!("`{s}`: a region holds 1 to 65536 bytes"));
-        }
-        (number(field)?, vec![0; size as usize])
-    } else {
-        return Err(format!(
-            "`{s}`: expected FIELD=HEX or FIELD:SIZE, e.g. 8:256"
-        ));
-    };
-    Ok(QuotientRegionArg { field, initial })
-}
-
-/// One `--input` port of `quotient`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct QuotientInputArg {
-    pub name: String,
-    pub arg_index: usize,
-    pub bits: u32,
-}
-
-/// `NAME:ARG:BITS`, e.g. `cmd:1:8`.
-pub fn parse_input_port(s: &str) -> Result<QuotientInputArg, String> {
-    let parts = s.split(':').collect::<Vec<_>>();
-    let [name, arg, bits] = parts.as_slice() else {
-        return Err(format!("`{s}`: expected NAME:ARG:BITS, e.g. cmd:1:8"));
-    };
-    if name.is_empty() {
-        return Err(format!("`{s}`: the port needs a name"));
-    }
-    let arg_index = arg
-        .parse::<usize>()
-        .map_err(|e| format!("`{s}`: argument index: {e}"))?;
-    let bits = bits
-        .parse::<u32>()
-        .map_err(|e| format!("`{s}`: bit width: {e}"))?;
-    if bits == 0 || bits > 64 || bits % 8 != 0 {
-        return Err(format!("`{s}`: the width must be 8, 16, ..., 64 bits"));
-    }
-    Ok(QuotientInputArg {
-        name: (*name).to_string(),
-        arg_index,
-        bits,
-    })
-}
-
-/// Bytes given on the command line as hex.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HexBytes(pub Vec<u8>);
-
-/// An even-length hex string as bytes.
-pub fn parse_hex_bytes(s: &str) -> Result<HexBytes, String> {
-    let t = s.trim().trim_start_matches("0x");
-    if t.is_empty() || t.len() % 2 != 0 {
-        return Err(format!("`{s}`: expected an even number of hex digits"));
-    }
-    (0..t.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&t[at..at + 2], 16).map_err(|e| format!("`{s}`: {e}")))
-        .collect::<Result<_, _>>()
-        .map(HexBytes)
 }
 
 /// An integer argument for `call`: decimal, `0x` hex, or a negative decimal
@@ -840,8 +684,6 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
     Languages(LanguagesArgs),
     /// Call one function in the emulator with chosen arguments
     Call(CallArgs),
-    /// Minimal observable state machine of a step function (experimental)
-    Quotient(QuotientArgs),
     /// Import runtime traces and explain indirect targets with their provenance
     Evidence(EvidenceArgs),
     /// Build FID (Function ID) databases from your own libraries
@@ -1105,6 +947,15 @@ pub struct VerifyArgs {
     /// Emit the result as JSON instead of human-readable text
     #[arg(long)]
     pub json: bool,
+
+    /// Functions verified at once in a batch (`--all`, `--addresses-file`).
+    /// Each worker decompiles and verifies whole functions with an emulator
+    /// of its own, and the output keeps the function order, so the result
+    /// does not depend on this number. Default: the available cores, at most
+    /// 4. `1` verifies one function at a time. `--mutate` and
+    /// `--cross-check-oracle` always do.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(std::num::NonZeroUsize))]
+    pub jobs: Option<std::num::NonZeroUsize>,
 
     /// The global load flags, copied in by the canonical parser (never a
     /// flag of this command's own).
@@ -2061,7 +1912,6 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "mcp",
     "languages",
     "call",
-    "quotient",
     "evidence",
     "fid",
     "fuzz",
@@ -2229,7 +2079,6 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         ParsedInvocation::Mcp => ("mcp", "mcp"),
         ParsedInvocation::Languages(_) => ("languages", "languages"),
         ParsedInvocation::Call(_) => ("call", "call"),
-        ParsedInvocation::Quotient(_) => ("quotient", "quotient"),
         ParsedInvocation::Evidence(_) => ("evidence", "evidence"),
         ParsedInvocation::Fid(_) => ("fid", "fid build"),
         ParsedInvocation::Fuzz(_) => ("fuzz", "fuzz"),
@@ -2624,7 +2473,6 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                     return ParsedInvocation::Languages(languages);
                 }
                 CliCommand::Call(call) => return ParsedInvocation::Call(call),
-                CliCommand::Quotient(quotient) => return ParsedInvocation::Quotient(quotient),
                 CliCommand::Evidence(evidence) => return ParsedInvocation::Evidence(evidence),
                 CliCommand::Fid(fid) => return ParsedInvocation::Fid(fid),
                 CliCommand::Fuzz(fuzz) => return ParsedInvocation::Fuzz(fuzz),
@@ -2690,7 +2538,6 @@ mod tests {
             ParsedInvocation::Languages(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Call(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Api(_) => panic!("expected one-shot canonical parse"),
-            ParsedInvocation::Quotient(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Evidence(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Fid(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Fuzz(_) => panic!("expected one-shot canonical parse"),
@@ -2773,44 +2620,6 @@ mod tests {
                 ])
                 .is_err()
         );
-    }
-
-    #[test]
-    fn quotient_ports_and_context_bytes_parse() {
-        assert_eq!(
-            parse_input_port("cmd:1:8"),
-            Ok(QuotientInputArg {
-                name: "cmd".to_string(),
-                arg_index: 1,
-                bits: 8,
-            })
-        );
-        for bad in ["cmd:1:7", "cmd:1:72", "cmd:1", ":1:8", "cmd:-1:8"] {
-            assert!(parse_input_port(bad).is_err(), "{bad}");
-        }
-        assert_eq!(parse_hex_bytes("0x0102ff"), Ok(HexBytes(vec![1, 2, 0xff])));
-        assert!(parse_hex_bytes("012").is_err());
-        assert!(parse_hex_bytes("zz").is_err());
-
-        let ParsedInvocation::Quotient(args) = parse_oneshot_args_from([
-            "fission_cli",
-            "quotient",
-            "a.elf",
-            "--addr",
-            "0x1000",
-            "--input",
-            "cmd:1:8",
-            "--input",
-            "key:2:32",
-            "--horizon",
-            "6",
-        ]) else {
-            panic!("expected quotient");
-        };
-        assert_eq!(args.addr, Some(0x1000));
-        assert_eq!(args.inputs.len(), 2);
-        assert_eq!(args.horizon, 6);
-        assert_eq!((args.context_arg, args.context_bytes), (0, 8));
     }
 
     #[test]
