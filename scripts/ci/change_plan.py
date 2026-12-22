@@ -113,7 +113,7 @@ TEST_LANE = (
     ".github/actions/setup-utils/", ".github/actions/setup-sccache/",
     "scripts/ci/test_crates.sh", "scripts/ci/feature_suite.sh",
     "scripts/ci/change_plan.py", "scripts/ci/select_affected_crates.py",
-    "scripts/ci/gate_registry.py",
+    "scripts/ci/gate_registry.py", "scripts/ci/split_packages.py",
 )
 CLI_SMOKE = (
     ".github/workflows/ci.yml", ".github/workflows/reusable-cli-smoke.yml",

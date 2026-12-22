@@ -62,7 +62,8 @@ on:
         default: 1
         description: >-
           With parallel_lanes, split nextest over this many "core" jobs
-          (1 to 3; `--partition count:K/N`). The caller decides from the
+          (1 to 3): 2 divides the tests (`--partition count:K/2`), 3 the
+          packages (scripts/ci/split_packages.py). The caller decides from the
           selected packages (scripts/ci/select_affected_crates.py).
       evidence_name:
         type: string
@@ -108,15 +109,16 @@ jobs:
     strategy:
       fail-fast: false
       # With parallel lanes and partitions: N, nextest's tests are split over
-      # N "core" jobs (`--partition count:K/N`). On 2026-12-01/02 the slow
+      # N "core" jobs. On 2026-12-01/02 the slow
       # third of Linux core jobs (10-17 min, the Fast Gate's critical path)
       # spent 290-513 s running tests against 216-416 s compiling them, and
       # the run is CPU-bound (809 test-seconds in 209 s on 4 vCPUs), so a
-      # second runner halves the larger half. Each part compiles the same
-      # tests, which is why sets without fission-cli stay in one job and only
-      # large sets use three (scripts/ci/select_affected_crates.py).
+      # second runner halves the larger half. Two parts compile the same tests
+      # and run half of them each, which is why sets without fission-cli stay
+      # in one job. Three parts, for large sets only, each compile and run
+      # their own packages (scripts/ci/select_affected_crates.py).
       matrix:
-        include: ${{ fromJSON(!inputs.parallel_lanes && '[{"lane":"all"}]' || inputs.partitions == 2 && '[{"lane":"core","part":1},{"lane":"core","part":2},{"lane":"extras"}]' || inputs.partitions == 3 && '[{"lane":"core","part":1},{"lane":"core","part":2},{"lane":"core","part":3},{"lane":"extras"}]' || '[{"lane":"core"},{"lane":"extras"}]') }}
+        include: ${{ fromJSON(!inputs.parallel_lanes && '[{"lane":"all"}]' || inputs.partitions == 2 && '[{"lane":"core","part":1},{"lane":"core","part":2},{"lane":"extras"}]' || inputs.partitions == 3 && '[{"lane":"core","part":1,"by":"packages:"},{"lane":"core","part":2,"by":"packages:"},{"lane":"core","part":3,"by":"packages:"},{"lane":"extras"}]' || '[{"lane":"core"},{"lane":"extras"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -153,7 +155,10 @@ jobs:
           # could read (a merge-queue ref is deleted after the merge). Pull
           # requests restore main's newest entry by prefix; sccache still
           # shares compiled crates across refs.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Part 1 has fission-cli and with it nearly every dependency. The
+          # other parts of a split by package build fewer, and the first job to
+          # save an entry is the only one that can.
+          save-if: ${{ github.ref == 'refs/heads/main' && (matrix.part || 1) == 1 }}
 
       - name: Install cargo-nextest
         # The extras lane runs nextest only through feature_suite.sh: the
@@ -188,7 +193,7 @@ jobs:
           FEATURES: ${{ inputs.features }}
           RETRIES: ${{ inputs.retries }}
           PROFILE: ${{ inputs.profile }}
-          PARTITION: ${{ matrix.part && format('{0}/{1}', matrix.part, inputs.partitions) || '' }}
+          PARTITION: ${{ matrix.part && format('{0}{1}/{2}', matrix.by, matrix.part, inputs.partitions) || '' }}
         run: bash scripts/ci/test_crates.sh nextest
 
       # Doctests: nextest does not run doctests — run once with multi -p
