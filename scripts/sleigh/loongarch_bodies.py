@@ -48,12 +48,12 @@ class Vector:
         lines = hoist([line for line in lines if line], self.width, "part")
         self.bodies[name] = "".join(f"\t{line}\n" for line in lines), head
 
-    def add_blocks(self, name, code, head=()):
+    def add_blocks(self, name, code):
         """`code` sets `r` from the 16-byte `j`, `k`, `a` and, for the old `D`, `o`."""
         reads = {x: (lambda i, register=x.upper().replace("O", "D"): (register, i * BLOCK, BLOCK)) for x in "jkao"}
-        self.add_elements(name, BLOCK, code, reads, head)
+        self.add_elements(name, BLOCK, code, reads)
 
-    def add_elements(self, name, n, code, reads=None, head=()):
+    def add_elements(self, name, n, code, reads=None):
         """`code` sets `r`, an element of `n` bytes. `reads` maps an operand to the register, offset and
         size that element `i` reads; without it `j`, `k`, `a` and `o` are the elements there."""
         same = {x: (lambda i, register=x.upper().replace("O", "D"): (register, i * n, n)) for x in "jkao"}
@@ -66,7 +66,7 @@ class Vector:
                 lines.append(f"local {x}_{i}:{size} = {register}({offset});")
             lines.append(renamed(code, used, f"_{i}"))
             parts.append(f"(zext(r_{i}) << {8 * n * i})" if i else (f"zext(r_{i})" if n < self.width else f"r_{i}"))
-        self.add(name, "\n".join(lines) + f"\nD = {' | '.join(parts)};", head)
+        self.add(name, "\n".join(lines) + f"\nD = {' | '.join(parts)};")
 
     def rewrite(self, text):
         """`text` with the bodies in and the operations they replace gone."""

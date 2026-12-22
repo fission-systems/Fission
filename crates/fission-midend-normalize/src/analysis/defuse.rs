@@ -1324,7 +1324,7 @@ fn eval_binary(
     ty: &NirType,
 ) -> Option<i64> {
     let wide = [ty, a_ty, b_ty].into_iter().any(is_wide);
-    if wide && !wide_fold_is_exact(op, a, b) {
+    if wide && !wide_fold_is_zero(op, a, b) && !wide_fold_is_exact(op, a, b) {
         return None;
     }
     let bits = int_or_bool_bits(ty)?;
@@ -1467,14 +1467,24 @@ fn eval_binary(
 }
 
 /// Wider than the `i64` that holds a constant.
-fn is_wide(ty: &NirType) -> bool {
+pub(crate) fn is_wide(ty: &NirType) -> bool {
     int_or_bool_bits(ty).is_some_and(|bits| bits > 64)
+}
+
+/// Whether an operand decides that the result of a wide type is zero.
+pub(crate) fn wide_fold_is_zero(op: PreHirBinaryOp, a: i64, b: i64) -> bool {
+    match op {
+        PreHirBinaryOp::Mul | PreHirBinaryOp::And => a == 0 || b == 0,
+        PreHirBinaryOp::Shl | PreHirBinaryOp::Shr | PreHirBinaryOp::Sar => a == 0,
+        PreHirBinaryOp::Div | PreHirBinaryOp::Mod => a == 0 && b != 0,
+        _ => false,
+    }
 }
 
 /// Whether 64-bit arithmetic on the constants of a wide type gives the value,
 /// or a negative number that shows it did not. A negative constant is not
 /// trusted: bit 63 is not the sign of a wide value.
-fn wide_fold_is_exact(op: PreHirBinaryOp, a: i64, b: i64) -> bool {
+pub(crate) fn wide_fold_is_exact(op: PreHirBinaryOp, a: i64, b: i64) -> bool {
     a >= 0
         && b >= 0
         && match op {
@@ -1495,8 +1505,9 @@ fn eval_unary(op: PreHirUnaryOp, a: i64, a_ty: &NirType, ty: &NirType) -> Option
         }
         PreHirUnaryOp::BitNot => !a,
     };
-    // The bits above 63 of a wide complement are not in `result`.
-    let exact = !is_wide(ty) || result >= 0;
+    // The bits above 63 of a wide complement are not in `result`; those of `~0` are its sign.
+    let all_ones = op == PreHirUnaryOp::BitNot && a == 0;
+    let exact = !is_wide(ty) || result >= 0 || all_ones;
     exact.then(|| mask_to_bits(result, bits))
 }
 
@@ -3038,6 +3049,9 @@ mod tests {
             Some(0xffff_0000_0000)
         );
         assert_eq!(fold(PreHirBinaryOp::Shr, 0xffff, 64), None);
+        assert_eq!(fold(PreHirBinaryOp::Shr, 0, 71), Some(0));
+        assert_eq!(fold(PreHirBinaryOp::Div, 0, i64::MIN), Some(0));
+        assert_eq!(fold(PreHirBinaryOp::Div, 0, 0), None);
         assert_eq!(fold(PreHirBinaryOp::Mul, 1 << 40, 1 << 40), None);
         assert_eq!(fold(PreHirBinaryOp::Sub, 1, 2), None);
         assert_eq!(fold(PreHirBinaryOp::Add, i64::MAX, 1), None);
