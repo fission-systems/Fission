@@ -1083,6 +1083,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="PR and merge queue">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#incremental-gate-registry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Incremental gate registry
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2079,6 +2096,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="PR and merge queue">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#incremental-gate-registry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Incremental gate registry
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2368,6 +2402,23 @@ pins the corpus and scorer) runs the nightly workflow on one binary, which fails
 unless decompilation, GED and type scoring all produced data and no tool call
 failed. Enabled nextest suites fail if they discover no tests. An
 enabled lane whose job is skipped, cancelled or failed makes <code>CI Summary</code> fail.</p>
+<h3 id="incremental-gate-registry">Incremental gate registry<a class="headerlink" href="#incremental-gate-registry" title="Permanent link">&para;</a></h3>
+<p><code>scripts/ci/gate_registry.py</code> defines the Fast Gate path/event predicates,
+package-triggered selectors, direct required job IDs and subcheck parents.
+<code>change_plan.py</code> computes path facts, while <code>select_affected_crates.py</code> retains
+Cargo reverse-dependency closure and derives feature flags from the registry.
+The existing key-value output used by Actions and xtask preflight is unchanged.</p>
+<p>For a local list of changed paths (one repository-relative path per line), use:</p>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>python3<span class="w"> </span>scripts/ci/change_plan.py<span class="w"> </span>--classify<span class="w"> </span>changed-paths.txt<span class="w"> </span>--event<span class="w"> </span>merge_group<span class="w"> </span>--explain
+</span></code></pre></div>
+<p>This emits versioned JSON with the path/event reasons, affected packages,
+package-triggered reasons, partition count, and direct required jobs. It
+resolves Cargo metadata only when the test lane is selected. It is a
+selection-only diagnostic, not a result, provenance record or authorization
+to reuse checks. The workflow still owns scheduling, compound producer
+conditions, and CI Summary enforcement; the registry tests check the direct
+flag-to-job contract against that workflow. In particular, a gate not selected
+by the planner is not proven safe to reuse across commits.</p>
 <p>The native debugger lane exercises Linux, Windows and macOS processes on hosted
 runners. The macOS job enables Developer Tools and signs the test executable.
 Run this job on a real PR before making the merge queue required. The solver
@@ -2886,7 +2937,7 @@ merges or publishes; every step below stays a maintainer action.</p>
 <li><strong>Prepare.</strong> Actions, <strong>Prepare Release PR</strong>, on main, with <code>version</code>
    (<code>vX.Y.Z</code>) and optionally <code>ref</code> (default main HEAD):</li>
 </ol>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>gh<span class="w"> </span>workflow<span class="w"> </span>run<span class="w"> </span><span class="s2">"Prepare Release PR"</span><span class="w"> </span>--ref<span class="w"> </span>main<span class="w"> </span>-f<span class="w"> </span><span class="nv">version</span><span class="o">=</span>vX.Y.Z
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>gh<span class="w"> </span>workflow<span class="w"> </span>run<span class="w"> </span><span class="s2">"Prepare Release PR"</span><span class="w"> </span>--ref<span class="w"> </span>main<span class="w"> </span>-f<span class="w"> </span><span class="nv">version</span><span class="o">=</span>vX.Y.Z
 </span></code></pre></div>
 <p>It bumps every workspace crate, <code>Cargo.lock</code> and the docs nav
    (<code>scripts/release/bump_version.py</code>), drafts <code>docs/changelog/vX.Y.Z.md</code>
@@ -2918,7 +2969,7 @@ merges or publishes; every step below stays a maintainer action.</p>
    on that commit).
 5. <strong>Tag.</strong> Dispatch <strong>Release Tag (CI green)</strong> with <code>ref</code> = the Release PR's
    merge commit. The tag defaults to the one the Release PR recorded.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>gh<span class="w"> </span>workflow<span class="w"> </span>run<span class="w"> </span><span class="s2">"Release Tag (CI green)"</span><span class="w"> </span>--ref<span class="w"> </span>main<span class="w"> </span>-f<span class="w"> </span><span class="nv">ref</span><span class="o">=</span>&lt;merge-sha&gt;
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>gh<span class="w"> </span>workflow<span class="w"> </span>run<span class="w"> </span><span class="s2">"Release Tag (CI green)"</span><span class="w"> </span>--ref<span class="w"> </span>main<span class="w"> </span>-f<span class="w"> </span><span class="nv">ref</span><span class="o">=</span>&lt;merge-sha&gt;
 </span></code></pre></div>
 <h3 id="what-the-tag-workflow-refuses">What the tag workflow refuses<a class="headerlink" href="#what-the-tag-workflow-refuses" title="Permanent link">&para;</a></h3>
 <p>Before any build, <code>release-tag.yml</code> checks, at the exact SHA:</p>
