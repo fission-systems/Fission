@@ -293,12 +293,11 @@ differs:
 `verify_gate.py run` + `check`: no new divergence, all 25 baseline entries
 reproduce.
 
-**The four `inconclusive` -> `diverged` are open.**
+**Of the four `inconclusive` -> `diverged`, three are open.**
 
-- One reads a variable that is never assigned on one way into a join: the host
-  makes no copy on that edge when the SSA plan is declined. The defect is in the
-  first body of the default path too, where a later pass happens to repair it.
-  This is the "PHI semantics" half of P1 and it is **not done**.
+- One read a variable that is never assigned on one way into a join: the host
+  made no copy on that edge when the SSA plan is declined. Fixed, see "Edge
+  copies" below.
 - One returns a value whose type was widened to 64 bits.
 - Two read a global function pointer; the old and the new body both look wrong
   there.
@@ -310,6 +309,58 @@ claim): lines 45,064 -> 44,449, summed indentation 34,062 -> 32,479, gotos
 1,852 -> 1,854, the price of keeping variables apart that must not be one.
 
 Not measured: the M1 corpus, and any ISA other than x86-64.
+
+### Edge copies: the PHI half of P1 (2026-12-22)
+
+**Cause.** A join's reader uses the join's name. That name is chosen while the
+incoming writes are lowered, one block at a time. A write lowered before the name
+existed was already emitted under another one, so its path reaches the reader
+with the name unassigned. This is in the host builder, so every driver had it.
+
+**Fix** (`builder/split_joins.rs`). After the first lowering every name is known.
+The missing copies are planned, and the function is lowered once more with them.
+
+- One write reaches the edge and its variable still holds it: the copy stands at
+  the end of the predecessor. Otherwise each write is copied at the end of its
+  own block.
+- A copy is planned only where the join's name is assigned on **no** path to it.
+  It can therefore only fill a read that was undefined before.
+- The rebuild is kept only if every block is the first lowering plus the copies.
+- No copy when a path brings the entry value, a guarded write, a write of part of
+  the register, or a value no variable holds.
+
+**Result**, twelve x86-64 binaries against the build before the fix, `verify
+--tier ground-truth --runs 32` on every function whose output differs:
+
+| | Forced FCS | Default flags |
+|---|---:|---:|
+| functions that differ | 217 | 222 |
+| `equivalent` -> `diverged` | **0** | **0** |
+| any verdict -> `diverged` | **0** | **0** |
+| `diverged` -> `equivalent` | 3 | 5 |
+| `diverged` -> `inconclusive` or `suspect` | 17 | 21 |
+| `suspect` -> `inconclusive` | 1 | 0 |
+| still `diverged` | 52 | 52 |
+| ... `unsupported` or `harness` on both sides (says nothing) | 104 | 103 |
+
+`inconclusive` is not proof: the runs that could be checked agree. One of the 21
+(and the one from `suspect`) has no checked run at all. The verify gate has no
+new divergence and all 25 baseline entries reproduce.
+
+**Price.** Default flags, 222 functions: lines 115,772 -> 116,385, gotos 7,039 ->
+7,081 (seven functions, 29 of the 42 in one, where returns now share a tail).
+CPU: user time over four binaries 124.6 s -> 135.2 s (+8%, one run each), spent
+structuring the repaired functions a second time; planning is about 0.6 s of
+50 s on the largest of the four.
+
+**Open.**
+
+- A join whose name still holds an older value on the edge, as in most loops.
+- A reader that took the bare register name instead of a join's name; most
+  unassigned reads in the first bodies are of this kind.
+- A `cond ? a : b` synthesized at a join evaluates `cond` again there. If one arm
+  overwrote an operand of `cond`, it selects the wrong value. Seen in a synthetic
+  fixture while writing the tests; not counted on real binaries.
 
 ## 3. Stage 2: `switch`
 
