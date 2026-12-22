@@ -1,15 +1,18 @@
 """Vector instructions of s390x that move elements: pack, merge, permute, and between storage and registers."""
+from itertools import product
+
 from s390x_bodies import CONSTRUCTOR, LANE, condition, lane
 
 
 def merges(spec):
-    for x, n in ((x, LANE[x]) for x in "bhfg"):
-        for name, half in (("vmrh", "(8)"), ("vmrl", ":8")):
-            spec.add(f"{name}{x}", f"local a:16 = A; local b:16 = B; local x:8 = a{half}; local y:8 = b{half}; D = {lane('interleave', 'y', 'x', n=n)};")
-    for name, op, half in (("vuph", "sext", "(8)"), ("vuplh", "zext", "(8)"), ("vupl", "sext", ":8"), ("vupll", "zext", ":8")):
-        for x, n in (("b", 1), ("h", 2), ("f", 4)):
-            suffix = "hw" if (name, x) == ("vupl", "h") else x
-            spec.add(f"{name}{suffix}", f"local a:16 = A; local x:8 = a{half}; D = {lane(op, 'x', n=n)};")
+    halves = (("vmrh", "(8)"), ("vmrl", ":8"))
+    for x, (name, half) in product("bhfg", halves):
+        n = LANE[x]
+        spec.add(f"{name}{x}", f"local a:16 = A; local b:16 = B; local x:8 = a{half}; local y:8 = b{half}; D = {lane('interleave', 'y', 'x', n=n)};")
+    unpacks = (("vuph", "sext", "(8)"), ("vuplh", "zext", "(8)"), ("vupl", "sext", ":8"), ("vupll", "zext", ":8"))
+    for (name, op, half), (x, n) in product(unpacks, (("b", 1), ("h", 2), ("f", 4))):
+        suffix = "hw" if (name, x) == ("vupl", "h") else x
+        spec.add(f"{name}{suffix}", f"local a:16 = A; local x:8 = a{half}; D = {lane(op, 'x', n=n)};")
     for x, n in (("b", 1), ("h", 2), ("f", 4)):
         up = 8 * (8 - n)
         spec.add(f"vseg{x}", f"local up:16 = {lane('shl', 'A', f'{up}:1', n=8)}; D = {lane('shr_s', 'up', f'{up}:1', n=8)};")

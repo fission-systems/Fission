@@ -581,18 +581,38 @@ fn is_scan_of_temporaries(block: &crate::pcode::PcodeBasicBlock, head: usize, ba
         })
 }
 
+/// A forward branch inside one instruction, from the op `src_idx` to `dst_end`.
+#[derive(Clone, Copy)]
+struct RelForward {
+    src_idx: usize,
+    dst_end: usize,
+    unconditional: bool,
+}
+
+/// Whether the forward branches of one instruction are more than separate skips: one is
+/// unconditional, or two overlap.
+fn forward_edges_need_blocks(edges: &[RelForward], op_count: usize) -> bool {
+    let jumps_ahead = |edge: &RelForward| edge.unconditional && edge.src_idx + 1 < op_count;
+    let overlap = |a: &RelForward, b: &RelForward| {
+        let (first, second) = if a.src_idx <= b.src_idx {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        first.src_idx < second.src_idx && second.src_idx < first.dst_end
+    };
+    edges.iter().any(jumps_ahead)
+        || edges
+            .iter()
+            .enumerate()
+            .any(|(i, a)| edges[i + 1..].iter().any(|b| overlap(a, b)))
+}
+
 /// Instructions in `block` whose intra-instruction control flow cannot be lowered as
 /// non-overlapping single-`CBranch` linear skips (for example AArch64 `fmax` / `FMADD`
 /// `FPProcessNaNs3` NaN-select ladders with unconditional forward `Branch`es or
 /// overlapping/crossing forward `CBranch`es), nor as a scan loop over temporaries.
 fn split_qualifying_addresses(block: &crate::pcode::PcodeBasicBlock) -> HashSet<u64> {
-    #[derive(Clone, Copy)]
-    struct RelForward {
-        src_idx: usize,
-        dst_end: usize,
-        unconditional: bool,
-    }
-
     let mut scan_addrs: HashSet<u64> = HashSet::default();
     let mut loop_addrs: HashSet<u64> = HashSet::default();
     let mut by_addr: HashMap<u64, Vec<RelForward>> = HashMap::default();
@@ -623,22 +643,7 @@ fn split_qualifying_addresses(block: &crate::pcode::PcodeBasicBlock) -> HashSet<
             if scan_addrs.contains(addr) || loop_addrs.contains(addr) {
                 return false;
             }
-            if edges
-                .iter()
-                .any(|edge| edge.unconditional && edge.src_idx + 1 < block.ops.len())
-            {
-                return true;
-            }
-            edges.iter().enumerate().any(|(i, a)| {
-                edges[i + 1..].iter().any(|b| {
-                    let (first, second) = if a.src_idx <= b.src_idx {
-                        (a, b)
-                    } else {
-                        (b, a)
-                    };
-                    first.src_idx < second.src_idx && second.src_idx < first.dst_end
-                })
-            })
+            forward_edges_need_blocks(edges, block.ops.len())
         })
         .map(|(addr, _)| addr)
         .chain(loop_addrs.iter().copied())

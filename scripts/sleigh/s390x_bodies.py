@@ -81,19 +81,24 @@ class Bodies:
         assert name not in self.splits, name
         self.splits[name] = (field, codes)
 
+    def with_body(self, m, done):
+        """The constructor `m` with its new body, if it has one."""
+        line = m[0]
+        for (name, where), code in self.bodies.items():
+            if name == m[1] and where in m[3]:
+                done.add((name, where))
+                line = f":{m[1]}{m[2] or ''} is {m[3]}{{ {concrete(code, m[3])} }}"
+        return line
+
     def rewrite(self, text):
         done, split = set(), {}
 
         def constructor(m):
-            line = m[0]
             if m[1] in self.splits:
                 known = split.setdefault(m[1], shape(m, self.splits[m[1]][0]))
-                assert known == shape(m, self.splits[m[1]][0]), line
+                assert known == shape(m, self.splits[m[1]][0]), m[0]
                 return "" if ("split", m[1]) in done else done.add(("split", m[1])) or self.by_value(m)
-            for (name, where), code in self.bodies.items():
-                if name == m[1] and where in m[3]:
-                    done.add((name, where))
-                    line = f":{m[1]}{m[2] or ''} is {m[3]}{{ {concrete(code, m[3])} }}"
+            line = self.with_body(m, done)
             if m[1] in self.alternatives:
                 done.add(("alternative", m[1]))
                 line = "\n".join([line, *(constructor_for(m, choice, code) for choice, code in self.alternatives[m[1]])])

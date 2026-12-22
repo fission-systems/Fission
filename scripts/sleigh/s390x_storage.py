@@ -82,6 +82,13 @@ def storage_constructors():
     def either(n, straight, loop):
         return f"if ((GAP - 1) < {n - 1}:8) goto <bytes>; {straight} goto <done>; <bytes> {loop} <done>"
 
+    def overlapping(name, op, opcode, n):
+        if n == 1 or name == "xc":
+            return
+        straight = combined(op, n) + " all = any != 0;"
+        loop = combine_loop(op, f"{n}:8").replace("any", "one") + " all = one != 0;"
+        add(name, opcode, f"local all:1; {either(n, straight, loop)}", n, same=True, always=condition("!all", "all"))
+
     for n in STRAIGHT:
         add("mvc", 0xD2, moved(n), n)
         if n > 1:
@@ -94,9 +101,7 @@ def storage_constructors():
         code = condition("any == 0", "any != 0")
         for n in STRAIGHT:
             add(name, opcode, combined(op, n), n, always=code)
-            if n > 1 and name != "xc":
-                add(name, opcode, f"local all:1; {either(n, combined(op, n) + ' all = any != 0;', combine_loop(op, f'{n}:8').replace('any', 'one') + ' all = one != 0;')}",
-                    n, same=True, always=condition("!all", "all"))
+            overlapping(name, op, opcode, n)
         add(name, opcode, combine_loop(op, "len"), always=code)
     for n in CLEARED:
         start = f"local all:1 = 0; if (GAP != 0) goto <other>; {cleared(n)} goto <done>; <other>"
