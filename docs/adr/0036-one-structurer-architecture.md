@@ -1,7 +1,7 @@
 # ADR 0036: One structurer: the FCS architecture
 
-**Status:** Accepted, 2026-12-22 (the owner set the direction, the roadmap and the
-removal conditions; decision 5 is still open, see the end)  
+**Status:** Accepted, 2026-12-22 (the owner set the direction, the roadmap, the
+removal conditions and decision 5)  
 **Last verified:** 2026-12-22, against `claude/fcs-p0b-impl` at `c5487248e`  
 **Related:** [ADR 0006](0006-decompiler-quality-change-gate.md),
 [ADR 0009](0009-isa-agnostic-semantic-rules.md),
@@ -238,8 +238,3 @@ choose from, by offering forms with a cost instead of fixing one early.
 - Loops are the largest risk: a value copied on the wrong side of a back edge is
   wrong code that looks right.
 - Until P7 the old and new paths both exist, and the code base is larger.
-
-## Still open
-
-Decision 5, nothing restructures after FCS, was proposed with this ADR and has
-not been answered. Until it is, the four passes keep running on FCS bodies.
