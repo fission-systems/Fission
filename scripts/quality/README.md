@@ -136,19 +136,3 @@ unknown-arity (library share 0.68) — the library ones are the variadic names
 
 It is a measurement, not a gate: fixtures are in-repo testdata (no corpus),
 and numbers move with the CLI build; compare two runs of the same build.
-
-## `wbcq/`: behavioural-quotient evaluation (RFC #1093, P3)
-
-Evaluation tooling for the experimental `fission_cli quotient`. It is not a
-decompiler-quality gate. It contains:
-
-- an OLLVM-style obfuscator plugin (`obfuscator/`);
-- a corpus of step-function state machines and negative cases (`corpus/`);
-- the corpus builder;
-- a native ground truth (`ground_truth.py`);
-- a step-function selector over the FreshBench M1 binaries (`select_step_functions.py`);
-- the driver and summarizer (`evaluate.py`).
-
-Procedure and results:
-[`docs/proposals/2026-11-23-wbcq-p3-evaluation.md`](../../docs/proposals/2026-11-23-wbcq-p3-evaluation.md).
-Outputs go under `~/fission-benchmark/wbcq-p3/`.

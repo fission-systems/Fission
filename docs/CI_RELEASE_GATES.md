@@ -17,6 +17,14 @@ stacked PRs the base is the parent branch named in the event. For a merge group
 it is the queue's base and synthetic head. Each main push keeps its own run.
 Superseded updates to the same PR can still cancel older PR runs.
 
+Linux core tests run as two jobs whenever `fission-cli` is selected, whose
+integration suites take most of the time, and as one job otherwise
+(`scripts/ci/select_affected_crates.py`).
+
+CodeQL is not a required check. Pull requests analyse the workflows only; the
+Rust analysis runs on main pushes and weekly, so its findings appear after the
+merge. Dispatch `codeql.yml` on a branch to get them earlier.
+
 Changes to CI definitions run actionlint and the CI tool tests, and only the Rust
 lanes made of the changed file: `TEST_LANE`, `CLI_SMOKE` and `WASM` in
 `scripts/ci/change_plan.py` list them, and `test_change_plan.py` follows `ci.yml`
@@ -463,7 +471,9 @@ reads it, so a stale file costs time, never rows). A build whose estimate
 would hold up the night is split into pieces: disjoint sets of its binaries,
 balanced over the two binaries `sweep run` decompiles at once, until one
 binary is the limit. Pieces of one architecture are packed into shards
-(`--shards`, 56 by default), longest first, all started together. A shard
+(`--shards`, 56 by default), longest first. The nightly starts them all
+together; a dispatched sweep runs at most 24 at a time, so that it leaves
+runners for pull requests (the cap is per run, not across branches). A shard
 stages a corpus view for each piece: hard links to the store and a
 `targets.json` cut to the piece's binaries, so the pinned `freshbench` sweeps
 and scores exactly those. The report job joins the pieces back into one run
