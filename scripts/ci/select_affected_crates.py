@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from change_plan import PREFLIGHT_MIRRORS, PREMERGE, TEST_LANE, is_test_source
+
 
 ROOT = Path(__file__).resolve().parents[2]
 CORE_FALLBACK = {
@@ -26,14 +28,6 @@ WORKSPACE_WIDE_PATHS = {
     "rust-toolchain",
     "rust-toolchain.toml",
 }
-
-
-# What xtask/src/preflight.rs mirrors: the Fast Gate workflows it reads and
-# the scripts its checks invoke.
-PREFLIGHT_MIRRORS = (
-    ".github/workflows/ci.yml", ".github/workflows/reusable-lint-format.yml",
-    ".github/workflows/reusable-run-tests.yml", "scripts/ci/",
-)
 
 
 def affected_packages(
@@ -61,6 +55,9 @@ def affected_packages(
                 reverse_dependencies[dependency_name].add(package["name"])
 
     owners: set[str] = set()
+    # Crates whose own test sources changed: no dependent compiles those.
+    tested: set[str] = set()
+    test_lane = False
     full_workspace = False
     # `cargo xtask preflight` replays these files' CI steps, and its tests
     # fail when a step drifts from what it runs (#1541 added an env var to the
@@ -79,6 +76,8 @@ def affected_packages(
             full_workspace = True
             continue
 
+        test_lane |= path.startswith(TEST_LANE + PREMERGE)
+
         if path.startswith("crates/fission-sleigh/specs/"):
             # The SLEIGH spec source (crate fission-sleigh-specs) is compiled
             # into the binary through fission-core, so its dependents follow
@@ -96,7 +95,7 @@ def affected_packages(
         ]
         if matching_dirs:
             owner_dir = max(matching_dirs, key=len)
-            owners.add(manifest_dirs[owner_dir])
+            (tested if is_test_source(path) else owners).add(manifest_dirs[owner_dir])
             continue
 
         if path.startswith(("utils/", "crates/")):
@@ -112,7 +111,7 @@ def affected_packages(
 
     if full_workspace:
         selected = set(packages)
-    elif owners:
+    elif owners or tested:
         selected = set(owners)
         pending = list(owners)
         while pending:
@@ -120,6 +119,10 @@ def affected_packages(
             for dependent in reverse_dependencies[dependency] - selected:
                 selected.add(dependent)
                 pending.append(dependent)
+        selected |= tested
+    elif preflight and not test_lane:
+        # CI scripts no Rust lane runs: only xtask's tests read them.
+        selected = set()
     else:
         # A Rust lane without a crate or resource owner retains the previous
         # core package floor. Unknown paths are handled by full_workspace.

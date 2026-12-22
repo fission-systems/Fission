@@ -1,3 +1,4 @@
+import re
 import unittest
 from pathlib import Path
 
@@ -54,7 +55,34 @@ class AffectedPackagesTests(unittest.TestCase):
                      "scripts/ci/test_crates.sh"):
             self.assertEqual(select(path), CORE_FALLBACK | {"xtask"}, path)
         self.assertEqual(select("crates/leaf/src/lib.rs", "scripts/ci/x.py"), {"leaf", "mid", "top", "xtask"})
-        self.assertEqual(select(".github/workflows/fuzz.yml"), CORE_FALLBACK)
+        # Not part of the test lane: only the tests that read it.
+        self.assertEqual(select("scripts/ci/freshbench_sweep.py", "docs/x.md"), {"xtask"})
+        self.assertEqual(select(".github/workflows/reusable-lint-format.yml"), {"xtask"})
+        # base-vs-head and the pre-merge lanes wait for real tests.
+        self.assertEqual(select("scripts/ci/verify_gate.py"), CORE_FALLBACK | {"xtask"})
+        self.assertEqual(select(".github/workflows/reusable-base-head.yml"), CORE_FALLBACK)
+
+    def test_test_sources_select_only_their_own_crate(self):
+        for path in ("crates/leaf/tests/integration/main.rs", "crates/leaf/benches/throughput.rs"):
+            self.assertEqual(select(path), {"leaf"}, path)
+        self.assertEqual(select("crates/leaf/tests/x.rs", "crates/mid/src/lib.rs"), {"leaf", "mid", "top"})
+        self.assertEqual(select("crates/leaf/tests/x.rs", "crates/leaf/src/lib.rs"), {"leaf", "mid", "top"})
+        # Other crates read fixtures and examples.
+        for path in ("crates/leaf/tests/fixtures/x.rs", "crates/leaf/tests/data.json", "crates/leaf/examples/x.rs"):
+            self.assertEqual(select(path), {"leaf", "mid", "top"}, path)
+
+    def test_no_crate_compiles_another_crates_test_sources(self):
+        # What the rule above rests on. Cargo never builds a dependency's
+        # tests, so only an explicit path could reach them.
+        repo = Path(__file__).resolve().parents[2]
+        reach = re.compile(r'(?:#\[path|include(?:_str|_bytes)?!|^\s*path\s*=|join\()[^\n]*?'
+                           r'(?:\.\./|crates/)(fission-[a-z-]+)/(?:tests|benches)/(?!fixtures/)[^"\n]*\.rs"', re.M)
+        self.assertTrue(reach.search('#[path = "../../fission-x/tests/a.rs"]'))
+        files = [*repo.glob("crates/**/*.rs"), *repo.glob("crates/**/Cargo.toml"), *repo.glob("xtask/**/*.rs")]
+        self.assertGreater(len(files), 500)
+        found = [(str(f.relative_to(repo)), m[1]) for f in files for m in reach.finditer(f.read_text(errors="replace"))
+                 if m[1] not in f.relative_to(repo).parts]
+        self.assertEqual(found, [])
 
     def test_a_spec_change_selects_its_dependents_and_the_compiler_parity_test(self):
         self.assertEqual(

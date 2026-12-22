@@ -1,12 +1,37 @@
 import contextlib
 import io
 import os
+import re
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from change_plan import event_paths, plan
+from change_plan import CLI_SMOKE, TEST_LANE, WASM, event_paths, plan
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def fast_gate_job(name):
+    """The text of one ci.yml job, comments left out."""
+    text = (ROOT / ".github/workflows/ci.yml").read_text()
+    body = re.split(r"^  (?=[a-z][a-z0-9-]*:$)", text.split("\njobs:\n", 1)[1], flags=re.M)
+    return next(job for job in body if job.startswith(name + ":"))
+
+
+def ci_files_used(text, seen=None):
+    """CI files a job's text reaches: local actions, workflows and scripts."""
+    seen = set() if seen is None else seen
+    text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    for ref in re.findall(r"\.github/(?:workflows|actions|scripts)/[\w./-]+|scripts/ci/[\w./-]+", text):
+        path = ROOT / ref
+        path = path / "action.yml" if path.is_dir() else path
+        name = path.relative_to(ROOT).as_posix()
+        if path.is_file() and name not in seen:
+            seen.add(name)
+            if path.suffix == ".yml":
+                ci_files_used(path.read_text(), seen)
+    return seen
 
 
 class ChangePlanTests(unittest.TestCase):
@@ -17,6 +42,68 @@ class ChangePlanTests(unittest.TestCase):
         self.assertTrue(jobs["run_tests"])
         self.assertTrue(jobs["run_cli_smoke"])
         self.assertTrue(jobs["run_wasm"])
+
+    def test_a_ci_file_runs_only_the_rust_lanes_that_use_it(self):
+        rust_lanes = ("run_tests", "run_cli_smoke", "run_wasm")
+        for path, expected in {
+            ".github/workflows/codeql.yml": (False, False, False),
+            ".github/workflows/cd.yml": (False, False, False),
+            ".github/actions/freshbench-scorer/action.yml": (False, False, False),
+            ".github/workflows/reusable-run-tests.yml": (True, False, False),
+            ".github/workflows/reusable-cli-smoke.yml": (False, True, False),
+            ".github/scripts/check_decomp_output.py": (False, True, False),
+            ".github/actions/setup-utils/action.yml": (True, True, False),
+            ".github/actions/setup-sccache/probe.sh": (True, False, True),
+            # xtask's tests compare preflight with every script here.
+            "scripts/ci/freshbench_sweep.py": (True, False, False),
+        }.items():
+            for event in ("pull_request", "merge_group"):
+                lane, jobs = plan([path], event)
+                self.assertEqual(tuple(jobs[job] for job in rust_lanes), expected, (path, event))
+                self.assertEqual(lane, "ci")
+                self.assertTrue(jobs["run_actionlint"] and jobs["run_script_checks"], path)
+        # A crate in the same change still decides for itself.
+        jobs = plan([".github/workflows/codeql.yml", "crates/fission-loader/src/lib.rs"], "pull_request")[1]
+        self.assertTrue(jobs["run_tests"] and jobs["run_wasm"])
+
+    def test_premerge_definitions_keep_the_tests_base_vs_head_waits_for(self):
+        # ci.yml's base-vs-head needs test-linux to succeed; without
+        # run_tests an edit to its own workflow would never run it.
+        for path in (".github/workflows/reusable-base-head.yml", ".github/actions/setup-z3/action.yml"):
+            self.assertTrue(plan([path], "pull_request")[1]["run_tests"], path)
+
+    def test_the_lane_lists_name_every_ci_file_the_lanes_use(self):
+        # A lane that starts using another action or script must list it, or a
+        # change to that file would not run the lane.
+        for job, listed in (("test-linux", TEST_LANE), ("cli-smoke-linux", CLI_SMOKE), ("wasm", WASM)):
+            used = ci_files_used(fast_gate_job(job))
+            self.assertTrue(used, job)
+            self.assertEqual({path for path in used if not path.startswith(listed)}, set(), job)
+        for path in {*TEST_LANE, *CLI_SMOKE, *WASM}:
+            self.assertTrue((ROOT / path).exists(), path)
+
+    def test_test_sources_run_no_lane_that_only_runs_a_built_binary(self):
+        binary_lanes = ("run_wasm", "run_replay_checks", "run_loader_fixtures", "run_decomp_corpus",
+                        "run_verify_gate", "run_single_binary", "run_release_cli")
+        for path in ("crates/fission-pcode/tests/integration/main.rs", "crates/fission-loader/benches/throughput.rs",
+                     "crates/fission-sleigh/tests/integration/x.rs", "crates/fission-cli/tests/integration/x.rs"):
+            jobs = plan([path], "pull_request")[1]
+            self.assertEqual([job for job in binary_lanes if jobs[job]], [], path)
+            for job in ("run_tests", "run_lint", "run_pass_gate"):
+                self.assertTrue(jobs[job], (path, job))
+        # Data under tests/, examples and sources can reach other crates.
+        for path in ("crates/fission-sleigh/tests/fixtures/x.rs", "crates/fission-sleigh/tests/x.bin",
+                     "crates/fission-sleigh/examples/x.rs", "crates/fission-sleigh/src/tests/x.rs"):
+            self.assertTrue(plan([path], "pull_request")[1]["run_verify_gate"], path)
+
+    def test_test_sources_still_run_the_lanes_that_run_them(self):
+        for path, job in (
+            ("crates/fission-dynamic/tests/compatibility/macos_live.rs", "run_platform_debugger"),
+            ("crates/fission-solver/tests/differential.rs", "run_solver_diff"),
+            ("crates/fission-emulator/tests/native_differential/main.rs", "run_native_diff"),
+            ("crates/fission-sleigh/tests/integration/decode_differential/mod.rs", "run_decode_diff"),
+        ):
+            self.assertTrue(plan([path], "pull_request")[1][job], path)
 
     def test_wasm_module_builds_for_rust_changes_not_docs(self):
         self.assertTrue(plan(["crates/fission-loader/src/lib.rs"], "pull_request")[1]["run_wasm"])

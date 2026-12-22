@@ -17,8 +17,16 @@ stacked PRs the base is the parent branch named in the event. For a merge group
 it is the queue's base and synthetic head. Each main push keeps its own run.
 Superseded updates to the same PR can still cancel older PR runs.
 
-Changes to CI definitions run actionlint, the CI tool tests, affected Rust tests
-and a CLI smoke run. A change to a lane's own definition also runs that lane:
+Changes to CI definitions run actionlint and the CI tool tests, and only the Rust
+lanes made of the changed file: `TEST_LANE`, `CLI_SMOKE` and `WASM` in
+`scripts/ci/change_plan.py` list them, and `test_change_plan.py` follows `ci.yml`
+and fails when a lane uses a file its list does not name. A script under
+`scripts/ci/` that no Rust lane runs selects only `xtask`, whose tests read it.
+A change to only `.rs` files under a crate's `tests/` or `benches/` tests that
+crate and not its dependents, and skips the lanes that only run a built program
+(WebAssembly, replay, fixtures, verify gate, single binary, base-vs-head output);
+lanes that run the crate's own tests still run. Fixtures and examples are not
+included, because other crates read them. A change to a lane's own definition also runs that lane:
 editing `reusable-premerge.yml`, its smoke script, `scripts/macos/` or the
 checked-in fixtures runs every pre-merge lane, and editing the FreshBench sweep
 (workflow, `scripts/ci/freshbench_sweep.py` or `freshbench_corpus.py`, which
