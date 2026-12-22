@@ -223,7 +223,8 @@ impl<'a> Evaluator<'a> {
     /// 64 -- goes through `try_step_wide_bytes` one little-endian byte at a time.
     pub(crate) fn read_varnode_u128(&mut self, vn: &Varnode) -> Result<u128> {
         if vn.is_constant {
-            return Ok(truncate_u128(vn.constant_val as i128 as u128, vn.size));
+            // A p-code constant is an unsigned 64-bit offset, zero-extended when the varnode is wider.
+            return Ok(truncate_u128(u128::from(vn.constant_val as u64), vn.size));
         }
         let data = self
             .state
@@ -1517,7 +1518,8 @@ impl<'a> Evaluator<'a> {
         let res = formats
             .filter(|_| same)
             .and_then(|(src, dst)| {
-                softfloat::fused_multiply_add(src, dst, self.default_nan, inputs.map(|i| i.1))
+                let nans = (self.nan_policy, self.default_nan);
+                softfloat::fused_multiply_add(src, dst, nans, inputs.map(|i| i.1))
             })
             .ok_or_else(|| {
                 anyhow::anyhow!(
@@ -2045,6 +2047,20 @@ fn x87_arithmetic_status(
 #[cfg(test)]
 mod endian_tests {
     use super::*;
+
+    /// A constant's value is its 64 bits: a wider read adds zeros, as the byte-wise
+    /// reader does, whatever bit 63 is.
+    #[test]
+    fn a_wide_constant_read_is_zero_extended() {
+        let mut state = MachineState::new();
+        let mut solver = fission_solver::Solver::new();
+        let mut eval = Evaluator::new(&mut state, &mut solver);
+        let constant = Varnode::constant(i64::MIN | 5, 16);
+        assert_eq!(
+            eval.read_varnode_u128(&constant).unwrap(),
+            0x8000_0000_0000_0005
+        );
+    }
 
     /// A big-endian guest keeps a register's most significant byte at its
     /// lowest offset: the 4-byte varnode at the register's offset is the high
