@@ -21,11 +21,22 @@ try:
     import check
     import evidence
     import pcode_run
+    import replay_run
 except ImportError as error:
     BACKEND_ERROR = str(error)
 else:
     BACKEND_ERROR = None
 
+SHARED_PATHS = ["formal", "crates/fission-solver", "Cargo.toml", "Cargo.lock", ".cargo",
+                "rust-toolchain", "rust-toolchain.toml", "xtask", ".github/workflows"]
+# What each suite of the emulator runs: the interpreter and its operand types,
+# and for `replay` also the recorder and the decoder. The emulator's other
+# dependencies load binaries, which no compared program is. Nightly runs both
+# suites regardless.
+PCODE_PATHS = [*SHARED_PATHS, "crates/fission-emulator", "crates/fission-pcode-ir",
+               "scripts/ci/formal.sh"]
+EMULATOR_PATHS = dict(pcode=PCODE_PATHS,
+                      replay=[*PCODE_PATHS, "crates/fission-ttd", "crates/fission-sleigh"])
 OPERATIONS = ("check", "prove", "conformance", "audit", "coverage", "impact", "report")
 TCB = [
     "Reviewed model, assumptions, rule bindings and axiom profile",
@@ -45,9 +56,9 @@ def parse(argv):
     parser.add_argument("command", choices=OPERATIONS)
     parser.add_argument("--json", action="store_true", help="emit a single versioned object")
     parser.add_argument("--timeout", type=int, default=300, help="seconds per external command")
-    parser.add_argument("--suite", choices=("solver", "pcode"), default="solver",
+    parser.add_argument("--suite", choices=("solver", *EMULATOR_PATHS), default="solver",
                         help="conformance: which comparison to run")
-    parser.add_argument("--base", help="impact, check or the pcode suite: compare to a local Git ref")
+    parser.add_argument("--base", help="impact, check or a suite of the emulator: compare to a local Git ref")
     parser.add_argument("--base-report", type=Path, help="compare with a prior full report")
     parser.add_argument("--evidence", type=Path, help="replay a scalar evidence directory")
     parser.add_argument("--output", type=Path, help="new directory for conformance or check --base")
@@ -65,14 +76,14 @@ def validate_options(args, parser):
     validate_base(args, parser)
     if args.replay and args.command != "prove":
         parser.error("--replay requires prove")
-    if args.suite == "pcode" and (args.command != "conformance" or args.base_report):
-        parser.error("--suite pcode requires conformance and takes no registry report")
+    if args.suite in EMULATOR_PATHS and (args.command != "conformance" or args.base_report):
+        parser.error(f"--suite {args.suite} requires conformance and takes no registry report")
 
 
 def validate_base(args, parser):
-    accepts_base = args.command in ("check", "impact") or args.suite == "pcode"
+    accepts_base = args.command in ("check", "impact") or args.suite in EMULATOR_PATHS
     if args.base is not None and not all((args.base, accepts_base)):
-        parser.error("--base requires check, impact or the pcode suite and a nonempty ref")
+        parser.error("--base requires check, impact or a suite of the emulator, and a nonempty ref")
     if args.command == "impact" and any((args.evidence, args.base_report)):
         parser.error("impact takes a Git base only")
 
@@ -98,12 +109,6 @@ def scalar_defaults(args, parser):
         parser.error("expected a u64 seed")
 
 
-SHARED_PATHS = ["formal", "crates/fission-solver", "Cargo.toml", "Cargo.lock", ".cargo",
-                "rust-toolchain", "rust-toolchain.toml", "xtask", ".github/workflows"]
-# The interpreter and its operand types. The emulator's other dependencies load
-# and decode binaries, which no compared program does. Nightly runs regardless.
-PCODE_PATHS = [*SHARED_PATHS, "crates/fission-emulator", "crates/fission-pcode-ir",
-               "scripts/ci/formal.sh"]
 TARGET_FILES = {"formal/registry/rules.tsv", "formal/registry/review.json"}
 
 
@@ -203,24 +208,26 @@ def run_suite(runner, out, seed, timeout):
     return record
 
 
-def pcode(args):
-    """The P-code claims have their own list and never enter the solver registry."""
+def emulator(args):
+    """The claims of these suites have their own lists and never enter the solver registry."""
+    name = args.suite
     if args.base is not None:
         git = local_git(args.timeout)
         try:
             head = git("rev-parse", "HEAD").strip()
-            base, files = changed_files(git, args.base, head, PCODE_PATHS)
+            base, files = changed_files(git, args.base, head, EMULATOR_PATHS[name])
         except UNAVAILABLE:
             files = None  # An unknown diff never excuses the run.
         if files == set():
-            return dict(status="not_required", suite="pcode", source_revision=head,
-                        merge_base=base, reason="no P-code input changed, nothing was compared"), 0
-    result = run_suite(pcode_run.run, args.output, args.seed, args.timeout)
+            return dict(status="not_required", suite=name, source_revision=head, merge_base=base,
+                        reason=f"no input of the {name} suite changed, nothing was compared"), 0
+    suite = dict(pcode=pcode_run, replay=replay_run)[name].SUITE
+    result = run_suite(suite.run, args.output, args.seed, args.timeout)
     state, code = {"pass": ("passed", 0), **FAILURES}[result["status"]]
-    record = dict(status=state, suite="pcode", pcode=result, artifact=str(args.output))
+    record = {"status": state, "suite": name, name: result, "artifact": str(args.output)}
     if "source_revision" in result:
         record["source_revision"] = result["source_revision"]
-    record["reason"] = result.get("error") or "{} mismatches in {} programs, {} claims at F3".format(
+    record["reason"] = result.get("error") or "{} mismatches in {} cases, {} claims at F3".format(
         result["mismatches"], result["count"], len(result.get("levels", ())))
     return record, code
 
@@ -232,7 +239,7 @@ class Incomplete(Exception):
 def replay(timeout):
     lake = os.environ.get("FISSION_LAKE", "lake")
     modules = []
-    for family in ("Foundation", "Solver", "PCode"):
+    for family in ("Foundation", "Solver", "PCode", "Replay"):
         directory = FORMAL / "FissionFormal" / family
         sources = sorted(directory.glob("*.lean"))
         if not sources:
@@ -264,8 +271,8 @@ def needs_scalar(command, plan):
 
 
 def execute(args):
-    if args.suite == "pcode":
-        return pcode(args)
+    if args.suite in EMULATOR_PATHS:
+        return emulator(args)
     plan = None
     if args.command == "impact":
         return dict(status="planned", **impact(args.base or "origin/main", args.timeout)), 0
