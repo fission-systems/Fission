@@ -460,11 +460,48 @@ pub(in crate::midend::builder) struct SpaceOpIndex {
     /// candidates sorts the whole list, and every definition of a return
     /// register asks for it; the answer depends only on what `build` filed.
     with_calls: std::cell::RefCell<HashMap<VarnodeKey, std::rc::Rc<[(usize, usize)]>>>,
+    /// `candidate_ops` per key that more than one stored list applies to: a
+    /// key wider than a bucket (an x87, SSE or vector register), or one in a
+    /// space with a varnode too wide to bucket. Merging its lists sorts all
+    /// of them, and such a register is asked about at every one of its
+    /// definitions; the answer depends only on what `build` filed.
+    merged: std::cell::RefCell<MergedCandidates>,
+}
+
+/// The merged candidate lists `SpaceOpIndex` keeps, and how many `(block,
+/// op)` pairs they hold together.
+#[derive(Debug, Default)]
+struct MergedCandidates {
+    by_key: HashMap<VarnodeKey, std::rc::Rc<[(usize, usize)]>>,
+    pairs: usize,
+}
+
+/// The ops that may hold a varnode matching a key (`SpaceOpIndex::candidate_ops`):
+/// one stored list as it is, or the merge of several.
+#[derive(Debug)]
+pub(in crate::midend::builder) enum CandidateOps<'a> {
+    Stored(&'a [(usize, usize)]),
+    Merged(std::rc::Rc<[(usize, usize)]>),
+}
+
+impl std::ops::Deref for CandidateOps<'_> {
+    type Target = [(usize, usize)];
+
+    fn deref(&self) -> &[(usize, usize)] {
+        match self {
+            Self::Stored(ops) => ops,
+            Self::Merged(ops) => ops,
+        }
+    }
 }
 
 impl SpaceOpIndex {
     const BUCKET_SHIFT: u32 = 3;
     const MAX_BUCKET_SPAN: u64 = 64;
+    /// The `(block, op)` pairs the kept merged lists may hold together (16
+    /// MiB of them). A key whose list would pass it is merged per question,
+    /// as every such key was before the lists were kept.
+    const MERGED_PAIRS_LIMIT: usize = 1 << 20;
 
     /// The inclusive bucket range a varnode's bytes fall in, or `None` when it
     /// spans too many buckets to enumerate. A zero-size varnode is placed at
@@ -535,9 +572,12 @@ impl SpaceOpIndex {
         }
         let candidates = self.candidate_ops(key);
         let merged: std::rc::Rc<[(usize, usize)]> = if self.call_ops.is_empty() {
-            candidates.as_ref().into()
+            match candidates {
+                CandidateOps::Stored(ops) => ops.into(),
+                CandidateOps::Merged(ops) => ops,
+            }
         } else {
-            let mut merged = candidates.into_owned();
+            let mut merged = candidates.to_vec();
             merged.extend_from_slice(&self.call_ops);
             merged.sort_unstable();
             merged.dedup();
@@ -575,27 +615,53 @@ impl SpaceOpIndex {
     ///
     /// Each stored list is already ascending and repeat-free, so when only one
     /// list applies (the common case: a key inside one bucket) it is borrowed
-    /// as is; several lists are merged into a fresh sorted vector.
-    pub(in crate::midend::builder) fn candidate_ops(
-        &self,
-        key: &VarnodeKey,
-    ) -> std::borrow::Cow<'_, [(usize, usize)]> {
+    /// as is. Several lists are merged into a sorted list that is kept for the
+    /// key's next question.
+    pub(in crate::midend::builder) fn candidate_ops(&self, key: &VarnodeKey) -> CandidateOps<'_> {
+        self.candidate_ops_keeping(key, Self::MERGED_PAIRS_LIMIT)
+    }
+
+    /// `candidate_ops` with the kept lists bounded by `pairs_limit`.
+    fn candidate_ops_keeping(&self, key: &VarnodeKey, pairs_limit: usize) -> CandidateOps<'_> {
         let mut lists = self.candidate_lists(key);
         let Some(first) = lists.next() else {
-            return std::borrow::Cow::Borrowed(&[]);
+            return CandidateOps::Stored(&[]);
         };
         let Some(second) = lists.next() else {
-            return std::borrow::Cow::Borrowed(first);
+            return CandidateOps::Stored(first);
         };
+        if let Some(found) = self.merged.borrow().by_key.get(key) {
+            debug_assert_eq!(
+                **found,
+                *Self::merge_lists(first, second, lists),
+                "a kept candidate list is not the merge of its key's lists"
+            );
+            return CandidateOps::Merged(std::rc::Rc::clone(found));
+        }
+        let merged: std::rc::Rc<[(usize, usize)]> = Self::merge_lists(first, second, lists).into();
+        let mut kept = self.merged.borrow_mut();
+        if kept.pairs + merged.len() <= pairs_limit {
+            kept.pairs += merged.len();
+            kept.by_key.insert(key.clone(), std::rc::Rc::clone(&merged));
+        }
+        CandidateOps::Merged(merged)
+    }
+
+    /// The ascending, repeat-free union of two or more such lists.
+    fn merge_lists<'s>(
+        first: &[(usize, usize)],
+        second: &[(usize, usize)],
+        rest: impl Iterator<Item = &'s [(usize, usize)]>,
+    ) -> Vec<(usize, usize)> {
         let mut merged = Vec::with_capacity(first.len() + second.len());
         merged.extend_from_slice(first);
         merged.extend_from_slice(second);
-        for list in lists {
+        for list in rest {
             merged.extend_from_slice(list);
         }
         merged.sort_unstable();
         merged.dedup();
-        std::borrow::Cow::Owned(merged)
+        merged
     }
 }
 
@@ -1250,5 +1316,235 @@ mod tests {
                 .collect::<Vec<_>>(),
         );
         assert_eq!(&*no_calls.candidate_ops_with_calls(&key), &[(0, 0)]);
+    }
+
+    /// The candidates of `key` read off the ops themselves: an op is one when
+    /// a varnode of it lies in a bucket of the key, or is too wide to bucket,
+    /// or, for a key the buckets cannot bound, is in the key's space at all.
+    fn candidates_by_scan(
+        blocks: &[crate::pcode::PcodeBasicBlock],
+        key: &VarnodeKey,
+    ) -> Vec<(usize, usize)> {
+        let key_span = (!key.is_constant)
+            .then(|| SpaceOpIndex::bucket_span(key.offset, key.size))
+            .flatten();
+        let mut found = Vec::new();
+        for (block_idx, block) in blocks.iter().enumerate() {
+            for (op_idx, op) in block.ops.iter().enumerate() {
+                let is_candidate = op.output.iter().chain(op.inputs.iter()).any(|vn| {
+                    if vn.space_id != key.space_id {
+                        return false;
+                    }
+                    let Some((low, high)) = key_span else {
+                        return true;
+                    };
+                    if vn.is_constant {
+                        return false;
+                    }
+                    match SpaceOpIndex::bucket_span(vn.offset, vn.size) {
+                        Some((vn_low, vn_high)) => vn_low <= high && low <= vn_high,
+                        None => true,
+                    }
+                });
+                if is_candidate {
+                    found.push((block_idx, op_idx));
+                }
+            }
+        }
+        found
+    }
+
+    /// Blocks over registers of one to thirty-two bytes at offsets that share
+    /// buckets, temporaries, constants, calls, and sometimes a varnode too
+    /// wide to bucket; with them the keys worth asking about.
+    fn generated_bucket_blocks(
+        rng: &mut Rng,
+    ) -> (Vec<crate::pcode::PcodeBasicBlock>, Vec<VarnodeKey>) {
+        const SIZES: [u32; 7] = [1, 2, 4, 8, 10, 16, 32];
+        const OFFSETS: [u64; 8] = [0, 4, 6, 8, 12, 16, 24, 0x100];
+        let too_wide = |space: bool| Varnode {
+            size: 600,
+            ..if space { reg(0, 1) } else { varnode(0) }
+        };
+        let has_wide = rng.below(3) == 0;
+        let storage = |rng: &mut Rng| -> Varnode {
+            match rng.below(12) {
+                0 => constant(rng.below(4) as i64),
+                1 | 2 => Varnode {
+                    size: SIZES[rng.below(SIZES.len())],
+                    ..varnode(OFFSETS[rng.below(OFFSETS.len())])
+                },
+                3 if has_wide => too_wide(rng.below(2) == 0),
+                _ => reg(
+                    OFFSETS[rng.below(OFFSETS.len())],
+                    SIZES[rng.below(SIZES.len())],
+                ),
+            }
+        };
+        let mut seq = 0;
+        let mut keys = Vec::new();
+        let blocks: Vec<_> = (0..1 + rng.below(4))
+            .map(|block_idx| {
+                let ops = (0..1 + rng.below(12))
+                    .map(|_| {
+                        seq += 1;
+                        if rng.below(9) == 0 {
+                            return op(seq, PcodeOpcode::Call, None, vec![constant(0x5000)]);
+                        }
+                        let output = storage(rng);
+                        let inputs: Vec<Varnode> =
+                            (0..1 + rng.below(2)).map(|_| storage(rng)).collect();
+                        keys.extend(inputs.iter().map(VarnodeKey::from));
+                        if output.is_constant {
+                            return op(seq, PcodeOpcode::Store, None, inputs);
+                        }
+                        keys.push(VarnodeKey::from(&output));
+                        op(seq, PcodeOpcode::IntAdd, Some(output), inputs)
+                    })
+                    .collect();
+                block_at(0x1000 * (block_idx as u64 + 1), block_idx as u32, ops)
+            })
+            .collect();
+        // Keys no op names: other widths at offsets in use, and one of each
+        // kind the buckets cannot bound.
+        for _ in 0..4 {
+            keys.push(VarnodeKey::from(&reg(
+                OFFSETS[rng.below(OFFSETS.len())],
+                SIZES[rng.below(SIZES.len())],
+            )));
+        }
+        keys.push(VarnodeKey::from(&too_wide(true)));
+        keys.push(VarnodeKey::from(&constant(1)));
+        (blocks, keys)
+    }
+
+    /// A key that several stored lists apply to gets their merge, the ops a
+    /// scan of the function finds, and the same list at its next question.
+    #[test]
+    fn a_key_over_several_lists_gets_one_merged_list_that_matches_a_scan() {
+        let mut rng = Rng(0x5eed_0b0c_4e75);
+        let (mut stored, mut merged, mut shared_ops, mut with_wide) =
+            (0usize, 0usize, 0usize, 0usize);
+        let (mut with_calls, mut merged_without_calls) = (0usize, 0usize);
+        for _ in 0..400 {
+            let (blocks, keys) = generated_bucket_blocks(&mut rng);
+            let index = SpaceOpIndex::build(&blocks);
+            for key in &keys {
+                let by_scan = candidates_by_scan(&blocks, key);
+                let first = index.candidate_ops(key);
+                assert_eq!(&*first, &by_scan[..], "{key:?} in {blocks:#?}");
+                let again = index.candidate_ops(key);
+                assert_eq!(&*again, &by_scan[..], "{key:?}, asked again");
+                match (&first, &again) {
+                    (CandidateOps::Stored(_), CandidateOps::Stored(_)) => stored += 1,
+                    (CandidateOps::Merged(first), CandidateOps::Merged(again)) => {
+                        assert!(
+                            std::rc::Rc::ptr_eq(first, again),
+                            "{key:?} was merged twice"
+                        );
+                        merged += 1;
+                        let lists: Vec<_> = index.candidate_lists(key).collect();
+                        let listed: usize = lists.iter().map(|list| list.len()).sum();
+                        shared_ops += usize::from(listed > by_scan.len());
+                        with_wide += usize::from(index.wide.contains_key(&key.space_id));
+                    }
+                    other => panic!("{key:?} changed kind between questions: {other:?}"),
+                }
+                // The calls join either kind of answer.
+                let mut expected = by_scan.clone();
+                expected.extend_from_slice(&index.call_ops);
+                expected.sort_unstable();
+                expected.dedup();
+                let joined = index.candidate_ops_with_calls(key);
+                assert_eq!(&*joined, &expected[..], "{key:?} with the calls");
+                with_calls += usize::from(expected.len() > by_scan.len());
+                if let (CandidateOps::Merged(kept), true) = (&first, index.call_ops.is_empty()) {
+                    // No call to join: the kept list is the answer, not a copy.
+                    assert!(std::rc::Rc::ptr_eq(kept, &joined), "{key:?} was copied");
+                    merged_without_calls += 1;
+                }
+            }
+            let kept = index.merged.borrow();
+            assert_eq!(
+                kept.pairs,
+                kept.by_key.values().map(|list| list.len()).sum::<usize>()
+            );
+        }
+        assert!(stored >= 3_700, "keys inside one bucket: {stored}");
+        assert!(merged >= 4_400, "keys over several lists: {merged}");
+        assert!(
+            shared_ops >= 4_000,
+            "merges that dropped a repeat: {shared_ops}"
+        );
+        assert!(
+            with_wide >= 1_500,
+            "merges with an unbucketed list: {with_wide}"
+        );
+        assert!(with_calls >= 6_000, "keys the calls added to: {with_calls}");
+        assert!(
+            merged_without_calls >= 650,
+            "merged keys of a function without calls: {merged_without_calls}"
+        );
+    }
+
+    /// Past the limit a merged list is still the answer; it is not kept.
+    #[test]
+    fn merged_candidate_lists_are_kept_up_to_their_limit() {
+        // Two sixteen-byte registers, each in two buckets, read by two ops each.
+        let (xmm0, xmm1) = (reg(0x100, 16), reg(0x200, 16));
+        let copy = |seq, vn: &Varnode| {
+            op(
+                seq,
+                PcodeOpcode::Copy,
+                Some(varnode(0x40)),
+                vec![vn.clone()],
+            )
+        };
+        let blocks = vec![block_at(
+            0x1000,
+            0,
+            vec![
+                copy(0, &xmm0),
+                copy(1, &xmm1),
+                copy(2, &xmm0),
+                copy(3, &xmm1),
+            ],
+        )];
+        let (key0, key1) = (VarnodeKey::from(&xmm0), VarnodeKey::from(&xmm1));
+
+        let index = SpaceOpIndex::build(&blocks);
+        let limit = 2;
+        let first = index.candidate_ops_keeping(&key0, limit);
+        assert_eq!(&*first, &[(0, 0), (0, 2)]);
+        assert_eq!(index.merged.borrow().pairs, 2);
+        // The second key's list would pass the limit: merged, not kept.
+        let over = index.candidate_ops_keeping(&key1, limit);
+        assert_eq!(&*over, &[(0, 1), (0, 3)]);
+        let over_again = index.candidate_ops_keeping(&key1, limit);
+        assert_eq!(&*over_again, &[(0, 1), (0, 3)]);
+        match (&over, &over_again) {
+            (CandidateOps::Merged(over), CandidateOps::Merged(again)) => {
+                assert!(!std::rc::Rc::ptr_eq(over, again));
+            }
+            other => panic!("a key over two buckets is merged: {other:?}"),
+        }
+        let kept = index.merged.borrow();
+        assert_eq!((kept.pairs, kept.by_key.len()), (2, 1));
+        assert!(kept.by_key.contains_key(&key0));
+        drop(kept);
+        // The key kept before the limit is still served from what was kept.
+        match (&first, &index.candidate_ops_keeping(&key0, limit)) {
+            (CandidateOps::Merged(first), CandidateOps::Merged(again)) => {
+                assert!(std::rc::Rc::ptr_eq(first, again));
+            }
+            other => panic!("a kept key is served as kept: {other:?}"),
+        }
+
+        // With room for both, both are kept.
+        let roomy = SpaceOpIndex::build(&blocks);
+        roomy.candidate_ops_keeping(&key0, 4);
+        roomy.candidate_ops_keeping(&key1, 4);
+        assert_eq!(roomy.merged.borrow().pairs, 4);
+        assert_eq!(roomy.merged.borrow().by_key.len(), 2);
     }
 }
