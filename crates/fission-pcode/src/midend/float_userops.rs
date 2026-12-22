@@ -80,6 +80,52 @@ impl Rewrite {
     }
 }
 
+/// Where each op's sequence number goes once the new ops are in. Relative
+/// branches count ops by it.
+struct Renumbering {
+    /// The old numbers, in order, each with the ops its rewrite adds.
+    sequence: Vec<(u32, u32)>,
+    /// How many new ops come before the n-th old one.
+    added: Vec<u32>,
+}
+
+impl Renumbering {
+    fn of(pcode: &PcodeFunction, options: &MlilPreviewOptions) -> Self {
+        let ops = pcode.blocks.iter().flat_map(|block| &block.ops);
+        let mut sequence: Vec<(u32, u32)> = ops
+            .map(|op| {
+                let added = Rewrite::of(op, options).map_or(0, Rewrite::added_ops);
+                (op.seq_num, added)
+            })
+            .collect();
+        sequence.sort_unstable();
+        let mut added = vec![0];
+        for (n, (_, here)) in sequence.iter().enumerate() {
+            added.push(added[n] + here);
+        }
+        Self { sequence, added }
+    }
+
+    fn moved(&self, seq: u32) -> u32 {
+        seq + self.added[self.sequence.partition_point(|&(other, _)| other < seq)]
+    }
+
+    /// Point the relative branch `op`, still under its old number, at the new
+    /// number of its target.
+    fn retarget(&self, op: &mut PcodeOp) {
+        if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+            return;
+        }
+        let Some(target) = op.inputs.first() else {
+            return;
+        };
+        if let Some(target_seq) = instruction_local_branch_target_seq(op, target) {
+            let delta = i64::from(self.moved(target_seq)) - i64::from(self.moved(op.seq_num));
+            op.inputs[0] = Varnode::constant(delta, target.size);
+        }
+    }
+}
+
 /// `pcode` with every `fused_multiply_add(a, b, c)` and
 /// `fused_multiply_sub(a, b, c)` spelled `a * b + c` and `a * b - c`, and a
 /// rounded value copied to its register from a temporary; `None` when it has
@@ -116,35 +162,13 @@ pub(super) fn with_plain_float_userops(
         }
     };
 
-    // Relative branches count ops by sequence number: `added[n]` is how many
-    // new ops come before the n-th one.
-    let mut sequence: Vec<(u32, u32)> = ops()
-        .map(|op| {
-            (
-                op.seq_num,
-                Rewrite::of(op, options).map_or(0, Rewrite::added_ops),
-            )
-        })
-        .collect();
-    sequence.sort_unstable();
-    let mut added = vec![0];
-    for (n, (_, here)) in sequence.iter().enumerate() {
-        added.push(added[n] + here);
-    }
-    let moved = |seq: u32| seq + added[sequence.partition_point(|&(other, _)| other < seq)];
-
+    let numbers = Renumbering::of(pcode, options);
     let mut plain = pcode.clone();
     for block in &mut plain.blocks {
         let old = std::mem::take(&mut block.ops);
         for mut op in old {
-            let seq_num = moved(op.seq_num);
-            if matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch)
-                && let Some(target) = op.inputs.first()
-                && let Some(target_seq) = instruction_local_branch_target_seq(&op, target)
-            {
-                let delta = i64::from(moved(target_seq)) - i64::from(seq_num);
-                op.inputs[0] = Varnode::constant(delta, target.size);
-            }
+            let seq_num = numbers.moved(op.seq_num);
+            numbers.retarget(&mut op);
             let rewrite = Rewrite::of(&op, options).zip(op.output.as_ref());
             let Some((rewrite, out)) = rewrite else {
                 op.seq_num = seq_num;
