@@ -93,6 +93,7 @@ mod throughput_bench;
 mod translation_coverage;
 mod ttd_host_files;
 mod ttd_launch_manifest;
+mod ttd_sessions;
 mod ttd_stdin_replay;
 mod ttd_sym_unit;
 mod ttd_travel;
