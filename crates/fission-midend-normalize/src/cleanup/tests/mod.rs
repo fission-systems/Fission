@@ -11,6 +11,7 @@ mod labels;
 mod loop_returns;
 mod switch_guards;
 mod temp_inlining;
+mod terminal_short_circuit;
 
 use super::utils::*;
 use super::*;

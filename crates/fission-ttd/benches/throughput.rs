@@ -3,6 +3,7 @@
 //!
 //! Run with: `cargo bench --profile quick-release -p fission-ttd --bench throughput`
 
+use fission_ttd::trace::{Trace, TraceView, TraceWriter};
 use fission_ttd::{
     ExecutionSnapshot, MemoryDelta, RegisterState, ShadowDelta, TTDRecorder, aarch64_register_name,
     x86_64_register_name, x86_register_name,
@@ -137,6 +138,23 @@ fn recorder_with_steps(count: usize) -> TTDRecorder {
 }
 
 fn main() {
+    // Same validated input and CRC work in both paths; setup stays outside timing.
+    for (size, iters) in [(4096usize, 100usize), (65536, 20), (1048576, 3)] {
+        let mut writer = TraceWriter::new();
+        writer.section(*b"DATA", &vec![0x5a; size]);
+        let bytes = writer.finish();
+        let owned = || {
+            black_box(Trace::read(black_box(&bytes)).unwrap());
+        };
+        let borrowed = || {
+            black_box(TraceView::read_view(black_box(&bytes)).unwrap());
+        };
+        measure(&format!("trace_owned_{size}"), iters, owned);
+        measure(&format!("trace_view_{size}"), iters, borrowed);
+        measure_alloc(&format!("alloc_trace_owned_{size}"), iters, owned);
+        measure_alloc(&format!("alloc_trace_view_{size}"), iters, borrowed);
+    }
+
     let state = registers(0x401000);
     measure("register_state_get_16", 1_000_000, || {
         black_box(state.get(black_box("R12")));

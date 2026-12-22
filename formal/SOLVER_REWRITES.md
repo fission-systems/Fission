@@ -271,7 +271,8 @@ resource exhaustion provides no evidence of unsatisfiability.
 ## FVI-12 AIG and CNF
 
 The circuit family covers successful Boolean lowering and its SAT encoding
-at `38f94cc22`. The registry retains the existing `solver.rewrite.` prefix.
+at `38f94cc22`, extended by the local AND rewrites and the XOR and mux
+phase normalization. The registry retains the existing `solver.rewrite.` prefix.
 These are circuit claims with a separate scope from the word simplifier.
 Each Rust symbol is a correspondence for review. The model does not prove
 that the Rust code refines it.
@@ -280,11 +281,11 @@ that the Rust code refines it.
 | --- | --- | --- | --- |
 | `circuit.polarity` | aig.not | signed wire or constant | Complemented truth value |
 | `circuit.sharing` | aig.add_and | earlier well-formed gate in either order | Bounded hit with the same value |
-| `circuit.and` | aig.add_and | successful allocation or reuse | Fold constants and complements, reuse or append one gate |
+| `circuit.and` | aig.add_and | successful allocation or reuse | Fold constants and complements, absorb or restrict one level, reuse or append one gate |
 | `circuit.blast` | aig.lower_expr | bounded bit formulas over existing wires | Shared graph with the same output vector and unchanged prefix |
 | `circuit.or` | aig.add_or | two bits | Inverted AND of inverted inputs |
-| `circuit.xor` | aig.add_xor | two bits | Disjunction of opposite input pairs |
-| `circuit.mux` | aig.add_ite | one-bit guard and arms | Disjunction of guarded arms |
+| `circuit.xor` | aig.add_xor | two bits | Disjunction of opposite input pairs after phase and order normalization |
+| `circuit.mux` | aig.add_ite | one-bit guard and arms | Disjunction of guarded arms after constant folds and phase normalization |
 | `circuit.equal` | aig.add_eq | little-endian slices | Agreement at every zero-extended index |
 | `circuit.adder` | aig.add_full_adder | three input bits | Exact sum and carry with shared products |
 | `circuit.ripple` | aig.add_ripple_carry_adder | zero-padded slices and carry | Low bits modulo the wider width with an exact carry invariant |
