@@ -14,7 +14,7 @@ workspace toolchain. Product builds have no new dependencies.
 | Command | Checks and artifacts |
 | --- | --- |
 | `cargo xtask formal check` | Check the toolchain, build with Lake, inspect theorem statements and axiom closure, reconcile inventory and freshness |
-| `cargo xtask formal prove --replay` | Run the model checks and recheck each Foundation and Solver module with Lean's own `leanchecker`. Omit `--replay` for the standard kernel build and statement audit |
+| `cargo xtask formal prove --replay` | Run the model checks and recheck the Foundation, Solver and PCode modules with Lean's own `leanchecker`. Omit `--replay` for the standard kernel build and statement audit |
 | `cargo xtask formal conformance --output target/scalar-new` | Generate vectors, run the Rust and Lean adapters and integer oracle, then verify the fresh bundle against the registry |
 | `cargo xtask formal audit` | Run the model checks and both registry and conformance self-test suites |
 | `cargo xtask formal coverage --evidence target/scalar-new` | Show cumulative counts and levels by stable target ID |

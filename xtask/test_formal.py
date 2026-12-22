@@ -57,6 +57,23 @@ class Interface(unittest.TestCase):
             code, text = self.invoke("audit", "--json")
             self.assertEqual((code, json.loads(text)["status"]), (2, "invalid"))
 
+    def test_replay_includes_pcode_and_rejects_missing_execution(self):
+        with patch("formal.evidence.capture") as capture:
+            modules = formal.replay(30)
+            for suffix in ("", ".Memory", ".Execution"):
+                name = "FissionFormal.PCode" + suffix
+                self.assertIn(name, modules)
+                capture.assert_any_call([os.environ.get("FISSION_LAKE", "lake"),
+                                         "env", "leanchecker", name], 30, formal.FORMAL)
+        with tempfile.TemporaryDirectory() as tmp, patch("formal.FORMAL", Path(tmp)), \
+                patch("formal.evidence.capture"):
+            for family in ("Foundation", "Solver"):
+                directory = Path(tmp) / "FissionFormal" / family
+                directory.mkdir(parents=True)
+                (directory / "Example.lean").touch()
+            with self.assertRaisesRegex(formal.Incomplete, "empty PCode replay"):
+                formal.replay(30)
+
     def test_empty_suite_is_incomplete(self):
         record = dict(status="passed", metrics=dict(registered=1, proven=1))
         with patch("formal.check.check", return_value=(record, 0)), patch(

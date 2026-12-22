@@ -310,6 +310,44 @@ Run `lake build` in this directory. From the repository root run
 `cargo test --locked -p fission-solver --test integration -- known_bits:: range:: word_simplify:: dag_lowering_bounds:: dag_lowering_review_fixes::`.
 The Rust tests exercise the implementation separately.
 
+## FVI-15 — P-code execution foundation
+
+Import [Execution](FissionFormal/PCode/Execution.lean) explicitly. The challenge
+root and the existing pure P-code definitions stay unchanged. The execution
+model uses the same `Fission.PCode.add` for modular addition.
+
+A scalar instruction has a single width in bytes. Input and output widths
+agree by construction. Registers and unique temporaries are byte ranges in
+separate spaces. LOAD and STORE take an already resolved 64-bit RAM address.
+A fixed layout supplies guest byte order and a read/write predicate for
+each byte. The caller supplies all initial byte values.
+
+| Scope (F2, model only) | Guarantee |
+| --- | --- |
+| [Storage](FissionFormal/PCode/Memory.lean), any byte count | `pack_unpack` and `unpack_pack` are inverses. `write_byte` describes aliasing. `read_write` and `read_disjoint` hold for both byte orders. |
+| COPY, INT_ADD, LOAD, STORE, 1–8 bytes | `execute_ok` characterizes success. `execute_value` and `execute_frame` give the destination value and unchanged bytes. `intAdd_value` uses both original operands. |
+| RAM transfer | `round_trip` proves completion and the entire final state of a STORE followed by LOAD under explicit width and access conditions. `store_load` covers any successfully read source. |
+| Finite straight-line lists | `run_fault` and `run_append` preserve the completed prefix and stop at the first error. `run_protected` preserves every write-protected byte, including on early exit. |
+
+Width validation precedes source reads (left to right), then destination
+validation. Each access checks the end-exclusive bound against 2^64 before
+permissions. Denial identifies the requested range by its base and mode.
+A fault commits no part of that instruction. Unsupported instructions stop
+separately. This atomic policy is a model assumption.
+
+Compare [operand evaluation](../crates/fission-emulator/src/pcode/eval.rs)
+and [state access](../crates/fission-emulator/src/pcode/state.rs) in future
+Rust conformance work. Lazy mapping, partial writes on page faults, shadow
+state, architecture-specific register effects, wide values, control flow,
+intrinsics, traps, decoding and lifting are outside this contract. The
+[examples](Tests/PCodeExecution.lean) exercise the Lean model only.
+The solver registry denominator and F3 population exclude these claims.
+
+Run `lake build` here and `cargo xtask formal prove --replay` at the root.
+The strict namespace audit runs during build and live inspection.
+Lean's `leanchecker` rechecks PCode and its execution modules. The
+independent comparator backends below cover generated challenges only.
+
 ## Rust integration tests
 
 The Lean-backed tests are `#[ignore]`d so that a machine without Lean is
