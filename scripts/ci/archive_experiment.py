@@ -7,39 +7,54 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 
+# Nextest marks a failed, skipped or retried case with one of these children.
+NON_PASSING = (
+    "failure", "error", "skipped", "flakyFailure", "flakyError",
+    "rerunFailure", "rerunError",
+)
+PARTS = (1, 2)
+
+
+def suite_keys(suite: ET.Element, path: Path) -> list[tuple[str, str]]:
+    cases = suite.findall("testcase")
+    if int(suite.get("tests", len(cases))) != len(cases):
+        raise ValueError(f"incomplete suite: {path}")
+    return [case_key(suite, case, path) for case in cases]
+
+
+def case_key(suite: ET.Element, case: ET.Element, path: Path) -> tuple[str, str]:
+    key = (suite.get("name"), case.get("name"))
+    if not all(key):
+        raise ValueError(f"missing or duplicate test identity: {path}")
+    if any(case.find(tag) is not None for tag in NON_PASSING):
+        raise ValueError(f"non-passing or retried test {key}: {path}")
+    return key
+
 
 def test_ids(path: Path) -> set[tuple[str, str]]:
     """Require complete passing JUnit evidence, keyed by binary and test name."""
     root = ET.parse(path).getroot()
     if root.tag != "testsuites":
         raise ValueError(f"unexpected JUnit root: {path}")
-    identities = set()
-    for suite in root.findall("testsuite"):
-        cases = suite.findall("testcase")
-        if suite.get("tests") is not None and int(suite.get("tests")) != len(cases):
-            raise ValueError(f"incomplete suite: {path}")
-        for case in cases:
-            binary, name = suite.get("name"), case.get("name")
-            key = (binary, name)
-            if not binary or not name or key in identities:
-                raise ValueError(f"missing or duplicate test identity: {path}")
-            if any(case.find(tag) is not None for tag in (
-                "failure", "error", "skipped", "flakyFailure", "flakyError",
-                "rerunFailure", "rerunError",
-            )):
-                raise ValueError(f"non-passing or retried test {key}: {path}")
-            identities.add(key)
+    keys = [key for suite in root.findall("testsuite") for key in suite_keys(suite, path)]
+    identities = set(keys)
+    if len(identities) != len(keys):
+        raise ValueError(f"missing or duplicate test identity: {path}")
     if not identities or int(root.get("tests", "-1")) != len(identities):
         raise ValueError(f"empty or incomplete JUnit report: {path}")
     return identities
 
 
+def timestamp(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
 def bounds(entry: dict) -> tuple[datetime, datetime]:
-    if entry.get("status") != "completed" or entry.get("conclusion") != "success":
+    if (entry.get("status"), entry.get("conclusion")) != ("completed", "success"):
         raise ValueError(f"unsuccessful or incomplete job/step: {entry.get('name')}")
-    start = datetime.fromisoformat(entry["started_at"].replace("Z", "+00:00"))
-    end = datetime.fromisoformat(entry["completed_at"].replace("Z", "+00:00"))
-    if not start.tzinfo or not end.tzinfo or end < start:
+    start, end = timestamp(entry["started_at"]), timestamp(entry["completed_at"])
+    zoned = start.tzinfo and end.tzinfo
+    if not zoned or end < start:
         raise ValueError(f"invalid job/step timestamps: {entry.get('name')}")
     return start, end
 
@@ -70,35 +85,63 @@ def step_seconds(job: dict, name: str) -> float:
     return elapsed(interval)
 
 
-def compare(root: Path, attempt: int) -> str:
-    meta = root / f"archive-build-meta-{attempt}"
+def build_metadata(meta: Path, attempt: int) -> tuple[str, int]:
+    """The builder's execution identity and the archive size in bytes."""
     identity = (meta / "identity.txt").read_text()
     if not identity.strip() or not identity.splitlines()[0].endswith(f"/{attempt}"):
         raise ValueError("missing or mismatched build attempt identity")
     size = int((meta / "archive.bytes").read_text())
     if size <= 0:
         raise ValueError("invalid archive size")
-    reference = set()
+    return identity, size
+
+
+def arm_tests(directory: Path, identity: str) -> set[tuple[str, str]]:
+    if (directory / "identity.txt").read_text() != identity:
+        raise ValueError(f"execution identity differs: {directory.name}")
+    return test_ids(directory / "junit.xml")
+
+
+def shard_counts(root: Path, attempt: int, identity: str) -> list[int]:
+    """Passing tests per shard, equal in both arms and disjoint across shards."""
+    seen = set()
     counts = []
-    for part in (1, 2):
-        baseline = root / f"archive-baseline-{part}-{attempt}"
-        candidate = root / f"archive-candidate-{part}-{attempt}"
-        for directory in (baseline, candidate):
-            if (directory / "identity.txt").read_text() != identity:
-                raise ValueError(f"execution identity differs: {directory.name}")
-        direct = test_ids(baseline / "junit.xml")
-        reused = test_ids(candidate / "junit.xml")
+    for part in PARTS:
+        direct = arm_tests(root / f"archive-baseline-{part}-{attempt}", identity)
+        reused = arm_tests(root / f"archive-candidate-{part}-{attempt}", identity)
         if direct != reused:
             raise ValueError(f"test population differs in shard {part}")
-        if reference & direct:
+        if seen & direct:
             raise ValueError(f"duplicate test across shards: {part}")
-        reference.update(direct)
+        seen |= direct
         counts.append(len(direct))
+    return counts
+
+
+def shard_jobs(jobs: list[dict], arm: str) -> list[dict]:
+    return [find_unique(jobs, f"{arm} shard {part}") for part in PARTS]
+
+
+def step_rows(baseline: list[dict], builder: dict, archived: list[dict]) -> list[str]:
+    steps = [(f"Baseline {part}: compile and run", job, "Compile and run baseline shard")
+             for part, job in enumerate(baseline, 1)]
+    steps += [("Build and package", builder, "Build and package archive"),
+              ("Archive upload", builder, "Upload nextest archive")]
+    for part, job in enumerate(archived, 1):
+        steps += [(f"Archive {part}: download", job, "Download nextest archive"),
+                  (f"Archive {part}: verify", job, "Verify archive and execution identity"),
+                  (f"Archive {part}: extract and run", job, "Extract and run archived shard")]
+    return [f"| {label} | {step_seconds(job, step):.1f} |" for label, job, step in steps]
+
+
+def compare(root: Path, attempt: int) -> str:
+    identity, size = build_metadata(root / f"archive-build-meta-{attempt}", attempt)
+    counts = shard_counts(root, attempt, identity)
 
     jobs = json.loads((root / "jobs.json").read_text())["jobs"]
-    baseline_jobs = [find_unique(jobs, f"Baseline shard {part}") for part in (1, 2)]
+    baseline_jobs = shard_jobs(jobs, "Baseline")
     builder = find_unique(jobs, "Archive build")
-    archived_jobs = [find_unique(jobs, f"Archive shard {part}") for part in (1, 2)]
+    archived_jobs = shard_jobs(jobs, "Archive")
     build_end = bounds(builder)[1]
     if any(bounds(job)[0] < build_end for job in archived_jobs):
         raise ValueError("archive shard started before the producer completed")
@@ -108,7 +151,7 @@ def compare(root: Path, attempt: int) -> str:
     lines = [
         "## Nextest archive experiment",
         "",
-        f"Identical passing tests: {len(reference)} "
+        f"Identical passing tests: {sum(counts)} "
         f"(shard 1: {counts[0]}, shard 2: {counts[1]}).",
         f"Archive size: {size:,} bytes.",
         "",
@@ -119,22 +162,7 @@ def compare(root: Path, attempt: int) -> str:
         "",
         "| Step | Duration (s) |",
         "|---|---:|",
-    ]
-    for part, job in enumerate(baseline_jobs, 1):
-        lines.append(f"| Baseline {part}: compile and run | "
-                     f"{step_seconds(job, 'Compile and run baseline shard'):.1f} |")
-    lines += [
-        f"| Build and package | {step_seconds(builder, 'Build and package archive'):.1f} |",
-        f"| Archive upload | {step_seconds(builder, 'Upload nextest archive'):.1f} |",
-    ]
-    for part, job in enumerate(archived_jobs, 1):
-        for label, step in (
-            ("download", "Download nextest archive"),
-            ("verify", "Verify archive and execution identity"),
-            ("extract and run", "Extract and run archived shard"),
-        ):
-            lines.append(f"| Archive {part}: {label} | {step_seconds(job, step):.1f} |")
-    lines += [
+        *step_rows(baseline_jobs, builder, archived_jobs),
         "",
         "Observed span starts at each arm's first job start and ends at its last",
         "job completion, including internal scheduling and transfer gaps but not",
