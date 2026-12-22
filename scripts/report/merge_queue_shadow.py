@@ -21,6 +21,8 @@ WORKFLOW = ".github/workflows/ci.yml"
 SHA = re.compile(r"[0-9a-f]{40}")
 QUEUE = re.compile(r"gh-readonly-queue/main/pr-([1-9][0-9]*)-[0-9a-f]+")
 CONTROL = {"Detect changes", "CI Summary"}
+EXECUTED = {"success", "failure", "timed_out"}
+MATCHES = {"proxy_match_pass", "proxy_match_counterexample"}
 LIMIT = 50
 
 
@@ -38,9 +40,9 @@ def oid(value):
 
 def duration(job):
     start, end = stamp(job.get("started_at")), stamp(job.get("completed_at"))
-    if start is None or end is None or end < start:
+    if None in (start, end):
         return None
-    return (end - start).total_seconds()
+    return (end - start).total_seconds() if end >= start else None
 
 
 def pr_number(run):
@@ -61,25 +63,56 @@ def same_repo(name, repo):
     return isinstance(name, str) and name.lower() == repo.lower()
 
 
-def run_reason(run, repo, need_jobs=True):
-    if not same_repo(run.get("repository"), repo) or not same_repo(run.get("head_repository"), repo):
-        return "repository_unverified"
-    if run.get("path") != WORKFLOW or type(run.get("workflow_id")) is not int:
-        return "workflow_unverified"
-    if type(run.get("run_attempt")) is not int or run["run_attempt"] != 1:
-        return "rerun_or_unknown_attempt"
-    if run.get("status") != "completed":
-        return "run_incomplete"
-    if pr_number(run) is None:
-        return "pr_association_unknown"
-    if not oid(run.get("head_sha")) or not oid(run.get("head_tree")):
-        return "head_tree_unavailable"
-    if need_jobs and not isinstance(run.get("jobs"), list):
-        return "jobs_unavailable"
+def own_repository(run, repo):
+    return same_repo(run.get("repository"), repo) and same_repo(run.get("head_repository"), repo)
+
+
+def gate_workflow(run, _repo):
+    return run.get("path") == WORKFLOW and type(run.get("workflow_id")) is int
+
+
+def first_attempt(run, _repo):
+    return type(run.get("run_attempt")) is int and run["run_attempt"] == 1
+
+
+def completed(run, _repo):
+    return run.get("status") == "completed"
+
+
+def has_pr(run, _repo):
+    return pr_number(run) is not None
+
+
+def has_tree(run, _repo):
+    return oid(run.get("head_sha")) and oid(run.get("head_tree"))
+
+
+def has_jobs(run, _repo=None):
+    return isinstance(run.get("jobs"), list)
+
+
+def has_timing(run, _repo):
     created, updated = stamp(run.get("created_at")), stamp(run.get("updated_at"))
-    if created is None or updated is None or updated < created:
-        return "run_timing_unavailable"
-    return None
+    return None not in (created, updated) and created <= updated
+
+
+# The first check that fails names the reason.
+RUN_CHECKS = (
+    ("repository_unverified", own_repository),
+    ("workflow_unverified", gate_workflow),
+    ("rerun_or_unknown_attempt", first_attempt),
+    ("run_incomplete", completed),
+    ("pr_association_unknown", has_pr),
+    ("head_tree_unavailable", has_tree),
+    ("jobs_unavailable", has_jobs),
+    ("run_timing_unavailable", has_timing),
+)
+
+
+def run_reason(run, repo, need_jobs=True):
+    ignored = None if need_jobs else "jobs_unavailable"
+    return next((reason for reason, check in RUN_CHECKS
+                 if reason != ignored and not check(run, repo)), None)
 
 
 def unique_jobs(run):
@@ -99,16 +132,19 @@ def valid_prior(run, repo):
     return all(name in jobs and passing(jobs[name]) for name in CONTROL)
 
 
+def strings(values):
+    """A non-empty list of strings."""
+    return isinstance(values, list) and bool(values) and all(isinstance(x, str) for x in values)
+
+
 def signature(job):
     labels, steps = job.get("labels"), job.get("steps")
-    if not isinstance(labels, list) or not labels or not all(isinstance(x, str) for x in labels):
+    if not strings(labels) or not isinstance(steps, list):
         return None
-    if not isinstance(steps, list) or not steps:
+    names = [step.get("name") for step in steps]
+    if not strings(names) or "" in names:
         return None
-    names = tuple(step.get("name") for step in steps)
-    if not all(isinstance(x, str) and x for x in names):
-        return None
-    return (tuple(sorted(labels)), names)
+    return (tuple(sorted(labels)), tuple(names))
 
 
 def prior_candidates(target, sources, repo):
@@ -126,85 +162,113 @@ def prior_candidates(target, sources, repo):
     )
 
 
-def analyze(raw):
-    repo = raw["repo"]
+def within(job, run):
+    return (stamp(run["created_at"]) <= stamp(job["started_at"])
+            and stamp(job["completed_at"]) <= stamp(run["updated_at"]))
+
+
+def verified_timing(job, run):
+    return duration(job) is not None and within(job, run)
+
+
+def unobserved(job, target):
+    """Why a merge-group job does not count as an observed execution, or None."""
+    if job.get("status") != "completed" or job.get("conclusion") not in EXECUTED:
+        return "not_observed_execution"
+    return None if verified_timing(job, target) else "invalid_job_timing"
+
+
+def prior_problem(prior, repo):
+    if prior is None:
+        return "no_prior_tree_match"
+    if not has_jobs(prior):
+        return "prior_jobs_unavailable"
+    return None if valid_prior(prior, repo) else "prior_run_not_successful"
+
+
+def job_problem(job, old, prior):
+    if old is None or not passing(old):
+        return "prior_job_not_successful"
+    if not verified_timing(old, prior):
+        return "prior_job_timing_unverified"
+    shape = signature(job)
+    if shape is None or shape != signature(old):
+        return "job_shape_mismatch"
+    return None
+
+
+def outcome(job):
+    return "proxy_match_pass" if passing(job) else "proxy_match_counterexample"
+
+
+def run_fields(target, prior):
+    prior = prior or {}
+    return {
+        "merge_run_id": target["id"], "prior_run_id": prior.get("id"),
+        "pr_number": pr_number(target),
+        "merge_reported_sha": target["head_sha"],
+        "prior_reported_sha": prior.get("head_sha"),
+        "reported_tree": target["head_tree"],
+        "reuse_authorized": False,
+    }
+
+
+def compare_run(target, sources, repo):
+    """Rows for the observed jobs of one merge-group run, and why others were skipped."""
+    # Use only the newest comparable completed PR run, even if it failed.
+    # Never cherry-pick an older passing run over a newer observed failure.
+    prior = next(iter(prior_candidates(target, sources, repo)), None)
+    problem = prior_problem(prior, repo)
+    old_jobs = {} if problem else unique_jobs(prior)
+    unique = unique_jobs(target)
+    shared = run_fields(target, prior)
+    rows, skipped = [], []
+    for job in target["jobs"]:
+        name = job.get("name")
+        if name in CONTROL:
+            continue
+        reason = unobserved(job, target)
+        if reason:
+            skipped.append(reason)
+            continue
+        old = old_jobs.get(name)
+        decision = "ambiguous_job_name"
+        if name in unique:
+            decision = problem or job_problem(job, old, prior) or outcome(job)
+        rows.append(shared | {
+            "merge_job_id": job.get("id"), "prior_job_id": (old or {}).get("id"),
+            "job": name, "decision": decision,
+            "actual_conclusion": job.get("conclusion"),
+            "observed_seconds": duration(job),
+        })
+    return rows, skipped
+
+
+def checked_runs(raw):
     if raw.get("schema_version") != 1:
         raise ValueError("unsupported snapshot schema")
-    runs = raw["runs"]
-    ids = [run["id"] for run in runs]
+    ids = [run["id"] for run in raw["runs"]]
     if len(ids) != len(set(ids)):
         raise ValueError("duplicate run IDs")
+    return raw["runs"]
+
+
+def analyze(raw):
+    repo = raw["repo"]
+    runs = checked_runs(raw)
     sources = [r for r in runs if r.get("event") == "pull_request"]
     targets = [r for r in runs if r.get("event") == "merge_group"]
-    exclusions = Counter()
-    decisions = Counter()
+    exclusions, decisions = Counter(), Counter()
     rows = []
-    observed_seconds = 0.0
-    matched_seconds = 0.0
     for target in targets:
         reason = run_reason(target, repo)
         if reason:
             exclusions[reason] += 1
             continue
-        candidates = prior_candidates(target, sources, repo)
-        # Use only the newest comparable completed PR run, even if it failed.
-        # Never cherry-pick an older passing run over a newer observed failure.
-        prior = candidates[0] if candidates else None
-        prior_passed = prior is not None and valid_prior(prior, repo)
-        old_jobs = unique_jobs(prior) if prior_passed else {}
-        jobs = unique_jobs(target)
-        for job in target["jobs"]:
-            name = job.get("name")
-            if name in CONTROL:
-                continue
-            if job.get("status") != "completed" or job.get("conclusion") not in {
-                "success", "failure", "timed_out",
-            }:
-                decisions["not_observed_execution"] += 1
-                continue
-            seconds = duration(job)
-            if (seconds is None
-                    or stamp(job["started_at"]) < stamp(target["created_at"])
-                    or stamp(job["completed_at"]) > stamp(target["updated_at"])):
-                decisions["invalid_job_timing"] += 1
-                continue
-            observed_seconds += seconds
-            old = old_jobs.get(name)
-            job_id = job.get("id")
-            decision = "no_prior_tree_match"
-            if name not in jobs:
-                decision = "ambiguous_job_name"
-            elif prior is not None:
-                if not isinstance(prior.get("jobs"), list):
-                    decision = "prior_jobs_unavailable"
-                elif not prior_passed:
-                    decision = "prior_run_not_successful"
-                elif old is None or not passing(old):
-                    decision = "prior_job_not_successful"
-                elif (duration(old) is None
-                      or stamp(old["started_at"]) < stamp(prior["created_at"])
-                      or stamp(old["completed_at"]) > stamp(prior["updated_at"])):
-                    decision = "prior_job_timing_unverified"
-                elif signature(job) is None or signature(job) != signature(old):
-                    decision = "job_shape_mismatch"
-                else:
-                    decision = ("proxy_match_pass" if passing(job)
-                                else "proxy_match_counterexample")
-                    matched_seconds += seconds
-            decisions[decision] += 1
-            rows.append({
-                "merge_run_id": target["id"], "merge_job_id": job_id,
-                "prior_run_id": prior["id"] if prior else None,
-                "prior_job_id": old.get("id") if old else None,
-                "pr_number": pr_number(target),
-                "merge_reported_sha": target["head_sha"],
-                "prior_reported_sha": prior["head_sha"] if prior else None,
-                "reported_tree": target["head_tree"],
-                "job": name, "decision": decision,
-                "actual_conclusion": job.get("conclusion"),
-                "observed_seconds": seconds,
-                "reuse_authorized": False,
-            })
+        observed, skipped = compare_run(target, sources, repo)
+        rows += observed
+        decisions.update(skipped)
+        decisions.update(row["decision"] for row in observed)
     return {
         "schema_version": 1,
         "mode": "shadow_only",
@@ -215,10 +279,48 @@ def analyze(raw):
         "excluded_merge_runs": dict(exclusions),
         "observed_jobs": len(rows),
         "decisions": dict(decisions),
-        "observed_job_seconds": observed_seconds,
-        "proxy_matched_job_seconds": matched_seconds,
+        "observed_job_seconds": sum((r["observed_seconds"] for r in rows), 0.0),
+        "proxy_matched_job_seconds": sum(
+            (r["observed_seconds"] for r in rows if r["decision"] in MATCHES), 0.0),
         "rows": rows,
     }
+
+
+def pick(source, keys):
+    return {key: source.get(key) for key in keys}
+
+
+def listed_run(source):
+    run = pick(source, (
+        "id", "event", "workflow_id", "path", "run_attempt", "status",
+        "conclusion", "head_sha", "head_branch", "created_at", "updated_at",
+    ))
+    run["repository"] = (source.get("repository") or {}).get("full_name")
+    run["head_repository"] = (source.get("head_repository") or {}).get("full_name")
+    run["pull_requests"] = [p.get("number") for p in source.get("pull_requests") or []]
+    return run | {"head_tree": None, "jobs": None}
+
+
+def worth_lookup(run, repo):
+    return all(check(run, repo) for check in (completed, first_attempt, own_repository, has_pr)) \
+        and oid(run["head_sha"])
+
+
+def job_record(job):
+    steps = [pick(step, ("name", "status", "conclusion")) for step in job.get("steps") or []]
+    return pick(job, ("id", "name", "status", "conclusion", "started_at",
+                      "completed_at", "labels")) | {"steps": steps}
+
+
+def look_up(gh, run):
+    """Fill in the tree and jobs. A failed call leaves what is missing as None."""
+    commit = gh.rest(f"repos/{gh.repo}/git/commits/{run['head_sha']}")
+    if commit.get("sha") == run["head_sha"]:
+        run["head_tree"] = (commit.get("tree") or {}).get("sha")
+    # Use the specific attempt, never the mutable latest-job view.
+    data = gh.rest(f"repos/{gh.repo}/actions/runs/{run['id']}/attempts/1/jobs?per_page=100")
+    if data["total_count"] == len(data["jobs"]):
+        run["jobs"] = [job_record(job) for job in data["jobs"]]
 
 
 def collect(gh, days):
@@ -237,38 +339,14 @@ def collect(gh, days):
             "api_total": data["total_count"], "sampled": len(listed),
             "truncated": data["total_count"] > len(listed),
         }
-        for source in listed:
-            run = {key: source.get(key) for key in (
-                "id", "event", "workflow_id", "path", "run_attempt", "status",
-                "conclusion", "head_sha", "head_branch", "created_at", "updated_at",
-            )}
-            run["repository"] = (source.get("repository") or {}).get("full_name")
-            run["head_repository"] = (source.get("head_repository") or {}).get("full_name")
-            run["pull_requests"] = [p.get("number") for p in source.get("pull_requests") or []]
-            run.update(head_tree=None, jobs=None)
-            if (run["status"] == "completed" and run["run_attempt"] == 1
-                    and same_repo(run["repository"], gh.repo) and same_repo(run["head_repository"], gh.repo)
-                    and oid(run["head_sha"]) and pr_number(run) is not None):
-                try:
-                    commit = gh.rest(f"repos/{gh.repo}/git/commits/{run['head_sha']}")
-                    if commit.get("sha") == run["head_sha"]:
-                        run["head_tree"] = (commit.get("tree") or {}).get("sha")
-                    # Use the specific attempt, never the mutable latest-job view.
-                    data = gh.rest(f"repos/{gh.repo}/actions/runs/{run['id']}/attempts/1/jobs?per_page=100")
-                    if data["total_count"] == len(data["jobs"]):
-                        run["jobs"] = [
-                            {key: job.get(key) for key in (
-                                "id", "name", "status", "conclusion", "started_at",
-                                "completed_at", "labels",
-                            )} | {"steps": [
-                                {key: step.get(key) for key in ("name", "status", "conclusion")}
-                                for step in job.get("steps") or []
-                            ]}
-                            for job in data["jobs"]
-                        ]
-                except subprocess.CalledProcessError:
-                    collection["lookup_errors"] += 1
-            runs.append(run)
+        runs += [listed_run(source) for source in listed]
+    for run in runs:
+        if not worth_lookup(run, gh.repo):
+            continue
+        try:
+            look_up(gh, run)
+        except subprocess.CalledProcessError:
+            collection["lookup_errors"] += 1
     collection["api_calls"] = gh.calls
     return {"schema_version": 1, "repo": gh.repo, "collection": collection, "runs": runs}
 

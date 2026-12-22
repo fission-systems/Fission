@@ -15,9 +15,9 @@ def timestamp(minute):
     return f"2026-12-19T00:{minute:02d}:00Z"
 
 
-def job(name, start, end, outcome="success", job_id=1):
+def job(name, start, end, job_id):
     return {
-        "id": job_id, "name": name, "status": "completed", "conclusion": outcome,
+        "id": job_id, "name": name, "status": "completed", "conclusion": "success",
         "started_at": timestamp(start), "completed_at": timestamp(end),
         "labels": ["ubuntu-latest"], "steps": [{"name": "Checkout"}, {"name": "Run"}],
     }
