@@ -431,7 +431,6 @@ impl<'a> PreviewBuilder<'a> {
             scalar_ssa: std::rc::Rc::new(scalar_ssa),
             ssa_emission: super::ssa_emission::SsaEmissionPlan::default(),
             join_web: super::join_web::JoinWebState::default(),
-            split_join_copies: None,
             successors,
             predecessors,
             reachability_cache: std::cell::RefCell::new(BuilderCacheMap::default()),

@@ -41,6 +41,13 @@ pub(super) struct SplitJoinCopy {
     pub(super) value: PreHirExpr,
 }
 
+/// A register read at the head of `block` under `name`.
+pub(super) struct JoinRead {
+    pub(super) block: usize,
+    pub(super) storage: Varnode,
+    pub(super) name: String,
+}
+
 /// A write that reaches a join, and the variable it was emitted under.
 struct ReachingWrite {
     site: LoweringSite,
@@ -55,11 +62,9 @@ pub(super) type LoweredBodies = Vec<Rc<Vec<PreHirStmt>>>;
 impl<'a> PreviewBuilder<'a> {
     /// The copies planned at the end of `block` (rebuild only).
     pub(super) fn append_split_join_copies(&self, block: usize, body: &mut Vec<PreHirStmt>) {
-        let Some(copies) = &self.split_join_copies else {
-            return;
-        };
         body.extend(
-            copies
+            self.join_web
+                .edge_copies
                 .iter()
                 .filter(|copy| copy.block == block)
                 .map(|copy| PreHirStmt::Assign {
@@ -76,98 +81,113 @@ impl<'a> PreviewBuilder<'a> {
     /// duplicated a block since; a duplicate has the statements of its
     /// original and is entered by some of its paths.
     pub(super) fn plan_split_join_copies(&self, first: &PreHirFunction) -> Vec<SplitJoinCopy> {
-        let mut joins: BTreeMap<&String, BTreeSet<(usize, u64, u64, u32)>> = BTreeMap::new();
-        for ((block, key), name) in &self.explicit_merge_bindings {
-            if is_register_space_id(key.space_id)
-                && self.temp_width(name) == Some(key.size)
-                // An initialized variable is assigned on every path.
-                && self.temps[name].initializer.is_none()
-                && !self.used_param_local_names.contains(name)
-            {
-                joins
-                    .entry(name)
-                    .or_default()
-                    .insert((*block, key.space_id, key.offset, key.size));
-            }
-        }
-        joins.retain(|name, _| reads_before_assignment(first, std::slice::from_ref(*name)));
+        let joins = self.joins_read_unassigned(first);
         if joins.is_empty() {
             return Vec::new();
         }
         let Some(bodies) = self.lowered_bodies() else {
             return Vec::new();
         };
-        // `None` marks a place where two storages read under one name disagree
-        // about what it carries: neither copy is known to be right.
-        let mut planned: BTreeMap<(usize, &String), Option<PreHirExpr>> = BTreeMap::new();
-        for (name, sites) in joins {
-            for (join, space_id, offset, size) in sites {
-                let storage = Varnode {
-                    space_id,
-                    offset,
-                    size,
-                    is_constant: false,
-                    constant_val: 0,
-                };
-                for &pred in self.heritage_predecessors.get(join).into_iter().flatten() {
-                    let copies = self.missing_edge_copies(pred, &storage, name, &bodies);
-                    for (block, value) in copies.into_iter().flatten() {
-                        planned
-                            .entry((block, name))
-                            .and_modify(|known| {
-                                if known.as_ref() != Some(&value) {
-                                    *known = None;
-                                }
-                            })
-                            .or_insert(Some(value));
-                    }
-                }
+        let mut planned: BTreeMap<(usize, &str), Vec<PreHirExpr>> = BTreeMap::new();
+        for join in &joins {
+            let preds = self.heritage_predecessors.get(join.block);
+            for (block, value) in preds
+                .into_iter()
+                .flatten()
+                .filter_map(|&pred| self.missing_edge_copies(pred, join, &bodies))
+                .flatten()
+            {
+                planned.entry((block, &join.name)).or_default().push(value);
             }
         }
+        // Where two storages read under one name disagree about what a place
+        // carries, no copy is known to be right.
+        planned.retain(|_, values| values.iter().all(|value| *value == values[0]));
         planned
             .into_iter()
-            .filter_map(|((block, join), value)| {
-                Some(SplitJoinCopy {
-                    block,
-                    join: join.clone(),
-                    value: value?,
-                })
+            .map(|((block, join), mut values)| SplitJoinCopy {
+                block,
+                join: join.to_owned(),
+                value: values.swap_remove(0),
             })
             .collect()
     }
 
-    /// The copies that give `join` the value of `storage` on the edge leaving
-    /// `pred`, with the block each one ends. `None` when some path brings a
-    /// value no variable is known to hold.
+    /// The joins whose name `first` reads on a path that has not assigned it,
+    /// ordered by name and place.
+    fn joins_read_unassigned(&self, first: &PreHirFunction) -> Vec<JoinRead> {
+        let mut joins: BTreeMap<&String, Vec<(usize, &VarnodeKey)>> = BTreeMap::new();
+        for ((block, key), name) in &self.explicit_merge_bindings {
+            if self.may_be_unassigned(name, key) {
+                joins.entry(name).or_default().push((*block, key));
+            }
+        }
+        joins.retain(|name, _| reads_before_assignment(first, std::slice::from_ref(*name)));
+        let mut reads: Vec<JoinRead> = joins
+            .into_iter()
+            .flat_map(|(name, places)| {
+                places.into_iter().map(|(block, key)| JoinRead {
+                    block,
+                    storage: Varnode {
+                        space_id: key.space_id,
+                        offset: key.offset,
+                        size: key.size,
+                        is_constant: false,
+                        constant_val: 0,
+                    },
+                    name: name.clone(),
+                })
+            })
+            .collect();
+        reads.sort_by(|a, b| {
+            let place = |read: &JoinRead| (read.block, read.storage.offset, read.storage.size);
+            (&a.name, place(a)).cmp(&(&b.name, place(b)))
+        });
+        reads
+    }
+
+    /// Whether `name` is a variable of the builder as wide as the register
+    /// `key`, with no value of its own at the entry: neither a parameter nor
+    /// an initialized variable.
+    fn may_be_unassigned(&self, name: &str, key: &VarnodeKey) -> bool {
+        let has_entry_value = self.used_param_local_names.contains(name)
+            || self
+                .temps
+                .get(name)
+                .is_none_or(|binding| binding.initializer.is_some());
+        let is_as_wide = self.temp_width(name) == Some(key.size);
+        is_register_space_id(key.space_id) && is_as_wide && !has_entry_value
+    }
+
+    /// The copies that give `join` its value on the edge leaving `pred`, with
+    /// the block each one ends. `None` when some path brings a value no
+    /// variable is known to hold.
     pub(super) fn missing_edge_copies(
         &self,
         pred: usize,
-        storage: &Varnode,
-        join: &str,
+        join: &JoinRead,
         bodies: &LoweredBodies,
     ) -> Option<Vec<(usize, PreHirExpr)>> {
-        let writes = self
-            .writes_reaching_end(pred, storage)?
+        let mut writes = self
+            .writes_reaching_end(pred, &join.storage)?
             .into_iter()
             .map(|(block_idx, op_idx)| {
-                self.emitted_write(LoweringSite { block_idx, op_idx }, storage, bodies)
+                self.emitted_write(LoweringSite { block_idx, op_idx }, &join.storage, bodies)
             })
             .collect::<Option<Vec<_>>>()?;
-        if let [write] = writes.as_slice()
-            && write.name != join
-            && self.still_holds_at_end(write, pred, bodies)
-            && !self.may_be_assigned_at_end(pred, join, bodies)
-        {
-            return Some(vec![(pred, write.value(storage.size))]);
-        }
+        let on_the_edge = match writes.as_slice() {
+            [write] => self.still_holds_at_end(write, pred, bodies),
+            _ => false,
+        };
+        writes.retain(|write| write.name != join.name);
+        let place = |write: &ReachingWrite| match on_the_edge {
+            true if !self.may_be_assigned_at_end(pred, &join.name, bodies) => Some(pred),
+            _ => Some(write.site.block_idx)
+                .filter(|&block| !self.may_be_assigned_at_end(block, &join.name, bodies)),
+        };
         writes
             .iter()
-            .filter(|write| write.name != join)
-            .map(|write| {
-                let block = write.site.block_idx;
-                (!self.may_be_assigned_at_end(block, join, bodies))
-                    .then(|| (block, write.value(storage.size)))
-            })
+            .map(|write| Some((place(write)?, write.value(join.storage.size))))
             .collect()
     }
 
@@ -346,11 +366,11 @@ impl<'a> PreviewBuilder<'a> {
     /// `first`; the caller restores the side channels either way it needs.
     pub(super) fn rebuild_with_split_join_copies(
         &self,
-        name: &str,
         address: u64,
         first: &PreHirFunction,
         checkpoint: JoinWebCheckpoint<'a>,
     ) -> Option<(PreviewBuilder<'a>, PreHirFunction)> {
+        let name = self.current_function_name.as_deref()?;
         let copies = self.plan_split_join_copies(first);
         if copies.is_empty() {
             return None;
@@ -362,7 +382,7 @@ impl<'a> PreviewBuilder<'a> {
             record_register_origin(name, origin.0, origin.1);
         }
         let mut fresh = checkpoint.builder;
-        fresh.split_join_copies = Some(Rc::new(copies));
+        fresh.join_web.edge_copies = Rc::new(copies);
         let second = fresh.build_hir_after_prelude(name, address).ok()?;
         if !self.is_first_lowering_plus_copies(&fresh) {
             if join_web_diag_enabled() {

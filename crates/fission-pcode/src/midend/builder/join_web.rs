@@ -231,6 +231,9 @@ pub(super) struct JoinWebState {
     pub(super) repair: Option<JoinWebSeed>,
     /// Rebuild only: the seed this builder was created with.
     pub(super) seed: Option<std::rc::Rc<JoinWebSeed>>,
+    /// Rebuild only: the edge copies the first lowering was missing (see
+    /// `split_joins.rs`).
+    pub(super) edge_copies: std::rc::Rc<Vec<super::split_joins::SplitJoinCopy>>,
     /// Rebuild only: the webs named by `prepare_join_web_emission`.
     pub(super) applied: Vec<AppliedWeb>,
     /// The build is a pre-pass whose result is read for call arity and
@@ -2108,7 +2111,7 @@ impl<'a> PreviewBuilder<'a> {
                 (Ok(first), Some(checkpoint), Some(scratch)) => {
                     fission_midend_core::wave_stats::set_normalize_wave_stats(wave_before);
                     let rebuild =
-                        || self.rebuild_with_split_join_copies(name, address, first, checkpoint);
+                        || self.rebuild_with_split_join_copies(address, first, checkpoint);
                     match &scratch {
                         Some(scratch) => {
                             fission_core::work_budget::with_work_scope(scratch.clone(), rebuild)
