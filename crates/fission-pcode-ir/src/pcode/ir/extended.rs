@@ -145,16 +145,58 @@ impl std::fmt::Display for ExtendedOpError {
 
 impl std::error::Error for ExtendedOpError {}
 
-/// A lane's bytes, least significant first, as an integer.
-fn unsigned(lane: &[u8]) -> u128 {
-    lane.iter()
-        .rev()
-        .fold(0, |acc, b| acc << 8 | u128::from(*b))
+/// A value, or a lane of one, least significant byte first.
+#[derive(Clone, Copy)]
+struct Bytes<'a>(&'a [u8]);
+
+impl std::ops::Deref for Bytes<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.0
+    }
 }
 
-fn signed(lane: &[u8]) -> i128 {
-    let unused = 128 - lane.len() as u32 * 8;
-    (unsigned(lane) << unused) as i128 >> unused
+impl<'a> Bytes<'a> {
+    fn unsigned(self) -> u128 {
+        let bytes = self.iter().rev();
+        bytes.fold(0, |acc, b| acc << 8 | u128::from(*b))
+    }
+
+    fn signed(self) -> i128 {
+        let unused = 128 - self.len() as u32 * 8;
+        (self.unsigned() << unused) as i128 >> unused
+    }
+
+    /// As a shift of at most 128, which shifts everything out.
+    fn shift_count(self) -> u32 {
+        let (low, high) = self.split_at(self.len().min(MAX_LANE));
+        match high.iter().all(|b| *b == 0) {
+            true => Bytes(low).unsigned().min(128) as u32,
+            false => 128,
+        }
+    }
+
+    fn shifted_left(self, count: u32) -> u128 {
+        self.unsigned().checked_shl(count).unwrap_or(0)
+    }
+
+    fn shifted_right(self, count: u32) -> u128 {
+        self.unsigned().checked_shr(count).unwrap_or(0)
+    }
+
+    fn shifted_right_signed(self, count: u32) -> u128 {
+        (self.signed() >> count.min(127)) as u128
+    }
+
+    /// Whether bit `i` is set; those past the end are not.
+    fn bit(self, i: usize) -> bool {
+        self.get(i / 8).is_some_and(|b| b >> (i % 8) & 1 == 1)
+    }
+
+    fn lanes(self, size: usize) -> impl Iterator<Item = Bytes<'a>> {
+        self.0.chunks(size).map(Bytes)
+    }
 }
 
 /// The largest signed value of `bytes` bytes.
@@ -168,27 +210,6 @@ fn unsigned_max(bytes: usize) -> u128 {
 
 fn all_ones(condition: bool) -> u128 {
     if condition { u128::MAX } else { 0 }
-}
-
-/// `count` as a shift of at most 128, which shifts everything out.
-fn shift_count(count: &[u8]) -> u32 {
-    let (low, high) = count.split_at(count.len().min(MAX_LANE));
-    match high.iter().all(|b| *b == 0) {
-        true => unsigned(low).min(128) as u32,
-        false => 128,
-    }
-}
-
-fn shifted_left(lane: &[u8], count: u32) -> u128 {
-    unsigned(lane).checked_shl(count).unwrap_or(0)
-}
-
-fn shifted_right(lane: &[u8], count: u32) -> u128 {
-    unsigned(lane).checked_shr(count).unwrap_or(0)
-}
-
-fn shifted_right_signed(lane: &[u8], count: u32) -> u128 {
-    (signed(lane) >> count.min(127)) as u128
 }
 
 impl ExtendedOp {
@@ -240,6 +261,7 @@ impl ExtendedOp {
             let reason = format!("{} operands, not {expected}", operands.len());
             return Err(error(reason));
         }
+        let operands: Vec<Bytes> = operands.iter().map(|v| Bytes(v)).collect();
         let (values, lane) = operands.split_at(self.value_operands());
         if out == 0 || values.iter().any(|v| v.is_empty()) {
             return Err(error("an empty operand or result".into()));
@@ -247,7 +269,7 @@ impl ExtendedOp {
         let Some(lane) = lane.first() else {
             return Ok(carryless_multiply(values[0], values[1], out));
         };
-        let lane = match shift_count(lane) as usize {
+        let lane = match lane.shift_count() as usize {
             lane if lane.is_power_of_two() && lane <= MAX_LANE => lane,
             lane => return Err(error(format!("a lane of {lane} bytes"))),
         };
@@ -260,14 +282,14 @@ impl ExtendedOp {
     }
 
     /// `None` when the sizes do not fit.
-    fn on_lanes(self, values: &[&[u8]], shape: Shape) -> Option<Vec<u8>> {
+    fn on_lanes(self, values: &[Bytes], shape: Shape) -> Option<Vec<u8>> {
         match values {
-            [x, y] => self.on_two(x, y, shape),
+            [x, y] => self.on_two(*x, *y, shape),
             _ => self.on_one(values[0], shape),
         }
     }
 
-    fn on_one(self, x: &[u8], shape: Shape) -> Option<Vec<u8>> {
+    fn on_one(self, x: Bytes, shape: Shape) -> Option<Vec<u8>> {
         use ExtendedOp as Op;
         let Shape { lane, out } = shape;
         match self {
@@ -282,7 +304,7 @@ impl ExtendedOp {
         }
     }
 
-    fn on_two(self, x: &[u8], y: &[u8], shape: Shape) -> Option<Vec<u8>> {
+    fn on_two(self, x: Bytes, y: Bytes, shape: Shape) -> Option<Vec<u8>> {
         use ExtendedOp as Op;
         match self {
             Op::ShiftLeft | Op::ShiftRightLogical | Op::ShiftRightArithmetic => {
@@ -292,7 +314,7 @@ impl ExtendedOp {
             Op::Lookup => lookup(x, y, shape),
             _ => (shape.keeps(x) && shape.keeps(y)).then(|| {
                 let lane = shape.lane;
-                let pairs = x.chunks(lane).zip(y.chunks(lane));
+                let pairs = x.lanes(lane).zip(y.lanes(lane));
                 pairs
                     .flat_map(|(a, b)| self.combine(a, b).to_le_bytes().into_iter().take(lane))
                     .collect()
@@ -301,7 +323,7 @@ impl ExtendedOp {
     }
 
     /// Every lane made wider or narrower.
-    fn resize(self, x: &[u8], shape: Shape) -> Option<Vec<u8>> {
+    fn resize(self, x: Bytes, shape: Shape) -> Option<Vec<u8>> {
         use ExtendedOp as Op;
         let size = shape.resized(x)?;
         let fits = match self {
@@ -311,31 +333,31 @@ impl ExtendedOp {
         let top = signed_max(size);
         fits.then(|| {
             map(x, shape.lane, size, |l| match self {
-                Op::SignExtend => signed(l) as u128,
-                Op::SaturateSigned => signed(l).clamp(-top - 1, top) as u128,
-                Op::SaturateSignedToUnsigned => (signed(l).max(0) as u128).min(unsigned_max(size)),
-                Op::SaturateUnsigned => unsigned(l).min(unsigned_max(size)),
-                _ => unsigned(l),
+                Op::SignExtend => l.signed() as u128,
+                Op::SaturateSigned => l.signed().clamp(-top - 1, top) as u128,
+                Op::SaturateSignedToUnsigned => (l.signed().max(0) as u128).min(unsigned_max(size)),
+                Op::SaturateUnsigned => l.unsigned().min(unsigned_max(size)),
+                _ => l.unsigned(),
             })
         })
     }
 
     /// Every lane by the same count.
-    fn shift(self, x: &[u8], count: &[u8], shape: Shape) -> Option<Vec<u8>> {
+    fn shift(self, x: Bytes, count: Bytes, shape: Shape) -> Option<Vec<u8>> {
         use ExtendedOp as Op;
-        let count = shift_count(count);
+        let count = count.shift_count();
         shape.keeps(x).then(|| {
             map(x, shape.lane, shape.lane, |l| match self {
-                Op::ShiftLeft => shifted_left(l, count),
-                Op::ShiftRightLogical => shifted_right(l, count),
-                _ => shifted_right_signed(l, count),
+                Op::ShiftLeft => l.shifted_left(count),
+                Op::ShiftRightLogical => l.shifted_right(count),
+                _ => l.shifted_right_signed(count),
             })
         })
     }
 
     /// The bits of one lane, counted or reversed.
-    fn count_or_reverse(self, lane: &[u8]) -> u128 {
-        let bits = unsigned(lane);
+    fn count_or_reverse(self, lane: Bytes) -> u128 {
+        let bits = lane.unsigned();
         let unused = 128 - lane.len() as u32 * 8;
         match self {
             Self::PopulationCount => bits.count_ones().into(),
@@ -345,37 +367,38 @@ impl ExtendedOp {
     }
 
     /// One lane out of every two.
-    fn on_pairs(self, x: &[u8], shape: Shape) -> Option<Vec<u8>> {
+    fn on_pairs(self, x: Bytes, shape: Shape) -> Option<Vec<u8>> {
         let Shape { lane, out } = shape;
         (x.len() % (2 * lane) == 0 && out * 2 == x.len()).then(|| {
             map(x, 2 * lane, lane, |pair| {
                 let (low, high) = pair.split_at(lane);
+                let (low, high) = (Bytes(low), Bytes(high));
                 match self {
-                    Self::Even => unsigned(low),
-                    Self::Odd => unsigned(high),
-                    _ => unsigned(low).wrapping_add(unsigned(high)),
+                    Self::Even => low.unsigned(),
+                    Self::Odd => high.unsigned(),
+                    _ => low.unsigned().wrapping_add(high.unsigned()),
                 }
             })
         })
     }
 
     /// One lane of an operation on two values of the same shape.
-    fn combine(self, a: &[u8], b: &[u8]) -> u128 {
+    fn combine(self, a: Bytes, b: Bytes) -> u128 {
         use ExtendedOp as Op;
         match self {
-            Op::Sub => unsigned(a).wrapping_sub(unsigned(b)),
-            Op::Mul => unsigned(a).wrapping_mul(unsigned(b)),
-            Op::MinSigned => signed(a).min(signed(b)) as u128,
-            Op::MinUnsigned => unsigned(a).min(unsigned(b)),
-            Op::MaxSigned => signed(a).max(signed(b)) as u128,
-            Op::MaxUnsigned => unsigned(a).max(unsigned(b)),
-            Op::Equal => all_ones(a == b),
-            Op::LessSigned => all_ones(signed(a) < signed(b)),
-            Op::LessUnsigned => all_ones(unsigned(a) < unsigned(b)),
-            Op::ShiftLeftEach => shifted_left(a, shift_count(b)),
-            Op::ShiftRightLogicalEach => shifted_right(a, shift_count(b)),
-            Op::ShiftRightArithmeticEach => shifted_right_signed(a, shift_count(b)),
-            _ => unsigned(a).wrapping_add(unsigned(b)),
+            Op::Sub => a.unsigned().wrapping_sub(b.unsigned()),
+            Op::Mul => a.unsigned().wrapping_mul(b.unsigned()),
+            Op::MinSigned => a.signed().min(b.signed()) as u128,
+            Op::MinUnsigned => a.unsigned().min(b.unsigned()),
+            Op::MaxSigned => a.signed().max(b.signed()) as u128,
+            Op::MaxUnsigned => a.unsigned().max(b.unsigned()),
+            Op::Equal => all_ones(a.0 == b.0),
+            Op::LessSigned => all_ones(a.signed() < b.signed()),
+            Op::LessUnsigned => all_ones(a.unsigned() < b.unsigned()),
+            Op::ShiftLeftEach => a.shifted_left(b.shift_count()),
+            Op::ShiftRightLogicalEach => a.shifted_right(b.shift_count()),
+            Op::ShiftRightArithmeticEach => a.shifted_right_signed(b.shift_count()),
+            _ => a.unsigned().wrapping_add(b.unsigned()),
         }
     }
 }
@@ -389,12 +412,12 @@ struct Shape {
 
 impl Shape {
     /// Whether `x` is made of whole lanes and the result is as large.
-    fn keeps(self, x: &[u8]) -> bool {
+    fn keeps(self, x: Bytes) -> bool {
         x.len() % self.lane == 0 && self.out == x.len()
     }
 
     /// The lane size of a result with as many lanes as `x` has.
-    fn resized(self, x: &[u8]) -> Option<usize> {
+    fn resized(self, x: Bytes) -> Option<usize> {
         let lanes = x.len() / self.lane;
         let resized = self.out.checked_div(lanes)?;
         let fits = lanes * self.lane == x.len() && lanes * resized == self.out;
@@ -402,55 +425,55 @@ impl Shape {
     }
 }
 
-fn interleave(x: &[u8], y: &[u8], Shape { lane, out }: Shape) -> Option<Vec<u8>> {
+fn interleave(x: Bytes, y: Bytes, Shape { lane, out }: Shape) -> Option<Vec<u8>> {
     (x.len() % lane == 0 && y.len() == x.len() && out == 2 * x.len()).then(|| {
-        let pairs = x.chunks(lane).zip(y.chunks(lane));
-        pairs.flat_map(|(a, b)| [a, b].concat()).collect()
+        let pairs = x.lanes(lane).zip(y.lanes(lane));
+        pairs.flat_map(|(a, b)| [a.0, b.0].concat()).collect()
     })
 }
 
 /// The lanes of `table` that the lanes of `indices` number.
-fn lookup(table: &[u8], indices: &[u8], shape: Shape) -> Option<Vec<u8>> {
+fn lookup(table: Bytes, indices: Bytes, shape: Shape) -> Option<Vec<u8>> {
     let lane = shape.lane;
     (table.len() % lane == 0 && shape.keeps(indices)).then(|| {
         map(indices, lane, lane, |index| {
-            let index = usize::try_from(unsigned(index)).ok();
+            let index = usize::try_from(index.unsigned()).ok();
             index
-                .and_then(|i| table.chunks(lane).nth(i))
-                .map_or(0, unsigned)
+                .and_then(|i| table.lanes(lane).nth(i))
+                .map_or(0, Bytes::unsigned)
         })
     })
 }
 
-fn sign_mask(x: &[u8], Shape { lane, out }: Shape) -> Option<Vec<u8>> {
+fn sign_mask(x: Bytes, Shape { lane, out }: Shape) -> Option<Vec<u8>> {
     (x.len() % lane == 0 && x.len() / lane <= out * 8).then(|| {
         let mut mask = vec![0; out];
-        for (i, l) in x.chunks(lane).enumerate() {
-            mask[i / 8] |= u8::from(signed(l) < 0) << (i % 8);
+        for (i, l) in x.lanes(lane).enumerate() {
+            mask[i / 8] |= u8::from(l.signed() < 0) << (i % 8);
         }
         mask
     })
 }
 
-fn expand_mask(x: &[u8], Shape { lane, out }: Shape) -> Option<Vec<u8>> {
+fn expand_mask(x: Bytes, Shape { lane, out }: Shape) -> Option<Vec<u8>> {
     (out % lane == 0 && out / lane <= x.len() * 8).then(|| {
-        let bit = |i: usize| x[i / 8] >> (i % 8) & 1 == 1;
-        (0..out).map(|at| all_ones(bit(at / lane)) as u8).collect()
+        (0..out)
+            .map(|at| all_ones(x.bit(at / lane)) as u8)
+            .collect()
     })
 }
 
 /// `f` of every `from` bytes of `x`, `to` bytes of each kept.
-fn map(x: &[u8], from: usize, to: usize, f: impl Fn(&[u8]) -> u128) -> Vec<u8> {
-    x.chunks(from)
+fn map(x: Bytes, from: usize, to: usize, f: impl Fn(Bytes) -> u128) -> Vec<u8> {
+    x.lanes(from)
         .flat_map(|l| f(l).to_le_bytes().into_iter().take(to))
         .collect()
 }
 
-fn carryless_multiply(a: &[u8], b: &[u8], out: usize) -> Vec<u8> {
-    let bit = |v: &[u8], i: usize| v.get(i / 8).is_some_and(|byte| byte >> (i % 8) & 1 == 1);
+fn carryless_multiply(a: Bytes, b: Bytes, out: usize) -> Vec<u8> {
     let mut product = vec![0; out];
-    for i in (0..a.len() * 8).filter(|i| bit(a, *i)) {
-        for j in (0..b.len() * 8).filter(|j| bit(b, *j) && i + j < out * 8) {
+    for i in (0..a.len() * 8).filter(|i| a.bit(*i)) {
+        for j in (0..b.len() * 8).filter(|j| b.bit(*j) && i + j < out * 8) {
             product[(i + j) / 8] ^= 1 << ((i + j) % 8);
         }
     }
@@ -469,7 +492,7 @@ mod tests {
             .collect();
         let slices: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
         op.evaluate(&slices, out)
-            .map(|v| unsigned(&v))
+            .map(|v| Bytes(&v).unsigned())
             .map_err(|e| e.to_string())
     }
 

@@ -187,14 +187,19 @@ def vrmpy_word_half(m):
         dst = sum;""", m[2], m[3])
 
 
+def even_and_odd(a, b, lane):
+    """The products of the lanes of a and b, each extended with `a` or `b`, in two halves."""
+    return f"""
+        wa:16 = lane_{a}(a, {lane});
+        wb:16 = lane_{b}(b, {lane});
+        product:16 = lane_mul(wa, wb, {2 * lane});
+        even:8 = lane_even(product, {2 * lane});
+        odd:8 = lane_odd(product, {2 * lane});"""
+
+
 @family(r"vrmpyh(Add)?$")
 def vrmpy_half(m):
-    return "dst, a, b" + (", acc" if m[1] else ""), body("""
-        wa:16 = lane_sext(a, 2);
-        wb:16 = lane_sext(b, 2);
-        product:16 = lane_mul(wa, wb, 4);
-        even:8 = lane_even(product, 4);
-        odd:8 = lane_odd(product, 4);
+    return "dst, a, b" + (", acc" if m[1] else ""), body(even_and_odd("sext", "sext", 2) + """
         evens:16 = lane_sext(even, 4);
         odds:16 = lane_sext(odd, 4);
         pairs:16 = lane_add(evens, odds, 8);
@@ -205,14 +210,10 @@ def vrmpy_half(m):
 
 @family(r"vrmpyb([su])u?(Acc)?$")
 def vrmpy_byte(m):
-    return "dst, a, b" + (", acc" if m[2] else ""), body(f"""
-        wa:16 = lane_{'s' if m[1] == 's' else 'z'}ext(a, 1);
-        wb:16 = lane_zext(b, 1);
-        product:16 = lane_mul(wa, wb, 2);
-        even:8 = lane_even(product, 2);
-        odd:8 = lane_odd(product, 2);
-        evens:16 = lane_{'s' if m[1] == 's' else 'z'}ext(even, 2);
-        odds:16 = lane_{'s' if m[1] == 's' else 'z'}ext(odd, 2);
+    extend = "sext" if m[1] == "s" else "zext"
+    return "dst, a, b" + (", acc" if m[2] else ""), body(even_and_odd(extend, "zext", 1) + f"""
+        evens:16 = lane_{extend}(even, 2);
+        odds:16 = lane_{extend}(odd, 2);
         pairs:16 = lane_add(evens, odds, 4);
         sum:8 = lane_add_pairs(pairs, 4);
         ?0 sum = lane_add(sum, acc, 4);
@@ -221,12 +222,7 @@ def vrmpy_byte(m):
 
 @family(r"vdmpybsuSat(Add)?$")
 def vdmpy_byte(m):
-    return "dst, a, b" + (", acc" if m[1] else ""), body("""
-        wa:16 = lane_sext(a, 1);
-        wb:16 = lane_zext(b, 1);
-        product:16 = lane_mul(wa, wb, 2);
-        even:8 = lane_even(product, 2);
-        odd:8 = lane_odd(product, 2);
+    return "dst, a, b" + (", acc" if m[1] else ""), body(even_and_odd("sext", "zext", 1) + """
         sum:16 = lane_sext(even, 2);
         term:16 = lane_sext(odd, 2);
         sum = lane_add(sum, term, 4);
@@ -268,12 +264,7 @@ def vmpy_half(m):
 @family(r"vdmpy(X2)?(Rnd)?Sat(Add)?$")
 def vdmpy(m):
     x2, rnd, acc = m.groups()
-    return "dst, a, b" + (", acc" if acc else ""), body("""
-        wa:16 = lane_sext(a, 2);
-        wb:16 = lane_sext(b, 2);
-        product:16 = lane_mul(wa, wb, 4);
-        even:8 = lane_even(product, 4);
-        odd:8 = lane_odd(product, 4);
+    return "dst, a, b" + (", acc" if acc else ""), body(even_and_odd("sext", "sext", 2) + """
         sum:16 = lane_sext(even, 4);
         term:16 = lane_sext(odd, 4);
         sum = lane_add(sum, term, 8);
