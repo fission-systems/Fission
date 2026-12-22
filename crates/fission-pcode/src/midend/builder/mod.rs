@@ -15,6 +15,7 @@ mod calls;
 mod control;
 mod debug;
 mod entry_analysis;
+mod entry_float_reads;
 mod expr;
 mod init;
 mod join_web;

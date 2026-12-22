@@ -619,9 +619,10 @@ impl<'a> PreviewBuilder<'a> {
     ) -> bool {
         let tracked =
             SsaTrackedNames::new(names).with_spill_origins(self.ssa_callee_saved_spill_origins());
-        // Defined on entry: the parameters, temps with an initializer, and
-        // global memory read before any write reaches it (memory holds a
-        // value on entry).
+        // Defined on entry: the parameters, float arguments still waiting for
+        // their place among them, temps with an initializer, and global
+        // memory read before any write reaches it (memory holds a value on
+        // entry).
         let seed = tracked.state_of(
             self.params
                 .values()
@@ -629,7 +630,13 @@ impl<'a> PreviewBuilder<'a> {
                 .chain(
                     self.temps
                         .values()
-                        .filter(|binding| binding.initializer.is_some())
+                        .filter(|binding| {
+                            binding.initializer.is_some()
+                                || matches!(
+                                    binding.origin,
+                                    Some(NirBindingOrigin::EntryFloatRegister { .. })
+                                )
+                        })
                         .map(|binding| &binding.name),
                 )
                 .chain(&self.global_entry_read_names),
