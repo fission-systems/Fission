@@ -18,7 +18,8 @@ it is the queue's base and synthetic head. Each main push keeps its own run.
 Superseded updates to the same PR can still cancel older PR runs.
 
 Linux core tests run as two jobs whenever `fission-cli` is selected, whose
-integration suites take most of the time, and as one job otherwise
+integration suites take most of the time, as three when at least 12 packages
+are selected with it, and as one job otherwise
 (`scripts/ci/select_affected_crates.py`).
 
 CodeQL is not a required check. Pull requests analyse the workflows only; the

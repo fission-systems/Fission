@@ -400,8 +400,8 @@ jobs:
       run_cli_alt_feature_checks: ${{ needs.changes.outputs.run_cli_alt_feature_checks == 'true' }}
       # Doctests and optional-feature suites run beside nextest, not after it.
       parallel_lanes: true
-      # 2 for large sets including fission-cli (select_affected_crates.py).
-      partitions: ${{ needs.changes.outputs.test_partitions == '2' && 2 || 1 }}
+      # 2 with fission-cli, 3 when the set is also large (select_affected_crates.py).
+      partitions: ${{ fromJSON(needs.changes.outputs.test_partitions || '1') }}
       evidence_name: linux
 
   # Native debugger tests are feature-gated and exercise OS process control.
