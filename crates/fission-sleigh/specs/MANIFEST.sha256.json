@@ -9292,8 +9292,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/s390x/s390x_general.sinc",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/s390x/data/languages/s390x_general.sinc",
-      "sha256": "3b051a98fc6f4eff29357c36c30a789ae85d162206ad5f44072fc65923e5f6a2",
-      "size": 138151
+      "sha256": "b21c6c87c378bc008986ca8905d0a83e576675f14c1b5d7f34e8b4bd024486ea",
+      "size": 341144
     },
     {
       "path": "crates/fission-sleigh/specs/languages/s390x/s390x_hfpdec.sinc",
