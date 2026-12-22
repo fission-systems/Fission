@@ -19,19 +19,23 @@ def fast_gate_job(name):
     return next(job for job in body if job.startswith(name + ":"))
 
 
-def ci_files_used(text, seen=None):
-    """CI files a job's text reaches: local actions, workflows and scripts."""
-    seen = set() if seen is None else seen
-    text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-    for ref in re.findall(r"\.github/(?:workflows|actions|scripts)/[\w./-]+|scripts/ci/[\w./-]+", text):
-        path = ROOT / ref
-        path = path / "action.yml" if path.is_dir() else path
-        name = path.relative_to(ROOT).as_posix()
-        if path.is_file() and name not in seen:
-            seen.add(name)
-            if path.suffix == ".yml":
-                ci_files_used(path.read_text(), seen)
-    return seen
+def ci_files_named(text):
+    """CI files a workflow's text names: local actions, workflows and scripts."""
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    refs = re.findall(r"\.github/(?:workflows|actions|scripts)/[\w./-]+|scripts/ci/[\w./-]+", code)
+    paths = [ROOT / ref / "action.yml" if (ROOT / ref).is_dir() else ROOT / ref for ref in refs]
+    return {path.relative_to(ROOT).as_posix() for path in paths if path.is_file()}
+
+
+def ci_files_used(text):
+    """`ci_files_named`, followed through the workflows and actions it names."""
+    used = set()
+    found = ci_files_named(text)
+    while found - used:
+        used |= found
+        texts = [(ROOT / name).read_text() for name in used if name.endswith(".yml")]
+        found = set().union(*map(ci_files_named, texts))
+    return used
 
 
 class ChangePlanTests(unittest.TestCase):
