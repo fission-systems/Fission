@@ -58,6 +58,7 @@ class ChangePlanTests(unittest.TestCase):
             ".github/scripts/check_decomp_output.py": (False, True, False),
             ".github/actions/setup-utils/action.yml": (True, True, False),
             ".github/actions/setup-sccache/probe.sh": (True, False, True),
+            "scripts/ci/shared_debug_cli.py": (True, True, False),
             # xtask's tests compare preflight with every script here.
             "scripts/ci/freshbench_sweep.py": (True, False, False),
         }.items():
