@@ -21,15 +21,15 @@ use fission_pcode_ir::block_cfg::{
 use fission_pcode_ir::space::{RUST_SLEIGH_REGISTER_SPACE_ID, RUST_SLEIGH_UNIQUE_SPACE_ID};
 use fission_pcode_ir::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
-pub(super) const REG: u64 = RUST_SLEIGH_REGISTER_SPACE_ID;
-pub(super) const UNI: u64 = RUST_SLEIGH_UNIQUE_SPACE_ID;
-pub(super) const RAM: u64 = 3;
-pub(super) const BLOCK_BASE: u64 = 0x1000;
-pub(super) const BLOCK_STRIDE: u64 = 0x100;
+pub(crate) const REG: u64 = RUST_SLEIGH_REGISTER_SPACE_ID;
+pub(crate) const UNI: u64 = RUST_SLEIGH_UNIQUE_SPACE_ID;
+pub(crate) const RAM: u64 = 3;
+pub(crate) const BLOCK_BASE: u64 = 0x1000;
+pub(crate) const BLOCK_STRIDE: u64 = 0x100;
 
 // ---------------------------------------------------------------- builders
 
-pub(super) fn vn(space_id: u64, offset: u64, size: u32) -> Varnode {
+pub(crate) fn vn(space_id: u64, offset: u64, size: u32) -> Varnode {
     Varnode {
         space_id,
         offset,
@@ -39,32 +39,32 @@ pub(super) fn vn(space_id: u64, offset: u64, size: u32) -> Varnode {
     }
 }
 
-pub(super) fn reg(offset: u64, size: u32) -> Varnode {
+pub(crate) fn reg(offset: u64, size: u32) -> Varnode {
     vn(REG, offset, size)
 }
 
-pub(super) fn uni(offset: u64, size: u32) -> Varnode {
+pub(crate) fn uni(offset: u64, size: u32) -> Varnode {
     vn(UNI, offset, size)
 }
 
 /// A directly named RAM cell (a global).
-pub(super) fn ram(offset: u64, size: u32) -> Varnode {
+pub(crate) fn ram(offset: u64, size: u32) -> Varnode {
     vn(RAM, offset, size)
 }
 
-pub(super) fn c(value: i64, size: u32) -> Varnode {
+pub(crate) fn c(value: i64, size: u32) -> Varnode {
     Varnode::constant(value, size)
 }
 
-pub(super) fn block_addr(block: usize) -> u64 {
+pub(crate) fn block_addr(block: usize) -> u64 {
     BLOCK_BASE + BLOCK_STRIDE * block as u64
 }
 
-pub(super) fn target(block: usize) -> Varnode {
+pub(crate) fn target(block: usize) -> Varnode {
     vn(RAM, block_addr(block), 8)
 }
 
-pub(super) fn op(opcode: PcodeOpcode, output: Option<Varnode>, inputs: Vec<Varnode>) -> PcodeOp {
+pub(crate) fn op(opcode: PcodeOpcode, output: Option<Varnode>, inputs: Vec<Varnode>) -> PcodeOp {
     PcodeOp {
         seq_num: 0,
         opcode,
@@ -75,40 +75,40 @@ pub(super) fn op(opcode: PcodeOpcode, output: Option<Varnode>, inputs: Vec<Varno
     }
 }
 
-pub(super) fn set(out: Varnode, opcode: PcodeOpcode, inputs: Vec<Varnode>) -> PcodeOp {
+pub(crate) fn set(out: Varnode, opcode: PcodeOpcode, inputs: Vec<Varnode>) -> PcodeOp {
     op(opcode, Some(out), inputs)
 }
 
-pub(super) fn copy(out: Varnode, value: Varnode) -> PcodeOp {
+pub(crate) fn copy(out: Varnode, value: Varnode) -> PcodeOp {
     set(out, PcodeOpcode::Copy, vec![value])
 }
 
-pub(super) fn add(out: Varnode, a: Varnode, b: Varnode) -> PcodeOp {
+pub(crate) fn add(out: Varnode, a: Varnode, b: Varnode) -> PcodeOp {
     set(out, PcodeOpcode::IntAdd, vec![a, b])
 }
 
-pub(super) fn branch(block: usize) -> PcodeOp {
+pub(crate) fn branch(block: usize) -> PcodeOp {
     op(PcodeOpcode::Branch, None, vec![target(block)])
 }
 
-pub(super) fn cbranch(block: usize, cond: Varnode) -> PcodeOp {
+pub(crate) fn cbranch(block: usize, cond: Varnode) -> PcodeOp {
     op(PcodeOpcode::CBranch, None, vec![target(block), cond])
 }
 
 /// An instruction-local forward skip over the next `skipped` operations.
-pub(super) fn skip_if(cond: Varnode, skipped: i64) -> PcodeOp {
+pub(crate) fn skip_if(cond: Varnode, skipped: i64) -> PcodeOp {
     op(PcodeOpcode::CBranch, None, vec![c(skipped + 1, 4), cond])
 }
 
-pub(super) fn call() -> PcodeOp {
+pub(crate) fn call() -> PcodeOp {
     op(PcodeOpcode::Call, None, vec![vn(RAM, 0x9000, 8)])
 }
 
-pub(super) fn ret() -> PcodeOp {
+pub(crate) fn ret() -> PcodeOp {
     op(PcodeOpcode::Return, None, vec![])
 }
 
-pub(super) fn func(blocks: Vec<Vec<PcodeOp>>) -> PcodeFunction {
+pub(crate) fn func(blocks: Vec<Vec<PcodeOp>>) -> PcodeFunction {
     let blocks = blocks
         .into_iter()
         .enumerate()
@@ -134,11 +134,11 @@ pub(super) fn func(blocks: Vec<Vec<PcodeOp>>) -> PcodeFunction {
 
 // ------------------------------------------------------- reference oracle
 
-pub(super) fn rmod(size: u32) -> u128 {
+pub(crate) fn rmod(size: u32) -> u128 {
     1u128 << (8 * size)
 }
 
-pub(super) fn rsigned(value: u64, size: u32) -> i128 {
+pub(crate) fn rsigned(value: u64, size: u32) -> i128 {
     let v = u128::from(value) % rmod(size);
     if v >= rmod(size) / 2 {
         v as i128 - rmod(size) as i128
@@ -147,13 +147,13 @@ pub(super) fn rsigned(value: u64, size: u32) -> i128 {
     }
 }
 
-pub(super) fn rwrap(value: i128, size: u32) -> u64 {
+pub(crate) fn rwrap(value: i128, size: u32) -> u64 {
     value.rem_euclid(rmod(size) as i128) as u64
 }
 
 /// Reference semantics; `None` is a fault (division by zero) or an op the
 /// generator does not emit.
-pub(super) fn ref_eval(opcode: PcodeOpcode, ins: &[(u64, u32)], out: u32) -> Option<u64> {
+pub(crate) fn ref_eval(opcode: PcodeOpcode, ins: &[(u64, u32)], out: u32) -> Option<u64> {
     use PcodeOpcode::*;
     let u = |i: usize| i128::from(ins[i].0);
     let s = |i: usize| rsigned(ins[i].0, ins[i].1);
@@ -214,7 +214,7 @@ pub(super) fn ref_eval(opcode: PcodeOpcode, ins: &[(u64, u32)], out: u32) -> Opt
     }
 }
 
-pub(super) fn mix(mut x: u64) -> u64 {
+pub(crate) fn mix(mut x: u64) -> u64 {
     x ^= x >> 33;
     x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
     x ^= x >> 33;
@@ -223,7 +223,7 @@ pub(super) fn mix(mut x: u64) -> u64 {
 }
 
 /// Concrete state: three byte arrays, one per modelled space.
-pub(super) struct Machine {
+pub(crate) struct Machine {
     regs: [u8; 64],
     uniq: [u8; 512],
     ram: [u8; 64],
@@ -232,7 +232,7 @@ pub(super) struct Machine {
 }
 
 impl Machine {
-    pub(super) fn new(run: u64, big: bool) -> Self {
+    pub(crate) fn new(run: u64, big: bool) -> Self {
         let mut m = Machine {
             regs: [0; 64],
             uniq: [0; 512],
@@ -244,13 +244,13 @@ impl Machine {
         m
     }
 
-    pub(super) fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.entropy = mix(self.entropy.wrapping_add(0x9e37_79b9_7f4a_7c15));
         self.entropy
     }
 
     /// New arbitrary contents: everything for a call, RAM only for a store.
-    pub(super) fn scramble(&mut self, everything: bool) {
+    pub(crate) fn scramble(&mut self, everything: bool) {
         if everything {
             for i in 0..self.regs.len() {
                 self.regs[i] = self.next() as u8;
@@ -264,7 +264,7 @@ impl Machine {
         }
     }
 
-    pub(super) fn byte(&mut self, space: u64, offset: u64) -> &mut u8 {
+    pub(crate) fn byte(&mut self, space: u64, offset: u64) -> &mut u8 {
         match space {
             REG => &mut self.regs[offset as usize],
             UNI => &mut self.uniq[offset as usize - 0x100],
@@ -274,17 +274,17 @@ impl Machine {
     }
 
     /// Raw storage bytes in address order; no byte-order interpretation.
-    pub(super) fn bytes(&mut self, space: u64, offset: u64, size: u32) -> Vec<u8> {
+    pub(crate) fn bytes(&mut self, space: u64, offset: u64, size: u32) -> Vec<u8> {
         (0..u64::from(size))
             .map(|i| *self.byte(space, offset + i))
             .collect()
     }
 
-    pub(super) fn position(&self, i: u32, size: u32) -> u64 {
+    pub(crate) fn position(&self, i: u32, size: u32) -> u64 {
         u64::from(if self.big { size - 1 - i } else { i })
     }
 
-    pub(super) fn read(&mut self, v: &Varnode) -> u64 {
+    pub(crate) fn read(&mut self, v: &Varnode) -> u64 {
         if v.is_constant {
             let raw = v.constant_val as u64;
             return if v.size >= 8 {
@@ -299,7 +299,7 @@ impl Machine {
         })
     }
 
-    pub(super) fn write(&mut self, v: &Varnode, value: u64) {
+    pub(crate) fn write(&mut self, v: &Varnode, value: u64) {
         for i in 0..v.size {
             let pos = self.position(i, v.size);
             *self.byte(v.space_id, v.offset + pos) = (value >> (8 * i)) as u8;
@@ -308,9 +308,9 @@ impl Machine {
 }
 
 #[derive(Debug)]
-pub(super) struct Violation(pub(super) String);
+pub(crate) struct Violation(pub(crate) String);
 
-pub(super) fn block_index_of(f: &PcodeFunction, v: &Varnode) -> usize {
+pub(crate) fn block_index_of(f: &PcodeFunction, v: &Varnode) -> usize {
     f.blocks
         .iter()
         .position(|b| b.start_address == v.offset)
@@ -319,25 +319,25 @@ pub(super) fn block_index_of(f: &PcodeFunction, v: &Varnode) -> usize {
 
 // ------------------------------------------------- random differential run
 
-pub(super) struct Rng(u64);
+pub(crate) struct Rng(u64);
 
 impl Rng {
-    pub(super) fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
-    pub(super) fn below(&mut self, n: u64) -> u64 {
+    pub(crate) fn below(&mut self, n: u64) -> u64 {
         self.next() % n
     }
-    pub(super) fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+    pub(crate) fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         &items[self.below(items.len() as u64) as usize]
     }
 }
 
 /// A deliberately small operand pool, so the same expression recurs.
-pub(super) fn operand(rng: &mut Rng, size: u32) -> Varnode {
+pub(crate) fn operand(rng: &mut Rng, size: u32) -> Varnode {
     match rng.below(12) {
         0 | 1 => c(*rng.pick(&[0i64, 1, 3, 0x7f, 0x80, 0xff]), size),
         2..=7 => {
@@ -353,7 +353,7 @@ pub(super) fn operand(rng: &mut Rng, size: u32) -> Varnode {
     }
 }
 
-pub(super) fn dest(rng: &mut Rng, size: u32) -> Varnode {
+pub(crate) fn dest(rng: &mut Rng, size: u32) -> Varnode {
     loop {
         let v = operand(rng, size);
         if !v.is_constant {
@@ -362,7 +362,7 @@ pub(super) fn dest(rng: &mut Rng, size: u32) -> Varnode {
     }
 }
 
-pub(super) fn random_op(rng: &mut Rng) -> PcodeOp {
+pub(crate) fn random_op(rng: &mut Rng) -> PcodeOp {
     use PcodeOpcode::*;
     let size = *rng.pick(&[1u32, 2, 4, 4]);
     match rng.below(26) {
@@ -443,7 +443,7 @@ pub(super) fn random_op(rng: &mut Rng) -> PcodeOp {
     }
 }
 
-pub(super) fn random_function(seed: u64) -> PcodeFunction {
+pub(crate) fn random_function(seed: u64) -> PcodeFunction {
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let blocks = 2 + rng.below(5) as usize;
     let mut bodies: Vec<Vec<PcodeOp>> = Vec::new();
@@ -495,7 +495,7 @@ pub(super) fn random_function(seed: u64) -> PcodeFunction {
     func(bodies)
 }
 
-pub(super) fn describe(f: &PcodeFunction) -> String {
+pub(crate) fn describe(f: &PcodeFunction) -> String {
     let show = |v: &Varnode| {
         if v.is_constant {
             format!("#{:#x}:{}", v.constant_val, v.size)
@@ -520,14 +520,14 @@ pub(super) fn describe(f: &PcodeFunction) -> String {
 }
 
 /// The scalar SSA of `f` with the CFG and immediate dominators it was built on.
-pub(super) struct BuiltSsa {
-    pub(super) ssa: NirScalarSsa,
-    pub(super) successors: Vec<Vec<usize>>,
-    pub(super) predecessors: Vec<Vec<usize>>,
-    pub(super) idom: Vec<Option<usize>>,
+pub(crate) struct BuiltSsa {
+    pub(crate) ssa: NirScalarSsa,
+    pub(crate) successors: Vec<Vec<usize>>,
+    pub(crate) predecessors: Vec<Vec<usize>>,
+    pub(crate) idom: Vec<Option<usize>>,
 }
 
-pub(super) fn build_ssa(f: &PcodeFunction) -> BuiltSsa {
+pub(crate) fn build_ssa(f: &PcodeFunction) -> BuiltSsa {
     let address_to_index = build_address_to_index_map(f);
     let layout = build_layout_fallthrough_map(f);
     let successors = build_successor_index_map(f, &address_to_index, &layout);
@@ -549,7 +549,7 @@ pub(super) fn build_ssa(f: &PcodeFunction) -> BuiltSsa {
 
 /// What a test checks while the interpreter runs. Every hook may read (and
 /// lazily materialise) machine state; returning an error ends the run.
-pub(super) trait Observer {
+pub(crate) trait Observer {
     /// Control has just entered `block`.
     fn enter_block(&mut self, _m: &mut Machine, _block: usize) -> Result<(), Violation> {
         Ok(())
@@ -567,7 +567,7 @@ pub(super) trait Observer {
 }
 
 /// Execute `f` once from block 0 with inputs derived from `run`.
-pub(super) fn execute(
+pub(crate) fn execute(
     f: &PcodeFunction,
     run: u64,
     big: bool,
@@ -577,7 +577,7 @@ pub(super) fn execute(
 }
 
 /// [`execute`] with an explicit bound on executed operations, for loops.
-pub(super) fn execute_bounded(
+pub(crate) fn execute_bounded(
     f: &PcodeFunction,
     run: u64,
     big: bool,

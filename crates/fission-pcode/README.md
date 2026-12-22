@@ -5,7 +5,8 @@ p-code (`fission-pcode-ir`, re-exported here) and runs it through the NIR
 pipeline: building NIR from p-code, normalizing it, structuring it, and
 printing the result as C (or Go / Rust). Normalize and structuring passes
 themselves live in the extracted crates `fission-midend-{core,prehir,normalize,structuring}`
-(ADR 0012) and readability polish in `fission-presentation` (ADR 0028);
+(ADR 0012), scalar SSA construction and the SSA analyses in `fission-midend-ssa`
+(ADR 0035), and readability polish in `fission-presentation` (ADR 0028);
 this crate wires them together, owns the builder and the printer, and
 re-exports the surface the decompiler uses.
 

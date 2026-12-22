@@ -14,8 +14,8 @@
 //! instruction-local branches are executed, not skipped over. Negative
 //! controls tamper with correct facts and require the checker to notice.
 
-use super::super::ssa_test_support::*;
 use super::*;
+use crate::ssa_test_support::*;
 use fission_pcode_ir::Varnode;
 use fission_pcode_ir::pcode::optimizer::CommonSubexpressionEliminator;
 

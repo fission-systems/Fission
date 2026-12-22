@@ -38,6 +38,7 @@ mod diag_sections;
 mod direct_memory_observation;
 mod elf32_dyn;
 mod float_varnodes;
+mod formal_pcode;
 mod format_c;
 mod from_image;
 mod fuzz_support;

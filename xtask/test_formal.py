@@ -33,7 +33,11 @@ class Interface(unittest.TestCase):
     def test_usage(self):
         for args in ([], ["oops"], ["check", "--timeout", "0"], ["report", "--replay"],
                      ["audit", "--base", "HEAD"], ["conformance", "--seed", "-1"],
-                     ["conformance", "--evidence", "prior"], ["impact", "--output", "out"]):
+                     ["conformance", "--evidence", "prior"], ["impact", "--output", "out"],
+                     ["check", "--suite", "pcode"], ["conformance", "--suite", "other"],
+                     ["conformance", "--base", "HEAD"],
+                     ["conformance", "--suite", "pcode", "--evidence", "prior"],
+                     ["conformance", "--suite", "pcode", "--base-report", "prior"]):
             code, text = self.invoke(*args, "--json")
             self.assertEqual((code, json.loads(text)["status"]), (2, "invalid"))
 
@@ -56,6 +60,23 @@ class Interface(unittest.TestCase):
         with patch("formal.check.check", side_effect=csv.Error("field too large")):
             code, text = self.invoke("audit", "--json")
             self.assertEqual((code, json.loads(text)["status"]), (2, "invalid"))
+
+    def test_replay_includes_pcode_and_rejects_missing_execution(self):
+        with patch("formal.evidence.capture") as capture:
+            modules = formal.replay(30)
+            for suffix in ("", ".Memory", ".Execution", ".Observe"):
+                name = "FissionFormal.PCode" + suffix
+                self.assertIn(name, modules)
+                capture.assert_any_call([os.environ.get("FISSION_LAKE", "lake"),
+                                         "env", "leanchecker", name], 30, formal.FORMAL)
+        with tempfile.TemporaryDirectory() as tmp, patch("formal.FORMAL", Path(tmp)), \
+                patch("formal.evidence.capture"):
+            for family in ("Foundation", "Solver"):
+                directory = Path(tmp) / "FissionFormal" / family
+                directory.mkdir(parents=True)
+                (directory / "Example.lean").touch()
+            with self.assertRaisesRegex(formal.Incomplete, "empty PCode replay"):
+                formal.replay(30)
 
     def test_empty_suite_is_incomplete(self):
         record = dict(status="passed", metrics=dict(registered=1, proven=1))
@@ -107,6 +128,38 @@ class Interface(unittest.TestCase):
             code, _ = self.invoke("conformance", "--output", tmp)
             self.assertEqual(code, 2)
             self.assertEqual(marker.read_text(), "old failure")
+
+    def pcode(self, outcome, files, *argv):
+        def run(output, seed, timeout, report):
+            report.update(outcome)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("formal.pcode_run.run", side_effect=run) as runner, \
+                patch("formal.changed_files", side_effect=files), \
+                patch("formal.check.check") as registry:
+            code, text = self.invoke("conformance", "--suite", "pcode", "--output",
+                                     str(Path(tmp) / "new"), "--json", *argv)
+            registry.assert_not_called()
+            return code, json.loads(text), runner.call_count
+
+    def test_pcode_suite_reports_its_own_claims(self):
+        passed = dict(status="pass", mismatches=0, count=9, levels={"copy": "F3"})
+        code, record, runs = self.pcode(passed, AssertionError)
+        self.assertEqual((code, record["status"], runs), (0, "passed", 1))
+        self.assertEqual(record["reason"], "0 mismatches in 9 programs, 1 claims at F3")
+        self.assertNotIn("metrics", record)
+        for status, expected in (("fail", (1, "failed")), ("error", (2, "tool_error")),
+                                 ("timeout", (3, "timeout")), ("stale", (4, "stale"))):
+            code, record, _ = self.pcode(dict(passed, status=status), AssertionError)
+            self.assertEqual((code, record["status"]), expected)
+
+    def test_pcode_suite_is_skipped_only_for_a_known_unrelated_diff(self):
+        passed = dict(status="pass", mismatches=0, count=9)
+        for files, expected in ((lambda *_: ("base", set()), ("not_required", 0)),
+                                (lambda *_: ("base", {"formal/x"}), ("passed", 1)),
+                                (ValueError("no merge base"), ("passed", 1))):
+            code, record, runs = self.pcode(passed, files, "--base", "main")
+            self.assertEqual((code, record["status"], runs), (0, *expected))
 
     def test_report_remains_a_valid_registry_base(self):
         report = dict(status="passed", metrics=dict(registered=1, proven=1),
