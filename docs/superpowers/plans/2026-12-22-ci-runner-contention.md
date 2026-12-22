@@ -32,17 +32,17 @@
 **Interfaces:** `test_partitions(selected: set[str]) -> int` keeps its signature;
 `PARTITION_MIN_PACKAGES` goes away.
 
-- [ ] Replace `test_only_large_cli_sets_split_their_tests` with
+- [x] Replace `test_only_large_cli_sets_split_their_tests` with
   `test_every_cli_set_splits_its_tests`: 2 for `{"fission-cli"}` and for
-  `select("crates/fission-dir/src/lib.rs")`; 1 for eight packages without it.
-- [ ] Run it; expect `1 != 2`.
-- [ ] Return 2 exactly when `fission-cli` is selected; run the module; commit.
+  the four packages a `fission-dir` change selects; 1 for eight packages without it.
+- [x] Run it; expect `1 != 2`.
+- [x] Return 2 exactly when `fission-cli` is selected; run the module; commit.
 
 ### Task 2: Rust CodeQL after the merge, not on pull requests
 
 **Files:** Modify `.github/workflows/codeql.yml`, `docs/CI_RELEASE_GATES.md`.
 
-- [ ] Choose `matrix.language` by event: `["actions"]` for `pull_request`,
+- [x] Choose `matrix.language` by event: `["actions"]` for `pull_request`,
   `["rust","actions"]` otherwise. Document it. Run actionlint and zizmor; commit.
 - [ ] On the pull request, see `Analyze (actions)` and no `Analyze (rust)`.
 
@@ -53,5 +53,5 @@
 `.github/workflows/freshbench-sweep.yml` (256 on `schedule`, else 24),
 `docs/CI_RELEASE_GATES.md`.
 
-- [ ] Make the change; run actionlint and zizmor; commit.
+- [x] Make the change; run actionlint and zizmor; commit.
 - [ ] On the pull request, see `FreshBench sweep smoke` run and pass.
