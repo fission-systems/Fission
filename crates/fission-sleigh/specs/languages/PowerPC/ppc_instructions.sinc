@@ -1265,11 +1265,12 @@
 #	fp_vxcvi = fp_vxcvi | invalidFloatToInt(fB);
 #	fp_xx = fp_xx | fp_fi;
 	# Fission: FPToFixed (Power ISA: saturate; a NaN is the most negative value)
-	local fi_l:1 = fB f< 0xc3e0000000000000:8;
-	local fi_g:1 = fB f>= 0x43e0000000000000:8;
-	local fi_n:1 = nan(fB);
+	local fi_r:8 = round_to_integral(fB, (fp_rn0 << 1) | fp_rn1);
+	local fi_l:1 = fi_r f< 0xc3e0000000000000:8;
+	local fi_g:1 = fi_r f>= 0x43e0000000000000:8;
+	local fi_n:1 = nan(fi_r);
 	local fi_i:1 = !(fi_n || fi_l || fi_g);
-	fD = (trunc(fB) * zext(fi_i)) | (zext(fi_g) * 0x7fffffffffffffff:8) | (zext(fi_l || fi_n) * 0x8000000000000000:8);
+	fD = (trunc(fi_r) * zext(fi_i)) | (zext(fi_g) * 0x7fffffffffffffff:8) | (zext(fi_l || fi_n) * 0x8000000000000000:8);
 }
 #fctid. fr0,fr0	0xfc 00 06 5d
 :fctid. fD,fB	is $(NOTVLE) & OP=63 & fD & BITS_16_20=0 & fB & XOP_1_10=814 & Rc=1
@@ -1282,11 +1283,12 @@
 	setSummaryFPSCR();
 	cr1flags();
 	# Fission: FPToFixed (Power ISA: saturate; a NaN is the most negative value)
-	local fi_l:1 = fB f< 0xc3e0000000000000:8;
-	local fi_g:1 = fB f>= 0x43e0000000000000:8;
-	local fi_n:1 = nan(fB);
+	local fi_r:8 = round_to_integral(fB, (fp_rn0 << 1) | fp_rn1);
+	local fi_l:1 = fi_r f< 0xc3e0000000000000:8;
+	local fi_g:1 = fi_r f>= 0x43e0000000000000:8;
+	local fi_n:1 = nan(fi_r);
 	local fi_i:1 = !(fi_n || fi_l || fi_g);
-	fD = (trunc(fB) * zext(fi_i)) | (zext(fi_g) * 0x7fffffffffffffff:8) | (zext(fi_l || fi_n) * 0x8000000000000000:8);
+	fD = (trunc(fi_r) * zext(fi_i)) | (zext(fi_g) * 0x7fffffffffffffff:8) | (zext(fi_l || fi_n) * 0x8000000000000000:8);
 }
 #fctidz fr0,fr0	0xfc 00 06 5e
 :fctidz fD,fB	is $(NOTVLE) & OP=63 & fD & BITS_16_20=0 & fB & XOP_1_10=815 & Rc=0
@@ -1330,11 +1332,12 @@
 #	fp_vxcvi = fp_vxcvi | invalidFloatToInt(fB);
 	fp_xx = fp_xx | fp_fi;
 	# Fission: FPToFixed (Power ISA: saturate; a NaN is the most negative value)
-	local fi_l:1 = fB f< 0xc1e0000000000000:8;
-	local fi_g:1 = fB f>= 0x41e0000000000000:8;
-	local fi_n:1 = nan(fB);
+	local fi_r:8 = round_to_integral(fB, (fp_rn0 << 1) | fp_rn1);
+	local fi_l:1 = fi_r f< 0xc1e0000000000000:8;
+	local fi_g:1 = fi_r f>= 0x41e0000000000000:8;
+	local fi_n:1 = nan(fi_r);
 	local fi_i:1 = !(fi_n || fi_l || fi_g);
-	local intres:4 = (trunc(fB) * zext(fi_i)) | (zext(fi_g) * 0x7fffffff:4) | (zext(fi_l || fi_n) * 0x80000000:4);
+	local intres:4 = (trunc(fi_r) * zext(fi_i)) | (zext(fi_g) * 0x7fffffff:4) | (zext(fi_l || fi_n) * 0x80000000:4);
 	fD = sext(intres);
 }
 #fctiw. fr0,fr0	0xfc 00 00 1d
@@ -1348,11 +1351,12 @@
 	setSummaryFPSCR();
 	cr1flags();
 	# Fission: FPToFixed (Power ISA: saturate; a NaN is the most negative value)
-	local fi_l:1 = fB f< 0xc1e0000000000000:8;
-	local fi_g:1 = fB f>= 0x41e0000000000000:8;
-	local fi_n:1 = nan(fB);
+	local fi_r:8 = round_to_integral(fB, (fp_rn0 << 1) | fp_rn1);
+	local fi_l:1 = fi_r f< 0xc1e0000000000000:8;
+	local fi_g:1 = fi_r f>= 0x41e0000000000000:8;
+	local fi_n:1 = nan(fi_r);
 	local fi_i:1 = !(fi_n || fi_l || fi_g);
-	local intres:4 = (trunc(fB) * zext(fi_i)) | (zext(fi_g) * 0x7fffffff:4) | (zext(fi_l || fi_n) * 0x80000000:4);
+	local intres:4 = (trunc(fi_r) * zext(fi_i)) | (zext(fi_g) * 0x7fffffff:4) | (zext(fi_l || fi_n) * 0x80000000:4);
 	fD = sext(intres);
 }
 #fctiwz fr0,fr0	0xfc 00 00 1e
@@ -1434,8 +1438,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	fD = tmp f+ fB;
+	fD = fused_multiply_add(fA, fC, fB);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMaddInexact(tmpfA,tmpfC,tmpfB);
@@ -1454,8 +1457,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	fD = tmp f+ fB;
+	fD = fused_multiply_add(fA, fC, fB);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMaddInexact(tmpfA,tmpfC,tmpfB);
@@ -1475,8 +1477,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f+ fB);
+	tmp2:4 = fused_multiply_add(fA, fC, fB);
 	fD = float2float(tmp2);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
@@ -1496,8 +1497,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f+ fB);
+	tmp2:4 = fused_multiply_add(fA, fC, fB);
 	fD = float2float(tmp2);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
@@ -1529,8 +1529,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	fD = tmp f- fB;
+	fD = fused_multiply_sub(fA, fC, fB);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMsubInexact(tmpfA,tmpfC,tmpfB);
@@ -1549,9 +1548,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f- fB);
-	fD = float2float(tmp2);
+	fD = fused_multiply_sub(fA, fC, fB);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMsubInexact(tmpfA,tmpfC,tmpfB);
@@ -1571,8 +1568,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f- fB);
+	tmp2:4 = fused_multiply_sub(fA, fC, fB);
 	fD = float2float(tmp2);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
@@ -1592,8 +1588,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f- fB);
+	tmp2:4 = fused_multiply_sub(fA, fC, fB);
 	fD = float2float(tmp2);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
@@ -1679,8 +1674,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	fD = f- (tmp f+ fB);
+	fD = f- fused_multiply_add(fA, fC, fB);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMaddInexact(tmpfA,tmpfC,tmpfB);
@@ -1699,8 +1693,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	fD = f- (tmp f+ fB);
+	fD = f- fused_multiply_add(fA, fC, fB);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMaddInexact(tmpfA,tmpfC,tmpfB);
@@ -1720,8 +1713,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f+ fB);
+	tmp2:4 = fused_multiply_add(fA, fC, fB);
 	fD = f- float2float(tmp2);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
@@ -1741,8 +1733,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f+ fB);
+	tmp2:4 = fused_multiply_add(fA, fC, fB);
 	fD = f- float2float(tmp2);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
@@ -1763,8 +1754,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	fD = f- (tmp f- fB);
+	fD = f- fused_multiply_sub(fA, fC, fB);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMsubInexact(tmpfA,tmpfC,tmpfB);
@@ -1783,9 +1773,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f- fB);
-	fD = f- float2float(tmp2);
+	fD = f- fused_multiply_sub(fA, fC, fB);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMsubInexact(tmpfA,tmpfC,tmpfB);
@@ -1805,8 +1793,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f- fB);
+	tmp2:4 = fused_multiply_sub(fA, fC, fB);
 	fD = f- float2float(tmp2);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
@@ -1826,8 +1813,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f- fB);
+	tmp2:4 = fused_multiply_sub(fA, fC, fB);
 	fD = f- float2float(tmp2);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);

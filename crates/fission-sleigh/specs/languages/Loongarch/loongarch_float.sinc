@@ -140,25 +140,25 @@ define pcodeop uncertain_fcsr;
 #la-fp-s.txt fmadd.s mask=0x08100000	
 #0x08100000	0xfff00000	f0:5, f5:5, f10:5, f15:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0', 'freg15_5_s0']
 :fmadd.s  frD, frJ, frK, frA         is op20_31=0x81 & frD & frJ & frK & frA {
-	frD = (frJ f* frK) f+ frA;
+	frD = fused_multiply_add(frJ, frK, frA);
 }
 
 #la-fp-s.txt fmsub.s mask=0x08500000	
 #0x08500000	0xfff00000	f0:5, f5:5, f10:5, f15:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0', 'freg15_5_s0']
 :fmsub.s  frD, frJ, frK, frA         is op20_31=0x85 & frD & frJ & frK & frA {
-	frD = (frJ f* frK) f- frA;
+	frD = fused_multiply_sub(frJ, frK, frA);
 }
 
 #la-fp-s.txt fnmadd.s mask=0x08900000	
 #0x08900000	0xfff00000	f0:5, f5:5, f10:5, f15:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0', 'freg15_5_s0']
 :fnmadd.s  frD, frJ, frK, frA        is op20_31=0x89 & frD & frJ & frK & frA {
-	frD = f- ((frJ f* frK) f+ frA);
+	frD = f- fused_multiply_add(frJ, frK, frA);
 }
 
 #la-fp-s.txt fnmsub.s mask=0x08d00000	
 #0x08d00000	0xfff00000	f0:5, f5:5, f10:5, f15:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0', 'freg15_5_s0']
 :fnmsub.s  frD, frJ, frK, frA        is op20_31=0x8d & frD & frJ & frK & frA {
-	frD = f- ((frJ f* frK) f- frA);
+	frD = f- fused_multiply_sub(frJ, frK, frA);
 }
 
 
@@ -299,70 +299,77 @@ define pcodeop uncertain_fcsr;
 #la-fp-s.txt ftintrm.w.s mask=0x011a0400	
 #0x011a0400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
 :ftintrm.w.s  frD, frJ               is op10_31=0x4681 & frD & frJ {
-	frD = trunc(frJ);
+	local r:4 = floor(frJ);
+	frD = trunc(r);
 }
 
 #la-fp-s.txt ftintrm.l.s mask=0x011a2400	
 #0x011a2400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
-:ftintrm.l.s  frD, frJ               is op10_31=0x4689 & frD & frJ {
-	local val:8 = trunc(frJ);
-	frD = val(0);
+:ftintrm.l.s  drD, frJ               is op10_31=0x4689 & drD & frJ {
+	local r:4 = floor(frJ);
+	drD = trunc(r);
 }
 
 
 #la-fp-s.txt ftintrp.w.s mask=0x011a4400	
 #0x011a4400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
 :ftintrp.w.s  frD, frJ               is op10_31=0x4691 & frD & frJ {
-	frD = trunc(frJ);
+	local r:4 = ceil(frJ);
+	frD = trunc(r);
 }
 
 #la-fp-s.txt ftintrp.l.s mask=0x011a6400	
 #0x011a6400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
-:ftintrp.l.s  frD, frJ               is op10_31=0x4699 & frD & frJ {
-	local val:8 = trunc(frJ);
-	frD = val(0);
+:ftintrp.l.s  drD, frJ               is op10_31=0x4699 & drD & frJ {
+	local r:4 = ceil(frJ);
+	drD = trunc(r);
 }
 
 
 #la-fp-s.txt ftintrz.w.s mask=0x011a8400	
 #0x011a8400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
 :ftintrz.w.s  frD, frJ               is op10_31=0x46a1 & frD & frJ {
-	frD = trunc(frJ);
+	local r:4 = frJ;
+	frD = trunc(r);
 }
 
 #la-fp-s.txt ftintrz.l.s mask=0x011aa400	
 #0x011aa400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
-:ftintrz.l.s  frD, frJ               is op10_31=0x46a9 & frD & frJ {
-	local val:8 = trunc(frJ);
-	frD = val(0);
+:ftintrz.l.s  drD, frJ               is op10_31=0x46a9 & drD & frJ {
+	local r:4 = frJ;
+	drD = trunc(r);
 }
 
 
 #la-fp-s.txt ftintrne.w.s mask=0x011ac400	
 #0x011ac400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
 :ftintrne.w.s  frD, frJ              is op10_31=0x46b1 & frD & frJ {
-	frD = round_even(frJ);
+	local r:4 = roundeven(frJ);
+	frD = trunc(r);
 }
 
 #la-fp-s.txt ftintrne.l.s mask=0x011ae400	
 #0x011ae400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
-:ftintrne.l.s  frD, frJ              is op10_31=0x46b9 & frD & frJ {
-	local val:8 = round_even(frJ);
-	frD = val(0);
+:ftintrne.l.s  drD, frJ              is op10_31=0x46b9 & drD & frJ {
+	local r:4 = roundeven(frJ);
+	drD = trunc(r);
 }
 
 
 #la-fp-s.txt ftint.w.s mask=0x011b0400	
 #0x011b0400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
 :ftint.w.s  frD, frJ                 is op10_31=0x46c1 & frD & frJ {
-	frD = trunc(frJ);
+	local rm:1 = fcsr[8,2];
+	local r:4 = round_to_integral(frJ, rm);
+	frD = trunc(r);
 }
 
 #la-fp-s.txt ftint.l.s mask=0x011b2400	
 #0x011b2400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
-:ftint.l.s  frD, frJ                 is op10_31=0x46c9 & frD & frJ {
-	local val:8 = trunc(frJ);
-	frD = val(0);
+:ftint.l.s  drD, frJ                 is op10_31=0x46c9 & drD & frJ {
+	local rm:1 = fcsr[8,2];
+	local r:4 = round_to_integral(frJ, rm);
+	drD = trunc(r);
 }
 
 
@@ -375,16 +382,17 @@ define pcodeop uncertain_fcsr;
 
 #la-fp-s.txt ffint.s.l mask=0x011d1800	
 #0x011d1800	0xfffffc00	f0:5,f5:5	['freg0_5_s0', 'freg5_5_s0']
-:ffint.s.l  frD, drD                  is op10_31=0x4746 & frD & drD {
-	frD = int2float(drD);
+:ffint.s.l  frD, drJ                  is op10_31=0x4746 & frD & drJ {
+	frD = int2float(drJ);
 }
 
 
 #la-fp-s.txt frint.s mask=0x011e4400	
 #0x011e4400	0xfffffc00	f0:5,f5:5	['freg0_5_s0', 'freg5_5_s0']
 :frint.s  frD,frJ                    is op10_31=0x4791 & frD & frJ {
-	local val:4 = trunc(frJ);
-	frD = int2float(val);
+	local rm:1 = fcsr[8,2];
+	local r:4 = round_to_integral(frJ, rm);
+	frD = r;
 }
 
 

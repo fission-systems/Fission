@@ -115,25 +115,14 @@ define pcodeop mipsFloatPS;
     # Convert from single float source to 64-bit long integer, using the fcsr RM rounding mode bits
     rm_tmp:1 = fcsr[0,2]; # Get RM rounding mode bits
     fs_tmp:4 = fs:4; # Get the lower 32-bits as a floating point single
-    fs_cvt_tmp:4 = 0;
-    if (rm_tmp == 0) goto <do_round>;
-      fs_cvt_tmp = floor(fs_tmp); # RM is 1, no rounding, and floor returns a float
-      goto <done>;
-    <do_round>
-      fs_cvt_tmp = round(fs_tmp); # round returns a float
-    <done>
+    fs_cvt_tmp:4 = round_to_integral(fs_tmp, rm_tmp);
     fdD = trunc(fs_cvt_tmp); # trunc returns an integer
 }
 :cvt.l.D fd, fs             is $(AMODE) & prime=0x11 & ft=0x0 & fct=0x25 & fmt2 & fd & fs & format=0x11 & fsD & fdD {
     # Note this instruction is in release 2 and later
     # Convert from double float to 64-bit long integer, using fcsr RM rounding mode bits
     rm_tmp:1 = fcsr[0,2]; # Get RM rounding mode bits
-    if (rm_tmp == 0) goto <do_round>;
-      fd_tmp:8 = floor(fsD); # RM is 1, no rounding
-      goto <done>;
-    <do_round>
-      fd_tmp = round(fsD);
-    <done>
+    fd_tmp:8 = round_to_integral(fsD, rm_tmp);
     fdD = trunc(fd_tmp);
 }
 # 0100 0110 000t tttt ssss sddd dd10 0110
@@ -166,24 +155,13 @@ define pcodeop mipsFloatPS;
     # Convert from single float source to 32-bit integer word, using the fcsr RM rounding mode bits
     rm_tmp:1 = fcsr[0,2]; # Get RM rounding mode bits
     fs_tmp:4 = fs:4;
-    fs_cvt_tmp:4 = 0;
-    if (rm_tmp == 0) goto <do_round>;
-      fs_cvt_tmp = floor(fs_tmp); # RM is 1, no rounding, and floor returns a float
-      goto <done>;
-    <do_round>
-      fs_cvt_tmp = round(fs_tmp); # round returns a float
-    <done>
+    fs_cvt_tmp:4 = round_to_integral(fs_tmp, rm_tmp);
     fd[0,32] = trunc(fs_cvt_tmp);	# trunc returns an integer
 }
 :cvt.w.D fd, fs             is $(AMODE) & prime=0x11 & ft=0x0 & fct=0x24 & fmt2 & fd & fs & format=0x11 & fsD {
     # Convert from double float source to 32-bit integer word, using the fcsr RM rounding mode bits
     rm_tmp:1 = fcsr[0,2]; # Get RM rounding mode bits
-    if (rm_tmp == 0) goto <do_round>;
-      fs_tmp:8 = floor(fsD); # RM is 1, no rounding
-      goto <done>;
-    <do_round>
-      fs_tmp = round(fsD);
-    <done>
+    fs_tmp:8 = round_to_integral(fsD, rm_tmp);
     fd[0,32] = trunc(fs_tmp);
 }
 
@@ -211,7 +189,7 @@ define pcodeop mipsFloatPS;
 :floor.w.S fd, fs           is $(AMODE) & prime=0x11 & ft=0x0 & fct=0x0F & fmt2 & fd & fs & format=0x10 {
     # Floor of single float copied to a 32-bit integer word
     fd_tmp:4 = floor(fs:4); # returns a float
-    fd = trunc(fd_tmp);  # converts float to int
+    fd[0,32] = trunc(fd_tmp);  # converts float to int
 }
 :floor.w.D fd, fs           is $(AMODE) & prime=0x11 & ft=0x0 & fct=0x0F & fmt2 & fd & fs & format=0x11 & fsD {
     # Floor of double float to a 32-bit integer word
@@ -300,21 +278,21 @@ define pcodeop mipsFloatPS;
 # 0100 01ff fff0 0000 ssss sddd dd00 1000
 :round.l.S fd, fs           is $(AMODE) & prime=17 & ft=0 & fct=8 & fmt2 & fd & fs & format=0x10 & fdD {
     # Note this instruction is in release 2 and later
-    fd_tmp:4 = round(fs:4);  # round returns a float of the same size are the arg
+    fd_tmp:4 = roundeven(fs:4);  # round returns a float of the same size are the arg
     fdD = trunc(fd_tmp);     # trunc converts to any size integer
 }
 :round.l.D fd, fs           is $(AMODE) & prime=17 & ft=0 & fct=8 & fmt2 & fd & fs &format=0x11 & fsD & fdD {
     # Note this instruction is in release 2 and later
-    fsD_tmp:8 = round(fsD);
+    fsD_tmp:8 = roundeven(fsD);
     fdD = trunc(fsD_tmp);
 }
 # 0100 01ff fff0 0000 ssss sddd dd00 1100
 :round.w.S fd, fs           is $(AMODE) & prime=17 & ft=0 & fct=12 & fmt2 & fd & fs & format=0x10 {
-    fd_tmp:4 = round(fs:4);
-    fd = trunc(fd_tmp);
+    fd_tmp:4 = roundeven(fs:4);
+    fd[0,32] = trunc(fd_tmp);
 }
 :round.w.D fd, fs           is $(AMODE) & prime=17 & ft=0 & fct=12 & fmt2 & fd & fs & format=0x11 & fsD {
-    fdD_tmp:8 = round(fsD); # round returns a float, not an int
+    fdD_tmp:8 = roundeven(fsD); # round returns a float, not an int
     fd[0,32] = trunc(fdD_tmp); # We need only a 32-bit integer
 }
 
@@ -353,7 +331,7 @@ define pcodeop mipsFloatPS;
 # 0100 01ff fff0 0000 ssss sddd dd00 1001
 :trunc.l.S fd, fs           is $(AMODE) & prime=17 & cop1code=0 & fmt2 & fs & fd & fct=9 & format=0x10 & fdD {
     # Note this instruction is in release 2 and later
-    fd = trunc(fs:4);
+    fdD = trunc(fs:4);
 }
 :trunc.l.D fd, fs           is $(AMODE) & prime=17 & cop1code=0 & fmt2 & fs & fd & fct=9 & format=0x11 & fdD & fsD {
     # Note this instruction is in release 2 and later
@@ -1146,26 +1124,15 @@ macro trapIfSNaN(x1, x2) { }
 }
 
 :rint.S fd, fs		is $(AMODE) & REL6=1 & prime=0x11 & format=0x10 & cop1code=0x0 & fs & fd & fct=0x1a {
-    # floating point round to integral floating point
     rm_tmp:1 = fcsr[0,2]; # Get RM rounding mode bits
-    fs_tmp:4 = fs:4;
-    if (rm_tmp == 0) goto <do_round>;
-      fd[0,32] = floor(fs_tmp); # RM is 1, no rounding, and floor returns a float
-      goto <done>;
-    <do_round>
-      fd[0,32] = round(fs_tmp); # round returns a float
-    <done>
+    fd_tmp:4 = round_to_integral(fs:4, rm_tmp);
+    fd[0,32] = fd_tmp;
 }
 
 :rint.D fd, fs          is $(AMODE) & REL6=1 & prime=0x11 & format=0x11 & cop1code=0x0 & fs & fd & fsD & fdD & fct=0x1a {
-    # floating point round to integral floating point
     rm_tmp:1 = fcsr[0,2]; # Get RM rounding mode bits
-    if (rm_tmp == 0) goto <do_round>;
-      fdD = floor(fsD); # RM is 1, no rounding, and floor returns a float
-      goto <done>;
-    <do_round>
-      fdD = round(fsD); # round returns a float
-    <done>
+    fd_tmp:8 = round_to_integral(fsD, rm_tmp);
+    fdD = fd_tmp;
 }
 
 :min.S fd, fs, ft	is $(AMODE) & REL6=1 & prime=0x11 & format=0x10 & cop1code=0x0 & fs & fd & ft & fct=0x1c {

@@ -125,6 +125,8 @@ pub fn build_raw_hir(
     binary: Option<&LoadedBinary>,
     type_context: Option<&PreviewTypeContext>,
 ) -> Result<super::PreHirFunction, MlilPreviewError> {
+    let plain = super::float_userops::with_plain_float_userops(pcode, options);
+    let pcode = plain.as_ref().unwrap_or(pcode);
     let without_noops = super::cfg::without_callother_noops(pcode, options);
     let pcode = without_noops.as_ref().unwrap_or(pcode);
     let folded = super::cfg::fold_abi_proven_local_branches(pcode, binary, options);
@@ -266,6 +268,8 @@ fn render_mlil_preview_with_binary_and_context_output(
     if let Some(type_context) = type_context {
         effective_options.function_type_aliases = type_context.function_type_aliases.clone();
     }
+    let plain = super::float_userops::with_plain_float_userops(pcode, &effective_options);
+    let pcode = plain.as_ref().unwrap_or(pcode);
     let without_noops = super::cfg::without_callother_noops(pcode, &effective_options);
     let pcode = without_noops.as_ref().unwrap_or(pcode);
     let folded = super::cfg::fold_abi_proven_local_branches(pcode, binary, &effective_options);

@@ -33,6 +33,7 @@ mod abi;
 mod abstract_location;
 mod builder;
 mod cfg;
+mod float_userops;
 pub use fission_cspec as cspec;
 /// Normalize owner (implementation in `fission-midend-normalize`, ADR 0012).
 pub use fission_midend_normalize as normalize;

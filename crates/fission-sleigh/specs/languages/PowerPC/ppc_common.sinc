@@ -1424,6 +1424,15 @@ attach variables vrC_8_15 [vr0_8_15 vr1_8_15 vr2_8_15 vr3_8_15 vr4_8_15 vr5_8_15
 # Pseudo Instructions
 ################################################################
 
+# Fission: fused multiply-add and rounding to integral
+# a * b + c and a * b - c, rounded once
+define pcodeop fused_multiply_add;
+define pcodeop fused_multiply_sub;
+# x rounded to an integral value of the same format, a NaN quieted
+define pcodeop roundeven;
+# mode 0 nearest even, 1 zero, 2 up, 3 down
+define pcodeop round_to_integral;
+
 define pcodeop clearHistory;
 define pcodeop countTrailingZeros;
 define pcodeop dataCacheBlockAllocate;
