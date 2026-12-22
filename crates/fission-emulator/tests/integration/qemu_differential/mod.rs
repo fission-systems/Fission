@@ -48,7 +48,7 @@ mod isa;
 mod rng;
 mod state;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -79,6 +79,20 @@ struct Case {
     asm: String,
 }
 
+fn parse_options<'a>(words: impl Iterator<Item = &'a str>) -> Result<Options, String> {
+    let mut options = Options::default();
+    for word in words {
+        match word {
+            "single" => options.single = true,
+            "word" => options.word = true,
+            "divisor" => options.divisor = true,
+            "in-range" => options.in_range = true,
+            other => return Err(format!("unknown option `{other}`")),
+        }
+    }
+    Ok(options)
+}
+
 /// `<name> [option ...]: <instruction>; <instruction>...`
 fn parse_cases(text: &str) -> Result<Vec<Case>, String> {
     let mut names = BTreeSet::new();
@@ -91,16 +105,7 @@ fn parse_cases(text: &str) -> Result<Vec<Case>, String> {
                 .ok_or(format!("no `: ` in `{line}`"))?;
             let mut words = head.split_whitespace();
             let name = words.next().ok_or(format!("no name in `{line}`"))?;
-            let mut options = Options::default();
-            for word in words {
-                match word {
-                    "single" => options.single = true,
-                    "word" => options.word = true,
-                    "divisor" => options.divisor = true,
-                    "in-range" => options.in_range = true,
-                    other => return Err(format!("unknown option `{other}` in `{line}`")),
-                }
-            }
+            let options = parse_options(words).map_err(|e| format!("{e} in `{line}`"))?;
             if !names.insert(name.to_string()) {
                 return Err(format!("`{name}` is listed twice"));
             }
@@ -298,9 +303,41 @@ fn tools(isa: &Isa) -> Option<(PathBuf, PathBuf)> {
 /// One case's comparison: how many states differed, in which fields.
 #[derive(Default)]
 struct Finding {
-    states: u64,
+    states: usize,
+    refused: usize,
     fields: BTreeSet<String>,
     example: String,
+}
+
+impl Finding {
+    fn refuse(&mut self, error: String) {
+        if self.example.is_empty() {
+            self.example = error.replace('\n', " ");
+        }
+        self.refused += 1;
+    }
+
+    /// The differences of one state, each a field and both sides' values.
+    fn add(&mut self, isa: &Isa, case: &Case, input: &[u8], found: Vec<(String, String)>) {
+        let Some((field, values)) = found.first() else {
+            return;
+        };
+        let input = state::describe(isa, input);
+        if self.states == 0 {
+            self.example = format!("{field}: {values} | {input}");
+        }
+        if std::env::var_os("FISSION_QEMU_DIFF_ALL").is_some() {
+            for (field, values) in &found {
+                println!(
+                    "DIFF {} {} {field}: {values} | {input}",
+                    isa.name, case.name
+                );
+            }
+        }
+        self.states += 1;
+        self.fields
+            .extend(found.into_iter().map(|(field, _)| field));
+    }
 }
 
 /// An error in which Fission says it does not model something: an instruction
@@ -329,84 +366,112 @@ fn compare(isa: &Isa) {
     let cases = parse_cases(isa.cases).unwrap_or_else(|e| panic!("cases/{}.txt: {e}", isa.name));
     let entries = baseline::parse(include_str!("baseline.txt")).unwrap();
 
-    let per_case = states as usize * RECORD;
     let mut inputs = Vec::new();
     for case in &cases {
-        for i in 0..states {
+        inputs.extend((0..states).flat_map(|i| {
             let mut rng = Rng::for_case(seed, &case.name, i);
-            inputs.extend(state::record(isa, case.options, &mut rng));
-        }
+            state::record(isa, case.options, &mut rng)
+        }));
     }
     // The guest passes write() a length it loads with one instruction.
     inputs.resize(inputs.len().next_multiple_of(0x1_0000), 0);
+    let (text, qemu) = on_qemu(isa, &llvm_mc, &qemu_dir, &cases, states, &inputs);
 
+    let mut machine = Machine::new(isa, &text);
+    let per_case = states as usize * RECORD;
+    let sides = inputs.chunks(per_case).zip(qemu.chunks(per_case));
+    let findings: Vec<(&str, Finding)> = cases
+        .iter()
+        .zip(sides)
+        .enumerate()
+        .map(|(index, (case, (inputs, qemu)))| {
+            let finding = compare_case(isa, &mut machine, index, case, inputs, qemu);
+            (case.name.as_str(), finding)
+        })
+        .collect();
+    report(isa, states, &findings);
+
+    let differing: Vec<_> = findings
+        .into_iter()
+        .filter(|(_, finding)| !finding.fields.is_empty())
+        .map(|(name, finding)| (name.to_string(), finding.fields))
+        .collect();
+    if let Err(problems) = baseline::check(&entries, isa.name, &differing) {
+        panic!(
+            "QEMU differential failed; look each new difference up in the manual, then fix the \
+             spec or add a baseline line with the verdict:\n  {}",
+            problems.join("\n  ")
+        );
+    }
+}
+
+/// The program's code, and the records as QEMU leaves them.
+fn on_qemu(
+    isa: &Isa,
+    llvm_mc: &Path,
+    qemu_dir: &Path,
+    cases: &[Case],
+    states: u64,
+    inputs: &[u8],
+) -> (Vec<u8>, Vec<u8>) {
     let scratch = std::env::temp_dir().join(format!(
         "fission-qemu-diff-{}-{}",
         isa.name,
         std::process::id()
     ));
     std::fs::create_dir_all(&scratch).expect("scratch dir");
-    let source = program(isa, &cases, states, inputs.len());
-    let text = assemble(isa, &llvm_mc, &scratch, &source);
-    let qemu = run_qemu(isa, &qemu_dir, &scratch, &text, &inputs);
+    let source = program(isa, cases, states, inputs.len());
+    let text = assemble(isa, llvm_mc, &scratch, &source);
+    let out = run_qemu(isa, qemu_dir, &scratch, &text, inputs);
     std::fs::remove_dir_all(&scratch).expect("remove the scratch dir");
+    (text, out)
+}
 
-    let mut machine = Machine::new(isa, &text);
-    let mut findings: BTreeMap<&str, Finding> = BTreeMap::new();
-    let mut refused_states = 0;
-    let all = std::env::var_os("FISSION_QEMU_DIFF_ALL").is_some();
-    for (index, case) in cases.iter().enumerate() {
-        let mut refused = 0;
-        for i in 0..states as usize {
-            let at = index * per_case + i * RECORD;
-            let mut record = inputs[at..at + RECORD].to_vec();
-            let input = state::describe(isa, &record);
-            let found = match machine.run(isa, index, &mut record) {
-                Ok(()) => state::differences(isa, case.options, &qemu[at..at + RECORD], &record)
-                    .into_iter()
-                    .map(|(f, q, v)| (f, format!("qemu {q:#x} fission {v:#x}")))
-                    .collect(),
-                // A case that is refused in every state checks nothing, so it
-                // needs a baseline line like a wrong result does.
-                Err(e) if is_refusal(&e) => {
-                    refused += 1;
-                    if refused < states {
-                        continue;
-                    }
-                    vec![("refused".to_string(), e.replace('\n', " "))]
-                }
-                Err(e) => vec![("error".to_string(), e.replace('\n', " "))],
-            };
-            if all {
-                for (field, values) in &found {
-                    println!(
-                        "DIFF {} {} {field}: {values} | {input}",
-                        isa.name, case.name
-                    );
-                }
-            }
-            let Some(first) = found.first() else {
+/// Run one case's records in Fission and hold them against QEMU's.
+fn compare_case(
+    isa: &Isa,
+    machine: &mut Machine,
+    index: usize,
+    case: &Case,
+    inputs: &[u8],
+    qemu: &[u8],
+) -> Finding {
+    let mut finding = Finding::default();
+    for (input, qemu) in inputs.chunks(RECORD).zip(qemu.chunks(RECORD)) {
+        let mut record = input.to_vec();
+        let found = match machine.run(isa, index, &mut record) {
+            Ok(()) => state::differences(isa, case.options, qemu, &record)
+                .into_iter()
+                .map(|(field, q, f)| (field, format!("qemu {q:#x} fission {f:#x}")))
+                .collect(),
+            Err(e) if is_refusal(&e) => {
+                finding.refuse(e);
                 continue;
-            };
-            let finding = findings.entry(&case.name).or_default();
-            if finding.states == 0 {
-                finding.example = format!("{}: {} | {input}", first.0, first.1);
             }
-            finding.states = refused.max(finding.states + 1);
-            finding.fields.extend(found.into_iter().map(|(f, _)| f));
-        }
-        refused_states += refused;
+            Err(e) => vec![("error".to_string(), e.replace('\n', " "))],
+        };
+        finding.add(isa, case, input, found);
     }
+    // A case that is refused in every state checks nothing, so it needs a
+    // baseline line like a wrong result does.
+    if finding.refused == inputs.len() / RECORD {
+        finding.states = finding.refused;
+        finding.fields.insert("refused".into());
+    }
+    finding
+}
 
+fn report(isa: &Isa, states: u64, findings: &[(&str, Finding)]) {
+    let differing = || findings.iter().filter(|(_, f)| !f.fields.is_empty());
     println!(
-        "SUMMARY isa={} cases={} states={} refused states={refused_states} differing cases={}",
+        "SUMMARY isa={} cases={} states={} refused states={} differing cases={}",
         isa.name,
-        cases.len(),
-        cases.len() as u64 * states,
-        findings.len()
+        findings.len(),
+        findings.len() as u64 * states,
+        findings.iter().map(|(_, f)| f.refused).sum::<usize>(),
+        differing().count()
     );
-    let mut differing = Vec::new();
-    for (name, finding) in findings {
+    for (name, finding) in differing() {
         let fields: Vec<&str> = finding.fields.iter().map(String::as_str).collect();
         println!(
             "   {} {name} {} in {}/{states} states\n     {}",
@@ -414,14 +479,6 @@ fn compare(isa: &Isa) {
             fields.join(","),
             finding.states,
             finding.example
-        );
-        differing.push((name.to_string(), finding.fields));
-    }
-    if let Err(problems) = baseline::check(&entries, isa.name, &differing) {
-        panic!(
-            "QEMU differential failed; look each new difference up in the manual, then fix the \
-             spec or add a baseline line with the verdict:\n  {}",
-            problems.join("\n  ")
         );
     }
 }

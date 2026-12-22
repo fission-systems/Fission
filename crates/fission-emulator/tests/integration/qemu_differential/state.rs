@@ -131,43 +131,41 @@ fn is_undefined_divisor(value: u64) -> bool {
     matches!(value as u32, 0 | u32::MAX)
 }
 
+fn integer_inputs(rng: &mut Rng, options: Options) -> [u64; 4] {
+    let mut values = std::array::from_fn(|_| integer(rng, options));
+    if options.divisor && is_undefined_divisor(values[1]) {
+        values[1] = 3;
+    }
+    values
+}
+
+fn float_inputs(isa: &Isa, rng: &mut Rng, options: Options) -> [u64; 3] {
+    let mut values: [f64; 3] = std::array::from_fn(|_| double(rng, options));
+    // The cases about zeros of both signs, equal magnitudes and x - x.
+    if rng.chance(12) {
+        values[1] = -values[0];
+    }
+    values.map(|value| float_image(isa, options, value))
+}
+
 /// The input half of a record; the result half starts as a pattern no
 /// instruction leaves by accident.
 pub fn record(isa: &Isa, options: Options, rng: &mut Rng) -> [u8; RECORD] {
     let mut out = [0xa5; RECORD];
-    let bytes = |v: u64| {
-        if isa.big_endian {
-            v.to_be_bytes()
-        } else {
-            v.to_le_bytes()
+    let mut put = |at: usize, values: &[u64]| {
+        for (slot, value) in out[at..].chunks_exact_mut(8).zip(values) {
+            slot.copy_from_slice(&value.to_be_bytes());
+            if !isa.big_endian {
+                slot.reverse();
+            }
         }
     };
-    let mut first_double = 0.0;
-    for slot in 0..7 {
-        let mut value = if slot < 4 {
-            integer(rng, options)
-        } else {
-            let value = double(rng, options);
-            if slot == 4 {
-                first_double = value;
-            }
-            float_image(isa, options, value)
-        };
-        // The cases about zeros of both signs, equal magnitudes and x - x.
-        if slot == 5 && rng.chance(12) {
-            value = float_image(isa, options, -first_double);
-        }
-        if slot == 1 && options.divisor && is_undefined_divisor(value) {
-            value = 3;
-        }
-        out[slot * 8..slot * 8 + 8].copy_from_slice(&bytes(value));
-    }
+    put(0, &integer_inputs(rng, options));
+    put(32, &float_inputs(isa, rng, options));
     // Memory holds the same kinds of values, not noise, so that a load of a
     // boundary value happens.
-    for slot in 0..8 {
-        let at = MEMORY.start + slot * 8;
-        out[at..at + 8].copy_from_slice(&bytes(integer(rng, Options::default())));
-    }
+    let memory: [u64; 8] = std::array::from_fn(|_| integer(rng, Options::default()));
+    put(MEMORY.start, &memory);
     out
 }
 
@@ -195,37 +193,48 @@ fn float_result(isa: &Isa, options: Options, value: u64) -> (u64, bool) {
     }
 }
 
-/// The result fields in which two finished records differ, with both values.
+/// A field in which two finished records differ, with QEMU's and Fission's
+/// value.
+pub type Difference = (String, u64, u64);
+
+fn compare_word(name: &str, qemu: u64, fission: u64) -> Option<Difference> {
+    (qemu != fission).then(|| (name.to_string(), qemu, fission))
+}
+
 /// Two NaNs with different payloads are `<field>~nan`.
-pub fn differences(
+fn compare_float(
     isa: &Isa,
     options: Options,
-    qemu: &[u8],
-    fission: &[u8],
-) -> Vec<(String, u64, u64)> {
-    let mut out = Vec::new();
-    let names = ["r0", "r1", "r2", "r3", "f0", "f1", "f2", "flags", "flags2"];
-    for (slot, name) in names.into_iter().enumerate() {
-        let at = 128 + slot * 8;
-        let (q, f) = (word_at(isa, qemu, at), word_at(isa, fission, at));
-        if (4..7).contains(&slot) {
-            let ((qv, qnan), (fv, fnan)) =
-                (float_result(isa, options, q), float_result(isa, options, f));
-            if qv != fv {
-                let tag = if qnan && fnan { "~nan" } else { "" };
-                out.push((format!("{name}{tag}"), qv, fv));
-            }
-        } else if q != f {
-            out.push((name.to_string(), q, f));
-        }
-    }
-    for at in MEMORY.step_by(8) {
-        let (q, f) = (word_at(isa, qemu, at), word_at(isa, fission, at));
-        if q != f {
-            out.push(("mem".to_string(), q, f));
-        }
-    }
-    out
+    name: &str,
+    qemu: u64,
+    fission: u64,
+) -> Option<Difference> {
+    let (qemu, qemu_nan) = float_result(isa, options, qemu);
+    let (fission, fission_nan) = float_result(isa, options, fission);
+    let tag = if qemu_nan && fission_nan { "~nan" } else { "" };
+    compare_word(&format!("{name}{tag}"), qemu, fission)
+}
+
+/// The result fields in which two finished records differ.
+pub fn differences(isa: &Isa, options: Options, qemu: &[u8], fission: &[u8]) -> Vec<Difference> {
+    let at = |offset: usize| (word_at(isa, qemu, offset), word_at(isa, fission, offset));
+    let word = |(name, offset): (&str, usize)| {
+        let (q, f) = at(offset);
+        compare_word(name, q, f)
+    };
+    let float = |(name, offset): (&str, usize)| {
+        let (q, f) = at(offset);
+        compare_float(isa, options, name, q, f)
+    };
+    let integers = ["r0", "r1", "r2", "r3"].into_iter().zip((128..).step_by(8));
+    let floats = ["f0", "f1", "f2"].into_iter().zip((160..).step_by(8));
+    let flags = ["flags", "flags2"].into_iter().zip((184..).step_by(8));
+    let memory = MEMORY.step_by(8).map(|offset| ("mem", offset));
+    integers
+        .filter_map(word)
+        .chain(floats.filter_map(float))
+        .chain(flags.chain(memory).filter_map(word))
+        .collect()
 }
 
 /// The inputs of a record, for a reproducer line.
