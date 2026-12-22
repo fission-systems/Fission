@@ -1873,7 +1873,8 @@ mod tests {
         assert_eq!([a, b, from_file], *b"ABF");
         assert!(first.is_some() && second.is_some() && first != second);
         assert_eq!(none, None);
-        let replayed = run(&[(0, b'x'), (1, b'y')]);
+        // Position 2 is the next standard-input byte, not the file's.
+        let replayed = run(&[(0, b'x'), (1, b'y'), (2, b'!')]);
         assert_eq!(
             replayed,
             [(b'x', first), (b'y', second), (b'F', None)],
