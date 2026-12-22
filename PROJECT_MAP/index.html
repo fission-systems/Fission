@@ -2005,6 +2005,10 @@
 <td>Structuring free-function owners + pcode PreviewBuilder residual (ADR 0012)</td>
 </tr>
 <tr>
+<td><code>crates/fission-midend-ssa</code></td>
+<td>Scalar and memory SSA analyses over a lifted p-code function: SSA construction, value numbering, value facts, recurrences, live ranges, dynamic guards; builder-independent (depends on <code>fission-midend-core</code>, <code>-prehir</code>, <code>-structuring</code>, <code>fission-pcode-ir</code>, <code>fission-cspec</code>)</td>
+</tr>
+<tr>
 <td><code>crates/fission-presentation</code></td>
 <td>HIR presentation owner: readability-only polish of a tree clone before print, plus its structural firewall (ADR 0011, 0028; depends on <code>fission-midend-core</code> only)</td>
 </tr>

@@ -2087,7 +2087,7 @@ and this file is wrong.</p>
 <tr>
 <td>P4</td>
 <td>SSA and def-use</td>
-<td><code>fission-pcode</code> (<code>midend/builder/scalar_ssa.rs</code>, <code>ssa_emission.rs</code>)</td>
+<td><code>fission-midend-ssa</code> (<code>scalar_ssa.rs</code>; ADR 0035), emitted by <code>fission-pcode</code> (<code>midend/builder/ssa_emission.rs</code>)</td>
 <td><code>build_scalar_ssa_with_dominators</code></td>
 <td><code>PcodeFunction</code> + CFG → <code>NirScalarSsa</code></td>
 </tr>
@@ -2452,7 +2452,7 @@ decision; merging one needs its own PR with the usual evidence.</p>
    <code>CfgAnalysis::analyze</code> again.</li>
 <li><strong>Three dominator computations.</strong> <code>DomTree::analyze</code> (dominator sets),
    <code>ImmDomTree::compute</code> (Cooper idoms with a super-root) and the private
-   <code>Dominance::analyze</code> in <code>midend/builder/scalar_ssa.rs</code>, which carries its own
+   <code>Dominance::analyze</code> in <code>fission-midend-ssa/src/scalar_ssa.rs</code>, which carries its own
    <code>compute_rpo</code> and <code>cooper_intersect</code>. The SSA one differs on purpose (single
    root, unreachable blocks left without an idom), so only the helpers are
    shared candidates.</li>
@@ -2498,8 +2498,8 @@ move that leaves this file stale fails the check.</p>
 </span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>crates/fission-midend-structuring/src/cfg_analysis/mod.rs compute_follow_blocks
 </span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>crates/fission-pcode/src/midend/pass/store.rs AnalysisStore
 </span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>crates/fission-pcode/src/midend/builder/init.rs new_with_binary
-</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>crates/fission-pcode/src/midend/builder/scalar_ssa.rs build_scalar_ssa_with_dominators
-</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a>crates/fission-pcode/src/midend/builder/scalar_ssa.rs cooper_intersect
+</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>crates/fission-midend-ssa/src/scalar_ssa.rs build_scalar_ssa_with_dominators
+</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a>crates/fission-midend-ssa/src/scalar_ssa.rs cooper_intersect
 </span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a>crates/fission-pcode/src/midend/builder/ssa_emission.rs prepare_ssa_emission
 </span><span id="__span-0-24"><a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a>crates/fission-midend-normalize/src/pipeline/run.rs apply_type_signature_fixed_point
 </span><span id="__span-0-25"><a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a>crates/fission-midend-normalize/src/pipeline/stages.rs run_stage_merge

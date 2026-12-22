@@ -1911,7 +1911,7 @@ tier table and gap count were re-measured on 2026-12-15 with the compiler
 </tr>
 <tr>
 <td><strong>Compiler-forbidden</strong></td>
-<td>26 crates, including <code>fission-pcode</code>, <code>fission-midend-{core,prehir,normalize,structuring}</code>, <code>fission-loader</code>, <code>fission-sleigh</code>, <code>fission-solver</code>, <code>fission-dir</code>, <code>fission-analysis-db</code></td>
+<td>29 crates (counted 2026-12-21 over <code>crates/*/src/{lib,main}.rs</code>), including <code>fission-pcode</code>, <code>fission-midend-{core,prehir,normalize,structuring,ssa}</code>, <code>fission-loader</code>, <code>fission-sleigh</code>, <code>fission-solver</code>, <code>fission-dir</code>, <code>fission-analysis-db</code></td>
 <td>The decompiler, lifter, verifier and loader paths</td>
 <td><code>#![forbid(unsafe_code)]</code> (<code>cfg_attr(not(test), ...)</code> in <code>fission-emulator</code>, <code>fission-sleigh</code>, <code>fission-core</code>, <code>fission-midend-normalize</code>), so a new <code>unsafe</code> there fails to compile. <code>fission-pcode</code> and <code>fission-midend-*</code> appeared in this table's Tier 3 until 2026-12-15; they hold no <code>unsafe</code>.</td>
 </tr>
