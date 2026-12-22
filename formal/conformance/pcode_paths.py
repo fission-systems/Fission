@@ -174,21 +174,22 @@ class Pair:
         unrecorded = self.mutant == "unrecorded_inside" and inside
         return op.kind == "cond" and self.mine.symbolic(op) and not unrecorded
 
-    def agrees(self, op):
-        return self.mine.truth(op) == self.other.truth(op)
+    def agreements(self, moves):
+        """Go along the path. At each decision, say whether the probe makes it too."""
+        for op, _, to in moves:
+            if isinstance(op, Op):
+                self.step(op)
+            elif self.decides(op, to is not None):
+                yield self.mine.truth(op) == self.other.truth(op)
 
 
 def follow(mine, probe, mutant=None):
     """Evaluate the path of `mine` at `probe`, the way expressions do. Without a
     planted error this is `cell` for the run of that probe."""
-    pair, k = Pair(mine.start, probe, mutant), 0
-    for op, _, to in mine.run.moves:
-        if isinstance(op, Op):
-            pair.step(op)
-        elif pair.decides(op, to is not None):
-            if not pair.agrees(op):
-                return str(k)
-            k += 1
+    pair = Pair(mine.start, probe, mutant)
+    k = next((k for k, same in enumerate(pair.agreements(mine.run.moves)) if not same), None)
+    if k is not None:
+        return str(k)
     return shown(tuple(bytes(pair.other.bytes[s, o + i] for i in range(len(d)))
                        for s, o, d in mine.start.windows))
 
