@@ -327,6 +327,10 @@ pub fn instruction_local_branch_targets(block: &crate::pcode::PcodeBasicBlock) -
 /// Resolve a branch back to an earlier op of the same instruction, the loop
 /// edge SLEIGH emits for instructions that iterate internally (x86 `BSR`,
 /// `BSF`, `TZCNT`, `LZCNT`).
+///
+/// A loop that is the whole block, its last op branching to its first, is no
+/// such edge: that op is the block's terminator and the block is its own
+/// successor.
 pub fn same_block_backward_branch_target_op_idx(
     block: &crate::pcode::PcodeBasicBlock,
     from_op_idx: usize,
@@ -342,6 +346,7 @@ pub fn same_block_backward_branch_target_op_idx(
         .get(..from_op_idx)?
         .iter()
         .rposition(|candidate| candidate.address == op.address && candidate.seq_num == target_seq)
+        .filter(|&target_idx| target_idx > 0 || from_op_idx + 1 < block.ops.len())
 }
 
 /// Whether a branch is an instruction-local skip rather than a basic-block
@@ -1092,6 +1097,38 @@ mod same_block_forward_tests {
             build_successor_index_map(&pcode, &address_to_index, &layout_fallthrough),
             vec![vec![0, 1], vec![]],
             "a backward branch to the block header is a real loop edge"
+        );
+    }
+
+    #[test]
+    fn a_block_that_is_one_instructions_loop_is_its_own_successor() {
+        let back = vec![Varnode::constant(-1, 4), Varnode::constant(1, 1)];
+        let block = |index, ops: Vec<PcodeOp>| PcodeBasicBlock {
+            index,
+            start_address: ops[0].address,
+            successors: vec![],
+            ops,
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![
+                block(0, vec![op(0, 0x5000, PcodeOpcode::Copy, vec![])]),
+                block(
+                    1,
+                    vec![
+                        op(1, 0x5000, PcodeOpcode::Store, vec![]),
+                        op(2, 0x5000, PcodeOpcode::CBranch, back),
+                    ],
+                ),
+                block(2, vec![op(3, 0x5006, PcodeOpcode::Return, vec![])]),
+            ],
+        };
+        assert_eq!(
+            build_successor_index_map(
+                &pcode,
+                &build_address_to_index_map(&pcode),
+                &build_layout_fallthrough_map(&pcode)
+            ),
+            vec![vec![1], vec![1, 2], vec![]]
         );
     }
 }

@@ -539,10 +539,52 @@ fn relative_forward_branch_in_block(
     Some(None)
 }
 
+/// Whether `op` is a relative branch to an op of `block` or past its end, either way.
+fn is_relative_branch_in_block(
+    block: &crate::pcode::PcodeBasicBlock,
+    op_idx: usize,
+    op: &crate::pcode::PcodeOp,
+) -> bool {
+    relative_forward_branch_in_block(block, op_idx, op).is_some()
+        || backward_branch_target(block, op_idx).is_some()
+}
+
+/// The op the relative branch at `op_idx` goes back to inside its instruction.
+fn backward_branch_target(block: &crate::pcode::PcodeBasicBlock, op_idx: usize) -> Option<usize> {
+    let op = &block.ops[op_idx];
+    if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+        return None;
+    }
+    same_block_backward_branch_target_op_idx(block, op_idx, op, op.inputs.first()?)
+}
+
+/// Whether the loop `head..=back` does only what the builder's instruction loops can
+/// express: it is closed by an unconditional branch and writes nothing but temporaries
+/// (the bit scans). Any other loop, a storage instruction that moves one byte at a time
+/// for one, needs its back edge in the CFG.
+fn is_scan_of_temporaries(block: &crate::pcode::PcodeBasicBlock, head: usize, back: usize) -> bool {
+    use fission_pcode_ir::space::is_unique_space_id;
+    block.ops[back].opcode == PcodeOpcode::Branch
+        && block.ops[head..back].iter().all(|op| {
+            let effect = matches!(
+                op.opcode,
+                PcodeOpcode::Store
+                    | PcodeOpcode::Call
+                    | PcodeOpcode::CallInd
+                    | PcodeOpcode::CallOther
+            );
+            !effect
+                && op
+                    .output
+                    .as_ref()
+                    .is_none_or(|output| is_unique_space_id(output.space_id))
+        })
+}
+
 /// Instructions in `block` whose intra-instruction control flow cannot be lowered as
 /// non-overlapping single-`CBranch` linear skips (for example AArch64 `fmax` / `FMADD`
 /// `FPProcessNaNs3` NaN-select ladders with unconditional forward `Branch`es or
-/// overlapping/crossing forward `CBranch`es).
+/// overlapping/crossing forward `CBranch`es), nor as a scan loop over temporaries.
 fn split_qualifying_addresses(block: &crate::pcode::PcodeBasicBlock) -> HashSet<u64> {
     #[derive(Clone, Copy)]
     struct RelForward {
@@ -551,17 +593,19 @@ fn split_qualifying_addresses(block: &crate::pcode::PcodeBasicBlock) -> HashSet<
         unconditional: bool,
     }
 
-    let mut backward_addrs: HashSet<u64> = HashSet::default();
+    let mut scan_addrs: HashSet<u64> = HashSet::default();
+    let mut loop_addrs: HashSet<u64> = HashSet::default();
     let mut by_addr: HashMap<u64, Vec<RelForward>> = HashMap::default();
     for (op_idx, op) in block.ops.iter().enumerate() {
         if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
             continue;
         }
-        let Some(target) = op.inputs.first() else {
-            continue;
-        };
-        if same_block_backward_branch_target_op_idx(block, op_idx, op, target).is_some() {
-            backward_addrs.insert(op.address);
+        if let Some(head) = backward_branch_target(block, op_idx) {
+            if is_scan_of_temporaries(block, head, op_idx) {
+                scan_addrs.insert(op.address);
+            } else {
+                loop_addrs.insert(op.address);
+            }
             continue;
         }
         if let Some(dst_opt) = relative_forward_branch_in_block(block, op_idx, op) {
@@ -576,7 +620,7 @@ fn split_qualifying_addresses(block: &crate::pcode::PcodeBasicBlock) -> HashSet<
     by_addr
         .into_iter()
         .filter(|(addr, edges)| {
-            if backward_addrs.contains(addr) {
+            if scan_addrs.contains(addr) || loop_addrs.contains(addr) {
                 return false;
             }
             if edges
@@ -597,15 +641,16 @@ fn split_qualifying_addresses(block: &crate::pcode::PcodeBasicBlock) -> HashSet<
             })
         })
         .map(|(addr, _)| addr)
+        .chain(loop_addrs.iter().copied())
         .collect()
 }
 
-/// Split basic blocks that embed multi-arm / crossing intra-instruction branches into
-/// explicit P-code basic blocks so CFG construction and SSA materialization treat each
-/// arm and join faithfully instead of falling through unconditional instruction-local
-/// `Branch`es.
+/// Split basic blocks that embed multi-arm / crossing intra-instruction branches, or a loop
+/// that writes registers or memory, into explicit P-code basic blocks so CFG construction
+/// and SSA materialization treat each arm and join faithfully instead of falling through
+/// unconditional instruction-local `Branch`es or running the loop once.
 ///
-/// Simple single-`CBranch` skips (`cmov`-style) and intra-instruction backward loops
+/// Simple single-`CBranch` skips (`cmov`-style) and scan loops over temporaries
 /// (`BSR`/`BSF`/`TZCNT`/`LZCNT`) are left untouched; functions without complex
 /// intra-instruction control flow return `None` with zero allocation.
 pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Option<PcodeFunction> {
@@ -655,7 +700,7 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
         })
         .collect();
     let op_at = |(block_idx, op_idx): (usize, usize)| &pcode.blocks[block_idx].ops[op_idx];
-    // Where the taken edge of a qualifying relative forward branch lands: the target
+    // Where the taken edge of a qualifying relative branch lands: the target
     // op's location, plus the target instruction's address when the branch leaves its
     // own instruction (an end-of-instruction label is a jump to the next instruction).
     // `None` when no op carries the target seq, or the target is the middle of another
@@ -674,13 +719,13 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
         instruction_entry.then_some((location, Some(target.address)))
     };
 
-    // An instruction is split only if every one of its relative forward branches has
+    // An instruction is split only if every one of its relative branches has
     // an exact target; otherwise it stays as lifted.
     for (block, qualifying) in pcode.blocks.iter().zip(qualifying_per_block.iter_mut()) {
         qualifying.retain(|&address| {
             block.ops.iter().enumerate().all(|(op_idx, op)| {
                 op.address != address
-                    || relative_forward_branch_in_block(block, op_idx, op).is_none()
+                    || !is_relative_branch_in_block(block, op_idx, op)
                     || exact_target(op).is_some()
             })
         });
@@ -696,8 +741,7 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
     for (block_idx, block) in pcode.blocks.iter().enumerate() {
         let qualifying = &qualifying_per_block[block_idx];
         for (op_idx, op) in block.ops.iter().enumerate() {
-            if !qualifying.contains(&op.address)
-                || relative_forward_branch_in_block(block, op_idx, op).is_none()
+            if !qualifying.contains(&op.address) || !is_relative_branch_in_block(block, op_idx, op)
             {
                 continue;
             }
@@ -1572,7 +1616,7 @@ mod lsda_extra_edges_tests {
                     op(
                         1,
                         PcodeOpcode::Copy,
-                        Some(reg.clone()),
+                        Some(cond.clone()),
                         vec![Varnode::constant(1, 4)],
                     ),
                     op(
@@ -1586,6 +1630,17 @@ mod lsda_extra_edges_tests {
             }],
         };
         assert!(split_complex_instruction_local_cfg(&backward_loop).is_none());
+
+        // The same loop writing a register needs its back edge in the CFG.
+        let mut register_loop = backward_loop;
+        register_loop.blocks[0].ops[1].output = Some(reg);
+        let split = split_complex_instruction_local_cfg(&register_loop).expect("a register loop");
+        let successors = build_successor_index_map(
+            &split,
+            &build_address_to_index_map(&split),
+            &build_layout_fallthrough_map(&split),
+        );
+        assert_eq!(successors, vec![vec![1, 2], vec![0], vec![]]);
     }
 }
 
