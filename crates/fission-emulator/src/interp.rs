@@ -1565,7 +1565,8 @@ impl Emulator {
             return Ok(());
         }
         let os = std::sync::Arc::clone(&self.os);
-        let result = if crate::os::env::is_syscall_userop(&userop_name) {
+        let syscall_entry = self.is_syscall_entry(&userop_name, input_vals);
+        let result = if syscall_entry {
             os.dispatch_hle(self, "syscall").unwrap_or_else(|e| {
                 tracing::warn!("syscall dispatch error: {:?}", e);
                 // The run goes on as if the call had returned, so the value
@@ -1586,6 +1587,12 @@ impl Emulator {
                     HleResult::Continue
                 })
         };
+        // SPARC's `t<cc>` lifts to `dest = sw_trap(n); call [dest]`, "falling
+        // through by default": the kernel returns to the next instruction, so
+        // that is what the trap's result names.
+        if syscall_entry && userop_name == "sw_trap" {
+            self.callother_result = self.current_instruction_fallthrough();
+        }
         // Under `UnansweredUseropPolicy::Fail` this stops here, before the
         // caller writes `callother_result` (a `0` nothing computed) to the
         // userop's output varnode.
@@ -1609,6 +1616,35 @@ impl Emulator {
             }
         }
         Ok(())
+    }
+
+    /// Whether this `CALLOTHER` is the guest entering the Linux kernel.
+    ///
+    /// Most architectures name a dedicated userop ([`is_syscall_userop`]).
+    /// Two lift their kernel entry through a general trap instruction and so
+    /// only count when the trap is the Linux syscall one: s390x `svc 0` (the
+    /// number is in `r1`; `svc N` with N != 0 passes it as the immediate, which
+    /// this does not model) and SPARC `ta 0x10` (32-bit) / `ta 0x6d` (64-bit).
+    /// Any other `svc`/`ta` stays an unanswered userop.
+    ///
+    /// [`is_syscall_userop`]: crate::os::env::is_syscall_userop
+    fn is_syscall_entry(&self, name: &str, input_vals: &[u64]) -> bool {
+        if crate::os::env::is_syscall_userop(name) {
+            return true;
+        }
+        let first = input_vals.first().copied();
+        match name {
+            "supervisor_call" => self.arch.name.starts_with("s390x") && first == Some(0),
+            "sw_trap" => {
+                let linux_trap = if self.arch.pointer_size == 8 {
+                    0x6d
+                } else {
+                    0x10
+                };
+                self.arch.name.starts_with("sparc") && first == Some(linux_trap)
+            }
+            _ => false,
+        }
     }
 
     /// The expression of input `k` of `op` before it ran, built from all of
@@ -1692,7 +1728,7 @@ impl Emulator {
             return false;
         };
         std::iter::once(abi.number)
-            .chain(abi.args.iter().copied())
+            .chain(abi.args.iter().copied().take(abi.register_arg_count()))
             .any(|register| {
                 self.register_location(register)
                     .map(|(space, offset, size)| {

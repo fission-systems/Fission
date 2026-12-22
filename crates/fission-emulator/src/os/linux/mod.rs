@@ -688,9 +688,7 @@ impl OsEnvironment for LinuxEnv {
                         }
                         _ if emu.current_tid == task_id => {
                             let ret = emu.read_register_u64(abi.result).ok();
-                            let outcome = match ret
-                                .and_then(|r| decode_linux_syscall_errno(r, emu.arch.pointer_size))
-                            {
+                            let outcome = match emu.read_syscall_errno() {
                                 Some(errno) => {
                                     crate::observe::CallOutcome::error(ret, Some(errno), None)
                                 }
@@ -708,9 +706,7 @@ impl OsEnvironment for LinuxEnv {
                     },
                     Ok(HleResult::Continue | HleResult::JumpTo(_)) => {
                         let ret = emu.read_register_u64(abi.result).ok();
-                        let outcome = match ret
-                            .and_then(|r| decode_linux_syscall_errno(r, emu.arch.pointer_size))
-                        {
+                        let outcome = match emu.read_syscall_errno() {
                             Some(38) => crate::observe::CallOutcome::unsupported(
                                 ret,
                                 Some(38),
@@ -946,7 +942,9 @@ fn check_syscall_taint(emu: &mut Emulator, number: u64) {
     let regs = abi.args;
     let args = emu.syscall_args();
 
-    for (index, reg) in regs.iter().enumerate() {
+    // Only the registers that carry arguments: a stack-passed argument has no
+    // register to ask about.
+    for (index, reg) in regs.iter().take(abi.register_arg_count()).enumerate() {
         if let Some(set) = emu.register_taint(reg) {
             let detail = format!("{name} arg{index}");
             emu.taint.hit(pc, "syscall arg", detail.clone(), set);
@@ -996,6 +994,11 @@ fn taint_syscall_output(emu: &mut Emulator, number: u64) {
         318 => (0, true),
         _ => return,
     };
+    // A call that failed read nothing in, whatever its result register holds:
+    // under a flag-and-positive-errno ABI an `EBADF` looks like a byte count.
+    if emu.read_syscall_errno().is_some() {
+        return;
+    }
     let Some(abi) = syscall_conv::SyscallAbi::try_for_arch(&emu.arch) else {
         return;
     };
