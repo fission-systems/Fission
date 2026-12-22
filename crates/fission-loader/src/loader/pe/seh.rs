@@ -244,7 +244,7 @@ mod tests {
         assert_eq!(binary.eh_lsda.len(), 2, "{:#x?}", binary.eh_lsda);
 
         let table = analyze_seh_lsda(&binary);
-        assert_eq!(table, binary.eh_lsda);
+        assert_eq!(&table, binary.eh_lsda.as_ref());
 
         let guarded = &table[&0x1400014c9];
         assert_eq!(guarded.lp_start, 0x1400014c9); // LPStart omitted

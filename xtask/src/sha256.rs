@@ -104,6 +104,13 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     }
 }
 
+/// The SHA-256 of `data` as 64 lowercase hex digits.
+pub fn hex_digest(data: &[u8]) -> String {
+    let mut hash = Sha256::new();
+    hash.update(data);
+    hash.finish()
+}
+
 /// The SHA-256 of a file, read in chunks.
 pub fn file_digest(path: &Path) -> std::io::Result<String> {
     let mut file = std::fs::File::open(path)?;
@@ -123,9 +130,7 @@ mod tests {
     use super::*;
 
     fn digest(data: &[u8]) -> String {
-        let mut hash = Sha256::new();
-        hash.update(data);
-        hash.finish()
+        hex_digest(data)
     }
 
     // FIPS 180-4 / NIST CAVP example messages.

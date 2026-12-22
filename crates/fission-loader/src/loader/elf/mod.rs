@@ -513,7 +513,7 @@ impl ElfLoader {
                     &section_addresses,
                     endian,
                     &external_slots,
-                ))
+                )?)
             } else {
                 None
             };
