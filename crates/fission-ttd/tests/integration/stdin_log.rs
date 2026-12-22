@@ -136,3 +136,36 @@ fn a_replay_from_every_position_reads_what_the_live_run_read() {
         }
     }
 }
+
+/// A replayed read returns what the original read returned, not what two
+/// short reads returned together.
+#[test]
+fn replay_keeps_the_boundaries_of_short_reads() {
+    let mut log = StdinLog::new(64);
+    log.record_data(at(0, 0), b"hello\n");
+    log.record_data(at(6, 0), b"world\n");
+    assert_eq!(log.replay(at(0, 0), 1024), StdinReplay::Data(b"hello\n"));
+    assert_eq!(log.replay(at(6, 0), 1024), StdinReplay::Data(b"world\n"));
+    // A small buffer lands mid-read; the rest of that read is what follows.
+    assert_eq!(log.replay(at(2, 0), 1024), StdinReplay::Data(b"llo\n"));
+    assert_eq!(log.replay(at(12, 0), 1024), StdinReplay::Live);
+}
+
+/// Bytes and outcomes are separate coordinates: fewer bytes with more
+/// outcomes than the log holds is past its end.
+#[test]
+fn covers_compares_bytes_and_outcomes_independently() {
+    let mut log = StdinLog::new(64);
+    log.record_data(at(0, 0), b"0123456789");
+    assert_eq!(log.end(), at(10, 0));
+    assert!(!log.covers(at(5, 3)));
+    assert!(log.covers(at(5, 0)));
+    assert!(log.covers(at(10, 0)));
+    assert!(!log.covers(at(11, 0)));
+
+    log.record_outcome(at(10, 0), StdinOutcome::WouldBlock);
+    assert!(log.covers(at(10, 1)));
+    // The outcome came after 10 bytes, so 5 bytes with 1 outcome never happened.
+    assert!(!log.covers(at(5, 1)));
+    assert!(!log.covers(at(10, 2)));
+}

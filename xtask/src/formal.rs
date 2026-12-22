@@ -10,7 +10,8 @@ fn fallback_command(args: &[String]) -> Json {
     let mut words = args.iter().map(String::as_str);
     while let Some(word) = words.next() {
         match word {
-            "--base" | "--base-report" | "--evidence" | "--output" | "--seed" | "--timeout" => {
+            "--base" | "--base-report" | "--evidence" | "--output" | "--seed" | "--suite"
+            | "--timeout" => {
                 words.next();
             }
             "--json" | "--replay" | "--" => continue,

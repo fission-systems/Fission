@@ -1,0 +1,194 @@
+name: Nextest archive experiment
+
+# Manual-only, cold-target A/B. Never a required Fast Gate or release check.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nextest-archive-experiment
+  cancel-in-progress: false
+
+env:
+  CRATES: fission-cli,fission-dir,fission-midend-normalize,fission-sleigh
+  PROFILE: debug
+  RETRIES: "1"
+  NEXTEST_PROFILE: ci
+  NEXTEST_TEST_THREADS: "4"
+  CARGO_BUILD_JOBS: "4"
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  RUST_BACKTRACE: "1"
+  FISSION_REQUIRE_TEST_INPUTS: "1"
+  LC_ALL: C
+
+jobs:
+  baseline:
+    name: Baseline shard ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          lfs: false
+          submodules: false
+      - uses: ./.github/actions/setup-archive-experiment
+      - name: Compile and run baseline shard
+        env:
+          PARTITION: ${{ matrix.part }}/2
+        run: |
+          set -euo pipefail
+          rc=0
+          bash scripts/ci/test_crates.sh nextest || rc=$?
+          if [ -f target/nextest/ci/junit.xml ]; then
+            cp target/nextest/ci/junit.xml archive-evidence/junit.xml
+          fi
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          test -s archive-evidence/junit.xml
+      - name: Upload shard evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-baseline-${{ matrix.part }}-${{ github.run_attempt }}
+          path: archive-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    name: Archive build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          lfs: false
+          submodules: false
+      - uses: ./.github/actions/setup-archive-experiment
+      - name: Build and package archive
+        run: |
+          set -euo pipefail
+          IFS=',' read -ra selected <<< "$CRATES"
+          packages=()
+          for crate in "${selected[@]}"; do packages+=(-p "$crate"); done
+          mkdir -p archive-output
+          cargo nextest archive "${packages[@]}" --locked --archive-file archive-output/tests.tar.zst
+          cp archive-evidence/identity.txt archive-output/identity.txt
+          (
+            cd archive-output
+            stat --format=%s tests.tar.zst > archive.bytes
+            sha256sum tests.tar.zst identity.txt archive.bytes > SHA256SUMS
+          )
+      - name: Upload nextest archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-archive-${{ github.run_attempt }}
+          path: archive-output/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload archive metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-build-meta-${{ github.run_attempt }}
+          path: |
+            archive-output/identity.txt
+            archive-output/archive.bytes
+          if-no-files-found: error
+          retention-days: 7
+
+  archived:
+    name: Archive shard ${{ matrix.part }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          lfs: false
+          submodules: false
+      - uses: ./.github/actions/setup-archive-experiment
+      - name: Download nextest archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: nextest-archive-${{ github.run_attempt }}
+          path: archive-input
+      - name: Verify archive and execution identity
+        run: |
+          set -euo pipefail
+          (cd archive-input && sha256sum --check SHA256SUMS)
+          cmp archive-input/identity.txt archive-evidence/identity.txt
+          test "$(stat --format=%s archive-input/tests.tar.zst)" = "$(cat archive-input/archive.bytes)"
+          test ! -e target
+      - name: Extract and run archived shard
+        env:
+          PARTITION: ${{ matrix.part }}/2
+        run: |
+          set -euo pipefail
+          # Extract to the original target location (compile-time CLI paths).
+          # No Cargo build or fallback is allowed in the archive consumer.
+          rc=0
+          cargo nextest run --archive-file archive-input/tests.tar.zst \
+            --extract-to "$GITHUB_WORKSPACE" --workspace-remap "$GITHUB_WORKSPACE" \
+            --partition "count:$PARTITION" --no-tests=fail --no-fail-fast \
+            --retries "$RETRIES" || rc=$?
+          if [ -f target/nextest/ci/junit.xml ]; then
+            cp target/nextest/ci/junit.xml archive-evidence/junit.xml
+          fi
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          test -s archive-evidence/junit.xml
+      - name: Upload shard evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-candidate-${{ matrix.part }}-${{ github.run_attempt }}
+          path: archive-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+  compare:
+    name: Compare coverage and elapsed cost
+    needs: [baseline, build, archived]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          lfs: false
+          submodules: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: archive-*-${{ github.run_attempt }}
+          path: experiment-results
+      - name: Fetch completed job and step timings
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" > experiment-results/jobs.json
+      - name: Report comparable results
+        run: |
+          python3 scripts/ci/archive_experiment.py experiment-results "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve timing metadata
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-archive-report-${{ github.run_attempt }}
+          path: experiment-results/
+          if-no-files-found: error
+          retention-days: 7
