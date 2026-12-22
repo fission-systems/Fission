@@ -43,6 +43,8 @@ after apply_powerpc_altivec_operations.py)
 """
 import re
 import sys
+from collections import namedtuple
+from itertools import product
 from pathlib import Path
 
 from powerpc_bodies import LETTER, Bodies, drop_unused_operations, joined, splat
@@ -91,9 +93,16 @@ macro doubleToUnsignedDoubleword(d, x)
 	d = low | high | (-zext(x f>= 0x43e0000000000000:8) & 0x8000000000000000:8);
 }}
 """]
-    for n, half, name in ((4, "0x3f000000:4", "Single"), (8, "0x3fe0000000000000:8", "Double")):
-        sign, quiet = SIGN[n], QUIET[n]
-        out.append(f"""
+    for n, name in ((4, "Single"), (8, "Double")):
+        out += [rounding_macros(n, name), estimate_macros(n, name)]
+        out += [extremum_macro(n, name, how) for how in EXTREMA]
+    return "\n".join(out) + "\n"
+
+
+def rounding_macros(n, name):
+    half = {4: "0x3f000000:4", 8: "0x3fe0000000000000:8"}[n]
+    sign = SIGN[n]
+    return f"""
 # To an integral value, a half away from zero
 macro roundAway{name}(d, x)
 {{
@@ -107,10 +116,13 @@ macro roundAway{name}(d, x)
 macro negateNumber{name}(d, x)
 {{
 	d = x ^ (zext(!nan(x)) << {n * 8 - 1});
-}}""")
-        shift, fraction, exponent = FRACTION[n]
-        bias = int(exponent[2:exponent.index(":")], 16) // 2
-        out.append(f"""
+}}"""
+
+
+def estimate_macros(n, name):
+    shift, fraction, exponent = FRACTION[n]
+    bias = int(exponent[2:exponent.index(":")], 16) // 2
+    return f"""
 # May a / b, or the square root of b, need more than the estimate and its refinement?
 # `special` and `general` are the flags fe and fg of the manual, and are only ever set.
 macro testDivide{name}(special, general, a, b)
@@ -127,9 +139,16 @@ macro testSquareRoot{name}(special, general, b)
 	local eb:{n} = (b >> {shift}) & {exponent};
 	special = special | (b s< 0) | (eb == {exponent}) | (eb <= {shift + 1});
 	general = general | ((b << 1) == ({INFINITY[n]} << 1)) | (eb == 0);
-}}""")
-        for which, compare, zeros in (("Maximum", "a f< b", "(a & b & same)"), ("Minimum", "b f< a", "((a | b) & same)")):
-            out.append(f"""
+}}"""
+
+
+EXTREMA = (("Maximum", "a f< b", "(a & b & same)"), ("Minimum", "b f< a", "((a | b) & same)"))
+
+
+def extremum_macro(n, name, how):
+    which, compare, zeros = how
+    quiet = QUIET[n]
+    return f"""
 # maxNum and minNum: a number over a quiet NaN, a signaling NaN over both, +0 above -0
 macro number{which}{name}(d, a, b)
 {{
@@ -139,8 +158,7 @@ macro number{which}{name}(d, a, b)
 	local same:{n} = -zext(a f== b);
 	local value:{n} = (b & second) | {zeros} | (a & ~(second | same));
 	d = (value & ~(signala | signalb)) | (signala & (a | {quiet})) | (signalb & (b | {quiet}));
-}}""")
-    return "\n".join(out) + "\n"
+}}"""
 
 
 def at(register, n, i):
@@ -148,185 +166,235 @@ def at(register, n, i):
     return f"{register}[{128 - 8 * n * (i + 1)},{8 * n}]"
 
 
-def elements(name, n, lanes, code, reads="AB", target="XT", source=None, out=None, also=""):
-    """`code`, which makes `r` from `a`, `b` and `t`, on the lanes given. Every read comes before
-    every write: the target may be a source. `source` and `out` give another size and places."""
-    size_in, places = source or (n, lanes)
-    size_out, targets = out or (n, lanes)
-    # ISA 2.07 leaves the other word of a word result's doubleword undefined, where a processor puts
-    # a copy. Compilers read it.
-    copied = size_out == 4 and len(targets) < 4
-    lines, writes = [], []
-    for i, (p, q) in enumerate(zip(places, targets, strict=True)):
-        def rename(text, i=i):
-            for x in "abtrxyz":
-                text = re_word(x, f"{x}_{i}", text)
-            return text
-        for r in reads:
-            lines.append(f"local {r.lower()}_{i}:{size_in} = {at('XT' if r == 'T' else 'X' + r, size_in, p)};")
-        lines += [rename(line.strip()) + ";" for line in code.split(";") if line.strip()]
-        if copied:
+def renamed(code, i):
+    """The statements of `code` with the names of element `i`."""
+    code = re.sub(r"\b([abtrxyz])\b", rf"\1_{i}", code)
+    return [line.strip() + ";" for line in code.split(";") if line.strip()]
+
+
+def stores(size, places):
+    """The statements that put `r_0`, `r_1`, ... in the elements `places` of XT."""
+    if copied(size, places):
+        name, size, places = "w", 8, [place // 2 for place in places]
+    else:
+        name = "r"
+    results = [f"{name}_{i}" for i in range(len(places))]
+    if size * len(places) == 16:
+        return [f"XT = {joined(results, size)};"]
+    return [f"{at('XT', size, place)} = {r};" for r, place in zip(results, places, strict=True)]
+
+
+def copied(size, places):
+    """Whether a word result leaves the other word of its doubleword: undefined in ISA 2.07, but a
+    processor puts a copy there and compilers read it."""
+    return size == 4 and len(places) < 4
+
+
+def elements(name, shape, code, **options):
+    """`code`, which makes `r` from `a`, `b` and `t`, on the elements of `shape`, a size and places.
+    Every read comes before every write: the target may be a source. `reads` lists the registers
+    read, and `source` is their shape where it is another."""
+    size, places = options.get("source", shape)
+    lines = []
+    for i, place in enumerate(places):
+        for r in options.get("reads", "AB"):
+            lines.append(f"local {r.lower()}_{i}:{size} = {at('X' + r, size, place)};")
+        lines += renamed(code, i)
+        if copied(*shape):
             lines.append(f"local w_{i}:8 = (zext(r_{i}) << 32) | zext(r_{i});")
-        writes.append(f"{at(target, 8, q // 2)} = w_{i};" if copied else f"{at(target, size_out, q)} = r_{i};")
-    if copied and len(targets) == 2:
-        writes = [f"{target} = {joined(('w_0', 'w_1'), 8)};"]
-    if size_out * len(targets) == 16:
-        writes = [f"{target} = {joined([f'r_{i}' for i in range(len(targets))], size_out)};"]
-    VSX.add(name, "\n".join(lines + writes) + "\n" + also)
+    VSX.add(name, "\n".join(lines + stores(*shape)) + "\n" + options.get("also", ""))
 
 
-def re_word(word, by, text):
-    return re.sub(rf"\b{word}\b", by, text)
-
-
-# What a float form works on: its suffix, element size and lanes, and how a scalar single rounds.
-FORMS = (("xs", "dp", 8, (0,)), ("xv", "dp", 8, (0, 1)), ("xv", "sp", 4, (0, 1, 2, 3)))
+# A form of a float instruction: what is before and after its operation, and the elements it works on.
+Form = namedtuple("Form", "prefix suffix shape")
+ONE, TWO, FOUR = (0,), (0, 1), (0, 1, 2, 3)
+SCALAR, DOUBLES, SINGLES = Form("xs", "dp", (8, ONE)), Form("xv", "dp", (8, TWO)), Form("xv", "sp", (4, FOUR))
+FORMS = (SCALAR, DOUBLES, SINGLES)
+NAME = {4: "Single", 8: "Double"}
 
 
 def arithmetic():
-    for op, sign in (("add", "f+"), ("sub", "f-"), ("mul", "f*"), ("div", "f/")):
-        for prefix, x, n, lanes in FORMS:
-            elements(f"{prefix}{op}{x}", n, lanes, f"local r:{n} = a {sign} b")
-        elements(f"xs{op}sp", 8, (0,), f"local x:4 = float2float(a {sign} b); local r:8 = float2float(x)")
-    for prefix, x, n, lanes in FORMS:
-        elements(f"{prefix}sqrt{x}", n, lanes, f"local r:{n} = sqrt(b)", "B")
-        elements(f"{prefix}abs{x}", n, lanes, f"local r:{n} = abs(b)", "B")
-        elements(f"{prefix}nabs{x}", n, lanes, f"local r:{n} = b | {SIGN[n]}", "B")
-        elements(f"{prefix}neg{x}", n, lanes, f"local r:{n} = f- b", "B")
-        elements(f"{prefix}cpsgn{x}", n, lanes, f"local r:{n} = (a & {SIGN[n]}) | (b & ~{SIGN[n]})")
-        name = "Double" if n == 8 else "Single"
-        elements(f"{prefix}max{x}", n, lanes, f"local r:{n} = 0; numberMaximum{name}(r, a, b)")
-        elements(f"{prefix}min{x}", n, lanes, f"local r:{n} = 0; numberMinimum{name}(r, a, b)")
-        # Type A adds the target, type M multiplies by it
-        for form, product, addend in (("a", "a, b", "t"), ("m", "a, t", "b")):
-            for op in ("add", "sub"):
-                fused = f"fused_multiply_{op}({product}, {addend})"
-                elements(f"{prefix}m{op}{form}{x}", n, lanes, f"local r:{n} = {fused}", "ABT")
-                if prefix == "xv":
-                    elements(f"xvnm{op}{form}{x}", n, lanes,
-                             f"local x:{n} = {fused}; local r:{n} = 0; negateNumber{name}(r, x)", "ABT")
-                else:
-                    elements(f"xsnm{op}{form}dp", 8, (0,), f"local x:8 = {fused}; local r:8 = f- x", "ABT")
-                if prefix == "xs":
-                    elements(f"xsm{op}{form}sp", 8, (0,), f"local x:4 = {fused}; local r:8 = float2float(x)", "ABT")
-                    elements(f"xsnm{op}{form}sp", 8, (0,), f"local x:4 = {fused}; local r:8 = f- float2float(x)", "ABT")
-    elements("xssqrtsp", 8, (0,), "local x:4 = float2float(sqrt(b)); local r:8 = float2float(x)", "B")
+    signs = (("add", "f+"), ("sub", "f-"), ("mul", "f*"), ("div", "f/"))
+    for (op, sign), (prefix, x, shape) in product(signs, FORMS):
+        elements(f"{prefix}{op}{x}", shape, f"local r:{shape[0]} = a {sign} b")
+    for op, sign in signs:
+        elements(f"xs{op}sp", SCALAR.shape, f"local x:4 = float2float(a {sign} b); local r:8 = float2float(x)")
+    elements("xssqrtsp", SCALAR.shape, "local x:4 = float2float(sqrt(b)); local r:8 = float2float(x)", reads="B")
+
+
+def signs():
+    for prefix, x, shape in FORMS:
+        n = shape[0]
+        for op, value in (("sqrt", "sqrt(b)"), ("abs", "abs(b)"), ("nabs", f"b | {SIGN[n]}"), ("neg", "f- b")):
+            elements(f"{prefix}{op}{x}", shape, f"local r:{n} = {value}", reads="B")
+        elements(f"{prefix}cpsgn{x}", shape, f"local r:{n} = (a & {SIGN[n]}) | (b & ~{SIGN[n]})")
+
+
+def extrema():
+    for (prefix, x, shape), op in product(FORMS, ("Maximum", "Minimum")):
+        n = shape[0]
+        elements(f"{prefix}{op[:3].lower()}{x}", shape, f"local r:{n} = 0; number{op}{NAME[n]}(r, a, b)")
     # C's `a >= b ? a : b` and `a < b ? a : b`, and Java's, where the first NaN wins
     for op, first, compare, zeros in (("max", "a f>= b", "a f> b", "a & b"), ("min", "a f< b", "a f< b", "a | b")):
-        elements(f"xs{op}cdp", 8, (0,), f"local x:8 = -zext({first}); local r:8 = (a & x) | (b & ~x)")
-        elements(f"xs{op}jdp", 8, (0,), f"""local x:8 = -zext(({compare}) | nan(a)); local y:8 = -zext(a f== b);
+        elements(f"xs{op}cdp", SCALAR.shape, f"local x:8 = -zext({first}); local r:8 = (a & x) | (b & ~x)")
+        elements(f"xs{op}jdp", SCALAR.shape, f"""local x:8 = -zext(({compare}) | nan(a)); local y:8 = -zext(a f== b);
             local r:8 = (a & x & ~y) | (b & ~x & ~y) | (({zeros}) & y)""")
+
+
+def fused():
+    # Type A adds the target, type M multiplies by it
+    types = (("a", "a, b", "t"), ("m", "a, t", "b"))
+    for (form, factors, addend), op in product(types, ("add", "sub")):
+        value = f"fused_multiply_{op}({factors}, {addend})"
+        for prefix, x, shape in FORMS:
+            elements(f"{prefix}m{op}{form}{x}", shape, f"local r:{shape[0]} = {value}", reads="ABT")
+        for _, x, (n, places) in (DOUBLES, SINGLES):
+            elements(f"xvnm{op}{form}{x}", (n, places),
+                     f"local x:{n} = {value}; local r:{n} = 0; negateNumber{NAME[n]}(r, x)", reads="ABT")
+        for name, n, result in (
+            (f"xsnm{op}{form}dp", 8, "f- x"),
+            (f"xsm{op}{form}sp", 4, "float2float(x)"),
+            (f"xsnm{op}{form}sp", 4, "f- float2float(x)"),
+        ):
+            elements(name, SCALAR.shape, f"local x:{n} = {value}; local r:8 = {result}", reads="ABT")
+
+
+FIRST = f"local a:8 = {at('XA', 8, 0)};\nlocal b:8 = {at('XB', 8, 0)};\n"
 
 
 def compares():
     unordered = "nan(a) | nan(b)"
     for name in ("xscmpudp", "xscmpodp"):
-        VSX.add(name, f"""
-            local a:8 = {at('XA', 8, 0)};
-            local b:8 = {at('XB', 8, 0)};
-            CRFD = ((a f< b) << 3) | ((a f> b) << 2) | ((a f== b) << 1) | ({unordered});""")
-    for op, test in (("eq", "a f== b"), ("ge", "a f>= b"), ("gt", "a f> b"), ("ne", "a f!= b")):
-        for prefix, x, n, lanes in FORMS[1:]:
-            code = f"local r:{n} = -zext({test})"
-            elements(f"{prefix}cmp{op}{x}", n, lanes, code)
-            elements(f"{prefix}cmp{op}{x}.", n, lanes, code, also="vectorCompareRecord(XT);")
-        # Both doublewords: the scalar compares give a mask
-        VSX.add(f"xscmp{op}dp", f"""
-            local a:8 = {at('XA', 8, 0)};
-            local b:8 = {at('XB', 8, 0)};
-            local mask:8 = -zext({test});
-            XT = zext(mask) << 64;""")
-    for prefix, x, n, lanes in FORMS:
-        name = "Double" if n == 8 else "Single"
-        for op, macro, reads in (("div", "testDivide", "AB"), ("sqrt", "testSquareRoot", "B")):
-            lines = ["local special:1 = 0;", "local general:1 = 0;"]
-            for i in lanes:
-                lines += [f"local {r.lower()}_{i}:{n} = {at('X' + r, n, i)};" for r in reads]
-                lines.append(f"{macro}{name}(special, general, {', '.join(f'{r.lower()}_{i}' for r in reads)});")
-            VSX.add(f"{prefix}t{op}{x}", "\n".join(lines) + "\nCRFD = 8 | (general << 2) | (special << 1);")
-    VSX.add("xscmpexpdp", f"""
-        local a:8 = {at('XA', 8, 0)};
-        local b:8 = {at('XB', 8, 0)};
+        VSX.add(name, f"{FIRST}CRFD = ((a f< b) << 3) | ((a f> b) << 2) | ((a f== b) << 1) | ({unordered});")
+    VSX.add("xscmpexpdp", f"""{FIRST}
         local ea:8 = (a >> 52) & 0x7ff;
         local eb:8 = (b >> 52) & 0x7ff;
         local neither:1 = {unordered};
-        cr_field = (((ea < eb) << 3) | ((ea > eb) << 2) | ((ea == eb) << 1)) * !neither | neither;""".replace("cr_field", "CRFD"),
-            head=("BF2", "CRFD"))
+        CRFD = (((ea < eb) << 3) | ((ea > eb) << 2) | ((ea == eb) << 1)) * !neither | neither;""", head=("BF2", "CRFD"))
 
 
-def conversions():
-    one, two, four = (0,), (0, 1), (0, 1, 2, 3)
-    # To integers. A word result is in word 1 of the register, or in words 0 and 2; see `elements`.
-    wide = {8: "", 4: "local z:8 = float2float(b); "}
-    integer = {("s", "ds"): (8, "SignedDoubleword"), ("u", "ds"): (8, "UnsignedDoubleword"),
-               ("s", "ws"): (4, "SignedWord"), ("u", "ws"): (4, "UnsignedWord")}
-    for (sign, suffix), (size, kind) in integer.items():
-        def convert(n):
-            return f"{wide[n]}local r:{size} = 0; doubleTo{kind}(r, {'b' if n == 8 else 'z'})"
-        elements(f"xscvdp{sign}x{suffix}", size, one, convert(8), "B", source=(8, one), out=(size, one if size == 8 else (1,)))
-        elements(f"xvcvdp{sign}x{suffix}", size, two, convert(8), "B", source=(8, two), out=(size, two if size == 8 else (0, 2)))
-        elements(f"xvcvsp{sign}x{suffix}", size, two, convert(4), "B",
-                 source=(4, (0, 2) if size == 8 else four), out=(size, two if size == 8 else four))
-    # From integers
+def compares_to_masks():
+    for op, test in (("eq", "a f== b"), ("ge", "a f>= b"), ("gt", "a f> b"), ("ne", "a f!= b")):
+        for _, x, shape in (DOUBLES, SINGLES):
+            code = f"local r:{shape[0]} = -zext({test})"
+            elements(f"xvcmp{op}{x}", shape, code)
+            elements(f"xvcmp{op}{x}.", shape, code, also="vectorCompareRecord(XT);")
+        # Both doublewords: the scalar compares give a mask
+        VSX.add(f"xscmp{op}dp", f"{FIRST}local mask:8 = -zext({test});\nXT = zext(mask) << 64;")
+
+
+def estimate_tests():
+    tests = (("div", "testDivide", "AB"), ("sqrt", "testSquareRoot", "B"))
+    for (prefix, x, (n, places)), (op, macro, reads) in product(FORMS, tests):
+        lines = ["local special:1 = 0;", "local general:1 = 0;"]
+        for i in places:
+            operands = ", ".join(f"{r.lower()}_{i}" for r in reads)
+            lines += [f"local {r.lower()}_{i}:{n} = {at('X' + r, n, i)};" for r in reads]
+            lines.append(f"{macro}{NAME[n]}(special, general, {operands});")
+        VSX.add(f"{prefix}t{op}{x}", "\n".join(lines) + "\nCRFD = 8 | (general << 2) | (special << 1);")
+
+
+def to_integers():
+    """A word result is in word 1 of the register, or in words 0 and 2; see `copied`."""
+    kinds = (("s", "ds", "SignedDoubleword"), ("u", "ds", "UnsignedDoubleword"),
+             ("s", "ws", "SignedWord"), ("u", "ws", "UnsignedWord"))
+    for sign, suffix, kind in kinds:
+        n = 8 if suffix == "ds" else 4
+        scalar, doubles, singles = ((8, ONE), (8, TWO), (8, TWO)) if n == 8 else ((4, (1,)), (4, (0, 2)), (4, FOUR))
+        code = f"local r:{n} = 0; doubleTo{kind}(r, b)"
+        wide = f"local z:8 = float2float(b); local r:{n} = 0; doubleTo{kind}(r, z)"
+        elements(f"xscvdp{sign}x{suffix}", scalar, code, reads="B", source=(8, ONE))
+        elements(f"xvcvdp{sign}x{suffix}", doubles, code, reads="B", source=(8, TWO))
+        elements(f"xvcvsp{sign}x{suffix}", singles, wide, reads="B", source=(4, (0, 2) if n == 8 else FOUR))
+
+
+def from_integers():
+    double, single = "local r:8 = int2float(x)", "local r:4 = int2float(x)"
     for sign, extend in (("s", "sext"), ("u", "zext")):
-        x = {n: f"local x:16 = {extend}(b); " for n in (4, 8)}
-        elements(f"xscv{sign}xddp", 8, one, x[8] + "local r:8 = int2float(x)", "B")
-        elements(f"xscv{sign}xdsp", 8, one, x[8] + "local y:4 = int2float(x); local r:8 = float2float(y)", "B")
-        elements(f"xvcv{sign}xddp", 8, two, x[8] + "local r:8 = int2float(x)", "B")
-        elements(f"xvcv{sign}xdsp", 4, two, x[8] + "local r:4 = int2float(x)", "B", source=(8, two), out=(4, (0, 2)))
-        elements(f"xvcv{sign}xwdp", 8, two, x[4] + "local r:8 = int2float(x)", "B", source=(4, (0, 2)), out=(8, two))
-        elements(f"xvcv{sign}xwsp", 4, four, x[4] + "local r:4 = int2float(x)", "B")
-    # Between floats
+        x = f"local x:16 = {extend}(b); "
+        elements(f"xscv{sign}xddp", (8, ONE), x + double, reads="B")
+        elements(f"xscv{sign}xdsp", (8, ONE), x + "local y:4 = int2float(x); local r:8 = float2float(y)", reads="B")
+        elements(f"xvcv{sign}xddp", (8, TWO), x + double, reads="B")
+        elements(f"xvcv{sign}xdsp", (4, (0, 2)), x + single, reads="B", source=(8, TWO))
+        elements(f"xvcv{sign}xwdp", (8, TWO), x + double, reads="B", source=(4, (0, 2)))
+        elements(f"xvcv{sign}xwsp", (4, FOUR), x + single, reads="B")
+
+
+def between_floats():
     narrow, widen = "local r:4 = float2float(b)", "local r:8 = float2float(b)"
-    for name in ("xscvdpsp", "xscvdpspn"):
-        elements(name, 4, one, narrow, "B", source=(8, one), out=(4, one))
-    for name in ("xscvspdp", "xscvspdpn"):
-        elements(name, 8, one, widen, "B", source=(4, one), out=(8, one))
-    elements("xvcvdpsp", 4, two, narrow, "B", source=(8, two), out=(4, (0, 2)))
-    elements("xvcvspdp", 8, two, widen, "B", source=(4, (0, 2)), out=(8, two))
-    elements("xsrsp", 8, one, "local x:4 = float2float(b); local r:8 = float2float(x)", "B")
+    for signaling in ("", "n"):
+        elements("xscvdpsp" + signaling, (4, ONE), narrow, reads="B", source=(8, ONE))
+        elements("xscvspdp" + signaling, (8, ONE), widen, reads="B", source=(4, ONE))
+    elements("xvcvdpsp", (4, (0, 2)), narrow, reads="B", source=(8, TWO))
+    elements("xvcvspdp", (8, TWO), widen, reads="B", source=(4, (0, 2)))
+    elements("xsrsp", (8, ONE), "local x:4 = float2float(b); local r:8 = float2float(x)", reads="B")
     # Half precision, in the low halves of the elements
-    elements("xscvhpdp", 8, one, widen, "B", source=(2, (3,)), out=(8, one))
-    elements("xscvdphp", 8, one, "local x:2 = float2float(b); local r:8 = zext(x)", "B")
-    elements("xvcvhpsp", 4, four, narrow, "B", source=(2, (1, 3, 5, 7)), out=(4, four))
-    elements("xvcvsphp", 4, four, "local x:2 = float2float(b); local r:4 = zext(x)", "B")
-    # To integral values, in the way the instruction or FPSCR.RN says
-    for prefix, x, n, lanes in FORMS:
-        stem = f"{prefix}r{x}i"
+    elements("xscvhpdp", (8, ONE), widen, reads="B", source=(2, (3,)))
+    elements("xscvdphp", (8, ONE), "local x:2 = float2float(b); local r:8 = zext(x)", reads="B")
+    elements("xvcvhpsp", (4, FOUR), narrow, reads="B", source=(2, (1, 3, 5, 7)))
+    elements("xvcvsphp", (4, FOUR), "local x:2 = float2float(b); local r:4 = zext(x)", reads="B")
+
+
+def to_integral():
+    """In the way the instruction or FPSCR.RN says."""
+    for prefix, x, shape in FORMS:
+        n = shape[0]
         for suffix, mode in (("z", "1:1"), ("p", "2:1"), ("m", "3:1"), ("c", "(fp_rn0 << 1) | fp_rn1")):
-            elements(stem + suffix, n, lanes, f"local r:{n} = round_to_integral(b, {mode})", "B")
-        elements(stem, n, lanes, f"local r:{n} = 0; roundAway{'Double' if n == 8 else 'Single'}(r, b)", "B")
+            elements(f"{prefix}r{x}i{suffix}", shape, f"local r:{n} = round_to_integral(b, {mode})", reads="B")
+        elements(f"{prefix}r{x}i", shape, f"local r:{n} = 0; roundAway{NAME[n]}(r, b)", reads="B")
+
+
+def exponent_and_fraction(n):
+    """The code for the two parts of `b`. The fraction has the implicit bit of a normal number."""
+    shift, fraction, exponent = FRACTION[n]
+    exp = f"(b >> {shift}) & {exponent}"
+    hidden = f"(zext((x != 0) & (x != {exponent})) << {shift})"
+    return f"local r:{n} = {exp}", f"local x:{n} = {exp}; local r:{n} = (b & {fraction}) | {hidden}"
+
+
+def data_classes(n, denormal):
+    """The class of `b` in `z`, from bit 0: -denormal, +denormal, -0, +0, -infinity, +infinity, NaN."""
+    return (f"local x:{n} = b & ~{SIGN[n]}; local y:1 = b s< 0; "
+            f"local z:1 = ((x > {INFINITY[n]}) << 6) | ((x == {INFINITY[n]}) << (5 - y)) | ((x == 0) << (3 - y)) "
+            f"| (((x != 0) & {denormal}) << (1 - y))")
+
+
+def assembled(n, a, b):
+    """The sign and fraction of `a` with the exponent `b`."""
+    shift, fraction, exponent = FRACTION[n]
+    return f"({a} & ({SIGN[n]} | {fraction})) | (({b} & {exponent}) << {shift})"
 
 
 def fields():
     """The parts of a float."""
-    for x, n, lanes in (("sp", 4, (0, 1, 2, 3)), ("dp", 8, (0, 1))):
-        shift, fraction, exponent = FRACTION[n]
-        exp = f"(b >> {shift}) & {exponent}"
-        # The implicit bit of a normal number
-        sig = f"local x:{n} = {exp}; local r:{n} = (b & {fraction}) | (zext((x != 0) & (x != {exponent})) << {shift})"
-        elements(f"xvxexp{x}", n, lanes, f"local r:{n} = {exp}", "B")
-        elements(f"xvxsig{x}", n, lanes, sig, "B")
-        elements(f"xviexp{x}", n, lanes, f"local r:{n} = (a & ({SIGN[n]} | {fraction})) | ((b & {exponent}) << {shift})")
-        if n == 8:
-            first = f"local b:8 = {at('XB', 8, 0)};"
-            VSX.add("xsxexpdp", f"{first} D = {exp};")
-            VSX.add("xsxsigdp", f"{first} {sig}; D = r;")
-            VSX.add("xsiexpdp", f"{at('XT', 8, 0)} = (A & ({SIGN[n]} | {fraction})) | ((B & {exponent}) << {shift});")
-        # Data classes, from bit 0: -denormal, +denormal, -0, +0, -infinity, +infinity, NaN
-        test = (f"local x:{n} = b & ~{SIGN[n]}; local y:1 = b s< 0; "
-                f"local z:1 = ((x > {INFINITY[n]}) << 6) | ((x == {INFINITY[n]}) << (5 - y)) | ((x == 0) << (3 - y)) "
-                f"| (((x != 0) & (x <= {fraction})) << (1 - y))")
-        elements(f"xvtstdc{x}", n, lanes, f"{test}; local r:{n} = -zext((z & DBUILD) != 0)", "B")
-        if n == 8:
-            VSX.add("xststdcdp", f"""local b:8 = {at('XB', 8, 0)}; {test};
-                CRFD = (y << 3) | (((z & DCMX) != 0) << 1);""", head=("BF2", "CRFD"))
-            # A denormal is one of single precision, and bit 3 says that it is not a single at all
-            single = test.replace(f"(x <= {fraction})", "(x < 0x3810000000000000:8)")
-            VSX.add("xststdcsp", f"""local b:8 = {at('XB', 8, 0)}; {single};
-                local narrow:4 = float2float(b);
-                local again:8 = float2float(narrow);
-                CRFD = (y << 3) | (((z & DCMX) != 0) << 1) | (!nan(b) & (b f!= again));""", head=("BF2", "CRFD"))
+    for _, x, shape in (DOUBLES, SINGLES):
+        n = shape[0]
+        exponent, significand = exponent_and_fraction(n)
+        elements(f"xvxexp{x}", shape, exponent, reads="B")
+        elements(f"xvxsig{x}", shape, significand, reads="B")
+        elements(f"xviexp{x}", shape, f"local r:{n} = {assembled(n, 'a', 'b')}")
+        test = data_classes(n, f"(x <= {FRACTION[n][1]})")
+        elements(f"xvtstdc{x}", shape, f"{test}; local r:{n} = -zext((z & DBUILD) != 0)", reads="B")
+
+
+def scalar_fields():
+    first = f"local b:8 = {at('XB', 8, 0)};"
+    exponent, significand = exponent_and_fraction(8)
+    VSX.add("xsxexpdp", f"{first} {exponent.replace('local r:8', 'D')};")
+    VSX.add("xsxsigdp", f"{first} {significand}; D = r;")
+    VSX.add("xsiexpdp", f"{at('XT', 8, 0)} = {assembled(8, 'A', 'B')};")
+    test = data_classes(8, f"(x <= {FRACTION[8][1]})")
+    VSX.add("xststdcdp", f"""{first} {test};
+        CRFD = (y << 3) | (((z & DCMX) != 0) << 1);""", head=("BF2", "CRFD"))
+    # A denormal is one of single precision, and bit 3 says that it is not a single at all
+    single = data_classes(8, "(x < 0x3810000000000000:8)")
+    VSX.add("xststdcsp", f"""{first} {single};
+        local narrow:4 = float2float(b);
+        local again:8 = float2float(narrow);
+        CRFD = (y << 3) | (((z & DCMX) != 0) << 1) | (!nan(b) & (b f!= again));""", head=("BF2", "CRFD"))
+
+
+def quad_signs():
     quad = "0x8000000000000000:8"
     VSX.add("xsabsqp", f"vrD = vrB; {at('vrD', 8, 0)} = {at('vrB', 8, 0)} & ~{quad};")
     VSX.add("xsnabsqp", f"vrD = vrB; {at('vrD', 8, 0)} = {at('vrB', 8, 0)} | {quad};")
@@ -350,7 +418,7 @@ def moves():
     for which, place in (("h", 0), ("l", 1)):
         VSX.add(f"xxmrg{which}w", f"local a:8 = {at('XA', 8, place)}; local b:8 = {at('XB', 8, place)}; XT = lane_interleave(b, a, 4:1);")
     VSX.add("xxspltw", "local value:16 = XB >> ((3 - UIM) * 32); XT = lane_splat(value:4, 4:1);")
-    VSX.add("xxextractuw", f"local value:16 = XB >> ((12 - UIMB) * 8); local word:4 = value:4; XT = zext(word) << 64;")
+    VSX.add("xxextractuw", "local value:16 = XB >> ((12 - UIMB) * 8); local word:4 = value:4; XT = zext(word) << 64;")
     VSX.add("xxinsertw", f"""
         local value:4 = {at('XB', 4, 1)};
         local ones:4 = ~0;
@@ -422,26 +490,30 @@ def storage():
     add("stxssp", f"local value:8 = {at('vrS', 8, 0)};\nlocal narrow:4 = float2float(value);\n*:4 ea = narrow;", displaced)
 
 
+def divide_extended(n, unsigned):
+    """The dividend is the operand with as many zeros below it."""
+    extend, divide = ("zext", "/") if unsigned else ("sext", "s/")
+    low = ":4" if n == 4 else ""
+    return f"""
+        local a:{n} = A{low};
+        local b:{n} = B{low};
+        local dividend:{2 * n} = {extend}(a) << {8 * n};
+        local divisor:{2 * n} = {extend}(b);
+        local quotient:{2 * n} = dividend {divide} divisor;"""
+
+
+def divisions():
+    for (x, n, target, value), u in product((("w", 4, "TH", "zext(quotient:4)"), ("d", 8, "RT", "quotient:8")), ("", "u")):
+        code, result = divide_extended(n, u), f"\n{target} = {value};"
+        overflow = f"""
+            xer_ov = (b == 0) | ({'zext' if u else 'sext'}(quotient:{n}) != quotient);
+            xer_so = xer_so | xer_ov;"""
+        for name, text in ((f"div{x}e{u}", code + result), (f"div{x}e{u}o", code + overflow + result)):
+            ISA.add(name, text)
+            ISA.add(name + ".", f"{text}\ncr0flags({target});")
+
+
 def fixed_point():
-    # Divide extended: the dividend is the operand with as many zeros below it.
-    for x, n in (("w", 4), ("d", 8)):
-        for u, extend, divide in (("", "sext", "s/"), ("u", "zext", "/")):
-            target = "TH" if x == "w" else "RT"
-            value = "zext(quotient:4)" if x == "w" else "quotient:8"
-            code = f"""
-                local a:{n} = A{':4' if x == 'w' else ''};
-                local b:{n} = B{':4' if x == 'w' else ''};
-                local dividend:{2 * n} = {extend}(a) << {8 * n};
-                local divisor:{2 * n} = {extend}(b);
-                """
-            overflow = f"""
-                xer_ov = (b == 0) | ({extend}(quotient:{n}) != quotient);
-                xer_so = xer_so | xer_ov;"""
-            divided = f"local quotient:{2 * n} = dividend {divide} divisor;"
-            for o in ("", "o"):
-                for dot in ("", "."):
-                    ISA.add(f"div{x}e{u}{o}{dot}", code + divided + (overflow if o else "") + f"\n{target} = {value};"
-                            + (f"\ncr0flags({target});" if dot else ""))
     ISA.add("prtyd", "A = popcount(S & 0x0101010101010101) & 1;")
     ISA.add("prtyw", "local bits:8 = S & 0x0101010101010101; A = lane_popcount(bits, 4:1) & 0x100000001;")
     ISA.add("popcntb", "A = lane_popcount(S, 1:1);")
@@ -460,76 +532,105 @@ def fixed_point():
         local sum:16 = zext(A) + zext(B);
         local carries:16 = (sum ^ zext(A) ^ zext(B)) >> 4;
         TH = (~carries:8 & 0x1111111111111111) * 6;""")
-    for x, value, width in (("w", "S:4", 32), ("d", "S", 64)):
-        for dot in ("", "."):
-            ISA.add(f"cnttz{x}{dot}", f"local value:{width // 8} = {value}; A = popcount(~value & (value - 1));"
-                    + ("\ncr0flags(A);" if dot else ""))
+    for x, n, value in (("w", 4, "S:4"), ("d", 8, "S")):
+        code = f"local value:{n} = {value}; A = popcount(~value & (value - 1));"
+        ISA.add(f"cnttz{x}", code)
+        ISA.add(f"cnttz{x}.", code + "\ncr0flags(A);")
     ISA.add("setb", "D = zext((BFA2 & 4) != 0) | -zext((BFA2 & 8) != 0);", head=("BFA", "BFA2"))
     ISA.add("addpcis", "D = inst_next + sext(OFF16SH);")
 
 
-def loads():
-    base = (r"\bA\b", "RA_OR_ZERO")
-    ea = "ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;\n"
-    swapped = lambda value: "\n".join(["local bytes:8 = " + value + ";"] + [
+BASE = (r"\bA\b", "RA_OR_ZERO")
+INDEXED = "ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;\n"
+
+
+def swapped(value):
+    """The bytes of a doubleword, the other way round, in `bytes`."""
+    return "\n".join([f"local bytes:8 = {value};"] + [
         f"bytes = lane_shl(bytes, {8 * m}:1, {2 * m}:1) | lane_shr_u(bytes, {8 * m}:1, {2 * m}:1);" for m in (1, 2, 4)])
-    ISA.add("ldbrx", f"{ea}{swapped('*:8 ea')}\nD = bytes;", head=base)
-    ISA.add("stdbrx", f"{ea}{swapped('S')}\n*:8 ea = bytes;")
+
+
+def loads():
+    ISA.add("ldbrx", f"{INDEXED}{swapped('*:8 ea')}\nD = bytes;", head=BASE)
+    ISA.add("stdbrx", f"{INDEXED}{swapped('S')}\n*:8 ea = bytes;")
+    for x, n, target in (("bz", 1, "RT"), ("hz", 2, "RT"), ("wz", 4, "TH")):
+        ISA.add(f"l{x}cix", f"{INDEXED}{target} = zext(*:{n} ea);", head=BASE)
+        ISA.add(f"st{x[0]}cix", f"{INDEXED}*:{n} ea = S:{n};", head=BASE)
+    ISA.add("ldcix", f"{INDEXED}RT = *:8 ea;", head=BASE)
+    ISA.add("stdcix", f"{INDEXED}*:8 ea = S;", head=BASE)
+
+
+def reservations():
     for x, n in (("b", 1), ("h", 2)):
-        ISA.add(f"l{x}arx", f"{ea}RESERVE = 1;\nRESERVE_LENGTH = {n};\nRESERVE_ADDRESS = ea;\nRT = zext(*:{n} ea);", head=base)
-        ISA.add(f"st{x}cx.", f"""{ea}
+        ISA.add(f"l{x}arx", f"{INDEXED}RESERVE = 1;\nRESERVE_LENGTH = {n};\nRESERVE_ADDRESS = ea;\nRT = zext(*:{n} ea);", head=BASE)
+        ISA.add(f"st{x}cx.", f"""{INDEXED}
             local performed:1 = RESERVE;
             RESERVE = 0;
             cr0 = (performed << 1) | (xer_so & 1);
             if (performed == 0) goto inst_next;
             *:{n} ea = S:{n};""")
-    ISA.add("lqarx", f"""{ea}
+    ISA.add("lqarx", f"""{INDEXED}
         RESERVE = 1;
         RESERVE_LENGTH = 16;
         RESERVE_ADDRESS = ea;
         local value:16 = *:16 ea;
         D = value(8);
         regp = value:8;""")
-    ISA.add("stqcx.", f"""{ea}
+    ISA.add("stqcx.", f"""{INDEXED}
         local performed:1 = RESERVE;
         RESERVE = 0;
         cr0 = (performed << 1) | (xer_so & 1);
         if (performed == 0) goto inst_next;
         *:16 ea = (zext(S) << 64) | zext(regp);""")
-    for x, n in (("bz", 1), ("hz", 2), ("wz", 4), ("d", 8)):
-        target = "TH" if x == "wz" else "RT"
-        ISA.add(f"l{x}cix", f"{ea}{target} = {'*:8 ea' if n == 8 else f'zext(*:{n} ea)'};", head=base)
-        ISA.add(f"st{x[0]}cix", f"{ea}*:{n} ea = S{'' if n == 8 else f':{n}'};", head=base)
 
 
 def floats():
-    for name, mode in (("friz", 1), ("frip", 2), ("frim", 3), ("frin", None)):
-        for dot in ("", "."):
-            value = f"round_to_integral(fB, {mode}:1)" if mode else "rounded"
-            ISA.add(name + dot, ("local rounded:8 = 0;\nroundAwayDouble(rounded, fB);\n" if mode is None else "")
-                    + f"fT = {value};\nsetFPRF(fT);\nsetSummaryFPSCR();" + ("\ncr1flags();" if dot else ""))
+    rounded = [(name, "", f"round_to_integral(fB, {mode}:1)") for name, mode in (("friz", 1), ("frip", 2), ("frim", 3))]
+    away = "local rounded:8 = 0;\nroundAwayDouble(rounded, fB);\n"
+    for name, before, value in (*rounded, ("frin", away, "rounded")):
+        code = f"{before}fT = {value};\nsetFPRF(fT);\nsetSummaryFPSCR();"
+        ISA.add(name, code)
+        ISA.add(name + ".", code + "\ncr1flags();")
     ISA.add("fmrgew", "local a:4 = fA(4); local b:4 = fB(4); fT = (zext(a) << 32) | zext(b);")
     ISA.add("fmrgow", "local a:4 = fA:4; local b:4 = fB:4; fT = (zext(a) << 32) | zext(b);")
-    for x, n, kind in (("d", 8, "UnsignedDoubleword"), ("w", 4, "UnsignedWord")):
-        for z in ("", "z"):
-            source = "fB" if z else "round_to_integral(fB, (fp_rn0 << 1) | fp_rn1)"
-            CONVERT.add(f"fcti{x}u{z}", f"""
-                local value:8 = {source};
-                fp_vxsnan = fp_vxsnan | nan(fB);
-                local result:{n} = 0;
-                doubleTo{kind}(result, value);
-                fT = {'result' if n == 8 else 'zext(result)'};
-                build period;""")
+
+
+def float_conversions():
+    kinds = (("d", 8, "UnsignedDoubleword", "result"), ("w", 4, "UnsignedWord", "zext(result)"))
+    ways = (("", "round_to_integral(fB, (fp_rn0 << 1) | fp_rn1)"), ("z", "fB"))
+    for (x, n, kind, result), (z, source) in product(kinds, ways):
+        CONVERT.add(f"fcti{x}u{z}", f"""
+            local value:8 = {source};
+            fp_vxsnan = fp_vxsnan | nan(fB);
+            local result:{n} = 0;
+            doubleTo{kind}(result, value);
+            fT = {result};
+            build period;""")
+    double = "fT = int2float(value);"
+    single = "local narrow:4 = int2float(value);\nfT = float2float(narrow);"
+    for name, extend, convert in (("fcfidu", "zext", double), ("fcfids", "sext", single), ("fcfidus", "zext", single)):
+        CONVERT.add(name, f"local value:16 = {extend}(fB);\n{convert}\nsetFPRF(fT);\nbuild period;")
     for name, macro, reads in (("ftdiv", "testDivide", "fA, fB"), ("ftsqrt", "testSquareRoot", "fB")):
         CONVERT.add(name, f"""
             local special:1 = 0;
             local general:1 = 0;
             {macro}Double(special, general, {reads});
             CRFD = 8 | (general << 2) | (special << 1);""")
-    for name, extend, single in (("fcfidu", "zext", 0), ("fcfids", "sext", 1), ("fcfidus", "zext", 1)):
-        value = f"local value:16 = {extend}(fB);\n"
-        CONVERT.add(name, value + ("local narrow:4 = int2float(value);\nfT = float2float(narrow);" if single else "fT = int2float(value);")
-                    + "\nsetFPRF(fT);\nbuild period;")
+
+
+def edit(path, *replacements):
+    text = path.read_text()
+    for old, new in replacements:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    path.write_text(text)
+
+
+FAMILIES = (
+    arithmetic, signs, extrema, fused, compares, compares_to_masks, estimate_tests,
+    to_integers, from_integers, between_floats, to_integral, fields, scalar_fields, quad_signs,
+    moves, storage, divisions, fixed_point, loads, reservations, floats, float_conversions,
+)
 
 
 def main(directory):
@@ -539,29 +640,22 @@ def main(directory):
     if MARK[2:] in text:
         return
     lanes.write_text(text + macros())
-    for family in (arithmetic, compares, conversions, fields, moves, storage, fixed_point, loads, floats):
+    for family in FAMILIES:
         family()
     for name, bodies in (("vsx.sinc", VSX), ("ppc_isa.sinc", ISA), ("FPRC.sinc", CONVERT)):
         path = directory / name
         text, done = bodies.rewrite(path.read_text())
         assert done == bodies.names(), (name, sorted(bodies.names() - done))
         path.write_text(drop_unused_operations(text))
-    for name, old, new in (
-        ("ppc_common.sinc", "attach variables [ BFA BI_CR", "attach variables [ BFA BFA2 BI_CR"),
-        ("ppc_instructions.sinc", "\tshiftCarry(S,SH);\n\tA = S s>> SH;\n}\n\n@endif", "\tshiftCarry(S,SH);\n\tA = S s>> SH;\n\tcr0flags(A);\n}\n\n@endif"),
-    ):
-        path = directory / name
-        text = path.read_text()
-        assert text.count(old) == 1, old
-        path.write_text(text.replace(old, new))
+    edit(directory / "ppc_common.sinc", ("attach variables [ BFA BI_CR", "attach variables [ BFA BFA2 BI_CR"))
+    shift = "\tshiftCarry(S,SH);\n\tA = S s>> SH;\n"
+    edit(directory / "ppc_instructions.sinc", (shift + "}\n\n@endif", shift + "\tcr0flags(A);\n}\n\n@endif"))
+    includes = '@include "altivec.sinc"\n@include "g2.sinc"\n'
+    size = '@define REGISTER_SIZE "8"\n'
     for endian in ("be", "le"):
-        path = directory / f"ppc_64_{endian}.slaspec"
-        text = path.read_text()
-        old = '@include "altivec.sinc"\n@include "g2.sinc"\n'
-        assert text.count(old) == 1
-        text = text.replace(old, '@include "ppc_isa.sinc"\n@include "FPRC.sinc"\n' + old)
-        text = text.replace('@define REGISTER_SIZE "8"\n', '@define IS_ISA "1"\n@define REGISTER_SIZE "8"\n')
-        path.write_text(text)
+        edit(directory / f"ppc_64_{endian}.slaspec",
+             (includes, '@include "ppc_isa.sinc"\n@include "FPRC.sinc"\n' + includes),
+             (size, '@define IS_ISA "1"\n' + size))
 
 
 if __name__ == "__main__":

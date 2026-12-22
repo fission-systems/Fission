@@ -1,5 +1,6 @@
 """Constructor bodies by mnemonic, for the PowerPC `apply_*.py` scripts that rewrite a spec's stubs."""
 import re
+from dataclasses import dataclass
 
 BYTE, HALF, WORD, DOUBLE, QUAD = 1, 2, 4, 8, 16
 LETTER = {"b": BYTE, "h": HALF, "w": WORD, "d": DOUBLE, "q": QUAD}
@@ -31,26 +32,66 @@ def close(text, at):
     return at
 
 
+def innermost(statement):
+    """The first operation that is an operand of another and has none itself, as a span."""
+    calls = re.finditer(r"\b(?:lane_\w+|carryless_multiply)\(", statement)
+    spans = [(m.start(), close(statement, m.end())) for m in calls]
+
+    def holds(outer, inner):
+        return outer[0] < inner[0] and inner[1] <= outer[1]
+
+    for span in spans:
+        if any(holds(o, span) for o in spans) and not any(holds(span, o) for o in spans):
+            return span
+    return None
+
+
+def statements(line):
+    found = re.findall(r"[^;{}]+(?:;|$)", line) if ";" in line else [line]
+    return [statement.strip() for statement in found]
+
+
 def hoist(lines, size):
     """Give each operand that is itself an operation a temporary: SLEIGH cannot size it."""
     out, count = [], 0
-    for line in lines:
-        for statement in re.findall(r"[^;{}]+(?:;|$)", line) if ";" in line else [line]:
-            statement = statement.strip()
-            while True:
-                calls = [m for m in re.finditer(r"\b(?:lane_\w+|carryless_multiply)\(", statement)]
-                spans = [(m.start(), close(statement, m.end())) for m in calls]
-                inner = [s for s in spans if any(o[0] < s[0] and s[1] <= o[1] for o in spans)
-                         and not any(s[0] < o[0] and o[1] <= s[1] for o in spans)]
-                if not inner:
-                    break
-                start, end = inner[0]
-                name = f"t{count}"
-                count += 1
-                out.append(f"local {name}:{size} = {statement[start:end]};")
-                statement = statement[:start] + name + statement[end:]
-            out.append(statement)
+    for statement in (s for line in lines for s in statements(line)):
+        while span := innermost(statement):
+            start, end = span
+            out.append(f"local t{count}:{size} = {statement[start:end]};")
+            statement = f"{statement[:start]}t{count}{statement[end:]}"
+            count += 1
+        out.append(statement)
     return out
+
+
+@dataclass
+class Body:
+    """`also` is appended to the pattern and `head` is a (regex, text) for the display and the
+    pattern. `variants` gives several constructors: a list of (replacements, p-code)."""
+    code: str
+    also: str = ""
+    head: tuple = ()
+    hoisted: int = 16
+    variants: tuple = ()
+
+    def constructor(self, name, rest, code):
+        lines = [line.strip() for line in code.strip().splitlines()]
+        lines = hoist([line for line in lines if line], self.hoisted)
+        rest = re.sub(r"\s+$", "", rest) + (f"\n\t& {self.also}" if self.also else "")
+        lines = [line if line.startswith("@") else "\t" + line for line in lines]
+        return f":{name}{rest}\n{{\n" + "\n".join(lines) + "\n}"
+
+    def constructors(self, name, rest):
+        if self.head:
+            rest = re.sub(*self.head, rest)
+        out = []
+        for replacements, code in self.variants or [((), self.code)]:
+            one = rest
+            for old, new in replacements:
+                assert one.count(old) == 1, (name, old)
+                one = one.replace(old, new)
+            out.append(self.constructor(name, one, code))
+        return "\n\n".join(out)
 
 
 class Bodies:
@@ -59,11 +100,10 @@ class Bodies:
     def __init__(self):
         self.bodies = {}
 
-    def add(self, name, text, also="", head=None, hoisted=16, variants=None):
-        """`also` is appended to the pattern and `head` is a (regex, text) for the display and the
-        pattern. `variants` gives several constructors: a list of (replacements, p-code)."""
+    def add(self, name, code, **options):
+        """`options` are the other fields of `Body`."""
         assert name not in self.bodies, name
-        self.bodies[name] = (text, also, head, hoisted, variants)
+        self.bodies[name] = Body(code, **options)
 
     def names(self):
         return set(self.bodies)
@@ -72,31 +112,12 @@ class Bodies:
         """`text` with the bodies in, and the names that were found."""
         done = set()
 
-        def emit(name, rest, code, also, hoisted):
-            lines = [line.strip() for line in code.strip().splitlines()]
-            lines = hoist([line for line in lines if line], hoisted)
-            rest = re.sub(r"\s+$", "", rest) + (f"\n\t& {also}" if also else "")
-            lines = [line if line.startswith("@") else "\t" + line for line in lines]
-            return f":{name}{rest}\n{{\n" + "\n".join(lines) + "\n}"
-
         def constructor(m):
-            name, rest = m[1], m[2]
+            name = m[1]
             if name not in self.bodies:
                 return m[0]
             done.add(name)
-            code, also, head, hoisted, variants = self.bodies[name]
-            if head:
-                rest = re.sub(head[0], head[1], rest)
-            if not variants:
-                return emit(name, rest, code, also, hoisted)
-            out = []
-            for replacements, code in variants:
-                one = rest
-                for old, new in replacements:
-                    assert one.count(old) == 1, (name, old)
-                    one = one.replace(old, new)
-                out.append(emit(name, one, code, also, hoisted))
-            return "\n\n".join(out)
+            return self.bodies[name].constructors(name, m[2])
 
         text = re.sub(r"^:([a-z0-9]+\.?)((?:\^period)?[ \t][^{]*)\{[^}]*\}", constructor, text, flags=re.M)
         return text, done

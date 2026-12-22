@@ -28,9 +28,10 @@ Usage: apply_powerpc_altivec_operations.py PowerPC   (the language directory, in
 """
 import re
 import sys
+from itertools import product
 from pathlib import Path
 
-from powerpc_bodies import BYTE, HALF, LANE_OPERATIONS, LETTER, WORD, Bodies, drop_unused_operations, joined, splat
+from powerpc_bodies import LANE_OPERATIONS, LETTER, Bodies, drop_unused_operations, joined, splat
 
 MARK = "# Fission: AltiVec out of extended p-code operations (ADR 0036)."
 MACROS = """
@@ -80,10 +81,8 @@ macro vectorRotateMask(mask, control, lane, low)
 """
 
 BODIES = Bodies()
-
-
-def body(name, text, also="", head=None, **options):
-    BODIES.add(name, text, also, head, **options)
+body = BODIES.add
+EXTEND = (("u", "zext"), ("s", "sext"))
 
 
 def element(op, name, first=""):
@@ -98,37 +97,54 @@ def element(op, name, first=""):
 
 def record(name, code):
     """The form of `name` that also sets CR6, by `code`."""
-    text, also, head = BODIES.bodies[name][:3]
-    body(name + ".", text + "\n" + code, also, head)
+    plain = BODIES.bodies[name]
+    body(name + ".", plain.code + "\n" + code, also=plain.also, head=plain.head)
 
 
-def arithmetic():
-    for sign, letter in (("u", "zext"), ("s", "sext")):
-        for x, n in (("b", BYTE), ("h", HALF), ("w", WORD)):
-            for op in ("add", "sub"):
-                # An unsigned difference is negative in the wide lane: saturate it as signed.
-                saturate = "lane_sat_s" if sign == "s" else "lane_sat_su"
-                body(f"v{op}{sign}{x}s", f"""
-                    local a:32 = lane_{letter}(vrA, {n}:1);
-                    local b:32 = lane_{letter}(vrB, {n}:1);
-                    local wide:32 = lane_{op}(a, b, {2 * n}:1);
-                    vrD = {saturate}(wide, {2 * n}:1);""")
-            body(f"vavg{sign}{x}", f"""
-                local a:32 = lane_{letter}(vrA, {n}:1);
-                local b:32 = lane_{letter}(vrB, {n}:1);
-                local one:32 = {splat(1, 2 * n)};
-                local sum:32 = lane_add(a, b, {2 * n}:1);
-                sum = lane_add(sum, one, {2 * n}:1);
-                sum = lane_shr_{sign}(sum, 1:1, {2 * n}:1);
-                vrD = lane_trunc(sum, {2 * n}:1);""")
-        for x in "bhwd":
-            for op in ("min", "max"):
-                body(f"v{op}{sign}{x}", f"vrD = lane_{op}_{sign}(vrA, vrB, {LETTER[x]}:1);")
-    for x in "bhw":
-        for op in ("add", "sub"):
-            body(f"v{op}u{x}m", f"vrD = lane_{op}(vrA, vrB, {LETTER[x]}:1);", head=(r"(?:\s*&\s*(?:vr[A-D]_\d+_\d|vaddubm_part\d))+", ""))
+def saturating_sums():
+    for (sign, extend), x, op in product(EXTEND, "bhw", ("add", "sub")):
+        n = LETTER[x]
+        # An unsigned difference is negative in the wide lane: saturate it as signed.
+        saturate = "lane_sat_s" if sign == "s" else "lane_sat_su"
+        body(f"v{op}{sign}{x}s", f"""
+            local a:32 = lane_{extend}(vrA, {n}:1);
+            local b:32 = lane_{extend}(vrB, {n}:1);
+            local wide:32 = lane_{op}(a, b, {2 * n}:1);
+            vrD = {saturate}(wide, {2 * n}:1);""")
+
+
+def averages():
+    for (sign, extend), x in product(EXTEND, "bhw"):
+        n = LETTER[x]
+        body(f"vavg{sign}{x}", f"""
+            local a:32 = lane_{extend}(vrA, {n}:1);
+            local b:32 = lane_{extend}(vrB, {n}:1);
+            local one:32 = {splat(1, 2 * n)};
+            local sum:32 = lane_add(a, b, {2 * n}:1);
+            sum = lane_add(sum, one, {2 * n}:1);
+            sum = lane_shr_{sign}(sum, 1:1, {2 * n}:1);
+            vrD = lane_trunc(sum, {2 * n}:1);""")
+
+
+def lane_sums():
+    for sign, x, op in product("us", "bhwd", ("min", "max")):
+        body(f"v{op}{sign}{x}", f"vrD = lane_{op}_{sign}(vrA, vrB, {LETTER[x]}:1);")
+    listed = (r"(?:\s*&\s*(?:vr[A-D]_\d+_\d|vaddubm_part\d))+", "")
+    for op, x in product(("add", "sub"), "bhw"):
+        body(f"v{op}u{x}m", f"vrD = lane_{op}(vrA, vrB, {LETTER[x]}:1);", head=listed)
     for op in ("add", "sub"):
         body(f"v{op}udm", f"vrD = lane_{op}(vrA, vrB, 8:1);")
+    for x in "wd":
+        body(f"vneg{x}", f"local none:16 = 0; vrD = lane_sub(none, vrB, {LETTER[x]}:1);")
+    for x in "bhw":
+        n = LETTER[x]
+        body(f"vabsdu{x}", f"""
+            local high:16 = lane_max_u(vrA, vrB, {n}:1);
+            local low:16 = lane_min_u(vrA, vrB, {n}:1);
+            vrD = lane_sub(high, low, {n}:1);""")
+
+
+def carries():
     body("vaddcuw", """
         local over:16 = lane_lt_u(~vrB, vrA, 4:1);
         vrD = lane_shr_u(over, 31:1, 4:1);""")
@@ -147,14 +163,6 @@ def arithmetic():
             local sum:16 = vrA + b;
             local in:16 = vrC & 1;
             vrD = zext(carry(vrA, b) | carry(sum, in));""")
-    for x in "wd":
-        body(f"vneg{x}", f"local none:16 = 0; vrD = lane_sub(none, vrB, {LETTER[x]}:1);")
-    for x in "bhw":
-        n = LETTER[x]
-        body(f"vabsdu{x}", f"""
-            local high:16 = lane_max_u(vrA, vrB, {n}:1);
-            local low:16 = lane_min_u(vrA, vrB, {n}:1);
-            vrD = lane_sub(high, low, {n}:1);""")
     # A decimal digit more, and what it carries out of the top
     for name, digit in (("uq", ""), ("euq", " + (vrB & 0xf)")):
         body(f"vmul10{name}", f"vrD = vrA * 10{digit};")
@@ -166,16 +174,14 @@ def arithmetic():
 
 
 def multiplies():
-    for sign, letter in (("u", "zext"), ("s", "sext")):
-        for x in "bhw":
-            n = LETTER[x]
-            for which, lanes in (("e", "odd"), ("o", "even")):
-                body(f"vmul{which}{sign}{x}", f"""
-                    local a:8 = lane_{lanes}(vrA, {n}:1);
-                    local b:8 = lane_{lanes}(vrB, {n}:1);
-                    local widea:16 = lane_{letter}(a, {n}:1);
-                    local wideb:16 = lane_{letter}(b, {n}:1);
-                    vrD = lane_mul(widea, wideb, {2 * n}:1);""")
+    for (sign, extend), x, (which, lanes) in product(EXTEND, "bhw", (("e", "odd"), ("o", "even"))):
+        n = LETTER[x]
+        body(f"vmul{which}{sign}{x}", f"""
+            local a:8 = lane_{lanes}(vrA, {n}:1);
+            local b:8 = lane_{lanes}(vrB, {n}:1);
+            local widea:16 = lane_{extend}(a, {n}:1);
+            local wideb:16 = lane_{extend}(b, {n}:1);
+            vrD = lane_mul(widea, wideb, {2 * n}:1);""")
     body("vmuluwm", "vrD = lane_mul(vrA, vrB, 4:1);")
     body("vmladduhm", "local product:16 = lane_mul(vrA, vrB, 2:1); vrD = lane_add(product, vrC, 2:1);")
     for r, rounding in (("", ""), ("r", f"local half:32 = {splat('0x4000', 4)}; product = lane_add(product, half, 4:1);")):
@@ -189,11 +195,14 @@ def multiplies():
             product = lane_add(product, c, 4:1);
             vrD = lane_sat_s(product, 4:1);""")
 
-    def widened(a, b, n):
-        return f"""local a:32 = lane_{a}(vrA, {n}:1);
-            local b:32 = lane_{b}(vrB, {n}:1);
-            local product:32 = lane_mul(a, b, {2 * n}:1);"""
 
+def widened(a, b, n):
+    return f"""local a:32 = lane_{a}(vrA, {n}:1);
+        local b:32 = lane_{b}(vrB, {n}:1);
+        local product:32 = lane_mul(a, b, {2 * n}:1);"""
+
+
+def multiply_sums():
     for name, a, b in (("vmsummbm", "sext", "zext"), ("vmsumubm", "zext", "zext")):
         body(name, f"""{widened(a, b, 1)}
             local wide:64 = lane_{a}(product, 2:1);
@@ -210,8 +219,16 @@ def multiplies():
             local c:32 = lane_{ext}(vrC, 4:1);
             sum = lane_add(sum, c, 8:1);
             vrD = lane_sat_{s}(sum, 8:1);""")
+    # It multiplied the low words of the doublewords
+    body("vmsumudm", """
+        local a0:8 = vrA:8; local b0:8 = vrB:8; local a1:8 = vrA(8); local b1:8 = vrB(8);
+        local low:16 = zext(a0) * zext(b0);
+        local high:16 = zext(a1) * zext(b1);
+        vrD = low + high + vrC;""")
 
-    # Sums across a word, a doubleword and the register, saturated once
+
+def sums_across():
+    """Across a word, a doubleword and the register, saturated once."""
     across = "local c:32 = lane_{0}(vrB, 4:1);\nlocal wide:32 = lane_{0}(sum, 4:1);\nwide = lane_add(wide, c, 8:1);\nvrD = lane_sat_{1}(wide, 8:1);"
     for s, ext in (("s", "sext"), ("u", "zext")):
         body(f"vsum4{s}bs", f"""
@@ -240,13 +257,8 @@ def multiplies():
         local value:4 = lane_sat_s(sum, 8:1);
         vrD = zext(value);""")
 
-    # It multiplied the low words of the doublewords
-    body("vmsumudm", """
-        local a0:8 = vrA:8; local b0:8 = vrB:8; local a1:8 = vrA(8); local b1:8 = vrB(8);
-        local low:16 = zext(a0) * zext(b0);
-        local high:16 = zext(a1) * zext(b1);
-        vrD = low + high + vrC;""")
 
+def carryless_products():
     for x in "bhwd":
         n = LETTER[x]
         terms = []
@@ -267,11 +279,12 @@ def logic():
     body("vsel", "vrD = (vrA & ~vrC) | (vrB & vrC);")
 
 
-def compares():
-    def compare(name, value, record="vectorCompareRecord(vrD);"):
-        body(name, value)
-        body(name + ".", value + "\n" + record)
+def compare(name, value):
+    body(name, value)
+    record(name, "vectorCompareRecord(vrD);")
 
+
+def compares():
     for x in "bhwd":
         n = LETTER[x]
         compare(f"vcmpequ{x}", f"vrD = lane_eq(vrA, vrB, {n}:1);")
@@ -296,13 +309,6 @@ def permutes():
     body("vsldoi", "", variants=[
         ([], "vrD = (vrA << (SHB:1 * 8)) | (vrB >> (128 - SHB:1 * 8));"),
         ([(",SHB", ",0"), ("& SHB &", "& SHB=0 &")], "vrD = vrA;")])
-    pair = "local pair:32 = (zext(vrA) << 128) | zext(vrB);"
-    for x in "bhw":
-        n = LETTER[x]
-        for which, at in (("h", 8), ("l", 0)):
-            body(f"vmrg{which}{x}", f"local a:8 = vrA({at}); local b:8 = vrB({at}); vrD = lane_interleave(b, a, {n}:1);")
-    for which, lanes in (("e", "odd"), ("o", "even")):
-        body(f"vmrg{which}w", f"local a:8 = lane_{lanes}(vrA, 4:1); local b:8 = lane_{lanes}(vrB, 4:1); vrD = lane_interleave(b, a, 4:1);")
     # Byte 0 of the pair is its most significant: ~i is 31 - i
     # Bytes 0 to 15 of the pair are vrA's; a place outside a table gives zero
     for name, order in (("vperm", "~vrC"), ("vpermr", "vrC")):
@@ -314,6 +320,17 @@ def permutes():
         local low:16 = ~vrC & {splat('0xf', 1)};
         local high:16 = lane_shr_u(~vrC, 4:1, 1:1);
         vrD = lane_lookup(vrA, high, 1:1) ^ lane_lookup(vrB, low, 1:1);""")
+
+
+def merges():
+    for (which, at), x in product((("h", 8), ("l", 0)), "bhw"):
+        body(f"vmrg{which}{x}", f"local a:8 = vrA({at}); local b:8 = vrB({at}); vrD = lane_interleave(b, a, {LETTER[x]}:1);")
+    for which, lanes in (("e", "odd"), ("o", "even")):
+        body(f"vmrg{which}w", f"local a:8 = lane_{lanes}(vrA, 4:1); local b:8 = lane_{lanes}(vrB, 4:1); vrD = lane_interleave(b, a, 4:1);")
+
+
+def packs():
+    pair = "local pair:32 = (zext(vrA) << 128) | zext(vrB);"
     for name, op, n in (
         ("vpkshss", "sat_s", 2), ("vpkshus", "sat_su", 2), ("vpkswss", "sat_s", 4), ("vpkswus", "sat_su", 4),
         ("vpkuhum", "trunc", 2), ("vpkuhus", "sat_u", 2), ("vpkuwum", "trunc", 4), ("vpkuwus", "sat_u", 4),
@@ -327,6 +344,9 @@ def permutes():
         local blue:32 = lane_shr_u(pair, 3:1, 4:1) & {splat('0x1f', 4)};
         local pixel:32 = red | green | blue;
         vrD = lane_trunc(pixel, 4:1);""")
+
+
+def unpacks():
     for which, at in (("h", 8), ("l", 0)):
         half = f"local half:8 = vrB({at});"
         for x in "bhw":
@@ -337,22 +357,26 @@ def permutes():
     body("vsplth", "local value:16 = vrB >> ((7 - UIMH) * 16); vrD = lane_splat(value:2, 2:1);")
     body("vspltisb", "local value:1 = A_BITSS; vrD = lane_splat(value, 1:1);")
     body("vspltish", "local value:2 = sext(A_BITSS:1); vrD = lane_splat(value, 2:1);")
+
+
+def extracts():
     # ISA 3.0: the element goes to, and comes from, the low end of doubleword 0
     for x, n in (("ub", 1), ("uh", 2), ("uw", 4), ("d", 8)):
         body(f"vextract{x}", f"local value:16 = vrB >> ({16 - n} - UIMB) * 8; vrD = zext(value:{n}) << 64;")
-    for x, n in (("b", 1), ("h", 2), ("w", 4), ("d", 8)):
+    for x in "bhwd":
+        n = LETTER[x]
         body(f"vinsert{x}", f"""
             local value:{n} = vrB(8);
             local ones:{n} = ~0;
             local shift:1 = ({16 - n} - UIMB) * 8;
             vrD = (vrD & ~(zext(ones) << shift)) | (zext(value) << shift);""")
-        if n == 8:
-            continue
-        for side, shift in (("l", f"({16 - n} - zext(A[0,4]))"), ("r", "zext(A[0,4])")):
-            body(f"vextu{x}{side}x", f"""
-                local shift:2 = {shift} * 8;
-                local value:16 = vrB >> shift;
-                D = zext(value:{n});""")
+    for x, side in product("bhw", "lr"):
+        n = LETTER[x]
+        shift = f"({16 - n} - zext(A[0,4]))" if side == "l" else "zext(A[0,4])"
+        body(f"vextu{x}{side}x", f"""
+            local shift:2 = {shift} * 8;
+            local value:16 = vrB >> shift;
+            D = zext(value:{n});""")
     for x, y in (("b", "w"), ("h", "w"), ("b", "d"), ("h", "d"), ("w", "d")):
         n, shift = LETTER[y], (LETTER[y] - LETTER[x]) * 8
         body(f"vexts{x}2{y}", f"local high:16 = lane_shl(vrB, {shift}:1, {n}:1); vrD = lane_shr_s(high, {shift}:1, {n}:1);")
@@ -367,6 +391,9 @@ def shifts():
         body(f"vrl{x}", f"""{count}
             local back:16 = lane_sub({splat(n * 8, n)}, count, {n}:1);
             vrD = lane_shlv(vrA, count, {n}:1) | lane_shrv_u(vrA, back, {n}:1);""")
+
+
+def rotates_with_mask():
     for x in "wd":
         n = LETTER[x]
         rotated = f"""
@@ -377,6 +404,9 @@ def shifts():
             """
         body(f"vrl{x}nm", rotated + "vrD = value & mask;")
         body(f"vrl{x}mi", rotated + "vrD = (value & mask) | (vrD & ~mask);")
+
+
+def register_shifts():
     for d, op in (("l", "<<"), ("r", ">>")):
         body(f"vs{d}", f"local count:1 = vrB:1 & 7; vrD = vrA {op} count;")
         body(f"vs{d}o", f"local count:1 = vrB:1 & 0x78; vrD = vrA {op} count;")
@@ -409,34 +439,51 @@ def bits():
         swap = (value ^ lane_shr_u(value, {s}:1, 8:1)) & {splat(mask, 8)};
         value = value ^ swap ^ lane_shl(swap, {s}:1, 8:1);""" for s, mask in (
         (7, "0x00aa00aa00aa00aa"), (14, "0x0000cccc0000cccc"), (28, "0x00000000f0f0f0f0"))) + "\nvrD = value;")
-    # Bit `index` of A, from the top, for each byte of B: the byte, then the bit to its top
-    def gather(table, indices, size):
-        return f"""
-            local place:{size} = lane_sub({splat(size - 1, 1)}, lane_shr_u({indices}, 3:1, 1:1), 1:1);
-            local bytes:{size} = lane_lookup({table}, place, 1:1);
-            bytes = lane_shlv(bytes, {indices} & {splat(7, 1)}, 1:1);"""
+
+
+def gather(table, indices, size):
+    """Bit `index` of the table, from the top, for each byte of `indices`: the byte, then the bit
+    to its top."""
+    return f"""
+        local place:{size} = lane_sub({splat(size - 1, 1)}, lane_shr_u({indices}, 3:1, 1:1), 1:1);
+        local bytes:{size} = lane_lookup({table}, place, 1:1);
+        bytes = lane_shlv(bytes, {indices} & {splat(7, 1)}, 1:1);"""
+
+
+def bit_permutes():
     body("vbpermq", gather("vrA", "vrB", 16) + "\nlocal bits:2 = lane_sign_mask(bytes, 1:1);\nvrD = zext(bits) << 64;")
     half = lambda i: re.sub(r"\b(place|bytes)\b", rf"\g<1>{i}", gather(f"a{i}", f"b{i}", 8))
     body("vbpermd", "\n".join(f"local a{i}:8 = vrA({8 * i}); local b{i}:8 = vrB({8 * i});{half(i)}\nlocal bits{i}:1 = lane_sign_mask(bytes{i}, 1:1);" for i in (0, 1))
          + "\nvrD = (zext(bits1) << 64) | zext(bits0);", hoisted=8)
 
-    def rotr(n, count):
-        return f"(lane_shr_u(vrA, {count}:1, {n}:1) | lane_shl(vrA, {n * 8 - count}:1, {n}:1))"
+
+def rotr(n, count):
+    return f"(lane_shr_u(vrA, {count}:1, {n}:1) | lane_shl(vrA, {n * 8 - count}:1, {n}:1))"
+
+
+def sigma(n, counts, last):
+    x, y, z = counts
+    return f"{rotr(n, x)} ^ {rotr(n, y)} ^ {last(z)}"
+
+
+def hash_functions():
+    """The small sigmas of SHA-256 and SHA-512, which end with a shift, and the big ones."""
     for x, small0, small1, big0, big1, select in (
         ("w", (7, 18, 3), (17, 19, 10), (2, 13, 22), (6, 11, 25), "SIX"),
         ("d", (1, 8, 7), (19, 61, 6), (28, 34, 39), (14, 18, 41), "((SIX >> 1) & 1) | ((SIX >> 2) & 2)"),
     ):
         n = LETTER[x]
         variants = []
-        for st, (zero, one) in ((0, (small0, small1)), (1, (big0, big1))):
-            last = (lambda c: f"lane_shr_u(vrA, {c}:1, {n}:1)") if st == 0 else (lambda c: rotr(n, c))
-            value = lambda c: f"{rotr(n, c[0])} ^ {rotr(n, c[1])} ^ {last(c[2])}"
+        for st, zero, one, last in (
+            (0, small0, small1, lambda c, n=n: f"lane_shr_u(vrA, {c}:1, {n}:1)"),
+            (1, big0, big1, lambda c, n=n: rotr(n, c)),
+        ):
             place = [(",ST,", f",{st},"), ("& ST &", f"& ST={st} &")]
             variants.append((place, f"""
                 local which:1 = {select};
                 local mask:16 = lane_expand_mask(which, {n}:1);
-                local zero:16 = {value(zero)};
-                local one:16 = {value(one)};
+                local zero:16 = {sigma(n, zero, last)};
+                local one:16 = {sigma(n, one, last)};
                 vrD = (zero & ~mask) | (one & mask);"""))
         body(f"vshasigma{x}", "", variants=variants)
 
@@ -486,8 +533,15 @@ def storage():
             vrD = lane_add(bytes, starts, 1:1);""", head=(r"\bA\b", "RA_OR_ZERO"))
 
 
+FAMILIES = (
+    saturating_sums, averages, lane_sums, carries, multiplies, multiply_sums, sums_across, carryless_products,
+    logic, compares, permutes, merges, packs, unpacks, extracts, shifts, rotates_with_mask, register_shifts,
+    bits, bit_permutes, hash_functions, floats, storage,
+)
+
+
 def rewrite(text):
-    for family in (arithmetic, multiplies, logic, compares, permutes, shifts, bits, floats, storage):
+    for family in FAMILIES:
         family()
     text, done = BODIES.rewrite(text)
     assert done == BODIES.names(), sorted(BODIES.names() - done)
