@@ -539,15 +539,25 @@ const X86_FALLBACK_USEROPS: &[(u32, &str)] = &[
     (20, "XRELEASE"),
 ];
 
+/// A branch whose outcome depends on symbolic input.
+///
+/// One instruction can record several (`bsf` tests a bit per turn of a loop in
+/// its own p-code), in the order they ran.
 #[derive(Clone, Debug)]
 pub struct SymBranch {
+    /// Instructions started when the branch ran, its own included.
     pub step_index: u64,
+    /// The branching instruction.
     pub pc: u64,
     pub condition_val_taken: bool,
-    /// The SymNodeId of the boolean condition AST node, if the condition was tainted/symbolic.
+    /// The condition's node. Under [`crate::observe::ShadowMode::Symbolic`] a
+    /// one-bit expression, true when the branch is taken.
     pub condition_node: Option<fission_solver::ast::SymNodeId>,
-    /// Target if we inverted the condition (if false it would be rel_idx, if true it would be fallback rel_idx)
+    /// Where the way not taken goes when it stays inside the instruction: an
+    /// op index in the translation block. `alt_addr` is then `None`.
     pub alt_rel_idx: Option<usize>,
+    /// Where the way not taken goes when it leaves the instruction. For an
+    /// indirect branch, the concrete target.
     pub alt_addr: Option<u64>,
     /// Concrete candidate targets for a symbolic indirect branch/call/return.
     /// Empty for a conditional branch.
