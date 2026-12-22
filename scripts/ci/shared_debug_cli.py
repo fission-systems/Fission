@@ -43,7 +43,8 @@ def identity(root: Path) -> dict:
 
 def metadata(directory: Path, expected: dict) -> dict:
     binary = directory / BINARY
-    if binary.is_symlink() or not binary.is_file() or binary.stat().st_size == 0:
+    regular = binary.is_file() and not binary.is_symlink()
+    if not regular or binary.stat().st_size == 0:
         raise ValueError("missing, empty or non-regular shared CLI")
     return {**expected, "binary_sha256": digest(binary), "bytes": binary.stat().st_size}
 
