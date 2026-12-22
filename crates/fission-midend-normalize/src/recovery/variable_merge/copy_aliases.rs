@@ -99,17 +99,30 @@ pub(super) fn transitive_copy_aliases(
     });
 
     let mut parent: HashMap<String, String> = HashMap::default();
+    let mut members: HashMap<String, Vec<String>> = HashMap::default();
     for (a, b) in eligible_copies {
         let ra = root(&parent, a);
         let rb = root(&parent, b);
         if ra == rb {
             continue;
         }
+        // The merge puts every name of one group with every name of the other.
+        let group = |of: &String| members.get(of).cloned().unwrap_or(vec![of.clone()]);
+        let (left, mut right) = (group(&ra), group(&rb));
+        let apart = left.iter().any(|x| {
+            let blocked = |y: &String| copy_merge_blocked_pairs.contains(&sorted_var_pair(x, y));
+            right.iter().any(blocked)
+        });
+        if apart {
+            continue;
+        }
+        right.extend(left);
         let (keep, drop) = if name_priority(&ra) >= name_priority(&rb) {
             (ra, rb)
         } else {
             (rb, ra)
         };
+        members.insert(keep.clone(), right);
         parent.insert(drop, keep);
     }
 
