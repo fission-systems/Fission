@@ -2430,7 +2430,9 @@ A change to only <code>.rs</code> files under a crate's <code>tests/</code> or <
 crate and not its dependents, and skips the lanes that only run a built program
 (WebAssembly, replay, fixtures, verify gate, single binary, base-vs-head output);
 lanes that run the crate's own tests still run. Fixtures and examples are not
-included, because other crates read them. A change to a lane's own definition also runs that lane:
+included, because other crates read them. A change to the Lean proofs in <code>formal/</code>
+runs Script Checks and <code>xtask</code>'s tests, which load its Python; the proofs
+themselves are checked by <code>formal.yml</code>. A change to a lane's own definition also runs that lane:
 editing <code>reusable-premerge.yml</code>, its smoke script, <code>scripts/macos/</code> or the
 checked-in fixtures runs every pre-merge lane, and editing the FreshBench sweep
 (workflow, <code>scripts/ci/freshbench_sweep.py</code> or <code>freshbench_corpus.py</code>, which
