@@ -3,11 +3,24 @@
 Fission-side consumer boundary for the Fission Knowledge Base (FKB) Rust
 resolver crate (`fission-kb` from `fission-systems/fission-data`).
 
-Loads a verified FPK2 generation from `FISSION_FKB_GENERATION` (or an explicit
+Loads the knowledge base that `FISSION_FKB_GENERATION` names (or an explicit
 path), identifies function candidates from raw function bytes/fingerprints
 (including relocation-normalized matching for linked bytes), and resolves
 analysis-usable TypeDB layouts, prototypes, and struct/union aggregates while
 enforcing `TrustDecision::is_analysis_usable()`.
+
+`FISSION_FKB_GENERATION` is one of these; both give the same answers:
+
+- **An FPK3 image**, one file that is read on demand. Set
+  `FISSION_FKB_IMAGE_ROOT` to the root digest it must have (64 lowercase hex
+  digits); another image is refused. Without a root the whole image is validated
+  when it is opened. That proves that it is well formed, not where it came from,
+  so naming the file is what makes it trusted.
+- **A generation directory** with `generation.json`, which is loaded and verified
+  as a whole.
+
+A knowledge base that does not open is reported once as a warning, and the run
+continues without it.
 
 Target contexts fail closed: only Linux x86-64 ELF64 C binaries with explicit
 OS/ABI evidence (ELF Linux OSABI or GNU Linux ABI-tag note, and a known
