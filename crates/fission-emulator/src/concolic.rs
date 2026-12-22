@@ -87,6 +87,11 @@ pub struct GuestRuntimeState {
     /// not rewound would exhaust the budget early and the replay would leave
     /// bytes concrete that the straight run made symbolic.
     pub(crate) symbolic_stdin_bytes: usize,
+    /// The same count for `MAX_TAINT_MARKED_BYTES`.
+    pub(crate) taint_marked_bytes: u64,
+    /// The tainted branches the guest is inside of. They label what it writes
+    /// next, so without them a replay labels bytes the straight run does not.
+    pub(crate) control_taint: crate::taint::ControlTaint,
     os_state: Option<Arc<dyn Any + Send + Sync>>,
 }
 
@@ -162,6 +167,8 @@ impl GuestRuntimeState {
             host_stdin_consumed: emu.host_stdin_consumed,
             host_stdin_outcomes: emu.host_stdin_outcomes,
             symbolic_stdin_bytes: emu.symbolic_stdin_bytes,
+            taint_marked_bytes: emu.taint_marked_bytes,
+            control_taint: emu.taint.control.clone(),
             os_state,
         })
     }
@@ -181,6 +188,7 @@ impl GuestRuntimeState {
             + self.blocked_syscall_events.len() * 48
             + self.context_commit_overrides.len() * 48
             + self.call_stack.approx_bytes()
+            + self.control_taint.approx_bytes()
             + self.image_info.as_ref().map_or(0, |_| {
                 std::mem::size_of::<crate::os::linux::image_info::ImageInfo>() + 256
             })
@@ -236,6 +244,8 @@ impl GuestRuntimeState {
             host_stdin_consumed,
             host_stdin_outcomes,
             symbolic_stdin_bytes,
+            taint_marked_bytes,
+            control_taint,
             os_state,
         } = self;
         let mut files: Vec<_> = vfs.files.iter().collect();
@@ -257,7 +267,8 @@ impl GuestRuntimeState {
              budget_pc={pcode_budget_pc:x?} pcode_ops={pcode_ops} insn_checkpoint={insn_checkpoint:?} \
              blocked={blocked_syscall_events:?} decode={decode_context:?} \
              flowing={flowing_context:?} context_commits={context_commit_overrides:?} \
-             host_stdin={host_stdin_consumed}+{host_stdin_outcomes} symbolic_stdin={symbolic_stdin_bytes} os_state={}",
+             host_stdin={host_stdin_consumed}+{host_stdin_outcomes} symbolic_stdin={symbolic_stdin_bytes} \
+             taint_marked={taint_marked_bytes} control_taint={control_taint:?} os_state={}",
             vfs.next_fd,
             match os_state {
                 Some(state) => emu.os.describe_concolic_state(state.as_ref()),
@@ -308,14 +319,62 @@ impl GuestRuntimeState {
         emu.flowing_context = self.flowing_context;
         emu.context_commit_overrides = self.context_commit_overrides.clone();
         emu.symbolic_stdin_bytes = self.symbolic_stdin_bytes;
+        emu.taint_marked_bytes = self.taint_marked_bytes;
+        emu.taint.control = self.control_taint.clone();
         Ok(())
     }
 }
 
 impl GuestRuntimeState {
-    /// Full equality of every captured runtime field and the OS snapshot.
+    /// Full equality of every captured runtime field and the OS snapshot. It
+    /// destructures the struct without `..`, as [`Self::fingerprint`] does: a
+    /// field added there and not compared here does not compile.
     pub(crate) fn exact_eq(&self, other: &Self, emu: &Emulator) -> bool {
-        let os_equal = match (&self.os_state, &other.os_state) {
+        let Self {
+            step_index,
+            pc,
+            pc_override,
+            vfs,
+            stdin_buffer,
+            heap_cursor,
+            scratch,
+            errno_cell,
+            stdio_block,
+            call_stack,
+            image_info,
+            pe_image_info,
+            fs_base,
+            gs_base,
+            clear_child_tid,
+            current_tid,
+            signals,
+            win_last_error,
+            cortex_m,
+            tick_count,
+            tsc_reads,
+            exit_code,
+            exit_signal,
+            last_fault,
+            memory_fault,
+            memory_fault_guest,
+            callother_result,
+            halt_requested,
+            task_switch_requested,
+            pcode_budget_pc,
+            pcode_ops,
+            insn_checkpoint,
+            blocked_syscall_events,
+            decode_context,
+            flowing_context,
+            context_commit_overrides,
+            host_stdin_consumed,
+            host_stdin_outcomes,
+            symbolic_stdin_bytes,
+            taint_marked_bytes,
+            control_taint,
+            os_state,
+        } = self;
+        let os_equal = match (os_state, &other.os_state) {
             (None, None) => true,
             (Some(a), Some(b)) => {
                 Arc::ptr_eq(a, b) || emu.os.concolic_states_equal(a.as_ref(), b.as_ref())
@@ -323,43 +382,47 @@ impl GuestRuntimeState {
             _ => false,
         };
         os_equal
-            && self.step_index == other.step_index
-            && self.pc == other.pc
-            && self.pc_override == other.pc_override
-            && self.vfs.exact_eq(&other.vfs)
-            && self.stdin_buffer == other.stdin_buffer
-            && self.heap_cursor == other.heap_cursor
-            && self.scratch == other.scratch
-            && self.errno_cell == other.errno_cell
-            && self.stdio_block == other.stdio_block
-            && self.call_stack == other.call_stack
-            && self.image_info == other.image_info
-            && self.pe_image_info == other.pe_image_info
-            && self.fs_base == other.fs_base
-            && self.gs_base == other.gs_base
-            && self.clear_child_tid == other.clear_child_tid
-            && self.current_tid == other.current_tid
-            && self.signals == other.signals
-            && self.win_last_error == other.win_last_error
-            && self.cortex_m == other.cortex_m
-            && self.tick_count == other.tick_count
-            && self.tsc_reads == other.tsc_reads
-            && self.exit_code == other.exit_code
-            && self.exit_signal == other.exit_signal
-            && self.last_fault == other.last_fault
-            && self.memory_fault == other.memory_fault
-            && self.memory_fault_guest == other.memory_fault_guest
-            && self.callother_result == other.callother_result
-            && self.halt_requested == other.halt_requested
-            && self.task_switch_requested == other.task_switch_requested
-            && self.pcode_budget_pc == other.pcode_budget_pc
-            && self.pcode_ops == other.pcode_ops
-            && self.insn_checkpoint == other.insn_checkpoint
-            && self.blocked_syscall_events == other.blocked_syscall_events
-            && self.decode_context == other.decode_context
-            && self.host_stdin_consumed == other.host_stdin_consumed
-            && self.host_stdin_outcomes == other.host_stdin_outcomes
-            && self.symbolic_stdin_bytes == other.symbolic_stdin_bytes
+            && vfs.exact_eq(&other.vfs)
+            && *step_index == other.step_index
+            && *pc == other.pc
+            && *pc_override == other.pc_override
+            && *stdin_buffer == other.stdin_buffer
+            && *heap_cursor == other.heap_cursor
+            && *scratch == other.scratch
+            && *errno_cell == other.errno_cell
+            && *stdio_block == other.stdio_block
+            && *call_stack == other.call_stack
+            && *image_info == other.image_info
+            && *pe_image_info == other.pe_image_info
+            && *fs_base == other.fs_base
+            && *gs_base == other.gs_base
+            && *clear_child_tid == other.clear_child_tid
+            && *current_tid == other.current_tid
+            && *signals == other.signals
+            && *win_last_error == other.win_last_error
+            && *cortex_m == other.cortex_m
+            && *tick_count == other.tick_count
+            && *tsc_reads == other.tsc_reads
+            && *exit_code == other.exit_code
+            && *exit_signal == other.exit_signal
+            && *last_fault == other.last_fault
+            && *memory_fault == other.memory_fault
+            && *memory_fault_guest == other.memory_fault_guest
+            && *callother_result == other.callother_result
+            && *halt_requested == other.halt_requested
+            && *task_switch_requested == other.task_switch_requested
+            && *pcode_budget_pc == other.pcode_budget_pc
+            && *pcode_ops == other.pcode_ops
+            && *insn_checkpoint == other.insn_checkpoint
+            && *blocked_syscall_events == other.blocked_syscall_events
+            && *decode_context == other.decode_context
+            && *flowing_context == other.flowing_context
+            && *context_commit_overrides == other.context_commit_overrides
+            && *host_stdin_consumed == other.host_stdin_consumed
+            && *host_stdin_outcomes == other.host_stdin_outcomes
+            && *symbolic_stdin_bytes == other.symbolic_stdin_bytes
+            && *taint_marked_bytes == other.taint_marked_bytes
+            && *control_taint == other.control_taint
     }
 }
 
@@ -500,4 +563,36 @@ impl ConcolicPathState {
 enum Translations {
     Flush,
     KeepUnchanged,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fission_sleigh::runtime::PackedContextOverride;
+
+    fn checkpoint_after(change: impl FnOnce(&mut Emulator)) -> (ConcolicPathState, Emulator) {
+        let env = Box::new(crate::BareMetalEnv::new());
+        let mut emu =
+            Emulator::from_image(MachineState::new(), "x86:LE:64:default", "ELF", env).unwrap();
+        change(&mut emu);
+        (ConcolicPathState::capture(&emu).unwrap(), emu)
+    }
+
+    /// Two paths whose next instruction decodes differently are two states,
+    /// even where every byte of the machine agrees. Exploration merges the
+    /// ones this calls equal.
+    #[test]
+    fn states_that_decode_differently_are_not_equal() {
+        let (plain, emu) = checkpoint_after(|_| {});
+        let (same, _) = checkpoint_after(|_| {});
+        assert!(plain.exact_eq(&same, &emu));
+
+        let context = PackedContextOverride::new(0x11, 0xff);
+        let (flowing, _) = checkpoint_after(|emu| emu.flowing_context = Some(context));
+        assert!(!plain.exact_eq(&flowing, &emu));
+        let (committed, _) = checkpoint_after(|emu| {
+            emu.context_commit_overrides.insert(0x2000, context);
+        });
+        assert!(!plain.exact_eq(&committed, &emu));
+    }
 }
