@@ -588,14 +588,14 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
         .in_ci(CI_WORKFLOW, "Owner boundary scan (ADR 0008 / 0011 / 0012)");
         owner.requires = Some("rg");
         checks.push(owner);
-        let mut literals = Check::new(
-            "resource-path-literals",
-            "bash",
-            &["scripts/test/check_resource_path_literals.sh"],
-        )
-        .in_ci(CI_WORKFLOW, "Resource path literal guard (ADR 0022)");
-        literals.requires = Some("rg");
-        checks.push(literals);
+        checks.push(
+            Check::new(
+                "resource-path-literals",
+                "bash",
+                &["scripts/test/check_resource_path_literals.sh"],
+            )
+            .in_ci(CI_WORKFLOW, "Resource path literal guard (ADR 0022)"),
+        );
         checks.push(
             Check::new(
                 "phase-spec-anchors",

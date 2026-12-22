@@ -619,7 +619,6 @@ dependencies = [
  "fission-loader",
  "fission-mcp",
  "fission-project",
- "fission-quotient",
  "fission-script",
  "fission-signatures",
  "fission-sleigh",
@@ -877,6 +876,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fission-midend-ssa"
+version = "1.2.0"
+dependencies = [
+ "fission-cspec",
+ "fission-midend-core",
+ "fission-midend-prehir",
+ "fission-midend-structuring",
+ "fission-pcode-ir",
+ "rustc-hash",
+]
+
+[[package]]
 name = "fission-midend-structuring"
 version = "1.2.0"
 dependencies = [
@@ -896,6 +907,7 @@ dependencies = [
  "fission-midend-core",
  "fission-midend-normalize",
  "fission-midend-prehir",
+ "fission-midend-ssa",
  "fission-midend-structuring",
  "fission-pcode-ir",
  "fission-presentation",
@@ -931,24 +943,6 @@ version = "1.2.0"
 dependencies = [
  "fission-loader",
  "fission-util",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "fission-quotient"
-version = "1.2.0"
-dependencies = [
- "anyhow",
- "fission-decompiler",
- "fission-dir",
- "fission-emulator",
- "fission-loader",
- "fission-pcode-ir",
- "fission-signatures",
- "fission-sleigh",
- "fission-solver",
  "serde",
  "serde_json",
  "thiserror",
