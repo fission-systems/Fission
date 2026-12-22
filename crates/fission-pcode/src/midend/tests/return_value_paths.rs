@@ -373,14 +373,15 @@ fn a_shared_ret_one_arm_reaches_without_writing_the_register_returns_nothing() {
 }
 
 /// A user operation is a call to the builder, and the value of a call that is
-/// not the ABI's is not returned. One that only computes a float is an
+/// not the ABI's is not returned. One that only computes a value is an
 /// ordinary definition of the return register.
 #[test]
-fn a_float_user_operation_defines_the_returned_value() {
+fn a_pure_user_operation_defines_the_returned_value() {
     let abi = CallingConvention::AArch64;
     let d = |n: u64| reg(0x5000 + n * 0x20, 8);
     for (name, inputs, want) in [
         ("roundeven", vec![d(0)], "return roundeven("),
+        ("lane_add", vec![d(0), d(1), cst(2, 1)], "return lane_add("),
         ("fused_multiply_add", vec![d(0), d(1), d(2)], " * "),
     ] {
         let mut ops = vec![op(
@@ -404,7 +405,10 @@ fn a_float_user_operation_defines_the_returned_value() {
         let code = crate::midend::render_mechanical_preview(&func, "f", BASE, &options)
             .expect("preview render");
         assert!(code.contains(want), "{name}:\n{code}");
-        assert!(code.contains("double f("), "{name}:\n{code}");
+        assert!(
+            name == "lane_add" || code.contains("double f("),
+            "{name}:\n{code}"
+        );
         assert!(!code.contains("fused"), "{name}:\n{code}");
     }
 }

@@ -88,6 +88,7 @@ fn parse_options<'a>(words: impl Iterator<Item = &'a str>) -> Result<Options, St
             "word" => options.word = true,
             "divisor" => options.divisor = true,
             "in-range" => options.in_range = true,
+            "float-in-integer" => options.float_in_integer = true,
             other => return Err(format!("unknown option `{other}`")),
         }
     }
@@ -276,7 +277,7 @@ impl<'a> Machine<'a> {
 fn raw_binary(isa: &Isa, text: &[u8]) -> LoadedBinary {
     LoadedBinaryBuilder::new("raw.bin".into(), DataBuffer::Heap(text.to_vec()))
         .format("raw")
-        .is_64bit(true)
+        .is_64bit(isa.word_bytes == 8)
         .image_base(CODE_BASE)
         .entry_point(CODE_BASE)
         .add_section(SectionInfo {
@@ -504,6 +505,12 @@ fn mips64() {
 #[ignore = "needs llvm-mc and qemu-sparc64-static (FISSION_LLVM_MC, FISSION_QEMU_DIR)"]
 fn sparc64() {
     compare(&isa::SPARC64);
+}
+
+#[test]
+#[ignore = "needs llvm-mc and qemu-hexagon-static (FISSION_LLVM_MC, FISSION_QEMU_DIR)"]
+fn hexagon() {
+    compare(&isa::HEXAGON);
 }
 
 #[test]

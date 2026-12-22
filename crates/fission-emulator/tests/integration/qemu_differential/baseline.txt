@@ -21,6 +21,7 @@
 #   mips64       MD00087, The MIPS64 Instruction Set: revision 6.06, and
 #                revision 0.95 for the instructions Release 6 removed
 #   sparc64      The SPARC Architecture Manual, Version 9 (appendix A)
+#   hexagon      none: the V68 manual was not available, so QEMU is the only reference
 
 # riscv64
 riscv64 fmax.s f0 fission F "Computational Instructions": -0.0 is less than +0.0
@@ -116,3 +117,13 @@ sparc64 udiv r0 fission A.10, table 23: overflow gives 2^32-1
 sparc64 udivcc flags,r0 fission A.10, table 23: overflow gives 2^32-1 and sets icc.V; xcc.N is bit 63 of the zero-extended result
 sparc64 umulcc flags fission A.38: xcc.N and xcc.Z come from the 64-bit product; Fission takes xcc.N from bit 31
 sparc64 smulcc flags fission A.38: xcc.N and xcc.Z come from the 64-bit product; Fission takes xcc.N from bit 31
+
+# hexagon: no manual at hand, QEMU alone
+hexagon d_decbin_d_d refused unsupported CABAC decoding, a user operation of its own
+hexagon r_sffixup* refused unsupported the reciprocal and square root helpers are user operations
+hexagon r_p_sfrecipa_r_r refused unsupported as above
+hexagon r_p_sfinvsqrta_r refused unsupported as above
+hexagon r_acc_sfmpy_r_r_p_scale refused unsupported as above
+hexagon d_dfmpyfix_d_d refused unsupported the partial products of a double multiply are user operations
+hexagon d_acc_dfmpy* refused unsupported as above
+hexagon d_dfmpyll_d_d refused unsupported as above

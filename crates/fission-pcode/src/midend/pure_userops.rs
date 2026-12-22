@@ -1,7 +1,9 @@
-//! The float operations SLEIGH has no operator for, in a form the builder
-//! takes for computation.
+//! The user operations that only compute a value (Fission's extended p-code
+//! set, fused arithmetic, rounding), in a form the builder takes for
+//! computation.
 
 use super::*;
+use fission_pcode_ir::ExtendedOp;
 use fission_pcode_ir::block_cfg::instruction_local_branch_target_seq;
 use fission_pcode_ir::space::{RUST_SLEIGH_UNIQUE_SPACE_ID, UNIQUE_SPACE_ID, is_register_space_id};
 
@@ -29,7 +31,9 @@ impl Rewrite {
         let combine = match options.userops.get(&index)?.as_str() {
             "fused_multiply_add" => PcodeOpcode::FloatAdd,
             "fused_multiply_sub" => PcodeOpcode::FloatSub,
-            name if rounds_to_integral(name) && is_register_space_id(out.space_id) => {
+            name if (rounds_to_integral(name) || ExtendedOp::from_name(name).is_some())
+                && is_register_space_id(out.space_id) =>
+            {
                 return Some(Self::ThroughTemporary);
             }
             _ => return None,
@@ -81,15 +85,15 @@ impl Rewrite {
 }
 
 /// `pcode` with every `fused_multiply_add(a, b, c)` and
-/// `fused_multiply_sub(a, b, c)` spelled `a * b + c` and `a * b - c`, and a
-/// rounded value copied to its register from a temporary; `None` when it has
-/// neither.
+/// `fused_multiply_sub(a, b, c)` spelled `a * b + c` and `a * b - c`, and the
+/// value of any other pure operation copied to its register from a temporary;
+/// `None` when it has none.
 ///
 /// The builder ends argument and return-value recovery at a `CallOther` as at
 /// a real call, so a value one writes straight to a return register is lost.
 /// C spells the fused operation with the two operators: a compiler that emits
 /// a fused instruction for them contracts them the same way.
-pub(super) fn with_plain_float_userops(
+pub(super) fn with_plain_pure_userops(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
 ) -> Option<PcodeFunction> {
@@ -236,7 +240,7 @@ mod tests {
     #[test]
     fn a_fused_subtraction_is_a_product_and_a_difference() {
         let (func, options) = function("fused_multiply_sub", double(24));
-        let plain = with_plain_float_userops(&func, &options).expect("a fused operation");
+        let plain = with_plain_pure_userops(&func, &options).expect("a fused operation");
         let ops = &plain.blocks[0].ops;
         let product = ops[1].output.clone().expect("the product");
         assert_eq!(
@@ -264,7 +268,7 @@ mod tests {
         let mut single = double(24);
         single.size = 4;
         let (func, options) = function("fused_multiply_add", single.clone());
-        let plain = with_plain_float_userops(&func, &options).expect("a fused operation");
+        let plain = with_plain_pure_userops(&func, &options).expect("a fused operation");
         let ops = &plain.blocks[0].ops;
         assert_eq!(ops[2].opcode, PcodeOpcode::FloatAdd);
         assert_eq!(ops[3].opcode, PcodeOpcode::FloatFloat2Float);
@@ -274,9 +278,15 @@ mod tests {
     }
 
     #[test]
-    fn a_rounded_value_reaches_its_register_by_a_copy() {
-        let (func, options) = function("roundeven", double(24));
-        let plain = with_plain_float_userops(&func, &options).expect("a rounding");
+    fn a_pure_value_reaches_its_register_by_a_copy() {
+        for name in ["roundeven", "lane_add"] {
+            reaches_its_register_by_a_copy(name);
+        }
+    }
+
+    fn reaches_its_register_by_a_copy(name: &str) {
+        let (func, options) = function(name, double(24));
+        let plain = with_plain_pure_userops(&func, &options).expect("a pure operation");
         let ops = &plain.blocks[0].ops;
         assert_eq!(ops[1].opcode, PcodeOpcode::CallOther);
         assert_eq!(ops[2].opcode, PcodeOpcode::Copy);
@@ -287,6 +297,6 @@ mod tests {
     #[test]
     fn other_user_operations_are_left_alone() {
         let (func, options) = function("sqrt_estimate", double(24));
-        assert!(with_plain_float_userops(&func, &options).is_none());
+        assert!(with_plain_pure_userops(&func, &options).is_none());
     }
 }
