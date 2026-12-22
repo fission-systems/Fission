@@ -1,9 +1,10 @@
 //! Static DIE rule model.
 
+use rkyv::{Archive, Deserialize as RkyvDeserialize, Serialize as RkyvSerialize};
 use serde::{Deserialize, Serialize};
 
 /// A single statically matchable rule within a DIE signature.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, Archive, RkyvDeserialize, RkyvSerialize)]
 #[serde(tag = "type")]
 pub enum SignatureRule {
     #[serde(rename = "section_name")]
@@ -105,7 +106,7 @@ impl SignatureRule {
 }
 
 /// A complete DIE signature after static primitive extraction.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, Archive, RkyvDeserialize, RkyvSerialize)]
 pub struct Signature {
     pub name: String,
     #[serde(rename = "type")]
@@ -123,7 +124,19 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    Hash,
+    Archive,
+    RkyvDeserialize,
+    RkyvSerialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum CompareOp {
     Eq,
@@ -134,7 +147,18 @@ pub enum CompareOp {
     Le,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[derive(
+    Debug,
+    Clone,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    Hash,
+    Archive,
+    RkyvDeserialize,
+    RkyvSerialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SectionSelector {
     Index(usize),
@@ -142,7 +166,19 @@ pub enum SectionSelector {
     Name(String),
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    Hash,
+    Archive,
+    RkyvDeserialize,
+    RkyvSerialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SectionNumericField {
     FileSize,

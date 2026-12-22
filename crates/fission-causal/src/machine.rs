@@ -152,11 +152,8 @@ impl Program {
             .load_spec()
             .ok_or_else(|| anyhow!("{path}: no load spec"))?
             .clone();
-        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
-            .map_err(|e| anyhow!("sleigh for {path}: {e}"))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| anyhow!("{path}: no sleigh frontend"))?;
+        let sleigh = RuntimeSleighFrontend::new_for_load_spec(&load_spec)
+            .map_err(|e| anyhow!("sleigh for {path}: {e}"))?;
         let language = load_spec.pair.language_id.as_str().to_string();
         let mut program = Self {
             path: path.to_string(),

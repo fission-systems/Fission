@@ -62,7 +62,7 @@ pub const POST_MAIN_EXIT_STUB_32: u64 = 0x7FFF_FFF8;
 /// - Optional lazy PLT: GOT holds markers until first call binds the slot.
 /// - HLE dispatch: emulates libc functions and syscalls using SimProcedures.
 pub struct LinuxEnv {
-    pub simos: SimOS,
+    pub simos: std::sync::Arc<SimOS>,
     /// Deferred PLT/GOT binding table (when `FISSION_LAZY_BIND=1`).
     pub plt_lazy: std::sync::Mutex<Option<dynlink::PltLazyTable>>,
     /// Cooperative Linux guest tasks; guest execution still uses one host thread.
@@ -76,7 +76,23 @@ impl LinuxEnv {
         Self::with_process_identity(GuestProcessIdentity::default())
     }
 
+    fn shared_simos() -> std::sync::Arc<SimOS> {
+        static SIMOS: std::sync::OnceLock<std::sync::Arc<SimOS>> = std::sync::OnceLock::new();
+        std::sync::Arc::clone(SIMOS.get_or_init(|| std::sync::Arc::new(Self::build_simos())))
+    }
+
     pub fn with_process_identity(identity: GuestProcessIdentity) -> Self {
+        Self {
+            simos: Self::shared_simos(),
+            plt_lazy: std::sync::Mutex::new(None),
+            task_scheduler: std::sync::Mutex::new(task::LinuxTaskScheduler::with_process_identity(
+                identity,
+            )),
+            magic_range: std::sync::Mutex::new(MAGIC_RANGE_64),
+        }
+    }
+
+    fn build_simos() -> SimOS {
         let mut simos = SimOS::new();
 
         // Register Libc Procedures
@@ -193,14 +209,7 @@ impl LinuxEnv {
         simos.register_syscall(302, Box::new(syscall::SysPrlimit64));
         simos.register_syscall(318, Box::new(syscall::SysGetrandom));
 
-        Self {
-            simos,
-            plt_lazy: std::sync::Mutex::new(None),
-            task_scheduler: std::sync::Mutex::new(task::LinuxTaskScheduler::with_process_identity(
-                identity,
-            )),
-            magic_range: std::sync::Mutex::new(MAGIC_RANGE_64),
-        }
+        simos
     }
 
     pub fn process_identity(&self) -> GuestProcessIdentity {

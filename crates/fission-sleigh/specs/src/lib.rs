@@ -348,42 +348,47 @@ thread_local! {
 #[allow(clippy::type_complexity)]
 fn walk_tree(root: &Path) -> io::Result<Option<Vec<(String, PathBuf, std::fs::Metadata)>>> {
     fn walk(
-        root: &Path,
         dir: &Path,
+        rel_prefix: &mut String,
         out: &mut Vec<(String, PathBuf, std::fs::Metadata)>,
     ) -> io::Result<bool> {
+        let prefix_len = rel_prefix.len();
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
-            let path = entry.path();
-            let meta = entry.metadata()?; // not following symlinks
-            let rel = path
-                .strip_prefix(root)
-                .map_err(|_| invalid(format!("{} outside the tree", path.display())))?;
-            let Some(rel) = rel
-                .components()
-                .map(|c| c.as_os_str().to_str())
-                .collect::<Option<Vec<_>>>()
-                .map(|parts| parts.join("/"))
-            else {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
                 return Ok(false);
             };
+            // Avoid `strip_prefix` + `components().collect::<Vec<_>>().join("/")`
+            // per entry (saves ~3,700 heap allocations per CLI startup).
+            if prefix_len > 0 {
+                rel_prefix.push('/');
+            }
+            rel_prefix.push_str(name);
+            let meta = entry.metadata()?; // not following symlinks
             if meta.is_dir() {
-                if !walk(root, &path, out)? {
+                let ok = walk(&entry.path(), rel_prefix, out)?;
+                rel_prefix.truncate(prefix_len);
+                if !ok {
                     return Ok(false);
                 }
             } else if meta.file_type().is_file() {
-                let ours = rel == COMPLETE_MARKER || rel.starts_with(STAT_STAMP);
+                let ours =
+                    prefix_len == 0 && (name == COMPLETE_MARKER || name.starts_with(STAT_STAMP));
                 if !ours {
-                    out.push((rel, path, meta));
+                    out.push((rel_prefix.clone(), entry.path(), meta));
                 }
+                rel_prefix.truncate(prefix_len);
             } else {
+                rel_prefix.truncate(prefix_len);
                 return Ok(false);
             }
         }
         Ok(true)
     }
-    let mut files = Vec::new();
-    if !walk(root, root, &mut files)? {
+    let mut files = Vec::with_capacity(2048);
+    let mut rel_prefix = String::with_capacity(128);
+    if !walk(root, &mut rel_prefix, &mut files)? {
         return Ok(None);
     }
     files.sort_by(|a, b| a.0.cmp(&b.0));
@@ -392,7 +397,9 @@ fn walk_tree(root: &Path) -> io::Result<Option<Vec<(String, PathBuf, std::fs::Me
 
 fn tree_stamp(files: &[(String, PathBuf, std::fs::Metadata)]) -> String {
     use std::fmt::Write as _;
-    let mut stamp = format!("{ID}\n");
+    let mut stamp = String::with_capacity(ID.len() + 1 + files.len() * 80);
+    stamp.push_str(ID);
+    stamp.push('\n');
     for (rel, _, meta) in files {
         #[cfg(unix)]
         {
