@@ -414,7 +414,7 @@ define pcodeop ConvertDecletsToBinaryCodedDecimal;
 # binutils: booke_xcoff.d:  24: 7c 85 02 06     mfdcrx  r4,r5
 # name	 mfdcrx	 code	 7c000206	 mask	 ff0700fc00000000	 flags	 @476 @BOOKE @A2 	 operands	 3b	31	0	0	0	0	0	0	 																																																																																																																																																																																																																																														
 define pcodeop MoveFromDeviceControlRegisterIndexed;
-:mfdcrx D,A is OP=31 & D & A & XOP_1_9=259 & Rc=0 { # 
+:mfdcrx D,A is OP=31 & D & A & XOP_1_9=259 & Rc=0 & BITS_11_15=0 { # 
 	MoveFromDeviceControlRegisterIndexed(D,A);
 }
 
@@ -1163,13 +1163,13 @@ define pcodeop mfcrOp;
 # binutils: power6.d:  38:  fe 96 c0 04     daddq   f20,f22,f24
 # binutils: power7.d:  9c:  fe 96 c0 04     daddq   f20,f22,f24
 define pcodeop daddqOp;
-:daddq  fT,fA,fB is $(NOTVLE) & OP=63 & fT & fA & fB & XOP_1_10=2 & Rc=0 { daddqOp(fA,fB); }
+:daddq  fT,fA,fB is $(NOTVLE) & OP=63 & fT & fA & fB & XOP_1_10=2 & Rc=0 & BIT_L=0 & BIT_16=0 & BIT_11=0 { daddqOp(fA,fB); }
 
 # PowerISA II: 5.6.1 DFP Arithmetic Instructions
 # CMT: DFP Add [Quad]
 # FORM: X-form
 define pcodeop daddqDotOp;
-:daddq. fT,fA,fB is $(NOTVLE) & OP=63 & fT & fA & fB & XOP_1_10=2 & Rc=1 { daddqDotOp(fA); }
+:daddq. fT,fA,fB is $(NOTVLE) & OP=63 & fT & fA & fB & XOP_1_10=2 & Rc=1 & BIT_L=0 & BIT_16=0 & BIT_11=0 { daddqDotOp(fA); }
 
 # =======================================================================
 
@@ -1392,7 +1392,7 @@ define pcodeop lfdpxOp;
 # ISA-cmt: lfdpx - Load Floating-Point Double Pair Indexed
 # ISA-info: lfdpx - Form "X" Page 131 Category "FP.out"
 # binutils: power6.d:   30:	7d ae 7e 2e 	lfdpx   f13,r14,r15
-:lfdpx fT,A,B is $(NOTVLE) & OP=31 & XOP_1_10=791 & fT & A & B & BIT_0=0  { fT = lfdpxOp(fT,A,B); } 
+:lfdpx fT,A,B is $(NOTVLE) & OP=31 & XOP_1_10=791 & fT & A & B & BIT_0=0 & BIT_L=0  { fT = lfdpxOp(fT,A,B); } 
 
 # binutils-descr: "lfddx",	X(31,803),	X_MASK,      E500MC,	PPCNONE,	{FRT, RA, RB}
 define pcodeop lfddxOp;
@@ -1475,7 +1475,7 @@ define pcodeop stfdpxOp;
 # ISA-cmt: stfdpx - Store Floating-Point Double Pair Indexed
 # ISA-info: stfdpx - Form "X" Page 131 Category "FP.out"
 # binutils: mytest.d:   34:	7c 64 2f 2e 	stfdpx  f3,r4,r5
-:stfdpx fS,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & XOP_1_10=919 & fS & RA_OR_ZERO & B & BIT_0=0  {
+:stfdpx fS,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & XOP_1_10=919 & fS & RA_OR_ZERO & B & BIT_0=0 & BIT_L=0  {
 	EA:$(REGISTER_SIZE) = RA_OR_ZERO + B;
 	*[ram]:8 EA = stfdpxOp(fS,RA_OR_ZERO,B);
 } 
@@ -1573,7 +1573,7 @@ define pcodeop lfdpOp;
 # ISA-cmt: lfdp - Load Floating-Point Double Pair
 # ISA-info: lfdp - Form "DS" Page 131 Category "FP.out"
 # binutils: NO-EXAMPLE - lfdp
-:lfdp fT,A,DS is $(NOTVLE) & OP=57 & fT & A & DS & BITS_0_1=0  { fT = lfdpOp(fT,A,DS:2); } 
+:lfdp fT,A,DS is $(NOTVLE) & OP=57 & fT & A & DS & BITS_0_1=0 & BIT_L=0  { fT = lfdpOp(fT,A,DS:2); } 
 
 # binutils-descr: "dadd",	XRC(59,2,0),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRA, FRB}
 define pcodeop daddOp;
@@ -1854,7 +1854,7 @@ define pcodeop stfdpOp;
 # ISA-cmt: stfdp - Store Floating-Point Double Pair
 # ISA-info: stfdp - Form "DS" Page 131 Category "FP.out"
 # binutils: NO-EXAMPLE - stfdp
-:stfdp fS,RA_OR_ZERO,DS is $(NOTVLE) & OP=61 & fS & RA_OR_ZERO & DS & BITS_0_1=0  {
+:stfdp fS,RA_OR_ZERO,DS is $(NOTVLE) & OP=61 & fS & RA_OR_ZERO & DS & BITS_0_1=0 & BIT_L=0  {
 	EA:$(REGISTER_SIZE) = RA_OR_ZERO + sext(DS:2 << 2);
 	*[ram]:8 EA = stfdpOp(fS,RA_OR_ZERO,DS:2);
 } 
@@ -1894,107 +1894,107 @@ define pcodeop stvepxlOp;
 define pcodeop dquaqOp;
 # ISA-cmt: dquaq - DFP Quantize Quad
 # binutils: mytest.d:  100:	fc 43 24 06 	dquaq   f2,f3,f4,2
-:dquaq  fT,fA,fB,RMC is $(NOTVLE) & OP=63 & fT & fA & fB & RMC & XOP_1_8=3 & Rc=0   { dquaqOp(); } 
+:dquaq  fT,fA,fB,RMC is $(NOTVLE) & OP=63 & fT & fA & fB & RMC & XOP_1_8=3 & Rc=0 & BIT_L=0 & BIT_16=0 & BIT_11=0   { dquaqOp(); } 
 
 # binutils-descr: "dquaq.",	ZRC(63,3,1),	Z2_MASK,     POWER6,	PPCNONE,	{FRT, FRA, FRB, RMC}
 define pcodeop dquaqDotOp;
 # ISA-cmt: dquaq. - DFP Quantize Quad Rc
 # binutils: mytest.d:  104:	fc 43 24 07 	dquaq.  f2,f3,f4,2
-:dquaq. fT,fA,fB,RMC is $(NOTVLE) & OP=63 & fT & fA & fB & RMC & XOP_1_8=3 & Rc=1   { dquaqDotOp(); } 
+:dquaq. fT,fA,fB,RMC is $(NOTVLE) & OP=63 & fT & fA & fB & RMC & XOP_1_8=3 & Rc=1 & BIT_L=0 & BIT_16=0 & BIT_11=0   { dquaqDotOp(); } 
 
 # binutils-descr: "dmulq",	XRC(63,34,0),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRA, FRB}
 define pcodeop dmulqOp;
 # ISA-cmt: dmulq - DFP Multiply Quad
 # binutils: mytest.d:  108:	fc 43 20 44 	dmulq   f2,f3,f4
-:dmulq fT,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=34 &  Rc=0 & fT & fA & fB  { dmulqOp(fT,fA,fB); } 
+:dmulq fT,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=34 &  Rc=0 & fT & fA & fB & BIT_L=0 & BIT_16=0 & BIT_11=0  { dmulqOp(fT,fA,fB); } 
 
 # binutils-descr: "dmulq.",	XRC(63,34,1),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRA, FRB}
 define pcodeop dmulqDotOp;
 # ISA-cmt: dmulq. - DFP Multiply Quad Rc
 # binutils: mytest.d:  10c:	fc 43 20 45 	dmulq.  f2,f3,f4
-:dmulq. fT,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=34 &  Rc=1 & fT & fA & fB  { dmulqDotOp(fT,fA,fB); } 
+:dmulq. fT,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=34 &  Rc=1 & fT & fA & fB & BIT_L=0 & BIT_16=0 & BIT_11=0  { dmulqDotOp(fT,fA,fB); } 
 
 # binutils-descr: "drrndq",	ZRC(63,35,0),	Z2_MASK,     POWER6,	PPCNONE,	{FRT, FRA, FRB, RMC}
 define pcodeop drrndqOp;
 # ISA-cmt: drrndq - DFP Reround Quad
 # binutils: mytest.d:  110:	fc 43 22 46 	drrndq  f2,f3,f4,1
-:drrndq fT,fA,fB,RMC is $(NOTVLE) & OP=63 & fT & fA & fB & RMC & XOP_1_8=35 & Rc=0  { drrndqOp(fT,fA,fB); } 
+:drrndq fT,fA,fB,RMC is $(NOTVLE) & OP=63 & fT & fA & fB & RMC & XOP_1_8=35 & Rc=0 & BIT_L=0 & BIT_11=0  { drrndqOp(fT,fA,fB); } 
 
 # binutils-descr: "drrndq.",	ZRC(63,35,1),	Z2_MASK,     POWER6,	PPCNONE,	{FRT, FRA, FRB, RMC}
 define pcodeop drrndqDotOp;
 # ISA-cmt: drrndq - DFP Reround Quad
 # binutils: mytest.d:  110:	fc 43 22 46 	drrndq  f2,f3,f4,1
-:drrndq. fT,fA,fB,RMC is $(NOTVLE) & OP=63 & fT & fA & fB & RMC & XOP_1_8=35 & Rc=1  { drrndqDotOp(fT,fA,fB); } 
+:drrndq. fT,fA,fB,RMC is $(NOTVLE) & OP=63 & fT & fA & fB & RMC & XOP_1_8=35 & Rc=1 & BIT_L=0 & BIT_11=0  { drrndqDotOp(fT,fA,fB); } 
 
 
 # binutils-descr: "dscliq",	ZRC(63,66,0),	Z_MASK,      POWER6,	PPCNONE,	{FRT, FRA, SH16}
 define pcodeop dscliqOp;
 # ISA-cmt: dscliq - DFP Shift Significand Left Immediate Quad
 # binutils: mytest.d:  118:	fc 43 10 84 	dscliq  f2,f3,4
-:dscliq  fT,fA,SH16 is $(NOTVLE) & OP=63 & fT & fA & SH16 & XOP_1_9=66 & Rc=0  { dscliqOp(fT,fA); } 
+:dscliq  fT,fA,SH16 is $(NOTVLE) & OP=63 & fT & fA & SH16 & XOP_1_9=66 & Rc=0 & BIT_L=0 & BIT_16=0  { dscliqOp(fT,fA); } 
 
 # binutils-descr: "dscliq.",	ZRC(63,66,1),	Z_MASK,      POWER6,	PPCNONE,	{FRT, FRA, SH16}
 define pcodeop dscliqDotOp;
 # ISA-cmt: dscliq. - DFP Shift Significand Left Immediate Quad Rc
 # binutils: mytest.d:  11c:	fc 43 10 85 	dscliq. f2,f3,4
-:dscliq. fT,fA,SH16 is $(NOTVLE) & OP=63 & fT & fA & SH16 & XOP_1_9=66 & Rc=1  { dscliqDotOp(fT,fA); } 
+:dscliq. fT,fA,SH16 is $(NOTVLE) & OP=63 & fT & fA & SH16 & XOP_1_9=66 & Rc=1 & BIT_L=0 & BIT_16=0  { dscliqDotOp(fT,fA); } 
 
 # binutils-descr: "dquaiq",	ZRC(63,67,0),	Z2_MASK,     POWER6,	PPCNONE,	{TE, FRT, FRB, RMC}
 define pcodeop dquaiqOp;
 # ISA-cmt: dquaiq - DFP Quantize Immediate Quad
 # binutils: mytest.d:  120:	fc 62 24 86 	dquaiq  2,f3,f4,2
-:dquaiq fT,A_BITS,fB,RMC is $(NOTVLE) & OP=63 & fT & A_BITS & fB & RMC & XOP_1_8=67 & Rc=0 { dquaiqOp(fT,fB); } 
+:dquaiq fT,A_BITS,fB,RMC is $(NOTVLE) & OP=63 & fT & A_BITS & fB & RMC & XOP_1_8=67 & Rc=0 & BIT_L=0 & BIT_11=0 { dquaiqOp(fT,fB); } 
 
 # binutils-descr: "dquaiq.",	ZRC(63,67,1),	Z2_MASK,     POWER6,	PPCNONE,	{TE, FRT, FRB, RMC}
 define pcodeop dquaiqDotOp;
 # ISA-cmt: dquaiq. - DFP Quantize Immediate Quad Rc
 # binutils: mytest.d:  124:	fc 62 24 87 	dquaiq. 2,f3,f4,2
-:dquaiq. fT,A_BITS,fB,RMC is $(NOTVLE) & OP=63 & fT & A_BITS & fB & RMC & XOP_1_8=67 & Rc=1 { dquaiqDotOp(fT,fB); } 
+:dquaiq. fT,A_BITS,fB,RMC is $(NOTVLE) & OP=63 & fT & A_BITS & fB & RMC & XOP_1_8=67 & Rc=1 & BIT_L=0 & BIT_11=0 { dquaiqDotOp(fT,fB); } 
 
 # binutils-descr: "dscriq",	ZRC(63,98,0),	Z_MASK,      POWER6,	PPCNONE,	{FRT, FRA, SH16}
 define pcodeop dscriqOp;
 # ISA-cmt: dscriq - DFP Shift Significand Right Immediate Quad
 # binutils: mytest.d:  128:	fc 43 10 c4 	dscriq  f2,f3,4
-:dscriq  fT,fA,SH16 is $(NOTVLE) & OP=63 & fT & fA & SH16 & XOP_1_9=98 & Rc=0 { dscriqOp(); } 
+:dscriq  fT,fA,SH16 is $(NOTVLE) & OP=63 & fT & fA & SH16 & XOP_1_9=98 & Rc=0 & BIT_L=0 & BIT_16=0 { dscriqOp(); } 
 
 # binutils-descr: "dscriq.",	ZRC(63,98,1),	Z_MASK,      POWER6,	PPCNONE,	{FRT, FRA, SH16}
 define pcodeop dscriqDotOp;
 # ISA-cmt: dscriq. - DFP Shift Significand Right Immediate Quad Rc
 # binutils: mytest.d:  12c:	fc 43 10 c5 	dscriq. f2,f3,4
-:dscriq. fT,fA,SH16 is $(NOTVLE) & OP=63 & fT & fA & SH16 & XOP_1_9=98 & Rc=1 { dscriqDotOp(); } 
+:dscriq. fT,fA,SH16 is $(NOTVLE) & OP=63 & fT & fA & SH16 & XOP_1_9=98 & Rc=1 & BIT_L=0 & BIT_16=0 { dscriqDotOp(); } 
 
 # binutils-descr: "drintxq",	ZRC(63,99,0),	Z2_MASK,     POWER6,	PPCNONE,	{R, FRT, FRB, RMC}
 define pcodeop drintxqOp;
 # ISA-cmt: drintxq - DFP Round To FP Integer With Inexact Quad
 # binutils: mytest.d:  130:	fc 61 22 c6 	drintxq 1,f3,f4,1
-:drintxq fT,fB,RMC is $(NOTVLE) & OP=63 & fT & BITS_17_20=0 & BIT_16 & fB & RMC & XOP_1_8=99 & Rc=0 { drintxqOp(); } 
+:drintxq fT,fB,RMC is $(NOTVLE) & OP=63 & fT & BITS_17_20=0 & BIT_16 & fB & RMC & XOP_1_8=99 & Rc=0 & BIT_L=0 & BIT_11=0 { drintxqOp(); } 
 
 # binutils-descr: "drintxq.",	ZRC(63,99,1),	Z2_MASK,     POWER6,	PPCNONE,	{R, FRT, FRB, RMC}
 define pcodeop drintxqDotOp;
 # ISA-cmt: drintxq. - DFP Round To FP Integer With Inexact Quad Rc
 # binutils: mytest.d:  134:	fc 61 22 c7 	drintxq. 1,f3,f4,1
-:drintxq. fT,fB,RMC is $(NOTVLE) & OP=63 & fT & BITS_17_20=0 & BIT_16 & fB & RMC & XOP_1_8=99 & Rc=1 { drintxqDotOp(); } 
+:drintxq. fT,fB,RMC is $(NOTVLE) & OP=63 & fT & BITS_17_20=0 & BIT_16 & fB & RMC & XOP_1_8=99 & Rc=1 & BIT_L=0 & BIT_11=0 { drintxqDotOp(); } 
 
 # binutils-descr: "dcmpoq",	X(63,130),	X_MASK,      POWER6,	PPCNONE,	{BF, FRA, FRB}
 define pcodeop dcmpoqOp;
 # ISA-cmt: dcmpoq - DFP Compare Ordered Quad
 # ISA-info: dcmpoq - Form "X" Page 179 Category "DFP"
 # binutils: mytest.d:  138:	fd 03 21 04 	dcmpoq  cr2,f3,f4
-:dcmpoq CRFD,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=130 & CRFD & fA & fB & BITS_21_22=0 & BIT_0=0  { dcmpoqOp(CRFD,fA,fB); } 
+:dcmpoq CRFD,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=130 & CRFD & fA & fB & BITS_21_22=0 & BIT_0=0 & BIT_16=0 & BIT_11=0  { dcmpoqOp(CRFD,fA,fB); } 
 
 # binutils-descr: "dtstexq",	X(63,162),	X_MASK,      POWER6,	PPCNONE,	{BF, FRA, FRB}
 define pcodeop dtstexqOp;
 # ISA-cmt: dtstexq - DFP Test Exponent Quad
 # ISA-info: dtstexq - Form "X" Page 181 Category "DFP"
 # binutils: mytest.d:  144:	fd 03 21 44 	dtstexq cr2,f3,f4
-:dtstexq CRFD,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=162 & CRFD & fA & fB & BITS_21_22=0 & BIT_0=0  { dtstexqOp(CRFD,fA,fB); } 
+:dtstexq CRFD,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=162 & CRFD & fA & fB & BITS_21_22=0 & BIT_0=0 & BIT_16=0 & BIT_11=0  { dtstexqOp(CRFD,fA,fB); } 
 
 # binutils-descr: "dtstdcq",	Z(63,194),	Z_MASK,      POWER6,	PPCNONE,	{BF, FRA, DCM}
 define pcodeop dtstdcqOp;
 # ISA-cmt: dtstdcq - DFP Test Data Class Quad
 # ISA-info: dtstdcq - Form "Z22" Page 180 Category "DFP"
 # binutils: mytest.d:  26c:	fc 82 0d 84 	dtstdcq cr1,f2,3
-:dtstdcq  BF2,fA,DCM is $(NOTVLE) & OP=63 & BF2 & BITS_21_22=0 & fA & DCM & XOP_1_9=194 & BIT_0=0  { dtstdcqOp(fA); } 
+:dtstdcq  BF2,fA,DCM is $(NOTVLE) & OP=63 & BF2 & BITS_21_22=0 & fA & DCM & XOP_1_9=194 & BIT_0=0 & BIT_16=0  { dtstdcqOp(fA); } 
 
 
 # binutils-descr: "dtstdgq",	Z(63,226),	Z_MASK,      POWER6,	PPCNONE,	{BF, FRA, DGM}
@@ -2002,153 +2002,153 @@ define pcodeop dtstdgqOp;
 # ISA-cmt: dtstdgq - DFP Test Data Group Quad
 # ISA-info: dtstdgq - Form "Z22" Page 180 Category "DFP"
 # binutils: mytest.d:  148:	fd 03 11 c4 	dtstdgq cr2,f3,4
-:dtstdgq BF2,fA,DGM is $(NOTVLE) & OP=63 & BF2 & BITS_21_22=0 & fA & DGM & XOP_1_9=226 & BIT_0=0  { dtstdgqOp(); } 
+:dtstdgq BF2,fA,DGM is $(NOTVLE) & OP=63 & BF2 & BITS_21_22=0 & fA & DGM & XOP_1_9=226 & BIT_0=0 & BIT_16=0  { dtstdgqOp(); } 
 
 # binutils-descr: "drintnq",	ZRC(63,227,0),	Z2_MASK,     POWER6,	PPCNONE,	{R, FRT, FRB, RMC}
 define pcodeop drintnqOp;
 # ISA-cmt: drintnq - DFP Round To FP Integer Without Inexact Quad
 # binutils: mytest.d:  14c:	fc 61 23 c6 	drintnq 1,f3,f4,1
-:drintnq fT,fB,RMC is $(NOTVLE) & OP=63 & fT & BITS_17_20=0 & MSR_L & fB & RMC & XOP_1_8=227 & Rc=0 { drintnqOp(); } 
+:drintnq fT,fB,RMC is $(NOTVLE) & OP=63 & fT & BITS_17_20=0 & MSR_L & fB & RMC & XOP_1_8=227 & Rc=0 & BIT_L=0 & BIT_11=0 { drintnqOp(); } 
 
 # binutils-descr: "drintnq.",	ZRC(63,227,1),	Z2_MASK,     POWER6,	PPCNONE,	{R, FRT, FRB, RMC}
 define pcodeop drintnqDotOp;
 # ISA-cmt: drintnq. - DFP Round To FP Integer Without Inexact Quad Rc
 # binutils: mytest.d:  150:	fc 61 23 c7 	drintnq. 1,f3,f4,1
-:drintnq. fT,fB,RMC  is $(NOTVLE) & OP=63 & fT & BITS_17_20=0 & MSR_L & fB & RMC & XOP_1_8=227 & Rc=1 { drintnqDotOp(); } 
+:drintnq. fT,fB,RMC  is $(NOTVLE) & OP=63 & fT & BITS_17_20=0 & MSR_L & fB & RMC & XOP_1_8=227 & Rc=1 & BIT_L=0 & BIT_11=0 { drintnqDotOp(); } 
 
 # binutils-descr: "dctqpq",	XRC(63,258,0),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRB}
 define pcodeop dctqpqOp;
 # ISA-cmt: dctqpq - DFP Convert To DFP Extended
 # binutils: mytest.d:  154:	fc 40 1a 04 	dctqpq  f2,f3
-:dctqpq fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=258 &  Rc=0 & fT & fB & BITS_16_20=0  { dctqpqOp(fT,fB); } 
+:dctqpq fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=258 &  Rc=0 & fT & fB & BITS_16_20=0 & BIT_L=0  { dctqpqOp(fT,fB); } 
 
 # binutils-descr: "dctqpq.",	XRC(63,258,1),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRB}
 define pcodeop dctqpqDotOp;
 # ISA-cmt: dctqpq. - DFP Convert To DFP Extended Rc
 # binutils: mytest.d:  158:	fc 40 1a 05 	dctqpq. f2,f3
-:dctqpq. fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=258 &  Rc=1 & fT & fB & BITS_16_20=0  { dctqpqDotOp(fT,fB); } 
+:dctqpq. fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=258 &  Rc=1 & fT & fB & BITS_16_20=0 & BIT_L=0  { dctqpqDotOp(fT,fB); } 
 
 # binutils-descr: "dctfixq",	XRC(63,290,0),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRB}
 define pcodeop dctfixqOp;
 # ISA-cmt: dctfixq - DFP Convert To Fixed Quad
 # binutils: mytest.d:  15c:	fc 40 1a 44 	dctfixq f2,f3
-:dctfixq fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=290 &  Rc=0 & fT & fB & BITS_16_20=0  { dctfixqOp(fT,fB); } 
+:dctfixq fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=290 &  Rc=0 & fT & fB & BITS_16_20=0 & BIT_11=0  { dctfixqOp(fT,fB); } 
 
 # binutils-descr: "dctfixq.",	XRC(63,290,1),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRB}
 define pcodeop dctfixqDotOp;
 # ISA-cmt: dctfixq. - DFP Convert To Fixed Quad Rc
 # binutils: mytest.d:  160:	fc 40 1a 45 	dctfixq. f2,f3
-:dctfixq. fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=290 &  Rc=1 & fT & fB & BITS_16_20=0  { dctfixqDotOp(fT,fB); } 
+:dctfixq. fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=290 &  Rc=1 & fT & fB & BITS_16_20=0 & BIT_11=0  { dctfixqDotOp(fT,fB); } 
 
 # binutils-descr: "ddedpdq",	XRC(63,322,0),	X_MASK,      POWER6,	PPCNONE,	{SP, FRT, FRB}
 define pcodeop ddedpdqOp;
 # ISA-cmt: ddedpdq - DFP Decode DPD To BCD Quad
 # binutils: mytest.d:  164:	fc 70 22 84 	ddedpdq 2,f3,f4
-:ddedpdq fT,SP,fB is $(NOTVLE) & OP=63 & XOP_1_10=322 &  Rc=0 & fT & fB & SP & BITS_16_18=0 { ddedpdqOp(fT,fB); } 
+:ddedpdq fT,SP,fB is $(NOTVLE) & OP=63 & XOP_1_10=322 &  Rc=0 & fT & fB & SP & BITS_16_18=0 & BIT_L=0 & BIT_11=0 { ddedpdqOp(fT,fB); } 
 
 # binutils-descr: "ddedpdq.",	XRC(63,322,1),	X_MASK,      POWER6,	PPCNONE,	{SP, FRT, FRB}
 define pcodeop ddedpdqDotOp;
 # ISA-cmt: ddedpdq. - DFP Decode DPD To BCD Quad Rc
 # binutils: mytest.d:  168:	fc 70 22 85 	ddedpdq. 2,f3,f4
-:ddedpdq. fT,SP,fB is $(NOTVLE) & OP=63 & XOP_1_10=322 &  Rc=1 & fT & fB & SP & BITS_16_18=0 { ddedpdqDotOp(fT,fB); } 
+:ddedpdq. fT,SP,fB is $(NOTVLE) & OP=63 & XOP_1_10=322 &  Rc=1 & fT & fB & SP & BITS_16_18=0 & BIT_L=0 & BIT_11=0 { ddedpdqDotOp(fT,fB); } 
 
 # binutils-descr: "dxexq",	XRC(63,354,0),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRB}
 define pcodeop dxexqOp;
 # ISA-cmt: dxexq - DFP Extract Biased Exponent Quad
 # binutils: mytest.d:  16c:	fc 40 1a c4 	dxexq   f2,f3
-:dxexq fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=354 &  Rc=0 & fT & fB & BITS_16_20=0  { dxexqOp(fT,fB); } 
+:dxexq fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=354 &  Rc=0 & fT & fB & BITS_16_20=0 & BIT_11=0  { dxexqOp(fT,fB); } 
 
 # binutils-descr: "dxexq.",	XRC(63,354,1),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRB}
 define pcodeop dxexqDotOp;
 # ISA-cmt: dxexq. - DFP Extract Biased Exponent Quad Rc
 # binutils: mytest.d:  170:	fc 40 1a c5 	dxexq.  f2,f3
-:dxexq. fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=354 &  Rc=1 & fT & fB & BITS_16_20=0  { dxexqDotOp(fT,fB); } 
+:dxexq. fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=354 &  Rc=1 & fT & fB & BITS_16_20=0 & BIT_11=0  { dxexqDotOp(fT,fB); } 
 
 # binutils-descr: "dsubq",	XRC(63,514,0),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRA, FRB}
 define pcodeop dsubqOp;
 # ISA-cmt: dsubq - DFP Subtract Quad
 # binutils: mytest.d:  174:	fc 43 24 04 	dsubq   f2,f3,f4
-:dsubq fT,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=514 &  Rc=0 & fT & fA & fB  { dsubqOp(fT,fA,fB); } 
+:dsubq fT,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=514 &  Rc=0 & fT & fA & fB & BIT_L=0 & BIT_16=0 & BIT_11=0  { dsubqOp(fT,fA,fB); } 
 
 # binutils-descr: "dsubq.",	XRC(63,514,1),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRA, FRB}
 define pcodeop dsubqDotOp;
 # ISA-cmt: dsubq. - DFP Subtract Quad Rc
 # binutils: mytest.d:  178:	fc 43 24 05 	dsubq.  f2,f3,f4
-:dsubq. fT,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=514 &  Rc=1 & fT & fA & fB  { dsubqDotOp(fT,fA,fB); } 
+:dsubq. fT,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=514 &  Rc=1 & fT & fA & fB & BIT_L=0 & BIT_16=0 & BIT_11=0  { dsubqDotOp(fT,fA,fB); } 
 
 # binutils-descr: "ddivq",	XRC(63,546,0),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRA, FRB}
 define pcodeop ddivqOp;
 # ISA-cmt: ddivq - DFP Divide Quad
 # binutils: mytest.d:  17c:	fc 43 24 44 	ddivq   f2,f3,f4
-:ddivq fT,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=546 &  Rc=0 & fT & fA & fB  { ddivqOp(fT,fA,fB); } 
+:ddivq fT,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=546 &  Rc=0 & fT & fA & fB & BIT_L=0 & BIT_16=0 & BIT_11=0  { ddivqOp(fT,fA,fB); } 
 
 # binutils-descr: "ddivq.",	XRC(63,546,1),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRA, FRB}
 define pcodeop ddivqDotOp;
 # ISA-cmt: ddivq. - DFP Divide Quad Rc
 # binutils: mytest.d:  180:	fc 43 24 45 	ddivq.  f2,f3,f4
-:ddivq. fT,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=546 &  Rc=1 & fT & fA & fB  { ddivqDotOp(fT,fA,fB); } 
+:ddivq. fT,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=546 &  Rc=1 & fT & fA & fB & BIT_L=0 & BIT_16=0 & BIT_11=0  { ddivqDotOp(fT,fA,fB); } 
 
 # binutils-descr: "dcmpuq",	X(63,642),	X_MASK,      POWER6,	PPCNONE,	{BF, FRA, FRB}
 define pcodeop dcmpuqOp;
 # ISA-cmt: dcmpuq - DFP Compare Unordered Quad
 # ISA-info: dcmpuq - Form "X" Page 179 Category "DFP"
 # binutils: mytest.d:  184:	fd 03 25 04 	dcmpuq  cr2,f3,f4
-:dcmpuq CRFD,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=642 & CRFD & fA & fB & BITS_21_22=0 & BIT_0=0  { dcmpuqOp(CRFD,fA,fB); } 
+:dcmpuq CRFD,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=642 & CRFD & fA & fB & BITS_21_22=0 & BIT_0=0 & BIT_16=0 & BIT_11=0  { dcmpuqOp(CRFD,fA,fB); } 
 
 # binutils-descr: "dtstsfq",	X(63,674),	X_MASK,      POWER6,	PPCNONE,	{BF, FRA, FRB}
 define pcodeop dtstsfqOp;
 # ISA-cmt: dtstsfq - DFP Test Significance Quad
 # ISA-info: dtstsfq - Form "X" Page 182 Category "DFP"
 # binutils: mytest.d:  188:	fd 03 25 44 	dtstsfq cr2,f3,f4
-:dtstsfq CRFD,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=674 & CRFD & fA & fB & BITS_21_22=0 & BIT_0=0  { dtstsfqOp(CRFD,fA,fB); } 
+:dtstsfq CRFD,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=674 & CRFD & fA & fB & BITS_21_22=0 & BIT_0=0 & BIT_11=0  { dtstsfqOp(CRFD,fA,fB); } 
 
 # binutils-descr: "drdpq",	XRC(63,770,0),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRB}
 define pcodeop drdpqOp;
 # ISA-cmt: drdpq - DFP Round To DFP Long
 # binutils: mytest.d:  18c:	fc 40 1e 04 	drdpq   f2,f3
-:drdpq fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=770 &  Rc=0 & fT & fB & BITS_16_20=0  { drdpqOp(fT,fB); } 
+:drdpq fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=770 &  Rc=0 & fT & fB & BITS_16_20=0 & BIT_L=0 & BIT_11=0  { drdpqOp(fT,fB); } 
 
 # binutils-descr: "drdpq.",	XRC(63,770,1),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRB}
 define pcodeop drdpqDotOp;
 # ISA-cmt: drdpq. - DFP Round To DFP Long Rc
 # binutils: mytest.d:  190:	fc 40 1e 05 	drdpq.  f2,f3
-:drdpq. fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=770 &  Rc=1 & fT & fB & BITS_16_20=0  { drdpqDotOp(fT,fB); } 
+:drdpq. fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=770 &  Rc=1 & fT & fB & BITS_16_20=0 & BIT_L=0 & BIT_11=0  { drdpqDotOp(fT,fB); } 
 
 # binutils-descr: "dcffixq",	XRC(63,802,0),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRB}
 define pcodeop dcffixqOp;
 # ISA-cmt: dcffixq - DFP Convert From Fixed Quad
 # binutils: mytest.d:  194:	fc 40 1e 44 	dcffixq f2,f3
-:dcffixq fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=802 &  Rc=0 & fT & fB & BITS_16_20=0  { dcffixqOp(fT,fB); } 
+:dcffixq fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=802 &  Rc=0 & fT & fB & BITS_16_20=0 & BIT_L=0  { dcffixqOp(fT,fB); } 
 
 # binutils-descr: "dcffixq.",	XRC(63,802,1),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRB}
 define pcodeop dcffixqDotOp;
 # ISA-cmt: dcffixq. - DFP Convert From Fixed Quad Rc
 # binutils: mytest.d:  198:	fc 40 1e 45 	dcffixq. f2,f3
-:dcffixq. fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=802 &  Rc=1 & fT & fB & BITS_16_20=0  { dcffixqDotOp(fT,fB); } 
+:dcffixq. fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=802 &  Rc=1 & fT & fB & BITS_16_20=0 & BIT_L=0  { dcffixqDotOp(fT,fB); } 
 
 # binutils-descr: "denbcdq",	XRC(63,834,0),	X_MASK,      POWER6,	PPCNONE,	{S, FRT, FRB}
 define pcodeop denbcdqOp;
 # ISA-cmt: denbcdq - DFP Encode BCD To DPD Quad
 # binutils: mytest.d:  19c:	fc 70 26 84 	denbcdq 1,f3,f4
-:denbcdq fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=834 & Rc=0 & BIT_20 & fT & fB & SR=0 { denbcdqOp(fT,fB); } 
+:denbcdq fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=834 & Rc=0 & BIT_20 & fT & fB & SR=0 & BIT_L=0 & BIT_11=0 { denbcdqOp(fT,fB); } 
 
 # binutils-descr: "denbcdq.",	XRC(63,834,1),	X_MASK,      POWER6,	PPCNONE,	{S, FRT, FRB}
 define pcodeop denbcdqDotOp;
 # ISA-cmt: denbcdq. - DFP Encode BCD To DPD Quad Rc
 # binutils: mytest.d:  1a0:	fc 70 26 85 	denbcdq. 1,f3,f4
-:denbcdq. fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=834 &  Rc=1 & BIT_20 & fT & fB & SR=0 { denbcdqDotOp(fT,fB); } 
+:denbcdq. fT,fB is $(NOTVLE) & OP=63 & XOP_1_10=834 &  Rc=1 & BIT_20 & fT & fB & SR=0 & BIT_L=0 & BIT_11=0 { denbcdqDotOp(fT,fB); } 
 
 # binutils-descr: "diexq",	XRC(63,866,0),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRA, FRB}
 define pcodeop diexqOp;
 # ISA-cmt: diexq - DFP Insert Biased Exponent Quad
 # binutils: mytest.d:  1a4:	fc 43 26 c4 	diexq   f2,f3,f4
-:diexq fT,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=866 &  Rc=0 & fT & fA & fB  { diexqOp(fT,fA,fB); } 
+:diexq fT,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=866 &  Rc=0 & fT & fA & fB & BIT_L=0 & BIT_11=0  { diexqOp(fT,fA,fB); } 
 
 # binutils-descr: "diexq.",	XRC(63,866,1),	X_MASK,      POWER6,	PPCNONE,	{FRT, FRA, FRB}
 define pcodeop diexqDotOp;
 # ISA-cmt: diexq. - DFP Insert Biased Exponent Quad Rc
 # binutils: mytest.d:  1a8:	fc 43 26 c5 	diexq.  f2,f3,f4
-:diexq. fT,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=866 &  Rc=1 & fT & fA & fB  { diexqDotOp(fT,fA,fB); } 
+:diexq. fT,fA,fB is $(NOTVLE) & OP=63 & XOP_1_10=866 &  Rc=1 & fT & fA & fB & BIT_L=0 & BIT_11=0  { diexqDotOp(fT,fA,fB); } 
 
 # icbtls ct,ra,rb
 # 31  /  CT  RA  RB  486  /
@@ -2428,7 +2428,7 @@ define pcodeop InstructionCacheBlockLockSetX;
 	dtstsfOp(CRFD,UIMT:1,fB);	
 } 
 
-:dtstsfiq CRFD,UIMT,fB 	is $(NOTVLE) & OP=63 & XOP_1_10=675 & CRFD & UIMT & fB & BIT_22=0 & BIT_0=0  {
+:dtstsfiq CRFD,UIMT,fB 	is $(NOTVLE) & OP=63 & XOP_1_10=675 & CRFD & UIMT & fB & BIT_22=0 & BIT_0=0 & BIT_11=0  {
 	dtstsfOp(CRFD,UIMT:1,fB);		
 }
 

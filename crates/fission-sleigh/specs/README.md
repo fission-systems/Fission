@@ -641,8 +641,9 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   extended operations (ADR 0036), and the 64-bit default languages, which every ppc64 ELF file loads
   as, decode VSX and those instructions. The scripts list what computed something else before.
   Checked against QEMU 8.2.2 in both byte orders (`qemu_differential::ppc64le`, `ppc64`) and, where
-  the two differ, against the Power ISA 2.07 B; the ISA 3.0 instructions against QEMU only. Not
-  changed: AES and decimal instructions, estimates, quad precision, `l[x]vl`/`st[x]vl`, and FPSCR and
+  the two differ, against the Power ISA 2.07 B; the ISA 3.0 instructions against QEMU only.
+  Their encodings agree with llvm-mc and objdump (`decode_differential`), except the lines in its
+  baseline: 213 `ppc64be rejects` lines are gone. Not changed: AES and decimal instructions, estimates, quad precision, `l[x]vl`/`st[x]vl`, and FPSCR and
   VSCR. Re-apply with `scripts/sleigh/apply_powerpc_altivec_operations.py`, then
   `apply_powerpc_vsx_operations.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and

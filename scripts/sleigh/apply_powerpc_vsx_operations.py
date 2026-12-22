@@ -31,6 +31,8 @@ These computed something else:
   for NaN and zero only.
 - `cnttzw` counted in the whole doubleword; `bpermd` and `addg6s` had no result; `cmpb` listed its
   operands out of order; `addpcis` ignored where the instruction is.
+- The quad decimal instructions and `lfdp[x]`, `stfdp[x]` accepted an odd register where the manual
+  has an even-odd pair, and `mfdcrx` a nonzero reserved field.
 
 Not changed: quad precision and decimal arithmetic, estimates, `l[x]vl` and `st[x]vl`, privileged and
 transactional instructions. FPSCR is not updated by a VSX instruction. `xscvdpspn` and `xscvspdpn`
@@ -618,6 +620,29 @@ def float_conversions():
             CRFD = 8 | (general << 2) | (special << 1);""")
 
 
+# The operands that are an even-odd pair of FPRs, FRTp, FRAp and FRBp in the manual: an odd number
+# is an invalid form.
+PAIRS = {
+    "TAB": "daddq dsubq dmulq ddivq dquaq",
+    "TA": "dscliq dscriq",
+    "TB": "drrndq dquaiq drintxq drintnq drdpq ddedpdq denbcdq diexq",
+    "AB": "dcmpoq dcmpuq dtstexq",
+    "T": "dctqpq dcffixq lfdp lfdpx stfdp stfdpx",
+    "A": "dtstdcq dtstdgq",
+    "B": "dctfixq dxexq dtstsfq dtstsfiq",
+}
+LOWEST_BIT = {"T": "BIT_L=0", "A": "BIT_16=0", "B": "BIT_11=0"}
+
+
+def even_pairs(text):
+    for operands, names in PAIRS.items():
+        even = "".join(f" & {LOWEST_BIT[operand]}" for operand in operands)
+        for name in names.split():
+            text, count = re.subn(rf"^(:{name}\.?\s[^{{\n]*?)(\s*\{{)", rf"\1{even}\2", text, flags=re.M)
+            assert count in (1, 2), (name, count)
+    return text.replace("XOP_1_9=259 & Rc=0 {", "XOP_1_9=259 & Rc=0 & BITS_11_15=0 {")
+
+
 def edit(path, *replacements):
     text = path.read_text()
     for old, new in replacements:
@@ -646,7 +671,8 @@ def main(directory):
         path = directory / name
         text, done = bodies.rewrite(path.read_text())
         assert done == bodies.names(), (name, sorted(bodies.names() - done))
-        path.write_text(drop_unused_operations(text))
+        text = drop_unused_operations(text)
+        path.write_text(even_pairs(text) if bodies is ISA else text)
     edit(directory / "ppc_common.sinc", ("attach variables [ BFA BI_CR", "attach variables [ BFA BFA2 BI_CR"))
     shift = "\tshiftCarry(S,SH);\n\tA = S s>> SH;\n"
     edit(directory / "ppc_instructions.sinc", (shift + "}\n\n@endif", shift + "\tcr0flags(A);\n}\n\n@endif"))
