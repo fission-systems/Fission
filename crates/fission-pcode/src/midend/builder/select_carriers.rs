@@ -84,14 +84,13 @@ impl<'a> PreviewBuilder<'a> {
         selects: &[&MergeSelect],
         bodies: &LoweredBodies,
     ) -> Option<Vec<PlacedValue>> {
-        let mut places: Vec<PlacedValue> = Vec::new();
-        for select in selects {
-            for edge in &select.incoming {
-                places.extend(self.carried_on_edge(select, edge, bodies)?);
-            }
-        }
+        let edges = (selects.iter())
+            .flat_map(|select| select.incoming.iter().map(move |edge| (select, edge)));
+        let places: Vec<Vec<PlacedValue>> = edges
+            .map(|(select, edge)| self.carried_on_edge(select, edge, bodies))
+            .collect::<Option<_>>()?;
         let mut distinct: Vec<PlacedValue> = Vec::new();
-        for placed in places {
+        for placed in places.into_iter().flatten() {
             let same_place = (distinct.iter())
                 .find(|(block, place, _)| (*block, place) == (placed.0, &placed.1));
             match same_place {

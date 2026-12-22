@@ -655,10 +655,7 @@ impl<'a> PreviewBuilder<'a> {
             self.temps.remove(&key);
             self.temps.insert(renamed_key, updated);
         }
-        self.join_web.renamed_temps = renames.iter().cloned().collect();
-        if !renames.is_empty() {
-            fission_midend_prehir::util::var_rename::rename_vars_in_stmts(body, &renames);
-        }
+        self.rename_temps_in(body, renames);
         // Hand the refined names to the normalizer. Without this the seed
         // enters `type_flow` indistinguishable from a width guess and can never
         // propagate out of the temporary it landed on -- which is where 97.8%
@@ -679,6 +676,15 @@ impl<'a> PreviewBuilder<'a> {
                 r_temp
             );
         }
+    }
+
+    /// Rename temporaries in `body`, and remember what the definitions and the
+    /// lowered blocks still call them.
+    fn rename_temps_in(&mut self, body: &mut [PreHirStmt], renames: Vec<(String, String)>) {
+        if !renames.is_empty() {
+            fission_midend_prehir::util::var_rename::rename_vars_in_stmts(body, &renames);
+        }
+        self.join_web.renamed_temps = renames.into_iter().collect();
     }
 
     pub(crate) fn quality_function_shell(&self) -> PreHirFunction {

@@ -65,8 +65,11 @@ impl<'a> PreviewBuilder<'a> {
             let read: Vec<(&MergeSelect, &Vec<Place>)> = (selects.iter().enumerate())
                 .filter_map(|(index, select)| Some((select, places.get(&(*key, index))?)))
                 .collect();
-            let all_hold = (read.iter())
-                .all(|(select, places)| self.holds_where_read(select, key.0, places, bodies));
+            let all_hold = (read.iter()).all(|(select, places)| {
+                let runs = (places.iter())
+                    .flat_map(|place| self.statements_between(key.0, *place, bodies));
+                self.holds_after(select, runs.collect(), bodies)
+            });
             if all_hold {
                 continue;
             }
@@ -83,20 +86,16 @@ impl<'a> PreviewBuilder<'a> {
         repairs
     }
 
-    /// Whether `select` means at each of `places` what it meant on the edges
-    /// into `merge`.
-    fn holds_where_read(
+    /// Whether `select` means after `runs` of statements what it meant on the
+    /// edges into its merge.
+    fn holds_after(
         &self,
         select: &MergeSelect,
-        merge: usize,
-        places: &[Place],
+        runs: Vec<&[PreHirStmt]>,
         bodies: &LoweredBodies,
     ) -> bool {
-        let is_changed_before = |place: &Place| {
-            (self.statements_between(merge, *place, bodies).into_iter())
-                .any(|run| self.may_change(&select.select, run))
-        };
-        self.select_holds_on_edges(select, bodies) && !places.iter().any(is_changed_before)
+        let is_changed = |run: &&[PreHirStmt]| self.may_change(&select.select, run);
+        self.select_holds_on_edges(select, bodies) && !runs.iter().any(is_changed)
     }
 
     /// Every place that reads a recorded select, by its register and its
@@ -111,25 +110,35 @@ impl<'a> PreviewBuilder<'a> {
             return places;
         }
         let mut note = |expr: &mut PreHirExpr, place: Place| {
-            for (key, selects) in &self.join_web.inline_selects {
-                if let Some(index) = selects.iter().position(|select| select.select == *expr) {
-                    places.entry((*key, index)).or_default().push(place);
-                }
+            for id in self.recorded_as(expr) {
+                places.entry(id).or_default().push(place);
             }
             false
         };
-        for (block, body) in bodies.iter().enumerate() {
-            for (prefix, stmt) in body.iter().enumerate() {
-                for_each_select_in_stmt(&mut stmt.clone(), &mut |expr| {
-                    note(expr, Place { block, prefix })
-                });
-            }
-            if let Some(mut read) = leaving[block].clone() {
-                let prefix = body.len();
-                for_each_select(&mut read, &mut |expr| note(expr, Place { block, prefix }));
-            }
+        let stmts = (bodies.iter().enumerate()).flat_map(|(block, body)| {
+            let numbered = body.iter().enumerate();
+            numbered.map(move |(prefix, stmt)| (Place { block, prefix }, stmt))
+        });
+        for (place, stmt) in stmts {
+            for_each_select_in_stmt(&mut stmt.clone(), &mut |expr| note(expr, place));
+        }
+        let reads = (leaving.iter().zip(bodies).enumerate())
+            .filter_map(|(block, (read, body))| Some((block, body.len(), read.clone()?)));
+        for (block, prefix, mut read) in reads {
+            for_each_select(&mut read, &mut |expr| note(expr, Place { block, prefix }));
         }
         places
+    }
+
+    /// The registers `expr` was recorded for, with its number there.
+    fn recorded_as<'s>(
+        &'s self,
+        expr: &'s PreHirExpr,
+    ) -> impl Iterator<Item = (MergeKey, usize)> + 's {
+        (self.join_web.inline_selects.iter()).filter_map(move |(key, selects)| {
+            let index = selects.iter().position(|select| select.select == *expr)?;
+            Some((*key, index))
+        })
     }
 
     /// The blocks that can run between entering `merge` and entering `block`.

@@ -122,10 +122,14 @@ impl<'a> PreviewBuilder<'a> {
         let leaving = self.reads_leaving_blocks()?;
         let mut names = self.carrier_names();
         let mut inline = self.plan_inline_repairs(&mut names, &bodies, &leaving);
+        let others: Vec<SplitJoinCopy> = (inline.values().flat_map(|carrier| &carrier.copies))
+            .chain(edge_copies)
+            .cloned()
+            .collect();
         let first = PlannedReads {
             bodies: &bodies,
             leaving: &leaving,
-            copies: Vec::new(),
+            copies: others.iter().collect(),
             at_merge: Vec::new(),
         };
         let mut repairs: Repairs = failing
@@ -139,11 +143,7 @@ impl<'a> PreviewBuilder<'a> {
                 Some((*key, repair))
             })
             .collect();
-        let others: Vec<SplitJoinCopy> = (inline.values().flat_map(|carrier| &carrier.copies))
-            .chain(edge_copies)
-            .cloned()
-            .collect();
-        self.replace_repairs_seen_elsewhere(&mut repairs, &mut names, &first, &others);
+        self.replace_repairs_seen_elsewhere(&mut repairs, &mut names, &first);
         // A value moved to an edge keeps the selects it was lowered with.
         let moved: Vec<&PreHirExpr> = (repairs.values())
             .flat_map(|repair| {
@@ -206,10 +206,9 @@ impl<'a> PreviewBuilder<'a> {
         repairs: &mut Repairs,
         names: &mut CarrierNames,
         first: &PlannedReads<'_>,
-        others: &[SplitJoinCopy],
     ) {
         loop {
-            let reads = first.with_planned(repairs, others);
+            let reads = first.with_planned(repairs);
             let is_seen = |(key, repair): &(&MergeKey, &Repair)| {
                 repair.carrier.is_none()
                     && !(repair.copies.iter())
@@ -390,20 +389,16 @@ impl<'a> PreviewBuilder<'a> {
     /// memory, as its address may be anywhere; the address itself is not read
     /// from anything.
     pub(super) fn may_change(&self, expr: &PreHirExpr, stmts: &[PreHirStmt]) -> bool {
-        let has_load = reads_memory(expr);
-        let reads = |is_match: &dyn Fn(&String) -> bool| {
-            any_subexpr(expr, &|expr| match expr {
-                PreHirExpr::Var(name) => is_match(name),
-                PreHirExpr::AddressOfLocal(name) => has_load && is_match(name),
-                _ => false,
-            })
-        };
+        if reads_name(expr, &|name| slice_defines_var(stmts, name)) {
+            return true;
+        }
         let is_on_stack = |name: &String| self.locals.values().any(|slot| slot.name == *name);
         let writes_stack = |stmt: &PreHirStmt| matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(name), .. } if is_on_stack(name));
-        let writes_memory = stmts.iter().any(may_write_memory);
-        reads(&|name| slice_defines_var(stmts, name))
-            || (writes_memory && reads(&is_on_stack))
-            || (has_load && (writes_memory || stmts.iter().any(writes_stack)))
+        let has_load = reads_memory(expr);
+        match stmts.iter().any(may_write_memory) {
+            true => has_load || reads_name(expr, &is_on_stack),
+            false => has_load && stmts.iter().any(writes_stack),
+        }
     }
 
     /// The value `write` left in its variable, as wide as the select it
@@ -528,12 +523,8 @@ struct PlannedReads<'r> {
 }
 
 impl<'r> PlannedReads<'r> {
-    /// These, and what the assignments of `repairs` and `edge_copies` read.
-    fn with_planned<'p>(
-        &self,
-        repairs: &'p Repairs,
-        edge_copies: &'p [SplitJoinCopy],
-    ) -> PlannedReads<'p>
+    /// These, and what the assignments of `repairs` read.
+    fn with_planned<'p>(&self, repairs: &'p Repairs) -> PlannedReads<'p>
     where
         'r: 'p,
     {
@@ -541,7 +532,7 @@ impl<'r> PlannedReads<'r> {
             bodies: self.bodies,
             leaving: self.leaving,
             copies: (repairs.values().flat_map(|repair| &repair.copies))
-                .chain(edge_copies)
+                .chain(self.copies.iter().copied())
                 .collect(),
             at_merge: repairs
                 .iter()
@@ -661,6 +652,17 @@ fn may_write_memory(stmt: &PreHirStmt) -> bool {
 
 pub(super) fn has_call(expr: &PreHirExpr) -> bool {
     any_subexpr(expr, &|expr| matches!(expr, PreHirExpr::Call { .. }))
+}
+
+/// Whether `expr` reads a variable whose name is a match, by its name or
+/// through its address.
+fn reads_name(expr: &PreHirExpr, is_match: &dyn Fn(&String) -> bool) -> bool {
+    let has_load = reads_memory(expr);
+    any_subexpr(expr, &|expr| match expr {
+        PreHirExpr::Var(name) => is_match(name),
+        PreHirExpr::AddressOfLocal(name) => has_load && is_match(name),
+        _ => false,
+    })
 }
 
 fn reads_memory(expr: &PreHirExpr) -> bool {
