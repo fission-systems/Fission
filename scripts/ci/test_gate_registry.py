@@ -83,7 +83,8 @@ class GateRegistryTests(unittest.TestCase):
         self.assertEqual(records["run_cli_smoke"]["path_reasons"], [])
         self.assertIn("cli-smoke-linux", result["required_jobs"])
         self.assertEqual(records["run_interactive_runtime_tests"]["parent_flag"], "run_tests")
-        self.assertEqual(result["test_partitions"], 1)
+        # The set includes fission-cli, whose suites run as two jobs.
+        self.assertEqual(result["test_partitions"], 2)
 
     def test_docs_only_explanation_does_not_resolve_cargo(self):
         result = explain(["docs/index.md"], "pull_request", {}, ROOT)
