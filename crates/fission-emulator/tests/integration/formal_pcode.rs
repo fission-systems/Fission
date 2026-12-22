@@ -99,7 +99,12 @@ struct Program {
     ops: Vec<PcodeOp>,
 }
 
-fn parse(base: &MachineState, endian: &str, pages: &str, windows: &str, ops: &str) -> Program {
+/// `text` is `endian pages windows ops`.
+fn parse(base: &MachineState, text: &str) -> Program {
+    let fields: Vec<&str> = text.split(' ').collect();
+    let [endian, pages, windows, ops] = fields[..] else {
+        panic!("malformed program {text}");
+    };
     let mut layout = base.spaces_layout.clone();
     layout.big_endian = match endian {
         "le" => false,
@@ -108,42 +113,49 @@ fn parse(base: &MachineState, endian: &str, pages: &str, windows: &str, ops: &st
     };
     let mut state = MachineState::with_layout(layout).with_page_faults(true);
     for page in pages.split(',').filter(|page| *page != "-") {
-        let (number, permission) = page.split_once('=').expect("page=permission");
-        let flags = match permission {
-            "n" => prot::NONE,
-            "r" => prot::READ,
-            "w" => prot::WRITE,
-            "rw" => prot::RW,
-            _ => panic!("unknown permission {permission}"),
-        };
-        let start = number.parse::<u64>().expect("page number") << 12;
-        state.page_map.map_region(start, 0x1000, flags, true);
+        map_page(&mut state, page);
     }
-    let mut spans = Vec::new();
-    for window in windows.split(',') {
-        let fields: Vec<&str> = window.split(':').collect();
-        let [name, offset, bytes] = fields[..] else {
-            panic!("malformed window {window}");
-        };
-        let (id, offset, bytes) = (
-            space(&state, name),
-            offset.parse::<u64>().expect("window offset"),
-            unhex(bytes),
-        );
-        assert!(!bytes.is_empty(), "a window with nothing to observe");
-        if name == "m" {
-            state.write_ram_unprotected(offset, &bytes).unwrap();
-        } else {
-            state.write_space(id, offset, &bytes).unwrap();
-        }
-        spans.push((id, offset, bytes.len()));
-    }
+    let windows = windows
+        .split(',')
+        .map(|window| fill_window(&mut state, window))
+        .collect();
     let ops = ops.split(';').map(|text| parse_op(&state, text)).collect();
     Program {
         state,
-        windows: spans,
+        windows,
         ops,
     }
+}
+
+fn map_page(state: &mut MachineState, page: &str) {
+    let (number, permission) = page.split_once('=').expect("page=permission");
+    let flags = match permission {
+        "n" => prot::NONE,
+        "r" => prot::READ,
+        "w" => prot::WRITE,
+        "rw" => prot::RW,
+        _ => panic!("unknown permission {permission}"),
+    };
+    let start = number.parse::<u64>().expect("page number") << 12;
+    state.page_map.map_region(start, 0x1000, flags, true);
+}
+
+/// Store a window's initial bytes, and return where to observe it again.
+fn fill_window(state: &mut MachineState, window: &str) -> (u64, u64, usize) {
+    let fields: Vec<&str> = window.split(':').collect();
+    let [name, offset, bytes] = fields[..] else {
+        panic!("malformed window {window}");
+    };
+    let id = space(state, name);
+    let offset = offset.parse::<u64>().expect("window offset");
+    let bytes = unhex(bytes);
+    assert!(!bytes.is_empty(), "a window with nothing to observe");
+    if name == "m" {
+        state.write_ram_unprotected(offset, &bytes).unwrap();
+    } else {
+        state.write_space(id, offset, &bytes).unwrap();
+    }
+    (id, offset, bytes.len())
 }
 
 /// How a program ended: ops completed, the refused access if any, and every
@@ -221,11 +233,8 @@ fn by_interpreter(emu: &mut Emulator, program: &Program) -> Outcome {
 }
 
 fn observe(emu: &mut Emulator, line: &str) -> String {
-    let fields: Vec<&str> = line.split(' ').collect();
-    let [id, endian, pages, windows, ops] = fields[..] else {
-        panic!("malformed program {line}");
-    };
-    let program = parse(&emu.state, endian, pages, windows, ops);
+    let (id, text) = line.split_once(' ').expect("id and program");
+    let program = parse(&emu.state, text);
     let seen = by_interpreter(emu, &program);
     assert_eq!(seen, by_evaluator(&program), "engines disagree on {line}");
     let bytes: Vec<String> = seen

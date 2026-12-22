@@ -1,6 +1,6 @@
 """FVI-16 scalar P-code programs and an integer oracle. No dependency on the two backends."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 from itertools import product
 import random
@@ -13,6 +13,7 @@ OPS = ("copy", "add", "load", "store")
 PERMISSIONS = ("n", "r", "w", "rw")
 MUTANTS = ("order", "last_byte", "subtract", "partial_store", "late_read", "base_address",
            "lost_prefix")
+OP_CLAIMS = {"add": "int_add"}
 CLAIMS = ("copy", "int_add", "load", "store", "overlap", "round_trip", "sequence",
           "fault_read", "fault_write")
 
@@ -40,11 +41,11 @@ class Op:
 
 @dataclass(frozen=True)
 class Program:
-    family: str
     endian: str
     pages: tuple    # (page number, permission)
     windows: tuple  # (space, offset, initial bytes)
     ops: tuple
+    family: str = ""
 
     def wire(self, i):
         pages = ",".join(f"{n}={p}" for n, p in self.pages) or "-"
@@ -137,21 +138,26 @@ def overlapping(op):
     return any(s == space and x != at and abs(x - at) < op.size for s, x in op.reads())
 
 
+def reloads(store, load):
+    """Whether two neighbours store a word and load the same word back."""
+    return ((store.kind, load.kind) == ("store", "load")
+            and (store.dst, store.size) == (load.a, load.size))
+
+
+def completed(program):
+    return program.ops[:simulate(program)[0]]
+
+
 def claims_of(program):
     """The claims whose statement this program's observed run exercises."""
     done, stop, _ = simulate(program)
     ran = program.ops[:done]
-    names = {"int_add" if op.kind == "add" else op.kind for op in ran}
-    if any(overlapping(op) for op in ran):
-        names.add("overlap")
-    if any(a.kind == "store" and b.kind == "load" and a.dst == b.a and a.size == b.size
-           for a, b in zip(ran, ran[1:])):
-        names.add("round_trip")
-    if stop != "ok":
-        names.add({"r": "fault_read", "w": "fault_write"}[stop[0]])
-        if done:
-            names.add("sequence")
-    return names
+    exercised = dict(overlap=any(map(overlapping, ran)),
+                     round_trip=any(map(reloads, ran, ran[1:])),
+                     fault_read=stop.startswith("r"), fault_write=stop.startswith("w"),
+                     sequence=0 < done < len(program.ops))
+    return ({OP_CLAIMS.get(op.kind, op.kind) for op in ran}
+            | {name for name, holds in exercised.items() if holds})
 
 
 # --- Programs ---------------------------------------------------------------
@@ -169,8 +175,8 @@ class Builder:
         base = [("r", REG), ("u", TEMP), ("m", RAM)]
         return tuple((s, o, self.rng.randbytes(SPAN)) for s, o in [*base, *extra])
 
-    def program(self, family, endian, ops, pages=((1, "rw"), (2, "rw")), extra=()):
-        return Program(family, endian, tuple(pages), self.windows(*extra), tuple(ops))
+    def program(self, endian, ops, pages=((1, "rw"), (2, "rw")), extra=()):
+        return Program(endian, tuple(pages), self.windows(*extra), tuple(ops))
 
     def constant(self, size):
         """Extremes, sign boundaries, carries, and payloads wider than the operand."""
@@ -184,17 +190,17 @@ def value_programs(b):
         for i in range(4):
             r, u, m = f"r{REG + i}", f"u{TEMP + i + 2}", RAM + 4 + i
             other = f"r{REG + 12}"
-            yield b.program("value", endian, [Op("copy", n, r, b.constant(n))])
-            yield b.program("value", endian, [Op("copy", n, r, u)])
-            yield b.program("value", endian, [Op("copy", n, u, r)])
-            yield b.program("value", endian, [Op("add", n, r, u, b.constant(n))])
-            yield b.program("value", endian, [Op("add", n, u, r, other)])
-            yield b.program("value", endian, [Op("add", n, r, b.constant(n), b.constant(n))])
-            yield b.program("value", endian, [Op("load", n, r, m)])
-            yield b.program("value", endian, [Op("load", n, u, m)])
-            yield b.program("value", endian, [Op("store", n, m, b.constant(n))])
-            yield b.program("value", endian, [Op("store", n, m, r)])
-            yield b.program("round_trip", endian, [Op("store", n, m, u), Op("load", n, r, m)])
+            yield b.program(endian, [Op("copy", n, r, b.constant(n))])
+            yield b.program(endian, [Op("copy", n, r, u)])
+            yield b.program(endian, [Op("copy", n, u, r)])
+            yield b.program(endian, [Op("add", n, r, u, b.constant(n))])
+            yield b.program(endian, [Op("add", n, u, r, other)])
+            yield b.program(endian, [Op("add", n, r, b.constant(n), b.constant(n))])
+            yield b.program(endian, [Op("load", n, r, m)])
+            yield b.program(endian, [Op("load", n, u, m)])
+            yield b.program(endian, [Op("store", n, m, b.constant(n))])
+            yield b.program(endian, [Op("store", n, m, r)])
+            yield b.program(endian, [Op("store", n, m, u), Op("load", n, r, m)])
 
 
 def overlap_programs(b):
@@ -203,9 +209,9 @@ def overlap_programs(b):
         for delta in range(-n + 1, n):
             for space, base in (("r", REG + 8), ("u", TEMP + 8)):
                 dst, src = f"{space}{base}", f"{space}{base + delta}"
-                yield b.program("overlap", endian, [Op("copy", n, dst, src)])
-                yield b.program("overlap", endian, [Op("add", n, dst, b.constant(n), src)])
-                yield b.program("overlap", endian, [Op("add", n, dst, src, dst)])
+                yield b.program(endian, [Op("copy", n, dst, src)])
+                yield b.program(endian, [Op("add", n, dst, b.constant(n), src)])
+                yield b.program(endian, [Op("add", n, dst, src, dst)])
 
 
 def page_programs(b):
@@ -217,8 +223,8 @@ def page_programs(b):
             at = 2 * PAGE - before
             for pages in layouts:
                 first = Op("copy", 1, f"r{REG + 20}", "i165")
-                yield b.program("page", endian, [first, Op("store", n, at, f"r{REG}")], pages)
-                yield b.program("page", endian, [first, Op("load", n, f"r{REG}", at)], pages)
+                yield b.program(endian, [first, Op("store", n, at, f"r{REG}")], pages)
+                yield b.program(endian, [first, Op("load", n, f"r{REG}", at)], pages)
 
 
 def edge_programs(b):
@@ -227,16 +233,16 @@ def edge_programs(b):
         at = TOP - n
         window = [("r", TOP - SPAN), ("u", TOP - SPAN)]
         for slot in ("r", "u"):
-            yield b.program("edge", endian, [Op("copy", n, f"{slot}{at}", b.constant(n)),
-                                             Op("add", n, f"r{REG}", f"{slot}{at}", "i1")],
+            yield b.program(endian, [Op("copy", n, f"{slot}{at}", b.constant(n)),
+                                     Op("add", n, f"r{REG}", f"{slot}{at}", "i1")],
                             extra=window)
-        yield b.program("edge", endian, [Op("store", n, at, "i1")])
-        yield b.program("edge", endian, [Op("load", n, f"r{REG}", at)])
+        yield b.program(endian, [Op("store", n, at, "i1")])
+        yield b.program(endian, [Op("load", n, f"r{REG}", at)])
 
 
-def random_programs(b, count):
+def random_programs(b):
     rng = b.rng
-    for _ in range(count):
+    for _ in range(1024):
         def slot(n):
             space, base = rng.choice((("r", REG), ("u", TEMP)))
             return f"{space}{base + rng.randrange(SPAN - n + 1)}"
@@ -258,11 +264,14 @@ def random_programs(b, count):
             }[kind]())
         second = rng.choice(("rw", "rw", "rw", "r", "w", "n"))
         pages = [(1, "rw"), (2, second)][:rng.choice((1, 2, 2, 2))]
-        yield b.program("random", rng.choice(ENDIANS), ops, pages)
+        yield b.program(rng.choice(ENDIANS), ops, pages)
+
+
+FAMILIES = dict(value=value_programs, overlap=overlap_programs, page=page_programs,
+                edge=edge_programs, random=random_programs)
 
 
 def generate(seed):
     b = Builder(seed)
-    return [*value_programs(b), *overlap_programs(b), *page_programs(b), *edge_programs(b),
-            *random_programs(b, 1024)]
+    return [replace(p, family=name) for name, make in FAMILIES.items() for p in make(b)]
 

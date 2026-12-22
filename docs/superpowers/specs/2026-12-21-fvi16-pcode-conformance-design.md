@@ -4,7 +4,7 @@
 **Status:** approved by the owner (2026-12-21); this document records it
 **Related:** [ADR 0034](../../adr/0034-formal-verification-of-core-algorithms.md),
 [policy](../../architecture/FORMAL_VERIFICATION.md),
-[FVI-15](../../../formal/README.md#fvi-15--p-code-execution-foundation) (#2790, this work is stacked on it)
+FVI-15 in `formal/README.md` (#2790, this work is stacked on it)
 
 ## Intent
 

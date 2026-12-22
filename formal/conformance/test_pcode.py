@@ -1,6 +1,7 @@
 """FVI-16 corpus, oracle and comparator tests. No Lean or Rust build required."""
 
 import json
+from itertools import product
 from pathlib import Path
 import tempfile
 import unittest
@@ -13,7 +14,20 @@ PROGRAMS = v.generate(504)
 
 def program(ops, endian="le", pages=((1, "rw"), (2, "r")), windows=None):
     windows = windows or (("r", 0, bytes(range(1, 13))), ("m", 0x1ffc, bytes(range(0xa0, 0xa8))))
-    return v.Program("test", endian, tuple(pages), tuple(windows), tuple(ops))
+    return v.Program(endian, tuple(pages), tuple(windows), tuple(ops))
+
+
+def touched(p):
+    """Every register, temporary and RAM byte the completed instructions name."""
+    places = [(op.size, *at) for op in v.completed(p) for at in [*op.reads(), op.writes()]]
+    return {(space, at + i) for size, space, at in places if space != "i" for i in range(size)}
+
+
+def refused_after_base(p):
+    """Whether the memory access that follows a first COPY stops past its first byte."""
+    stop, access = v.simulate(p)[1], p.ops[1]
+    base = access.dst if access.kind == "store" else access.a
+    return stop != "ok" and int(stop[2:]) > base
 
 
 class Oracle(unittest.TestCase):
@@ -54,34 +68,21 @@ class Corpus(unittest.TestCase):
         self.assertNotEqual(PROGRAMS, v.generate(505))
 
     def test_every_claim_has_varied_observations(self):
-        seen = {}
-        for p in PROGRAMS:
-            for claim in v.claims_of(p):
-                seen.setdefault(claim, set()).add((p.endian, p.ops[-1].size))
-        self.assertEqual(set(seen), set(v.CLAIMS))
-        for claim, cells in seen.items():
+        claimed = [(p, v.claims_of(p)) for p in PROGRAMS]
+        self.assertEqual(set().union(*(names for _, names in claimed)), set(v.CLAIMS))
+        for claim in v.CLAIMS:
+            cells = {(p.endian, p.ops[-1].size) for p, names in claimed if claim in names}
             sizes = range(2, 9) if claim == "overlap" else range(1, 9)
-            self.assertLessEqual({(e, n) for e in v.ENDIANS for n in sizes}, cells, claim)
+            self.assertLessEqual(set(product(v.ENDIANS, sizes)), cells, claim)
 
     def test_a_refusal_after_the_base_occurs_for_each_access_and_width(self):
-        seen = set()
-        for p in PROGRAMS:
-            stop = v.simulate(p)[1]
-            if p.family == "page" and stop != "ok":
-                access = p.ops[1]
-                base = access.dst if access.kind == "store" else access.a
-                if int(stop[2:]) > base:
-                    seen.add((access.kind, access.size))
-        self.assertEqual(seen, {(k, n) for k in ("load", "store") for n in range(2, 9)})
+        seen = {(p.ops[1].kind, p.ops[1].size) for p in PROGRAMS
+                if p.family == "page" and refused_after_base(p)}
+        self.assertEqual(seen, set(product(("load", "store"), range(2, 9))))
 
-    def test_every_access_stays_inside_an_observed_window(self):
+    def test_every_completed_access_is_observed(self):
         for p in PROGRAMS:
-            covered = {(s, o + i) for s, o, d in p.windows for i in range(len(d))}
-            faults = v.simulate(p)[1] != "ok"
-            for op in p.ops:
-                for space, at in [*op.reads(), op.writes()]:
-                    if space != "i" and not (faults and space == "m"):
-                        self.assertLessEqual({(space, at + i) for i in range(op.size)}, covered)
+            self.assertLessEqual(touched(p), set(v.Machine(p).bytes))
 
     def test_each_planted_error_is_detected(self):
         self.assertEqual(set(pcode_run.controls(PROGRAMS)), set(v.MUTANTS))
@@ -140,24 +141,38 @@ class Comparator(unittest.TestCase):
 
 
 class Claims(unittest.TestCase):
-    TEXT = pcode_run.CLAIMS.read_text()
+    def setUp(self):
+        self.record = json.loads(pcode_run.CLAIMS.read_text())
+        self.live = dict(self.record["statements"])
 
     def test_a_changed_statement_is_not_the_reviewed_one(self):
-        record = json.loads(self.TEXT)
-        self.assertEqual(pcode_run.reviewed(self.TEXT, record["statements"]), record)
-        name = next(iter(record["statements"]))
-        changed = dict(record["statements"], **{name: "0" * 64})
-        self.assertNotEqual(pcode_run.reviewed(self.TEXT, changed), record)
+        self.assertEqual(pcode_run.refresh(self.record, self.live), self.record)
+        self.live[next(iter(self.live))] = "0" * 64
+        self.assertNotEqual(pcode_run.refresh(self.record, self.live), self.record)
 
     def test_missing_theorems_and_claims_are_refused(self):
-        record = json.loads(self.TEXT)
-        short = dict(record["statements"])
-        short.popitem()
+        self.live.popitem()
         with self.assertRaisesRegex(ValueError, "incomplete theorem inspection"):
-            pcode_run.reviewed(self.TEXT, short)
-        del record["claims"]["load"]
+            pcode_run.refresh(self.record, self.live)
+        self.record["claims"]["load"]["theorems"] = []
+        with self.assertRaisesRegex(ValueError, "names no theorem"):
+            pcode_run.theorems(self.record)
+        del self.record["claims"]["load"]
         with self.assertRaisesRegex(ValueError, "claims differ"):
-            pcode_run.reviewed(json.dumps(record), None)
+            pcode_run.theorems(self.record)
+
+
+class Levels(unittest.TestCase):
+    PASSED = dict(mismatches=0, clean_tree=True, cells=64, claims=dict.fromkeys(v.CLAIMS, 1))
+
+    def test_only_a_clean_passing_run_earns_levels(self):
+        report = dict(self.PASSED)
+        self.assertEqual((pcode_run.conclude(report), report["status"]), (0, "pass"))
+        self.assertEqual(report["levels"], dict.fromkeys(v.CLAIMS, "F3"))
+        for change, code in ((dict(clean_tree=False), 0), (dict(mismatches=1), 1)):
+            report = dict(self.PASSED, **change)
+            self.assertEqual(pcode_run.conclude(report), code)
+            self.assertNotIn("levels", report)
 
 
 if __name__ == "__main__":

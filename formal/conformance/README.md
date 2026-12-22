@@ -148,8 +148,7 @@ byte order, an unchecked last byte or a store that is partly written.
 
 | Family | Programs per seed | Scope |
 | --- | ---: | --- |
-| value | 640 | Each operation and operand kind at widths 1–8, both byte orders |
-| round_trip | 64 | STORE then LOAD of the same word |
+| value | 704 | Each operation and operand kind at widths 1–8, both byte orders, and STORE then LOAD of the same word |
 | overlap | 768 | Every offset at which destination and input share a byte |
 | page | 4,400 | Every split of an access over two pages, under all 25 pairs of permissions or missing pages |
 | edge | 64 | The last bytes of each space |
