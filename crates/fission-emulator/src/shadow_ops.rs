@@ -848,13 +848,31 @@ pub(crate) fn is_nonzero(value: fission_solver::SymExpr) -> fission_solver::SymE
     }
 }
 
+/// The bit that `INT_CARRY`, `INT_SCARRY`, `INT_SBORROW`, `BOOL_AND`,
+/// `BOOL_OR` or `BOOL_XOR` makes of `a` and `b`.
+pub(crate) fn one_bit_expression(
+    opcode: fission_pcode_ir::ir::PcodeOpcode,
+    a: fission_solver::SymExpr,
+    b: fission_solver::SymExpr,
+) -> fission_solver::SymExpr {
+    use fission_pcode_ir::ir::PcodeOpcode;
+    use fission_solver::SymExpr;
+    // Any nonzero byte is true, so two true operands may share no set bit.
+    match opcode {
+        PcodeOpcode::BoolAnd => SymExpr::new_and(is_nonzero(a), is_nonzero(b)),
+        PcodeOpcode::BoolOr => SymExpr::Or(Box::new(is_nonzero(a)), Box::new(is_nonzero(b))),
+        PcodeOpcode::BoolXor => SymExpr::new_xor(is_nonzero(a), is_nonzero(b)),
+        _ => overflow_expression(opcode, a, b),
+    }
+}
+
 /// `INT_CARRY`, `INT_SCARRY` or `INT_SBORROW` of `a` and `b` as one bit, at
 /// `a`'s width.
 ///
 /// The unsigned sum carries out when it wraps below an operand. The signed sum
 /// overflows when its sign is neither operand's, the signed difference when
 /// the operands' signs differ and its own is not `a`'s.
-pub(crate) fn overflow_expression(
+fn overflow_expression(
     opcode: fission_pcode_ir::ir::PcodeOpcode,
     a: fission_solver::SymExpr,
     b: fission_solver::SymExpr,

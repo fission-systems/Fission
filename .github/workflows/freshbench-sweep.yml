@@ -45,6 +45,11 @@ jobs:
       shards: ${{ fromJSON(inputs.shards || '56') }}
       structuring_arm: ${{ inputs.structuring_arm || 'default' }}
       compare_run: ${{ inputs.compare_run || '' }}
+      # The nightly starts every shard at once. A dispatch, usually on a branch
+      # in working hours, leaves runners for pull requests: the organization
+      # has 60, and dispatched sweeps held 17% of them while required Fast Gate
+      # jobs waited (2026-12-20/22).
+      max_parallel: ${{ github.event_name == 'schedule' && 256 || 24 }}
 
   # Rows lost their output since the last passing sweep: find the commit.
   # Only on main: the baseline is a main sweep and the verdict goes on main's
