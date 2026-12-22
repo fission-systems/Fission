@@ -97,61 +97,6 @@ pub fn raw_pcode_function(
     lift_function(binary, addr).map(|lifted| lifted.function)
 }
 
-/// What `binary`'s compiler spec states for analyses of raw P-code: the user
-/// ops it declares no-ops (an empty/no-effect `<callotherfixup>` body, such
-/// as ARM's `setISAMode`) and the register
-/// state the calling convention fixes (Fission's `<fission_register_state>`).
-/// Register facts are `(SLEIGH register name, mask, value)`.
-///
-/// The decompiler reads the same declarations into `NirRenderOptions`
-/// (`cspec_callother_noops`, `cspec_entry_register_bits`,
-/// `cspec_call_return_register_bits`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CspecAnalysisFacts {
-    /// User ops with no effect, by name.
-    pub noop_userops: Vec<String>,
-    /// The register state at function entry.
-    pub entry_register_bits: Vec<(String, u64, u64)>,
-    /// The register states a call may return in, one per alternative.
-    pub call_return_register_bits: Vec<Vec<(String, u64, u64)>>,
-}
-
-/// [`CspecAnalysisFacts`] for `binary`; empty when no compiler spec resolves.
-#[must_use]
-pub fn cspec_analysis_facts(binary: &LoadedBinary) -> CspecAnalysisFacts {
-    let Some(load_spec) = binary.load_spec() else {
-        return CspecAnalysisFacts::default();
-    };
-    let language_id = load_spec.pair.language_id.as_str();
-    let Some(model) = fission_pcode::midend::cspec::register_model_for_language(language_id) else {
-        return CspecAnalysisFacts::default();
-    };
-    let Some(resolved) = fission_pcode::midend::cspec::loader::load_cspec_for_pair(
-        &fission_sleigh::compiler::sleigh_languages_root(),
-        language_id,
-        load_spec.pair.compiler_spec_id.as_str(),
-        &model.to_sla_register_map(),
-    ) else {
-        return CspecAnalysisFacts::default();
-    };
-    let bits = |state: &[fission_pcode::midend::cspec::CspecRegisterBits]| {
-        state
-            .iter()
-            .map(|bits| (bits.register.clone(), bits.mask, bits.value))
-            .collect::<Vec<_>>()
-    };
-    CspecAnalysisFacts {
-        noop_userops: resolved.callother_noops(),
-        entry_register_bits: bits(&resolved.register_state.entry),
-        call_return_register_bits: resolved
-            .register_state
-            .call_return
-            .iter()
-            .map(|state| bits(state))
-            .collect(),
-    }
-}
-
 /// Compute the bounded `(max_bytes, instruction_limit)` window for `lift_function`.
 fn compute_lift_window(
     binary: &LoadedBinary,
