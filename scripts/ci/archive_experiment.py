@@ -31,15 +31,20 @@ def case_key(suite: ET.Element, case: ET.Element, path: Path) -> tuple[str, str]
     return key
 
 
+def distinct(keys: list[tuple[str, str]], path: Path) -> set[tuple[str, str]]:
+    identities = set(keys)
+    if len(identities) != len(keys):
+        raise ValueError(f"missing or duplicate test identity: {path}")
+    return identities
+
+
 def test_ids(path: Path) -> set[tuple[str, str]]:
     """Require complete passing JUnit evidence, keyed by binary and test name."""
     root = ET.parse(path).getroot()
     if root.tag != "testsuites":
         raise ValueError(f"unexpected JUnit root: {path}")
     keys = [key for suite in root.findall("testsuite") for key in suite_keys(suite, path)]
-    identities = set(keys)
-    if len(identities) != len(keys):
-        raise ValueError(f"missing or duplicate test identity: {path}")
+    identities = distinct(keys, path)
     if not identities or int(root.get("tests", "-1")) != len(identities):
         raise ValueError(f"empty or incomplete JUnit report: {path}")
     return identities
