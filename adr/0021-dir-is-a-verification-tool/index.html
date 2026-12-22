@@ -2028,7 +2028,8 @@ check is broken on purpose.</p>
   Remove that code (the product types in <code>product.rs</code> and the <code>native</code> region
   reconstructor) in a separate PR after confirming it has no user; until then
   it is not extended. <code>PcodeFoundation</code> and <code>FoundationIdentity</code> stay: they
-  identify the oracle a check ran against (used by <code>fission-quotient</code>).</li>
+  identify the oracle a check ran against (used by <code>fission-quotient</code>, until
+  that crate was removed after v1.2.0).</li>
 <li>The name stays <code>fission-dir</code> for now. A rename to <code>fission-verify</code> is
   mechanical and can follow once the retired code is gone.</li>
 </ul>
