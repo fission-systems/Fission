@@ -5265,10 +5265,10 @@ impl Emulator {
     /// also when it ended in an error. A replay of the recording is not.
     fn run_on_timeline(&mut self, stop_pc: Option<u64>) -> Result<RunOutcome> {
         let result = self.run_inner(stop_pc);
-        if !self.ttd_replaying
-            && !self.replay_quiet
-            && let Some(step) = self.ttd_missed_change()
-        {
+        if self.ttd_replaying || self.replay_quiet {
+            return result;
+        }
+        if let Some(step) = self.ttd_missed_change() {
             self.ttd_drop_from(step);
         }
         result
