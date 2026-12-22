@@ -83,6 +83,7 @@ mod snapshot_validation;
 mod sparc_window_semantics;
 mod srd_semantic_replay;
 mod static_crt_profile;
+mod symbolic_control_flow;
 mod symbolic_in_place;
 mod taint_flow;
 mod taint_through_memory;
