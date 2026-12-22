@@ -33,26 +33,30 @@ to the owning crate's regression tests.
 
 The root workspace has 39 members (37 direct children of `crates/`, the
 nested SLEIGH specs crate and `xtask`) at the rollout baseline.
-Existing scheduled targets remain unchanged. New targets below are authored
-but not compile- or smoke-verified; they are not in the nightly matrix yet.
+Existing scheduled targets remain unchanged. The twelve targets marked
+"Smoked" build on nightly and each finished one short campaign from an empty
+corpus on Linux x86-64 (2026-12-21) without a finding: 200,000 runs each,
+except `fuzz_script_syntax`, which reached 6,570 runs in its 30-second limit.
+That is a smoke check, not coverage. They have no reviewed seeds and are not
+in the nightly matrix yet.
 
 | Member | First target / invariant | Status |
 | --- | --- | --- |
 | fission-loader | Existing format parser targets (5) | Existing |
 | fission-sleigh | Existing decoder target | Existing |
 | fission-decompiler | Existing raw decompilation target | Existing |
-| fission-util | Hex encoding against standard formatting | Authored |
-| fission-core | Work-budget counters and sticky exhaustion vs reference model | Authored |
-| fission-crypto | Pattern offsets, bounds, ordering and match bytes | Authored |
-| fission-cspec | Cspec, pspec and DWARF XML parser robustness | Authored |
-| fission-solver | SMT-LIB parser and incremental parser rejection | Authored |
-| fission-evidence | Hex and runtime trace round trips, run identity | Authored |
-| fission-analysis-protocol | Typed JSON response round trips | Authored |
-| fission-project | Validated project JSON canonicalization | Authored |
-| fission-script | Syntax compilation only, no execution | Authored |
-| fission-ttd | Trace round trip, corruption and truncation rejection | Authored |
-| fission-signatures | FLIRT, FPK and Ghidra pattern parsing | Authored |
-| fission-fuzz | PE32 and snapshot parser robustness | Authored |
+| fission-util | Hex encoding against standard formatting | Smoked |
+| fission-core | Work-budget counters and sticky exhaustion vs reference model | Smoked |
+| fission-crypto | Pattern offsets, bounds, ordering and match bytes | Smoked |
+| fission-cspec | Cspec, pspec and DWARF XML parser robustness | Smoked |
+| fission-solver | SMT-LIB parser and incremental parser rejection | Smoked |
+| fission-evidence | Hex and runtime trace round trips, run identity | Smoked |
+| fission-analysis-protocol | Typed JSON response round trips | Smoked |
+| fission-project | Validated project JSON canonicalization | Smoked |
+| fission-script | Syntax compilation only, no execution | Smoked |
+| fission-ttd | Trace round trip, corruption and truncation rejection | Smoked |
+| fission-signatures | FLIRT, FPK and Ghidra pattern parsing | Smoked |
+| fission-fuzz | PE32 and snapshot parser robustness | Smoked |
 | fission-analysis-db | Bounded fact updates: stable IDs and lookup consistency | Planned |
 | fission-analysis-kernel | Bounded request construction: typed rejection and deterministic results | Planned |
 | fission-causal | Small causal graphs: edge and intervention invariants | Planned |
