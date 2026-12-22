@@ -29,7 +29,7 @@
 use super::super::{HirExpr, HirFunction, HirLValue, HirUnaryOp, MlilPreviewOptions, NirType};
 use super::common::{self, Prepared, decode_string_literal};
 use super::flatten::{Exit, Machine, flatten, has_goto};
-use super::types::{Arith, Scalar, TypeEnv, arith, bits_view, promote, wrap_constant};
+use super::types::{Arith, FloatBits, Scalar, TypeEnv, arith, bits_view, promote, wrap_constant};
 use super::walk::{Case, LoopKind, Out, ScopeId, Stmt, for_each_stmt, lower};
 use fission_midend_core::ir::HirBinaryOp;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -1168,9 +1168,13 @@ impl<'a> RustEmitter<'a> {
         let target = rust_type(to);
         match (value.ty, to) {
             (Scalar::Ptr { .. }, Scalar::Ptr { .. }) => R { ty: to, ..value },
-            (Scalar::Int { .. }, Scalar::Int { .. } | Scalar::Float { .. })
+            (Scalar::Int { bits, signed }, Scalar::Float { bits: to_bits })
                 if value.literal.is_some() =>
             {
+                let exact = wrap_constant(value.literal.unwrap_or_default(), bits, signed);
+                float_literal(FloatBits::of_int(exact, to_bits), to)
+            }
+            (Scalar::Int { .. }, Scalar::Int { .. }) if value.literal.is_some() => {
                 literal(value.literal.unwrap_or_default(), to)
             }
             (from, Scalar::Bool) => {
@@ -1460,15 +1464,31 @@ fn literal(value: i64, ty: Scalar) -> R {
                 literal: Some(wrapped as i64),
             }
         }
-        Scalar::Float { .. } => R {
-            text: format!("{value}{}", rust_type(ty)),
-            ty,
-            atomic: value >= 0,
-            literal: None,
-        },
+        Scalar::Float { bits } => float_literal(FloatBits::of_const(value, bits), ty),
         Scalar::Bool => R::new((value != 0).to_string(), ty, true),
         Scalar::Ptr { .. } => R::new(format!("(0x{:x}usize as *mut u8)", value as u64), ty, true),
         Scalar::Agg { size } => R::new(format!("[0u8; {size}]"), ty, true),
+    }
+}
+
+/// The float constant `value` as a literal of type `ty` (`1.0_f32`,
+/// `f64::INFINITY`, `f32::from_bits(0x7fc00000)` for a NaN, keeping its
+/// payload).
+fn float_literal(value: FloatBits, ty: Scalar) -> R {
+    let name = if value.single { "f32" } else { "f64" };
+    let text = match value.decimal() {
+        Some(decimal) => format!("{decimal}_{name}"),
+        None if value.is_nan() => format!("{name}::from_bits(0x{:x})", value.raw),
+        None if value.is_negative() => format!("{name}::NEG_INFINITY"),
+        None => format!("{name}::INFINITY"),
+    };
+    R {
+        // `-1.0_f32` is a negation, not an operand: `-1.0_f32.abs()` is
+        // `-(1.0_f32.abs())`.
+        atomic: !text.starts_with('-'),
+        text,
+        ty,
+        literal: None,
     }
 }
 
