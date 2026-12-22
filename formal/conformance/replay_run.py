@@ -24,8 +24,8 @@ ANSWERS = dict(travel=(re.compile(rf"[+-]{MACHINE}:({STEPS})"), re.compile(SNAPS
 
 def decode(line, i, session):
     """Accept only a well-formed answer to session `i`, so a blank stream cannot agree."""
-    fields = line.rstrip("\n").split(" ")
-    if not line.endswith("\n") or len(fields) != 3 or fields[0] != str(i):
+    fields = re.fullmatch(rf"{i} (\S+) (\S+)\n", line)
+    if fields is None:
         raise ValueError(f"missing, reordered or malformed row {i}: {line[:100]!r}")
     row, snapshot = ANSWERS[session.kind]
     seen = [row.fullmatch(x) for x in fields[1].split("|")]
@@ -34,7 +34,7 @@ def decode(line, i, session):
     held = fields[2].split("/")
     if not all(map(snapshot.fullmatch, held)) or len(held) != len(seen[-1][1].split(".")):
         raise ValueError(f"wrong snapshots in row {i}: {line[-100:]!r}")
-    return f"{fields[1]} {fields[2]}"
+    return line.rstrip("\n").split(" ", 1)[1]
 
 
 def measure(sessions):

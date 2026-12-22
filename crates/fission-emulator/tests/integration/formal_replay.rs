@@ -12,7 +12,7 @@ use fission_emulator::concolic::ConcolicPathState;
 use fission_emulator::core::TtdSeekRefused;
 use fission_emulator::pcode::page_map::prot;
 use fission_emulator::{BareMetalEnv, Emulator, MachineState};
-use fission_ttd::{ExecutionSnapshot, TTDRecorder};
+use fission_ttd::{ExecutionSnapshot, MemoryDelta, ShadowDelta, TTDRecorder};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 
@@ -233,31 +233,53 @@ fn travel(session: &Session, interval: u64) -> (Vec<String>, Emulator) {
     (answers, emu)
 }
 
+/// The bytes and labels that a snapshot's writes touched, by the kind and
+/// place that an answer shows: the first old and the last new value.
+#[derive(Default)]
+struct Touched(BTreeMap<(char, u64), (String, String)>);
+
+impl Touched {
+    fn note(&mut self, key: (char, u64), old: String, new: String) {
+        self.0.entry(key).or_insert((old, String::new())).1 = new;
+    }
+
+    fn memory(&mut self, delta: &MemoryDelta) {
+        assert_eq!(delta.old_value.len(), delta.new_value.len());
+        let bytes = delta.old_value.iter().zip(&delta.new_value);
+        for (at, (old, new)) in (delta.address - DATA..).zip(bytes) {
+            self.note(('m', at), format!("{old:02x}"), format!("{new:02x}"));
+        }
+    }
+
+    fn label(&mut self, emu: &Emulator, delta: &ShadowDelta) {
+        let key = if delta.space_id == emu.state.ram_space() {
+            ('l', delta.address - DATA)
+        } else {
+            ('r', delta.address)
+        };
+        self.note(key, digit(emu, delta.old_node), digit(emu, delta.new_node));
+    }
+}
+
+/// Whether an answer shows this label: that of memory or of one of its
+/// registers. Labels of flags and temporaries change too.
+fn shown(emu: &Emulator, delta: &ShadowDelta) -> bool {
+    let registers = 0..8 * REGISTERS.len() as u64;
+    delta.space_id == emu.state.ram_space()
+        || delta.space_id == emu.state.register_space() && registers.contains(&delta.address)
+}
+
 /// Each byte that a snapshot's writes changed since the one before it.
 fn changes(emu: &Emulator, snapshot: &ExecutionSnapshot) -> String {
-    let mut bytes: BTreeMap<(char, u64), (String, String)> = BTreeMap::new();
-    let mut note = |key, old: String, new: String| {
-        bytes.entry(key).or_insert((old, String::new())).1 = new;
-    };
+    let mut touched = Touched::default();
     for delta in &snapshot.memory_deltas {
-        assert_eq!(delta.old_value.len(), delta.new_value.len());
-        for (i, (old, new)) in (0..).zip(delta.old_value.iter().zip(&delta.new_value)) {
-            let at = delta.address + i - DATA;
-            note(('m', at), format!("{old:02x}"), format!("{new:02x}"));
-        }
+        touched.memory(delta);
     }
-    for delta in &snapshot.shadow_deltas {
-        let (old, new) = (digit(emu, delta.old_node), digit(emu, delta.new_node));
-        if delta.space_id == emu.state.ram_space() {
-            note(('l', delta.address - DATA), old, new);
-        } else if delta.space_id == emu.state.register_space()
-            // The rest are flags, which no answer shows.
-            && delta.address < 8 * REGISTERS.len() as u64
-        {
-            note(('r', delta.address), old, new);
-        }
+    for delta in snapshot.shadow_deltas.iter().filter(|d| shown(emu, d)) {
+        touched.label(emu, delta);
     }
-    let changed: Vec<String> = bytes
+    let changed: Vec<String> = touched
+        .0
         .into_iter()
         .filter(|(_, (old, new))| old != new)
         .map(|((kind, at), (old, new))| format!("{kind}{at}={old}>{new}"))

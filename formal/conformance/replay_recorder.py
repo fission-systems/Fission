@@ -70,8 +70,8 @@ class Recorder(Bench):
 
     def passed(self, changed=False):
         """The first snapshot, or change, that the machine ran past since its anchor."""
-        return next((x.step for x in self.held if self.anchor < x.step <= self.step
-                     and (x.changed or not changed)), None)
+        passed = (x for x in self.held if self.anchor < x.step <= self.step)
+        return next((x.step for x in passed if x.changed or not changed), None)
 
     def drop(self, step):
         if step is not None:
@@ -115,15 +115,21 @@ class Recorder(Bench):
     def between(self, a, b):
         return [w for x in self.held if a < x.step <= b for w in x.writes]
 
+    def undone(self, base, step):
+        """The writes to take back, newest first."""
+        writes = self.between(step, base) + (self.trace if self.error != "keep_trace" else [])
+        return writes if self.error == "undo_in_order" else writes[::-1]
+
+    def redone(self, base, x):
+        writes = self.between(base, x.step)
+        return writes[-len(x.writes):] if self.error == "last_only" else writes
+
     def restore(self, x):
-        cells, base = bytearray(self.now.cells), self.anchor
-        if self.error == "from_here":
-            base = self.step
-        undone = self.between(x.step, base) + (self.trace if self.error != "keep_trace" else [])
-        for i, old, _ in undone if self.error == "undo_in_order" else reversed(undone):
+        cells = bytearray(self.now.cells)
+        base = self.step if self.error == "from_here" else self.anchor
+        for i, old, _ in self.undone(base, x.step):
             cells[i] = old
-        redone = self.between(base, x.step)
-        for i, _, new in redone[-len(x.writes):] if self.error == "last_only" else redone:
+        for i, _, new in self.redone(base, x):
             cells[i] = new
         self.put_back(x.at, x.registers, bytes(cells))
         self.step = self.anchor = x.step
@@ -133,8 +139,9 @@ class Recorder(Bench):
 
     def on_the_way(self, target):
         """Whether to run on from here."""
-        ahead = any(self.step < x.step <= target for x in self.held) and self.error != "run_on"
-        return self.step <= target and self.passed(changed=True) is None and not ahead
+        if self.error != "run_on" and any(self.step < x.step <= target for x in self.held):
+            return False
+        return self.step <= target and self.passed(changed=True) is None
 
     def seek(self, target):
         if not self.on_the_way(target):

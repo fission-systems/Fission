@@ -15,8 +15,8 @@ SESSIONS = v.generate(504)
 STORE_AND_ADD = (("s8", 0, 0), ("add", 1, 0))
 
 
-def session(*actions, program=STORE_AND_ADD, cap=1000, kind="travel"):
-    return v.Session("test", kind, cap, 0, tuple(program), actions)
+def session(*actions, program=STORE_AND_ADD, **settings):
+    return v.Session("test", program, actions, **settings)
 
 
 class Hand(unittest.TestCase):

@@ -99,11 +99,11 @@ def made(m, effect):
 @dataclass(frozen=True)
 class Session:
     family: str
-    kind: str
-    cap: int
-    interval: int
     program: tuple
     actions: tuple
+    kind: str = "travel"  # Or "branch", with checkpoints in place of a recorder.
+    cap: int = 1000       # How many snapshots the recorder keeps.
+    interval: int = 0     # Rust records again at about this distance, unless 0.
 
     def wire(self, i):
         def items(rows):
@@ -163,15 +163,9 @@ class Oracle:
 
     def commit(self, action):
         """Record the current step, with a change unless `action` is None."""
-        new = "change" if action else "record"
-        first = min((h for h in self.held if self.anchor < h <= self.now), default=None)
-        if first is not None:
-            self.seen.add(new + " after running past a snapshot")
-        if self.held[-1] > self.now:
-            self.seen.add(new + " before a recorded future")
+        self.note(action)
         again = self.anchor == self.now
-        self.seen.add(new + (" where one is" if again else ""))
-        self.held = [h for h in self.held if h < (self.now if first is None else first)]
+        self.held = [h for h in self.held if h <= self.anchor and h < self.now]
         if action or again:
             self.run.add(self.now, action)
         else:
@@ -183,21 +177,32 @@ class Oracle:
         self.anchor = self.now
         return True
 
+    def note(self, action):
+        """The situation in which something is recorded."""
+        new = "change" if action else "record"
+        places = {"": self.anchor < self.now, " where one is": self.anchor == self.now,
+                  " after running past a snapshot": any(self.anchor < h <= self.now for h in self.held),
+                  " before a recorded future": self.held[-1] > self.now}
+        self.seen.update(new + place for place, there in places.items() if there)
+
     def seek(self, target):
         if target < self.held[0]:
             self.seen.add("refuse")
             return False
-        ahead = [h for h in self.held if self.now < h <= target]
-        if target >= self.now and not ahead:
-            self.seen.add("seek on")
+        ahead = any(self.now < h <= target for h in self.held)
+        if ahead or target < self.now:
+            self.restore(target, "ahead" if ahead else "back")
         else:
-            self.anchor = max(h for h in self.held if h <= target)
-            place = "onto a snapshot" if self.anchor == target else "between"
-            self.seen.add(f"seek {'ahead' if ahead else 'back'} {place}")
+            self.seen.add("seek on")
         if target == self.left != self.now:
             self.seen.add("seek there and back")
         self.left, self.now = self.now, target
         return True
+
+    def restore(self, target, way):
+        self.anchor = max(h for h in self.held if h <= target)
+        place = "onto a snapshot" if self.anchor == target else "between"
+        self.seen.add(f"seek {way} {place}")
 
     def squeeze(self):
         self.commit(None)
@@ -298,18 +303,21 @@ def situations(session):
     return oracle.seen | ({"two snapshots"} if oracle.held[1:] else set())
 
 
+def any_of(seen, *starts):
+    return any(place.startswith(starts) for place in seen)
+
+
 def claims_of(session):
     """The claims that a passing session is an observation of."""
     kinds = {kind for kind, *_ in session.actions}
     if session.kind == "branch":
         return {"checkpoint"} if "load" in kinds else set()
     seen = situations(session)
-    restored = any(place.startswith(("seek back", "seek ahead")) for place in seen)
-    holds = dict(straight=True, arrive=any(place.startswith("seek") for place in seen),
-                 refuse="refuse" in seen, leave="run over a change" in seen,
-                 untouched=not kinds & {"hand", "mark"}, snapshots="two snapshots" in seen,
-                 bounded="evict" in seen, labels="mark" in kinds and restored)
-    holds["return"] = "seek there and back" in seen
+    restored = any_of(seen, "seek back", "seek ahead")
+    holds = {"straight": True, "arrive": any_of(seen, "seek"), "refuse": "refuse" in seen,
+             "return": "seek there and back" in seen, "leave": "run over a change" in seen,
+             "untouched": not kinds & {"hand", "mark"}, "snapshots": "two snapshots" in seen,
+             "bounded": "evict" in seen, "labels": "mark" in kinds and restored}
     return {claim for claim, held in holds.items() if held}
 
 
@@ -346,8 +354,8 @@ class Maker:
     def forward(self):
         return self.rng.choice(("run", "step")), self.rng.randint(1, 12)
 
-    def session(self, family, actions, cap=1000, interval=0, kind="travel"):
-        return Session(family, kind, cap, interval, self.program(), tuple(actions))
+    def session(self, family, actions, **settings):
+        return Session(family, self.program(), tuple(actions), **settings)
 
 
 def short_sessions(b):
@@ -433,7 +441,8 @@ def branch_sessions(b, count):
     for _ in range(count):
         actions, saves = [], 0
         for _ in range(12):
-            kind = b.rng.choice(("forward", "change", "save", "load") if saves else ("forward", "change", "save"))
+            choices = ("forward", "change", "save", "load") if saves else ("forward", "change", "save")
+            kind = b.rng.choice(choices)
             if kind in ("save", "load"):
                 actions.append(("save",) if kind == "save" else ("load", b.rng.randrange(saves)))
                 saves += kind == "save"
