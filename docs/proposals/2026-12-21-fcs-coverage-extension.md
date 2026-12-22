@@ -1,7 +1,7 @@
 # FCS coverage extension: per-edge returns, `switch`, loops
 
-Status: **proposal; nothing implemented.** Owner decisions are listed in
-section 7. Builds on `docs/proposals/2026-12-19-fcs-p0a-formal-spec.md` (the
+Status: **accepted by the owner 2026-12-21; nothing implemented.** The
+decisions of section 7 are taken as proposed. Builds on `docs/proposals/2026-12-19-fcs-p0a-formal-spec.md` (the
 spec; section numbers below without a file are that spec's) and
 `docs/proposals/2026-12-20-fcs-selection-on-ties.md`.
 
@@ -39,8 +39,23 @@ A driver replaces another only when, on the same functions:
    distance, with gotos and line counts reported next to them. No claim from
    the sample set.
 
+4. **cost**: structuring CPU as the only structurer no higher than today's.
+   It is not there now: adding FCS costs about 20 s where all of today's
+   structuring costs about 27 s (selection proposal, section 11), before it
+   handles loops or `switch`.
+
 Only the owner flips the default, on that evidence. This proposal does not
 change any default.
+
+**End state (owner, 2026-12-22):** one structurer of our own instead of several
+drivers whose results are compared. That is stronger than criterion 2: with
+nothing to fall back to, FCS may not decline. Everything it declines after
+stages 1-3 (irreducible regions, unresolved indirect jumps, too many blocks, an
+exhausted budget) then needs a body from FCS itself. The seed derivation (every
+edge a goto) is one for any CFG whose terminators it can print, so a decline
+becomes "the best derivation found so far, at worst the seed". That is stage 4,
+after loops, and needs its own proposal. Until then FCS stays a candidate next
+to the existing drivers, and section 5's exclusions describe that interim.
 
 ## 1. Stage 0: measure what each limit really blocks (before any grammar work)
 

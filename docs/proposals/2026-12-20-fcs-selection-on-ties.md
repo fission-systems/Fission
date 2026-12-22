@@ -339,14 +339,73 @@ build by build. That gives totals, not a count of changed outputs.
 - **Correctness** is not decided here: `verify` on the 12 x86-64 binaries
   (section 9 and the later update) had no `equivalent` -> `diverged` in the
   tie arm.
-- **Run-to-run noise** was not measured by these three runs; a repeat of
-  `default` compared row by row with run 50919237573 is the noise floor,
-  dispatched with this record.
-- **Not shown:** row-level changed-output counts for these two arms, per-row
-  identities, CPU time (the report prints 0 for every build).
+- **Run-to-run noise:** a repeat of `default` (run 50925953343) compared row by
+  row with run 50919237573 changed 1 output of 285,875 and no score.
+- **Not shown:** row-level changed-output counts for these two arms and per-row
+  identities.
 
 What this means for the proposal: the tie arm moves the whole corpus by
-noise-level amounts. Taking ties is not a lever for replacing the existing
-structuring; FCS has to offer bodies on the shapes it now declines (the
-coverage proposal, `2026-12-21-fcs-coverage-extension.md`) before a whole-corpus
-run can show anything.
+very small amounts. Taking ties is not a lever for replacing the existing
+structuring. The forced arm (section 11) is the one that shows what FCS's
+bodies do where it has them, and the coverage proposal
+(`2026-12-21-fcs-coverage-extension.md`) is about where it has none.
+
+## 11. Forced FCS on the whole M1 corpus (measured 2026-12-22)
+
+`oracle` (run 50925940946: every existing driver asked, FCS off) is the
+control; `fcs-forced` (run 50932139336: the same, and FCS's body taken wherever
+it emits one) was compared with it row by row by the report job. Same
+`crates/` as section 10. All 48 builds are present: one shard first failed on
+Hugging Face rate limiting (HTTP 429 while downloading truth files, not FCS) and
+was re-run.
+
+| forced against `oracle` | changed outputs | perfect gained | perfect lost | distance |
+|---|---:|---:|---:|---:|
+| x86-64 | 4,897 | 273 | 70 | -3,024 |
+| i686 | 5,217 | 267 | 63 | -2,770 |
+| armv7 | 7,256 | 210 | 93 | -5,755 |
+| aarch64 | 4,750 | 154 | 132 | -1,123 |
+| **all** | **22,120** | **904** | **358** | **-12,672** |
+
+- 44 of 48 builds have a lower distance; the four that do not are
+  aarch64-clang O1 (+37), O2 (+16), O2-noinline (+31) and Os (+45). Why is not
+  known.
+- `oracle` against `default`, row by row: 980 changed outputs, 58 perfect
+  gained, 83 lost, distance -1,421.
+- Forced against the shipped `default` (per-build totals subtracted): perfect
+  110,126 -> 110,647 (+521), distance 8,568,059 -> 8,553,993 (-14,066,
+  -0.16%), types perfect +46.
+- **Correctness**, on the 12 x86-64 binaries only: 1,260 functions differ, no
+  `equivalent` -> `diverged` (`verify --runs 32`). Other ISAs: not verified.
+- **This is a similarity result, not a readability one.** On those 1,260
+  functions: lines 37,081 -> 35,611, `goto` 20 -> 10, `return` 3,151 -> 3,023,
+  and **`switch` 32 -> 0**: the control recovers a `switch` in 32 functions that
+  FCS, with none in its grammar, prints as nested `if`s. Of four diffs read,
+  one merged a duplicated `return -1` but printed a longer equivalent
+  expression, one dropped a temporary but put an `else` after a `return`, two
+  only swapped the arms of an `if`. How much of the distance is shape that GED
+  prices and a reader does not is not known.
+
+### CPU
+
+Forcing FCS does not measure FCS alone: the existing path and every other
+driver still run first. CPU summed from the shard logs (shared runners): two
+`default` runs 45,601 s and 48,182 s, `oracle` 47,789 s, forced 55,586 s.
+
+One machine, 4 x86-64 binaries (conserver, TinyPKI, apulse, razer gcc-O2),
+`decomp --all`, two repeats in opposite order, `quick-release` build:
+
+| configuration | user CPU (s) | summed `structuring_duration_ms` (s) |
+|---|---:|---:|
+| `default` | 91.0 / 82.5 | 28.1 / 25.9 |
+| existing path only (other drivers off) | 80.8 / 78.9 | 21.7 / 22.2 |
+| `oracle` | 90.5 / 83.6 | 29.4 / 25.2 |
+| `oracle` + forced FCS | 107.4 / 106.5 | 47.4 / 47.2 |
+| existing path + forced FCS | 102.4 / 99.8 | 42.2 / 41.3 |
+
+The other drivers cost about 5 s of the 27 s spent structuring; adding FCS
+costs about 20 s, nearly as much as the existing path (22 s), and that while it
+declines loops, `switch` and value-carrying returns. So dropping the other
+drivers saves little by itself, and FCS as it stands would not be clearly
+faster as the only structurer. Not known: how the 20 s splits between planning
+and the candidate evaluation every driver pays (lower, normalize, measure).
