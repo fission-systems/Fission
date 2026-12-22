@@ -78,7 +78,6 @@ fission-sym = { path = "../fission-sym" }
 fission-fuzz = { path = "../fission-fuzz", optional = true }
 fission-dir = { path = "../fission-dir" }
 fission-crypto = { path = "../fission-crypto" }
-fission-quotient = { path = "../fission-quotient" }
 fission-mcp = { path = "../fission-mcp" }
 fission-dynamic = { path = "../fission-dynamic", optional = true, features = ["interactive_runtime"] }
 tracing = "0.1"

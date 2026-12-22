@@ -97,6 +97,7 @@ mod ttd_travel;
 mod unanswered_dispatch_is_counted;
 mod unimplemented_call_stops;
 mod unimplemented_opcode_is_reported;
+mod unix_syscall_abi;
 mod unmodelled_data_import;
 mod userop_dispatch;
 mod vector_userops;

@@ -304,7 +304,7 @@ The MCP server is `fission_cli mcp`. Its tools are the CLI's production commands
 returns that envelope, so an agent gets the same answer the command line gives.
 `call`, `sandbox` and `fuzz` run guest code only inside Fission's emulator, under
 an instruction budget; `patch` writes a new file and never overwrites one. `debug`,
-`script`, `quotient` and the commands that edit the analysis database stay on the
+`script` and the commands that edit the analysis database stay on the
 command line. To add only the server:
 
 ```bash

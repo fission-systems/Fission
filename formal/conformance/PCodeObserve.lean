@@ -1,4 +1,4 @@
-import FissionFormal.PCode.Observe
+import FissionFormal.PCode.Flow
 
 /-! Execute only the Lean P-code model. No expected value is supplied.
 `pcode_vectors.py` describes the program format. -/
@@ -31,15 +31,32 @@ private def input (n : Nat) (s : String) : IO (Input n) := do
 
 private def pointer (s : String) : IO (BitVec 64) := return BitVec.ofNat 64 (← nat s)
 
-private def instr (s : String) : IO Instr := do
-  let kind :: size :: args := s.splitOn ":" | bad "instruction" s
-  let n ← nat size
-  match kind, args with
-  | "copy", [d, a] => return .scalar n (.copy (← slot d) (← input n a))
-  | "add", [d, a, b] => return .scalar n (.intAdd (← slot d) (← input n a) (← input n b))
-  | "load", [d, p] => return .scalar n (.load (← slot d) (← pointer p))
-  | "store", [p, a] => return .scalar n (.store (← pointer p) (← input n a))
-  | _, _ => bad "instruction" s
+/-- `@a` is guest address `a`, `+k` and `-k` are distances in operations. -/
+private def target (s : String) : IO Target := do
+  let k ← nat (s.drop 1).toString
+  match (s.take 1).toString with
+  | "@" => return .addr (BitVec.ofNat 64 k)
+  | "+" => return .rel k
+  | "-" => return .rel (-k)
+  | _ => bad "target" s
+
+private def sized (n : Nat) (s : String) : List String → IO Ctl
+  | ["copy", d, a] => return .data n (.copy (← slot d) (← input n a))
+  | ["add", d, a, b] => return .data n (.intAdd (← slot d) (← input n a) (← input n b))
+  | ["load", d, p] => return .data n (.load (← slot d) (← pointer p))
+  | ["store", p, a] => return .data n (.store (← pointer p) (← input n a))
+  | ["cond", a, t] => return .cond n (← input n a) (← target t)
+  | ["jump", a] | ["ret", a] => return .jump n (← input n a)
+  | _ => bad "operation" s
+
+private def operation (s : String) : IO Ctl := do
+  match s.splitOn ":" with
+  | ["goto", t] => return .goto (← target t)
+  | kind :: size :: args => sized (← nat size) s (kind :: args)
+  | _ => bad "operation" s
+
+private def insn (s : String) : IO (List Ctl) :=
+  if s == "-" then return [] else (s.splitOn ";").mapM operation
 
 private def hexDigit (c : Char) : IO Nat := do
   let some i := "0123456789abcdef".toList.findIdx? (· == c) | bad "hex digit" c.toString
@@ -82,19 +99,19 @@ private def permits (pages : List (Nat × String)) (a : Access) (space : Space) 
     | some p => p.contains (if a == .read then 'r' else 'w')
     | none => false
 
-private def stop (o : Outcome) : IO String :=
-  match o.stop, o.refused with
-  | none, none => return "ok"
-  | some (.fault (.denied .read _)), some i => return s!"r@{i}"
-  | some (.fault (.denied .write _)), some i => return s!"w@{i}"
-  | other, _ => bad "stop" s!"{repr other}"
+private def exit : Exit → IO String
+  | .next => return "ok"
+  | .jump a => return s!"j@{a.toNat}"
+  | .stop (.fault (.denied .read _)) (some i) => return s!"r@{i}"
+  | .stop (.fault (.denied .write _)) (some i) => return s!"w@{i}"
+  | .stop reason _ => bad "stop" s!"{repr reason}"
 
 def main : IO Unit := do
   let stdin ← IO.getStdin
   repeat
     let line ← stdin.getLine
     if line.isEmpty then break
-    let [id, endian, pages, windows, ops] := line.trimAscii.toString.splitOn " "
+    let [id, endian, pages, windows, insns] := line.trimAscii.toString.splitOn " "
       | bad "program" line
     let endian ← match endian with
       | "le" => pure Endian.little
@@ -102,7 +119,9 @@ def main : IO Unit := do
       | _ => bad "byte order" endian
     let pages ← if pages == "-" then pure [] else (pages.splitOn ",").mapM page
     let windows ← (windows.splitOn ",").mapM window
-    let o := observe ⟨endian, permits pages⟩ (initial windows) (← (ops.splitOn ";").mapM instr)
+    let insns ← (insns.splitOn "|").mapM insn
+    let some (h, ended) := runInsns ⟨endian, permits pages⟩ insns 4096 (initial windows)
+      | bad "program that does not end" line
     let seen := windows.map fun w =>
-      String.join ((List.range w.bytes.size).map fun i => hex (o.state w.space (w.offset + i)))
-    IO.println s!"{id} {o.completed} {← stop o} {String.intercalate "," seen}"
+      String.join ((List.range w.bytes.size).map fun i => hex (h.state w.space (w.offset + i)))
+    IO.println s!"{id} {h.steps} {ended} {← exit h.exit} {String.intercalate "," seen}"

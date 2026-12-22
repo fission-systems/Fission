@@ -1,6 +1,6 @@
 # Reads of carriers no path defines
 
-Fill-in of [`DECOMPILER_CHANGE_PROPOSAL.md`](../templates/DECOMPILER_CHANGE_PROPOSAL.md).
+Fill-in of `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md`.
 All numbers are MEASURED on quick-release builds of the same base commit.
 
 ## 1. Baseline Row Anchor

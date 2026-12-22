@@ -59,6 +59,10 @@ pub enum StdinReplay<'a> {
 #[derive(Clone, Debug)]
 pub struct StdinLog {
     bytes: Vec<u8>,
+    /// Where each recorded data read ended, as a stream offset (strictly
+    /// increasing). A replayed read never runs across one, so it returns what
+    /// the original read returned, not what two reads returned together.
+    chunk_ends: Vec<u64>,
     /// `(offset, outcome)`: the outcome came when `offset` bytes had been
     /// taken. Offsets never decrease.
     outcomes: Vec<(u64, StdinOutcome)>,
@@ -71,6 +75,7 @@ impl StdinLog {
     pub fn new(limit: usize) -> Self {
         Self {
             bytes: Vec::new(),
+            chunk_ends: Vec::new(),
             outcomes: Vec::new(),
             limit,
             frozen: false,
@@ -95,7 +100,15 @@ impl StdinLog {
     /// Whether every read up to `now` is in the log, so a replay that ends at
     /// `now` never has to ask the host.
     pub fn covers(&self, now: StdinPosition) -> bool {
-        now <= self.end()
+        // The two coordinates are independent: ordering them lexicographically
+        // would let a position with fewer bytes but more outcomes than the log
+        // holds look covered.
+        let end = self.end();
+        if now.bytes > end.bytes || now.outcomes > end.outcomes {
+            return false;
+        }
+        // The `n`th outcome has to have happened by `now.bytes`.
+        now.outcomes == 0 || self.outcomes[now.outcomes as usize - 1].0 <= now.bytes
     }
 
     /// Record that the host returned `data` for the read at `at`.
@@ -111,6 +124,7 @@ impl StdinLog {
             return;
         }
         self.bytes.extend_from_slice(data);
+        self.chunk_ends.push(self.bytes.len() as u64);
     }
 
     /// Record that the host returned no bytes for the read at `at`.
@@ -134,6 +148,12 @@ impl StdinLog {
             }
         }
         let stop = next.map_or(self.bytes.len() as u64, |&(offset, _)| offset);
+        // Stop where the read that was running at `at.bytes` ended.
+        let chunk = self.chunk_ends.partition_point(|&end| end <= at.bytes);
+        let stop = self
+            .chunk_ends
+            .get(chunk)
+            .map_or(stop, |&end| stop.min(end));
         if max == 0 || at.bytes >= stop {
             return StdinReplay::Live;
         }

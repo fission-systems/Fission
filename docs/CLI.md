@@ -17,7 +17,7 @@ Run `fission_cli --help` for the installed command list and
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
 | Record runtime evidence | `evidence` |
-| Experimental | `quotient`, `fuzz` |
+| Experimental | `fuzz` |
 | Save decisions and write a patched copy | `db`, `patch` |
 | Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill`, `mcp` |
 
@@ -489,7 +489,7 @@ so a raw image runs in Fission's emulator (a bare-metal environment, no operatin
 system under it) and is verified as the bytes `decomp` shows. `verify` also puts
 the analysis database's decisions on the tree it checks, as `decomp` does
 (`--no-db` skips them); the oracle always runs the image as loaded. Commands that
-load the file their own way (`db`, `script`, `quotient`, `evidence`, `debug`) warn
+load the file their own way (`db`, `script`, `evidence`, `debug`) warn
 that they ignore both flags.
 
 ### Ask what something is
@@ -1408,62 +1408,6 @@ given (the snapshot's, with `--snapshot`) and `harness` says what ran:
 carries `entry` (the address entered) and `target_modules` (those whose own
 code runs, entry module first). With `--out DIR` the corpus, every crash's
 input and minimized input, and `report.json` are written there. The emulator
-runs the binary's code, so use this only on binaries you may run.
-
-## Quotient Command
-
-`quotient` is **experimental** (RFC #1093). It treats one function as a
-single step of a state machine, such as a protocol parser or a flattened
-dispatcher, and prints the smallest machine that behaves the same, instead of
-pseudocode.
-
-```sh
-fission_cli quotient proto.elf --name parser_step
-fission_cli quotient proto.elf --addr 0x401130 --input cmd:1:8 --context-bytes 16 --json
-fission_cli --contract v1 quotient proto.elf --name parser_step --json
-```
-
-The function is called as `step(ctx, inputs...)`, and each call is one step:
-
-- Each `--input NAME:ARG:BITS` port takes the low BITS of integer argument
-  ARG. Every port gets a fresh value at each step. Default: `input:1:32`.
-- Argument `--context-arg` (default 0) points at a buffer of
-  `--context-bytes` bytes (default 8, zero-filled), or `--context-init HEX`.
-  The buffer persists from one step to the next.
-- What is observed is the low `--output-bits` of the return value.
-
-The command:
-
-- executes the lifted P-code symbolically to find every feasible path of one
-  step;
-- prunes branch sides that no input and no state can take, such as opaque
-  predicates;
-- splits the context into control fields (those that reach a branch or the
-  result) and data fields, which it reports as symbolic updates;
-- learns the machine from the emulator;
-- asks the solver for an input word of up to `--horizon` steps on which the
-  machine and the function differ, then deepens the check on results to
-  `states + --max-states` steps. Two machines of those sizes that differ at
-  all differ within that length (Moore), so a state told apart only by a long
-  word is not merged because the horizon was short.
-
-Every pair of states comes with an input sequence that tells them apart, and
-the emulator re-runs it. `status` says how far the result reaches:
-
-| `status.kind` | Meaning |
-|---|---|
-| `proved_under_model` | The solver refuted every distinguishing word up to `horizon` steps (the deepest it reached), under the memory model in `model_id`. |
-| `empirically_consistent` | The solver could not decide within `--conflict-budget`, and probes found no difference. This is evidence, not proof. |
-| `partial_frontier` | More than `--max-states` states. The states found are real, but there is no machine. |
-| `refuted` | A data field changes in a way the control states cannot express. The input word is confirmed on the emulator. |
-| `unsupported_semantics` | The function calls out, uses a user-defined operation (`rdtsc`, ...), reads or writes a global, or computes an address from data. `reason` says which. |
-
-Every status is a result (exit 0). Only a missing input, an unknown name, or
-a bad flag is an error. The JSON is the `quotient.v1` payload (`fission_cli
-schema quotient`). It contains `states` (each with its access word and
-control-field values), `transitions` (guard, result and data updates, as
-expressions over the ports and the `ctx[offset:size]` fields),
-`apartness_witnesses`, `assumptions`, `evidence` and `metrics`. The emulator
 runs the binary's code, so use this only on binaries you may run.
 
 ## Decomp Command
@@ -2413,6 +2357,20 @@ the flag.
 
 ---
 
+## Removed after 1.0
+
+`quotient` (experimental, RFC #1093) was removed after v1.2.0. It printed the
+smallest state machine that behaves like one step function. It was right on
+every machine it built, but 87% of the real step functions measured were
+outside its model, and only one of them had more than one state
+([evaluation](proposals/2026-11-23-wbcq-p3-evaluation.md), section 12). There
+is no replacement; `decomp` and `verify` are the commands for reading and
+checking such a function. `fission_cli quotient` is now a usage error (exit
+2), and `fission_cli schema quotient` no longer exists. Experimental commands
+can be removed in a minor release ([`VERSIONING.md`](VERSIONING.md#deprecation-policy)).
+
+---
+
 ## Recommended Workflows
 
 ### Human inspection workflow
@@ -2633,8 +2591,8 @@ those variables are operator opt-ins that read host files at image load.) A
 second is typical for a small function.
 
 Not tools, by design: `debug` (native process control and stateful sessions),
-`script` (arbitrary Rhai and host files), `mcp`, `schema`, `skill`, `quotient`
-(experimental), `fid build` and `evidence import` (they write host files),
+`script` (arbitrary Rhai and host files), `mcp`, `schema`, `skill`,
+`fid build` and `evidence import` (they write host files),
 the editing `db` subcommands, `inventory function-facts` and `preview-candidates`
 (batch writers), `nir-stats` and `pcode-topology` (developer telemetry), and the
 TTD record and replay options of `sandbox`.
