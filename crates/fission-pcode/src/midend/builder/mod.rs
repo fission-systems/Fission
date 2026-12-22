@@ -25,6 +25,8 @@ mod ssa_dead_pieces;
 mod ssa_emission;
 mod ssa_input_pieces;
 mod ssa_lane_webs;
+#[cfg(test)]
+mod ssa_test_support;
 // SSA analyses live in `fission-midend-ssa` (ADR 0035); the builder reaches them under
 // their historical module names.
 use fission_midend_ssa::{scalar_ssa, ssa_live_ranges};
