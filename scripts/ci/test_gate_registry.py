@@ -44,8 +44,12 @@ class GateRegistryTests(unittest.TestCase):
             (["docs/index.md"], "pull_request", "docs", {"run_doc_checks"}),
             (["README.md"], "push", "docs", {"run_doc_checks", "run_lint"}),
             (["scripts/ci/gate_registry.py"], "pull_request", "ci",
+             {"run_pass_gate", "run_script_checks", "run_actionlint", "run_tests"}),
+            # The one workflow every Rust lane is defined in.
+            ([".github/workflows/ci.yml"], "pull_request", "ci",
              {"run_pass_gate", "run_script_checks", "run_actionlint", "run_tests",
-              "run_cli_smoke", "run_wasm"}),
+              "run_cli_smoke", "run_wasm", "run_doc_checks", "run_replay_checks",
+              "run_sleigh_series", "run_sccache_fallback"}),
             (["unknown.bin"], "merge_group", "rust",
              {"run_security", "run_lint", "run_pass_gate", "run_tests", "run_wasm"}),
         ]
