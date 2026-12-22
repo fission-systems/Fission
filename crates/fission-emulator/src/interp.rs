@@ -1412,7 +1412,7 @@ impl Emulator {
                         continue;
                     }
                     let site = self.pc;
-                    self.call_other(userop_id, &input_vals, output_size)?;
+                    self.call_other(userop_id, &input_vals, output_size, &flat[idx])?;
                     if let Some(out) = flat[idx].output.clone() {
                         // The userop's data result, not its control result
                         // (halt, jump, continue): AArch64's
@@ -1479,6 +1479,7 @@ impl Emulator {
         userop_id: u32,
         input_vals: &[u64],
         output_size: u32,
+        op: &PcodeOp,
     ) -> Result<()> {
         use crate::os::env::HleResult;
         let userop_name = self
@@ -1528,6 +1529,9 @@ impl Emulator {
         }
         self.callother_result = 0;
         self.pending_unanswered_userop = None;
+        if crate::arch::kvx::answer_word_count(self, &userop_name, op) {
+            return self.settle_unanswered_userop();
+        }
         // Pure arithmetic userops declared by the Hexagon SLEIGH spec.
         if matches!(userop_name.as_str(), "min" | "minu") && input_vals.len() >= 2 {
             let width = if output_size >= 8 {
