@@ -7,7 +7,7 @@ pub(super) fn int(bits: u32) -> NirType {
     }
 }
 
-pub(super) fn varnode(offset: u64) -> Varnode {
+pub(in crate::midend::builder) fn varnode(offset: u64) -> Varnode {
     Varnode {
         space_id: UNIQUE_SPACE_ID,
         offset,
@@ -17,11 +17,11 @@ pub(super) fn varnode(offset: u64) -> Varnode {
     }
 }
 
-pub(super) fn constant(value: i64) -> Varnode {
+pub(in crate::midend::builder) fn constant(value: i64) -> Varnode {
     Varnode::constant(value, 8)
 }
 
-pub(super) fn op(
+pub(in crate::midend::builder) fn op(
     seq_num: u32,
     opcode: PcodeOpcode,
     output: Option<Varnode>,

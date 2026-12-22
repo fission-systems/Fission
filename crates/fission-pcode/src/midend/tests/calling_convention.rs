@@ -5125,6 +5125,135 @@ fn systemv_conditional_overwrite_argument_is_the_select_not_one_path() {
 }
 
 #[test]
+fn a_conditional_argument_is_not_chosen_by_a_register_the_arm_overwrote() {
+    // call; rbx = rax + 1; mov esi, 0x11; test rbx, rbx; je join;
+    // mov esi, 0x22; rbx += 1; join: mov edi, 7; call target_fn(int, int);
+    // return rbx. At the call rbx is no longer what was tested.
+    let base = 0x401000;
+    let op = |address: u64, opcode, output, inputs| PcodeOp {
+        seq_num: 0,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let blocks = vec![
+        PcodeBasicBlock {
+            index: 0,
+            start_address: base,
+            successors: vec![1, 2],
+            ops: vec![
+                op(base, PcodeOpcode::Call, None, vec![cst(0x401300, 8)]),
+                op(
+                    base + 1,
+                    PcodeOpcode::IntAdd,
+                    Some(reg(0x18, 8)),
+                    vec![reg(0, 8), cst(1, 8)],
+                ),
+                op(
+                    base + 2,
+                    PcodeOpcode::Copy,
+                    Some(reg(0x30, 8)),
+                    vec![cst(0x11, 8)],
+                ),
+                op(
+                    base + 5,
+                    PcodeOpcode::IntEqual,
+                    Some(uniq(0x100, 1)),
+                    vec![reg(0x18, 8), cst(0, 8)],
+                ),
+                op(
+                    base + 8,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x401020, 8), uniq(0x100, 1)],
+                ),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 1,
+            start_address: 0x401010,
+            successors: vec![2],
+            ops: vec![
+                op(
+                    0x401010,
+                    PcodeOpcode::Copy,
+                    Some(reg(0x30, 8)),
+                    vec![cst(0x22, 8)],
+                ),
+                op(
+                    0x401015,
+                    PcodeOpcode::IntAdd,
+                    Some(reg(0x18, 8)),
+                    vec![reg(0x18, 8), cst(1, 8)],
+                ),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 2,
+            start_address: 0x401020,
+            successors: vec![],
+            ops: vec![
+                op(
+                    0x401020,
+                    PcodeOpcode::Copy,
+                    Some(reg(0x38, 8)),
+                    vec![cst(7, 8)],
+                ),
+                op(0x401025, PcodeOpcode::Call, None, vec![cst(0x401200, 8)]),
+                op(
+                    0x40102a,
+                    PcodeOpcode::Copy,
+                    Some(reg(0, 8)),
+                    vec![reg(0x18, 8)],
+                ),
+                op(0x40102d, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+            ],
+        },
+    ];
+    let func = PcodeFunction { blocks };
+    let mut context = PreviewTypeContext::default();
+    context.call_target_refs.insert(
+        0x401200,
+        CallTargetRef {
+            address: Some(0x401200),
+            symbol: "target_fn".to_string(),
+            provenance: CallTargetProvenance::Direct,
+            edge_kind: CallEdgeKind::Direct,
+            confidence: 100,
+        },
+    );
+    context.call_prototype_summaries.insert(
+        "target_fn".to_string(),
+        NirCallPrototypeSummary {
+            min_arity: 2,
+            max_arity: 2,
+            locked_exact_arity: Some(2),
+            ..Default::default()
+        },
+    );
+    let code = crate::midend::render_mechanical_preview_with_context(
+        &func,
+        "caller",
+        base,
+        &preview_options_for(CallingConvention::SystemVAmd64),
+        Some(&context),
+    )
+    .expect("preview render");
+    let line = |text: &str| {
+        code.lines()
+            .find(|line| line.contains(text) && !line.contains("extern"))
+            .unwrap_or_else(|| panic!("no `{text}`:\n{code}"))
+            .trim()
+    };
+    let default = line(" = 17;").strip_suffix("17;").expect("an assignment");
+    assert_eq!(line("34"), format!("{default}34;"), "\n{code}");
+    let merged = default.trim_end_matches(" = ");
+    assert_eq!(line("target_fn("), format!("target_fn(7, {merged});"));
+}
+
+#[test]
 fn systemv_exact_call_keeps_declared_arguments_after_an_unnamed_merge() {
     // Three paths set rdi differently and meet at the call block, which
     // stages rsi and rdx itself and spills r10 to [rsp] around the call:

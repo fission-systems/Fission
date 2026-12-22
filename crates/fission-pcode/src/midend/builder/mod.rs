@@ -17,10 +17,14 @@ mod debug;
 mod entry_analysis;
 mod expr;
 mod init;
+mod inline_selects;
 mod join_web;
 mod materialize;
 mod memory;
 mod merge_selects;
+mod select_carriers;
+#[cfg(test)]
+mod select_carriers_tests;
 mod split_joins;
 mod ssa_dead_pieces;
 mod ssa_emission;
@@ -462,7 +466,7 @@ impl<'a> PreviewBuilder<'a> {
         self.temps.contains_key(name) || self.used_param_local_names.contains(name)
     }
 
-    fn next_unused_temp_binding_name(&mut self, ty: &NirType) -> String {
+    pub(in crate::midend) fn next_unused_temp_binding_name(&mut self, ty: &NirType) -> String {
         loop {
             let before_id = self.temp_next_id;
             let candidate = next_temp_name(ty, &mut self.temp_next_id);
@@ -651,6 +655,7 @@ impl<'a> PreviewBuilder<'a> {
             self.temps.remove(&key);
             self.temps.insert(renamed_key, updated);
         }
+        self.join_web.renamed_temps = renames.iter().cloned().collect();
         if !renames.is_empty() {
             fission_midend_prehir::util::var_rename::rename_vars_in_stmts(body, &renames);
         }

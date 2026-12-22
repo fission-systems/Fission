@@ -1000,21 +1000,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         ty: fission_midend_core::ir::NirType,
         origin: Option<fission_midend_core::ir::NirBindingOrigin>,
     ) -> String {
-        use fission_midend_core::ir::NirType;
-        let prefix = match &ty {
-            NirType::Bool => "bVar",
-            NirType::Int {
-                bits: 32,
-                signed: true,
-            } => "iVar",
-            NirType::Int {
-                bits: 32,
-                signed: false,
-            } => "uVar",
-            _ => "xVar",
-        };
-        let name = format!("{prefix}{}", self.temp_next_id);
-        self.temp_next_id = self.temp_next_id.saturating_add(1);
+        let name = self.next_unused_temp_binding_name(&ty);
         self.temps.insert(
             name.clone(),
             fission_midend_prehir::ir::PreHirBinding {

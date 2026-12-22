@@ -1336,11 +1336,7 @@ impl<'a> PreviewBuilder<'a> {
                         .iter()
                         .find(|((block_idx, candidate_key), _)| {
                             *block_idx == site.block_idx
-                                && (Self::register_key_covers(candidate_key, &key)
-                                    || self.register_key_zero_extends(candidate_key, &key)
-                                    || self.register_key_cross_space_covers(candidate_key, &key)
-                                    || self
-                                        .register_key_cross_space_zero_extends(candidate_key, &key))
+                                && self.merge_binding_answers(*block_idx, candidate_key, vn)
                         })
                 {
                     let expr = PreHirExpr::Var(name.clone());

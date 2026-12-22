@@ -159,10 +159,7 @@ impl<'a> PreviewBuilder<'a> {
                     .iter()
                     .filter_map(|((candidate_block_idx, candidate_key), name)| {
                         (*candidate_block_idx == block_idx
-                            && (Self::register_key_covers(candidate_key, &key)
-                                || self.register_key_zero_extends(candidate_key, &key)
-                                || self.register_key_cross_space_covers(candidate_key, &key)
-                                || self.register_key_cross_space_zero_extends(candidate_key, &key)))
+                            && self.merge_binding_answers(block_idx, candidate_key, input))
                         .then_some((candidate_key, name))
                     })
                     .collect();

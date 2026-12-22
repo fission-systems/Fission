@@ -234,12 +234,20 @@ pub(super) struct JoinWebState {
     /// Rebuild only: the edge copies the first lowering was missing (see
     /// `split_joins.rs`).
     pub(super) edge_copies: std::rc::Rc<Vec<super::split_joins::SplitJoinCopy>>,
+    /// The name each temporary renamed after the lowering has now. The blocks
+    /// and the definitions were lowered under the old one.
+    pub(super) renamed_temps: BTreeMap<String, String>,
     /// The selects emitted at the head of a merge (see `merge_selects.rs`).
     pub(super) merge_selects: std::collections::BTreeMap<
         super::merge_selects::MergeKey,
         super::merge_selects::MergeSelect,
     >,
-    /// Rebuild only: what replaces those that do not hold at their merge.
+    /// The selects lowered into an expression (see `inline_selects.rs`).
+    pub(super) inline_selects: std::collections::BTreeMap<
+        super::merge_selects::MergeKey,
+        Vec<super::merge_selects::MergeSelect>,
+    >,
+    /// Rebuild only: what replaces those that do not hold where they are read.
     pub(super) select_repairs: std::rc::Rc<super::merge_selects::SelectRepairs>,
     /// Rebuild only: the webs named by `prepare_join_web_emission`.
     pub(super) applied: Vec<AppliedWeb>,
@@ -1995,6 +2003,7 @@ thread_local! {
 ///   do depend on the names of web storage, so `prepare_join_web_emission`
 ///   declines the rebuild when such a block touches a web's storage or its
 ///   snapshot condition names a variable of one (`prepare#6`).
+#[derive(Clone)]
 pub(super) struct JoinWebCheckpoint<'a> {
     pub(super) builder: PreviewBuilder<'a>,
     pub(super) origins: HashMap<String, (u64, u32)>,
@@ -2054,6 +2063,104 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 
+    /// The join webs `first` found, for a rebuild that replaces it.
+    fn carry_join_web_counts(&mut self, first: &Self) {
+        let carried = &first.telemetry.materialization;
+        let join = &mut self.telemetry.materialization;
+        join.join_web_inconsistent_count = carried.join_web_inconsistent_count;
+        join.join_web_inconsistent_function_count = carried.join_web_inconsistent_function_count;
+        join.join_web_declined_cfg_mismatch_count = carried.join_web_declined_cfg_mismatch_count;
+        join.join_web_declined_entry_value_count = carried.join_web_declined_entry_value_count;
+        join.join_web_declined_partial_width_count = carried.join_web_declined_partial_width_count;
+        join.join_web_declined_guarded_write_count = carried.join_web_declined_guarded_write_count;
+        join.join_web_declined_loop_head_count = carried.join_web_declined_loop_head_count;
+        join.join_web_declined_excluded_register_count =
+            carried.join_web_declined_excluded_register_count;
+        join.join_web_declined_edge_copy_count = carried.join_web_declined_edge_copy_count;
+        join.join_web_repaired_count = carried.join_web_repaired_count;
+        join.join_web_declined_validation_count = carried.join_web_declined_validation_count;
+        join.join_web_offsite_change_count = carried.join_web_offsite_change_count;
+        join.join_web_declined_reevaluation_count = carried.join_web_declined_reevaluation_count;
+        join.join_web_declined_budget_count = carried.join_web_declined_budget_count;
+        join.join_web_repaired_function_count = carried.join_web_repaired_function_count;
+    }
+
+    /// Build the function body, name its join webs, and then give what still
+    /// reaches a merge under no name, or under a choice that does not hold
+    /// there, its value on the edges (`split_joins.rs`).
+    pub(in crate::midend) fn build_hir(
+        &mut self,
+        name: &str,
+        address: u64,
+    ) -> Result<PreHirFunction, MlilPreviewError> {
+        if self.join_web.repair_disabled {
+            return self.build_hir_pass(name, address);
+        }
+        let parent = take_register_origins();
+        let meter = fission_core::work_budget::current_work_meter();
+        let used_before = meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
+        let wave_before = fission_midend_core::wave_stats::snapshot_normalize_wave_stats();
+        let mut checkpoint = None;
+        let built = self.build_hir_with_join_webs(name, address, &mut checkpoint);
+        let mut origins = take_register_origins();
+        let rebuilt = match (&built, checkpoint) {
+            (Ok(first), Some(checkpoint)) => {
+                rebuild_meter(meter.as_ref(), used_before).and_then(|scratch| {
+                    self.rebuild_split_joins_within(
+                        scratch,
+                        address,
+                        first,
+                        checkpoint,
+                        wave_before,
+                    )
+                })
+            }
+            _ => None,
+        };
+        let built = match rebuilt {
+            Some((mut fresh, second)) => {
+                origins = take_register_origins();
+                fresh.carry_join_web_counts(self);
+                *self = fresh;
+                Ok(second)
+            }
+            None => built,
+        };
+        take_register_origins();
+        for (name, origin) in parent.into_iter().chain(origins) {
+            record_register_origin(&name, origin.0, origin.1);
+        }
+        built
+    }
+
+    /// [`Self::rebuild_with_split_join_copies`] in a budget of its own. The
+    /// per-thread channels a lowering fills are as `first` left them if it is
+    /// discarded, but for the register origins.
+    fn rebuild_split_joins_within(
+        &self,
+        scratch: Option<fission_core::work_budget::WorkMeter>,
+        address: u64,
+        first: &PreHirFunction,
+        checkpoint: JoinWebCheckpoint<'a>,
+        wave_before: NirBuildStats,
+    ) -> Option<(PreviewBuilder<'a>, PreHirFunction)> {
+        use fission_midend_core::{operand_metatypes, wave_stats};
+        let metatype_names = operand_metatypes::snapshot_operand_metatype_names();
+        let wave = wave_stats::snapshot_normalize_wave_stats();
+        wave_stats::set_normalize_wave_stats(wave_before);
+        let rebuild = || self.rebuild_with_split_join_copies(address, first, checkpoint);
+        let rebuilt = match &scratch {
+            Some(scratch) => fission_core::work_budget::with_work_scope(scratch.clone(), rebuild)
+                .filter(|_| scratch.exhausted().is_none()),
+            None => rebuild(),
+        };
+        if rebuilt.is_none() {
+            operand_metatypes::set_operand_metatype_names(metatype_names);
+            wave_stats::set_normalize_wave_stats(wave);
+        }
+        rebuilt
+    }
+
     /// Build the function body, then rebuild it once when a join web was found
     /// whose last writes were emitted under another name than its readers. The
     /// rebuild names each web with one fresh name and is kept only if every
@@ -2063,14 +2170,12 @@ impl<'a> PreviewBuilder<'a> {
     /// to the budget the first lowering left, and a skipped, failed or
     /// over-budget rebuild leaves the function's budget exactly as the first
     /// lowering did.
-    pub(in crate::midend) fn build_hir(
+    fn build_hir_with_join_webs(
         &mut self,
         name: &str,
         address: u64,
+        last_checkpoint: &mut Option<JoinWebCheckpoint<'a>>,
     ) -> Result<PreHirFunction, MlilPreviewError> {
-        if self.join_web.repair_disabled {
-            return self.build_hir_pass(name, address);
-        }
         let parent = take_register_origins();
         let meter = fission_core::work_budget::current_work_meter();
         let used_before = meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
@@ -2108,39 +2213,10 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             None
         }) else {
-            // No web to rename. The function may still have a join that some
-            // edge never assigns (`split_joins.rs`).
-            let rebuilt = match (
-                &first,
-                checkpoint,
-                rebuild_meter(meter.as_ref(), used_before),
-            ) {
-                (Ok(first), Some(checkpoint), Some(scratch)) => {
-                    fission_midend_core::wave_stats::set_normalize_wave_stats(wave_before);
-                    let rebuild =
-                        || self.rebuild_with_split_join_copies(address, first, checkpoint);
-                    match &scratch {
-                        Some(scratch) => {
-                            fission_core::work_budget::with_work_scope(scratch.clone(), rebuild)
-                                .filter(|_| scratch.exhausted().is_none())
-                        }
-                        None => rebuild(),
-                    }
-                }
-                _ => None,
-            };
-            let origins = take_register_origins();
-            let Some((fresh, second)) = rebuilt else {
-                restore(&parent, first_origins);
-                fission_midend_core::operand_metatypes::set_operand_metatype_names(
-                    first_metatype_names,
-                );
-                fission_midend_core::wave_stats::set_normalize_wave_stats(first_wave);
-                return first;
-            };
-            restore(&parent, origins);
-            *self = fresh;
-            return Ok(second);
+            // No web to rename.
+            restore(&parent, first_origins);
+            *last_checkpoint = checkpoint;
+            return first;
         };
         let webs = seed.webs.len();
         let Some(scratch) = rebuild_meter(meter.as_ref(), used_before) else {
@@ -2154,6 +2230,7 @@ impl<'a> PreviewBuilder<'a> {
             return first;
         };
         let seed = std::rc::Rc::new(seed);
+        *last_checkpoint = checkpoint.clone();
         let mut rebuild = || {
             fission_midend_core::wave_stats::set_normalize_wave_stats(wave_before.clone());
             let (mut fresh, resumed) = match checkpoint.take() {
@@ -2267,23 +2344,12 @@ impl<'a> PreviewBuilder<'a> {
             (Ok(()), Ok(hir)) => {
                 let mut fresh = fresh;
                 restore(&parent, second_origins);
-                let carried = self.telemetry.materialization.clone();
+                if let Some(checkpoint) = last_checkpoint {
+                    checkpoint.builder.join_web.aborted = Default::default();
+                    checkpoint.builder.join_web.seed = Some(seed);
+                }
+                fresh.carry_join_web_counts(self);
                 let join = &mut fresh.telemetry.materialization;
-                join.join_web_inconsistent_count = carried.join_web_inconsistent_count;
-                join.join_web_inconsistent_function_count =
-                    carried.join_web_inconsistent_function_count;
-                join.join_web_declined_cfg_mismatch_count =
-                    carried.join_web_declined_cfg_mismatch_count;
-                join.join_web_declined_entry_value_count =
-                    carried.join_web_declined_entry_value_count;
-                join.join_web_declined_partial_width_count =
-                    carried.join_web_declined_partial_width_count;
-                join.join_web_declined_guarded_write_count =
-                    carried.join_web_declined_guarded_write_count;
-                join.join_web_declined_loop_head_count = carried.join_web_declined_loop_head_count;
-                join.join_web_declined_excluded_register_count =
-                    carried.join_web_declined_excluded_register_count;
-                join.join_web_declined_edge_copy_count = carried.join_web_declined_edge_copy_count;
                 join.join_web_repaired_count += webs;
                 join.join_web_repaired_function_count += 1;
                 if join_web_diag_enabled() {

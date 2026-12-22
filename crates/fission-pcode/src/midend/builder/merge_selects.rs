@@ -25,7 +25,9 @@
 //!   predecessor, where no read but the merge's can see it.
 //!
 //! A select neither rule covers stays as it was.
-use super::split_joins::{LoweredBodies, ReachingWrite, SplitJoinCopy};
+use super::inline_selects::InlineRepairs;
+use super::select_carriers::{Carrier, CarrierNames};
+use super::split_joins::{CopyPlace, LoweredBodies, ReachingWrite, SplitJoinCopy};
 use super::*;
 use fission_midend_structuring::guarded_tail_pure::{
     expr_contains_var, expr_var_names, slice_defines_var, slice_reads_var, stmt_defines_var,
@@ -55,14 +57,26 @@ pub(super) struct SelectRepairs {
     /// The value to assign at the merge in place of the select; `None` where
     /// the merge's variable already has it.
     pub(super) at_merge: BTreeMap<MergeKey, Option<PreHirExpr>>,
-    /// The copies that bring it there.
+    /// What selects within an expression are read from instead.
+    pub(super) inline: InlineRepairs,
+    /// The copies that bring the values there.
     pub(super) copies: Vec<SplitJoinCopy>,
+    /// The new variables among those the copies assign.
+    pub(super) carriers: Vec<Carrier>,
+}
+
+impl SelectRepairs {
+    pub(super) fn is_empty(&self) -> bool {
+        self.at_merge.is_empty() && self.inline.is_empty()
+    }
 }
 
 /// How one select is replaced.
 struct Repair {
     at_merge: Option<PreHirExpr>,
     copies: Vec<SplitJoinCopy>,
+    /// The new variable the copies assign, if they do.
+    carrier: Option<Carrier>,
 }
 
 type Repairs = BTreeMap<MergeKey, Repair>;
@@ -91,27 +105,23 @@ impl<'a> PreviewBuilder<'a> {
     /// The replacement of every select of this lowering that may not hold at
     /// its merge. `edge_copies` are the copies planned for other joins.
     pub(super) fn plan_select_repairs(&self, edge_copies: &[SplitJoinCopy]) -> SelectRepairs {
-        if self.join_web.merge_selects.is_empty() {
-            return SelectRepairs::default();
-        }
         self.repairs_of_failing_selects(edge_copies)
             .unwrap_or_default()
-            .into_iter()
-            .fold(SelectRepairs::default(), |mut planned, (key, repair)| {
-                planned.at_merge.insert(key, repair.at_merge);
-                planned.copies.extend(repair.copies);
-                planned
-            })
     }
 
-    /// `None` when none fails, or when the lowering cannot be read back.
-    fn repairs_of_failing_selects(&self, edge_copies: &[SplitJoinCopy]) -> Option<Repairs> {
+    /// `None` when none was recorded, or when the lowering cannot be read back.
+    fn repairs_of_failing_selects(&self, edge_copies: &[SplitJoinCopy]) -> Option<SelectRepairs> {
+        if self.join_web.merge_selects.is_empty() && self.join_web.inline_selects.is_empty() {
+            return None;
+        }
         let bodies = self.lowered_bodies()?;
         let failing = self.failing_selects(&bodies);
-        if failing.is_empty() {
+        if failing.is_empty() && self.join_web.inline_selects.is_empty() {
             return None;
         }
         let leaving = self.reads_leaving_blocks()?;
+        let mut names = self.carrier_names();
+        let mut inline = self.plan_inline_repairs(&mut names, &bodies, &leaving);
         let first = PlannedReads {
             bodies: &bodies,
             leaving: &leaving,
@@ -124,12 +134,57 @@ impl<'a> PreviewBuilder<'a> {
             .filter_map(|(key, select, head)| {
                 let repair = self
                     .read_common_value(select, head, &bodies)
-                    .or_else(|| self.assign_on_the_edges(select, head, &bodies))?;
+                    .or_else(|| self.assign_on_the_edges(select, head, &bodies))
+                    .or_else(|| self.carry(select, &mut names, &bodies))?;
                 Some((*key, repair))
             })
             .collect();
-        self.drop_repairs_seen_elsewhere(&mut repairs, &first, edge_copies);
-        Some(repairs)
+        let others: Vec<SplitJoinCopy> = (inline.values().flat_map(|carrier| &carrier.copies))
+            .chain(edge_copies)
+            .cloned()
+            .collect();
+        self.replace_repairs_seen_elsewhere(&mut repairs, &mut names, &first, &others);
+        // A value moved to an edge keeps the selects it was lowered with.
+        let moved: Vec<&PreHirExpr> = (repairs.values())
+            .flat_map(|repair| {
+                (repair.at_merge.iter()).chain(repair.copies.iter().map(|copy| &copy.value))
+            })
+            .collect();
+        inline.retain(|key, _| {
+            let selects = &self.join_web.inline_selects[key];
+            !moved.iter().any(|value| {
+                any_subexpr(value, &|expr| {
+                    selects.iter().any(|select| select.select == *expr)
+                })
+            })
+        });
+        let mut planned = SelectRepairs::default();
+        for (key, repair) in repairs {
+            planned.at_merge.insert(key, repair.at_merge);
+            planned.copies.extend(repair.copies);
+            planned.carriers.extend(repair.carrier);
+        }
+        for carrier in inline.values() {
+            planned.copies.extend(carrier.copies.iter().cloned());
+            planned.carriers.push(carrier.clone());
+        }
+        planned.inline = inline;
+        Some(planned)
+    }
+
+    /// The merge reads a new variable the edges assign.
+    fn carry(
+        &self,
+        select: &MergeSelect,
+        names: &mut CarrierNames,
+        bodies: &LoweredBodies,
+    ) -> Option<Repair> {
+        let carrier = self.carrier_of(&[select], names, bodies)?;
+        Some(Repair {
+            at_merge: Some(carrier.read()),
+            copies: carrier.copies.clone(),
+            carrier: Some(carrier),
+        })
     }
 
     fn failing_selects<'r>(&'r self, bodies: &'r LoweredBodies) -> Vec<FailingSelect<'r>> {
@@ -144,19 +199,21 @@ impl<'a> PreviewBuilder<'a> {
             .collect()
     }
 
-    /// Keep the repairs whose copies only their merge reads. The planned
-    /// assignments read variables too; dropping one that would overwrite such
-    /// a read can only leave others fewer reads to respect.
-    fn drop_repairs_seen_elsewhere(
+    /// Give a merge whose variable something else reads where the copies stand
+    /// a new one. That adds reads too, so look again until none is left.
+    fn replace_repairs_seen_elsewhere(
         &self,
         repairs: &mut Repairs,
+        names: &mut CarrierNames,
         first: &PlannedReads<'_>,
-        edge_copies: &[SplitJoinCopy],
+        others: &[SplitJoinCopy],
     ) {
         loop {
-            let reads = first.with_planned(repairs, edge_copies);
+            let reads = first.with_planned(repairs, others);
             let is_seen = |(key, repair): &(&MergeKey, &Repair)| {
-                !(repair.copies.iter()).all(|copy| self.is_read_only_after(key.0, copy, &reads))
+                repair.carrier.is_none()
+                    && !(repair.copies.iter())
+                        .all(|copy| self.is_read_only_after(key.0, copy, &reads))
             };
             let seen: Vec<MergeKey> = repairs
                 .iter()
@@ -166,7 +223,13 @@ impl<'a> PreviewBuilder<'a> {
             if seen.is_empty() {
                 return;
             }
-            repairs.retain(|key, _| !seen.contains(key));
+            for key in seen {
+                repairs.remove(&key);
+                let select = &self.join_web.merge_selects[&key];
+                if let Some(repair) = self.carry(select, names, first.bodies) {
+                    repairs.insert(key, repair);
+                }
+            }
         }
     }
 
@@ -202,7 +265,7 @@ impl<'a> PreviewBuilder<'a> {
     /// What each block's terminator reads, after the block's statements.
     /// `None` when one does not lower. One structuring never asked for is
     /// lowered on a copy of the builder.
-    fn reads_leaving_blocks(&self) -> Option<Vec<Option<PreHirExpr>>> {
+    pub(super) fn reads_leaving_blocks(&self) -> Option<Vec<Option<PreHirExpr>>> {
         let mut probe = None;
         let mut read_by = |block: usize| {
             let terminator = match self.terminator_cache.get(&block) {
@@ -235,6 +298,16 @@ impl<'a> PreviewBuilder<'a> {
         head: &[PreHirStmt],
         bodies: &LoweredBodies,
     ) -> bool {
+        !self.may_change(&select.select, head) && self.select_holds_on_edges(select, bodies)
+    }
+
+    /// Whether they mean at the end of every edge what they meant where they
+    /// were computed.
+    pub(super) fn select_holds_on_edges(
+        &self,
+        select: &MergeSelect,
+        bodies: &LoweredBodies,
+    ) -> bool {
         let PreHirExpr::Select { cond, .. } = &select.select else {
             return false;
         };
@@ -246,8 +319,7 @@ impl<'a> PreviewBuilder<'a> {
         // An arm entered from elsewhere too is not chosen by the branch.
         let is_chosen_by_branch =
             |arm: usize| self.heritage_predecessors.get(arm) == Some(&vec![select.branch]);
-        !may_change(&select.select, head)
-            && arms.all(|arm| is_chosen_by_branch(arm) && !may_change(cond, &bodies[arm]))
+        arms.all(|arm| is_chosen_by_branch(arm) && !self.may_change(cond, &bodies[arm]))
             && select
                 .incoming
                 .iter()
@@ -256,7 +328,7 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Whether the value an edge brings, lowered at the write of `storage` that
     /// reaches the end of the predecessor, still means the same there.
-    fn holds_at_end(
+    pub(super) fn holds_at_end(
         &self,
         (pred, value): &(usize, PreHirExpr),
         storage: &Varnode,
@@ -273,17 +345,17 @@ impl<'a> PreviewBuilder<'a> {
         let after = (body.iter())
             .rposition(|stmt| self.runs_before(stmt, site))
             .map_or(0, |at| at + 1);
-        !may_change(value, &body[after..])
+        !self.may_change(value, &body[after..])
             && between
                 .iter()
-                .all(|&block| !may_change(value, &bodies[block]))
+                .all(|&block| !self.may_change(value, &bodies[block]))
     }
 
     /// Whether `stmt` of the block of `write` runs before it. Statements know
     /// their instruction, not their operation. One of the write's own
     /// instruction runs before the write if it was emitted for an earlier
     /// operation, as the load of `eax = [rcx]` is.
-    fn runs_before(&self, stmt: &PreHirStmt, write: LoweringSite) -> bool {
+    pub(super) fn runs_before(&self, stmt: &PreHirStmt, write: LoweringSite) -> bool {
         let address = self.pcode.blocks[write.block_idx].ops[write.op_idx].address;
         let Some(at) = stmt_address(stmt) else {
             return false;
@@ -292,14 +364,14 @@ impl<'a> PreviewBuilder<'a> {
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 ..
-            } if at == address => self.is_emitted_only_before(name, write),
+            } if at == address => self.is_emitted_around(name, write) == (true, false),
             _ => at < address,
         }
     }
 
     /// Whether, of the operations of the instruction of `write`, one before it
-    /// was emitted under `name` and neither it nor one after it was.
-    fn is_emitted_only_before(&self, name: &String, write: LoweringSite) -> bool {
+    /// was emitted under `name`, and whether it or one after it was.
+    pub(super) fn is_emitted_around(&self, name: &String, write: LoweringSite) -> (bool, bool) {
         let ops = &self.pcode.blocks[write.block_idx].ops;
         let address = ops[write.op_idx].address;
         let emits = |op: &PcodeOp| {
@@ -310,16 +382,37 @@ impl<'a> PreviewBuilder<'a> {
                 })
         };
         let (before, after) = ops.split_at(write.op_idx);
-        before.iter().any(emits) && !after.iter().any(emits)
+        (before.iter().any(emits), after.iter().any(emits))
+    }
+
+    /// Whether `stmts` may give `expr` another value: they assign a variable it
+    /// reads, or it reads memory and they may write some. A stack variable is
+    /// memory, as its address may be anywhere; the address itself is not read
+    /// from anything.
+    pub(super) fn may_change(&self, expr: &PreHirExpr, stmts: &[PreHirStmt]) -> bool {
+        let has_load = reads_memory(expr);
+        let reads = |is_match: &dyn Fn(&String) -> bool| {
+            any_subexpr(expr, &|expr| match expr {
+                PreHirExpr::Var(name) => is_match(name),
+                PreHirExpr::AddressOfLocal(name) => has_load && is_match(name),
+                _ => false,
+            })
+        };
+        let is_on_stack = |name: &String| self.locals.values().any(|slot| slot.name == *name);
+        let writes_stack = |stmt: &PreHirStmt| matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(name), .. } if is_on_stack(name));
+        let writes_memory = stmts.iter().any(may_write_memory);
+        reads(&|name| slice_defines_var(stmts, name))
+            || (writes_memory && reads(&is_on_stack))
+            || (has_load && (writes_memory || stmts.iter().any(writes_stack)))
     }
 
     /// The value `write` left in its variable, as wide as the select it
     /// replaces. A merge of the low half of a register may be given whole
     /// values and be read as the whole register; a repair changes which value
     /// is chosen, not how much of it arrives.
-    fn carried_value(&self, select: &MergeSelect, write: &ReachingWrite) -> PreHirExpr {
+    pub(super) fn carried_value(&self, select: &MergeSelect, write: &ReachingWrite) -> PreHirExpr {
         let is_whole = select.incoming.iter().any(|(_, value)| {
-            self.nir_type_byte_size(&self.lookup_expr_source_type(value))
+            self.nir_type_byte_size(&self.lowered_type(value))
                 .is_none_or(|width| width > u64::from(select.storage.size))
         });
         match is_whole {
@@ -347,11 +440,12 @@ impl<'a> PreviewBuilder<'a> {
         };
         let value = common(select.incoming.iter().map(carried))
             .or_else(|| common(select.incoming.iter().map(computed)))
-            .filter(|value| !may_change(value, head))?;
+            .filter(|value| !self.may_change(value, head))?;
         let has_it = matches!(&value, PreHirExpr::Var(name) if *name == select.name);
         Some(Repair {
             at_merge: (!has_it).then_some(value),
             copies: Vec::new(),
+            carrier: None,
         })
     }
 
@@ -377,6 +471,7 @@ impl<'a> PreviewBuilder<'a> {
             };
             copies.push(SplitJoinCopy {
                 block: *pred,
+                place: CopyPlace::End,
                 join: select.name.clone(),
                 value,
             });
@@ -384,6 +479,7 @@ impl<'a> PreviewBuilder<'a> {
         Some(Repair {
             at_merge: None,
             copies,
+            carrier: None,
         })
     }
 
@@ -485,10 +581,17 @@ impl<'r> PlannedReads<'r> {
         }
     }
 
+    /// Read before the statements of `block` replace it, as far as is known.
     fn enter_with(&self, block: usize, name: &str) -> bool {
-        self.at_merge
+        let mut within = self
+            .copies
             .iter()
-            .any(|(merge, value)| *merge == block && expr_contains_var(value, name))
+            .filter(|copy| copy.block == block && matches!(copy.place, CopyPlace::At(_)));
+        within.any(|copy| expr_contains_var(&copy.value, name))
+            || self
+                .at_merge
+                .iter()
+                .any(|(merge, value)| *merge == block && expr_contains_var(value, name))
     }
 
     fn leave_with(&self, block: usize, name: &str) -> bool {
@@ -544,15 +647,6 @@ fn fate_of(name: &str, stmts: &[PreHirStmt]) -> Fate {
     Fate::Kept
 }
 
-/// Whether `stmts` may give `expr` another value: they assign a variable it
-/// reads, or it reads memory and they may write some.
-fn may_change(expr: &PreHirExpr, stmts: &[PreHirStmt]) -> bool {
-    let reassigned = expr_var_names(expr)
-        .into_iter()
-        .any(|name| stmts.iter().any(|stmt| stmt_defines_var(stmt, name)));
-    reassigned || (reads_memory(expr) && stmts.iter().any(may_write_memory))
-}
-
 fn may_write_memory(stmt: &PreHirStmt) -> bool {
     match stmt {
         PreHirStmt::Assign {
@@ -565,7 +659,7 @@ fn may_write_memory(stmt: &PreHirStmt) -> bool {
     }
 }
 
-fn has_call(expr: &PreHirExpr) -> bool {
+pub(super) fn has_call(expr: &PreHirExpr) -> bool {
     any_subexpr(expr, &|expr| matches!(expr, PreHirExpr::Call { .. }))
 }
 
@@ -582,7 +676,7 @@ fn reads_memory(expr: &PreHirExpr) -> bool {
     })
 }
 
-fn any_subexpr(expr: &PreHirExpr, is_match: &dyn Fn(&PreHirExpr) -> bool) -> bool {
+pub(super) fn any_subexpr(expr: &PreHirExpr, is_match: &dyn Fn(&PreHirExpr) -> bool) -> bool {
     let within = |expr: &PreHirExpr| any_subexpr(expr, is_match);
     is_match(expr)
         || match expr {
@@ -608,7 +702,7 @@ fn any_subexpr(expr: &PreHirExpr, is_match: &dyn Fn(&PreHirExpr) -> bool) -> boo
         }
 }
 
-fn stmt_address(stmt: &PreHirStmt) -> Option<u64> {
+pub(super) fn stmt_address(stmt: &PreHirStmt) -> Option<u64> {
     match stmt {
         PreHirStmt::Assign { origin, .. } | PreHirStmt::Expr(_, origin) => origin.address(),
         _ => None,
@@ -655,6 +749,7 @@ mod tests {
         bodies[3] = vec![assign("x", var("m"))].into();
         let copy = SplitJoinCopy {
             block: 0,
+            place: CopyPlace::End,
             join: "m".into(),
             value: var("a"),
         };
@@ -690,6 +785,7 @@ mod tests {
         for block in [0, 1] {
             let reader = SplitJoinCopy {
                 block,
+                place: CopyPlace::End,
                 join: "n".into(),
                 value: var("m"),
             };

@@ -357,9 +357,9 @@ structuring the repaired functions a second time; planning is about 0.6 s of
 
 - A join whose name still holds an older value on the edge, as in most loops.
 - A reader that took the bare register name instead of a join's name; most
-  unassigned reads in the first bodies are of this kind.
+  unassigned reads in the first bodies are of this kind (counted in "Carriers").
 - A `cond ? a : b` synthesized at a join evaluates `cond` again there. Mostly
-  fixed, see "Selects at a merge" below.
+  fixed, see "Selects at a merge" and "Carriers" below.
 
 ### Selects at a merge (2026-12-22)
 
@@ -414,19 +414,85 @@ appear as often as in the machine code.
 **Price.** User time over three binaries, two runs each: 200 s -> 228 s (+14%),
 with up to 20% between runs of one build; a fourth, one run each: 430 s -> 391 s.
 
+**Open.** Follow-up fixed most of this list, see "Carriers" below.
+
+### Carriers: a variable of its own per merge (2026-12-22)
+
+**Cause.** The fix above needs a variable of the first lowering that brings the
+value to the merge. Where there is none, or something else reads it, the select
+stayed as it was. Two selects built inside an expression were not checked at all,
+a function rebuilt for a join web got neither repair, a stack variable was taken
+to survive a call, and a temporary renamed for its sign after the lowering
+(`uVar0` -> `iVar0`) was no longer found.
+
+**Fix.**
+
+- `builder/select_carriers.rs`: a new variable is assigned after every write that
+  reaches the merge, or at the end of the predecessor if the value still holds
+  there. Nothing else reads it, so it cannot clash. The place within one
+  instruction must be certain; otherwise there is no carrier.
+- `builder/inline_selects.rs`: the selects of `try_lower_diamond_select_for_varnode`
+  and `triangle_select_arg` are recorded, and replaced by a carrier where a
+  statement between the edges and the reader may change what they read.
+- Both repairs also run after a join-web repair, kept or discarded.
+- A stack variable is memory: a call or a store may change it, and assigning it
+  may change what is read through a pointer.
+- The name of the low half of a register answers a read of all of it only if every
+  write that reaches the merge cleared the rest (iotkit `0x17590`).
+
+```c
+xVar9 = MMC3_index;                                       // before (fceumm 0x907f3)
+if (xVar9 < 0) { iVar13 = iVar0 ^ 4; }
+if ((uint)(xVar9 < 0 ? iVar13 : iVar0) & 4) ...
+
+xVar17 = iVar0;                                           // after
+if (MMC3_index < 0) { iVar13 = iVar0 ^ 4; xVar17 = iVar13; }
+if (xVar17 & 4) ...
+```
+
+**Result**, twelve x86-64 binaries against the build before, `verify --tier
+ground-truth --runs 32` on every function whose output differs:
+
+| | Forced FCS | Default flags |
+|---|---:|---:|
+| functions that differ | 140 | 147 |
+| `equivalent` -> `diverged` | **0** | **0** |
+| any verdict -> `diverged` | **0** | **0** |
+| `diverged` -> `equivalent` | 1 | 1 |
+| `diverged` -> `suspect` | 1 | 1 |
+| still `diverged` | 32 | 33 |
+| ... `unsupported` or `harness` on both sides (says nothing) | 80 | 83 |
+
+The verify gate has no new divergence and all 25 baseline entries reproduce. An
+earlier version of the change made two functions `equivalent` -> `diverged`: a
+copy stood before the statement of its own instruction. That is the rule about
+the place above, and it has a test.
+
+**Shape**, default flags, 147 functions: gotos 5,826 -> 5,829, lines 107,167 ->
+107,278, `switch` 39 -> 39. No readability claim.
+
+**Price.** User time over three binaries, two runs each: 277 s -> 284 s (+2%), less than
+the difference between runs of one build.
+
 **Open.**
 
-- On ten of the binaries about 510 selects were replaced and about 145 that are
-  not proven to hold were left as they were: the write is of a part of the
-  register, is not a statement of its own, or something else reads the merge's
-  variable first.
-- The two selects built inside an expression rather than as a statement
-  (`try_lower_diamond_select_for_varnode`, `triangle_select_arg`) are not checked.
-  A census of all twelve binaries flagged 67 of them.
-- A variable whose address a call was given is not seen to change in that call.
-- A reader of a whole register can be given the name of its low half (iotkit
-  `0x17590`). The selects hid it by assigning the uncut value; the repair keeps
-  that width rather than fix the reader.
+- On ten of the binaries 607 selects that may not hold are replaced and 161 are
+  not. 142 of those read a register a call destroyed: the ABI gives it no value,
+  so there is nothing right to put there. The rest are writes of a part of the
+  register (9) and writes whose place is not certain (10).
+- Seventeen functions discard the rebuild and keep their first lowering. In the
+  four looked at, it had numbered or typed a temporary differently.
+- **A reader that is given a name other than the merge's**, the largest defect
+  left: 527 functions of the twelve binaries have a join web that is not repaired
+  (`PartialWidth` 434 webs, `LoopHead` 368, `EntryValue` 365, `CfgMismatch` 108).
+  Not every one is a wrong read. `0x907f3` above is one: further down it still
+  reads `iVar0` where the machine reads the merged `edi`, and 32 runs of `verify`
+  did not reach it.
+- Not a merge defect, found on the way: stores into a stack object whose address
+  is passed to a call are removed as dead when they were lowered as variables of
+  their own (`s.b = y; g(&s)` loses `s.b`, also at `-O0`). It was there before;
+  iotkit `0x163f0` now shows it because its body became small enough for the
+  cleanup that does it (`cleanup_dead_binding`).
 
 ## 3. Stage 2: `switch`
 

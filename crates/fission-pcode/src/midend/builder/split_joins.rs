@@ -27,16 +27,28 @@
 //! before a conditional branch: the other successor cannot depend on it.
 //! What the condition leaves out (a name that still holds an older value on
 //! the edge, as in most loops) is not repaired here.
+use super::inline_selects::{replace_selects, replace_selects_in_body};
 use super::join_web::{JoinWebCheckpoint, join_web_diag_enabled, reads_before_assignment};
 use super::*;
 use fission_midend_structuring::guarded_tail_pure::{slice_defines_var, stmt_defines_var};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-/// `join = value` at the end of `block`.
+/// Where in its block a copy stands.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum CopyPlace {
+    End,
+    /// After the last statement that assigns this variable.
+    After(String),
+    /// Where the write at this site belongs.
+    At(LoweringSite),
+}
+
+/// `join = value` in `block`.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct SplitJoinCopy {
     pub(super) block: usize,
+    pub(super) place: CopyPlace,
     pub(super) join: String,
     pub(super) value: PreHirExpr,
 }
@@ -60,19 +72,29 @@ pub(super) struct ReachingWrite {
 pub(super) type LoweredBodies = Vec<Rc<Vec<PreHirStmt>>>;
 
 impl<'a> PreviewBuilder<'a> {
-    /// The copies planned at the end of `block` (rebuild only).
+    /// Add the copies planned in `block` (rebuild only).
     pub(super) fn append_split_join_copies(&self, block: usize, body: &mut Vec<PreHirStmt>) {
-        body.extend(
-            self.join_web
-                .edge_copies
-                .iter()
-                .filter(|copy| copy.block == block)
-                .map(|copy| PreHirStmt::Assign {
-                    origin: Default::default(),
-                    lhs: PreHirLValue::Var(copy.join.clone()),
-                    rhs: copy.value.clone(),
-                }),
-        );
+        let copies = &self.join_web.edge_copies;
+        let (at_end, within): (Vec<_>, Vec<_>) = copies
+            .iter()
+            .filter(|copy| copy.block == block)
+            .partition(|copy| copy.place == CopyPlace::End);
+        for copy in within.into_iter().chain(at_end) {
+            let at = match &copy.place {
+                CopyPlace::End => Some(body.len()),
+                CopyPlace::After(name) => body
+                    .iter()
+                    .rposition(|stmt| stmt_defines_var(stmt, name))
+                    .map(|at| at + 1),
+                CopyPlace::At(site) => self.position_of_write(*site, body),
+            };
+            let assign = PreHirStmt::Assign {
+                origin: Default::default(),
+                lhs: PreHirLValue::Var(copy.join.clone()),
+                rhs: copy.value.clone(),
+            };
+            body.insert(at.unwrap_or(body.len()), assign);
+        }
     }
 
     /// Every edge copy `first`, this builder's lowering, is missing.
@@ -107,6 +129,7 @@ impl<'a> PreviewBuilder<'a> {
             .into_iter()
             .map(|((block, join), mut values)| SplitJoinCopy {
                 block,
+                place: CopyPlace::End,
                 join: join.to_owned(),
                 value: values.swap_remove(0),
             })
@@ -193,7 +216,23 @@ impl<'a> PreviewBuilder<'a> {
 
     /// The bytes of the builder variable `name`.
     fn temp_width(&self, name: &str) -> Option<u32> {
-        u32::try_from(self.nir_type_byte_size(&self.temps.get(name)?.ty)?).ok()
+        u32::try_from(self.nir_type_byte_size(&self.lowered_temp(name)?.ty)?).ok()
+    }
+
+    /// The temporary the blocks were lowered with under `name`.
+    fn lowered_temp(&self, name: &str) -> Option<&PreHirBinding> {
+        let renamed = self.join_web.renamed_temps.get(name);
+        self.temps.get(renamed.map_or(name, String::as_str))
+    }
+
+    /// The type of a value of a lowered block.
+    pub(super) fn lowered_type(&self, value: &PreHirExpr) -> NirType {
+        match value {
+            PreHirExpr::Var(name) if self.join_web.renamed_temps.contains_key(name) => {
+                (self.lowered_temp(name)).map_or(NirType::Unknown, |temp| temp.ty.clone())
+            }
+            _ => self.lookup_expr_source_type(value),
+        }
     }
 
     /// The statements of every block, or `None` when one does not lower. A
@@ -241,7 +280,7 @@ impl<'a> PreviewBuilder<'a> {
 
     /// The variable the write at `site` was emitted under, if it holds the
     /// value of `storage` at the end of the write's block.
-    fn emitted_write(
+    pub(super) fn emitted_write(
         &self,
         site: LoweringSite,
         storage: &Varnode,
@@ -315,7 +354,7 @@ impl<'a> PreviewBuilder<'a> {
     /// The writes of `storage` that reach the end of `block`, as `(block, op)`.
     /// `None` when a path brings the entry value, a write of only a part of
     /// the storage, a guarded write, or a value a call may have replaced.
-    fn writes_reaching_end(
+    pub(super) fn writes_reaching_end(
         &self,
         block: usize,
         storage: &Varnode,
@@ -349,6 +388,46 @@ impl<'a> PreviewBuilder<'a> {
             pending.extend(preds);
         }
         Some(found)
+    }
+
+    /// Whether the name bound at the head of `block` for the storage `bound`
+    /// has all of `read`: it covers it, or it covers the low half and the
+    /// other half is zero whichever way the block is entered.
+    pub(super) fn merge_binding_answers(
+        &self,
+        block: usize,
+        bound: &VarnodeKey,
+        read: &Varnode,
+    ) -> bool {
+        let key = VarnodeKey::from(read);
+        Self::register_key_covers(bound, &key)
+            || self.register_key_cross_space_covers(bound, &key)
+            || ((self.register_key_zero_extends(bound, &key)
+                || self.register_key_cross_space_zero_extends(bound, &key))
+                && self.enters_zero_extended(self.pcode_block_idx(block), bound.size, read))
+    }
+
+    /// Whether every write of `storage` that reaches the head of `block`
+    /// leaves only its low `size` bytes set.
+    fn enters_zero_extended(&self, block: usize, size: u32, storage: &Varnode) -> bool {
+        let preds = self.heritage_predecessors.get(block).into_iter().flatten();
+        let mut pending: Vec<usize> = preds.copied().collect();
+        let mut seen = BTreeSet::new();
+        while let Some(block_idx) = pending.pop() {
+            if !seen.insert(block_idx) {
+                continue;
+            }
+            let ops = &self.pcode.blocks[block_idx].ops;
+            let last = ops.iter().rfind(|op| self.may_write_storage(op, storage));
+            let is_zero_extended = last.map(|op| sets_only_low_bytes(op, size));
+            let preds = self.heritage_predecessors.get(block_idx);
+            match (is_zero_extended, preds) {
+                (Some(true), _) => {}
+                (None, Some(preds)) if block_idx != 0 && !preds.is_empty() => pending.extend(preds),
+                _ => return false,
+            }
+        }
+        true
     }
 
     /// Whether `op` can change any byte of `storage`.
@@ -403,7 +482,7 @@ impl<'a> PreviewBuilder<'a> {
         let name = self.current_function_name.as_deref()?;
         let mut copies = self.plan_split_join_copies(first);
         let repairs = self.plan_select_repairs(&copies);
-        if copies.is_empty() && repairs.at_merge.is_empty() {
+        if copies.is_empty() && repairs.is_empty() {
             return None;
         }
         if join_web_diag_enabled() {
@@ -415,6 +494,11 @@ impl<'a> PreviewBuilder<'a> {
             record_register_origin(name, origin.0, origin.1);
         }
         let mut fresh = checkpoint.builder;
+        for carrier in &repairs.carriers {
+            let binding = carrier.binding.clone();
+            record_register_origin(&binding.name, carrier.storage.offset, carrier.storage.size);
+            fresh.temps.insert(binding.name.clone(), binding);
+        }
         fresh.join_web.edge_copies = Rc::new(copies);
         fresh.join_web.select_repairs = Rc::new(repairs);
         let second = fresh.build_hir_after_prelude(name, address).ok()?;
@@ -434,20 +518,28 @@ impl<'a> PreviewBuilder<'a> {
         let (Some(first), Some(second)) = (self.lowered_bodies(), fresh.lowered_bodies()) else {
             return false;
         };
-        first
-            .iter()
-            .zip(&second)
-            .enumerate()
-            .all(|(block, (first, second))| {
-                let mut expected = first.as_ref().clone();
-                let replaced = self.replace_repaired_selects(
-                    block,
-                    &fresh.join_web.select_repairs,
-                    &mut expected,
-                );
-                fresh.append_split_join_copies(block, &mut expected);
-                replaced && expected == **second
-            })
+        let replacements = self.inline_replacements(&fresh.join_web.select_repairs.inline);
+        let leaves_alike = replacements.is_empty()
+            || self.reads_leaving_blocks().is_some_and(|mut reads| {
+                (reads.iter_mut().flatten()).for_each(|read| replace_selects(read, &replacements));
+                fresh.reads_leaving_blocks() == Some(reads)
+            });
+        leaves_alike
+            && first
+                .iter()
+                .zip(&second)
+                .enumerate()
+                .all(|(block, (first, second))| {
+                    let mut expected = first.as_ref().clone();
+                    let replaced = self.replace_repaired_selects(
+                        block,
+                        &fresh.join_web.select_repairs,
+                        &mut expected,
+                    );
+                    replace_selects_in_body(&mut expected, &replacements);
+                    fresh.append_split_join_copies(block, &mut expected);
+                    replaced && expected == **second
+                })
     }
 }
 
@@ -462,5 +554,17 @@ impl ReachingWrite {
             ty: type_from_size(size, false),
             expr: Box::new(read),
         }
+    }
+}
+
+/// Whether the register `op` writes has nothing above its low `size` bytes.
+fn sets_only_low_bytes(op: &PcodeOp, size: u32) -> bool {
+    match (op.opcode, &op.output, op.inputs.first()) {
+        (_, Some(output), _) if output.size == size => true,
+        (PcodeOpcode::IntZExt, Some(_), Some(value)) => value.size <= size,
+        (PcodeOpcode::Copy, Some(_), Some(value)) if value.is_constant => {
+            u64::try_from(value.constant_val).is_ok_and(|value| value >> (8 * size) == 0)
+        }
+        _ => false,
     }
 }

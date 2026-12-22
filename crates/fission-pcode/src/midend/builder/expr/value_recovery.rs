@@ -1,4 +1,5 @@
 use super::*;
+use crate::midend::builder::merge_selects::MergeSelect;
 
 enum LowLaneUse<'a> {
     Transform { value: &'a Varnode, known_size: u32 },
@@ -991,12 +992,26 @@ impl<'a> PreviewBuilder<'a> {
             },
             |this| this.lower_varnode(&cond_vn, visiting),
         )?;
-        Ok(Some(PreHirExpr::Select {
+        let incoming = vec![
+            (true_succ_idx, true_expr.clone()),
+            (false_succ_idx, false_expr.clone()),
+        ];
+        let select = PreHirExpr::Select {
             cond: Box::new(cond),
             then_expr: Box::new(true_expr),
             else_expr: Box::new(false_expr),
             ty: type_from_size(vn.size, false),
-        }))
+        };
+        Ok(Some(self.inline_select_value(
+            site.block_idx,
+            MergeSelect {
+                name: String::new(),
+                storage: vn.clone(),
+                branch: branch_idx,
+                incoming,
+                select,
+            },
+        )))
     }
 
     pub(in crate::midend::builder) fn find_diamond_branch_for_predecessors(

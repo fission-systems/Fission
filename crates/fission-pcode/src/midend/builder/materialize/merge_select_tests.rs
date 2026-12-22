@@ -9,7 +9,7 @@ use super::split_join_tests::{
     call, function, goto, goto_if_zero, low_half, rax, ret, save_param, saved,
 };
 use super::*;
-use crate::midend::builder::materialize::test_support::{op, test_options};
+use crate::midend::builder::materialize::test_support::{op, test_options, varnode};
 
 fn merged() -> Varnode {
     low_half(rax())
@@ -128,4 +128,61 @@ fn an_arm_entered_from_elsewhere_is_not_chosen_by_the_last_branch() {
         ),
     ]);
     assert!(!checked_body_selects(&pcode));
+}
+
+/// `if (a) kept = one of two; else if (b) kept = another; else return;
+/// push(kept);` and then [`conditional_overwrite`]. `kept` is built in two
+/// steps, so the reader after the two ways gets another name than the writes.
+fn conditional_overwrite_after_a_join_web(arm: Vec<Vec<PcodeOp>>) -> PcodeFunction {
+    let kept = || low_half(register(0xa0));
+    let push = || {
+        let stored = vec![Varnode::constant(3, 8), varnode(0x930), kept()];
+        vec![op(0, PcodeOpcode::Store, None, stored)]
+    };
+    let scratch = |offset| Varnode {
+        size: 4,
+        ..varnode(offset)
+    };
+    let two_steps = |at: u64, low: i64| {
+        let low = vec![Varnode::constant(low, 2)];
+        let high = vec![Varnode::constant(7, 2)];
+        let shift = vec![scratch(at), Varnode::constant(16, 4)];
+        let mask = vec![kept(), Varnode::constant(0xffff, 4)];
+        let parts = vec![scratch(at + 8), scratch(at + 16)];
+        vec![
+            op(0, PcodeOpcode::IntZExt, Some(kept()), low),
+            op(0, PcodeOpcode::IntZExt, Some(scratch(at)), high),
+            op(0, PcodeOpcode::IntLeft, Some(scratch(at + 8)), shift),
+            op(0, PcodeOpcode::IntAnd, Some(scratch(at + 16)), mask),
+            op(0, PcodeOpcode::IntOr, Some(kept()), parts),
+        ]
+    };
+    let test = |offset, target| goto_if_zero(scratch(offset), target);
+    let mut tail = conditional_overwrite(arm).blocks;
+    let mut code = |index: usize| std::mem::take(&mut tail[index].ops);
+    function(vec![
+        (0x800, vec![1, 3], vec![push(), test(0x920, 0xb00)]),
+        (0x900, vec![2, 4], vec![test(0x928, 0xc00)]),
+        (0xa00, vec![], vec![ret()]),
+        (0xb00, vec![5], vec![two_steps(0x100, 5), goto(0x1000)]),
+        (0xc00, vec![5], vec![two_steps(0x200, 6), goto(0x1000)]),
+        (0x1000, vec![6, 7], vec![push(), code(0)]),
+        (0x2000, vec![7], vec![code(1)]),
+        (0x3000, vec![], vec![code(2)]),
+    ])
+}
+
+/// A function that is lowered a second time for a join web gets the repair of
+/// its selects as well.
+#[test]
+fn a_function_with_a_join_web_is_repaired_too() {
+    let pcode = conditional_overwrite_after_a_join_web(vec![
+        add(merged(), param(), 40),
+        add(tested(), tested(), -1),
+    ]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let hir = builder.build_hir("fixture", 0x800).expect("lowers");
+    assert_eq!(builder.join_web.applied.len(), 1);
+    assert!(!format!("{:?}", hir.body).contains("Select"));
 }
