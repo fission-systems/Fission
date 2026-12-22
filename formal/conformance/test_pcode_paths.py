@@ -112,7 +112,7 @@ class Comparator(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for name in ("rust.txt", "lean.txt"):
                 (Path(tmp) / name).write_text("".join(rows))
-            return pcode_run.compare(self.PROGRAMS, Path(tmp))
+            return pcode_run.SUITE.compare(self.PROGRAMS, Path(tmp))
 
     def test_a_wrong_cell_is_a_mismatch(self):
         self.assertEqual(self.compare(lambda row: row)["mismatches"], 0)
