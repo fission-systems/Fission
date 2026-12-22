@@ -22,19 +22,25 @@ ANSWERS = dict(travel=(re.compile(rf"[+-]{MACHINE}:({STEPS})"), re.compile(SNAPS
                branch=(re.compile(rf"\+{MACHINE}:(-)"), re.compile("-")))
 
 
+def matches(pattern, text, separator):
+    """A match for every part of `text`, or none at all."""
+    found = [pattern.fullmatch(part) for part in text.split(separator)]
+    return found if all(found) else []
+
+
 def decode(line, i, session):
     """Accept only a well-formed answer to session `i`, so a blank stream cannot agree."""
     fields = re.fullmatch(rf"{i} (\S+) (\S+)\n", line)
     if fields is None:
         raise ValueError(f"missing, reordered or malformed row {i}: {line[:100]!r}")
     row, snapshot = ANSWERS[session.kind]
-    seen = [row.fullmatch(x) for x in fields[1].split("|")]
-    if len(seen) != len(session.actions) or not all(seen):
+    seen = matches(row, fields[1], "|")
+    if len(seen) != len(session.actions):
         raise ValueError(f"wrong observations in row {i}: {line[:100]!r}")
-    held = fields[2].split("/")
-    if not all(map(snapshot.fullmatch, held)) or len(held) != len(seen[-1][1].split(".")):
+    held = seen[-1][1].split(".")
+    if len(matches(snapshot, fields[2], "/")) != len(held):
         raise ValueError(f"wrong snapshots in row {i}: {line[-100:]!r}")
-    return line.rstrip("\n").split(" ", 1)[1]
+    return " ".join(fields.groups())
 
 
 def measure(sessions):
@@ -49,14 +55,18 @@ def require_population(stats):
         raise ValueError(f"no passing session has: {', '.join(sorted(missing))}")
 
 
+def apart(kind, error, answers):
+    """The first session that tells a planted error apart from the oracle."""
+    return first(error, (s.kind == kind and recorder.simulate(s, error) != good for s, good in answers))
+
+
 def controls(sessions):
-    """Each planted error with the first session that tells it apart from the oracle."""
-    answers = [(i, s, vectors.expected(s)) for i, s in enumerate(sessions)]
-    for i, s, good in answers:
+    """Each planted error with the first session that detects it."""
+    answers = [(s, vectors.expected(s)) for s in sessions]
+    for i, (s, good) in enumerate(answers):
         if recorder.simulate(s) != good:
             raise ValueError(f"the recorder without an error differs from the oracle in session {i}")
-    return {kind: {error: first(error, (s.kind == kind and recorder.simulate(s, error) != good
-                                        for _, s, good in answers)) for error in errors}
+    return {kind: {error: apart(kind, error, answers) for error in errors}
             for kind, errors in recorder.ERRORS.items()}
 
 

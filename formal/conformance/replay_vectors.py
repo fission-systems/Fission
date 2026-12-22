@@ -119,12 +119,15 @@ class Straight:
 
     def machine(self, step):
         while len(self.line) <= step:
-            i = len(self.line)
-            m = made(self.line[-1], execute(self.program, self.line[-1])) if i else START
-            for action in self.changes.get(i, ()):
-                m = made(m, touch(action, m)) if action else m
-            self.line.append(m)
+            self.line.append(self.following())
         return self.line[step]
+
+    def following(self):
+        """The machine of the first step that is not in `line` yet."""
+        m = made(self.line[-1], execute(self.program, self.line[-1])) if self.line else START
+        for action in filter(None, self.changes.get(len(self.line), ())):
+            m = made(m, touch(action, m))
+        return m
 
     def cut(self, step):
         """Forget the changes from `step` on."""
