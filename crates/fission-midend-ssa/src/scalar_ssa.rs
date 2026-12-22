@@ -8,11 +8,21 @@
 
 use super::dynamic_guards;
 use super::dynamic_guards::{PointerRange, PointerResolver};
-use super::*;
-use crate::midend::cspec::RegisterNamer;
+use fission_cspec::RegisterNamer;
+use fission_midend_core::ir::{
+    MlilPreviewOptions, NirPhiNode, NirScalarSsa, PreviewTypeContext, ScalarSsaShapeError,
+    SsaAccessPiece, SsaAddressSpaceGuard, SsaAddressSpaceKind, SsaCoverBlock, SsaDynamicGuard,
+    SsaDynamicGuardKind, SsaGuardRangePrecision, SsaHighVariable, SsaHighVariableId,
+    SsaMemoryAccessPiece, SsaMemoryHighVariable, SsaMemoryHighVariableId, SsaMemoryPhiNode,
+    SsaMemoryPhiOperand, SsaMemoryRegion, SsaMemoryStorageKey, SsaMemoryValue, SsaMemoryValueId,
+    SsaOpSite, SsaOutOfSsaCopy, SsaPhiOperand, SsaStorageKey, SsaUseSite, SsaValue,
+    SsaValueDefinition, SsaValueId,
+};
+use fission_pcode_ir::space::{is_register_space_id, is_unique_space_id};
+use fission_pcode_ir::{PcodeFunction, PcodeOpcode, Varnode};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-pub(in crate::midend) use super::dynamic_guards::resolve_lifted_direct_call_target;
+pub use super::dynamic_guards::resolve_lifted_direct_call_target;
 
 use fission_midend_core::ir::{
     IrInvariant, IrInvariantSet, IrStage, SSA_ENTRY_PREDECESSOR, StructuralValidationReport,
@@ -20,7 +30,7 @@ use fission_midend_core::ir::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ScalarSsaValidationError {
+pub enum ScalarSsaValidationError {
     Shape(ScalarSsaShapeError),
     CfgEdgeMismatch {
         block: u32,
@@ -747,7 +757,7 @@ fn allocate_value(
     id
 }
 
-pub(super) fn build_scalar_ssa(
+pub(crate) fn build_scalar_ssa(
     pcode: &PcodeFunction,
     successors: &[Vec<usize>],
     predecessors: &[Vec<usize>],
@@ -761,7 +771,7 @@ pub(super) fn build_scalar_ssa(
     )
 }
 
-pub(super) fn build_scalar_ssa_with_context(
+pub(crate) fn build_scalar_ssa_with_context(
     pcode: &PcodeFunction,
     successors: &[Vec<usize>],
     predecessors: &[Vec<usize>],
@@ -779,7 +789,7 @@ pub(super) fn build_scalar_ssa_with_context(
 /// not it -- it follows a CFG with irreducible edges removed, and its
 /// immediate-dominator form gives every block a parent, including the ones
 /// nothing reaches, where the parents form cycles.
-pub(super) fn build_scalar_ssa_with_dominators(
+pub fn build_scalar_ssa_with_dominators(
     pcode: &PcodeFunction,
     successors: &[Vec<usize>],
     predecessors: &[Vec<usize>],
@@ -2110,7 +2120,7 @@ fn build_value_cover(
 /// operation do not collide: operation `k` reads at `2k + 1` and its outputs
 /// begin at `2k + 2`; a phi or an input begins at 0; a value used by a
 /// successor's phi extends to the block's end, `2 * len + 3`.
-pub(super) fn scalar_ssa_value_covers(
+pub(crate) fn scalar_ssa_value_covers(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     successors: &[Vec<usize>],
@@ -2137,7 +2147,7 @@ pub(super) fn scalar_ssa_value_covers(
 /// [`scalar_ssa_value_covers`] for `values` only, keyed by value, counting
 /// an operand of a phi as a use only when `phi_is_read(phi output)`: a phi
 /// whose value no operation reads extends nothing.
-pub(super) fn scalar_ssa_value_covers_of(
+pub(crate) fn scalar_ssa_value_covers_of(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     successors: &[Vec<usize>],
@@ -2682,7 +2692,7 @@ fn value_crosses_guard(
         })
 }
 
-pub(super) fn validate_scalar_ssa(
+pub(crate) fn validate_scalar_ssa(
     pcode: &PcodeFunction,
     successors: &[Vec<usize>],
     predecessors: &[Vec<usize>],
@@ -2698,7 +2708,7 @@ pub(super) fn validate_scalar_ssa(
     )
 }
 
-pub(super) fn validate_scalar_ssa_with_context(
+pub fn validate_scalar_ssa_with_context(
     pcode: &PcodeFunction,
     successors: &[Vec<usize>],
     predecessors: &[Vec<usize>],
@@ -3042,9 +3052,13 @@ fn value_dominates_block_end(
 
 #[cfg(test)]
 mod tests {
-    use super::super::dynamic_guards::resolve_constant_input;
     use super::*;
-    use crate::pcode::PcodeBasicBlock;
+    use crate::dynamic_guards::resolve_constant_input;
+    use fission_midend_core::CallingConvention;
+    use fission_midend_core::ir::{CallEffectSummarySource, NirCallEffectSummary, SsaMemoryEffect};
+    use fission_pcode_ir::PcodeBasicBlock;
+    use fission_pcode_ir::PcodeOp;
+    use fission_pcode_ir::space::{REGISTER_SPACE_ID, UNIQUE_SPACE_ID};
 
     fn register(offset: u64) -> Varnode {
         register_sized(offset, 4)

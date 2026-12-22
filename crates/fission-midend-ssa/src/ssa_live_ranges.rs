@@ -63,25 +63,25 @@ mod tests;
 /// Immediately after the operation at `site` executes, the storage of
 /// `output` holds the bytes the storage of `input` held immediately before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::midend) struct IdentityTransfer {
+pub(crate) struct IdentityTransfer {
     pub site: SsaOpSite,
     pub output: SsaValueId,
     pub input: SsaValueId,
 }
 
 /// Position at which operation `op` reads its inputs.
-pub(in crate::midend) fn read_position(op: u32) -> u32 {
+pub(crate) fn read_position(op: u32) -> u32 {
     op.saturating_mul(2).saturating_add(1)
 }
 
 /// Position at which the outputs of operation `op` begin.
-pub(in crate::midend) fn definition_position(op: u32) -> u32 {
+pub(crate) fn definition_position(op: u32) -> u32 {
     op.saturating_mul(2).saturating_add(2)
 }
 
 /// Do two covers share a position? Exact for covers normalised by
 /// [`normalise_cover`]; correct, if slower to scan, for any cover.
-pub(in crate::midend) fn covers_interfere(left: &[SsaCoverBlock], right: &[SsaCoverBlock]) -> bool {
+pub(crate) fn covers_interfere(left: &[SsaCoverBlock], right: &[SsaCoverBlock]) -> bool {
     left.iter().any(|a| {
         right
             .iter()
@@ -91,7 +91,7 @@ pub(in crate::midend) fn covers_interfere(left: &[SsaCoverBlock], right: &[SsaCo
 
 /// Sort a set of intervals and merge the ones that overlap or touch. Unlike
 /// the per-class hull, intervals separated by a gap stay separate.
-pub(in crate::midend) fn normalise_cover(mut cover: Vec<SsaCoverBlock>) -> Vec<SsaCoverBlock> {
+pub(crate) fn normalise_cover(mut cover: Vec<SsaCoverBlock>) -> Vec<SsaCoverBlock> {
     cover.retain(|interval| interval.start < interval.end_exclusive);
     cover.sort_unstable();
     let mut merged: Vec<SsaCoverBlock> = Vec::with_capacity(cover.len());
@@ -108,7 +108,7 @@ pub(in crate::midend) fn normalise_cover(mut cover: Vec<SsaCoverBlock>) -> Vec<S
 
 /// Published result of one run.
 #[derive(Debug, Clone)]
-pub(in crate::midend) struct SsaLiveRanges {
+pub(crate) struct SsaLiveRanges {
     /// Dense by `SsaValueId`: one interval per block the value is live in.
     value_covers: Vec<Vec<SsaCoverBlock>>,
     /// Dense by `SsaHighVariableId`: the union of the members' covers.
@@ -120,7 +120,7 @@ pub(in crate::midend) struct SsaLiveRanges {
 
 impl SsaLiveRanges {
     /// The live cover of `value`.
-    pub(in crate::midend) fn value_cover(&self, value: SsaValueId) -> &[SsaCoverBlock] {
+    pub(crate) fn value_cover(&self, value: SsaValueId) -> &[SsaCoverBlock] {
         self.value_covers
             .get(value.0 as usize)
             .map_or(&[], Vec::as_slice)
@@ -128,10 +128,7 @@ impl SsaLiveRanges {
 
     /// The union of the live covers of a congruence class's members, with
     /// the gaps between them kept.
-    pub(in crate::midend) fn exact_group_cover(
-        &self,
-        class: SsaHighVariableId,
-    ) -> &[SsaCoverBlock] {
+    pub(crate) fn exact_group_cover(&self, class: SsaHighVariableId) -> &[SsaCoverBlock] {
         self.group_covers
             .get(class.0 as usize)
             .map_or(&[], Vec::as_slice)
@@ -139,7 +136,7 @@ impl SsaLiveRanges {
 
     /// Is some member of `left` live at a position where some member of
     /// `right` is?
-    pub(in crate::midend) fn groups_interfere(
+    pub(crate) fn groups_interfere(
         &self,
         left: SsaHighVariableId,
         right: SsaHighVariableId,
@@ -148,26 +145,26 @@ impl SsaLiveRanges {
     }
 
     /// Are `left` and `right` live at a common position?
-    pub(in crate::midend) fn values_interfere(&self, left: SsaValueId, right: SsaValueId) -> bool {
+    pub(crate) fn values_interfere(&self, left: SsaValueId, right: SsaValueId) -> bool {
         covers_interfere(self.value_cover(left), self.value_cover(right))
     }
 
     /// The calls and user ops `value` is live across, in program order.
-    pub(in crate::midend) fn crossed_barriers(&self, value: SsaValueId) -> &[SsaOpSite] {
+    pub(crate) fn crossed_barriers(&self, value: SsaValueId) -> &[SsaOpSite] {
         self.crossings
             .get(value.0 as usize)
             .map_or(&[], Vec::as_slice)
     }
 
     /// Byte-identical piece transfers, in program order.
-    pub(in crate::midend) fn identity_transfers(&self) -> &[IdentityTransfer] {
+    pub(crate) fn identity_transfers(&self) -> &[IdentityTransfer] {
         &self.transfers
     }
 }
 
 /// Would the existing per-class hull covers report an interference between
 /// two congruence classes? The same test `build_out_of_ssa_facts` applies.
-pub(in crate::midend) fn hull_groups_interfere(
+pub(crate) fn hull_groups_interfere(
     ssa: &NirScalarSsa,
     left: SsaHighVariableId,
     right: SsaHighVariableId,
@@ -185,7 +182,7 @@ pub(in crate::midend) fn hull_groups_interfere(
 /// CFG the SSA was built on.
 ///
 /// Exact group covers, barrier crossings and identity transfers over `ssa`.
-pub(in crate::midend) fn compute_ssa_live_ranges(
+pub(crate) fn compute_ssa_live_ranges(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     successors: &[Vec<usize>],
@@ -277,7 +274,7 @@ fn cover_crossings(cover: &[SsaCoverBlock], barriers: &[Vec<u32>]) -> Vec<SsaOpS
 /// computed for these values only. A phi operand is a use only when
 /// `phi_is_read(phi output)`: heritage places phis by dominance frontier, not
 /// by use, and an operand of a phi nobody reads is not read after a call.
-pub(in crate::midend) fn values_crossing_barriers(
+pub fn values_crossing_barriers(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     successors: &[Vec<usize>],

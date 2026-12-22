@@ -5,14 +5,23 @@
 //! consumes these guards; scalar SSA owns the orchestration and validation.
 #![allow(clippy::too_many_arguments)]
 
-use super::*;
+use crate::call_target::resolve_call_target_address;
+use fission_midend_core::ir::{
+    MlilPreviewOptions, NirScalarSsa, PreviewTypeContext, SsaDynamicGuard, SsaDynamicGuardKind,
+    SsaGuardRangePrecision, SsaMemoryEffect, SsaMemoryRegion, SsaOpSite, SsaUseSite, SsaValue,
+    SsaValueDefinition, SsaValueId,
+};
+use fission_pcode_ir::space::{is_register_space_id, is_unique_space_id};
+use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+use std::collections::{BTreeMap, BTreeSet};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct PointerRange {
-    pub(super) region: SsaMemoryRegion,
-    pub(super) minimum: i128,
-    pub(super) maximum: i128,
-    pub(super) step: u64,
-    pub(super) exact: bool,
+pub(crate) struct PointerRange {
+    pub(crate) region: SsaMemoryRegion,
+    pub(crate) minimum: i128,
+    pub(crate) maximum: i128,
+    pub(crate) step: u64,
+    pub(crate) exact: bool,
 }
 
 impl PointerRange {
@@ -61,7 +70,7 @@ impl PointerRange {
     }
 }
 
-pub(super) fn build_dynamic_guards(
+pub(crate) fn build_dynamic_guards(
     pcode: &PcodeFunction,
     reachable: &BTreeSet<usize>,
     ssa: &NirScalarSsa,
@@ -177,7 +186,7 @@ fn resolve_direct_call_target(
     resolve_call_target_address(address, type_context)
 }
 
-pub(in crate::midend) fn resolve_lifted_direct_call_target(
+pub fn resolve_lifted_direct_call_target(
     op: &PcodeOp,
     options: &MlilPreviewOptions,
     type_context: Option<&PreviewTypeContext>,
@@ -268,7 +277,7 @@ fn memory_guard(
 }
 
 /// How deep a pointer chain is followed before it counts as unknown.
-pub(super) const POINTER_RESOLUTION_BUDGET: usize = 64;
+pub(crate) const POINTER_RESOLUTION_BUDGET: usize = 64;
 
 /// The guarded bodies of same-block forward skips, per block.
 ///
@@ -283,14 +292,14 @@ pub(super) const POINTER_RESOLUTION_BUDGET: usize = 64;
 /// Only a read inside the same body, after the write, sees it on every path.
 struct GuardedSkips<'a> {
     pcode: &'a PcodeFunction,
-    spans: crate::fast_hash::FastMap<u32, std::rc::Rc<Vec<(usize, usize)>>>,
+    spans: fission_midend_core::fast_hash::FastMap<u32, std::rc::Rc<Vec<(usize, usize)>>>,
 }
 
 impl<'a> GuardedSkips<'a> {
     fn new(pcode: &'a PcodeFunction) -> Self {
         Self {
             pcode,
-            spans: crate::fast_hash::FastMap::default(),
+            spans: fission_midend_core::fast_hash::FastMap::default(),
         }
     }
 
@@ -306,7 +315,7 @@ impl<'a> GuardedSkips<'a> {
                         continue;
                     }
                     if let Some(target) =
-                        crate::midend::cfg::same_block_forward_branch_target_op_idx(
+                        fission_pcode_ir::block_cfg::same_block_forward_branch_target_op_idx(
                             pcode_block,
                             branch,
                             pcode_block.ops.len(),
@@ -390,23 +399,23 @@ struct ResolvedPointer {
 /// operands once per path that reaches it, which doubles at every join. A
 /// range that did not depend on where the walk came from is therefore kept
 /// and reused for as long as this resolver lives.
-pub(super) struct PointerResolver<'a> {
+pub(crate) struct PointerResolver<'a> {
     pcode: &'a PcodeFunction,
     ssa: &'a NirScalarSsa,
     options: &'a MlilPreviewOptions,
     /// Values on the path from the query to the step being resolved.
     visiting: Vec<SsaValueId>,
-    resolved: crate::fast_hash::FastMap<SsaValueId, ResolvedPointer>,
+    resolved: fission_midend_core::fast_hash::FastMap<SsaValueId, ResolvedPointer>,
     probe: Probe,
     skips: GuardedSkips<'a>,
     #[cfg(test)]
-    pub(super) definitions_walked: usize,
+    pub(crate) definitions_walked: usize,
     #[cfg(test)]
-    pub(super) reuse_resolved: bool,
+    pub(crate) reuse_resolved: bool,
 }
 
 impl<'a> PointerResolver<'a> {
-    pub(super) fn new(
+    pub(crate) fn new(
         pcode: &'a PcodeFunction,
         ssa: &'a NirScalarSsa,
         options: &'a MlilPreviewOptions,
@@ -416,7 +425,7 @@ impl<'a> PointerResolver<'a> {
             ssa,
             options,
             visiting: Vec::new(),
-            resolved: crate::fast_hash::FastMap::default(),
+            resolved: fission_midend_core::fast_hash::FastMap::default(),
             probe: Probe::new(POINTER_RESOLUTION_BUDGET),
             skips: GuardedSkips::new(pcode),
             #[cfg(test)]
@@ -428,13 +437,13 @@ impl<'a> PointerResolver<'a> {
 
     /// The range of the pointer read as `input_index` of the operation at
     /// `site`.
-    pub(super) fn input(&mut self, site: SsaOpSite, input_index: usize) -> Option<PointerRange> {
+    pub(crate) fn input(&mut self, site: SsaOpSite, input_index: usize) -> Option<PointerRange> {
         self.begin_query();
         self.resolve_input(site, input_index, POINTER_RESOLUTION_BUDGET)
     }
 
     /// The range of the pointer held by `value_id`.
-    pub(super) fn value(&mut self, value_id: SsaValueId) -> Option<PointerRange> {
+    pub(crate) fn value(&mut self, value_id: SsaValueId) -> Option<PointerRange> {
         self.begin_query();
         self.resolve_value(value_id, POINTER_RESOLUTION_BUDGET)
     }
@@ -715,7 +724,7 @@ impl ResolvedConstant {
 /// later stack pointer chain look unknown even though scalar SSA proves the
 /// temporary's definition exactly.
 #[cfg(test)]
-pub(super) fn resolve_constant_input(
+pub(crate) fn resolve_constant_input(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     site: SsaOpSite,
@@ -977,7 +986,9 @@ fn signed_bits(bits: u64, size: u32) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pcode::PcodeBasicBlock;
+    use crate::scalar_ssa;
+    use fission_pcode_ir::PcodeBasicBlock;
+    use fission_pcode_ir::space::{REGISTER_SPACE_ID, UNIQUE_SPACE_ID};
 
     /// The resolver as it was before values were kept: every query walks the
     /// whole chain again. Unchanged, so that the two can be compared.
@@ -985,7 +996,7 @@ mod tests {
     mod reference {
         use super::super::*;
 
-        pub(super) fn resolve_pointer_input(
+        pub(crate) fn resolve_pointer_input(
             pcode: &PcodeFunction,
             ssa: &NirScalarSsa,
             options: &MlilPreviewOptions,
@@ -1074,7 +1085,7 @@ mod tests {
         /// `IntSub sp, unique`; treating only literal operands as constants makes the
         /// later stack pointer chain look unknown even though scalar SSA proves the
         /// temporary's definition exactly.
-        pub(super) fn resolve_constant_input(
+        pub(crate) fn resolve_constant_input(
             pcode: &PcodeFunction,
             ssa: &NirScalarSsa,
             site: SsaOpSite,
@@ -1187,7 +1198,7 @@ mod tests {
             resolved
         }
 
-        pub(super) fn resolve_pointer_value(
+        pub(crate) fn resolve_pointer_value(
             pcode: &PcodeFunction,
             ssa: &NirScalarSsa,
             options: &MlilPreviewOptions,
