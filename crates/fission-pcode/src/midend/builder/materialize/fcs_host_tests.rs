@@ -23,7 +23,7 @@ use fission_midend_structuring::fcs::host::{
     structure_by_fcs_detailed,
 };
 
-fn register(offset: u64) -> Varnode {
+pub(super) fn register(offset: u64) -> Varnode {
     Varnode {
         space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
         offset,
@@ -34,7 +34,7 @@ fn register(offset: u64) -> Varnode {
 }
 
 /// The register `rcx` is read from in the accepted variant (an ABI parameter).
-const PARAM_REG: u64 = 0x08;
+pub(super) const PARAM_REG: u64 = 0x08;
 
 /// The part of `build_hir_pass_with_checkpoint` that precedes structuring.
 fn run_prelude(builder: &mut PreviewBuilder) {
@@ -220,18 +220,36 @@ fn prepared<'a>(
 
 // ---- the two independent interpreters ------------------------------------
 
+fn low_bytes(size: u32) -> u64 {
+    u64::MAX >> (64 - 8 * size)
+}
+
+/// What memory holds at `address`: no fixture stores.
+fn loaded(address: u64) -> u64 {
+    address.wrapping_mul(3)
+}
+
+/// What every call returns, in the p-code and in the emitted body.
+pub(super) const CALL_RESULT: u64 = 0x1234_5678;
+
 /// What the original p-code returns in `rax` for `rcx = arg`.
 fn pcode_result(pcode: &PcodeFunction, carrier: u64, arg: u64) -> u64 {
     let mut regs: BTreeMap<u64, u64> = BTreeMap::from([(carrier, arg)]);
     let mut uniq: BTreeMap<u64, u64> = BTreeMap::new();
     let value = |v: &Varnode, regs: &BTreeMap<u64, u64>, uniq: &BTreeMap<u64, u64>| {
-        if v.is_constant {
+        let whole = if v.is_constant {
             v.constant_val as u64
         } else if v.space_id == RUST_SLEIGH_REGISTER_SPACE_ID {
             regs[&v.offset]
         } else {
             uniq[&v.offset]
-        }
+        };
+        whole & low_bytes(v.size)
+    };
+    let write = |to: &Varnode, r: u64, regs: &mut BTreeMap<u64, u64>| {
+        let written = low_bytes(to.size);
+        let kept = regs.get(&to.offset).copied().unwrap_or(0) & !written;
+        regs.insert(to.offset, kept | (r & written));
     };
     let mut at = 0usize;
     loop {
@@ -245,12 +263,25 @@ fn pcode_result(pcode: &PcodeFunction, carrier: u64, arg: u64) -> u64 {
                     );
                     uniq.insert(o.output.as_ref().unwrap().offset, r);
                 }
-                PcodeOpcode::Copy => {
+                PcodeOpcode::IntAdd => {
+                    let r = value(&o.inputs[0], &regs, &uniq).wrapping_add(value(
+                        &o.inputs[1],
+                        &regs,
+                        &uniq,
+                    ));
+                    write(o.output.as_ref().unwrap(), r, &mut regs);
+                }
+                PcodeOpcode::Copy | PcodeOpcode::IntZExt => {
+                    let r = value(&o.inputs[0], &regs, &uniq);
+                    write(o.output.as_ref().unwrap(), r, &mut regs);
+                }
+                PcodeOpcode::Load => {
                     let to = o.output.as_ref().unwrap();
-                    let written = u64::MAX >> (64 - 8 * to.size);
-                    let kept = regs.get(&to.offset).copied().unwrap_or(0) & !written;
-                    let r = value(&o.inputs[0], &regs, &uniq) & written;
-                    regs.insert(to.offset, kept | r);
+                    let r = loaded(value(&o.inputs[1], &regs, &uniq)) & low_bytes(to.size);
+                    uniq.insert(to.offset, r);
+                }
+                PcodeOpcode::Call => {
+                    regs.insert(0, CALL_RESULT);
                 }
                 PcodeOpcode::CBranch => {
                     let taken = value(&o.inputs[1], &regs, &uniq) != 0;
@@ -280,7 +311,9 @@ enum Flow {
 fn eval(e: &PreHirExpr, vars: &BTreeMap<String, u64>) -> u64 {
     match e {
         PreHirExpr::Const(c, _) => *c as u64,
-        PreHirExpr::Var(v) => vars[v],
+        PreHirExpr::Var(v) => *vars
+            .get(v)
+            .unwrap_or_else(|| panic!("{v} is read before it is assigned")),
         PreHirExpr::Cast {
             ty: NirType::Int { bits, .. },
             expr,
@@ -296,9 +329,22 @@ fn eval(e: &PreHirExpr, vars: &BTreeMap<String, u64>) -> u64 {
             rhs,
             ..
         } => u64::from(eval(lhs, vars) == eval(rhs, vars)),
-        PreHirExpr::Binary { op, lhs, rhs, .. } => {
+        PreHirExpr::Call { .. } => CALL_RESULT,
+        PreHirExpr::Load {
+            ptr,
+            ty: NirType::Int { bits, .. },
+        } => loaded(eval(ptr, vars)) & low_bytes(bits / 8),
+        PreHirExpr::PtrOffset { base, offset } => eval(base, vars).wrapping_add_signed(*offset),
+        PreHirExpr::Binary { op, lhs, rhs, ty } => {
             let (l, r) = (eval(lhs, vars), eval(rhs, vars));
             match op {
+                PreHirBinaryOp::Add => {
+                    let bits = match ty {
+                        NirType::Int { bits, .. } => *bits,
+                        other => panic!("fixture sum of type {other:?}"),
+                    };
+                    l.wrapping_add(r) & low_bytes(bits / 8)
+                }
                 PreHirBinaryOp::Or => l | r,
                 PreHirBinaryOp::And => l & r,
                 PreHirBinaryOp::Shl => l << r,
@@ -333,6 +379,10 @@ fn step(stmt: &PreHirStmt, vars: &mut BTreeMap<String, u64>, fuel: &mut u32) -> 
         } => {
             let v = eval(rhs, vars);
             vars.insert(name.clone(), v);
+            Flow::Done
+        }
+        PreHirStmt::Expr(e, _) => {
+            eval(e, vars);
             Flow::Done
         }
         PreHirStmt::Block(inner) => exec(inner, vars, fuel),
@@ -432,7 +482,7 @@ fn free_vars(list: &[PreHirStmt], assigned: &mut Vec<String>, read: &mut Vec<Str
 /// Runs of `body` against the p-code on `ARGS`; the number of runs checked.
 const ARGS: [u64; 6] = [0, 1, 2, 7, 0x8000_0000, u64::MAX];
 
-fn assert_body_matches_pcode(pcode: &PcodeFunction, body: &[PreHirStmt]) -> usize {
+pub(super) fn assert_body_matches_pcode(pcode: &PcodeFunction, body: &[PreHirStmt]) -> usize {
     let (mut assigned, mut read) = (Vec::new(), Vec::new());
     free_vars(body, &mut assigned, &mut read);
     read.sort();

@@ -97,6 +97,9 @@ pub(crate) struct PreviewBuilder<'a> {
     /// Issue #2060: observation of join readers that took the hardware-name
     /// fallback (see `join_web.rs`).
     pub(super) join_web: super::join_web::JoinWebState,
+    /// Rebuild only: the edge copies the first lowering was missing (see
+    /// `split_joins.rs`).
+    pub(super) split_join_copies: Option<std::rc::Rc<Vec<super::split_joins::SplitJoinCopy>>>,
     pub(crate) successors: Vec<Vec<usize>>,
     pub(crate) predecessors: Vec<Vec<usize>>,
     pub(crate) reachability_cache: RefCell<BuilderCacheMap<(usize, usize, usize), bool>>,

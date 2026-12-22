@@ -20,6 +20,7 @@ mod init;
 mod join_web;
 mod materialize;
 mod memory;
+mod split_joins;
 mod ssa_dead_pieces;
 mod ssa_emission;
 mod ssa_lane_webs;
