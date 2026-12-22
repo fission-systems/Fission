@@ -86,7 +86,7 @@ if [[ "$SUITE" == candidate ]]; then
     pcode+=(--base "$BASE")
 fi
 measure pcode "${formal[@]}" "${pcode[@]}" > "$out/pcode.json"
-jq -r '"P-code conformance \(.status): \(.reason)"' "$out/pcode.json" >> "$summary"
+jq -r '"P-code conformance \(.status): \(.reason)"' "$out/pcode.json" | tee -a "$summary"
 evidence=()
 if [[ -d "$out/scalar" ]]; then
     evidence=(--evidence "$out/scalar")
