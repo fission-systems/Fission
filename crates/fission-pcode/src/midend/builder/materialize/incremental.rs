@@ -9,7 +9,7 @@ impl<'a> PreviewBuilder<'a> {
     /// the evidence of that check is what a successful run hands back.
     pub(in crate::midend::builder) fn run_incremental_heritage(
         &mut self,
-    ) -> Result<super::super::scalar_ssa::ScalarSsaChecked, MlilPreviewError> {
+    ) -> Result<super::super::ssa_checked::ScalarSsaChecked, MlilPreviewError> {
         let checked = self
             .checked_scalar_ssa()
             .map_err(|_| MlilPreviewError::UnsupportedPattern("invalid scalar ssa"))?;

@@ -6,6 +6,7 @@ pub(crate) use fission_pcode_ir::space::{
     is_unique_space_id,
 };
 
+pub(crate) use fission_midend_ssa::varnode_key::VarnodeKey;
 /// Initial SESE recovery is a proof pass, not the final fallback renderer.
 /// Once proof-oriented recovery exceeds this ceiling, callers should fail
 /// closed and let the cheaper whole-function linear fallback render payloads.
@@ -34,27 +35,6 @@ pub(crate) struct StackSlot {
     /// The register the slot's offset is measured from: the steady-state
     /// stack pointer after the prologue, or the frame pointer.
     pub(crate) base: StackBase,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct VarnodeKey {
-    pub(crate) space_id: u64,
-    pub(crate) offset: u64,
-    pub(crate) size: u32,
-    pub(crate) is_constant: bool,
-    pub(crate) constant_val: i64,
-}
-
-impl From<&Varnode> for VarnodeKey {
-    fn from(value: &Varnode) -> Self {
-        Self {
-            space_id: value.space_id,
-            offset: value.offset,
-            size: value.size,
-            is_constant: value.is_constant,
-            constant_val: value.constant_val,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

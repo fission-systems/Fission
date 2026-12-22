@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "fission-fuzz-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+fission-fuzz = { path = ".." }
+
+[[bin]]
+name = "fuzz_snapshot_parser"
+path = "fuzz_targets/fuzz_snapshot_parser.rs"
+test = false
+doc = false
+bench = false

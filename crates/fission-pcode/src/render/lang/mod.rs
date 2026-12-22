@@ -28,6 +28,8 @@
 mod c;
 mod common;
 mod flatten;
+#[cfg(test)]
+mod float_tests;
 mod go;
 #[cfg(test)]
 mod go_tests;

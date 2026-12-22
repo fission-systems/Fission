@@ -351,7 +351,7 @@ impl<'a> PreviewBuilder<'a> {
     /// Prepare the emission plan for the scalar SSA `checked` vouches for.
     pub(super) fn prepare_checked_ssa_emission(
         &mut self,
-        checked: super::scalar_ssa::ScalarSsaChecked,
+        checked: super::ssa_checked::ScalarSsaChecked,
     ) {
         let mut trial = self.clone();
         let result = with_isolated_register_origins(|| {
@@ -571,7 +571,7 @@ impl<'a> PreviewBuilder<'a> {
         accesses
     }
 
-    fn try_prepare_ssa_emission(&mut self, _checked: super::scalar_ssa::ScalarSsaChecked) -> bool {
+    fn try_prepare_ssa_emission(&mut self, _checked: super::ssa_checked::ScalarSsaChecked) -> bool {
         if !self.irreducible_edges.is_empty()
             || !self.virtual_block_map.is_empty()
             || self.successors != self.heritage_successors

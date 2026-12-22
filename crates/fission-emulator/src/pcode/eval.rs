@@ -805,7 +805,8 @@ impl<'a> Evaluator<'a> {
         let big_endian = self.state.spaces_layout.big_endian;
         let bytes = crate::pcode::state::encode_u64(val, size, big_endian);
         let offset = if big_endian {
-            vn.offset + u64::from(vn.size) - size as u64
+            // The skipped high bytes first: the varnode's own end can be 2^64.
+            vn.offset + (u64::from(vn.size) - size as u64)
         } else {
             vn.offset
         };
@@ -2003,5 +2004,39 @@ mod endian_tests {
             eval.read_varnode_u64(&full).expect("read updated full"),
             0x0102_0304_aabb_ccdd
         );
+    }
+
+    /// The last eight bytes of a space are addressable: the varnode's end is
+    /// 2^64, which no `u64` holds, but none of its bytes is past it.
+    #[test]
+    fn big_endian_write_ends_at_the_top_of_a_space() {
+        let layout = MachineState::new().spaces_layout;
+        for (space_id, size) in [
+            (layout.register, 8),
+            (layout.unique, 3),
+            (layout.ram, 8),
+            (layout.ram, 1),
+        ] {
+            let mut state = MachineState::new();
+            state.spaces_layout.big_endian = true;
+            let mut solver = fission_solver::Solver::new();
+            let out = Varnode {
+                space_id,
+                offset: 0u64.wrapping_sub(u64::from(size)),
+                size,
+                is_constant: false,
+                constant_val: 0,
+            };
+            Evaluator::new(&mut state, &mut solver)
+                .write_varnode_u64(&out, 0x1122_3344_5566_7788)
+                .expect("write the last bytes");
+            assert_eq!(
+                state
+                    .read_space(space_id, out.offset, size as usize)
+                    .expect("read back"),
+                0x1122_3344_5566_7788u64.to_be_bytes()[8 - size as usize..],
+                "space {space_id}, {size} bytes"
+            );
+        }
     }
 }

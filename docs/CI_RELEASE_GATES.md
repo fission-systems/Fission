@@ -27,6 +27,29 @@ unless decompilation, GED and type scoring all produced data and no tool call
 failed. Enabled nextest suites fail if they discover no tests. An
 enabled lane whose job is skipped, cancelled or failed makes `CI Summary` fail.
 
+### Incremental gate registry
+
+`scripts/ci/gate_registry.py` defines the Fast Gate path/event predicates,
+package-triggered selectors, direct required job IDs and subcheck parents.
+`change_plan.py` computes path facts, while `select_affected_crates.py` retains
+Cargo reverse-dependency closure and derives feature flags from the registry.
+The existing key-value output used by Actions and xtask preflight is unchanged.
+
+For a local list of changed paths (one repository-relative path per line), use:
+
+```sh
+python3 scripts/ci/change_plan.py --classify changed-paths.txt --event merge_group --explain
+```
+
+This emits versioned JSON with the path/event reasons, affected packages,
+package-triggered reasons, partition count, and direct required jobs. It
+resolves Cargo metadata only when the test lane is selected. It is a
+selection-only diagnostic, not a result, provenance record or authorization
+to reuse checks. The workflow still owns scheduling, compound producer
+conditions, and CI Summary enforcement; the registry tests check the direct
+flag-to-job contract against that workflow. In particular, a gate not selected
+by the planner is not proven safe to reuse across commits.
+
 The native debugger lane exercises Linux, Windows and macOS processes on hosted
 runners. The macOS job enables Developer Tools and signs the test executable.
 Run this job on a real PR before making the merge queue required. The solver
@@ -71,6 +94,37 @@ against the built CLI and validate real JSON responses against the published
 schemas. MkDocs diagnostics are compared with the event base. A newly broken local link
 fails the required check, including on a merge candidate. See the
 [fixture replay guide](VERIFY_REPLAY.md) for the separate native comparison job.
+
+### Merge queue evidence shadow observation
+
+The manual **Merge queue evidence shadow** workflow runs only on main, outside
+the required Fast Gate dependency graph. It uses a read-only token and queries
+at most 50 recent pull-request runs and 50 merge-group runs from the last seven
+days, with first-attempt job listings and Git commit tree IDs. Its JSON
+snapshots and report are retained for 14 days for replay. The collection
+reports API errors and truncation; it is not an exhaustive population.
+
+A source proxy match requires the same repository, Fast Gate workflow ID,
+PR association, reported Git tree and a uniquely named successful prior job
+with matching runner labels and ordered step names. The prior completed run
+must predate the merge-group run and have passed both control checks. A more
+recent comparable failed run is not replaced by an older successful one.
+The actual merge-group job still executes; failed or timed-out matches are
+counterexamples, not savings. The report counts non-control observed jobs
+(including advisory jobs) and job occupancy, not critical-path or billing savings.
+
+The API run head is **not** verified checkout provenance, particularly for
+pull-request merge refs. A full tracked-tree match is only a conservative
+source comparison; external resources, toolchain, runner, event/base context,
+affected test population and transitive inputs are not proven identical.
+A missing source, incomplete observation or ambiguous job is not a match.
+The report deliberately authorizes **zero** reuse for all outcomes.
+
+Before a real reuse policy can be considered, require independently verified
+checkout and gate-input fingerprints, trusted execution provenance, complete
+test-population identity, dependency and external-resource invalidation, and
+a validated fail-closed policy. Do not turn the shadow report into a required
+check or replace any actual Fast Gate result with its output.
 
 ## What a required check may depend on
 
