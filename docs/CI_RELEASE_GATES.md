@@ -27,6 +27,29 @@ unless decompilation, GED and type scoring all produced data and no tool call
 failed. Enabled nextest suites fail if they discover no tests. An
 enabled lane whose job is skipped, cancelled or failed makes `CI Summary` fail.
 
+### Incremental gate registry
+
+`scripts/ci/gate_registry.py` defines the Fast Gate path/event predicates,
+package-triggered selectors, direct required job IDs and subcheck parents.
+`change_plan.py` computes path facts, while `select_affected_crates.py` retains
+Cargo reverse-dependency closure and derives feature flags from the registry.
+The existing key-value output used by Actions and xtask preflight is unchanged.
+
+For a local list of changed paths (one repository-relative path per line), use:
+
+```sh
+python3 scripts/ci/change_plan.py --classify changed-paths.txt --event merge_group --explain
+```
+
+This emits versioned JSON with the path/event reasons, affected packages,
+package-triggered reasons, partition count, and direct required jobs. It
+resolves Cargo metadata only when the test lane is selected. It is a
+selection-only diagnostic, not a result, provenance record or authorization
+to reuse checks. The workflow still owns scheduling, compound producer
+conditions, and CI Summary enforcement; the registry tests check the direct
+flag-to-job contract against that workflow. In particular, a gate not selected
+by the planner is not proven safe to reuse across commits.
+
 The native debugger lane exercises Linux, Windows and macOS processes on hosted
 runners. The macOS job enables Developer Tools and signs the test executable.
 Run this job on a real PR before making the merge queue required. The solver
