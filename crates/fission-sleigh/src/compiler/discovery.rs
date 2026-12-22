@@ -78,13 +78,28 @@ pub fn generated_root_for_arch(arch: &str) -> PathBuf {
 /// checked: the file at [`VerifiedSla::path`] stays in a cache that can
 /// change after the check, so it must not be read again.
 pub fn packaged_sla_image_for_entry_spec(entry_spec: &Path) -> Result<Option<VerifiedSla>> {
+    Ok(packaged_sla_with_stream_for_entry_spec(entry_spec)?.map(|(sla, _)| sla))
+}
+
+/// Like [`packaged_sla_image_for_entry_spec`], also returning the inflated
+/// element stream when this call performed the initial cache/compile verification
+/// so callers that immediately decode the stream avoid inflating the `.sla` twice.
+pub fn packaged_sla_with_stream_for_entry_spec(
+    entry_spec: &Path,
+) -> Result<Option<(VerifiedSla, Option<Vec<u8>>)>> {
     match sla_identity_for_entry_spec(entry_spec)? {
         None => Ok(None),
         Some(SlaIdentity { digest }) => {
             let stem = entry_id_from_path(entry_spec)?;
             let arch = infer_arch_from_entry_spec(entry_spec)?;
-            compiled_sla_from_source(&sleigh_specs_root(), entry_spec, &arch, &stem, &digest)
-                .map(Some)
+            compiled_sla_with_stream_from_source(
+                &sleigh_specs_root(),
+                entry_spec,
+                &arch,
+                &stem,
+                &digest,
+            )
+            .map(Some)
         }
     }
 }
@@ -236,13 +251,23 @@ pub fn compiled_sla_from_source(
     stem: &str,
     digest: &str,
 ) -> Result<VerifiedSla> {
+    compiled_sla_with_stream_from_source(root, entry_spec, arch, stem, digest).map(|(sla, _)| sla)
+}
+
+fn compiled_sla_with_stream_from_source(
+    root: &Path,
+    entry_spec: &Path,
+    arch: &str,
+    stem: &str,
+    digest: &str,
+) -> Result<(VerifiedSla, Option<Vec<u8>>)> {
     let slot = source_sla_slot(entry_spec);
     let mut resolved = slot.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(sla) = resolved.as_ref() {
-        return Ok(sla.clone());
+        return Ok((sla.clone(), None));
     }
     let key = sla_source_key(root, arch, digest)?;
-    let sla = resolve_source_sla(
+    let (sla, stream) = resolve_source_sla(
         &sleigh_build_cache_root(),
         &key,
         root,
@@ -252,7 +277,7 @@ pub fn compiled_sla_from_source(
         digest,
     )?;
     *resolved = Some(sla.clone());
-    Ok(sla)
+    Ok((sla, Some(stream)))
 }
 
 /// [`compiled_sla_from_source`] without the per-process memo, with the cache
@@ -265,7 +290,7 @@ fn resolve_source_sla(
     arch: &str,
     stem: &str,
     digest: &str,
-) -> Result<VerifiedSla> {
+) -> Result<(VerifiedSla, Vec<u8>)> {
     let relative = Path::new("sla")
         .join(key)
         .join(arch)
@@ -273,11 +298,14 @@ fn resolve_source_sla(
     let path = cache_root.join(&relative);
     match rfs::read(&path) {
         Ok(image) => match check_sla_stream(&image, digest) {
-            Ok(()) => {
-                return Ok(VerifiedSla {
-                    path,
-                    image: image.into(),
-                })
+            Ok(stream) => {
+                return Ok((
+                    VerifiedSla {
+                        path,
+                        image: image.into(),
+                    },
+                    stream,
+                ))
             }
             Err(why) => tracing::warn!(
                 "cached {} is not the image pinned for {arch}/{stem} ({why:#}); compiling it again",
@@ -305,7 +333,7 @@ fn resolve_source_sla(
     for line in &diagnostics {
         tracing::debug!(target: "fission_slacomp", "{arch}/{stem}: {line}");
     }
-    check_sla_stream(&image, digest).map_err(|why| {
+    let stream = check_sla_stream(&image, digest).map_err(|why| {
         anyhow!(
             "{} (spec root {}) compiles to an image other than the one the compiled-in {} \
              pins {arch}/{stem} to ({why:#}): the spec source is not the one this binary was \
@@ -325,7 +353,7 @@ fn resolve_source_sla(
         image: image.as_slice().into(),
     };
     match install_sla(&path, &image, digest) {
-        Ok(()) => Ok(verified(path)),
+        Ok(()) => Ok((verified(path), stream)),
         Err(e) => {
             let fallback = unwritable_cache_fallback_root().join(&relative);
             static WARNED: std::sync::atomic::AtomicBool =
@@ -344,7 +372,7 @@ fn resolve_source_sla(
                     path.display()
                 )
             })?;
-            Ok(verified(fallback))
+            Ok((verified(fallback), stream))
         }
     }
 }
@@ -374,14 +402,14 @@ fn unwritable_cache_fallback_root() -> PathBuf {
     .clone()
 }
 
-/// `Ok` when `image`'s element stream hashes to `digest`.
-fn check_sla_stream(image: &[u8], digest: &str) -> Result<()> {
+/// `Ok(stream)` when `image`'s element stream hashes to `digest`.
+fn check_sla_stream(image: &[u8], digest: &str) -> Result<Vec<u8>> {
     let stream = sla::inflate_sla_image(image)?;
     let produced = fission_util::hex::to_hex(&fission_util::sha256::sha256(&stream));
     if produced != digest {
         bail!("element stream {produced}, pinned {digest}");
     }
-    Ok(())
+    Ok(stream)
 }
 
 /// Write `image` to `path` through a temporary file and a rename, which also
@@ -731,7 +759,8 @@ mod source_sla_tests {
     fn resolve(cache_root: &Path, root: &Path, digest: &str) -> Result<PathBuf> {
         let key = sla_source_key(root, "6502", digest).unwrap();
         let spec = root.join("languages/6502/6502.slaspec");
-        resolve_source_sla(cache_root, &key, root, &spec, "6502", "6502", digest).map(|s| s.path)
+        resolve_source_sla(cache_root, &key, root, &spec, "6502", "6502", digest)
+            .map(|(s, _)| s.path)
     }
 
     /// Negative control for the next test: an intact cached image is used as

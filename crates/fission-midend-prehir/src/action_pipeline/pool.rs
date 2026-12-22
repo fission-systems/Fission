@@ -4,7 +4,7 @@ use super::concept::GhidraActionConcept;
 use super::pass::{Pass, PassCtx, PassOutcome};
 use crate::ir::{PreHirExpr, PreHirFunction, PreHirLValue, PreHirStmt};
 
-pub trait Rule {
+pub trait Rule: Send + Sync {
     fn name(&self) -> &'static str;
     fn apply_stmt(&self, _stmt: &mut PreHirStmt) -> bool {
         false

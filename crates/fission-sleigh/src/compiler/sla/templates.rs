@@ -59,6 +59,83 @@ fn required_signed_i32(element: &PackedElement, attr: u32, label: &str) -> Resul
     signed_to_i32(value, label)
 }
 
+fn decode_symbol_names(root: &PackedElement) -> Result<BTreeMap<u32, String>> {
+    let mut symbol_names = BTreeMap::new();
+    if let Some(sym_tab) = root
+        .descendants_with_id(sla_format::ELEM_SYMBOL_TABLE)
+        .into_iter()
+        .next()
+    {
+        for head in &sym_tab.children {
+            if let Some(id) = head.attr_unsigned(sla_format::ATTR_ID) {
+                if let Some(name) = head.attr_string(sla_format::ATTR_NAME) {
+                    symbol_names.insert(unsigned_to_u32(id, "symbol table id")?, name.to_string());
+                }
+            }
+        }
+    }
+    Ok(symbol_names)
+}
+
+/// USEROP_HEAD: CallOther encodes a *dense sequential* userop index
+/// (0,1,2… in definition order). ATTR_ID on the packed symbol is the global
+/// symbol-table id (often large), not the CallOther index. Prefer ATTR_INDEX
+/// when present; otherwise assign indices in document order.
+fn decode_userops(root: &PackedElement) -> BTreeMap<u32, String> {
+    let mut userops = BTreeMap::new();
+    let heads = root.descendants_with_id(sla_format::ELEM_USEROP_HEAD);
+    let mut sequential = 0u32;
+    for head in heads {
+        let Some(name_val) = head.attr_string(sla_format::ATTR_NAME) else {
+            continue;
+        };
+        let index = head
+            .attr_unsigned(sla_format::ATTR_INDEX)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or_else(|| {
+                let i = sequential;
+                sequential = sequential.saturating_add(1);
+                i
+            });
+        // Keep sequential counter in sync when ATTR_INDEX is present.
+        if head.attr_unsigned(sla_format::ATTR_INDEX).is_some() {
+            sequential = sequential.max(index.saturating_add(1));
+        }
+        userops.insert(index, name_val.to_string());
+    }
+    userops
+}
+
+pub(super) fn decode_runtime_maps(
+    path: &std::path::Path,
+    version: u8,
+    payload: &[u8],
+) -> Result<CompiledSlaRuntimeMaps> {
+    if version != GHIDRA_SLA_FORMAT_VERSION {
+        bail!(
+            "unsupported SLEIGH format version {} in {}",
+            version,
+            path.display()
+        );
+    }
+    let mut parser = PackedParser::new(payload);
+    let root = parser.parse_root()?;
+    if root.id != sla_format::ELEM_SLEIGH {
+        bail!(
+            "compiled SLEIGH root element was {}, expected sleigh",
+            root.id
+        );
+    }
+    let space_result = decode_spaces(&root)?;
+    let symbol_names = decode_symbol_names(&root)?;
+    let register_map = decode_register_map(&root, &space_result.spaces, &symbol_names);
+    let userops = decode_userops(&root);
+    Ok(CompiledSlaRuntimeMaps {
+        register_map,
+        userops,
+    })
+}
+
 pub(super) fn decode_construct_templates(
     artifact: &CompiledSlaArtifact,
 ) -> Result<CompiledSlaTemplateLibrary> {
@@ -98,20 +175,7 @@ pub(super) fn decode_construct_templates(
         .ok_or_else(|| anyhow!("compiled SLEIGH root missing align"))?;
 
     // 1. Pass One: Build a complete symbol ID -> name mapping from the symbol table
-    let mut symbol_names = BTreeMap::new();
-    if let Some(sym_tab) = root
-        .descendants_with_id(sla_format::ELEM_SYMBOL_TABLE)
-        .into_iter()
-        .next()
-    {
-        for head in &sym_tab.children {
-            if let Some(id) = head.attr_unsigned(sla_format::ATTR_ID) {
-                if let Some(name) = head.attr_string(sla_format::ATTR_NAME) {
-                    symbol_names.insert(unsigned_to_u32(id, "symbol table id")?, name.to_string());
-                }
-            }
-        }
-    }
+    let symbol_names = decode_symbol_names(&root)?;
 
     let mut constructors_by_source: BTreeMap<String, Vec<CompiledSlaConstructorTemplate>> =
         BTreeMap::new();
@@ -549,31 +613,7 @@ pub(super) fn decode_construct_templates(
         );
     }
 
-    // USEROP_HEAD: CallOther encodes a *dense sequential* userop index
-    // (0,1,2… in definition order). ATTR_ID on the packed symbol is the global
-    // symbol-table id (often large), not the CallOther index. Prefer ATTR_INDEX
-    // when present; otherwise assign indices in document order.
-    let mut userops = BTreeMap::new();
-    let heads = root.descendants_with_id(sla_format::ELEM_USEROP_HEAD);
-    let mut sequential = 0u32;
-    for head in heads {
-        let Some(name_val) = head.attr_string(sla_format::ATTR_NAME) else {
-            continue;
-        };
-        let index = head
-            .attr_unsigned(sla_format::ATTR_INDEX)
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or_else(|| {
-                let i = sequential;
-                sequential = sequential.saturating_add(1);
-                i
-            });
-        // Keep sequential counter in sync when ATTR_INDEX is present.
-        if head.attr_unsigned(sla_format::ATTR_INDEX).is_some() {
-            sequential = sequential.max(index.saturating_add(1));
-        }
-        userops.insert(index, name_val.to_string());
-    }
+    let userops = decode_userops(&root);
 
     let mut library = CompiledSlaTemplateLibrary {
         path: artifact.path.clone(),

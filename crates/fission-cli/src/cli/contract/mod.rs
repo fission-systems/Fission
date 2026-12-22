@@ -17,7 +17,9 @@ pub(crate) use errors::{
 };
 pub use errors::{ERROR_CODES, ErrorKind, classify_error};
 pub use schema::run_schema;
-pub(crate) use supervisor::emit_child_warning;
+pub(crate) use supervisor::{
+    build_child_envelope, command_name_from_strs, emit_child_warning, new_record_nonce,
+};
 pub use supervisor::{emit_child_error, is_child, maybe_supervise};
 
 /// Identifies the envelope version. Changes only on an incompatible envelope change.

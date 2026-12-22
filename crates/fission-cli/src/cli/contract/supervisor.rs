@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use std::ffi::OsString;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const EXCERPT_CHARS: usize = 600;
 
@@ -26,7 +26,7 @@ pub fn is_child() -> bool {
 /// comes from an input fixed before the key exists, so it cannot contain the
 /// nonce except by chance. This avoids a direct dependency on a CSPRNG crate
 /// (AGENTS.md: zero new production dependencies) and cannot fail.
-fn new_record_nonce() -> String {
+pub(crate) fn new_record_nonce() -> String {
     use std::fmt::Write as _;
     use std::hash::BuildHasher as _;
 
@@ -125,13 +125,15 @@ fn parse_request(args: &[OsString], env_contract: Option<String>) -> Parsed {
     }
 }
 
-fn command_name(child_args: &[OsString]) -> String {
-    child_args
-        .iter()
-        .filter_map(|arg| arg.to_str())
+pub(crate) fn command_name_from_strs<'a>(args: impl IntoIterator<Item = &'a str>) -> String {
+    args.into_iter()
         .find(|arg| crate::cli::args::CANONICAL_SUBCOMMANDS.contains(arg))
         .unwrap_or("unknown")
         .to_string()
+}
+
+fn command_name(child_args: &[OsString]) -> String {
+    command_name_from_strs(child_args.iter().filter_map(|arg| arg.to_str()))
 }
 
 /// Help anywhere, or the program version. `--version` names the program's
@@ -239,44 +241,67 @@ fn supervise(request: Request, start: Instant) -> i32 {
         }
     };
 
-    let stderr_text = String::from_utf8_lossy(&output.stderr).into_owned();
-    let (record, child_warnings, human_stderr) = split_stderr(&stderr_text, &record_nonce);
+    let stderr_text = String::from_utf8_lossy(&output.stderr);
+    let stdout_text = if output.status.success() {
+        String::from_utf8_lossy(&output.stdout)
+    } else {
+        std::borrow::Cow::Borrowed("")
+    };
+    let (map, code) = build_child_envelope(
+        &command,
+        output.status.code(),
+        &output.status.to_string(),
+        &stdout_text,
+        &stderr_text,
+        &record_nonce,
+        request.fail_on_partial,
+        start.elapsed(),
+    );
+    print_envelope(map);
+    code
+}
+
+/// Build the `--contract v1` envelope and exit code from a completed child
+/// process's streams, forwarding any non-record stderr text. Shared by the
+/// CLI supervisor and `fission_cli mcp` (which supervises its child directly
+/// to avoid spawning a second wrapper process per tool call).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_child_envelope(
+    command: &str,
+    child_exit: Option<i32>,
+    status_text: &str,
+    stdout_text: &str,
+    stderr_text: &str,
+    record_nonce: &str,
+    fail_on_partial: bool,
+    elapsed: Duration,
+) -> (Map<String, Value>, i32) {
+    let (record, child_warnings, human_stderr) = split_stderr(stderr_text, record_nonce);
     if !human_stderr.is_empty() {
         let mut stderr = std::io::stderr().lock();
         let _ = stderr.write_all(human_stderr.as_bytes());
     }
-    let child_exit = output.status.code();
-
-    if output.status.success() {
-        let stdout_text = String::from_utf8_lossy(&output.stdout).into_owned();
-        return match parse_stdout(&stdout_text) {
-            Ok(data) => succeed(
-                &command,
-                data,
-                child_warnings,
-                request.fail_on_partial,
-                start,
-            ),
-            Err(message) => fail(
-                &command,
-                "output_not_json",
-                &message,
-                json!({ "stdout_excerpt": excerpt_head(&stdout_text) }),
-                child_exit,
-                start,
-            ),
+    if child_exit == Some(0) {
+        return match parse_stdout(stdout_text) {
+            Ok(data) => {
+                build_success_envelope(command, data, child_warnings, fail_on_partial, elapsed)
+            }
+            Err(message) => {
+                let map = base_with_elapsed(command, false, elapsed);
+                build_error_envelope(
+                    map,
+                    "output_not_json",
+                    &message,
+                    json!({ "stdout_excerpt": excerpt_head(stdout_text) }),
+                    child_exit,
+                )
+            }
         };
     }
-
-    let (code, message) = child_failure(
-        child_exit,
-        &output.status.to_string(),
-        record,
-        human_stderr.trim(),
-    );
-    let mut map = base(&command, false, start);
+    let (code, message) = child_failure(child_exit, status_text, record, human_stderr.trim());
+    let mut map = base_with_elapsed(command, false, elapsed);
     map.insert("warnings".into(), Value::Array(child_warnings));
-    finish_with_error(map, code, &message, Value::Null, child_exit)
+    build_error_envelope(map, code, &message, Value::Null, child_exit)
 }
 
 /// Separate the child's machine-readable error line and warning lines from
@@ -401,13 +426,13 @@ fn data_warnings(data: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn succeed(
+fn build_success_envelope(
     command: &str,
     data: Value,
     child_warnings: Vec<Value>,
     fail_on_partial: bool,
-    start: Instant,
-) -> i32 {
+    elapsed: Duration,
+) -> (Map<String, Value>, i32) {
     // Skill installation is a side-effecting batch nested in an object.
     // A failed write must not become a successful partial install by default.
     let counts = if command == "skill" {
@@ -415,7 +440,7 @@ fn succeed(
     } else {
         batch_counts(&data)
     };
-    let mut map = base(command, true, start);
+    let mut map = base_with_elapsed(command, true, elapsed);
     let mut warnings = child_warnings;
     warnings.extend(data_warnings(&data));
     map.insert("warnings".into(), Value::Array(warnings));
@@ -435,12 +460,11 @@ fn succeed(
         if let Some((code, message)) = outcome {
             map.insert("ok".into(), json!(false));
             map.insert("data".into(), data);
-            return finish_with_error(map, code, message, Value::Null, None);
+            return build_error_envelope(map, code, message, Value::Null, None);
         }
     }
     map.insert("data".into(), data);
-    print_envelope(map);
-    0
+    (map, 0)
 }
 
 fn fail(
@@ -451,17 +475,19 @@ fn fail(
     child_exit: Option<i32>,
     start: Instant,
 ) -> i32 {
-    let map = base(command, false, start);
-    finish_with_error(map, code, message, context, child_exit)
+    let map = base_with_elapsed(command, false, start.elapsed());
+    let (map, exit) = build_error_envelope(map, code, message, context, child_exit);
+    print_envelope(map);
+    exit
 }
 
-fn finish_with_error(
+fn build_error_envelope(
     mut map: Map<String, Value>,
     code: &str,
     message: &str,
     mut context: Value,
     child_exit: Option<i32>,
-) -> i32 {
+) -> (Map<String, Value>, i32) {
     let info = errors::lookup(code).unwrap_or_else(|| {
         errors::lookup("unclassified").expect("registry contains `unclassified`")
     });
@@ -484,8 +510,7 @@ fn finish_with_error(
         error["context"] = context;
     }
     map.insert("error".into(), error);
-    print_envelope(map);
-    info.kind.exit_code()
+    (map, info.kind.exit_code())
 }
 
 fn hint_for(code: &str) -> Option<&'static str> {
@@ -509,7 +534,7 @@ fn hint_for(code: &str) -> Option<&'static str> {
     }
 }
 
-fn base(command: &str, ok: bool, start: Instant) -> Map<String, Value> {
+fn base_with_elapsed(command: &str, ok: bool, elapsed: Duration) -> Map<String, Value> {
     let mut map = Map::new();
     map.insert("contract".into(), json!(CONTRACT_ID));
     map.insert("command".into(), json!(command));
@@ -518,7 +543,7 @@ fn base(command: &str, ok: bool, start: Instant) -> Map<String, Value> {
     map.insert("tool".into(), tool_json(&build_identity()));
     map.insert(
         "elapsed_ms".into(),
-        json!(u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)),
+        json!(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)),
     );
     map
 }
@@ -589,7 +614,7 @@ mod tests {
     /// prints.
     #[test]
     fn envelope_tool_matches_this_binary() {
-        let envelope = base("info", true, Instant::now());
+        let envelope = base_with_elapsed("info", true, Duration::ZERO);
         let identity = build_identity();
         assert_eq!(envelope["tool"]["version"], json!(identity.version));
         assert_eq!(envelope["tool"]["commit"], json!(identity.sha));

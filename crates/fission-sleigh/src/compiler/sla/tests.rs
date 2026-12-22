@@ -974,6 +974,19 @@ fn x86_64_sla_userops_include_syscall() {
     }
 }
 
+#[test]
+fn runtime_maps_decode_matches_full_template_decode() {
+    use crate::compiler::sla::{
+        load_construct_templates_from_sla, load_runtime_maps_from_sla_bytes,
+    };
+    let path = packaged_sla_path("x86", "x86-64.sla");
+    let bytes = std::fs::read(&path).expect("read x86-64.sla");
+    let full = load_construct_templates_from_sla(&path).expect("full decode x86-64.sla");
+    let light = load_runtime_maps_from_sla_bytes(&path, &bytes).expect("light decode x86-64.sla");
+    assert_eq!(light.register_map, full.register_map);
+    assert_eq!(light.userops, full.userops);
+}
+
 /// The `.sla` must carry every context field the runtime looks up by name.
 ///
 /// This is the fact the "load from .sla instead of compiling" question turns

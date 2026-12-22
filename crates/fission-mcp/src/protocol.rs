@@ -780,6 +780,27 @@ pub fn tool_result_with_status(
     )
 }
 
+pub(crate) fn tool_result_from_envelope(mut envelope: Value, dropped: &[&str]) -> Value {
+    let ok = envelope["ok"] == Value::Bool(true);
+    let text = if dropped.is_empty() {
+        serde_json::to_string(&envelope).expect("a parsed value serializes")
+    } else {
+        if let Some(items) = envelope.get_mut("data").and_then(Value::as_array_mut) {
+            for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                for field in dropped {
+                    item.remove(*field);
+                }
+            }
+        }
+        serde_json::to_string(&envelope).expect("a parsed value serializes")
+    };
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "structuredContent": envelope,
+        "isError": !ok,
+    })
+}
+
 pub(crate) fn tool_result_with_limits(
     program: &str,
     dropped: &[&str],

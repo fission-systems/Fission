@@ -211,6 +211,10 @@ pub(crate) struct LoadRequest<'a> {
     /// An `ar` archive with no `--member` is listed (`info`) instead of
     /// refused.
     pub archive_listing: bool,
+    /// Verify `sleigh_specs` + `ghidra_data` and preload the Ghidra no-return
+    /// index before loading. Byte-only commands (`sections`, `types`, `patch`,
+    /// `hex`, `strings`/`search` without xrefs) leave this false.
+    pub require_resources: bool,
     pub verbose: bool,
 }
 
@@ -259,6 +263,7 @@ pub(crate) fn load_execution_image(path: &Path, flags: &GlobalLoadFlags) -> Resu
         flags,
         unpack: false,
         archive_listing: false,
+        require_resources: true,
         verbose: false,
     })?
     .program()?
@@ -273,6 +278,7 @@ pub(crate) fn load_program(request: &LoadRequest<'_>) -> Result<Loaded> {
         flags,
         unpack,
         archive_listing,
+        require_resources,
         verbose,
     } = *request;
     let binary_data = fs::read(path)
@@ -447,7 +453,9 @@ pub(crate) fn load_program(request: &LoadRequest<'_>) -> Result<Loaded> {
     } else {
         (binary_data, None)
     };
-    crate::cli::unpack::require_runtime_resources()?;
+    if require_resources {
+        crate::cli::unpack::require_runtime_resources()?;
+    }
     let mut binary = match flags.raw_base {
         Some(base) => load_raw_image(
             binary_data.clone(),

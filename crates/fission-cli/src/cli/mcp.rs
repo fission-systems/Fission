@@ -705,6 +705,44 @@ impl ToolRunner for FissionTools {
         HOST_FILE_ENV_VARS
     }
 
+    fn prepare_child(&self, _tool: &str, command: &mut std::process::Command) -> Option<String> {
+        let nonce = crate::cli::contract::new_record_nonce();
+        // Supervise the child directly here so each MCP tool call spawns one
+        // `fission_cli` process instead of `supervisor -> worker`.
+        command
+            .env_remove("FISSION_CONTRACT")
+            .env(crate::cli::contract::CHILD_ENV, "1")
+            .env(crate::cli::contract::RECORD_NONCE_ENV, &nonce);
+        Some(nonce)
+    }
+
+    fn wrap_child_output(
+        &self,
+        argv: &[String],
+        state: Option<&str>,
+        status: Option<std::process::ExitStatus>,
+        stdout: &str,
+        stderr: &str,
+        elapsed: Duration,
+    ) -> Option<Value> {
+        let nonce = state?;
+        let command = crate::cli::contract::command_name_from_strs(argv.iter().map(String::as_str));
+        let status_text = status
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "unknown status".to_string());
+        let (envelope, _exit_code) = crate::cli::contract::build_child_envelope(
+            &command,
+            status.and_then(|s| s.code()),
+            &status_text,
+            stdout,
+            stderr,
+            nonce,
+            false,
+            elapsed,
+        );
+        Some(Value::Object(envelope))
+    }
+
     /// Only `decompile` is touched, and only to drop the telemetry fields;
     /// every other result is the CLI's stdout.
     fn dropped_item_fields(&self, tool: &str) -> &'static [&'static str] {
@@ -1039,8 +1077,7 @@ fn server_info() -> ServerInfo {
 }
 
 pub fn run_mcp() -> Result<()> {
-    let mut leading_args = forwarded_global_args(std::env::args_os().skip(1));
-    leading_args.extend(["--contract", "v1"].map(OsString::from));
+    let leading_args = forwarded_global_args(std::env::args_os().skip(1));
     let server = Server {
         info: server_info(),
         runner: FissionTools,
