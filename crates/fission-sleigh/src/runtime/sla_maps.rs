@@ -8,10 +8,27 @@ use fission_core::architecture::BinaryLoadSpec;
 use super::{build_default_intrinsic_registry, frontend};
 
 /// The tables the emulator/lifter read out of a packaged `.sla`.
-pub(super) struct SlaRuntimeMaps {
+pub struct SlaRuntimeMaps {
     registers: HashMap<String, (u64, u64, u32)>,
     userops: BTreeMap<u32, String>,
     pub(super) spec_version: String,
+}
+
+impl SlaRuntimeMaps {
+    /// Register name → `(space_index, offset, size)`.
+    pub fn registers(&self) -> &HashMap<String, (u64, u64, u32)> {
+        &self.registers
+    }
+
+    /// Sleigh USEROP id → name table.
+    pub fn userops(&self) -> &BTreeMap<u32, String> {
+        &self.userops
+    }
+
+    /// Deterministic version fingerprint of the backing `.sla` bytes.
+    pub fn spec_version(&self) -> &str {
+        &self.spec_version
+    }
 }
 
 pub(super) fn compute_sla_spec_version(bytes: &[u8]) -> String {
@@ -178,6 +195,16 @@ pub fn register_map_for_load_spec(
     load_spec: &BinaryLoadSpec,
 ) -> Option<std::collections::HashMap<String, (u64, u64, u32)>> {
     Some(sla_runtime_maps(load_spec)?.registers.clone())
+}
+
+/// Shared cached `.sla` register and userop tables for `load_spec`.
+///
+/// Prefer this over calling [`try_register_map_for_load_spec`] and
+/// [`try_userop_map_for_load_spec`] separately: one cache lookup, zero table clones.
+pub fn try_sla_runtime_maps_for_load_spec(
+    load_spec: &BinaryLoadSpec,
+) -> Result<Option<std::sync::Arc<SlaRuntimeMaps>>> {
+    sla_runtime_maps_for_language(load_spec.pair.language_id.as_str())
 }
 
 /// [`register_map_for_load_spec`] for callers that need the table: `Ok(None)`

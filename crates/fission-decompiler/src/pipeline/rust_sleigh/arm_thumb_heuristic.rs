@@ -100,29 +100,65 @@ fn known_direct_call_target_mode(binary_hash: &str, decode_entry_address: u64) -
         .copied()
 }
 
-static THUMB_PROLOG_RE: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
-    regex::bytes::RegexBuilder::new(
-        r"(?x)
-        ^(?:
-            \x2d\xe9\xb0\x41                                       |  # push.w {r4,r5,r7,r8,lr}
-            \x2d\xe9\xf0[\x41\x43\x46\x47\x4d\x4f]                 |  # push.w {r4-r7/r9/r10/r11,r8,lr} variants
-            \x2d\xe9\xf8[\x43\x46\x4f]                             |  # push.w {r3-r9/r10/r11,lr} variants
-            [\x00\x10\x30\x70\xf0][\xb4\xb5][\x80-\x8f\xa3\xa8]\xb0 |  # push {..,lr}; sub sp,sp,#??
-            \x80\xb4[\x80-\xff]\xb0                                |  # push {r7}; sub sp,sp,#??
-            [\x00-\xff]\xb4\x00\xb5[\x80-\xff]\xb0                 |  # push {r?,r?}; push {lr}; sub sp,sp,#??
-            [\x80-\xff]\xb0[\x00-\xff]\x90                         |  # sub sp,sp,#??; str r0,[sp,?]
-            [\x00\x08\x10\x30\x38\x70\xf0\xf8]\xb5[\x00-\xff]\x4c\xa5\x44        |  # push {lr..}; ldr r4,[pc,#??]; add sp,r4
-            [\x00\x08\x10\x30\x38\x70\xf0\xf8]\xb5[\x03-\x07\x0c-\x0f\x1e-\x1f]\x46 |  # push {lr..}; mov rX,rY
-            \x08\xb5\x00[\x22\x23]                                 |  # push {r3,lr}; movs r2/r3,#0
-            [\x00-\xff]\x4b[\x00-\xff]\x4a\x7b\x44\x30\xb5         |  # ldr r3,[pc,#??]; ldr r2,[pc,#??]; add r3,pc; push {r4,r5,lr}
-            \x38\xb5\x40\xf2\x00\x03\xc0\xf2\x00\x03                  # push {r3,r4,r5,lr}; mov r3,#0
-        )
-        ",
-    )
-    .unicode(false)
-    .build()
-    .expect("thumb prologue pattern set is a fixed, valid regex")
-});
+/// Exact byte-slice equivalent of the previous 12-branch Thumb prologue regex.
+/// Matches fixed 4..=10 byte ARM Thumb prologue prefixes with zero regex setup
+/// and zero heap allocation.
+fn matches_thumb_prologue(bytes: &[u8]) -> bool {
+    match bytes {
+        // push.w {r4,r5,r7,r8,lr}
+        [0x2d, 0xe9, 0xb0, 0x41, ..] => true,
+        // push.w {r4-r7/r9/r10/r11,r8,lr} variants
+        [0x2d, 0xe9, 0xf0, b3, ..] if matches!(b3, 0x41 | 0x43 | 0x46 | 0x47 | 0x4d | 0x4f) => true,
+        // push.w {r3-r9/r10/r11,lr} variants
+        [0x2d, 0xe9, 0xf8, b3, ..] if matches!(b3, 0x43 | 0x46 | 0x4f) => true,
+        // push {..,lr}; sub sp,sp,#??
+        [b0, b1, b2, 0xb0, ..]
+            if matches!(b0, 0x00 | 0x10 | 0x30 | 0x70 | 0xf0)
+                && matches!(b1, 0xb4 | 0xb5)
+                && (matches!(b2, 0x80..=0x8f) || matches!(b2, 0xa3 | 0xa8)) =>
+        {
+            true
+        }
+        // push {r7}; sub sp,sp,#??
+        [0x80, 0xb4, 0x80..=0xff, 0xb0, ..] => true,
+        // push {r?,r?}; push {lr}; sub sp,sp,#??
+        [_, 0xb4, 0x00, 0xb5, 0x80..=0xff, 0xb0, ..] => true,
+        // sub sp,sp,#??; str r0,[sp,?]
+        [0x80..=0xff, 0xb0, _, 0x90, ..] => true,
+        // push {lr..}; ldr r4,[pc,#??]; add sp,r4
+        [b0, 0xb5, _, 0x4c, 0xa5, 0x44, ..]
+            if matches!(b0, 0x00 | 0x08 | 0x10 | 0x30 | 0x38 | 0x70 | 0xf0 | 0xf8) =>
+        {
+            true
+        }
+        // push {lr..}; mov rX,rY
+        [b0, 0xb5, b2, 0x46, ..]
+            if matches!(b0, 0x00 | 0x08 | 0x10 | 0x30 | 0x38 | 0x70 | 0xf0 | 0xf8)
+                && matches!(b2, 0x03..=0x07 | 0x0c..=0x0f | 0x1e..=0x1f) =>
+        {
+            true
+        }
+        // push {r3,lr}; movs r2/r3,#0
+        [0x08, 0xb5, 0x00, 0x22 | 0x23, ..] => true,
+        // ldr r3,[pc,#??]; ldr r2,[pc,#??]; add r3,pc; push {r4,r5,lr}
+        [_, 0x4b, _, 0x4a, 0x7b, 0x44, 0x30, 0xb5, ..] => true,
+        // push {r3,r4,r5,lr}; mov r3,#0
+        [
+            0x38,
+            0xb5,
+            0x40,
+            0xf2,
+            0x00,
+            0x03,
+            0xc0,
+            0xf2,
+            0x00,
+            0x03,
+            ..,
+        ] => true,
+        _ => false,
+    }
+}
 
 /// Whether an ambiguous (even-address) ARM decode target should be tried as
 /// Thumb before ARM. `bytes` must start at `decode_entry_address` and hold
@@ -143,7 +179,7 @@ pub(crate) fn should_prefer_thumb_decode(
         // be ARM-mode, full stop.
         return true;
     }
-    if THUMB_PROLOG_RE.is_match(bytes) {
+    if matches_thumb_prologue(bytes) {
         return true;
     }
     binary_entry_point & 1 == 1

@@ -17,6 +17,24 @@ pub(crate) fn binary_info_value(
     include_identity: bool,
     include_xrefs: bool,
 ) -> io::Result<Value> {
+    binary_info_value_with_detection(
+        binary,
+        archive_member,
+        include_detections,
+        include_identity,
+        include_xrefs,
+        None,
+    )
+}
+
+pub(super) fn binary_info_value_with_detection(
+    binary: &LoadedBinary,
+    archive_member: Option<&ArchiveMember>,
+    include_detections: bool,
+    include_identity: bool,
+    include_xrefs: bool,
+    cached_detection: Option<&detector::DetectionResult>,
+) -> io::Result<Value> {
     let (arch_json, bits) = binary
         .architecture
         .as_ref()
@@ -74,7 +92,14 @@ pub(crate) fn binary_info_value(
         })?;
     }
     if include_detections {
-        let dr = detector::detect(binary);
+        let owned;
+        let dr = match cached_detection {
+            Some(dr) => dr,
+            None => {
+                owned = detector::detect(binary);
+                &owned
+            }
+        };
         let detections: Vec<Value> = dr
             .detections
             .iter()
@@ -126,15 +151,17 @@ pub(super) fn print_binary_info(
     include_detections: bool,
     include_identity: bool,
     include_xrefs: bool,
+    cached_detection: Option<&detector::DetectionResult>,
 ) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     if json {
-        let payload = binary_info_value(
+        let payload = binary_info_value_with_detection(
             binary,
             archive_member,
             include_detections,
             include_identity,
             include_xrefs,
+            cached_detection,
         )?;
         writeln!(
             stdout,
@@ -241,7 +268,14 @@ pub(super) fn print_binary_info(
         write_info_rows(&mut stdout, &rows)?;
 
         if include_detections {
-            let dr = detector::detect(binary);
+            let owned;
+            let dr = match cached_detection {
+                Some(dr) => dr,
+                None => {
+                    owned = detector::detect(binary);
+                    &owned
+                }
+            };
             writeln!(stdout)?;
             writeln!(
                 stdout,

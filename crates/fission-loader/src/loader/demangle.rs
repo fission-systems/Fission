@@ -70,7 +70,7 @@ pub fn demangle_many(names: &[&str]) -> Vec<String> {
     results
 }
 
-fn demangle_without_swift(name: &str) -> String {
+pub(crate) fn demangle_without_swift(name: &str) -> String {
     // 1. Rust demangling (Starts with _R or _ZN)
     if name.starts_with("_R")
         || (name.starts_with("_ZN") && (name.contains("rust") || name.contains("E")))

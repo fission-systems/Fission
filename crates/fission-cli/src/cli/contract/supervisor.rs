@@ -1,7 +1,7 @@
 //! Contract-mode supervisor: re-executes the CLI, captures its output, and
 //! writes the `--contract v1` envelope and exit code.
 
-use super::errors::{self, ErrorKind};
+use super::errors;
 use super::{CHILD_ENV, CONTRACT_ID, ERROR_RECORD_PREFIX, RECORD_NONCE_ENV, WARNING_RECORD_PREFIX};
 use crate::cli::build_identity::build_identity;
 use fission_core::resource_manifest::BuildIdentity;
@@ -184,6 +184,9 @@ pub fn maybe_supervise() -> Option<i32> {
         // connected; wrapping it in one envelope would end the session. It
         // sets the contract on each call it makes instead.
         Parsed::Request(request) if command_name(&request.child_args) == "mcp" => None,
+        // `--help` / `--version` pass straight through; let the main CLI handle
+        // them in-process instead of re-executing the binary.
+        Parsed::Request(request) if wants_help(&request.child_args) => None,
         Parsed::Request(request) => Some(supervise(request, start)),
     }
 }
@@ -191,9 +194,6 @@ pub fn maybe_supervise() -> Option<i32> {
 fn supervise(request: Request, start: Instant) -> i32 {
     let command = command_name(&request.child_args);
 
-    if wants_help(&request.child_args) {
-        return passthrough(&request.child_args);
-    }
     if !always_emits_json(&command) && !has_json_flag(&request.child_args) {
         return fail(
             &command,
@@ -277,21 +277,6 @@ fn supervise(request: Request, start: Instant) -> i32 {
     let mut map = base(&command, false, start);
     map.insert("warnings".into(), Value::Array(child_warnings));
     finish_with_error(map, code, &message, Value::Null, child_exit)
-}
-
-/// Run the child with inherited stdio, for `--help` and `--version`.
-fn passthrough(child_args: &[OsString]) -> i32 {
-    let Ok(exe) = std::env::current_exe() else {
-        return ErrorKind::Internal.exit_code();
-    };
-    match Command::new(exe)
-        .args(child_args)
-        .env(CHILD_ENV, "1")
-        .status()
-    {
-        Ok(status) => status.code().unwrap_or(ErrorKind::Internal.exit_code()),
-        Err(_) => ErrorKind::Internal.exit_code(),
-    }
 }
 
 /// Separate the child's machine-readable error line and warning lines from

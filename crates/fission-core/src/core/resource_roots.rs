@@ -488,7 +488,6 @@ pub fn resolve_signatures_base_from_roots(
 ) -> Option<PathBuf> {
     roots
         .into_iter()
-        .filter(|root| root.exists())
         .find_map(|root| signatures_base_from_bundle_root(&root))
 }
 
@@ -504,7 +503,6 @@ pub fn resolve_functions_dir_from_roots(
 ) -> Option<PathBuf> {
     roots
         .into_iter()
-        .filter(|root| root.exists())
         .find_map(|root| functions_dir_from_bundle_root(&root))
 }
 
@@ -518,7 +516,6 @@ pub fn types_dir_from_bundle_root(bundle_root: &Path) -> Option<PathBuf> {
 pub fn resolve_types_dir_from_roots(roots: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     roots
         .into_iter()
-        .filter(|root| root.exists())
         .find_map(|root| types_dir_from_bundle_root(&root))
 }
 

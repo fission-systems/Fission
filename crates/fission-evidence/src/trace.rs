@@ -131,17 +131,13 @@ impl RuntimeTrace {
     }
 
     pub fn from_json(text: &str) -> Result<Self, TraceError> {
-        #[derive(Deserialize)]
-        struct Header {
-            schema: String,
-        }
-        let header: Header = serde_json::from_str(text)?;
-        if header.schema != RUNTIME_TRACE_SCHEMA {
+        let trace: Self = serde_json::from_str(text)?;
+        if trace.schema != RUNTIME_TRACE_SCHEMA {
             return Err(TraceError::Schema {
-                found: header.schema,
+                found: trace.schema,
             });
         }
-        Ok(serde_json::from_str(text)?)
+        Ok(trace)
     }
 }
 

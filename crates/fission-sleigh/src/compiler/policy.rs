@@ -22,33 +22,77 @@ pub(super) fn is_executable_candidate_entry(processor: &str, entry_id: &str) -> 
     ))
 }
 
+fn cached_manifest_entries(
+    manifest_path: &Path,
+) -> Option<std::sync::Arc<[GhidraLanguageManifestEntry]>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    #[derive(Hash, PartialEq, Eq)]
+    struct ManifestKey {
+        path: PathBuf,
+        len: u64,
+        mtime: u128,
+    }
+
+    let meta = std::fs::metadata(manifest_path).ok();
+    // In-memory VFS manifests have no host metadata; parse directly when absent.
+    let key = meta.map(|m| {
+        let t = m
+            .modified()
+            .ok()
+            .and_then(|ts| ts.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        ManifestKey {
+            path: manifest_path.to_path_buf(),
+            len: m.len(),
+            mtime: t,
+        }
+    });
+
+    static CACHE: OnceLock<
+        Mutex<std::collections::HashMap<ManifestKey, Arc<[GhidraLanguageManifestEntry]>>>,
+    > = OnceLock::new();
+    if let Some(ref k) = key {
+        if let Ok(guard) = CACHE
+            .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+            .lock()
+        {
+            if let Some(hit) = guard.get(k) {
+                return Some(Arc::clone(hit));
+            }
+        }
+    }
+
+    let contents = fission_core::resource_fs::read_to_string(manifest_path).ok()?;
+    let manifest = serde_json::from_str::<GhidraLanguageManifest>(&contents).ok()?;
+    let entries: Arc<[GhidraLanguageManifestEntry]> = Arc::from(manifest.entries);
+    if let Some(k) = key {
+        if let Ok(mut guard) = CACHE
+            .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+            .lock()
+        {
+            guard.entry(k).or_insert_with(|| Arc::clone(&entries));
+        }
+    }
+    Some(entries)
+}
+
 pub(super) fn language_aliases_for(processor: &str) -> Vec<String> {
     let manifest_path = ghidra_language_manifest_path();
-    if !fission_core::resource_fs::exists(&manifest_path) {
-        return Vec::new();
-    }
-    let Ok(contents) = fission_core::resource_fs::read_to_string(&manifest_path) else {
-        return Vec::new();
-    };
-    let Ok(manifest) = serde_json::from_str::<GhidraLanguageManifest>(&contents) else {
+    let Some(entries) = cached_manifest_entries(&manifest_path) else {
         return Vec::new();
     };
     let mut aliases = BTreeSet::new();
-    for entry in manifest
-        .entries
-        .into_iter()
-        .filter(|entry| entry.processor == processor)
-    {
-        aliases.extend(entry.language_aliases);
+    for entry in entries.iter().filter(|entry| entry.processor == processor) {
+        aliases.extend(entry.language_aliases.iter().cloned());
     }
     aliases.into_iter().collect()
 }
 
 pub(super) fn canonical_processor_name(name: &str) -> Option<String> {
     let manifest_path = ghidra_language_manifest_path();
-    let contents = fission_core::resource_fs::read_to_string(manifest_path).ok()?;
-    let manifest = serde_json::from_str::<GhidraLanguageManifest>(&contents).ok()?;
-    canonical_processor_in(&manifest.entries, name)
+    let entries = cached_manifest_entries(&manifest_path)?;
+    canonical_processor_in(&entries, name)
 }
 
 /// The first manifest entry whose processor or alias is `name`, as its processor.

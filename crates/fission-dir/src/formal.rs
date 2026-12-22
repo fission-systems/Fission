@@ -632,12 +632,27 @@ impl LeanChecker {
         {
             return Err(Verdict::Stale);
         }
+        fn tool_available(tool: &std::ffi::OsStr) -> bool {
+            use std::collections::BTreeMap;
+            use std::sync::{Mutex, OnceLock};
+            static CACHE: OnceLock<Mutex<BTreeMap<std::ffi::OsString, bool>>> = OnceLock::new();
+            let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+            if let Some(&ok) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(tool) {
+                return ok;
+            }
+            let ok = Command::new(tool).arg("--version").output().is_ok();
+            cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(tool.to_os_string(), ok);
+            ok
+        }
         for tool in ["bwrap", "timeout"] {
-            if Command::new(tool).arg("--version").output().is_err() {
+            if !tool_available(std::ffi::OsStr::new(tool)) {
                 return Err(Verdict::ToolMissing(tool.to_string()));
             }
         }
-        if !self.lake.exists() && Command::new(&self.lake).arg("--version").output().is_err() {
+        if !self.lake.exists() && !tool_available(self.lake.as_os_str()) {
             return Err(Verdict::ToolMissing(self.lake.display().to_string()));
         }
         let work =

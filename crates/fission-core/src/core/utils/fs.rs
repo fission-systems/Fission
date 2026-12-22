@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 pub fn find_existing_dir(candidates: &[impl AsRef<Path>]) -> Option<PathBuf> {
     for candidate in candidates {
         let path = candidate.as_ref();
-        if path.exists() && path.is_dir() {
+        if path.is_dir() {
             return Some(path.to_path_buf());
         }
     }
@@ -17,7 +17,7 @@ pub fn find_existing_dir(candidates: &[impl AsRef<Path>]) -> Option<PathBuf> {
 pub fn find_file_in_dirs(dirs: &[impl AsRef<Path>], filename: &str) -> Option<PathBuf> {
     for dir in dirs {
         let path = dir.as_ref().join(filename);
-        if path.exists() && path.is_file() {
+        if path.is_file() {
             return Some(path);
         }
     }
@@ -26,12 +26,10 @@ pub fn find_file_in_dirs(dirs: &[impl AsRef<Path>], filename: &str) -> Option<Pa
 
 /// Check if a path exists and is a file
 pub fn is_file(path: impl AsRef<Path>) -> bool {
-    let path = path.as_ref();
-    path.exists() && path.is_file()
+    path.as_ref().is_file()
 }
 
 /// Check if a path exists and is a directory
 pub fn is_dir(path: impl AsRef<Path>) -> bool {
-    let path = path.as_ref();
-    path.exists() && path.is_dir()
+    path.as_ref().is_dir()
 }

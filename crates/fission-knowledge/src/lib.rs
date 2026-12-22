@@ -59,16 +59,15 @@ impl FissionKnowledge {
         }
         let path = PathBuf::from(value);
         static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<FissionKnowledge>>>> = OnceLock::new();
-        let mut cache = CACHE
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .ok()?;
-        if let Some(existing) = cache.get(&path) {
+        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Some(existing) = cache.lock().ok()?.get(&path) {
             return Some(Arc::clone(existing));
         }
+        // Open and verify outside the global lock so other directories do not block.
         let opened = Arc::new(Self::open(&path).ok()?);
-        cache.insert(path, Arc::clone(&opened));
-        Some(opened)
+        let mut guard = cache.lock().ok()?;
+        let chosen = guard.entry(path).or_insert_with(|| Arc::clone(&opened));
+        Some(Arc::clone(chosen))
     }
 
     pub fn resolver(&self) -> &KnowledgeResolver {

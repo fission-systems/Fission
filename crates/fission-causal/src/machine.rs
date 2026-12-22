@@ -138,7 +138,9 @@ impl Program {
     /// Load `path` and pin `input` as its standard input.
     pub fn load(path: &str, input: &[u8]) -> Result<Self> {
         let bytes = std::fs::read(path).with_context(|| format!("read {path}"))?;
-        let binary = LoadedBinary::from_file(path).map_err(|e| anyhow!("load {path}: {e}"))?;
+        let binary_blake3 = fission_util::blake3::hash(&bytes).to_hex().to_string();
+        let binary = LoadedBinary::from_bytes(bytes, path.to_string())
+            .map_err(|e| anyhow!("load {path}: {e}"))?;
         let args = ProcessArgs::default();
         let mut prototype = MachineState::new();
         let image = fission_emulator::os::linux::loader::load_elf_with_args(
@@ -165,7 +167,7 @@ impl Program {
             language,
             input: input.to_vec(),
             args,
-            binary_blake3: fission_util::blake3::hash(&bytes).to_hex().to_string(),
+            binary_blake3,
             initial_state_blake3: String::new(),
             registers: Vec::new(),
             register_space: 0,

@@ -29,9 +29,9 @@ pub(super) fn summarize_identity_resources_for(paths: &PathConfig) -> IdentityRe
             Some(fission_core::resources::ResourceFile::Embedded { .. })
         )
     };
-    let die_pe_json_embedded =
-        paths.get_die_signatures_path().is_none() && embedded("die/pe_signatures.json");
-    let die_pe_json_present = paths.get_die_signatures_path().is_some() || die_pe_json_embedded;
+    let die_sig_path = paths.get_die_signatures_path();
+    let die_pe_json_embedded = die_sig_path.is_none() && embedded("die/pe_signatures.json");
+    let die_pe_json_present = die_sig_path.is_some() || die_pe_json_embedded;
 
     let die_corpus_present = paths.die_dir.as_ref().is_some_and(|p| p.exists())
         || die_pe_json_present
@@ -42,8 +42,8 @@ pub(super) fn summarize_identity_resources_for(paths: &PathConfig) -> IdentityRe
         .as_ref()
         .and_then(|p| workspace_relative(paths, p))
         .or_else(|| {
-            paths
-                .get_die_signatures_path()
+            die_sig_path
+                .as_ref()
                 .and_then(|p| p.parent().map(Path::to_path_buf))
                 .and_then(|p| workspace_relative(paths, &p))
         })

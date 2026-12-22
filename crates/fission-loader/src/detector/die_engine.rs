@@ -1629,19 +1629,22 @@ const PACKED_CORPUS: &str = "die/detect-it-easy/die_signatures.fpk";
 /// `.<hex>` naming the embedded sources' content, or `""` when every source
 /// is a file (those are checked by modification time instead).
 fn embedded_content_tag<'a>(files: impl Iterator<Item = &'a ResourceFile>) -> String {
-    let mut bytes = Vec::new();
+    let mut hasher = fission_util::blake3::Hasher::new();
+    let mut saw_embedded = false;
     for file in files {
         if let ResourceFile::Embedded { path, bytes: data } = file {
-            bytes.extend_from_slice(path.as_bytes());
-            bytes.extend_from_slice(data);
+            saw_embedded = true;
+            hasher.update(&(path.len() as u64).to_le_bytes());
+            hasher.update(path.as_bytes());
+            hasher.update(&(data.len() as u64).to_le_bytes());
+            hasher.update(data);
         }
     }
-    if bytes.is_empty() {
+    if !saw_embedded {
         return String::new();
     }
-    let digest = fission_util::sha256::sha256(&bytes);
-    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    format!(".{hex}")
+    let hex = hasher.finalize().to_hex();
+    format!(".{}", &hex[..16])
 }
 
 /// Every file the default database is built from, for the cache check.
@@ -1653,9 +1656,16 @@ fn embedded_content_tag<'a>(files: impl Iterator<Item = &'a ResourceFile>) -> St
 fn default_cache_sources(path: Option<&Path>, mirror_root: Option<&Path>) -> Vec<PathBuf> {
     let mut sources: Vec<PathBuf> = path.map(Path::to_path_buf).into_iter().collect();
     if let Some(root) = mirror_root {
-        sources.push(root.join("die_signatures.fpk"));
-        for child in ["db", "db_extra", "db_custom"] {
-            collect_sg_files(&root.join(child), &mut sources);
+        let packed = root.join("die_signatures.fpk");
+        if packed.is_file() {
+            // `extend_from_detect_it_easy_mirror` reads only the packed corpus
+            // when present; skip walking and statting thousands of `.sg` files.
+            sources.push(packed);
+        } else {
+            sources.push(packed);
+            for child in ["db", "db_extra", "db_custom"] {
+                collect_sg_files(&root.join(child), &mut sources);
+            }
         }
     }
     sources
@@ -1694,12 +1704,10 @@ fn write_cache(cache: &Path, db: &SignatureDatabase) {
 }
 
 fn loader_cache_dir() -> Option<PathBuf> {
-    let cache_dir = fission_core::resource_roots::fission_cache_dir().or_else(|| {
+    fission_core::resource_roots::fission_cache_dir().or_else(|| {
         fission_core::utils::find_workspace_root("FISSION_ROOT")
             .map(|r| r.join("target").join("fission-loader"))
-    })?;
-    let _ = fs::create_dir_all(&cache_dir);
-    Some(cache_dir)
+    })
 }
 
 /// Detect using DIE signatures

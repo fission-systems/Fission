@@ -295,26 +295,80 @@ pub fn load_ghidra_patterns(arch_tag: &str, compiler_id: Option<&str>) -> Vec<Gh
         let Some(source) = provider.pattern_file(file) else {
             continue;
         };
-        let xml = match source.read_to_string() {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!(
-                    "[fission-signatures] Failed to read {}: {e}",
-                    source.describe()
-                );
-                continue;
-            }
-        };
-        match parse_ghidra_pattern_xml(&xml) {
-            Ok(pats) => all.extend(pats),
-            Err(e) => eprintln!(
-                "[fission-signatures] Parse error {}: {e}",
-                source.describe()
-            ),
+        if let Some(cached) = load_cached_ghidra_pattern_file(&source) {
+            all.extend(cached.iter().cloned());
         }
     }
 
     all
+}
+
+fn load_cached_ghidra_pattern_file(
+    source: &fission_core::resources::ResourceFile,
+) -> Option<std::sync::Arc<[GhidraFuncPattern]>> {
+    use fission_core::resources::ResourceFile;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    #[derive(Hash, PartialEq, Eq)]
+    enum PatternCacheKey {
+        Embedded(&'static str),
+        File(std::path::PathBuf, u64, u128),
+    }
+
+    let key = match source {
+        ResourceFile::Embedded { path, .. } => PatternCacheKey::Embedded(path),
+        ResourceFile::File(path) => {
+            let (len, mtime) = std::fs::metadata(path)
+                .map(|m| {
+                    let t = m
+                        .modified()
+                        .ok()
+                        .and_then(|ts| ts.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_nanos());
+                    (m.len(), t)
+                })
+                .ok()?;
+            PatternCacheKey::File(path.clone(), len, mtime)
+        }
+        ResourceFile::Verified { .. } => {
+            let xml = source.read_to_string().ok()?;
+            return Some(Arc::from(parse_ghidra_pattern_xml(&xml).ok()?));
+        }
+    };
+
+    static CACHE: OnceLock<
+        Mutex<std::collections::HashMap<PatternCacheKey, Arc<[GhidraFuncPattern]>>>,
+    > = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(hit) = guard.get(&key)
+    {
+        return Some(Arc::clone(hit));
+    }
+    let xml = match source.read_to_string() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!(
+                "[fission-signatures] Failed to read {}: {e}",
+                source.describe()
+            );
+            return None;
+        }
+    };
+    let parsed: Arc<[GhidraFuncPattern]> = match parse_ghidra_pattern_xml(&xml) {
+        Ok(pats) => Arc::from(pats),
+        Err(e) => {
+            eprintln!(
+                "[fission-signatures] Parse error {}: {e}",
+                source.describe()
+            );
+            return None;
+        }
+    };
+    if let Ok(mut guard) = cache.lock() {
+        guard.entry(key).or_insert_with(|| Arc::clone(&parsed));
+    }
+    Some(parsed)
 }
 
 // ─── Parser ───────────────────────────────────────────────────────────────

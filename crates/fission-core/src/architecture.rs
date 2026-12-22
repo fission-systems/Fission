@@ -259,7 +259,6 @@ fn opinion_cache_path() -> Option<PathBuf> {
         crate::core::utils::find_workspace_root("FISSION_ROOT")
             .map(|r| r.join("target").join("fission-core"))
     })?;
-    let _ = fs::create_dir_all(&cache_dir);
     Some(cache_dir.join("opinion_cache.v2.json"))
 }
 
@@ -289,11 +288,14 @@ impl OpinionSources {
             .iter()
             .map(|file| match file {
                 ResourceFile::File(path) => {
-                    let len = fs::file_len(path).unwrap_or(0);
-                    let modified = fs::modified(path)
-                        .ok()
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map_or(0, |d| d.as_nanos());
+                    let (len, modified) = fs::len_and_modified(path)
+                        .map(|(len, modified)| {
+                            let m = modified
+                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                .map_or(0, |d| d.as_nanos());
+                            (len, m)
+                        })
+                        .unwrap_or((0, 0));
                     (path.display().to_string(), len, modified)
                 }
                 ResourceFile::Embedded { bytes, .. } => by_content(file, bytes),
@@ -317,9 +319,14 @@ impl OpinionDatabase {
         let mut opinion_files = ghidra.files_with_extension("opinion");
         let specs_root = sleigh_specs_root();
         let languages_root = specs_root.join("languages");
-        let ldefs_paths = collect_files_with_extension(&languages_root, "ldefs");
-        let extra_opinions =
-            collect_extra_executable_opinion_files(&specs_root, &languages_root, &opinion_files);
+        // Single recursive walk collecting both `.ldefs` and `.opinion` files.
+        let (ldefs_paths, disk_opinions) = collect_ldefs_and_opinions(&languages_root);
+        let extra_opinions = filter_extra_executable_opinion_files(
+            &specs_root,
+            &languages_root,
+            &opinion_files,
+            disk_opinions,
+        );
         opinion_files.extend(extra_opinions.into_iter().map(ResourceFile::File));
         Self::load_from(
             &ghidra.describe(),
@@ -1251,10 +1258,11 @@ pub fn preferred_compiler_spec_id(language_id: &str) -> Option<String> {
     lang.compiler_ids.first().cloned()
 }
 
-fn collect_extra_executable_opinion_files(
+fn filter_extra_executable_opinion_files(
     specs_root: &Path,
     languages_root: &Path,
     base_opinions: &[ResourceFile],
+    candidate_opinions: Vec<PathBuf>,
 ) -> Vec<PathBuf> {
     let covered: HashSet<String> = base_opinions
         .iter()
@@ -1263,7 +1271,7 @@ fn collect_extra_executable_opinion_files(
     let Some(allowed) = executable_candidate_processors(specs_root) else {
         return Vec::new();
     };
-    collect_files_with_extension(languages_root, "opinion")
+    candidate_opinions
         .into_iter()
         .filter(|path| {
             let Some(proc_name) = path
@@ -1326,8 +1334,9 @@ fn executable_candidate_processors(specs_root: &Path) -> Option<HashSet<String>>
     )
 }
 
-fn collect_files_with_extension(root: &Path, extension: &str) -> Vec<PathBuf> {
-    let mut out = Vec::new();
+fn collect_ldefs_and_opinions(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut ldefs = Vec::new();
+    let mut opinions = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(path) = stack.pop() {
         let Ok(entries) = fs::read_dir(&path) else {
@@ -1339,18 +1348,18 @@ fn collect_files_with_extension(root: &Path, extension: &str) -> Vec<PathBuf> {
             }
             if fs::is_dir(&path) {
                 stack.push(path);
-            } else if path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(|ext| ext == extension)
-                .unwrap_or(false)
-            {
-                out.push(path);
+            } else if let Some(ext) = path.extension().and_then(|ext| ext.to_str()) {
+                match ext {
+                    "ldefs" => ldefs.push(path),
+                    "opinion" => opinions.push(path),
+                    _ => {}
+                }
             }
         }
     }
-    out.sort();
-    out
+    ldefs.sort();
+    opinions.sort();
+    (ldefs, opinions)
 }
 
 fn is_hidden_or_appledouble_file(path: &Path) -> bool {
@@ -1478,10 +1487,8 @@ mod tests {
         // would unpack the embedded tree into the user's cache.
         let checkout = crate::core::utils::find_workspace_root("FISSION_ROOT").expect("checkout");
         let opinions = GhidraData::Embedded.files_with_extension("opinion");
-        let ldefs = collect_files_with_extension(
-            &checkout.join("crates/fission-sleigh/specs/languages"),
-            "ldefs",
-        );
+        let (ldefs, _) =
+            collect_ldefs_and_opinions(&checkout.join("crates/fission-sleigh/specs/languages"));
         assert!(!opinions.is_empty() && !ldefs.is_empty());
         let scratch = fission_util::tempdir::tempdir().expect("tempdir");
         let embedded = GhidraData::Embedded.describe();
@@ -1550,10 +1557,9 @@ mod tests {
         fs::write(&hidden, "").expect("write hidden");
         fs::write(&appledouble, "\u{fffd}").expect("write appledouble");
 
-        assert_eq!(
-            collect_files_with_extension(dir.path(), "opinion"),
-            vec![visible]
-        );
+        let (ldefs, opinions) = collect_ldefs_and_opinions(dir.path());
+        assert!(ldefs.is_empty());
+        assert_eq!(opinions, vec![visible]);
     }
 
     #[test]

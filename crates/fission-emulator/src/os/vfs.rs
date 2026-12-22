@@ -281,8 +281,12 @@ impl SimVFS {
 
     /// Preload a guest-visible path with bytes (in-memory).
     pub fn seed_path(&mut self, guest_path: impl Into<String>, content: Vec<u8>) {
+        self.seed_path_shared(guest_path, Arc::new(content));
+    }
+
+    /// Preload a guest-visible path sharing an immutable backing buffer across aliases.
+    pub fn seed_path_shared(&mut self, guest_path: impl Into<String>, content: Arc<Vec<u8>>) {
         let g = guest_path.into();
-        let content = Arc::new(content);
         self.path_seeds.insert(g.clone(), Arc::clone(&content));
         // Also alias basename for open("./prog") style.
         if let Some(base) = Path::new(&g).file_name().and_then(|s| s.to_str()) {

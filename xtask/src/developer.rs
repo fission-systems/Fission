@@ -22,7 +22,7 @@ const OPTIONAL: &[(&str, &[&str])] = &[
     ("actionlint", &["--version"]),
 ];
 
-fn probe(root: &Path, program: &str, args: &[&str]) -> bool {
+fn probe_output(root: &Path, program: &str, args: &[&str]) -> (String, Option<String>) {
     let label = format!("{program} {}", args.join(" "));
     match Command::new(program).args(args).current_dir(root).output() {
         Ok(output) if output.status.success() => {
@@ -32,26 +32,53 @@ fn probe(root: &Path, program: &str, args: &[&str]) -> bool {
                 .lines()
                 .chain(stderr.lines())
                 .find(|line| !line.trim().is_empty())
-                .unwrap_or("available");
-            println!("OK   {label}: {line}");
-            true
+                .unwrap_or("available")
+                .to_string();
+            (label, Some(line))
         }
-        _ => {
-            println!("MISS {label}");
-            false
-        }
+        _ => (label, None),
     }
 }
 
+fn probe_all(root: &Path, tools: &[(&str, &[&str])]) -> Vec<(String, Option<String>)> {
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = tools
+            .iter()
+            .map(|&(program, args)| scope.spawn(move || probe_output(root, program, args)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("probe thread panicked"))
+            .collect()
+    })
+}
+
 fn doctor(root: &Path) -> ExitCode {
+    let (required, optional) = std::thread::scope(|scope| {
+        let req = scope.spawn(|| probe_all(root, REQUIRED));
+        let opt = scope.spawn(|| probe_all(root, OPTIONAL));
+        (
+            req.join().expect("required probes panicked"),
+            opt.join().expect("optional probes panicked"),
+        )
+    });
     println!("Required developer tools:");
     let mut ready = true;
-    for (program, args) in REQUIRED {
-        ready &= probe(root, program, args);
+    for (label, found) in required {
+        match found {
+            Some(line) => println!("OK   {label}: {line}"),
+            None => {
+                println!("MISS {label}");
+                ready = false;
+            }
+        }
     }
     println!("\nOptional CI/distribution tools:");
-    for (program, args) in OPTIONAL {
-        probe(root, program, args);
+    for (label, found) in optional {
+        match found {
+            Some(line) => println!("OK   {label}: {line}"),
+            None => println!("MISS {label}"),
+        }
     }
     println!("\nTool availability only; no build, authentication or network check.");
     if ready {

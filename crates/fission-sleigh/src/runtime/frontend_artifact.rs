@@ -194,19 +194,22 @@ fn write(path: &Path, key: u64, compiled: &CompiledFrontend) -> Result<()> {
     let head = bincode::serialize(&Head { frontend, tables })
         .context("serialize runtime artifact head")?;
 
-    let mut body = Vec::with_capacity(8 + head.len() + blobs.len());
-    body.extend_from_slice(&(head.len() as u64).to_le_bytes());
-    body.extend_from_slice(&head);
-    body.extend_from_slice(&blobs);
+    let body_len = 8 + head.len() + blobs.len();
+    let mut out = Vec::with_capacity(HEADER_LEN + body_len);
+    out.resize(HEADER_LEN, 0);
+    out.extend_from_slice(&(head.len() as u64).to_le_bytes());
+    out.extend_from_slice(&head);
+    out.extend_from_slice(&blobs);
+    drop(head);
+    drop(blobs);
 
-    let mut out = Vec::with_capacity(HEADER_LEN + body.len());
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&RUNTIME_ARTIFACT_FORMAT.to_le_bytes());
-    out.extend_from_slice(&compiler::FRONTEND_CACHE_LAYOUT.to_le_bytes());
-    out.extend_from_slice(&key.to_le_bytes());
-    out.extend_from_slice(&(body.len() as u64).to_le_bytes());
-    out.extend_from_slice(&compiler::content_fingerprint(&[&body]).to_le_bytes());
-    out.extend_from_slice(&body);
+    let digest = compiler::content_fingerprint(&[&out[HEADER_LEN..]]);
+    out[0..4].copy_from_slice(MAGIC);
+    out[4..8].copy_from_slice(&RUNTIME_ARTIFACT_FORMAT.to_le_bytes());
+    out[8..12].copy_from_slice(&compiler::FRONTEND_CACHE_LAYOUT.to_le_bytes());
+    out[12..20].copy_from_slice(&key.to_le_bytes());
+    out[20..28].copy_from_slice(&(body_len as u64).to_le_bytes());
+    out[28..36].copy_from_slice(&digest.to_le_bytes());
 
     if let Some(dir) = path.parent() {
         rfs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;

@@ -72,44 +72,58 @@ impl LdefsEntry {
 
 // ── Global per-root cache ────────────────────────────────────────────────────
 
-type LdefsIndexCache = HashMap<PathBuf, Arc<LdefsIndex>>;
-type LanguageSlaspecCache = HashMap<PathBuf, Arc<LanguageSlaspecIndex>>;
+struct CombinedLdefsEntry {
+    ldefs: Arc<LdefsIndex>,
+    slaspec: Arc<LanguageSlaspecIndex>,
+}
 
-static LDEFS_INDEX_CACHE: OnceLock<RwLock<LdefsIndexCache>> = OnceLock::new();
-static LANGUAGE_SLASPEC_CACHE: OnceLock<RwLock<LanguageSlaspecCache>> = OnceLock::new();
+type CombinedLdefsCache = HashMap<PathBuf, CombinedLdefsEntry>;
+
+static COMBINED_LDEFS_CACHE: OnceLock<RwLock<CombinedLdefsCache>> = OnceLock::new();
 
 /// `language_id` → absolute path to the checked-in `.slaspec` entry file.
 pub type LanguageSlaspecIndex = HashMap<String, PathBuf>;
+
+fn global_combined_ldefs_indexes(
+    languages_root: &Path,
+) -> (Arc<LdefsIndex>, Arc<LanguageSlaspecIndex>) {
+    let Ok(canonical) = rfs::canonicalize(languages_root) else {
+        return (Arc::new(HashMap::default()), Arc::new(HashMap::default()));
+    };
+    if !rfs::is_dir(&canonical) {
+        return (Arc::new(HashMap::default()), Arc::new(HashMap::default()));
+    }
+    let cache = COMBINED_LDEFS_CACHE.get_or_init(|| RwLock::new(HashMap::default()));
+    if let Ok(guard) = cache.read()
+        && let Some(hit) = guard.get(&canonical)
+    {
+        return (Arc::clone(&hit.ldefs), Arc::clone(&hit.slaspec));
+    }
+    let (ldefs, slaspec) = build_combined_ldefs_indexes(&canonical);
+    let ldefs = Arc::new(ldefs);
+    let slaspec = Arc::new(slaspec);
+    // Do not cache empty scans so subsequent calls with a populated root succeed cleanly.
+    if ldefs.is_empty() && slaspec.is_empty() {
+        return (ldefs, slaspec);
+    }
+    if let Ok(mut guard) = cache.write() {
+        let entry = guard
+            .entry(canonical)
+            .or_insert_with(|| CombinedLdefsEntry {
+                ldefs: Arc::clone(&ldefs),
+                slaspec: Arc::clone(&slaspec),
+            });
+        return (Arc::clone(&entry.ldefs), Arc::clone(&entry.slaspec));
+    }
+    (ldefs, slaspec)
+}
 
 /// Return (or build and cache) the global `language_id` → `.slaspec` index for `languages_root`.
 ///
 /// Keyed by canonical `languages_root` path; non-existent directories and empty scans
 /// are not cached so transient path mistakes never poison later calls.
 pub fn global_language_slaspec_index(languages_root: &Path) -> Arc<LanguageSlaspecIndex> {
-    let Ok(canonical) = rfs::canonicalize(languages_root) else {
-        return Arc::new(HashMap::default());
-    };
-    if !rfs::is_dir(&canonical) {
-        return Arc::new(HashMap::default());
-    }
-    let cache = LANGUAGE_SLASPEC_CACHE.get_or_init(|| RwLock::new(HashMap::default()));
-    if let Ok(guard) = cache.read()
-        && let Some(hit) = guard.get(&canonical)
-    {
-        return Arc::clone(hit);
-    }
-    let built = build_language_slaspec_index(&canonical);
-    if built.is_empty() {
-        return Arc::new(built);
-    }
-    let shared = Arc::new(built);
-    if let Ok(mut guard) = cache.write() {
-        let entry = guard
-            .entry(canonical)
-            .or_insert_with(|| Arc::clone(&shared));
-        return Arc::clone(entry);
-    }
-    shared
+    global_combined_ldefs_indexes(languages_root).1
 }
 
 /// Return (or build and cache) the global `.ldefs` index for `languages_root`.
@@ -117,33 +131,43 @@ pub fn global_language_slaspec_index(languages_root: &Path) -> Arc<LanguageSlasp
 /// Keyed by canonical `languages_root` path; non-existent directories and empty scans
 /// are not cached so subsequent calls with a valid `languages_root` succeed cleanly.
 pub fn global_ldefs_index(languages_root: &Path) -> Arc<LdefsIndex> {
-    let Ok(canonical) = rfs::canonicalize(languages_root) else {
-        return Arc::new(HashMap::default());
-    };
-    if !rfs::is_dir(&canonical) {
-        return Arc::new(HashMap::default());
-    }
-    let cache = LDEFS_INDEX_CACHE.get_or_init(|| RwLock::new(HashMap::default()));
-    if let Ok(guard) = cache.read()
-        && let Some(hit) = guard.get(&canonical)
-    {
-        return Arc::clone(hit);
-    }
-    let built = build_ldefs_index(&canonical);
-    if built.is_empty() {
-        return Arc::new(built);
-    }
-    let shared = Arc::new(built);
-    if let Ok(mut guard) = cache.write() {
-        let entry = guard
-            .entry(canonical)
-            .or_insert_with(|| Arc::clone(&shared));
-        return Arc::clone(entry);
-    }
-    shared
+    global_combined_ldefs_indexes(languages_root).0
 }
 
 // ── Builder ───────────────────────────────────────────────────────────────────
+
+fn build_combined_ldefs_indexes(languages_root: &Path) -> (LdefsIndex, LanguageSlaspecIndex) {
+    let mut ldefs = HashMap::default();
+    let mut slaspec = HashMap::default();
+    if let Ok(entries) = rfs::read_dir(languages_root) {
+        for dir in entries {
+            if rfs::is_dir(&dir) {
+                scan_processor_dir_combined(&dir, &mut ldefs, &mut slaspec);
+            }
+        }
+    }
+    (ldefs, slaspec)
+}
+
+fn scan_processor_dir_combined(
+    dir: &Path,
+    ldefs: &mut LdefsIndex,
+    slaspec: &mut LanguageSlaspecIndex,
+) {
+    let Ok(entries) = rfs::read_dir(dir) else {
+        return;
+    };
+    for path in entries {
+        if rfs::is_dir(&path) {
+            scan_processor_dir_combined(&path, ldefs, slaspec);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("ldefs") {
+            if let Ok(contents) = rfs::read_to_string(&path) {
+                parse_ldefs_into_index(&contents, dir, ldefs);
+                parse_ldefs_slaspec_into_index(&contents, dir, slaspec);
+            }
+        }
+    }
+}
 
 /// Scan `languages_root` for all `.ldefs` files and return the full index.
 pub fn build_ldefs_index(languages_root: &Path) -> LdefsIndex {

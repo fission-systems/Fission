@@ -68,7 +68,7 @@ fn run_script_inner(text: &str) -> Result<(Vec<String>, RunStats), ReadError> {
     }
     let mut out = Vec::new();
     let mut last: Option<Last> = None;
-    let mut solver = Solver::new();
+    let mut solver: Option<Solver> = None;
     let mut cached_declarations: BTreeMap<String, (SymNodeId, SymExpr)> = BTreeMap::new();
     let mut cached_assertions: Vec<SymExpr> = Vec::new();
     let mut can_reuse = false;
@@ -80,18 +80,20 @@ fn run_script_inner(text: &str) -> Result<(Vec<String>, RunStats), ReadError> {
                 let slots_here = slots.get(index).map(Vec::as_slice).unwrap_or_default();
                 let has_assignment = assignment_checks.contains(index);
                 let extendable = can_reuse
+                    && solver.is_some()
                     && check.assertions.len() >= cached_assertions.len()
                     && check.assertions[..cached_assertions.len()] == cached_assertions[..]
                     && cached_declarations.iter().all(|(name, (_, var))| {
                         check.declarations.get(name) == Some(var)
                     });
-                if extendable {
+                let solver = if extendable {
                     stats.reused_checks += 1;
+                    solver.as_mut().expect("checked is_some")
                 } else {
-                    solver = Solver::new();
                     cached_declarations.clear();
                     cached_assertions.clear();
-                }
+                    solver.insert(Solver::new())
+                };
                 let mut declared = BTreeMap::new();
                 for (name, var) in &check.declarations {
                     if let Some((id, _)) = cached_declarations.get(name) {
@@ -116,7 +118,7 @@ fn run_script_inner(text: &str) -> Result<(Vec<String>, RunStats), ReadError> {
                         Step::Eval(term) => term,
                         _ => continue,
                     };
-                    merge_extra(&mut problem, &mut solver, &value_term.extra);
+                    merge_extra(&mut problem, solver, &value_term.extra);
                     if value_term.poly.is_some() {
                         continue;
                     }
@@ -134,7 +136,7 @@ fn run_script_inner(text: &str) -> Result<(Vec<String>, RunStats), ReadError> {
                         assignments.insert(name.clone(), (solver.register_node(var), 1u32));
                     }
                 }
-                let outcome = arith::check_sat(&mut solver, &problem, &check.assumptions);
+                let outcome = arith::check_sat(solver, &problem, &check.assumptions);
                 let verdict = outcome.result;
                 out.push(
                     match verdict {
@@ -165,31 +167,33 @@ fn run_script_inner(text: &str) -> Result<(Vec<String>, RunStats), ReadError> {
             }
             Step::Invalidate => last = None,
             Step::Echo(text) => out.push(text.clone()),
-            Step::GetInfo(key) => out.push(get_info(key, last.as_ref(), &solver)),
+            Step::GetInfo(key) => out.push(get_info(key, last.as_ref(), solver.as_ref())),
             Step::InfoText(text) => out.push(text.clone()),
             Step::GetOption(value) => out.push(value.clone()),
             Step::ModelUnavailable => out.push(not_available()),
-            Step::GetModel => out.push(match last.as_mut() {
-                Some(last) if last.verdict == SatResult::Sat => {
-                    get_model(last, &script.checks, &solver)
+            Step::GetModel => out.push(match (last.as_mut(), solver.as_ref()) {
+                (Some(last), Some(solver)) if last.verdict == SatResult::Sat => {
+                    get_model(last, &script.checks, solver)
                 }
                 _ => not_available(),
             }),
-            Step::GetValue(terms) => out.push(match last.as_mut() {
-                Some(last) if last.verdict == SatResult::Sat => {
-                    get_value(last, at, terms, &solver)
+            Step::GetValue(terms) => out.push(match (last.as_mut(), solver.as_ref()) {
+                (Some(last), Some(solver)) if last.verdict == SatResult::Sat => {
+                    get_value(last, at, terms, solver)
                 }
                 _ => not_available(),
             }),
-            Step::Eval(term) => out.push(match last.as_mut() {
-                Some(last) if last.verdict == SatResult::Sat => {
-                    eval_value(last, at, term, &solver)
+            Step::Eval(term) => out.push(match (last.as_mut(), solver.as_ref()) {
+                (Some(last), Some(solver)) if last.verdict == SatResult::Sat => {
+                    eval_value(last, at, term, solver)
                 }
                 _ => not_available(),
             }),
             Step::Simplify(text) => out.push(text.clone()),
-            Step::GetAssignment => out.push(match last.as_ref() {
-                Some(last) if last.verdict == SatResult::Sat => get_assignment(last, &solver),
+            Step::GetAssignment => out.push(match (last.as_ref(), solver.as_ref()) {
+                (Some(last), Some(solver)) if last.verdict == SatResult::Sat => {
+                    get_assignment(last, solver)
+                }
                 _ => not_available(),
             }),
             Step::GetAssertions(texts) => out.push(if texts.is_empty() {
@@ -336,7 +340,7 @@ fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('"', "\"\""))
 }
 
-fn get_info(key: &str, last: Option<&Last>, solver: &Solver) -> String {
+fn get_info(key: &str, last: Option<&Last>, solver: Option<&Solver>) -> String {
     match key {
         ":name" => "(:name \"fission-solver\")".to_owned(),
         ":version" => format!("(:version {})", quoted(env!("CARGO_PKG_VERSION"))),
@@ -344,9 +348,11 @@ fn get_info(key: &str, last: Option<&Last>, solver: &Solver) -> String {
             let reason = last
                 .filter(|last| last.verdict == SatResult::Unknown)
                 .and_then(|last| {
-                    last.reason
-                        .clone()
-                        .or_else(|| solver.last_unknown().map(|r| format!("{r:?}")))
+                    last.reason.clone().or_else(|| {
+                        solver
+                            .and_then(|s| s.last_unknown())
+                            .map(|r| format!("{r:?}"))
+                    })
                 })
                 .unwrap_or_default();
             format!("(:reason-unknown {})", quoted(&reason))
