@@ -342,20 +342,16 @@ impl Finding {
     }
 
     /// The differences of one state, each a field and both sides' values.
-    fn add(&mut self, isa: &Isa, case: &Case, input: &[u8], found: Vec<(String, String)>) {
+    fn add(&mut self, name: &str, input: &str, found: Vec<(String, String)>) {
         let Some((field, values)) = found.first() else {
             return;
         };
-        let input = state::describe(isa, input);
         if self.states == 0 {
             self.example = format!("{field}: {values} | {input}");
         }
         if std::env::var_os("FISSION_QEMU_DIFF_ALL").is_some() {
             for (field, values) in &found {
-                println!(
-                    "DIFF {} {} {field}: {values} | {input}",
-                    isa.name, case.name
-                );
+                println!("DIFF {name} {field}: {values} | {input}");
             }
         }
         self.states += 1;
@@ -432,6 +428,7 @@ fn compare(isa: &Isa) {
 /// Run one case's records in Fission and hold them against QEMU's.
 fn compare_case(machine: &mut Machine, case: &Case, inputs: &[u8], qemu: &[u8]) -> Finding {
     let isa = machine.isa;
+    let name = format!("{} {}", isa.name, case.name);
     let mut finding = Finding::default();
     for (input, qemu) in inputs.chunks(RECORD).zip(qemu.chunks(RECORD)) {
         let mut record = input.to_vec();
@@ -446,7 +443,7 @@ fn compare_case(machine: &mut Machine, case: &Case, inputs: &[u8], qemu: &[u8]) 
             }
             Err(e) => vec![("error".to_string(), e.replace('\n', " "))],
         };
-        finding.add(isa, case, input, found);
+        finding.add(&name, &state::describe(isa, input), found);
     }
     // A case that is refused in every state checks nothing, so it needs a
     // baseline line like a wrong result does.
