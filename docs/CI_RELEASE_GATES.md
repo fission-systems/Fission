@@ -171,8 +171,8 @@ still serves later steps; it runs when the setup or `ci.yml` changes.
 
 ## Checks on the checks
 
-- Speed: a PR that changes the decompiler, or carries the `type:performance`
-  label when pushed, counts instructions executed by its base and head CLIs
+- Speed: a PR that changes the decompiler and is not a draft, or carries the
+  `type:performance` label when pushed (drafts included), counts instructions executed by its base and head CLIs
   after its Linux tests pass
   on six fixed FreshBench M1 binaries (valgrind cachegrind; wall time on shared
   runners is too noisy; no per-function time limit, so the count does not
@@ -180,7 +180,7 @@ still serves later steps; it runs when the setup or `ci.yml` changes.
   in its summary; nightly `speed.yml`
   compares main with the last good night and fails at +3%. Dispatch it with
   `accept_baseline` to accept a slowdown that is worth it.
-- Decompiler changes: a PR that can move output gets an output diff on a
+- Decompiler changes: the same run gives a PR that can move output an output diff on a
   fixed FreshBench M1 sample (about 3,000 functions) in its job summary: the
   `freshbench sweep diff` of base and head, functions whose text changed first,
   then scores gained and lost on those. Report-only; open the changed functions

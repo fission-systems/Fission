@@ -12,7 +12,7 @@ quiet.
 | A test suite, `check` or `clippy` on your working tree | hosted runner | `cargo xtask remote nextest run -p <crate>` |
 | The same on Windows or macOS | hosted runner | `cargo xtask remote --os windows -- check -p fission-cli` |
 | Your commits against CI's Fast Gate | local, fast | `cargo xtask preflight` |
-| What a decompiler change does to output and speed | the PR's base-vs-head check | open the PR; the base side comes from the output ledger |
+| What a decompiler change does to output and speed | the PR's base-vs-head check | open the PR and mark it ready, or label a draft `type:performance` before pushing; the base side comes from the output ledger |
 | Which main commit changed one function's output | ledger artifacts, no build | `python3 scripts/ci/output_ledger.py history <key>` |
 | Which commit broke a nightly | parallel bisect | automatic on a nightly regression, or `gh workflow run parallel-bisect.yml -f good=<sha> -f bad=<sha> -f probe=output -f build=gcc-O2` |
 | A full FreshBench M1 sweep | nightly sweep | `gh workflow run freshbench-sweep.yml` |
