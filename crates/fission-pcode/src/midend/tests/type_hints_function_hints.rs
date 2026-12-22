@@ -2022,3 +2022,140 @@ fn knowledge_application_events_name_only_the_struct_layout_actually_applied() {
     let stats = apply_preview_type_hints(&mut dwarfish_func, &dwarf_context, &HashMap::default());
     assert!(stats.knowledge_applications.is_empty());
 }
+
+/// The formals the ABI gives `declared`: `(kind, body uses it)` in recovered
+/// order, then rendered under the declaration.
+fn render_declared(
+    abi: CallingConvention,
+    formals: &[(usize, NirType)],
+    declared: &[(&str, &str)],
+) -> (String, Vec<Option<NirBindingOrigin>>) {
+    let (float_param_offsets, float_shares_int_slots) = float_params_for(abi);
+    let mut func = HirFunction {
+        name: "f".to_string(),
+        calling_convention: abi,
+        is_64bit: abi != CallingConvention::Arm32,
+        int_param_offsets: int_params_for(abi),
+        float_param_offsets,
+        float_shares_int_slots,
+        params: formals
+            .iter()
+            .map(|(index, ty)| NirBinding {
+                name: format!("param_{}", index + 1),
+                ty: ty.clone(),
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::ParamIndex(*index)),
+                initializer: None,
+            })
+            .collect(),
+        body: formals
+            .iter()
+            .map(|(index, _)| {
+                HirStmt::Return(
+                    Some(HirExpr::Var(format!("param_{}", index + 1))),
+                    Default::default(),
+                )
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let context = PreviewTypeContext {
+        function_hints: Some(PreviewFunctionHints {
+            param_names: declared.iter().map(|(_, name)| name.to_string()).collect(),
+            param_type_names: declared
+                .iter()
+                .enumerate()
+                .map(|(index, (ty, _))| (index, ty.to_string()))
+                .collect(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    apply_preview_type_hints(&mut func, &context, &crate::midend::HashMap::default());
+    let origins = func.params.iter().map(|param| param.origin).collect();
+    (print_hir_function(&func), origins)
+}
+
+const INT64: NirType = NirType::Int {
+    bits: 64,
+    signed: true,
+};
+const DOUBLE: NirType = NirType::Float { bits: 64 };
+
+/// Separate float and integer banks: the recovered order is integers first,
+/// the declaration's is the source's.
+#[test]
+fn names_follow_the_register_class_where_the_float_bank_is_separate() {
+    for abi in [
+        CallingConvention::SystemVAmd64,
+        CallingConvention::AArch64,
+        CallingConvention::Arm32,
+    ] {
+        let (rendered, origins) = render_declared(
+            abi,
+            &[(0, INT64), (1, INT64), (2, DOUBLE)],
+            &[("int", "n"), ("double", "x"), ("const double *", "w")],
+        );
+        assert!(
+            rendered.contains("(int n, double x, const double * w)"),
+            "{abi:?}:\n{rendered}"
+        );
+        // The body returned the integer formals, then the float one.
+        let order: Vec<_> = ["return n", "return w", "return x"]
+            .iter()
+            .map(|text| rendered.find(text))
+            .collect();
+        assert!(
+            order.iter().all(Option::is_some) && order.is_sorted(),
+            "{abi:?}:\n{rendered}"
+        );
+        assert_eq!(
+            origins,
+            (0..3)
+                .map(|index| Some(NirBindingOrigin::ParamIndex(index)))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+/// `f(double x, int unused)` recovers one formal, the first of its list.
+#[test]
+fn a_declared_parameter_the_body_ignores_does_not_shift_the_others() {
+    let (rendered, _) = render_declared(
+        CallingConvention::SystemVAmd64,
+        &[(0, INT64)],
+        &[("double", "unused"), ("int", "n")],
+    );
+    assert!(rendered.contains("(double unused, int n)"), "{rendered}");
+    assert!(rendered.contains("return n;"), "{rendered}");
+}
+
+#[test]
+fn shared_slots_and_unknown_classes_keep_the_recovered_numbers() {
+    // Win64 numbers both kinds in one list, which is the source's.
+    let (rendered, _) = render_declared(
+        CallingConvention::WindowsX64,
+        &[(0, INT64), (1, DOUBLE), (2, INT64)],
+        &[("int", "n"), ("double", "x"), ("const double *", "w")],
+    );
+    let order: Vec<_> = ["return n", "return x", "return w"]
+        .iter()
+        .map(|text| rendered.find(text))
+        .collect();
+    assert!(
+        order.iter().all(Option::is_some) && order.is_sorted(),
+        "{rendered}"
+    );
+    // Two float formals and one known float type: `real` may be the other.
+    let (_, origins) = render_declared(
+        CallingConvention::SystemVAmd64,
+        &[(0, INT64), (1, DOUBLE), (2, DOUBLE)],
+        &[("real", "x"), ("int", "n"), ("double", "y")],
+    );
+    assert_eq!(
+        origins,
+        (0..3)
+            .map(|index| Some(NirBindingOrigin::ParamIndex(index)))
+            .collect::<Vec<_>>()
+    );
+}

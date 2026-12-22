@@ -1151,7 +1151,15 @@ impl<'a> PreviewBuilder<'a> {
                         .and_then(|slot| {
                             self.type_context
                                 .and_then(|context| context.function_hints.as_ref())
-                                .and_then(|hints| hints.param_type_names.get(&slot))
+                                .and_then(|hints| {
+                                    let declared =
+                                        super::type_hints::declared_param_in_integer_slot(
+                                            hints,
+                                            self.options.cspec_float_shares_int_slots,
+                                            slot,
+                                        );
+                                    hints.param_type_names.get(&declared)
+                                })
                         })
                         .and_then(|name| {
                             super::type_hints::struct_base_name_for_single_pointer(name)
