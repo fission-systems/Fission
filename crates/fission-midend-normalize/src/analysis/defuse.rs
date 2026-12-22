@@ -1323,6 +1323,10 @@ fn eval_binary(
     b_ty: &NirType,
     ty: &NirType,
 ) -> Option<i64> {
+    let wide = [ty, a_ty, b_ty].into_iter().any(is_wide);
+    if wide && !wide_fold_is_exact(op, a, b) {
+        return None;
+    }
     let bits = int_or_bool_bits(ty)?;
     let cmp_bits = || -> Option<u32> {
         match (int_or_bool_bits(a_ty), int_or_bool_bits(b_ty)) {
@@ -1459,7 +1463,26 @@ fn eval_binary(
             _ => return None,
         },
     };
-    Some(mask_to_bits(result, bits))
+    (!wide || result >= 0).then(|| mask_to_bits(result, bits))
+}
+
+/// Wider than the `i64` that holds a constant.
+fn is_wide(ty: &NirType) -> bool {
+    int_or_bool_bits(ty).is_some_and(|bits| bits > 64)
+}
+
+/// Whether 64-bit arithmetic on the constants of a wide type gives the value,
+/// or a negative number that shows it did not. A negative constant is not
+/// trusted: bit 63 is not the sign of a wide value.
+fn wide_fold_is_exact(op: PreHirBinaryOp, a: i64, b: i64) -> bool {
+    a >= 0
+        && b >= 0
+        && match op {
+            PreHirBinaryOp::Mul => a.checked_mul(b).is_some(),
+            PreHirBinaryOp::Shl => a == 0 || b < i64::from(a.leading_zeros()),
+            PreHirBinaryOp::Shr | PreHirBinaryOp::Sar => b < 64,
+            _ => true,
+        }
 }
 
 fn eval_unary(op: PreHirUnaryOp, a: i64, a_ty: &NirType, ty: &NirType) -> Option<i64> {
@@ -1472,7 +1495,9 @@ fn eval_unary(op: PreHirUnaryOp, a: i64, a_ty: &NirType, ty: &NirType) -> Option
         }
         PreHirUnaryOp::BitNot => !a,
     };
-    Some(mask_to_bits(result, bits))
+    // The bits above 63 of a wide complement are not in `result`.
+    let exact = !is_wide(ty) || result >= 0;
+    exact.then(|| mask_to_bits(result, bits))
 }
 
 /// Fold `(dst_ty)Const(a, src_ty)`.
@@ -1497,7 +1522,8 @@ fn eval_cast_const(a: i64, src_ty: &NirType, dst_ty: &NirType) -> Option<i64> {
                 && *bits < dst_bits
                 && matches!(dst_ty, NirType::Int { signed: false, .. }) =>
         {
-            Some(mask_to_bits(zero_extend_bits(a, *bits) as i64, dst_bits))
+            let value = zero_extend_bits(a, *bits) as i64;
+            (!is_wide(dst_ty) || value >= 0).then(|| mask_to_bits(value, dst_bits))
         }
         NirType::Int { bits, signed: true }
             if *bits > 0
@@ -2980,6 +3006,49 @@ mod tests {
             ty: i32_ty,
         };
         assert!(!fold_expr_hir(&mut sdiv_overflow));
+    }
+
+    /// A constant holds 64 bits, so an operation on a wider type folds only
+    /// when its value fits: a 128-bit mask shifted past bit 63 was folded to
+    /// another mask.
+    #[test]
+    fn a_wide_operation_folds_only_to_a_value_that_fits() {
+        let wide = NirType::Int {
+            bits: 128,
+            signed: false,
+        };
+        let constant = |value: i64| Box::new(PreHirExpr::Const(value, wide.clone()));
+        let fold = |op, a: i64, b: i64| {
+            let mut expr = PreHirExpr::Binary {
+                op,
+                lhs: constant(a),
+                rhs: constant(b),
+                ty: wide.clone(),
+            };
+            fold_expr(&mut expr);
+            match expr {
+                PreHirExpr::Const(value, _) => Some(value),
+                _ => None,
+            }
+        };
+        assert_eq!(fold(PreHirBinaryOp::Shl, 0xffff_ffff, 64), None);
+        assert_eq!(fold(PreHirBinaryOp::Shl, 0xffff_ffff, 32), None);
+        assert_eq!(
+            fold(PreHirBinaryOp::Shl, 0xffff, 32),
+            Some(0xffff_0000_0000)
+        );
+        assert_eq!(fold(PreHirBinaryOp::Shr, 0xffff, 64), None);
+        assert_eq!(fold(PreHirBinaryOp::Mul, 1 << 40, 1 << 40), None);
+        assert_eq!(fold(PreHirBinaryOp::Sub, 1, 2), None);
+        assert_eq!(fold(PreHirBinaryOp::Add, i64::MAX, 1), None);
+        assert_eq!(fold(PreHirBinaryOp::And, -1, 0xff), None);
+        assert_eq!(fold(PreHirBinaryOp::And, 0xff0, 0xff), Some(0xf0));
+        let mut complement = PreHirExpr::Unary {
+            op: PreHirUnaryOp::BitNot,
+            expr: constant(0xffff_ffff),
+            ty: wide.clone(),
+        };
+        assert!(!fold_expr(&mut complement));
     }
 
     /// A shift or division whose operand is wider than its result: C (and the

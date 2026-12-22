@@ -1712,3 +1712,22 @@ fn signed_compare_casts_nothing_when_the_comparison_width_is_unknown() {
         "{printed}"
     );
 }
+
+#[test]
+fn a_shifted_wide_constant_keeps_its_width() {
+    let u128 = NirType::Int {
+        bits: 128,
+        signed: false,
+    };
+    let count = NirType::Int {
+        bits: 8,
+        signed: false,
+    };
+    let shift = HirExpr::Binary {
+        op: HirBinaryOp::Shl,
+        lhs: Box::new(HirExpr::Const(0xffff_ffff, u128.clone())),
+        rhs: Box::new(HirExpr::Const(64, count)),
+        ty: u128,
+    };
+    assert_eq!(print_expr(&shift), "(unsigned __int128)4294967295 << 64");
+}

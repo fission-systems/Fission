@@ -204,8 +204,10 @@ impl Rule for RuleFoldConstants {
                     return false;
                 }
                 match (lhs.as_ref(), rhs.as_ref()) {
-                    // Fold double constants
-                    (PreHirExpr::Const(c1, lhs_ty), PreHirExpr::Const(c2, rhs_ty)) => {
+                    // Fold double constants, unless an i64 cannot hold the result:
+                    // `analysis::defuse` folds the wide ones that fit.
+                    (PreHirExpr::Const(c1, lhs_ty), PreHirExpr::Const(c2, rhs_ty)) if !matches!(ty, NirType::Int { bits, .. } if *bits > 64) =>
+                    {
                         let val = match op {
                             PreHirBinaryOp::Add => Some(c1.wrapping_add(*c2)),
                             PreHirBinaryOp::Sub => Some(c1.wrapping_sub(*c2)),

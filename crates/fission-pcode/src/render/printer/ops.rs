@@ -44,11 +44,22 @@ pub(super) fn compare_operand_type<'a>(
 /// whose C type is signed, with the value the p-code reads.
 ///
 /// `operands` are `(lhs, its type)` and `(rhs, its type)`, the types from
-/// [`compare_operand_type`].
-pub(super) fn signed_compare_operand_casts(
+/// [`compare_operand_type`]. The left operand of a 128-bit shift, if it is a
+/// constant, is cast as well: a literal has no 128-bit type.
+pub(super) fn operand_casts(
     op: HirBinaryOp,
     operands: [(&HirExpr, &NirType); 2],
 ) -> [Option<&'static str>; 2] {
+    // `4294967295 << 64` would be a shift of a 64-bit literal.
+    if matches!(
+        (op, operands[0].0),
+        (
+            HirBinaryOp::Shl,
+            HirExpr::Const(_, NirType::Int { bits: 128, .. })
+        )
+    ) {
+        return [Some("unsigned __int128"), None];
+    }
     if !matches!(
         op,
         HirBinaryOp::SLt | HirBinaryOp::SLe | HirBinaryOp::SGt | HirBinaryOp::SGe
