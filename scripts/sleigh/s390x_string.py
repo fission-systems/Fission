@@ -32,16 +32,18 @@ def variants(name, x):
     return ((f"{name}{z}{x}{s}", z, s) for z, s in product(("", "z"), ("", "s")))
 
 
+def compared(zero):
+    """The condition code of a search for an unequal element: everything left of it is equal, so it orders the whole."""
+    nul, first = ("end < hit", "(end >= hit) && ") if zero else ("0", "")
+    return condition(nul, f"{first}(a < b)", f"{first}(a > b)", f"{first}(hit == 16)")
+
+
 def find_element(spec):
     for (x, n), (name, inverted) in product(ELEMENTS, (("vfee", ""), ("vfene", "~"))):
         for mnemonic, zero, code in variants(name, x):
             body = f"local a:16 = A; local b:16 = B; local mask:16 = {inverted}{lane('eq', 'a', 'b', n=n)}; {index_of('hit', 'mask')} {zeros(n, zero)}"
-            if code and inverted:
-                # Everything left of the first unequal element is equal, so that element orders the whole
-                nul, first = ("end < hit", "(end >= hit) && ") if zero else ("0", "")
-                code = condition(nul, f"{first}(a < b)", f"{first}(a > b)", f"{first}(hit == 16)")
-            elif code:
-                code = found(zero)
+            if code:
+                code = compared(zero) if inverted else found(zero)
             spec.add(mnemonic, f"{body} {code} {least(zero)}")
 
 
