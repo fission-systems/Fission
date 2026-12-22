@@ -2,11 +2,14 @@
 
 @define ENDIAN "little"
 
+@define IS_ISA "1"
 @define REGISTER_SIZE "8"
 @define BIT_64 "64"
 @define EATRUNC "ea:4"
 
 @include "ppc_common.sinc"
+@include "ppc_isa.sinc"
+@include "FPRC.sinc"
 @include "altivec.sinc"
 @include "g2.sinc"
 :isel^CC_X_OPm D,RA_OR_ZERO,B,CC_X_OP  is OP=31 & D & RA_OR_ZERO & B & CC_X_OP & CC_X_OPm & XOP_1_5=15

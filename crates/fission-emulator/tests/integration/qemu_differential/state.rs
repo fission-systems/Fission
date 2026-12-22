@@ -29,6 +29,12 @@ pub struct Options {
     /// The integer inputs hold floats (an ISA without FP registers): with
     /// `single`, one in each word.
     pub float_in_integer: bool,
+    /// The operands are vectors, which `Isa::vectors` moves between the
+    /// record's memory and the registers: lanes of every width have boundary
+    /// values, or floats with `single` or `double`.
+    pub vector: bool,
+    /// The lanes of a `vector` case are doubles.
+    pub double: bool,
 }
 
 const INTEGERS: &[u64] = &[
@@ -167,6 +173,25 @@ fn float_words(rng: &mut Rng, options: Options) -> [u64; 4] {
     })
 }
 
+fn vector_memory(rng: &mut Rng, options: Options) -> [u64; 8] {
+    if options.single || options.double {
+        let (low, high) = (float_words(rng, options), float_words(rng, options));
+        return std::array::from_fn(|i| if i < 4 { low[i] } else { high[i - 4] });
+    }
+    const BYTES: &[u64] = &[0, 1, 7, 8, 0x0f, 0x1f, 0x7f, 0x80, 0xff, 0xfe];
+    let mut words = std::array::from_fn(|_| match rng.below(3) {
+        0 => integer(rng, options),
+        1 => (0..8).fold(0, |word, _| word << 8 | rng.pick(BYTES)),
+        _ => rng.next_u64(),
+    });
+    // Equal operands, whole and in part.
+    if rng.chance(12) {
+        words[2] = words[0];
+        words[3] = words[1] ^ rng.pick(BYTES);
+    }
+    words
+}
+
 /// The input half of a record; the result half starts as a pattern no
 /// instruction leaves by accident.
 pub fn record(isa: &Isa, options: Options, rng: &mut Rng) -> [u8; RECORD] {
@@ -187,7 +212,10 @@ pub fn record(isa: &Isa, options: Options, rng: &mut Rng) -> [u8; RECORD] {
     put(32, &float_inputs(isa, rng, options));
     // Memory holds the same kinds of values, not noise, so that a load of a
     // boundary value happens.
-    let memory: [u64; 8] = std::array::from_fn(|_| integer(rng, Options::default()));
+    let memory: [u64; 8] = match options.vector {
+        true => vector_memory(rng, options),
+        false => std::array::from_fn(|_| integer(rng, Options::default())),
+    };
     put(MEMORY.start, &memory);
     out
 }
@@ -269,6 +297,6 @@ pub fn describe(isa: &Isa, record: &[u8]) -> String {
         "r={} f={} mem={}",
         words(0..32),
         words(32..56),
-        words(64..80)
+        words(MEMORY)
     )
 }

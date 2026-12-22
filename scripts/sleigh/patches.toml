@@ -246,3 +246,13 @@ args = ["RISCV", "Loongarch", "PowerPC", "MIPS"]
 id = "hexagon_lane_operations"
 form = "in-place"
 args = ["Hexagon"]
+
+[[patch]]
+id = "powerpc_altivec_operations"
+form = "in-place"
+args = ["PowerPC"]
+
+[[patch]]
+id = "powerpc_vsx_operations"
+form = "in-place"
+args = ["PowerPC"]
