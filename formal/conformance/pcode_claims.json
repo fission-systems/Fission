@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "domain": "Widths 1 to 8 bytes, both byte orders, register, temporary and constant operands, constant RAM addresses, fixed page permissions. See README.md.",
+  "domain": "Widths 1 to 8 bytes, both byte orders, register, temporary and constant operands, constant RAM addresses, fixed page permissions. Blocks that end, with branches that stay in their instruction or leave the block. See README.md.",
   "claims": {
     "copy": {
       "statement": "COPY writes its operand's old value to the destination and no other byte.",
@@ -50,12 +50,13 @@
       ]
     },
     "sequence": {
-      "statement": "A stopped run keeps exactly the effects of the instructions it completed.",
+      "statement": "A stopped run without branches keeps exactly the effects of the operations it completed.",
       "theorems": [
         "Fission.PCode.Execution.observe_run",
         "Fission.PCode.Execution.observe_prefix",
         "Fission.PCode.Execution.observe_complete",
-        "Fission.PCode.Execution.run_append"
+        "Fission.PCode.Execution.run_append",
+        "Fission.PCode.Execution.straight_line"
       ]
     },
     "fault_read": {
@@ -65,7 +66,8 @@
         "Fission.PCode.Execution.execute_denied",
         "Fission.PCode.Execution.refused_spec",
         "Fission.PCode.Execution.observe_refused",
-        "Fission.PCode.Execution.run_fault"
+        "Fission.PCode.Execution.run_fault",
+        "Fission.PCode.Execution.go_refused"
       ]
     },
     "fault_write": {
@@ -76,26 +78,96 @@
         "Fission.PCode.Execution.refused_spec",
         "Fission.PCode.Execution.observe_refused",
         "Fission.PCode.Execution.run_fault",
-        "Fission.PCode.Execution.run_protected"
+        "Fission.PCode.Execution.run_protected",
+        "Fission.PCode.Execution.go_refused"
+      ]
+    },
+    "goto": {
+      "statement": "BRANCH by a distance goes that many operations from itself, within its instruction, and changes no byte.",
+      "theorems": [
+        "Fission.PCode.Execution.resolve_spec",
+        "Fission.PCode.Execution.act_goto",
+        "Fission.PCode.Execution.act_place",
+        "Fission.PCode.Execution.act_inside",
+        "Fission.PCode.Execution.act_control"
+      ]
+    },
+    "cond_branch": {
+      "statement": "CBRANCH goes on exactly when every byte of its operand is zero, and changes no byte.",
+      "theorems": [
+        "Fission.PCode.Execution.act_cond",
+        "Fission.PCode.Execution.read_zero",
+        "Fission.PCode.Execution.act_control"
+      ]
+    },
+    "exit_direct": {
+      "statement": "BRANCH or CBRANCH to an address leaves the block for that address, whatever its value.",
+      "theorems": [
+        "Fission.PCode.Execution.place_addr",
+        "Fission.PCode.Execution.act_goto",
+        "Fission.PCode.Execution.act_cond",
+        "Fission.PCode.Execution.go_leave"
+      ]
+    },
+    "exit_indirect": {
+      "statement": "BRANCHIND and RETURN leave the block for the zero-extended value of their operand.",
+      "theorems": [
+        "Fission.PCode.Execution.act_jump",
+        "Fission.PCode.Execution.act_control",
+        "Fission.PCode.Execution.go_leave"
+      ]
+    },
+    "loop": {
+      "statement": "A block with loops has one result, and a countdown ends after as many rounds as its counter says.",
+      "theorems": [
+        "Fission.PCode.Execution.go_fuel",
+        "Fission.PCode.Execution.countdown_run",
+        "Fission.PCode.Execution.go_protected"
+      ]
+    },
+    "block": {
+      "statement": "The flat list the interpreter runs means the same as running the instructions one after another.",
+      "theorems": [
+        "Fission.PCode.Execution.go_inside",
+        "Fission.PCode.Execution.flatten_run",
+        "Fission.PCode.Execution.flat_block"
       ]
     }
   },
   "statements": {
+    "Fission.PCode.Execution.act_cond": "1c0d283af39031ef452c8e702ca55ad56ddafb83a70f08bafcfc9c0d459e01f0",
+    "Fission.PCode.Execution.act_control": "5d5facaf28290ea36d8e109cc699cfdeded5d9361b28596e87a50d8d72ea9231",
+    "Fission.PCode.Execution.act_goto": "c06a8095bb91e5b54837eb0b9d1bffba1a77aa9dfcac98927bc419b5959cab92",
+    "Fission.PCode.Execution.act_inside": "3652ac4869a8d7b6fce9d03a077eae6f141d99f03520c6bf335188f148d9ba9f",
+    "Fission.PCode.Execution.act_jump": "56e53017b89cfd8800b6641a3bdb7ec48c1859f3900a435d0838c39bde537b36",
+    "Fission.PCode.Execution.act_place": "e400173fd6202a0479744d40a8472e9c9533a9a67cf79ecdd96c944350841312",
     "Fission.PCode.Execution.check_denied": "89ea48b54d6ba1e8b81d767aa93043a64cf875dfc4dda22361f60c3aaddf02aa",
+    "Fission.PCode.Execution.countdown_run": "fe5073f97b752cb36d856c55fd06d5c2ea65b479aa12de87c8e733af4104a1a9",
     "Fission.PCode.Execution.execute_denied": "13393a53d201a0233a84542bb8616219c42fd784a45ed90b1f909dba991c7ec3",
     "Fission.PCode.Execution.execute_frame": "a43f653644929e3e267f0b267278ba21282b1dd3b38cb838415bbcc43b1ad4ff",
     "Fission.PCode.Execution.execute_ok": "479607aac22e0c423d91b60db578616fa6eac896df2f86d85bcedeb3c139bd91",
     "Fission.PCode.Execution.execute_value": "5c04990b26be324f19664ccef2f520595065efd547d24d691219ce473b1c4776",
+    "Fission.PCode.Execution.flat_block": "c76e8a3f90444ba1157d4c1af0d54c8d62ef05ee3b867170b8900e4ae766b38e",
+    "Fission.PCode.Execution.flatten_run": "3a7bf687ae55bebea00d79fa1b0901b9379e9e8520ddef08ebae4d251f96b22c",
+    "Fission.PCode.Execution.go_fuel": "05aa07a14f58598a78263a2270cefb6c6a7bc1fa7a7e1ad375de176f4f145c1f",
+    "Fission.PCode.Execution.go_inside": "bb338a919fc4b33935efeb9b8a51f5be03548ed8eb5964868cbf24fc5868da3e",
+    "Fission.PCode.Execution.go_leave": "eb47a488ae6f4d4d9847e050edd1ed1f4ba7a9407b661e000ee47e1393765988",
+    "Fission.PCode.Execution.go_protected": "06bfea7ba5d0594b90ebf6dd29c943f04ed144f9a9a1016824e027e7f3746df6",
+    "Fission.PCode.Execution.go_refused": "f69b532617834ab9ffe4499e746d691bda05ec343e387808620e3b04417b16d0",
     "Fission.PCode.Execution.intAdd_value": "76e77485e8d9b7a34c8dc6e27eab8e19705920f3216b3595d032c649af76b99a",
     "Fission.PCode.Execution.observe_complete": "b67e253357e3bc06dad6286189070b2e756a463e0d52bc872c58947f8389226c",
     "Fission.PCode.Execution.observe_prefix": "18fab69386c9e2a114b74c8e3951dad6fdb3eb17edeebcca76679ee5a5d081a8",
     "Fission.PCode.Execution.observe_refused": "9cfaf6f55bfbb4a0dd02c47186819d8d9e8935e7f16c5819feef9ae6db363b5a",
     "Fission.PCode.Execution.observe_run": "a55953ce5920d0a7389db75bd6402475945becb5015b7c2d5ca53e4f6432a0f4",
+    "Fission.PCode.Execution.place_addr": "ca8db59d5ab106f46e516d57ba01824d5dd3ce92a637e59d64011fed0cc232a9",
+    "Fission.PCode.Execution.read_zero": "207fa798db89b5cb33b03f80c29176bda1c1bc7597d8c3b4dce35436bc6d9423",
     "Fission.PCode.Execution.refused_spec": "2d49335fd0fc59b72c82fa03209b6a7ea7c801346b71c08fef4b39911659657a",
+    "Fission.PCode.Execution.resolve_spec": "3fd724aef2f3e5f2365dc63ab0dd9dfe34f2205901028b6667985386485acedc",
     "Fission.PCode.Execution.round_trip": "5ab64d9fd41dbe798dff7184269d83efda8f77ccf83b8bca7be8059118bf193b",
     "Fission.PCode.Execution.run_append": "372033495250d375100befe10296c3cf61d3883f5fccc66f99e9996d1cb52a53",
     "Fission.PCode.Execution.run_fault": "6be44da69e4b7b46f36a2d603dd932b1c1b7d33884f0004f8600b6384e7c79cd",
     "Fission.PCode.Execution.run_protected": "00ca04fc3a79aa1cf40bfdfbfd94be14e9bd61dce90f19310709da85ee612cfc",
-    "Fission.PCode.Execution.store_load": "6132cdd90262e914efff6221d3562e3988107db46107a9f69c8eee98bdc1bfe7"
+    "Fission.PCode.Execution.store_load": "6132cdd90262e914efff6221d3562e3988107db46107a9f69c8eee98bdc1bfe7",
+    "Fission.PCode.Execution.straight_line": "e6ffb139c65bdfb5dded35e00a07190891b9d7e678c8ee0381dfb3acbe8fc808"
   }
 }

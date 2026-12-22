@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare scalar P-code execution in Rust and Lean with an integer oracle (FVI-16)."""
+"""Compare P-code execution in Rust and Lean with an integer oracle (FVI-16, FVI-17)."""
 
 from collections import Counter
 import json
@@ -16,7 +16,7 @@ from run import FORMAL, HERE, ROOT, canonical, command, digest, main
 CLAIMS = HERE / "pcode_claims.json"
 EXPORT = "formal_pcode::export_pcode_programs"
 NUMBER = "(0|[1-9][0-9]*)"
-ANSWER = re.compile(f"{NUMBER} {NUMBER} (ok|[rw]@{NUMBER}) ([0-9a-f,]+)\n")
+ANSWER = re.compile(f"{NUMBER} {NUMBER} {NUMBER} (ok|[rwj]@{NUMBER}) ([0-9a-f,]+)\n")
 
 
 def decode(line, i, program):
@@ -24,13 +24,13 @@ def decode(line, i, program):
     match = ANSWER.fullmatch(line)
     if match is None or match[1] != str(i):
         raise ValueError(f"missing, reordered or malformed row {i}: {line[:100]!r}")
-    finished = int(match[2]) == len(program.ops)
-    if finished != (match[3] == "ok"):
+    finished = int(match[3]) == len(program.insns)
+    if finished != (match[4] == "ok"):
         raise ValueError(f"inconsistent outcome in row {i}: {line[:100]!r}")
     sizes = [2 * len(data) for _, _, data in program.windows]
-    if list(map(len, match[5].split(","))) != sizes:
+    if list(map(len, match[6].split(","))) != sizes:
         raise ValueError(f"wrong windows in row {i}: {line[:100]!r}")
-    return f"{match[2]} {match[3]} {match[5]}"
+    return line.rstrip("\n").split(" ", 1)[1]
 
 
 def answers(path, programs):
@@ -42,8 +42,8 @@ def answers(path, programs):
 
 
 def expected(program):
-    completed, stop, windows = vectors.simulate(program)
-    return f"{completed} {stop} {','.join(w.hex() for w in windows)}"
+    steps, insns, stop, windows = vectors.simulate(program).seen()
+    return f"{steps} {insns} {stop} {','.join(w.hex() for w in windows)}"
 
 
 def observation(i, program, rust, lean):
@@ -55,7 +55,7 @@ def observation(i, program, rust, lean):
 
 def summary(programs, rows):
     passing = [(p, row) for p, row in zip(programs, rows) if row["status"] == "pass"]
-    cells = {(op.kind, op.size, p.endian) for p, _ in passing for op in vectors.completed(p)}
+    cells = {(op.kind, op.size, p.endian) for p, _ in passing for op in vectors.ran(p)}
     return dict(count=len(rows), families=dict(Counter(p.family for p in programs)),
                 claims=dict(Counter(name for _, row in passing for name in row["claims"])),
                 cells=len(cells), mismatches=len(rows) - len(passing))
@@ -77,16 +77,17 @@ def compare(programs, output):
 def require_population(stats):
     if set(stats["claims"]) != set(vectors.CLAIMS):
         raise ValueError("a claim has no passing observation")
-    wanted = len(vectors.OPS) * len(vectors.ENDIANS) * 8
+    # Each sized operation at each width, and BRANCH, in both byte orders.
+    wanted = (len(vectors.OPS + vectors.CONTROL) * 8 + 1) * len(vectors.ENDIANS)
     if stats["cells"] != wanted:
         raise ValueError(f"{stats['cells']} of {wanted} operation, width and byte order cells")
 
 
 def controls(programs):
     """The first program that tells each planted error apart from the oracle."""
-    found = {}
+    found, seen = {}, [vectors.simulate(p).seen() for p in programs]
     for mutant in vectors.MUTANTS:
-        differs = (vectors.simulate(p, mutant) != vectors.simulate(p) for p in programs)
+        differs = (vectors.simulate(p, mutant).seen() != good for p, good in zip(programs, seen))
         found[mutant] = next((i for i, differ in enumerate(differs) if differ), None)
         if found[mutant] is None:
             raise ValueError(f"no program detects the {mutant} error")
