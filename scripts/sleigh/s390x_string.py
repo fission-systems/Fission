@@ -42,9 +42,8 @@ def find_element(spec):
     for (x, n), (name, inverted) in product(ELEMENTS, (("vfee", ""), ("vfene", "~"))):
         for mnemonic, zero, code in variants(name, x):
             body = f"local a:16 = A; local b:16 = B; local mask:16 = {inverted}{lane('eq', 'a', 'b', n=n)}; {index_of('hit', 'mask')} {zeros(n, zero)}"
-            if code:
-                code = compared(zero) if inverted else found(zero)
-            spec.add(mnemonic, f"{body} {code} {least(zero)}")
+            condition_code = compared(zero) if inverted else found(zero)
+            spec.add(mnemonic, " ".join([body, condition_code if code else "", least(zero)]))
 
 
 def flags(zero, code):
