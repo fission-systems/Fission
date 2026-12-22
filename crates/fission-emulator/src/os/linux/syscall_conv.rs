@@ -192,13 +192,16 @@ const PPC64: SyscallAbi = SyscallAbi {
 };
 
 /// MIPS O32 Linux ABI (`syscall`): `v0` holds the number (base 4000),
-/// `a0..a3` hold register arguments, `v0` receives result, `a3=1` indicates error.
+/// `a0..a3` hold the first four arguments, `v0` receives the result, `a3=1`
+/// indicates error. Arguments five and six are on the user stack at `sp+16`
+/// and `sp+20` ([`SyscallAbi::stack_arg_offset`]); `args[4..]` only fill the
+/// array and are never read as registers.
 const MIPS_O32: SyscallAbi = SyscallAbi {
     abi_name: "linux_mips_o32",
     table: SyscallTable::MipsO32,
     error_convention: SyscallErrorConvention::MipsA3Flag,
     number: "v0",
-    args: ["a0", "a1", "a2", "a3", "t0", "t1"],
+    args: ["a0", "a1", "a2", "a3", "sp", "sp"],
     result: "v0",
     generic_numbers: false,
 };
@@ -240,6 +243,13 @@ const SPARC64: SyscallAbi = SyscallAbi {
     generic_numbers: false,
 };
 
+/// Generic errno -> MIPS errno for the values above 34 the emulator can raise
+/// (`ENAMETOOLONG`, `ENOSYS`, `EOPNOTSUPP`, `ETIMEDOUT`).
+const MIPS_ERRNO: [(u64, u64); 4] = [(36, 78), (38, 89), (95, 122), (110, 145)];
+
+/// Generic errno -> SPARC errno for the same four.
+const SPARC_ERRNO: [(u64, u64); 4] = [(36, 63), (38, 90), (95, 45), (110, 60)];
+
 impl SyscallAbi {
     /// Return the registered Linux syscall ABI for `arch`, or `None` when the
     /// architecture has no explicit table.
@@ -278,6 +288,101 @@ impl SyscallAbi {
         } else {
             None
         }
+    }
+
+    /// How many of the syscall's six arguments travel in registers. MIPS O32
+    /// passes only four there; the fifth and sixth are on the user stack.
+    pub fn register_arg_count(&self) -> usize {
+        match self.table {
+            SyscallTable::MipsO32 => 4,
+            _ => self.args.len(),
+        }
+    }
+
+    /// Offset from the user stack pointer of argument `n` when it is not in a
+    /// register: O32 keeps the fifth and sixth at `sp + 16` and `sp + 20`
+    /// (`arch/mips/kernel/scall32-o32.S` reads them from there), above the
+    /// four-word register-argument home area.
+    pub fn stack_arg_offset(&self, n: usize) -> Option<u64> {
+        match self.table {
+            SyscallTable::MipsO32 if (4..6).contains(&n) => Some(16 + 4 * (n as u64 - 4)),
+            _ => None,
+        }
+    }
+
+    /// Whether raw syscall number `raw` is `mmap2`, whose offset argument counts
+    /// 4 KiB pages rather than bytes.
+    pub fn is_mmap2(&self, raw: u64) -> bool {
+        match self.table {
+            SyscallTable::X86_32 | SyscallTable::Arm32 | SyscallTable::PowerPc32 => raw == 192,
+            SyscallTable::MipsO32 => raw == 4210,
+            SyscallTable::Sparc32 => raw == 56,
+            _ => false,
+        }
+    }
+
+    /// The guest's `mmap` `flags` in the generic Linux numbering the handler
+    /// speaks, or `None` for a flag this architecture has and the handler
+    /// cannot model. MIPS numbers `MAP_ANONYMOUS` 0x800 and `MAP_NORESERVE`
+    /// 0x400 (`arch/mips/include/uapi/asm/mman.h`); the other MIPS-specific
+    /// bits are refused rather than reinterpreted as generic ones. The type
+    /// bits and `MAP_FIXED` agree everywhere.
+    pub fn mmap_flags_to_generic(&self, flags: u64) -> Option<u64> {
+        const TYPE_AND_FIXED: u64 = 0x1f;
+        const MIPS_NORESERVE: u64 = 0x400;
+        const MIPS_ANONYMOUS: u64 = 0x800;
+        const GENERIC_ANONYMOUS: u64 = 0x20;
+        const GENERIC_NORESERVE: u64 = 0x4000;
+        match self.table {
+            SyscallTable::MipsO32 | SyscallTable::MipsN64 => {
+                if flags & !(TYPE_AND_FIXED | MIPS_NORESERVE | MIPS_ANONYMOUS) != 0 {
+                    return None;
+                }
+                let mut generic = flags & TYPE_AND_FIXED;
+                if flags & MIPS_ANONYMOUS != 0 {
+                    generic |= GENERIC_ANONYMOUS;
+                }
+                if flags & MIPS_NORESERVE != 0 {
+                    generic |= GENERIC_NORESERVE;
+                }
+                Some(generic)
+            }
+            _ => Some(flags),
+        }
+    }
+
+    /// The errno number this guest sees for the generic Linux errno `errno`.
+    ///
+    /// Errnos 1-34 agree on every architecture. Above that MIPS and SPARC have
+    /// their own numbers (`arch/{mips,sparc}/include/uapi/asm/errno.h`), so an
+    /// errno the table does not list is `None`: handing the guest the generic
+    /// number would be a different error, and the caller must say so.
+    pub fn errno_to_guest(&self, errno: i64) -> Option<u64> {
+        let errno = u64::try_from(errno).ok()?;
+        match self.table {
+            SyscallTable::MipsO32 | SyscallTable::MipsN64 if errno > 34 => MIPS_ERRNO
+                .iter()
+                .find(|(generic, _)| *generic == errno)
+                .map(|&(_, guest)| guest),
+            SyscallTable::Sparc32 | SyscallTable::Sparc64 if errno > 34 => SPARC_ERRNO
+                .iter()
+                .find(|(generic, _)| *generic == errno)
+                .map(|&(_, guest)| guest),
+            _ => Some(errno),
+        }
+    }
+
+    /// The generic Linux errno for the number a guest of this ABI holds.
+    pub fn errno_from_guest(&self, guest: u64) -> i64 {
+        let table: &[(u64, u64)] = match self.table {
+            SyscallTable::MipsO32 | SyscallTable::MipsN64 => &MIPS_ERRNO,
+            SyscallTable::Sparc32 | SyscallTable::Sparc64 => &SPARC_ERRNO,
+            _ => return guest as i64,
+        };
+        table
+            .iter()
+            .find(|(_, g)| *g == guest)
+            .map_or(guest as i64, |&(generic, _)| generic as i64)
     }
 
     /// Canonical ABI name matching the selected table (e.g. `"linux_loongarch"`).

@@ -942,7 +942,9 @@ fn check_syscall_taint(emu: &mut Emulator, number: u64) {
     let regs = abi.args;
     let args = emu.syscall_args();
 
-    for (index, reg) in regs.iter().enumerate() {
+    // Only the registers that carry arguments: a stack-passed argument has no
+    // register to ask about.
+    for (index, reg) in regs.iter().take(abi.register_arg_count()).enumerate() {
         if let Some(set) = emu.register_taint(reg) {
             let detail = format!("{name} arg{index}");
             emu.taint.hit(pc, "syscall arg", detail.clone(), set);
@@ -992,6 +994,11 @@ fn taint_syscall_output(emu: &mut Emulator, number: u64) {
         318 => (0, true),
         _ => return,
     };
+    // A call that failed read nothing in, whatever its result register holds:
+    // under a flag-and-positive-errno ABI an `EBADF` looks like a byte count.
+    if emu.read_syscall_errno().is_some() {
+        return;
+    }
     let Some(abi) = syscall_conv::SyscallAbi::try_for_arch(&emu.arch) else {
         return;
     };
