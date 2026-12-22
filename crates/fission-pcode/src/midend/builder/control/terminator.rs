@@ -1529,6 +1529,21 @@ impl<'a> PreviewBuilder<'a> {
         let pred_term_idx = self
             .block_terminator_index(&pred_block)
             .unwrap_or(pred_block.ops.len());
+        // `mov eax, edi; shr al, 2`: the last write is a part of what the join
+        // returns, and the bits around it are returned with it.
+        if let Some(whole) =
+            self.return_value_wider_than_last_write(return_idx, &pred_block, pred_term_idx)
+        {
+            return self
+                .with_lowering_site(
+                    LoweringSite {
+                        block_idx: pred_pcode_idx,
+                        op_idx: pred_term_idx,
+                    },
+                    |this| this.lower_wrapped_varnode(&whole, &mut HashSet::default()),
+                )
+                .map(Some);
+        }
         if let Some(expr) =
             self.lower_primary_return_expr_from_block(pred_pcode_idx, &pred_block, pred_term_idx)?
         {
@@ -1553,6 +1568,38 @@ impl<'a> PreviewBuilder<'a> {
             |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
         )
         .map(Some)
+    }
+
+    /// The return value as the other ways into `return_idx` write it, when
+    /// the last write in `pred` leaves some of the register as it was.
+    ///
+    /// `mov eax, 1` writes a part too, but its p-code extends it over the whole
+    /// register right after, so that extension is the last write.
+    fn return_value_wider_than_last_write(
+        &self,
+        return_idx: usize,
+        pred: &crate::pcode::PcodeBasicBlock,
+        pred_term_idx: usize,
+    ) -> Option<Varnode> {
+        let (_, own) = self.last_primary_return_def_after_barrier(pred, pred_term_idx)?;
+        self.predecessors
+            .get(return_idx)?
+            .iter()
+            .filter_map(|&idx| {
+                let block = self.pcode.blocks.get(self.pcode_block_idx(idx))?;
+                let end = self
+                    .block_terminator_index(block)
+                    .unwrap_or(block.ops.len());
+                let (at, vn) = self.last_primary_return_def_after_barrier(block, end)?;
+                (vn.size > own.size).then(|| {
+                    self.narrow_zero_extended_primary_return_source(block, at, &vn)
+                        .unwrap_or(vn)
+                })
+            })
+            .filter(|vn| {
+                vn.space_id == own.space_id && vn.offset == own.offset && vn.size > own.size
+            })
+            .max_by_key(|vn| vn.size)
     }
 
     fn last_def_of_varnode_before(
