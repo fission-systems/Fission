@@ -436,30 +436,50 @@ def place_programs(b):
             yield b.block(endian, [[mark(8)], ops, [mark(9)]])
 
 
+def lone_bytes(b, n):
+    """Words with one nonzero byte, at each place, and the zero word."""
+    for at in range(n + 1):
+        yield bytes(b.rng.randrange(1, 256) if i == at else 0 for i in range(n))
+
+
+def slot_conditions(b):
+    for endian, n, slot in product(ENDIANS, range(1, 9), (COUNTER, f"u{TEMP + 2}")):
+        for word, to in ((word, to) for word in lone_bytes(b, n) for to in ("+2", "@4096")):
+            yield b.block(endian, [[cond(n, slot, to), mark(0)], [mark(1)]], **{slot: word})
+
+
+def constant_conditions(b):
+    """Constants with and without a nonzero low byte."""
+    for endian, n, value, mask in product(ENDIANS, range(1, 9), (0, 1, TOP - 1), (TOP - 1, ~255)):
+        yield b.block(endian, [[cond(n, f"i{value & mask}", "+2"), mark(0)], [mark(1)]])
+
+
 def cond_programs(b):
     """One byte decides, wherever it is in the operand."""
-    for endian, n, slot in product(ENDIANS, range(1, 9), (COUNTER, f"u{TEMP + 2}")):
-        for at in range(n + 1):
-            word = bytes(b.rng.randrange(1, 256) if i == at else 0 for i in range(n))
-            for to in ("+2", "@4096"):
-                yield b.block(endian, [[cond(n, slot, to), mark(0)], [mark(1)]], **{slot: word})
-    for endian, n, value in product(ENDIANS, range(1, 9), (0, 1, -1)):
-        for payload in (value % TOP, (value % TOP) & ~255):
-            yield b.block(endian, [[cond(n, f"i{payload}", "+2"), mark(0)], [mark(1)]])
+    yield from slot_conditions(b)
+    yield from constant_conditions(b)
 
 
-def exit_programs(b):
-    """Direct and indirect exits. The rest of the block does not run."""
+def direct_exits(b):
     for endian, a, i, rest in product(ENDIANS, ADDRESSES, range(3), range(3)):
         for branch in (goto(f"@{a}"), cond(1, "i1", f"@{a}")):
             ops = [mark(k) for k in range(i + rest)]
             yield b.block(endian, [[mark(8)], [*ops[:i], branch, *ops[i:]], [mark(9)]])
+
+
+def indirect_exits(b):
     for endian, n, kind in product(ENDIANS, range(1, 9), ("jump", "ret")):
-        for value in (0, 1, -1, 1 << 8 * n - 1, b.rng.getrandbits(64)):
-            for a in (COUNTER, f"u{TEMP + 2}", f"i{value % TOP}"):
-                slots = {} if a[0] == "i" else {a: number(endian, n, value)}
-                yield b.block(endian, [[mark(0), Control(kind, n, a), mark(1)], [mark(2)]],
-                              **slots)
+        values = (0, 1, -1, 1 << 8 * n - 1, b.rng.getrandbits(64))
+        for value, slot in product(values, (COUNTER, f"u{TEMP + 2}", None)):
+            slots = {slot: number(endian, n, value)} if slot else {}
+            leave = Control(kind, n, slot or f"i{value % TOP}")
+            yield b.block(endian, [[mark(0), leave, mark(1)], [mark(2)]], **slots)
+
+
+def exit_programs(b):
+    """Direct and indirect exits. The rest of the block does not run."""
+    yield from direct_exits(b)
+    yield from indirect_exits(b)
 
 
 def loop_programs(b):
