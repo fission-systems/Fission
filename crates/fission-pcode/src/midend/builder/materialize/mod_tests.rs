@@ -7724,29 +7724,82 @@ fn ssa_admission_ignores_return_target_callother_bookkeeping() {
     );
 }
 
+/// The plan names the joined value, but a call replaced the register before the
+/// Return of `implicit_return_diamond` reads it: the plan must not answer that
+/// read with the value from before the call. The storage has to be in the
+/// lifted register space, the only one a Return's implicit read looks in.
+fn assert_the_return_reads_past_the_plan(builder: &mut PreviewBuilder, storage: SsaStorageKey) {
+    assert!(
+        builder.ssa_emission.storages.contains(&storage),
+        "no value crosses the call, so the storage is admitted: {:?}",
+        builder.ssa_emission.storages
+    );
+    assert_eq!(storage.space_id, RUST_SLEIGH_REGISTER_SPACE_ID);
+    let vn = register(storage.space_id, storage.offset, storage.size);
+    let mut read_before = |op_idx| {
+        builder.with_lowering_site(
+            LoweringSite {
+                block_idx: 3,
+                op_idx,
+            },
+            |builder| builder.ssa_emitted_read(&vn),
+        )
+    };
+    assert!(read_before(0).is_some(), "in front of the call");
+    assert_eq!(read_before(1), None, "at the Return");
+}
+
+/// One arm leaves a call's result in the return register, the other a value
+/// the plan has. The Return merges the two and the plan can name only one.
 #[test]
-fn ssa_admission_still_rejects_return_register_across_a_real_call() {
-    let pcode =
-        implicit_return_diamond(vec![op(4, PcodeOpcode::Call, None, vec![constant(0x9000)])]);
+fn ssa_admission_rejects_a_return_register_merging_a_call_result_with_a_value() {
+    let mut pcode = implicit_return_diamond_in(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 8, Vec::new());
+    pcode.blocks[2]
+        .ops
+        .push(op(4, PcodeOpcode::Call, None, vec![constant(0x9000)]));
     let options = crate::midend::builder::materialize::test_support::test_options();
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     builder.prepare_ssa_emission();
     assert!(
-        !builder
-            .ssa_emission
-            .storages
-            .contains(&return_register_storage()),
-        "a real call keeps the admission restriction"
+        !builder.ssa_emission.storages.contains(&SsaStorageKey {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            ..return_register_storage()
+        }),
+        "{:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+#[test]
+fn a_return_register_a_real_call_replaced_is_not_read_from_the_plan() {
+    let pcode = implicit_return_diamond_in(
+        RUST_SLEIGH_REGISTER_SPACE_ID,
+        0,
+        8,
+        vec![op(4, PcodeOpcode::Call, None, vec![constant(0x9000)])],
+    );
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert_the_return_reads_past_the_plan(
+        &mut builder,
+        SsaStorageKey {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            ..return_register_storage()
+        },
     );
 }
 
 /// A `CallOther` that is not return-target bookkeeping may clobber ABI
-/// slots, so it keeps the return-register restriction (hunk (b) must not
-/// widen into "every CallOther is ignored").
+/// slots, so the Return behind it does not read the value in front of it.
 #[test]
-fn ssa_admission_rejects_return_register_across_a_non_artifact_callother_in_the_join() {
-    let mut pcode =
-        implicit_return_diamond(vec![op(4, PcodeOpcode::CallOther, None, vec![constant(7)])]);
+fn a_return_register_a_non_artifact_callother_replaced_is_not_read_from_the_plan() {
+    let mut pcode = implicit_return_diamond_in(
+        RUST_SLEIGH_REGISTER_SPACE_ID,
+        0,
+        8,
+        vec![op(4, PcodeOpcode::CallOther, None, vec![constant(7)])],
+    );
     // A different instruction than the Return's.
     pcode.blocks[3].ops[0].address = 0x3ff8;
     let options = crate::midend::builder::materialize::test_support::test_options();
@@ -7756,13 +7809,12 @@ fn ssa_admission_rejects_return_register_across_a_non_artifact_callother_in_the_
         "a CallOther at another address is not return-target bookkeeping"
     );
     builder.prepare_ssa_emission();
-    assert!(
-        !builder
-            .ssa_emission
-            .storages
-            .contains(&return_register_storage()),
-        "a real CallOther keeps the admission restriction: {:?}",
-        builder.ssa_emission.storages
+    assert_the_return_reads_past_the_plan(
+        &mut builder,
+        SsaStorageKey {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            ..return_register_storage()
+        },
     );
 }
 
@@ -7797,10 +7849,11 @@ fn ah_storage() -> SsaStorageKey {
 
 /// `ah` is a return piece at a non-zero offset, so the offset-equality test
 /// `is_primary_return_register` does not cover it. A real call in the join,
-/// between the phi and the Return's implicit read, must still reject it.
+/// between the phi and the Return's implicit read, must still hide it.
 #[test]
-fn ssa_admission_rejects_implicitly_returned_piece_across_a_call_in_the_join() {
-    let mut pcode = implicit_return_diamond_at(
+fn implicitly_returned_piece_a_call_in_the_join_replaced_is_not_read_from_the_plan() {
+    let mut pcode = implicit_return_diamond_in(
+        RUST_SLEIGH_REGISTER_SPACE_ID,
         1,
         1,
         vec![op(4, PcodeOpcode::Call, None, vec![constant(0x9000)])],
@@ -7809,7 +7862,10 @@ fn ssa_admission_rejects_implicitly_returned_piece_across_a_call_in_the_join() {
     pcode.blocks[3].ops[0].address = 0x3ff8;
     let options = crate::midend::builder::materialize::test_support::test_options();
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
-    let ah = ah_storage();
+    let ah = SsaStorageKey {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        ..ah_storage()
+    };
     assert!(
         builder.ssa_storage_is_return_piece(ah)
             && !builder
@@ -7827,18 +7883,14 @@ fn ssa_admission_rejects_implicitly_returned_piece_across_a_call_in_the_join() {
         "the diamond must join the piece in a phi"
     );
     builder.prepare_ssa_emission();
-    assert!(
-        !builder.ssa_emission.storages.contains(&ah),
-        "a piece the Return reads after a call must not be admitted: {:?}",
-        builder.ssa_emission.storages
-    );
+    assert_the_return_reads_past_the_plan(&mut builder, ah);
 }
 
 /// #2072: the lifted-space twin of the call-in-the-join rejection. The Return
 /// of an x86 lift reads the call's result in `eax`, which the scalar SSA
-/// cannot see, so the joined piece must stay out of the plan.
+/// cannot see, so it must not be answered with the joined piece.
 #[test]
-fn lifted_space_return_piece_read_after_a_call_is_not_admitted() {
+fn lifted_space_return_piece_a_call_replaced_is_not_read_from_the_plan() {
     let mut pcode = implicit_return_diamond_in(
         RUST_SLEIGH_REGISTER_SPACE_ID,
         4,
@@ -7849,14 +7901,13 @@ fn lifted_space_return_piece_read_after_a_call_is_not_admitted() {
     let options = crate::midend::builder::materialize::test_support::test_options();
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     builder.prepare_ssa_emission();
-    assert!(
-        !builder.ssa_emission.storages.contains(&SsaStorageKey {
+    assert_the_return_reads_past_the_plan(
+        &mut builder,
+        SsaStorageKey {
             space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
             offset: 4,
             size: 4,
-        }),
-        "a piece the Return reads after a call must not be admitted: {:?}",
-        builder.ssa_emission.storages
+        },
     );
 }
 
@@ -9387,5 +9438,116 @@ fn big_endian_aarch64_wide_assignment_does_not_emit_parent_as_high_lane() {
     assert!(
         lane_assigns.is_empty(),
         "no exact high-half register exists, got {lane_assigns:?}"
+    );
+}
+
+#[test]
+fn non_dominating_phi_sibling_reuses_dominating_materialized_name() {
+    // Models two consecutive conditional skips (PPC64 BE `clamp_add` shape):
+    //   block_0: r4 = r4 + r3; r3 = r4 | r4; if (r4 <u 100) goto block_2
+    //   block_1: r3 = 100
+    //   block_2: r4 = 0; if (cond2) goto block_4
+    //   block_3: r4 = r3 | r3
+    //   block_4: return r4
+    // `block_3` reads `r3` at a merged read whose dominating write is
+    // `block_0`'s `r3 = r4 | r4`. `block_1`'s `r3 = 100` must reuse that same
+    // name so the clamped constant `100` is not deleted as dead.
+    let r3 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x18, 8);
+    let r4 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+    let c1 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x100, 1);
+    let c2 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x101, 1);
+
+    let mut b0 = block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntAdd,
+                Some(r4.clone()),
+                vec![r4.clone(), r3.clone()],
+            ),
+            op(
+                1,
+                PcodeOpcode::IntLess,
+                Some(c1.clone()),
+                vec![r4.clone(), constant(100)],
+            ),
+            op(
+                2,
+                PcodeOpcode::IntOr,
+                Some(r3.clone()),
+                vec![r4.clone(), r4.clone()],
+            ),
+            op(3, PcodeOpcode::CBranch, None, vec![constant(0x1020), c1]),
+        ],
+    );
+    b0.successors = vec![1, 2];
+
+    let mut b1 = block_at(
+        0x1010,
+        1,
+        vec![op(
+            4,
+            PcodeOpcode::Copy,
+            Some(r3.clone()),
+            vec![constant(100)],
+        )],
+    );
+    b1.successors = vec![2];
+
+    let mut b2 = block_at(
+        0x1020,
+        2,
+        vec![
+            op(
+                5,
+                PcodeOpcode::IntSLess,
+                Some(c2.clone()),
+                vec![r4.clone(), constant(0)],
+            ),
+            op(6, PcodeOpcode::Copy, Some(r4.clone()), vec![constant(0)]),
+            op(7, PcodeOpcode::CBranch, None, vec![constant(0x1040), c2]),
+        ],
+    );
+    b2.successors = vec![3, 4];
+
+    let mut b3 = block_at(
+        0x1030,
+        3,
+        vec![op(
+            8,
+            PcodeOpcode::IntOr,
+            Some(r4.clone()),
+            vec![r3.clone(), r3.clone()],
+        )],
+    );
+    b3.successors = vec![4];
+
+    let b4 = block_at(0x1040, 4, vec![op(9, PcodeOpcode::Return, None, vec![r4])]);
+
+    let pcode = pcode_function(vec![b0, b1, b2, b3, b4]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.is_64bit = true;
+    options.pointer_size = 8;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let _ = builder.lower_block_stmts(&pcode.blocks[0]).expect("b0");
+    let dom_name = builder
+        .materialized_vns
+        .get(&MaterializedVarnodeKey::new(&r3, &pcode.blocks[0].ops[2]))
+        .cloned();
+    assert_eq!(
+        builder.merge_binding_name_from_dominating_phi_operand(1, 0, &r3),
+        dom_name,
+        "non-dominating sibling write must reuse dominating phi operand's materialized name"
+    );
+    assert!(
+        dom_name.is_some(),
+        "dominating write `block_0:2` should be materialized"
+    );
+    let rendered = render_mlil_preview(&pcode, "clamp_like", 0x1000, &options).expect("render");
+    assert!(
+        rendered.contains("100"),
+        "non-dominating sibling write `r3 = 100` must survive in rendered output:\n{rendered}"
     );
 }

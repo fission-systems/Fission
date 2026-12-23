@@ -27,34 +27,34 @@ to the perfect count: a count alone has ranked a regression as a win.
 
 ## Corpus
 
-M1 has 285,875 rows:
-- C, 20 projects.
-- x86-64, i686, AArch64 and ARMv7 Thumb-2 (hard float).
-- GCC 16.2.0 and Clang 23.1.6.
-- O0, O1, O2, O3, Os and O2-noinline.
+**M2, one frozen corpus per language** (C, C++, Go, Rust, Zig and Swift;
+FreshBench's [`docs/rfc-m2-corpus.md`](https://github.com/fission-systems/freshbench/blob/main/docs/rfc-m2-corpus.md)).
+A corpus is frozen when FreshBench commits its `corpus/<id>/corpus.json`; its
+README there pins the Hugging Face revision, the manifest hash, the builds and
+the sample set, and says how to fetch it. No M2 corpus is frozen as of
+2026-12-21, so there is nothing to sweep yet (`AGENTS.md`, Decompiler Quality
+Loop).
 
-Fission sees stripped binaries only. Build names carry the architecture
-except on x86-64: `gcc-O0`, `i686-gcc-O0`, `aarch64-clang-Os`,
-`armv7-gcc-O2-noinline`. The revision and hashes are pinned in FreshBench's
-[`corpus/m1`](https://github.com/fission-systems/freshbench/tree/main/corpus/m1).
+**M1 is retired** (FreshBench, 2026-12-21). Its data stays at its pinned
+revision for provenance, but it is no longer a measurement target: do not
+sweep it or cite it.
+
+Fission sees stripped binaries only. Each corpus README names its builds.
 
 ```bash
 git clone https://github.com/fission-systems/freshbench ~/freshbench
 (cd ~/freshbench && cargo build --release --locked -p freshbench)
 FB=~/freshbench/target/release/freshbench
 
-# about 13 GB for all four architectures; see corpus/m1/README.md to fetch one
-hf download sjkim1127/freshbench-v2 --repo-type dataset \
-  --revision 15b6f2c52c379cf9361f22edaa75886602e5e1ff \
-  --include "m1/**" --local-dir ~/freshbench-data
-$FB manifest verify ~/freshbench-data/m1 ~/freshbench/corpus/m1/manifest.jsonl.gz
+# fetch one frozen M2 corpus as its corpus/<id>/README.md says, then verify it
+$FB manifest verify <corpus-root> ~/freshbench/corpus/<id>/manifest.jsonl.gz
 ```
 
 ## Before / after
 
 ```bash
 cargo build -p fission-cli --release
-$FB sweep run ~/freshbench-data/m1 --cli target/release/fission_cli --repo "$PWD" --label after
+$FB sweep run <corpus-root> --cli target/release/fission_cli --repo "$PWD" --label after
 $FB sweep diff runs/before runs/after
 $FB sweep report runs/after
 ```
@@ -75,7 +75,7 @@ $FB sweep report runs/after
 Runs go to `runs/<label>/` under the current directory (`--runs` to change it).
 
 For a quick pre-check before a full run, slice the corpus:
-- `--builds gcc-O2,armv7-clang-O0` for some builds;
+- `--builds <build>,<build>` for some builds;
 - `--only <project>` for binaries whose `<build>/<project>/<binary>` contains
   a substring.
 
@@ -92,7 +92,7 @@ from the unstripped binary under `binaries/`, and the target list from
 `truth/<build>/<project>/targets.json`. Decompile it from the stripped copy:
 
 ```bash
-fission_cli decomp ~/freshbench-data/m1/stripped/gcc-O2/<project>/<binary> --addr 0x...
+fission_cli decomp <corpus-root>/stripped/<build>/<project>/<binary> --addr 0x...
 ```
 
 Then generalise to an invariant, implement it at its owner, and remeasure the

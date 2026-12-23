@@ -46,7 +46,7 @@ Every workspace crate follows this layout ([ADR 0029](docs/adr/0029-standard-cra
 | Concolic path exploration (`sandbox --sym-explore`) | `crates/fission-sym/` (`SimulationManager`, `SimState`, `DFS`/`DirectedSearch`); symbolic execution semantics stay in `crates/fission-emulator/` |
 | Semantic verification | `fission_cli verify` (`crates/fission-dir/`); CI gate `scripts/ci/verify_gate.py` with `.github/verify-gate/{manifest,baseline}.txt` |
 | End-to-end semantic fuzzing (Csmith) | `cargo xtask semantic-fuzz` (`xtask/src/semantic_fuzz/`, `docs/SEMANTIC_FUZZ.md`); a bug finder, external to `verify` and not correctness evidence. Its sandboxed host execution is the narrow exception accepted in ADR 0026: Csmith-generated programs and their reconstructions only, never corpus or user binaries |
-| Benchmark | FreshBench ([fission-systems/freshbench](https://github.com/fission-systems/freshbench), `docs/BENCHMARK_FRESHBENCH.md`); the FreshBench sample set is go/stop evidence only |
+| Benchmark | FreshBench ([fission-systems/freshbench](https://github.com/fission-systems/freshbench), `docs/BENCHMARK_FRESHBENCH.md`); every change runs an M2 sample sweep once an M2 corpus is frozen (go/stop evidence only); M1 is retired |
 
 ## Commands
 
@@ -113,17 +113,20 @@ NIR is internal, must be semantically identical to source, owns the structuring 
 Order: observe on a real row (a FreshBench row `<build>/<project>/<binary>` at an address, a `verify` divergence, or a real-binary `decomp`) -> record baseline -> generalize to an invariant -> implement at the owner -> remeasure the same path -> report.
 
 ```bash
-freshbench sweep run <sample-m1> --cli target/release/fission_cli --repo "$PWD" --label after  # default check (sample set)
-freshbench sweep run <m1> --cli target/release/fission_cli --repo "$PWD" --label after         # what a claim cites (off the Mac)
+freshbench sweep run <m2-sample> --cli target/release/fission_cli --repo "$PWD" --label after  # every change: each frozen M2 corpus's sample set
+freshbench sweep run <m2-corpus> --cli target/release/fission_cli --repo "$PWD" --label after  # what a claim or a release cites (off the Mac)
 freshbench sweep diff runs/before runs/after
 ```
 
-- Two tiers (owner, 2026-12-08). The **sample set** (27 binaries, 3,252 rows, about 7 minutes locally at load < 30) is the default per-PR check: did output change, did failures appear. It is go/stop evidence only, never a tuning target and never cited as an improvement. The **whole M1 corpus** runs only for a quality claim or before a release, on the Azure VM or a GitHub runner, never on the shared Mac. Correctness is still `verify`'s call in both tiers.
-- A similarity claim cites the **whole M1 corpus** (285,875 rows), not a slice. Compare output hashes (`sweep diff`) before scores; report total or mean distance next to the perfect count, failures, and CPU next to wall time. A correctness fix may land with a worse score when the PR shows the correctness evidence and explains the drop.
+- **M2 sweep on every change** (owner, 2026-12-21; replaces the M1 tiers of 2026-12-08). FreshBench retired M1 on 2026-12-21 and is building one frozen corpus per language under M2 (C, C++, Go, Rust, Zig, Swift; FreshBench `docs/rfc-m2-corpus.md`). Two tiers:
+  - **Every change**, without exception, runs `sweep run` before and after on the sample set of **every frozen M2 corpus**, and the PR reports `sweep diff` for each: did output change, did failures appear. Go/stop evidence only, never a tuning target and never cited as an improvement.
+  - A **quality, similarity or readability claim, and every release,** cites the **whole M2 corpus** of each language it is about, run on the Azure VM or a GitHub runner, never on the shared Mac. Correctness is still `verify`'s call in both tiers.
+- **Until the first M2 corpus is frozen, there is no sweep.** No M2 corpus is frozen as of 2026-12-21 (`corpus/<id>/corpus.json` in FreshBench marks one). Until then a change lands on its other evidence (`verify`, tests), makes no quality, similarity or readability claim from FreshBench, and its PR says "FreshBench: not measured, no M2 corpus frozen yet". Do not fall back to M1, a pilot corpus or a partly qualified corpus.
+- A similarity claim cites the **whole M2 corpus** of each language it is about, not a slice. Compare output hashes (`sweep diff`) before scores; report total or mean distance next to the perfect count, failures, and CPU next to wall time. A correctness fix may land with a worse score when the PR shows the correctness evidence and explains the drop.
 - Local runs are never official rankings; FreshBench publishes them.
 - Before production code for builder/materialize/normalize/structuring/type/HIR-readability quality work, fill `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md` (ADR 0006): measured row anchor, owner proof, invariant proof, validation matrix.
 - **Fitting the metric**: GED prices node count/degree only, so merging blocks, ternary-izing `if/else`, or duplicating code to avoid joins scores well and can read worse. Test: state why the output is better without mentioning the metric; if you cannot, it is metric-fitting.
-- Act only on shapes repeating in >=3 functions across 2 programs and mixed opt levels. The FreshBench sample set is go/stop only, never a tuning target.
+- Act only on shapes repeating in >=3 functions across 2 programs and mixed opt levels. An M2 sample set is go/stop only, never a tuning target.
 - **AI overfit firewall** (ADR 0007): when asking another model for help, send only the structural failure pattern, owner evidence, invariant candidates, forbidden shortcuts and validation matrix. Redact function names, addresses, binary paths, row ids, compiler tuples; use `docs/templates/AI_DECOMPILER_REVIEW_PROMPT.md`.
 
 ## Stabilization workflow (#1293)
