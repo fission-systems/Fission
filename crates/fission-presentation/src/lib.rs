@@ -73,13 +73,16 @@ pub fn apply_hir_presentation(func: &mut HirFunction) {
 ///
 /// A stack variable whose address is taken is memory in the same way: a callee
 /// can write it, so its value does not move across a call. Such names join the
-/// set for every pass.
+/// set for every pass that moves a value.
 pub fn apply_hir_presentation_with_globals(func: &mut HirFunction, globals: &HashSet<String>) {
     let before = func.clone();
     let mut memory = exposed_locals(func, globals);
     memory.extend(globals.iter().cloned());
-    let globals = &memory;
-    apply_hir_presentation_passes(func, globals);
+    apply_hir_presentation_passes(func, &memory, globals);
+    // The firewall counts how often the tree names memory, not how often that
+    // runs: `return local_10` copied over a `goto` still reads once. With the
+    // exposed locals it would undo such polish for the whole function, so it
+    // gets the globals only.
     if let Err(_violations) = check_hir_presentation_invariants(&before, func, globals) {
         // Prefer mechanical NIR-shaped tree over observationally broken HIR polish.
         *func = before;
@@ -93,7 +96,13 @@ pub fn apply_hir_presentation_with_globals(func: &mut HirFunction, globals: &Has
     }
 }
 
-fn apply_hir_presentation_passes(func: &mut HirFunction, globals: &HashSet<String>) {
+/// `globals` is what a call or a store can change: `file_globals` and the
+/// exposed locals.
+fn apply_hir_presentation_passes(
+    func: &mut HirFunction,
+    globals: &HashSet<String>,
+    file_globals: &HashSet<String>,
+) {
     for _ in 0..16 {
         let mut changed = false;
         changed |= flatten_redundant_blocks(&mut func.body);
@@ -120,8 +129,11 @@ fn apply_hir_presentation_passes(func: &mut HirFunction, globals: &HashSet<Strin
         // pure-value/return-to-select folds below, which want the same
         // 2-arm `if`/`else` shape a 3+-arm chain also matches one level at
         // a time -- letting them go first would eat the chain into nested
-        // ternaries before this pass ever sees it as a chain.
-        changed |= switch_recovery::recover_switch_from_lowered_if_chain(&mut func.body, globals);
+        // ternaries before this pass ever sees it as a chain. It merges
+        // comparisons with nothing run between them, so an exposed local is
+        // still one value.
+        changed |=
+            switch_recovery::recover_switch_from_lowered_if_chain(&mut func.body, file_globals);
         // `if (c) { x = a; } else { x = b; }` → `x = c ? a : b` (pure values only).
         changed |= fold_if_else_pure_same_var_assign(&mut func.body);
         // `if (c) { return a; } else { return b; }` is deliberately NOT folded to
@@ -137,7 +149,7 @@ fn apply_hir_presentation_passes(func: &mut HirFunction, globals: &HashSet<Strin
         // earlier in this loop. Must run after that fold settles the tree
         // shape, not before.
         changed |=
-            switch_recovery::recover_switch_from_select_decision_tree(&mut func.body, globals);
+            switch_recovery::recover_switch_from_select_decision_tree(&mut func.body, file_globals);
         // `if (c) { return a; } return b;` → `return c ? a : b` (pure values).
         let mut fallthrough_goto_targets = HashSet::new();
         goto_recovery::collect_goto_targets(&func.body, &mut fallthrough_goto_targets);
