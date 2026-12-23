@@ -635,8 +635,16 @@ pub(super) fn var_is_assigned_in_stmt(stmt: &PreHirStmt, name: &str) -> bool {
         | PreHirStmt::Continue => false,
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }
-        | PreHirStmt::DoWhile { body, .. }
-        | PreHirStmt::For { body, .. } => var_is_assigned_in_stmts(body, name),
+        | PreHirStmt::DoWhile { body, .. } => var_is_assigned_in_stmts(body, name),
+        PreHirStmt::For {
+            init, update, body, ..
+        } => {
+            [init, update]
+                .into_iter()
+                .flatten()
+                .any(|clause| var_is_assigned_in_stmt(clause, name))
+                || var_is_assigned_in_stmts(body, name)
+        }
         PreHirStmt::If {
             then_body,
             else_body,

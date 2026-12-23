@@ -402,12 +402,33 @@ fn stmt_takes_address_of_var(stmt: &PreHirStmt, name: &str) -> bool {
         PreHirStmt::Expr(expr, _)
         | PreHirStmt::Return(Some(expr), _)
         | PreHirStmt::VaStart { va_list: expr, .. } => expr_takes_address_of_var(expr, name),
-        PreHirStmt::Block(body)
-        | PreHirStmt::While { body, .. }
-        | PreHirStmt::DoWhile { body, .. }
-        | PreHirStmt::For { body, .. } => body
+        PreHirStmt::Block(body) => body
             .iter()
             .any(|stmt| stmt_takes_address_of_var(stmt, name)),
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
+            expr_takes_address_of_var(cond, name)
+                || body
+                    .iter()
+                    .any(|stmt| stmt_takes_address_of_var(stmt, name))
+        }
+        PreHirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            [init, update]
+                .into_iter()
+                .flatten()
+                .any(|clause| stmt_takes_address_of_var(clause, name))
+                || cond
+                    .as_ref()
+                    .is_some_and(|cond| expr_takes_address_of_var(cond, name))
+                || body
+                    .iter()
+                    .any(|stmt| stmt_takes_address_of_var(stmt, name))
+        }
         PreHirStmt::If {
             cond,
             then_body,
@@ -2141,6 +2162,87 @@ mod pointer_alias_snapshot_tests {
                 PreHirStmt::Expr(PreHirExpr::Load { ptr, .. }, _)
                     if matches!(ptr.as_ref(), PreHirExpr::Var(name) if name == source)
             ));
+        }
+    }
+
+    #[test]
+    fn does_not_alias_a_pointer_whose_source_a_for_clause_reassigns() {
+        for clause in ["init", "update"] {
+            let reassign = PreHirStmt::Assign {
+                origin: Default::default(),
+                lhs: PreHirLValue::Var("p".to_string()),
+                rhs: PreHirExpr::Var("other".to_string()),
+            };
+            let mut func = PreHirFunction {
+                name: "reassigned_in_for".to_string(),
+                params: vec![binding("p", None), binding("other", None)],
+                locals: vec![binding("q", Some(PreHirExpr::Var("p".to_string())))],
+                body: vec![PreHirStmt::For {
+                    init: (clause == "init").then(|| Box::new(reassign.clone())),
+                    cond: None,
+                    update: (clause == "update").then(|| Box::new(reassign.clone())),
+                    body: std::rc::Rc::new(vec![load_use("q")]),
+                    origin: Default::default(),
+                }],
+                ..Default::default()
+            };
+            assert!(
+                !collapse_trivial_pointer_alias_bindings(&mut func),
+                "{clause}"
+            );
+            assert!(func.locals.iter().any(|b| b.name == "q"), "{clause}");
+        }
+    }
+
+    /// `while (f(&p))` exposes `p` as much as a statement in the body does.
+    #[test]
+    fn does_not_alias_a_pointer_whose_source_address_a_loop_clause_takes() {
+        let take = || PreHirExpr::Call {
+            origin: None,
+            target: "advance".to_string(),
+            args: vec![PreHirExpr::AddressOfLocal("p".to_string())],
+            ty: NirType::Bool,
+        };
+        let taking = || PreHirStmt::Expr(take(), Default::default());
+        let body = || std::rc::Rc::new(vec![load_use("q")]);
+        let loops = [
+            PreHirStmt::While {
+                cond: take(),
+                body: body(),
+                origin: Default::default(),
+            },
+            PreHirStmt::DoWhile {
+                body: body(),
+                cond: take(),
+                origin: Default::default(),
+            },
+            PreHirStmt::For {
+                init: None,
+                cond: Some(take()),
+                update: None,
+                body: body(),
+                origin: Default::default(),
+            },
+            PreHirStmt::For {
+                init: None,
+                cond: None,
+                update: Some(Box::new(taking())),
+                body: body(),
+                origin: Default::default(),
+            },
+        ];
+        for looped in loops {
+            let mut func = PreHirFunction {
+                name: "address_taken_by_loop".to_string(),
+                params: vec![binding("p", None)],
+                locals: vec![binding("q", Some(PreHirExpr::Var("p".to_string())))],
+                body: vec![looped.clone()],
+                ..Default::default()
+            };
+            assert!(
+                !collapse_trivial_pointer_alias_bindings(&mut func),
+                "{looped:?}"
+            );
         }
     }
 
