@@ -916,6 +916,12 @@ fn run_with_functions(
             scan_signature_matches,
             seed_project_call_arities,
         ));
+        if kept_rows
+            .as_ref()
+            .is_some_and(|rows| !rows.is_keyed_for(&facts))
+        {
+            kept_rows = None;
+        }
         let to_render: Cow<'_, [FunctionInfo]> = if pending.len() == functions.len() {
             Cow::Borrowed(functions)
         } else {

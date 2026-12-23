@@ -627,7 +627,7 @@ impl Store {
         let Some(dir) = path.parent() else {
             return false;
         };
-        if std::fs::create_dir_all(dir).is_err() {
+        if create_private_dirs(dir).is_err() {
             return false;
         }
         let mut bytes = Vec::with_capacity(HEADER_LEN + payload.len() + TRAILER_LEN);
@@ -645,7 +645,11 @@ impl Store {
             crate::core::resource_fs::process_tag(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
-        if std::fs::write(&tmp, &bytes).is_err() || std::fs::rename(&tmp, &path).is_err() {
+        let written = private_file()
+            .create_new(true)
+            .open(&tmp)
+            .and_then(|mut file| file.write_all(&bytes));
+        if written.is_err() || std::fs::rename(&tmp, &path).is_err() {
             let _ = std::fs::remove_file(&tmp);
             return false;
         }
@@ -673,7 +677,10 @@ impl Store {
         if recent {
             return;
         }
-        if std::fs::create_dir_all(&self.root).is_err() || std::fs::write(&stamp, b"").is_err() {
+        // Truncating moves the stamp's time on.
+        let stamped = create_private_dirs(&self.root)
+            .and_then(|()| private_file().create(true).truncate(true).open(&stamp));
+        if stamped.is_err() {
             return;
         }
         self.prune(max_bytes, now);
@@ -729,6 +736,28 @@ impl Store {
             }
         }
     }
+}
+
+/// Create `dir` and what is missing above it for the owner only. What is
+/// stored is computed from programs that may be private. A directory that is
+/// already there keeps its mode; on Windows a new one takes the access list
+/// of its parent.
+fn create_private_dirs(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+/// How the store opens a file for writing: one it creates is the owner's
+/// only ([`create_private_dirs`]).
+fn private_file() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
 }
 
 /// The entries of one group of a namespace, kept together.
@@ -938,7 +967,7 @@ impl Pack {
     /// A new file of the group that no other handle writes.
     fn create(&self) -> Option<std::fs::File> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        std::fs::create_dir_all(&self.dir).ok()?;
+        create_private_dirs(&self.dir).ok()?;
         let started = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos());
@@ -950,11 +979,7 @@ impl Pack {
                 crate::core::resource_fs::process_tag(),
                 SEQUENCE.fetch_add(1, Ordering::Relaxed)
             ));
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-            {
+            match private_file().create_new(true).open(path) {
                 Ok(file) => return Some(file),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(_) => return None,
@@ -1400,19 +1425,87 @@ fn classify_roots(candidates: impl Iterator<Item = PathBuf>) -> Vec<(PathBuf, bo
 }
 
 /// Digest of every file below `dir`: relative path, length and modification
-/// time. `None` when the tree cannot be listed or is too large to list on
-/// every start.
+/// time. A symbolic link counts as what it leads to, because the resource
+/// walks follow it: the path it resolves to and, for a file, that file's size
+/// and time, for a directory, the tree behind it. A link that leads back to a
+/// directory it is under is not followed again. `None` when the tree cannot
+/// be listed or is too large to list on every start.
 fn stat_listing(dir: &Path) -> Option<Digest> {
-    const MAX_FILES: usize = 20_000;
-    let mut files: Vec<(PathBuf, u64, u64, u32)> = Vec::new();
-    let mut pending = vec![dir.to_path_buf()];
-    while let Some(current) = pending.pop() {
-        for entry in std::fs::read_dir(&current).ok()? {
+    const MAX_ENTRIES: usize = 20_000;
+
+    /// What is listed of one entry that is not walked into.
+    struct Listed {
+        path: PathBuf,
+        /// Where a link leads; `None` for what is not a link.
+        target: Option<PathBuf>,
+        len: u64,
+        secs: u64,
+        nanos: u32,
+    }
+
+    /// A directory still to be listed, with the real paths of it and of
+    /// every directory the walk came through to reach it.
+    struct Pending {
+        path: PathBuf,
+        above: Vec<PathBuf>,
+    }
+
+    let mut listed: Vec<Listed> = Vec::new();
+    let mut entries = 0usize;
+    let mut pending = vec![Pending {
+        path: dir.to_path_buf(),
+        above: vec![std::fs::canonicalize(dir).ok()?],
+    }];
+    while let Some(Pending { path, above }) = pending.pop() {
+        for entry in std::fs::read_dir(&path).ok()? {
             let entry = entry.ok()?;
-            let meta = entry.metadata().ok()?;
+            entries += 1;
+            if entries > MAX_ENTRIES {
+                return None;
+            }
             let path = entry.path();
+            let relative = path.strip_prefix(dir).ok()?.to_path_buf();
+            let mut meta = entry.metadata().ok()?;
+            let mut target = None;
+            if meta.file_type().is_symlink() {
+                match std::fs::metadata(&path) {
+                    Ok(behind) => {
+                        meta = behind;
+                        target = Some(std::fs::canonicalize(&path).ok()?);
+                    }
+                    // It leads nowhere: what it names is all there is to say.
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        listed.push(Listed {
+                            path: relative,
+                            target: Some(std::fs::read_link(&path).ok()?),
+                            len: 0,
+                            secs: 0,
+                            nanos: 0,
+                        });
+                        continue;
+                    }
+                    Err(_) => return None,
+                }
+            }
             if meta.is_dir() {
-                pending.push(path);
+                let real = match &target {
+                    Some(real) => real.clone(),
+                    None => above.last()?.join(path.file_name()?),
+                };
+                if target.is_some() {
+                    listed.push(Listed {
+                        path: relative,
+                        target,
+                        len: 0,
+                        secs: 0,
+                        nanos: 0,
+                    });
+                }
+                if !above.contains(&real) {
+                    let mut above = above.clone();
+                    above.push(real);
+                    pending.push(Pending { path, above });
+                }
                 continue;
             }
             let modified = meta
@@ -1420,27 +1513,32 @@ fn stat_listing(dir: &Path) -> Option<Digest> {
                 .ok()
                 .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
                 .unwrap_or_default();
-            let relative = path.strip_prefix(dir).ok()?.to_path_buf();
-            files.push((
-                relative,
-                meta.len(),
-                modified.as_secs(),
-                modified.subsec_nanos(),
-            ));
-            if files.len() > MAX_FILES {
-                return None;
-            }
+            listed.push(Listed {
+                path: relative,
+                target,
+                len: meta.len(),
+                secs: modified.as_secs(),
+                nanos: modified.subsec_nanos(),
+            });
         }
     }
-    files.sort();
+    // The order a directory lists its entries in is not fixed.
+    listed.sort_by(|a, b| a.path.cmp(&b.path));
     let mut listing = Fingerprinter::new("fission.analysis-cache.listing");
-    listing.usize(files.len());
-    for (path, len, secs, nanos) in &files {
+    listing.usize(listed.len());
+    for entry in &listed {
         listing
-            .str(&path.to_string_lossy())
-            .u64(*len)
-            .u64(*secs)
-            .u32(*nanos);
+            .str(&entry.path.to_string_lossy())
+            .opt_str(
+                entry
+                    .target
+                    .as_ref()
+                    .map(|target| target.to_string_lossy())
+                    .as_deref(),
+            )
+            .u64(entry.len)
+            .u64(entry.secs)
+            .u32(entry.nanos);
     }
     Some(listing.finish())
 }
@@ -2237,6 +2335,111 @@ mod tests {
         let before = stat_listing(root).unwrap();
         std::fs::rename(&file, root.join("renamed.fpk")).unwrap();
         assert_ne!(stat_listing(root).unwrap(), before, "name");
+    }
+
+    /// Resource walks follow symbolic links, so the listing does too: what
+    /// changes behind a link changes the listing.
+    #[cfg(unix)]
+    #[test]
+    fn a_listing_follows_symbolic_links_to_what_they_lead_to() {
+        use std::os::unix::fs::symlink;
+        let dir = fission_util::tempdir::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(outside.join("tree")).unwrap();
+        let file = outside.join("linked.sla");
+        let deep = outside.join("tree").join("deep.sla");
+        std::fs::write(&file, b"one").unwrap();
+        std::fs::write(&deep, b"one").unwrap();
+        symlink(&file, root.join("file.sla")).unwrap();
+        symlink(outside.join("tree"), root.join("tree")).unwrap();
+        let first = stat_listing(&root).unwrap();
+        assert_eq!(stat_listing(&root).unwrap(), first);
+
+        std::fs::write(&file, b"changed").unwrap();
+        let changed_file = stat_listing(&root).unwrap();
+        assert_ne!(changed_file, first, "a file behind a link");
+        std::fs::write(&deep, b"changed").unwrap();
+        let changed_tree = stat_listing(&root).unwrap();
+        assert_ne!(
+            changed_tree, changed_file,
+            "a file behind a linked directory"
+        );
+
+        // The link leads somewhere else: the same bytes, written at the
+        // same time, under another name.
+        let twin = outside.join("twin.sla");
+        std::fs::write(&twin, b"changed").unwrap();
+        let stamp = std::fs::metadata(&file).unwrap().modified().unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&twin)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        std::fs::remove_file(root.join("file.sla")).unwrap();
+        symlink(&twin, root.join("file.sla")).unwrap();
+        assert_ne!(stat_listing(&root).unwrap(), changed_tree, "another target");
+
+        // A link that leads nowhere yet, then somewhere.
+        symlink(outside.join("later.sla"), root.join("later.sla")).unwrap();
+        let dangling = stat_listing(&root).unwrap();
+        std::fs::write(outside.join("later.sla"), b"x").unwrap();
+        assert_ne!(
+            stat_listing(&root).unwrap(),
+            dangling,
+            "a target that appeared"
+        );
+    }
+
+    /// Links that lead back into the tree end there instead of going round.
+    #[cfg(unix)]
+    #[test]
+    fn a_listing_of_links_that_lead_round_ends() {
+        use std::os::unix::fs::symlink;
+        let dir = fission_util::tempdir::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        std::fs::write(root.join("a").join("one.sla"), b"one").unwrap();
+        symlink(&root, root.join("a").join("up")).unwrap();
+        symlink(root.join("b"), root.join("a").join("to_b")).unwrap();
+        symlink(root.join("a"), root.join("b").join("to_a")).unwrap();
+        let first = stat_listing(&root).expect("a finite listing");
+        std::fs::write(root.join("a").join("one.sla"), b"longer").unwrap();
+        assert_ne!(stat_listing(&root).unwrap(), first);
+    }
+
+    /// Entries hold what was computed from a program that may be private.
+    #[cfg(unix)]
+    #[test]
+    fn what_the_store_writes_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, store) = shared_store();
+        let key = key_of("a");
+        assert!(store.store("facts", &key, b"payload"));
+        let mut pack = Pack::open(&store, "rows", &key_of("group"));
+        assert!(pack.append(&key, b"payload"));
+        pack.finish();
+        store.maintain(u64::MAX);
+
+        let mut pending = vec![store.root().to_path_buf()];
+        let mut files = 0;
+        while let Some(path) = pending.pop() {
+            let meta = std::fs::metadata(&path).unwrap();
+            let mode = meta.permissions().mode() & 0o777;
+            assert_eq!(mode & 0o077, 0, "{}: {mode:o}", path.display());
+            if meta.is_dir() {
+                for entry in std::fs::read_dir(&path).unwrap() {
+                    pending.push(entry.unwrap().path());
+                }
+            } else {
+                files += 1;
+            }
+        }
+        // An entry, a pack file and the maintenance stamp.
+        assert_eq!(files, 3);
     }
 
     #[test]

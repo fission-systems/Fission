@@ -621,6 +621,60 @@ fn a_changed_program_is_analysed_again() {
     assert_eq!(text(&restored.stdout), text(&cold.stdout));
 }
 
+/// The user's renames beside a binary are part of what its rows say: rows
+/// kept before they changed are not the answer afterwards.
+#[test]
+fn an_edited_sidecar_is_not_answered_with_rows_kept_before_it() {
+    let sandbox = Sandbox::new();
+    let program = sandbox.path("program.elf");
+    // `_start_c` calls `bench`, which nothing outside the file can name, so a
+    // name of the user's takes its place at the call.
+    let original = fixture("fission-emulator/fixtures/bench/collatz.x64.elf");
+    std::fs::copy(original, &program).expect("copy fixture");
+    let path = program.to_string_lossy().into_owned();
+    let args = [
+        "--no-db",
+        "decomp",
+        &path,
+        "--all",
+        "--json",
+        "--no-stats",
+        "--verbose",
+    ];
+    let cold = sandbox.cached(&args).ok();
+    let (_, asked) = cold.rows_kept();
+    assert_eq!(sandbox.cached(&args).ok().rows_kept(), (asked, asked));
+
+    let rows = cold.rows();
+    let address = rows
+        .iter()
+        .find(|row| row["name"] == "bench")
+        .and_then(|row| row["address"].as_str())
+        .expect("a row for `bench`");
+    let sidecar = sandbox.path("program.fission.json");
+    std::fs::write(
+        &sidecar,
+        format!(r#"{{"user_function_names":{{"{address}":"renamed_by_user"}}}}"#),
+    )
+    .expect("write the sidecar");
+
+    let after = sandbox.cached(&args).ok();
+    let reference = sandbox.uncached(&args).ok();
+    assert_ne!(
+        text(&reference.stdout),
+        text(&cold.stdout),
+        "the rename shows in the output"
+    );
+    assert_eq!(text(&after.stdout), text(&reference.stdout));
+    assert_eq!(after.rows_kept().0, 0, "{}", after.stderr);
+
+    // Without the sidecar the rows kept first answer again.
+    std::fs::remove_file(&sidecar).expect("remove the sidecar");
+    let restored = sandbox.cached(&args).ok();
+    assert_eq!(restored.rows_kept(), (asked, asked));
+    assert_eq!(text(&restored.stdout), text(&cold.stdout));
+}
+
 /// The file offset of virtual address `address` in a little-endian ELF64
 /// image, through its program headers.
 fn elf64_file_offset(image: &[u8], address: u64) -> Option<usize> {

@@ -1,10 +1,10 @@
 //! Rows `decomp` rendered in an earlier run.
 //!
-//! A row of `decomp` output is a function of the loaded program, the flags
-//! that shape a render, and the function it is for. A row that is an answer
-//! about the function is kept under a key built from exactly those, in the
-//! text it was printed in, and the next run that asks the same question
-//! prints that text without rendering anything
+//! A row of `decomp` output is a function of the loaded program, the user's
+//! sidecar beside it, the flags that shape a render, and the function it is
+//! for. A row that is an answer about the function is kept under a key built
+//! from exactly those, in the text it was printed in, and the next run that
+//! asks the same question prints that text without rendering anything
 //! (`docs/ANALYSIS_CACHE.md`).
 //!
 //! # Where a row is kept
@@ -29,6 +29,7 @@ use std::sync::{Arc, Once};
 
 use fission_core::analysis_cache::{Decoder, Digest, Encoder, Fingerprinter, Pack, Payload, Store};
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
+use fission_static::analysis::decomp::facts::{FactStore, UserSidecar};
 
 use super::record::{AbortedRenderKind, CliRustOutcome, RenderConfig};
 use super::serialize::{
@@ -74,6 +75,8 @@ pub(super) struct RowCache {
     store: Arc<Store>,
     /// Digest of the request: everything in a row's key but the function.
     request: Digest,
+    /// The sidecar that digest holds.
+    sidecar: UserSidecar,
     form: RowForm,
     language: fission_decompiler::OutputLanguage,
     /// How many panics there have been; rows are kept while it reads what
@@ -124,8 +127,12 @@ impl RowCache {
         if benchmark || debug_decomp || debug_decomp_bundle {
             return None;
         }
+        // The shared facts read it again when they are built, after this
+        // (`is_keyed_for`).
+        let sidecar = UserSidecar::read(&request.program.path);
         let mut key = store.key(NAMESPACE, VERSION);
         key.digest(&request.program.state_fingerprint())
+            .opt_str(sidecar.contents())
             .bool(request.scan_signature_matches)
             .bool(request.seed_project_call_arities)
             .bool(ghidra_compat)
@@ -144,6 +151,7 @@ impl RowCache {
             apart: Vec::new(),
             store,
             request: request_digest,
+            sidecar,
             form: request.form,
             language: output_language,
             panics,
@@ -159,6 +167,13 @@ impl RowCache {
         let mut key = Fingerprinter::new("fission.decomp-row");
         key.digest(&self.request).debug(func).opt_u64(elsewhere);
         key.finish()
+    }
+
+    /// Whether rows rendered from `facts` are answers under this request's
+    /// keys. The facts read the sidecar after the key did, and the file may
+    /// have changed in between: then nothing this run renders is kept.
+    pub(super) fn is_keyed_for(&self, facts: &FactStore) -> bool {
+        *facts.user_sidecar() == self.sidecar
     }
 
     /// The row an earlier run kept for `func`, if a whole one is there.
@@ -381,34 +396,35 @@ mod tests {
     }
 
     fn program(code_byte: u8) -> LoadedBinary {
-        LoadedBinaryBuilder::new(
-            "row-cache.elf".to_string(),
-            DataBuffer::Heap(vec![code_byte; 0x20]),
-        )
-        .format("ELF")
-        .load_spec(BinaryLoadSpec::new(
-            "ELF",
-            0x1000,
-            "x86:LE:64:default",
-            "gcc",
-            "synthetic-test",
-        ))
-        .entry_point(0x1000)
-        .image_base(0x1000)
-        .is_64bit(true)
-        .add_section(SectionInfo {
-            name: ".text".to_string(),
-            virtual_address: 0x1000,
-            virtual_size: 0x20,
-            file_offset: 0,
-            file_size: 0x20,
-            is_executable: true,
-            is_readable: true,
-            is_writable: false,
-        })
-        .add_functions([function("first", 0x1000), function("second", 0x1010)])
-        .build()
-        .expect("synthetic program builds")
+        program_at("row-cache.elf".to_string(), code_byte)
+    }
+
+    fn program_at(path: String, code_byte: u8) -> LoadedBinary {
+        LoadedBinaryBuilder::new(path, DataBuffer::Heap(vec![code_byte; 0x20]))
+            .format("ELF")
+            .load_spec(BinaryLoadSpec::new(
+                "ELF",
+                0x1000,
+                "x86:LE:64:default",
+                "gcc",
+                "synthetic-test",
+            ))
+            .entry_point(0x1000)
+            .image_base(0x1000)
+            .is_64bit(true)
+            .add_section(SectionInfo {
+                name: ".text".to_string(),
+                virtual_address: 0x1000,
+                virtual_size: 0x20,
+                file_offset: 0,
+                file_size: 0x20,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .add_functions([function("first", 0x1000), function("second", 0x1010)])
+            .build()
+            .expect("synthetic program builds")
     }
 
     fn function(name: &str, address: u64) -> FunctionInfo {
@@ -698,6 +714,24 @@ mod tests {
             String::from_utf8(mixed).unwrap(),
             String::from_utf8(whole).unwrap()
         );
+    }
+
+    #[test]
+    fn rows_rendered_with_another_sidecar_are_not_those_of_the_request() {
+        let dir = fission_util::tempdir::tempdir().expect("temp dir");
+        let path = dir.path().join("program.elf");
+        let program = program_at(path.to_string_lossy().into_owned(), 0x90);
+        let (_dir, store) = store();
+        let form = RowForm::Plain;
+        let before = open(&store, &request(&program, form)).expect("cache");
+        assert!(before.is_keyed_for(&FactStore::from_binary_without_signature_matches(&program)));
+
+        // Written between the key and the facts.
+        std::fs::write(dir.path().join("program.fission.json"), "{}").expect("sidecar");
+        assert!(!before.is_keyed_for(&FactStore::from_binary_without_signature_matches(&program)));
+        let after = open(&store, &request(&program, form)).expect("cache");
+        assert!(after.is_keyed_for(&FactStore::from_binary_without_signature_matches(&program)));
+        assert_ne!(after.request, before.request);
     }
 
     /// A row is found again only by the request it was kept for: another

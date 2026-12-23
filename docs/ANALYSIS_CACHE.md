@@ -45,13 +45,16 @@ Every key is a BLAKE3 digest over three things.
    the running executable, the package version, the loaded configuration
    (`fission.toml`), the resolved resource paths, the working directory, and
    a listing (path, size, modification time) of every resource directory on
-   disk. A rebuilt binary, an edited configuration or a changed signature
-   directory starts from an empty cache.
+   disk. A symbolic link counts as what it leads to, as the resource walks
+   follow it. A rebuilt binary, an edited configuration or a changed
+   signature directory starts from an empty cache.
 2. **The loaded program**: a digest of the loader's whole result
    (`LoadedBinary::state_fingerprint`), which covers the file's bytes and
    everything the loader read from the files beside it (debug information,
    sidecar symbols, the analysis database).
-3. **The question**: for a `decomp` row, the flags that shape a render
+3. **The question**: for a `decomp` row, the text of the user's
+   `<binary>.fission.json` (renames and structures, read outside the loader),
+   the flags that shape a render
    (`--ghidra-compat`, `--no-warnings`, `--prehir`, `--lang`, `--no-stats`,
    the work limits, JSON or text), what the facts shared by the batch cover
    (a request for several functions matches signatures across the program,
@@ -135,6 +138,11 @@ directory, run once (cold), and run again (warm). Compare the outputs with
 directory (`~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on
 Linux, `%LOCALAPPDATA%` on Windows). `FISSION_ANALYSIS_CACHE_DIR` names
 another directory.
+
+On Unix the files and directories the cache creates are for their owner only
+(`0600`, `0700`), whatever the umask would allow; a directory that already
+exists keeps its mode. On Windows they take the access list of the directory
+above them.
 
 ```text
 analysis/
