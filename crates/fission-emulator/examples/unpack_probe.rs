@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use fission_emulator::arch::ArchInfo;
 use fission_emulator::core::Emulator;
-use fission_emulator::os::WindowsEnv;
+use fission_emulator::os::{LinuxEnv, OsEnvironment, WindowsEnv};
 use fission_emulator::pcode::state::MachineState;
 use fission_emulator::{UnpackLimits, emulate_unpack};
 use fission_loader::loader::LoadedBinary;
@@ -35,7 +35,13 @@ impl tracing::Subscriber for PrintSubscriber {
         let mut msg = Msg(String::new());
         event.record(&mut msg);
         if !msg.0.is_empty() {
-            println!("  [trace] {}", msg.0);
+            // Messages quote guest strings: keep terminal escapes out.
+            let text: String = msg
+                .0
+                .chars()
+                .map(|c| if c.is_control() { '.' } else { c })
+                .collect();
+            println!("  [trace] {text}");
         }
     }
     fn enter(&self, _span: &tracing::span::Id) {}
@@ -82,9 +88,18 @@ fn main() {
         binary.image_base
     );
 
+    // The stub needs the loader and the system calls of its own format.
     let mut state = MachineState::new();
-    let pe_info =
-        fission_emulator::os::windows::loader::load_pe(&mut state, &binary).expect("load_pe");
+    let (pe_info, elf_info, os): (_, _, Box<dyn OsEnvironment>) =
+        if binary.format.starts_with("ELF") {
+            let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary)
+                .expect("load_elf");
+            (None, Some(info), Box::new(LinuxEnv::new()))
+        } else {
+            let info = fission_emulator::os::windows::loader::load_pe(&mut state, &binary)
+                .expect("load_pe");
+            (Some(info), None, Box::new(WindowsEnv::new()))
+        };
     let load_spec = binary.load_spec().expect("load spec").clone();
     let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
         .expect("frontend")
@@ -93,10 +108,13 @@ fn main() {
         .expect("sleigh");
     let arch = ArchInfo::from_language_id(load_spec.pair.language_id.as_str(), Some(&binary))
         .expect("arch");
-    let mut emu =
-        Emulator::new(state, binary, sleigh, arch, Box::new(WindowsEnv::new())).expect("emulator");
-    emu.apply_windows_image(pe_info)
-        .expect("apply_windows_image");
+    let mut emu = Emulator::new(state, binary, sleigh, arch, os).expect("emulator");
+    if let Some(info) = pe_info {
+        emu.apply_windows_image(info).expect("apply_windows_image");
+    }
+    if let Some(info) = elf_info {
+        emu.apply_linux_image(info).expect("apply_linux_image");
+    }
     emu.set_host_stdout_echo(false);
 
     let limits = UnpackLimits {

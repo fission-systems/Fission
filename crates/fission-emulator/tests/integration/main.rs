@@ -37,6 +37,7 @@ mod diag_livelock;
 mod diag_sections;
 mod direct_memory_observation;
 mod elf32_dyn;
+mod emulated_unpack;
 mod float_varnodes;
 mod formal_pcode;
 mod formal_pcode_paths;
@@ -111,6 +112,7 @@ mod windows_crt;
 mod windows_crt_api;
 mod windows_legacy_apis;
 mod windows_peb_ldr;
+mod windows_seh;
 mod windows_threads;
 mod windows_tls;
 

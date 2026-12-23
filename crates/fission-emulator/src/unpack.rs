@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use crate::core::{Emulator, RunOutcome};
+use crate::os::vfs::HostFiles;
+use crate::os::windows::imports::{bare_api_name, import_dll};
 use crate::pcode::page_map::{GuestMapping, PAGE_MASK, PAGE_SIZE};
 
 pub use fission_loader::loader::packers::{
@@ -89,12 +91,8 @@ pub enum EmulatedUnpackError {
     RunFailed(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct UnpackImportWrite {
-    pub slot: u64,
-    pub size: u32,
-    pub magic: u64,
-}
+/// Import slots remembered from guest stores, beyond the image's own.
+const MAX_IMPORT_SLOTS: usize = 1 << 16;
 
 /// Per-run state installed on the emulator while an emulated unpack drives it.
 pub(crate) struct UnpackRunState {
@@ -120,7 +118,13 @@ pub(crate) struct UnpackRunState {
     /// Pages executed before any write to them: code the loader mapped or the
     /// stub generated into a fresh mapping, never decompressed payload.
     pub stub_exec_pages: BTreeSet<u64>,
-    pub import_writes: Vec<UnpackImportWrite>,
+    /// Export stub address to trampoline: other names for a trampoline that
+    /// a stub may store.
+    pub export_stubs: BTreeMap<u64, u64>,
+    /// Slots the guest stored an API pointer into. What they hold at the end
+    /// decides whether they are imports.
+    pub import_slots: BTreeSet<u64>,
+    pub import_slots_dropped: bool,
     pub last_block_entry: u64,
     pub last_exit_fallthrough: bool,
     pub last_exit_was_call: bool,
@@ -133,6 +137,15 @@ pub(crate) struct UnpackRunState {
 impl UnpackRunState {
     fn page_is_in_mappings(mappings: &[GuestMapping], page: u64) -> bool {
         mappings.iter().any(|m| page >= m.start && page < m.end)
+    }
+
+    /// The trampoline `value` stands for, if it is an API pointer.
+    fn trampoline_for(&self, value: u64) -> Option<u64> {
+        if value >= self.magic_range.0 && value < self.magic_range.1 {
+            Some(value)
+        } else {
+            self.export_stubs.get(&value).copied()
+        }
     }
 
     fn is_image_page(&self, page: u64) -> bool {
@@ -196,15 +209,14 @@ impl UnpackRunState {
         }
         let ptr = u64::from(self.pointer_size);
         if u64::from(size) == ptr
-            && value >= self.magic_range.0
-            && value < self.magic_range.1
+            && self.trampoline_for(value).is_some()
             && self.is_image_page(addr & PAGE_MASK)
         {
-            self.import_writes.push(UnpackImportWrite {
-                slot: addr,
-                size,
-                magic: value,
-            });
+            if self.import_slots.len() < MAX_IMPORT_SLOTS {
+                self.import_slots.insert(addr);
+            } else if !self.import_slots.contains(&addr) {
+                self.import_slots_dropped = true;
+            }
         }
     }
 }
@@ -429,15 +441,30 @@ pub fn emulate_unpack(
         .collect();
     executable_sections.sort_unstable();
 
-    let deadline = Instant::now()
+    let export_stubs = emu
+        .os
+        .prepare_emulated_unpack(&mut emu.state, &emu.binary)
+        .map_err(|e| EmulatedUnpackError::RunFailed(format!("prepare image: {e:#}")))?;
+    let pointer_size = u8::from(emu.binary.inner().is_64bit) * 4 + 4;
+    let loaded_imports = loaded_imports(emu, &image_mappings, pointer_size);
+
+    // The budgets and the host policy are this run's; the caller's come back.
+    let callers = (emu.max_inst, emu.deadline, emu.vfs.host_files);
+    let started = Instant::now();
+    let own_deadline = started
         .checked_add(limits.max_wall_clock)
-        .unwrap_or_else(Instant::now);
+        .unwrap_or(started);
+    let deadline = emu
+        .deadline
+        .map_or(own_deadline, |existing| existing.min(own_deadline));
     let max_inst = match emu.max_inst {
         Some(existing) => existing.min(limits.max_instructions),
         None => limits.max_instructions,
     };
     emu.max_inst = Some(max_inst);
     emu.deadline = Some(deadline);
+    // The stub is untrusted: it sees only the files the caller seeded.
+    emu.vfs.host_files = HostFiles::Deny;
     emu.halt_requested = false;
     emu.unpack_tracker = Some(UnpackRunState {
         image_mappings,
@@ -448,12 +475,14 @@ pub fn emulate_unpack(
         max_layers: limits.max_layers.max(1),
         layers: 1,
         magic_range: emu.os.magic_range(),
-        pointer_size: u8::from(emu.binary.inner().is_64bit) * 4 + 4,
+        pointer_size,
         max_guest_memory: limits.max_guest_memory,
         dirty_pages: BTreeSet::new(),
         stub_pages: BTreeSet::new(),
         stub_exec_pages: BTreeSet::new(),
-        import_writes: Vec::new(),
+        export_stubs,
+        import_slots: BTreeSet::new(),
+        import_slots_dropped: false,
         last_block_entry: entry,
         last_exit_fallthrough: true,
         last_exit_was_call: false,
@@ -465,6 +494,7 @@ pub fn emulate_unpack(
     emu.recompute_observe_mask();
 
     let outcome = emu.resume();
+    (emu.max_inst, emu.deadline, emu.vfs.host_files) = callers;
     let tracker = emu
         .unpack_tracker
         .take()
@@ -562,25 +592,38 @@ pub fn emulate_unpack(
         );
     }
 
-    // Resolve observed import slot writes (last write to a slot wins).
-    let mut slots: BTreeMap<u64, UnpackImportWrite> = BTreeMap::new();
-    for write in &tracker.import_writes {
-        slots.insert(write.slot, write.clone());
-    }
+    // An import is what a slot holds at the end: the loader's own slots that
+    // the stub left alone, and slots it stored an API pointer into that still
+    // hold one.
+    let mut slots = tracker.import_slots.clone();
+    slots.extend(loaded_imports.keys());
     let mut imports = Vec::with_capacity(slots.len());
     let mut unresolved = 0u64;
-    for write in slots.values() {
-        match emu.os.describe_import_stub(&emu.binary, write.magic) {
+    for slot in slots {
+        let Some(value) = read_slot(emu, slot, pointer_size) else {
+            continue;
+        };
+        if let Some(loaded) = loaded_imports.get(&slot)
+            && loaded.value == value
+        {
+            imports.push(loaded.import.clone());
+            continue;
+        }
+        // Anything else in the slot means it was reused for data.
+        let Some(magic) = tracker.trampoline_for(value) else {
+            continue;
+        };
+        match emu.os.describe_import_stub(&emu.binary, magic) {
             Some((module, symbol)) => imports.push(ObservedImport {
-                slot_address: write.slot,
+                slot_address: slot,
                 symbol,
                 module,
             }),
             None => {
                 unresolved += 1;
                 imports.push(ObservedImport {
-                    slot_address: write.slot,
-                    symbol: format!("Unknown@0x{:X}", write.magic),
+                    slot_address: slot,
+                    symbol: format!("Unknown@0x{magic:X}"),
                     module: None,
                 });
             }
@@ -591,7 +634,11 @@ pub fn emulate_unpack(
             "emulated unpack: {unresolved} import slot write(s) could not be resolved to a symbol"
         ));
     }
-    imports.sort_by_key(|imp| imp.slot_address);
+    if tracker.import_slots_dropped {
+        limitations.push(format!(
+            "emulated unpack: more than {MAX_IMPORT_SLOTS} import slot writes; the rest were not recorded"
+        ));
+    }
 
     Ok(EmulatedUnpackResult {
         schema_version: EMULATED_UNPACK_SCHEMA_VERSION,
@@ -607,6 +654,53 @@ pub fn emulate_unpack(
         instructions_executed: emu.inst_count,
         limitations,
     })
+}
+
+/// An import slot as the loader left it.
+struct LoadedImport {
+    value: u64,
+    import: ObservedImport,
+}
+
+fn read_slot(emu: &Emulator, slot: u64, pointer_size: u8) -> Option<u64> {
+    let ram = emu.state.ram_space();
+    let bytes = emu
+        .state
+        .read_space_readonly(ram, slot, usize::from(pointer_size))
+        .ok()?;
+    let mut value = [0u8; 8];
+    value.get_mut(..bytes.len())?.copy_from_slice(&bytes);
+    Some(u64::from_le_bytes(value))
+}
+
+/// The PE image's import slots and what each holds before the stub runs.
+fn loaded_imports(
+    emu: &Emulator,
+    image_mappings: &[GuestMapping],
+    pointer_size: u8,
+) -> BTreeMap<u64, LoadedImport> {
+    if emu.binary.format != "PE" {
+        return BTreeMap::new();
+    }
+    emu.binary
+        .inner()
+        .iat_symbols
+        .iter()
+        .filter(|(slot, _)| image_mappings.iter().any(|m| m.contains(**slot)))
+        .filter_map(|(&slot, name)| {
+            Some((
+                slot,
+                LoadedImport {
+                    value: read_slot(emu, slot, pointer_size)?,
+                    import: ObservedImport {
+                        slot_address: slot,
+                        symbol: bare_api_name(name),
+                        module: import_dll(name).map(str::to_string),
+                    },
+                },
+            ))
+        })
+        .collect()
 }
 
 fn ensure_not_already_running(emu: &Emulator) -> Result<(), EmulatedUnpackError> {

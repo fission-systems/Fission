@@ -70,6 +70,18 @@ pub trait OsEnvironment: Send + Sync {
         (0xFFFF_FFF0_0000_0000, u64::MAX)
     }
 
+    /// Called when an emulated unpack starts: put the image in the shape a
+    /// stub expects to read, and return the other addresses that stand for a
+    /// trampoline (address to trampoline), which a stub may copy into the
+    /// import slots it builds.
+    fn prepare_emulated_unpack(
+        &self,
+        _state: &mut MachineState,
+        _binary: &LoadedBinary,
+    ) -> Result<std::collections::BTreeMap<u64, u64>> {
+        Ok(Default::default())
+    }
+
     /// Dispatch an HLE call for `func_name`.
     ///
     /// Implementations should:

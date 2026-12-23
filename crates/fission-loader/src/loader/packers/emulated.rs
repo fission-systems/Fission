@@ -286,6 +286,7 @@ fn rebuild_elf(
         filesz: usize,
     }
     let mut loads = Vec::new();
+    let mut copied = 0usize;
     for i in 0..phnum {
         let at = phoff + i * phentsize;
         let p_type = rd32(&header, at).unwrap_or(0);
@@ -314,10 +315,11 @@ fn rebuild_elf(
             usize::try_from(offset).map_err(|_| EmulatedRebuildError::TooLarge(u64::MAX))?;
         let filesz =
             usize::try_from(filesz).map_err(|_| EmulatedRebuildError::TooLarge(u64::MAX))?;
-        if let Some(file_end) = offset.checked_add(filesz)
-            && file_end > ceiling
-        {
-            return Err(EmulatedRebuildError::TooLarge(file_end as u64));
+        // Bound where each segment ends and how much all of them copy.
+        let file_end = offset.saturating_add(filesz);
+        copied = copied.saturating_add(filesz);
+        if file_end > ceiling || copied > ceiling {
+            return Err(EmulatedRebuildError::TooLarge(file_end.max(copied) as u64));
         }
         loads.push(Load {
             offset,
@@ -332,7 +334,7 @@ fn rebuild_elf(
     }
     let file_len = loads
         .iter()
-        .filter_map(|l| l.offset.checked_add(l.filesz))
+        .map(|l| l.offset + l.filesz)
         .max()
         .unwrap_or(0)
         .max(header_len);
@@ -414,6 +416,11 @@ fn split_import_runs(imports: &[ObservedImport], ptr_size: u64) -> Vec<ImportRun
     runs
 }
 
+/// An import by ordinal is recorded as `Ordinal_N`.
+fn import_ordinal(symbol: &str) -> Option<u16> {
+    symbol.strip_prefix("Ordinal_")?.parse().ok()
+}
+
 fn rebuild_pe(
     packed: &[u8],
     result: &EmulatedUnpackResult,
@@ -454,8 +461,18 @@ fn rebuild_pe(
     } else {
         u64::from(rd32(opt, 28).unwrap_or(0))
     };
-    let section_align = u64::from(rd32(opt, 32).unwrap_or(0)).max(0x1000);
-    let file_align = u64::from(rd32(opt, 36).unwrap_or(0)).max(0x200);
+    // The packed header is untrusted and alignments pad the output: take them
+    // only in the range a linker emits.
+    let alignment = |at: usize, min: u64, max: u64| {
+        let value = u64::from(rd32(opt, at).unwrap_or(0));
+        if value.is_power_of_two() && (min..=max).contains(&value) {
+            value
+        } else {
+            min
+        }
+    };
+    let section_align = alignment(32, 0x1000, 0x10_0000);
+    let file_align = alignment(36, 0x200, 0x1_0000);
     let dirs_off = if pe64 { 24 + 112 } else { 24 + 96 };
     let dirs_count = rd32(nt, dirs_off - 4).unwrap_or(0).min(16) as usize;
     let dirs_at = lfanew + dirs_off;
@@ -535,19 +552,26 @@ fn rebuild_pe(
                 idata.push(0);
             }
         }
-        let mut hint_offsets: Vec<Vec<u32>> = Vec::with_capacity(runs.len());
+        // What each lookup-table entry holds: an ordinal with the high bit
+        // set, or the RVA of a hint/name entry.
+        let ordinal_flag: u64 = if pe64 { 1 << 63 } else { 1 << 31 };
+        let mut thunks: Vec<Vec<u64>> = Vec::with_capacity(runs.len());
         for run in &runs {
             let mut per_run = Vec::with_capacity(run.slots.len());
             for (_, symbol) in &run.slots {
+                if let Some(ordinal) = import_ordinal(symbol) {
+                    per_run.push(ordinal_flag | u64::from(ordinal));
+                    continue;
+                }
                 while idata.len() % 2 == 1 {
                     idata.push(0);
                 }
-                per_run.push(idata.len() as u32);
+                per_run.push(u64::from((idata_rva + idata.len() as u64) as u32));
                 idata.extend_from_slice(&0u16.to_le_bytes());
                 idata.extend_from_slice(symbol.as_bytes());
                 idata.push(0);
             }
-            hint_offsets.push(per_run);
+            thunks.push(per_run);
         }
         for (gi, run) in runs.iter().enumerate() {
             let desc = gi * 20;
@@ -558,16 +582,15 @@ fn rebuild_pe(
             wr32(&mut idata, desc + 12, name_rva as u32)?;
             wr32(&mut idata, desc + 16, first_thunk as u32)?;
             for (si, (slot, _symbol)) in run.slots.iter().enumerate() {
-                let hn_rva = idata_rva + u64::from(hint_offsets[gi][si]);
-                let value = u64::from(hn_rva as u32);
+                let value = thunks[gi][si];
                 let at = ilt_offsets[gi] + si * ptr_size as usize;
                 if pe64 {
                     wr64(&mut idata, at, value)?;
                 } else {
                     wr32(&mut idata, at, value as u32)?;
                 }
-                // Point the rebuilt IAT slot at the hint/name entry too, so
-                // the image is coherent even before a loader resolves it.
+                // The rebuilt IAT slot holds the same value, so the image is
+                // coherent even before a loader resolves it.
                 let slot_off = (slot - image_start) as usize;
                 if pe64 {
                     wr64(&mut image_bytes, slot_off, value)?;
@@ -584,6 +607,9 @@ fn rebuild_pe(
         );
     }
     let idata_vsize = idata.len() as u64;
+    if idata.len() > ceiling {
+        return Err(EmulatedRebuildError::TooLarge(idata_vsize));
+    }
 
     // Build the new header + section table.
     let total_sections = if idata.is_empty() { 1usize } else { 2usize };
@@ -610,7 +636,9 @@ fn rebuild_pe(
         (image_end - image_base).max(idata_rva + idata_vsize),
         section_align,
     );
-    wr32(&mut out, lfanew + 24 + 56, size_of_image as u32)?;
+    let size_of_image = u32::try_from(size_of_image)
+        .map_err(|_| EmulatedRebuildError::Malformed("PE image size overflow".into()))?;
+    wr32(&mut out, lfanew + 24 + 56, size_of_image)?;
     wr32(&mut out, lfanew + 24 + 60, headers_len as u32)?;
     // Keep a packed-header directory only when it points inside the dumped
     // image (for example the x64 exception table at its original RVA); the
@@ -734,6 +762,122 @@ mod tests {
             instructions_executed: 0,
             limitations: Vec::new(),
         }
+    }
+
+    fn put(buf: &mut [u8], at: usize, bytes: &[u8]) {
+        buf[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+
+    fn dumped(start: u64, bytes: Vec<u8>) -> EmulatedRegion {
+        EmulatedRegion {
+            start,
+            len: bytes.len() as u64,
+            prot: 7,
+            bytes,
+        }
+    }
+
+    /// A dump whose ELF64 header lists `loads` as `(p_offset, p_filesz)`.
+    fn elf_dump(loads: &[(u64, u64)]) -> EmulatedUnpackResult {
+        let mut page = vec![0u8; 0x1000];
+        put(&mut page, 0, b"\x7fELF\x02\x01\x01");
+        put(&mut page, 0x20, &64u64.to_le_bytes()); // e_phoff
+        put(&mut page, 0x34, &64u16.to_le_bytes()); // e_ehsize
+        put(&mut page, 0x36, &56u16.to_le_bytes()); // e_phentsize
+        put(&mut page, 0x38, &(loads.len() as u16).to_le_bytes());
+        for (i, &(offset, filesz)) in loads.iter().enumerate() {
+            let at = 64 + i * 56;
+            put(&mut page, at, &1u32.to_le_bytes()); // PT_LOAD
+            put(&mut page, at + 0x08, &offset.to_le_bytes());
+            put(&mut page, at + 0x10, &0x40_0000u64.to_le_bytes());
+            put(&mut page, at + 0x20, &filesz.to_le_bytes());
+            put(&mut page, at + 0x28, &0x1000u64.to_le_bytes());
+        }
+        let mut result = empty_result();
+        result.regions = vec![dumped(0x40_0000, page)];
+        result
+    }
+
+    #[test]
+    fn an_elf_segment_whose_end_overflows_is_too_large() {
+        let result = elf_dump(&[(u64::MAX, 0x1000)]);
+        assert!(matches!(
+            derived_from_emulated(b"\x7fELF", &result),
+            Err(EmulatedRebuildError::TooLarge(_))
+        ));
+    }
+
+    #[test]
+    fn elf_segments_cannot_multiply_the_copy_past_the_ceiling() {
+        let ceiling = super::super::upx::max_unpacked_size(4) as u64;
+        let result = elf_dump(&[(0, ceiling / 2), (0, ceiling / 2), (0, ceiling / 2)]);
+        assert!(matches!(
+            derived_from_emulated(b"\x7fELF", &result),
+            Err(EmulatedRebuildError::TooLarge(_))
+        ));
+    }
+
+    /// The header of a packed PE32 with one empty section at RVA 0x1000, and
+    /// a dump of that section.
+    fn pe_case(section_align: u32, file_align: u32) -> (Vec<u8>, EmulatedUnpackResult) {
+        let mut file = vec![0u8; 0x200];
+        put(&mut file, 0, b"MZ");
+        put(&mut file, 0x3C, &0x40u32.to_le_bytes());
+        put(&mut file, 0x40, b"PE\0\0");
+        put(&mut file, 0x44, &0x014Cu16.to_le_bytes());
+        put(&mut file, 0x46, &1u16.to_le_bytes()); // sections
+        put(&mut file, 0x54, &0xE0u16.to_le_bytes());
+        let opt = 0x58;
+        put(&mut file, opt, &0x010Bu16.to_le_bytes());
+        put(&mut file, opt + 28, &0x40_0000u32.to_le_bytes());
+        put(&mut file, opt + 32, &section_align.to_le_bytes());
+        put(&mut file, opt + 36, &file_align.to_le_bytes());
+        put(&mut file, opt + 92, &16u32.to_le_bytes());
+        put(&mut file, opt + 0xE0 + 8, &0x1000u32.to_le_bytes());
+        put(&mut file, opt + 0xE0 + 12, &0x1000u32.to_le_bytes());
+        let mut result = empty_result();
+        result.oep = 0x40_1000;
+        result.regions = vec![dumped(0x40_1000, vec![0u8; 0x1000])];
+        (file, result)
+    }
+
+    fn import(slot_address: u64, symbol: &str) -> ObservedImport {
+        ObservedImport {
+            slot_address,
+            symbol: symbol.to_string(),
+            module: Some("ws2_32.dll".to_string()),
+        }
+    }
+
+    #[test]
+    fn pe_alignments_from_the_packed_header_cannot_inflate_the_image() {
+        for (section_align, file_align) in
+            [(0x1000, 0x0400_0000), (0x1000, 0x201), (0x8000_0000, 0x200)]
+        {
+            let (packed, mut result) = pe_case(section_align, file_align);
+            result.imports = vec![import(0x40_1000, "WSAStartup")];
+            let derived = derived_from_emulated(&packed, &result).expect("rebuild");
+            assert!(
+                derived.bytes.len() < 0x1_0000,
+                "{section_align:#x}/{file_align:#x} gave {} bytes",
+                derived.bytes.len()
+            );
+            let size_of_image = rd32(&derived.bytes, 0x58 + 56).unwrap();
+            assert!(
+                (0x2000..=0x1_0000).contains(&size_of_image),
+                "SizeOfImage {size_of_image:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_ordinal_import_is_written_as_an_ordinal() {
+        let (packed, mut result) = pe_case(0x1000, 0x200);
+        result.imports = vec![import(0x40_1000, "Ordinal_17")];
+        let derived = derived_from_emulated(&packed, &result).expect("rebuild");
+        // The IAT slot at RVA 0x1000 is the first byte of the `.image` section.
+        let raw = rd32(&derived.bytes, 0x58 + 0xE0 + 20).unwrap() as usize;
+        assert_eq!(rd32(&derived.bytes, raw), Some(0x8000_0011));
     }
 
     #[test]

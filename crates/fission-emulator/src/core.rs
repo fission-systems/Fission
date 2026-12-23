@@ -4889,8 +4889,7 @@ impl Emulator {
                             // before the illegal-instruction trap is delivered.
                             if !out.is_empty()
                                 && self.arch.name.starts_with("x86:")
-                                && (bytes_vec.starts_with(&[0x0F, 0x3F])
-                                    || bytes_vec.starts_with(&[0x0F, 0x0B]))
+                                && is_x86_ud_opcode(&bytes_vec)
                             {
                                 break;
                             }
@@ -5001,6 +5000,51 @@ impl Emulator {
         })
     }
 
+    /// Offer the `#UD` raised at `pc` to the OS (a 32-bit Windows guest
+    /// dispatches it to its SEH chain). `true` when a handler has control.
+    fn deliver_illegal_instruction(&mut self, pc: u64) -> bool {
+        let os = std::sync::Arc::clone(&self.os);
+        match os.dispatch_illegal_instruction(self, pc) {
+            Ok(Some(handler_pc)) => {
+                self.pc = handler_pc;
+                true
+            }
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!("cannot deliver #UD at 0x{pc:X}: {error:#}");
+                false
+            }
+        }
+    }
+
+    /// [`Self::collect_translation_block`] for the run loop: an undecodable
+    /// `#UD` opcode goes to the OS, and `None` means a handler has control.
+    fn collect_block_or_raise(&mut self) -> Result<Option<CollectedTranslationBlock>> {
+        let error = match self.collect_translation_block() {
+            Ok(collected) => return Ok(Some(collected)),
+            Err(error) => error,
+        };
+        if self.arch.name.starts_with("x86:") {
+            let ram = self.state.ram_space();
+            let undefined = self
+                .state
+                .read_space_readonly(ram, self.pc, 2)
+                .is_ok_and(|bytes| is_x86_ud_opcode(&bytes));
+            if undefined && self.deliver_illegal_instruction(self.pc) {
+                // The raising instruction counts, as a decoded `ud2` does:
+                // a handler that raises again must still reach the budget.
+                self.inst_count = self.inst_count.saturating_add(1);
+                return Ok(None);
+            }
+        }
+        self.metrics.decode_errors += 1;
+        self.trace.push(TraceEntry::DecodeError {
+            pc: self.pc,
+            reason: error.to_string(),
+        });
+        Err(error)
+    }
+
     pub fn run_instruction(&mut self) -> Result<bool> {
         if self.halt_requested {
             return Ok(false);
@@ -5025,7 +5069,9 @@ impl Emulator {
             if let Some(fault) = self.fetch_fault() {
                 return self.deliver_fetch_fault(fault);
             }
-            let block = self.collect_translation_block()?;
+            let Some(block) = self.collect_block_or_raise()? else {
+                return Ok(!self.halt_requested);
+            };
             return self.run_block_interpreted(
                 &block.insns[..1],
                 &block.flowing_after[..1],
@@ -5046,14 +5092,9 @@ impl Emulator {
                 if let Some(fault) = self.fetch_fault() {
                     return self.deliver_fetch_fault(fault);
                 }
-                let block = self.collect_translation_block().map_err(|e| {
-                    self.metrics.decode_errors += 1;
-                    self.trace.push(TraceEntry::DecodeError {
-                        pc: self.pc,
-                        reason: e.to_string(),
-                    });
-                    e
-                })?;
+                let Some(block) = self.collect_block_or_raise()? else {
+                    return Ok(!self.halt_requested);
+                };
                 let take = (remaining as usize).clamp(1, block.insns.len());
                 return self.run_block_interpreted(
                     &block.insns[..take],
@@ -5093,31 +5134,8 @@ impl Emulator {
         if let Some(fault) = self.fetch_fault() {
             return self.deliver_fetch_fault(fault);
         }
-        let collected = match self.collect_translation_block() {
-            Ok(collected) => collected,
-            Err(e) => {
-                if self.arch.name.starts_with("x86:") {
-                    let ram = self.state.ram_space();
-                    let is_ud = self
-                        .state
-                        .read_space_readonly(ram, self.pc, 2)
-                        .is_ok_and(|b| b == [0x0F, 0x3F] || b == [0x0F, 0x0B]);
-                    if is_ud {
-                        let os = std::sync::Arc::clone(&self.os);
-                        if let Ok(Some(handler_pc)) = os.dispatch_illegal_instruction(self, self.pc)
-                        {
-                            self.pc = handler_pc;
-                            return Ok(!self.halt_requested);
-                        }
-                    }
-                }
-                self.metrics.decode_errors += 1;
-                self.trace.push(TraceEntry::DecodeError {
-                    pc: self.pc,
-                    reason: e.to_string(),
-                });
-                return Err(e);
-            }
+        let Some(collected) = self.collect_block_or_raise()? else {
+            return Ok(!self.halt_requested);
         };
         let CollectedTranslationBlock {
             insns,
@@ -5240,6 +5258,14 @@ impl Emulator {
                 self.finish_block_observation(true);
                 // The evaluator's own access failed. Name the instruction.
                 let pc = self.current_instruction_pc();
+                if matches!(
+                    error.downcast_ref::<GuestTrap>(),
+                    Some(GuestTrap::InvalidInstruction { .. })
+                ) && self.deliver_illegal_instruction(pc)
+                {
+                    self.unpack_note_block_exit(block.entry_pc(), false, false);
+                    return Ok(!self.halt_requested);
+                }
                 if self.memory_fault.is_none() {
                     if let Some(fault) = GuestFault::from_error(pc, &error) {
                         self.metrics.memory_faults = self.metrics.memory_faults.saturating_add(1);
@@ -5682,6 +5708,12 @@ impl Emulator {
         tracing::info!("Emulator metrics: {}", self.metrics.summary_line());
         Ok(outcome)
     }
+}
+
+/// Whether `bytes` start with an opcode packers use to raise `#UD`: `ud2`, or
+/// the reserved `0F 3F`.
+fn is_x86_ud_opcode(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x0F, 0x3F]) || bytes.starts_with(&[0x0F, 0x0B])
 }
 
 /// Synchronous instruction exception observed at a guest instruction.
