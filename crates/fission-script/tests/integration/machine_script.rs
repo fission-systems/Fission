@@ -589,3 +589,30 @@ fn seek_out_of_range_is_an_error() {
         );
     }
 }
+
+/// A packed input is analysed as the program rebuilt from it, but the machine
+/// runs the file: its first instruction is the packed image's entry point, as
+/// it is for `debug --emulator`, not the rebuilt program's.
+#[test]
+fn a_script_machine_runs_the_file_not_the_unpacked_analysis_image() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-loader/fixtures/upx/elf64_static.nrv2b.upx"
+    );
+    let packed = LoadedBinary::from_file(path).expect("load the packed fixture");
+    let bytes = std::fs::read(path).expect("read the packed fixture");
+    let rebuilt = fission_loader::loader::packers::unpack_static(&bytes)
+        .expect("unpack")
+        .expect("a UPX image");
+    let analysed =
+        LoadedBinary::from_bytes(rebuilt.bytes, packed.path.clone()).expect("load the rebuilt");
+    assert_ne!(analysed.entry_point, packed.entry_point);
+
+    let first_pc = |binary: &LoadedBinary| {
+        fission_script::MachineHost::launch(&binary.path, binary)
+            .expect("launch")
+            .pc()
+            .expect("read the program counter")
+    };
+    assert_eq!(first_pc(&analysed), first_pc(&packed));
+}

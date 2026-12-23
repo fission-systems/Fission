@@ -215,18 +215,16 @@ impl TomlConfig {
             }
         }
 
-        // 4. Search upward from current directory (for workspace)
+        // 4. Search upward from current directory's parent (cwd was already checked in step 2)
         if let Ok(cwd) = std::env::current_dir() {
-            let mut current = cwd.as_path();
-            for _ in 0..5 {
-                let candidate = current.join(CONFIG_FILENAME);
+            let mut current = cwd.parent();
+            for _ in 0..4 {
+                let Some(dir) = current else { break };
+                let candidate = dir.join(CONFIG_FILENAME);
                 if candidate.exists() {
                     return Some(candidate);
                 }
-                match current.parent() {
-                    Some(parent) => current = parent,
-                    None => break,
-                }
+                current = dir.parent();
             }
         }
 

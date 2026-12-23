@@ -1,0 +1,79 @@
+name: LLVM IR version matrix
+
+# Draft, non-required observational check for the experimental LLVM IR output
+# (ADR 0037). Runs on pull requests that touch the LLVM IR target or its
+# verifier, and on manual dispatch. Each matrix job runs
+# scripts/ci/llvm_ir_version_matrix.py against one pinned LLVM toolchain
+# installed by setup-llvm-ir-oracles. The LLVM tools are external oracles
+# only: they verify module syntax/typing, not semantic equivalence to the
+# binary.
+
+on:
+  pull_request:
+    paths:
+      - "crates/fission-pcode/src/render/lang/llvm.rs"
+      - "crates/fission-pcode/src/render/lang/llvm_tests.rs"
+      - "crates/fission-pcode/src/render/lang/mod.rs"
+      - "crates/fission-midend-core/src/ir/options.rs"
+      - "crates/fission-cli/src/cli/args/decomp.rs"
+      - "crates/fission-cli/src/cli/oneshot/rust_decomp/**"
+      - "crates/fission-cli/src/cli/mcp/tools.rs"
+      - "crates/fission-cli/tests/integration/llvm_ir_cli.rs"
+      - "scripts/ci/llvm_ir_version_matrix.py"
+      - ".github/actions/setup-llvm-ir-oracles/**"
+      - ".github/workflows/llvm-ir-versions.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: llvm-ir-versions-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  matrix:
+    name: LLVM IR verifier (LLVM ${{ matrix.llvm }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        llvm: ["18", "20", "22"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: llvm-ir-versions-${{ matrix.llvm }}
+      - name: Install pinned LLVM ${{ matrix.llvm }} toolchain
+        id: oracles
+        uses: ./.github/actions/setup-llvm-ir-oracles
+        with:
+          version: ${{ matrix.llvm }}
+      - name: Build fission_cli
+        shell: bash
+        run: cargo build --locked -p fission-cli
+      - name: Verify emitted IR across fixtures
+        shell: bash
+        env:
+          LLVM_BIN: ${{ steps.oracles.outputs.llvm-bin }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/llvm_ir_version_matrix.py \
+            --cli target/debug/fission_cli \
+            --llvm-bin "$LLVM_BIN" 2>&1 | tee llvm-ir-matrix.log
+      - name: Summarize
+        if: always()
+        shell: bash
+        run: |
+          { echo '### LLVM IR version matrix'; echo '```'; cat llvm-ir-matrix.log || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

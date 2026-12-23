@@ -42,7 +42,9 @@ pub mod prelude {
     // PreHirStmt/PreHirExpr/etc, plus the Nir* re-exports fission-midend-prehir itself
     // needs -- this crate operates purely on PreHIR, never HIR.
     pub use fission_midend_core::wave_stats;
-    pub use fission_midend_core::{AbiState, CallingConvention, SWITCH_FALLTHROUGH_SENTINEL};
+    pub use fission_midend_core::{
+        AbiRegisterNames, AbiState, CallingConvention, SWITCH_FALLTHROUGH_SENTINEL,
+    };
     pub use fission_midend_prehir::ir::*;
     pub use fission_midend_prehir::util::{
         cleanup_redundant_labels, collect_referenced_labels, expr_has_side_effecting_call,

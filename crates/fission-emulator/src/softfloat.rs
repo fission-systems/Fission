@@ -523,6 +523,94 @@ fn mul(fmt: Format, a: Unpacked, b: Unpacked, dn: DefaultNan, ctx: &mut FpContex
     }
 }
 
+/// `m * 2^e` with `m`'s top bit moved to [`FUSED_TOP`]; exact.
+fn at_fused_top(e: i32, m: u128) -> (i32, u128) {
+    let lift = FUSED_TOP - bit_len(m);
+    (e - lift, m << lift)
+}
+
+/// Where [`add_exact`] puts the top bit of both operands: one bit for the
+/// carry above it, and 20 zero bits below a 106-bit product.
+const FUSED_TOP: i32 = 126;
+
+/// The sum of two signed `(sign, e, m)` values, `m` at most 106 bits, as a
+/// sign and a jammed `(e, m)`; `None` when it is exactly zero.
+fn add_exact(a: (bool, i32, u128), b: (bool, i32, u128)) -> Option<(bool, i32, u128)> {
+    let lift = |(sign, e, m)| {
+        let (e, m) = at_fused_top(e, m);
+        (sign, e, m)
+    };
+    let (a, b) = (lift(a), lift(b));
+    let (big, small) = if (a.1, a.2) >= (b.1, b.2) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    // Bits fall off only when the exponents differ by more than the 20 zero
+    // bits, and then the difference keeps its top bits: jamming is exact.
+    let d = (big.1 - small.1) as u32;
+    let aligned = if d >= 128 {
+        1
+    } else {
+        (small.2 >> d) | u128::from(small.2 & low_mask(d) != 0)
+    };
+    let m = if big.0 == small.0 {
+        big.2 + aligned
+    } else {
+        big.2 - aligned
+    };
+    (m != 0).then_some((big.0, big.1, m))
+}
+
+/// `a * b + c` on operands of `src`, rounded once, to nearest even in `dst`
+/// (PowerPC `fmadds` rounds a sum of doubles to single).
+///
+/// Of NaN operands the first of `a`, `c`, `b` propagates: Power ISA Book I
+/// 4.3.2, the only ISA with a checked propagation rule that lifts to this.
+/// `None` for the x87 format, whose exact product needs 128 bits.
+pub fn fused_multiply_add(
+    src: Format,
+    dst: Format,
+    dn: DefaultNan,
+    [a, b, c]: [u128; 3],
+) -> Option<u128> {
+    use Class::{Finite, Inf, Zero};
+    if src == Format::X87 || dst == Format::X87 {
+        return None;
+    }
+    if let Some(n) = [a, c, b].into_iter().find(|&x| is_nan(src, x)) {
+        return Some(convert(src, dst, quiet(src, n)));
+    }
+    let (ua, ub, uc) = (unpack(src, a), unpack(src, b), unpack(src, c));
+    let sign = ua.sign != ub.sign;
+    let product = match (ua.class, ub.class) {
+        (Inf, Zero) | (Zero, Inf) => return Some(default_nan(dst, dn)),
+        (Inf, _) | (_, Inf) => {
+            return Some(match uc.class {
+                Inf if uc.sign != sign => default_nan(dst, dn),
+                _ => inf(dst, sign),
+            });
+        }
+        (Finite { e: ea, m: ma }, Finite { e: eb, m: mb }) => Some((sign, ea + eb, ma * mb)),
+        _ => None,
+    };
+    let addend = match uc.class {
+        Inf => return Some(inf(dst, uc.sign)),
+        Finite { e, m } => Some((uc.sign, e, m)),
+        _ => None,
+    };
+    let sum = match (product, addend) {
+        // A sum of zeros is -0 only when both are.
+        (None, None) => return Some(zero(dst, sign && uc.sign)),
+        (Some(p), Some(q)) => add_exact(p, q),
+        (one, other) => one.or(other),
+    };
+    Some(match sum {
+        Some((sign, e, m)) => round_pack(dst, sign, e, m),
+        None => zero(dst, false),
+    })
+}
+
 fn div(fmt: Format, a: Unpacked, b: Unpacked, dn: DefaultNan, ctx: &mut FpContext) -> u128 {
     use Class::{Finite, Inf, Zero};
     let sign = a.sign != b.sign;
@@ -780,6 +868,9 @@ pub enum IntegralRound {
     Floor,
     /// Nearest, halves away from zero (C `round`).
     Nearest,
+    /// Nearest, halves to even (C `roundeven`).
+    NearestEven,
+    Truncate,
 }
 
 /// Round to an integral value in the same format. A NaN comes back quieted.
@@ -793,16 +884,19 @@ pub fn round_integral(fmt: Format, mode: IntegralRound, a: u128) -> u128 {
                 return a;
             }
             let s = (-e) as u32;
-            let (mut q, nonzero, at_least_half) = if s >= 128 {
-                (0u128, true, false)
+            let (mut q, nonzero, at_least_half, half) = if s >= 128 {
+                (0u128, true, false, false)
             } else {
                 let rem = m & low_mask(s);
-                (m >> s, rem != 0, rem >= 1u128 << (s - 1))
+                let half = 1u128 << (s - 1);
+                (m >> s, rem != 0, rem >= half, rem == half)
             };
             let up = match mode {
                 IntegralRound::Ceil => !u.sign && nonzero,
                 IntegralRound::Floor => u.sign && nonzero,
                 IntegralRound::Nearest => at_least_half,
+                IntegralRound::NearestEven => at_least_half && (!half || q & 1 != 0),
+                IntegralRound::Truncate => false,
             };
             q += u128::from(up);
             round_pack(fmt, u.sign, 0, q)
@@ -1365,6 +1459,61 @@ mod tests {
         }
     }
 
+    /// Random operands, half of them with an addend near the product so that
+    /// the sum cancels; the host's `mul_add` is the oracle.
+    #[test]
+    fn fused_multiply_add_matches_ieee_for_every_non_nan_result() {
+        let run = |fmt, abc| fused_multiply_add(fmt, fmt, DefaultNan::Positive, abc).unwrap();
+        let mut rng = Rng(11);
+        for i in 0..400_000 {
+            let (a, b, r) = (rng.bits32(), rng.bits32(), rng.bits32());
+            let near = (f32::from_bits(a) * f32::from_bits(b)).to_bits();
+            let c = if i % 2 == 0 {
+                r
+            } else {
+                near ^ 0x8000_0000 ^ (r & 3)
+            };
+            let want = f32::from_bits(a).mul_add(f32::from_bits(b), f32::from_bits(c));
+            if !want.is_nan() {
+                let got = run(Format::Single, [a, b, c].map(u128::from));
+                assert_eq!(got as u32, want.to_bits(), "{a:#x} {b:#x} {c:#x}");
+            }
+            let (a, b, r) = (rng.bits64(), rng.bits64(), rng.bits64());
+            let near = (f64::from_bits(a) * f64::from_bits(b)).to_bits();
+            let c = if i % 2 == 0 {
+                r
+            } else {
+                near ^ (1 << 63) ^ (r & 3)
+            };
+            let want = f64::from_bits(a).mul_add(f64::from_bits(b), f64::from_bits(c));
+            if !want.is_nan() {
+                let got = run(Format::Double, [a, b, c].map(u128::from));
+                assert_eq!(got as u64, want.to_bits(), "{a:#x} {b:#x} {c:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn fused_multiply_add_narrows_once_and_orders_nans() {
+        let d = |v: f64| f64_bits(v);
+        let run = |abc| {
+            fused_multiply_add(Format::Double, Format::Single, DefaultNan::Positive, abc).unwrap()
+        };
+        // 1 + 2^-24 + 2^-60: rounding to double first loses 2^-60 and then
+        // ties to 1.0; one rounding goes up.
+        let one_and_half_ulp = d(1.0 + 2f64.powi(-24));
+        assert_eq!(
+            run([d(2f64.powi(-30)), d(2f64.powi(-30)), one_and_half_ulp]),
+            0x3f80_0001
+        );
+        let (qa, qc) = (0x7ff8_0000_2000_0000u128, 0xfff8_0000_4000_0000u128);
+        assert_eq!(run([qa, d(1.0), qc]), 0x7fc0_0001);
+        assert_eq!(run([d(1.0), qa, qc]), 0xffc0_0002);
+        assert_eq!(run([d(f64::INFINITY), d(0.0), d(1.0)]), 0x7fc0_0000);
+        assert_eq!(run([d(-1.0), d(0.0), d(-0.0)]), 0x8000_0000);
+        assert_eq!(run([d(1.0), d(1.0), d(-1.0)]), 0);
+    }
+
     #[test]
     fn sqrt_matches_ieee_for_every_non_nan_result() {
         let mut rng = Rng(3);
@@ -1438,7 +1587,13 @@ mod tests {
     fn rounding_to_integral_matches_ieee() {
         let mut rng = Rng(6);
         for _ in 0..200_000 {
-            let a = rng.bits64();
+            // Every other value is a multiple of a half: a tie, or integral.
+            let r = rng.bits64();
+            let a = if r % 2 == 0 {
+                r
+            } else {
+                ((r as i32 >> 8) as f64 / 2.0).to_bits()
+            };
             let d = f64::from_bits(a);
             if d.is_nan() {
                 continue;
@@ -1447,6 +1602,8 @@ mod tests {
                 (IntegralRound::Ceil, d.ceil()),
                 (IntegralRound::Floor, d.floor()),
                 (IntegralRound::Nearest, d.round()),
+                (IntegralRound::NearestEven, d.round_ties_even()),
+                (IntegralRound::Truncate, d.trunc()),
             ] {
                 assert_eq!(
                     round_integral(Format::Double, mode, u128::from(a)) as u64,

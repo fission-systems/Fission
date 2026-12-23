@@ -108,6 +108,13 @@ cargo bench --profile quick-release -p fission-emulator --bench emulator_bench
   AArch64 hosts only); `baseline.txt` lists the known divergences. CI selects
   it by name (`--test native_differential`, `.github/workflows/`), and
   `.config/nextest.toml` gives it a longer timeout.
+- `tests/integration/qemu_differential/` does the same for ISAs no CI runner
+  executes (RV64GC, LA64, PPC64LE, MIPS64r2, SPARC V9), with QEMU user mode
+  as the other side. QEMU only finds a difference; the architecture manual
+  decides it, and `baseline.txt` holds each verdict with the section it rests
+  on. The tests are `#[ignore]`d because they need `llvm-mc` and
+  `qemu-<arch>-static`; `mod.rs` has the command, and the `qemu-diff`
+  pre-merge lane runs them.
 - `tests/common/hle_coverage.rs` is the shared HLE coverage report.
 
 ## Fixtures
@@ -133,5 +140,5 @@ Other code reads them too, so moving or rebuilding one affects:
 | L0 | `cargo fmt --check`, `cargo clippy -p fission-emulator`, `cargo check -p fission-emulator` and `--features softfloat` |
 | L1 | unit tests in `src/`; `tests/integration/`, `tests/compatibility.rs`; golden values in `interpreter_golden` |
 | L2 | `benches/emulator_bench.rs` (softfloat, p-code evaluation, memory, metrics and taint micro cases; counting allocator) |
-| L3 | `tests/native_differential/` against the host CPU (nightly at about 25 times the pull-request case count, `.github/workflows/native-differential.yml`); `forbid(unsafe_code)`; fuzzing goes through `fission-fuzz` |
+| L3 | `tests/native_differential/` against the host CPU (nightly at about 25 times the pull-request case count, `.github/workflows/native-differential.yml`); `tests/integration/qemu_differential/` against QEMU, judged by the manuals; `forbid(unsafe_code)`; fuzzing goes through `fission-fuzz` |
 | L4 | `fission_cli sandbox` and `fission_cli verify --tier ground-truth` over the verify gate |

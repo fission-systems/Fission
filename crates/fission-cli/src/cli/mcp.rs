@@ -16,6 +16,7 @@
 //! (which must match the CLI's flags), the instructions, and the wiring of
 //! this executable into the server.
 
+use crate::cli::args::{McpArgs, McpToolSet};
 use anyhow::{Context, Result};
 use fission_mcp::{
     ArgvError, ChildCommand, CompletionArgument, CompletionRef, CompletionResult,
@@ -36,6 +37,17 @@ The C is an estimate: confirm an answer-critical branch, width or loop bound wit
 Other tools: disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query and evidence_explain read; \
 call, sandbox and fuzz run guest code ONLY inside Fission's emulator, never natively, under an instruction budget; patch writes a new file and never overwrites one. \
 `fission_cli skill` prints the full guide, including the commands that are not tools (debug, script, db and fid writes).";
+
+/// [`INSTRUCTIONS`] for `mcp --tools static`: it names only the tools that
+/// server offers.
+const STATIC_INSTRUCTIONS: &str = "Fission decompiles ELF, PE and Mach-O binaries (x86 and x86-64 are the primary targets). \
+This server offers only static inspection and decompilation: every tool reads the binary and reports, none runs its code and none writes a file. \
+Each tool runs one `fission_cli --contract v1 <command> --json` command and returns its JSON envelope: branch on `ok` and `error.code`, \
+and read `error.hint` when a tool fails. Addresses are hex virtual addresses such as 0x401230. \
+Start with list_functions, then decompile by address or name, and follow callers and data with xrefs. \
+The C is an estimate: confirm an answer-critical branch, width or loop bound in the disassembly or the raw p-code before relying on it. \
+Other tools: disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query and evidence_explain. \
+`fission_cli skill` prints the full guide to the command line.";
 
 /// Per-item fields left out of `decompile` results: optional, untyped
 /// structuring telemetry (`docs/schemas/cli-decomp-data.v1.schema.json`).
@@ -656,8 +668,8 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
 }
 
 /// Global flags the server was started with, to pass on to every call:
-/// everything on its own command line except the `mcp` word and the contract
-/// flags, which the server sets itself.
+/// everything on its own command line except the `mcp` word, its own
+/// `--tools` flag, and the contract flags, which the server sets itself.
 fn forwarded_global_args(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
     let mut forwarded = Vec::new();
     let mut dropped_subcommand = false;
@@ -669,6 +681,10 @@ fn forwarded_global_args(args: impl IntoIterator<Item = OsString>) -> Vec<OsStri
                 args.next();
             }
             Some(text) if text.starts_with("--contract=") => {}
+            Some("--tools") if dropped_subcommand => {
+                args.next();
+            }
+            Some(text) if dropped_subcommand && text.starts_with("--tools=") => {}
             Some("--fail-on-partial") => {}
             _ => forwarded.push(arg),
         }
@@ -676,15 +692,51 @@ fn forwarded_global_args(args: impl IntoIterator<Item = OsString>) -> Vec<OsStri
     forwarded
 }
 
-/// Fission's tools, for the `fission-mcp` server.
-struct FissionTools;
+/// Fission's tools, for the `fission-mcp` server: the whole table, or the
+/// static set that `--tools static` selects.
+struct FissionTools {
+    set: McpToolSet,
+}
+
+impl FissionTools {
+    /// Whether this server offers `tool`. A tool it does not offer is unknown
+    /// to every request: not listed, not callable, no schema resource.
+    fn offers(&self, tool: &str) -> bool {
+        match self.set {
+            McpToolSet::All => true,
+            McpToolSet::Static => STATIC_TOOLS.contains(&tool),
+        }
+    }
+
+    fn is_static(&self) -> bool {
+        self.set == McpToolSet::Static
+    }
+
+    fn instructions(&self) -> &'static str {
+        match self.set {
+            McpToolSet::All => INSTRUCTIONS,
+            McpToolSet::Static => STATIC_INSTRUCTIONS,
+        }
+    }
+
+    /// The definitions this server lists and describes.
+    fn offered_definitions(&self) -> &'static [Value] {
+        match self.set {
+            McpToolSet::All => tool_definitions_cached(),
+            McpToolSet::Static => static_tool_definitions(),
+        }
+    }
+}
 
 impl ToolRunner for FissionTools {
     fn tools(&self) -> Vec<Value> {
-        tool_definitions()
+        self.offered_definitions().to_vec()
     }
 
     fn argv(&self, tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, ArgvError> {
+        if !self.offers(tool) {
+            return Err(ArgvError::UnknownTool(tool.to_string()));
+        }
         tool_argv(tool, arguments)
     }
 
@@ -739,7 +791,8 @@ impl ToolRunner for FissionTools {
 
     fn read_resource(&self, uri: &str) -> Result<Vec<ResourceContents>, ResourceError> {
         if let Some(name) = uri.strip_prefix("fission://tool/") {
-            let Some(tool) = tool_definitions_cached()
+            let Some(tool) = self
+                .offered_definitions()
                 .iter()
                 .find(|t| t["name"].as_str() == Some(name))
             else {
@@ -772,7 +825,7 @@ impl ToolRunner for FissionTools {
             "fission://instructions" => Ok(vec![ResourceContents::text(
                 uri,
                 Some("text/plain"),
-                INSTRUCTIONS,
+                self.instructions(),
             )]),
             other => Err(ResourceError::NotFound(other.to_string())),
         }
@@ -820,11 +873,17 @@ impl ToolRunner for FissionTools {
             },
             Prompt {
                 name: "audit_function".to_string(),
-                title: Some("Audit and verify a function".to_string()),
-                description: Some(
+                title: Some(if self.is_static() {
+                    "Audit a function".to_string()
+                } else {
+                    "Audit and verify a function".to_string()
+                }),
+                description: Some(if self.is_static() {
+                    "Decompile and inspect assembly, p-code and xrefs for one function".to_string()
+                } else {
                     "Decompile, inspect assembly/xrefs, and verify semantics for one function"
-                        .to_string(),
-                ),
+                        .to_string()
+                }),
                 arguments: vec![
                     PromptArgument {
                         name: "binary".to_string(),
@@ -841,10 +900,12 @@ impl ToolRunner for FissionTools {
             Prompt {
                 name: "find_vuln_leads".to_string(),
                 title: Some("Find vulnerability leads".to_string()),
-                description: Some(
+                description: Some(if self.is_static() {
+                    "Trace sink-to-source leads and review the code on each path".to_string()
+                } else {
                     "Trace sink-to-source leads and validate reachability inside the emulator"
-                        .to_string(),
-                ),
+                        .to_string()
+                }),
                 arguments: vec![
                     PromptArgument {
                         name: "binary".to_string(),
@@ -880,6 +941,11 @@ impl ToolRunner for FissionTools {
         match name {
             "triage_binary" => {
                 let binary = required_arg("binary")?;
+                let confirm_with = if self.is_static() {
+                    "`disassemble` or `raw_pcode`"
+                } else {
+                    "`verify` or `disassemble`"
+                };
                 Ok(PromptResult {
                     description: Some("Binary triage workflow".to_string()),
                     messages: vec![PromptMessage::user(format!(
@@ -887,7 +953,7 @@ impl ToolRunner for FissionTools {
                          1. Call `info` and `program_metadata` to confirm format, ISA, entry point, and protections.\n\
                          2. Call `list_functions` and `strings` (narrow with `min_len`/filters if large) to map key subsystems.\n\
                          3. Inspect suspicious callers/callees via `xrefs` and `callgraph`.\n\
-                         4. Decompile priority functions with `decompile` and confirm critical branches or bounds with `verify` or `disassemble`."
+                         4. Decompile priority functions with `decompile` and confirm critical branches or bounds with {confirm_with}."
                     ))],
                 })
             }
@@ -899,13 +965,24 @@ impl ToolRunner for FissionTools {
                 } else {
                     format!("`name: \"{target}\"`")
                 };
+                let (description, last_step) = if self.is_static() {
+                    (
+                        "Function audit workflow",
+                        "3. If control flow or width looks uncertain, compare the C with `raw_pcode` and the disassembly.",
+                    )
+                } else {
+                    (
+                        "Function audit and verification workflow",
+                        "3. If control flow or width looks uncertain, inspect `raw_pcode` and run `verify` (reporting exact checked run counts next to the verdict).",
+                    )
+                };
                 Ok(PromptResult {
-                    description: Some("Function audit and verification workflow".to_string()),
+                    description: Some(description.to_string()),
                     messages: vec![PromptMessage::user(format!(
                         "Audit function {target} in `{binary}`:\n\
                          1. Call `decompile` with {selector}.\n\
                          2. Call `disassemble` (`function: true`) and `xrefs` to check callers, callees, and data references.\n\
-                         3. If control flow or width looks uncertain, inspect `raw_pcode` and run `verify` (reporting exact checked run counts next to the verdict)."
+                         {last_step}"
                     ))],
                 })
             }
@@ -918,14 +995,23 @@ impl ToolRunner for FissionTools {
                     .filter(|s| !s.is_empty())
                     .map(|s| format!(" focusing on sinks: {s}"))
                     .unwrap_or_default();
-                Ok(PromptResult {
-                    description: Some("Vulnerability lead discovery workflow".to_string()),
-                    messages: vec![PromptMessage::user(format!(
+                let text = if self.is_static() {
+                    format!(
+                        "Find potential vulnerability leads in `{binary}`{sinks_note}:\n\
+                         1. Run `leads` (and `strings`/`xrefs` for interesting error/input paths).\n\
+                         2. Decompile candidate functions and check critical conditions against `disassemble`."
+                    )
+                } else {
+                    format!(
                         "Find and validate potential vulnerability leads in `{binary}`{sinks_note}:\n\
                          1. Run `leads` (and `strings`/`xrefs` for interesting error/input paths).\n\
                          2. Decompile candidate functions and verify critical checks with `verify`/`disassemble`.\n\
                          3. Validate concrete or symbolic reachability inside Fission's emulator using `sandbox` (`taint: true` / `sym_explore: true`) or `fuzz`."
-                    ))],
+                    )
+                };
+                Ok(PromptResult {
+                    description: Some("Vulnerability lead discovery workflow".to_string()),
+                    messages: vec![PromptMessage::user(text)],
                 })
             }
             other => Err(PromptError::UnknownPrompt(other.to_string())),
@@ -939,12 +1025,11 @@ impl ToolRunner for FissionTools {
         _context: &Map<String, Value>,
     ) -> CompletionResult {
         let candidates: Vec<String> = match (reference, argument.name.as_str()) {
-            (CompletionRef::Resource { uri }, "name") if uri == "fission://tool/{name}" => {
-                tool_definitions_cached()
-                    .iter()
-                    .filter_map(|t| t["name"].as_str().map(str::to_string))
-                    .collect()
-            }
+            (CompletionRef::Resource { uri }, "name") if uri == "fission://tool/{name}" => self
+                .offered_definitions()
+                .iter()
+                .filter_map(|t| t["name"].as_str().map(str::to_string))
+                .collect(),
             (CompletionRef::Resource { uri }, "section") if uri == "fission://skill/{section}" => {
                 skill_sections()
                     .iter()
@@ -1029,21 +1114,22 @@ fn find_skill_section(slug: &str) -> Option<&'static str> {
         .map(|(_, body)| body.as_str())
 }
 
-fn server_info() -> ServerInfo {
+fn server_info(runner: &FissionTools) -> ServerInfo {
     ServerInfo {
         name: "fission",
         title: "Fission decompiler",
         version: env!("CARGO_PKG_VERSION"),
-        instructions: INSTRUCTIONS,
+        instructions: runner.instructions(),
     }
 }
 
-pub fn run_mcp() -> Result<()> {
+pub fn run_mcp(args: McpArgs) -> Result<()> {
+    let runner = FissionTools { set: args.tools };
     let mut leading_args = forwarded_global_args(std::env::args_os().skip(1));
     leading_args.extend(["--contract", "v1"].map(OsString::from));
     let server = Server {
-        info: server_info(),
-        runner: FissionTools,
+        info: server_info(&runner),
+        runner,
         child: ChildCommand {
             program: std::env::current_exe().context("cannot locate the fission_cli executable")?,
             display_name: "fission_cli".to_string(),

@@ -141,7 +141,9 @@ pub fn float_trunc(fmt: Format, bits: u128, out_size: u32, rule: TruncOverflow) 
             };
             mask_int(v, out_size)
         }
-        TruncOverflow::SaturateSigned | TruncOverflow::SignedMaximum => {
+        TruncOverflow::SaturateSigned
+        | TruncOverflow::SignedMaximum
+        | TruncOverflow::SaturateNanMaximum => {
             let min = 1u64 << (out_size.clamp(1, 8) * 8 - 1);
             let max = min - 1;
             let v = match softfloat::float_to_int(fmt, bits, out_size) {
@@ -151,6 +153,7 @@ pub fn float_trunc(fmt: Format, bits: u128, out_size: u32, rule: TruncOverflow) 
                 {
                     max
                 }
+                Truncated::Nan if rule == TruncOverflow::SaturateNanMaximum => max,
                 Truncated::Nan => 0,
                 Truncated::OutOfRange { negative: true } => min,
                 Truncated::OutOfRange { negative: false } => max,
@@ -166,6 +169,21 @@ pub fn float_trunc(fmt: Format, bits: u128, out_size: u32, rule: TruncOverflow) 
             mask_int(v, out_size)
         }
     }
+}
+
+/// RISC-V `FCVT.{WU,LU}`: a float truncated toward zero to an unsigned
+/// integer of `out_size` bytes. A value below the range is 0; a NaN and a value
+/// above it are the maximum. P-code's `FLOAT_TRUNC` is signed, so the RISC-V
+/// spec spells these as the user operation `float_to_unsigned`.
+pub fn float_trunc_unsigned(fmt: Format, bits: u128, out_size: u32) -> u64 {
+    let width = out_size.clamp(1, 8) * 8;
+    softfloat::float_to_uint(fmt, bits, width).unwrap_or_else(|| {
+        match softfloat::float_to_int(fmt, bits, 8) {
+            Truncated::Value(v) if v < 0 => 0,
+            Truncated::OutOfRange { negative: true } => 0,
+            _ => u64::MAX >> (64 - width),
+        }
+    })
 }
 
 /// A float unary op over raw operand bits.
