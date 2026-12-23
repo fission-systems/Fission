@@ -11,6 +11,7 @@
 //! - [`pipeline`] — Rust-Sleigh decode/lift pipeline, adapter traits
 //! - [`facts`] — type-context assembly from static analysis facts (call targets, DWARF, signatures)
 //! - [`rendering`] — NIR pseudocode rendering, structuring recovery strategies
+//! - [`vm`] — experimental VM handler semantic extraction and CFG-bytecode devirtualization
 
 #![allow(clippy::all)]
 
@@ -71,6 +72,7 @@ pub mod pipeline;
 pub mod rendering;
 pub mod similarity;
 pub mod typedb;
+pub mod vm;
 
 // ─── Internal backward-compat module aliases ────────────────────────────────
 //
