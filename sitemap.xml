@@ -797,6 +797,10 @@
          <lastmod>2026-12-23</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-19-caller-unobserved-return-void/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-19-callotherfixup-identity-copy-noop/</loc>
          <lastmod>2026-12-23</lastmod>
     </url>
