@@ -75,6 +75,16 @@ return-type hint, drop A's return only when all of the following are shown:
    overwritten, clobbered by another call, or control leaves the caller. A
    result still live at the caller's `ret` is forwarded: the caller must pass
    the same test.
+5. No other function goes by A's call name. Call-site prototypes are keyed by
+   name and names are cut at `(`, so `emit(int)` and `emit(long)` are one key.
+
+What "clobbered by another call" means (conditions 3 and 4): GCC's `-fipa-ra`
+keeps a value in a call-clobbered register across a direct call to a function
+of the same program that leaves the register alone, and a retpoline thunk is a
+direct call that reads `RAX`. So a direct call inside the program ends a value
+only where that callee is shown, on every path and at most four calls deep, to
+write over the register before reading it. An indirect call and an import
+clobber by the ABI.
 
 Anything not shown fails closed.
 
@@ -101,7 +111,8 @@ Carrier details:
   watched when the callee was not seen to write it (an identity function).
 - Condition 3 is a forward dataflow over the callee: a value loaded from a
   non-frame address, or reloaded after such a value was spilled, must not reach
-  the primary or float register at a `ret`.
+  the primary or float register at a `ret`, or where control leaves the body
+  some other way (`jmp __x86_return_thunk`).
 - Caller windows are bounded (0x4000 bytes / 512 instructions) and decoded from
   the call site; missing successors, ambiguous call ops, indirect branches,
   CallOther, or paths leaving the window fail closed.
@@ -127,6 +138,9 @@ Residual conservatism/tradeoff:
 - Coverage is small: in practice leaf functions of x86-64 ELF programs. A callee
   that calls on usually keeps its return, because `RDX`, `XMM0` or x87 stay live
   in some caller up to a `ret` whose own callers cannot be listed.
+- A later call ends a result only if its callee writes the register first. A
+  callee that returns `xor eax, eax`, begins with `push rax`, or leaves through
+  a jump before writing is not shown to, so the result stays.
 - A void function that ends with a loaded value in `RAX` or `XMM0` (`*dst =
   *src`), or that has a stack canary, keeps its fabricated return.
 - Not checked: a preceding function falling through into A, and x86-64 large
