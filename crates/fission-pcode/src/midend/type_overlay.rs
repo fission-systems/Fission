@@ -59,7 +59,9 @@ pub(super) fn apply_type_hints(
     for _ in 0..MAX_WITHDRAWAL_ROUNDS {
         let overlay = context.with_database_typedefs(&withdrawn);
         let mut overlay_options = options.clone();
-        overlay_options.function_type_aliases = overlay.function_type_aliases.clone();
+        overlay_options
+            .function_type_aliases
+            .extend(overlay.function_type_aliases.clone());
         let mut extended = untouched.clone();
         let stats = apply_preview_type_hints_with_stack_bias_and_pointer_size(
             &mut extended,
