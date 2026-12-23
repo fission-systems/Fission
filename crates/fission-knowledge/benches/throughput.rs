@@ -11,6 +11,18 @@ use fission_knowledge::{
 use std::hint::black_box;
 use std::path::Path;
 
+/// The function in the mini FKB generation with `operand` in its relocation
+/// slot. It is long enough outside that slot for its bytes to identify it.
+fn mini_function(operand: [u8; 4]) -> Vec<u8> {
+    [
+        &[0x55, 0x48, 0x89, 0xE5, 0xB8][..],
+        &operand,
+        &[0x83, 0xC0, 0x01].repeat(9),
+        &[0x5D, 0xC3],
+    ]
+    .concat()
+}
+
 fn main() {
     let facts = BinaryTargetFacts {
         format: "ELF64",
@@ -39,9 +51,7 @@ fn main() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mini-generation");
     let kb = FissionKnowledge::open(&path).expect("synthetic benchmark generation");
     let context = c_consumer_context();
-    let code = [
-        0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
-    ];
+    let code = mini_function([0x2A, 0x00, 0x00, 0x00]);
     assert_eq!(
         kb.identify_function_bytes(&code, &context).unwrap().len(),
         1
