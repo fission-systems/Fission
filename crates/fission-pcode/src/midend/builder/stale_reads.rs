@@ -37,7 +37,7 @@ use super::inline_selects::Place;
 use super::join_web::{JoinReadKey, reads_before_assignment};
 use super::merge_selects::stmt_address;
 use super::select_carriers::{Carrier, CarrierNames};
-use super::split_joins::{CopyPlace, LoweredBodies, ReachingWrite, SplitJoinCopy};
+use super::split_joins::{CopyPlace, LoweredBodies, ReachingWrite, SplitJoinCopy, low_bytes};
 use super::*;
 use fission_midend_prehir::util::var_rename::rename_var_in_expr;
 use fission_midend_structuring::guarded_tail_pure::{
@@ -55,12 +55,22 @@ fn at_op(op_idx: usize) -> usize {
     op_idx + HEAD + 1
 }
 
+/// Where an expression is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct ReadAt {
+    point: Point,
+    /// The block control comes straight from whenever the value read counts:
+    /// a `return` that several blocks share states what one of them left in
+    /// the register.
+    along: Option<usize>,
+}
+
 /// A read, and the name it came out as.
 type NamedRead = (JoinReadKey, String);
 
 /// The recorded reads of one lowering, with every point their expression was
 /// placed at.
-pub(super) type NamedReads = BTreeMap<NamedRead, BTreeSet<Point>>;
+pub(super) type NamedReads = BTreeMap<NamedRead, BTreeSet<ReadAt>>;
 
 /// Where the value of a register comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -173,15 +183,16 @@ impl NameTrack {
         before.map_or(self.entering[block], |(_, has_value)| *has_value)
     }
 
-    /// Follow the name along every edge.
-    fn enter_blocks(&mut self, predecessors: &[Vec<usize>]) {
+    /// Follow the name along every edge; `on_entry` says whether it has the
+    /// value when the function begins.
+    fn enter_blocks(&mut self, predecessors: &[Vec<usize>], on_entry: bool) {
         let mut has_changed = true;
         while has_changed {
             has_changed = false;
             for block in 0..self.effects.len() {
                 let preds = predecessors.get(block).map_or(&[][..], Vec::as_slice);
-                let has_value = block != 0
-                    && !preds.is_empty()
+                let has_value = (block != 0 || on_entry)
+                    && (block == 0 || !preds.is_empty())
                     && (preds.iter()).all(|&pred| self.has_value_at((pred, usize::MAX)));
                 has_changed |= has_value != self.entering[block];
                 self.entering[block] = has_value;
@@ -202,7 +213,7 @@ impl<'a> PreviewBuilder<'a> {
             return;
         };
         let place = self.point_of_expression(site);
-        let is_moved = place != (site.block_idx, at_op(site.op_idx));
+        let is_moved = place.point != (site.block_idx, at_op(site.op_idx));
         if !is_moved && self.ssa_emission_owns(vn) {
             return;
         }
@@ -239,12 +250,14 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// Where the expression being lowered for `site` will be read.
-    fn point_of_expression(&self, site: LoweringSite) -> Point {
-        match (self.join_web.pin, self.placement_site) {
+    fn point_of_expression(&self, site: LoweringSite) -> ReadAt {
+        let point = match (self.join_web.pin, self.placement_site) {
             (Some(pin), _) => (self.pcode_block_idx(pin.block_idx), HEAD),
             (None, Some(placed)) => (self.pcode_block_idx(placed.block_idx), at_op(placed.op_idx)),
             (None, None) => (site.block_idx, at_op(site.op_idx)),
-        }
+        };
+        let along = self.join_web.returned_from.filter(|&pred| pred != point.0);
+        ReadAt { point, along }
     }
 
     /// A variable for every read whose name may not have its value. `copies`
@@ -297,12 +310,12 @@ impl<'a> PreviewBuilder<'a> {
         &'r self,
         (bodies, leaving): (&LoweredBodies, &[Option<PreHirExpr>]),
         copies: &[SplitJoinCopy],
-    ) -> Vec<(&'r NamedRead, BTreeSet<Point>)> {
+    ) -> Vec<(&'r NamedRead, BTreeSet<ReadAt>)> {
         let mut by_name: BTreeMap<(&String, (u64, u64, u32)), Vec<_>> = BTreeMap::new();
         for (read, places) in &self.join_web.named_reads {
             let ((_, _, space, offset, size), name) = read;
             let mut places = places.clone();
-            places.retain(|place| self.is_read_at(name, *place, (bodies, leaving)));
+            places.retain(|place| self.is_read_at(name, place.point, (bodies, leaving)));
             if !places.is_empty() {
                 let storage = (*space, *offset, *size);
                 let reads = by_name.entry((name, storage)).or_default();
@@ -315,7 +328,7 @@ impl<'a> PreviewBuilder<'a> {
             let Some(track) = self.track_of(name, &storage, bodies, copies) else {
                 continue;
             };
-            let is_stale = |(read, places): &(&NamedRead, BTreeSet<Point>)| {
+            let is_stale = |(read, places): &(&NamedRead, BTreeSet<ReadAt>)| {
                 let from = (read.0.0, at_op(read.0.1));
                 let is_behind_merge =
                     matches!(self.origin_of(&read.0), Some(Origin::Merge(_)) | None);
@@ -381,8 +394,17 @@ impl<'a> PreviewBuilder<'a> {
                 track.assign((block, at_op(self.pcode.blocks[block].ops.len())), true);
             }
         }
-        track.enter_blocks(&self.heritage_predecessors);
+        let on_entry = self.is_param_in(name, storage);
+        track.enter_blocks(&self.heritage_predecessors, on_entry);
         Some(track)
+    }
+
+    /// Whether `name` is the parameter that comes in the register `storage`.
+    fn is_param_in(&self, name: &str, storage: &Varnode) -> bool {
+        self.abi_state()
+            .param_slot_for_varnode(storage)
+            .and_then(|index| self.params.get(&index))
+            .is_some_and(|param| param.name == name)
     }
 
     fn track_block(
@@ -521,7 +543,7 @@ impl<'a> PreviewBuilder<'a> {
     fn stale_name_of(
         &self,
         (read, name): &NamedRead,
-        places: &BTreeSet<Point>,
+        places: &BTreeSet<ReadAt>,
     ) -> Option<StaleName> {
         let storage = (read.2, read.3, read.4);
         let mut origin = self.origin_of(read)?;
@@ -560,7 +582,18 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Whether one of `points` is on a path from `from` to `to` that does not
     /// come back to `from`.
-    fn runs_between(&self, points: &BTreeSet<Point>, from: Point, to: Point) -> bool {
+    fn runs_between(&self, points: &BTreeSet<Point>, from: Point, to: ReadAt) -> bool {
+        match to.along {
+            Some(pred) => {
+                let (block, end) = to.point;
+                self.runs_on_the_way(points, from, (pred, usize::MAX))
+                    || points.range((block, 0)..(block, end)).next().is_some()
+            }
+            None => self.runs_on_the_way(points, from, to.point),
+        }
+    }
+
+    fn runs_on_the_way(&self, points: &BTreeSet<Point>, from: Point, to: Point) -> bool {
         if from == to || points.is_empty() {
             return false;
         }
@@ -588,9 +621,11 @@ impl<'a> PreviewBuilder<'a> {
         }
         let mut copies = match stale.origin {
             Origin::Entry => {
-                let is_param = self.params.values().any(|param| param.name == stale.name);
-                let value = PreHirExpr::Var(stale.name.clone());
-                vec![is_param.then_some((0, CopyPlace::Start, value))?]
+                // Only what the register read holds: the rest of a wider
+                // parameter is not part of the value.
+                let (width, size) = (self.param_width(&stale.name)?, stale.storage.2);
+                let value = low_bytes(&stale.name, width, size);
+                vec![(width >= size).then_some((0, CopyPlace::Start, value))?]
             }
             Origin::Latch(block) => {
                 let followed = StaleName {

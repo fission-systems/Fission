@@ -224,6 +224,11 @@ fn low_bytes(size: u32) -> u64 {
     u64::MAX >> (64 - 8 * size)
 }
 
+fn signed(value: u64, size: u32) -> i64 {
+    let unused = 64 - 8 * size;
+    ((value << unused) as i64) >> unused
+}
+
 /// What memory holds at `address`: no fixture stores.
 fn loaded(address: u64) -> u64 {
     address.wrapping_mul(3)
@@ -257,10 +262,13 @@ fn pcode_result(pcode: &PcodeFunction, carrier: u64, arg: u64) -> u64 {
         let mut next = blk.successors.first().map(|s| *s as usize);
         for o in &blk.ops {
             match o.opcode {
-                PcodeOpcode::IntEqual => {
-                    let r = u64::from(
-                        value(&o.inputs[0], &regs, &uniq) == value(&o.inputs[1], &regs, &uniq),
-                    );
+                PcodeOpcode::IntEqual | PcodeOpcode::IntNotEqual | PcodeOpcode::IntSLess => {
+                    let [l, r] = [0, 1].map(|input| value(&o.inputs[input], &regs, &uniq));
+                    let r = u64::from(match o.opcode {
+                        PcodeOpcode::IntEqual => l == r,
+                        PcodeOpcode::IntNotEqual => l != r,
+                        _ => signed(l, o.inputs[0].size) < signed(r, o.inputs[0].size),
+                    });
                     let to = o.output.as_ref().unwrap();
                     match is_register_space_id(to.space_id) {
                         true => write(to, r, &mut regs),
@@ -286,7 +294,10 @@ fn pcode_result(pcode: &PcodeFunction, carrier: u64, arg: u64) -> u64 {
                 PcodeOpcode::Load => {
                     let to = o.output.as_ref().unwrap();
                     let r = loaded(value(&o.inputs[1], &regs, &uniq)) & low_bytes(to.size);
-                    uniq.insert(to.offset, r);
+                    match is_register_space_id(to.space_id) {
+                        true => write(to, r, &mut regs),
+                        false => drop(uniq.insert(to.offset, r)),
+                    }
                 }
                 PcodeOpcode::Call => {
                     regs.insert(0, CALL_RESULT);
@@ -345,6 +356,16 @@ fn eval(e: &PreHirExpr, vars: &BTreeMap<String, u64>) -> u64 {
             rhs,
             ..
         } => u64::from(eval(lhs, vars) != eval(rhs, vars)),
+        PreHirExpr::Binary {
+            op: op @ (PreHirBinaryOp::SLt | PreHirBinaryOp::SLe),
+            lhs,
+            rhs,
+            ..
+        } => {
+            // The fixtures order 32-bit values only.
+            let [l, r] = [lhs, rhs].map(|side| signed(eval(side, vars) & 0xffff_ffff, 4));
+            u64::from(l < r || (l == r && *op == PreHirBinaryOp::SLe))
+        }
         PreHirExpr::Call { .. } => CALL_RESULT,
         PreHirExpr::Load {
             ptr,
@@ -416,6 +437,17 @@ fn step(stmt: &PreHirStmt, vars: &mut BTreeMap<String, u64>, fuel: &mut u32) -> 
                 else_body
             };
             exec(body, vars, fuel)
+        }
+        PreHirStmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            // The fixtures switch on 32-bit values only.
+            let value = signed(eval(expr, vars) & 0xffff_ffff, 4);
+            let taken = cases.iter().find(|case| case.values.contains(&value));
+            exec(taken.map_or(default, |case| &case.body), vars, fuel)
         }
         PreHirStmt::While { cond, body, .. } => {
             while eval(cond, vars) != 0 {
@@ -521,6 +553,18 @@ fn free_vars(list: &[PreHirStmt], assigned: &mut Vec<String>, read: &mut Vec<Str
                 free_vars(then_body, assigned, read);
                 free_vars(else_body, assigned, read);
             }
+            PreHirStmt::Switch {
+                expr,
+                cases,
+                default,
+                ..
+            } => {
+                expr_vars(expr, read);
+                cases
+                    .iter()
+                    .for_each(|case| free_vars(&case.body, assigned, read));
+                free_vars(default, assigned, read);
+            }
             PreHirStmt::Return(Some(e), _) => expr_vars(e, read),
             _ => {}
         }
@@ -528,14 +572,28 @@ fn free_vars(list: &[PreHirStmt], assigned: &mut Vec<String>, read: &mut Vec<Str
 }
 
 /// Runs of `body` against the p-code on `ARGS`; the number of runs checked.
-const ARGS: [u64; 6] = [0, 1, 2, 7, 0x8000_0000, u64::MAX];
+const ARGS: [u64; 11] = [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    7,
+    0x8000_0000,
+    1 << 32,
+    (1 << 32) + 2,
+    u64::MAX,
+];
 
 pub(super) fn assert_body_matches_pcode(pcode: &PcodeFunction, body: &[PreHirStmt]) -> usize {
     let (mut assigned, mut read) = (Vec::new(), Vec::new());
     free_vars(body, &mut assigned, &mut read);
     read.sort();
     read.dedup();
-    let formals: Vec<&String> = read.iter().filter(|v| !assigned.contains(v)).collect();
+    // The parameter may be assigned too, once its register is written.
+    let is_formal = |v: &&String| !assigned.contains(v) || *v == "param_1";
+    let formals: Vec<&String> = read.iter().filter(is_formal).collect();
     assert_eq!(
         formals.len(),
         1,
@@ -729,7 +787,7 @@ fn t12_a_declined_attempt_does_not_change_the_baseline_output() {
 }
 
 /// A prepared builder whatever its SSA variant.
-fn prepared_any<'a>(
+pub(super) fn prepared_any<'a>(
     pcode: &'a PcodeFunction,
     options: &'a MlilPreviewOptions,
 ) -> PreviewBuilder<'a> {

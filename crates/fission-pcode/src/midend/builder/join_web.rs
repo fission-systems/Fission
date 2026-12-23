@@ -251,6 +251,9 @@ pub(super) struct JoinWebState {
     pub(super) select_repairs: std::rc::Rc<super::merge_selects::SelectRepairs>,
     /// The register reads that came out as a name (see `stale_reads.rs`).
     pub(super) named_reads: super::stale_reads::NamedReads,
+    /// The p-code block whose own return value is being lowered for a `return`
+    /// that it shares.
+    pub(super) returned_from: Option<usize>,
     /// Rebuild only: what those of them read whose name had lost the value.
     pub(super) stale_reads: std::rc::Rc<super::stale_reads::StaleReadRepairs>,
     /// Rebuild only: the webs named by `prepare_join_web_emission`.

@@ -655,14 +655,19 @@ impl<'a> PreviewBuilder<'a> {
 impl ReachingWrite {
     /// The low `size` bytes of the written variable.
     pub(super) fn value(&self, size: u32) -> PreHirExpr {
-        let read = PreHirExpr::Var(self.name.clone());
-        if self.width == size {
-            return read;
-        }
-        PreHirExpr::Cast {
-            ty: type_from_size(size, false),
-            expr: Box::new(read),
-        }
+        low_bytes(&self.name, self.width, size)
+    }
+}
+
+/// The low `size` bytes of the variable `name`, which has `width`.
+pub(super) fn low_bytes(name: &str, width: u32, size: u32) -> PreHirExpr {
+    let read = PreHirExpr::Var(name.to_string());
+    if width == size {
+        return read;
+    }
+    PreHirExpr::Cast {
+        ty: type_from_size(size, false),
+        expr: Box::new(read),
     }
 }
 

@@ -4,7 +4,7 @@
 //! Like `split_join_tests`, every fixture merges a register in a function with
 //! a call, which the scalar-SSA emission plan declines, and runs the emitted
 //! body against the original p-code.
-use super::fcs_host_tests::{assert_body_matches_pcode, register};
+use super::fcs_host_tests::{PARAM_REG, assert_body_matches_pcode, register};
 use super::split_join_tests::{
     call, function, goto, goto_if_zero, low_half, rax, ret, save_param, saved,
 };
@@ -195,7 +195,7 @@ fn a_join_entered_from_inside_an_arm_keeps_the_name_it_reads() {
     ]));
 }
 
-/// `call(); eax = 1; if (param != 0) eax = call(); return eax`.
+/// `call(); if (param != 0) eax = 5; else eax = call(); return eax`.
 fn exit_register_written_twice() -> PcodeFunction {
     let ret = vec![op(0, PcodeOpcode::Return, None, vec![rax()])];
     function(vec![
@@ -205,13 +205,12 @@ fn exit_register_written_twice() -> PcodeFunction {
             vec![
                 save_param(),
                 call(),
-                call(),
-                mov(rax(), 1),
                 goto_if_zero(low_half(saved()), 0x3000),
             ],
         ),
-        (0x2000, vec![2], vec![call()]),
-        (0x3000, vec![], vec![ret]),
+        (0x2000, vec![3], vec![mov(rax(), 5), goto(0x4000)]),
+        (0x3000, vec![3], vec![call()]),
+        (0x4000, vec![], vec![ret]),
     ])
 }
 
@@ -233,4 +232,109 @@ fn a_function_that_returns_nothing_gets_no_variable_for_its_exit_register() {
     };
     assert!(is_repaired(None), "the fixture reads no stale name");
     assert!(!is_repaired(Some(&void)));
+}
+
+/// `call(); eax = 1; if (param != 0) eax = [param]; return eax`. The shared
+/// `return` states what the first block left in the register, and that is read
+/// on the way straight from there, never after the second write.
+#[test]
+fn a_shared_return_reads_what_each_way_in_left() {
+    let pcode = function(vec![
+        (
+            0x1000,
+            vec![1, 2],
+            vec![
+                save_param(),
+                call(),
+                mov(rax(), 1),
+                goto_if_zero(low_half(saved()), 0x3000),
+            ],
+        ),
+        (0x2000, vec![2], vec![load(rax())]),
+        (0x3000, vec![], vec![ret()]),
+    ]);
+    assert_built_right(&pcode);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.build_hir("fixture", 0x1000).expect("body");
+    let planned: Vec<_> = builder.join_web.stale_reads.carriers().collect();
+    assert!(planned.is_empty(), "{planned:?}");
+}
+
+/// `if (p != 0) { if (low(p) != 0) p += 8; do { p += 8; } while (low(p) == 0); }
+/// call(); return p + 1`. A parameter has its register's value from the start,
+/// so the first two tests need no variable. (The value the loop starts with is
+/// still read under the wrong name: that merge has no write on one way in.)
+#[test]
+fn a_parameter_read_before_its_register_is_written_keeps_its_name() {
+    let param = || register(PARAM_REG);
+    let advance = || {
+        let terms = vec![param(), Varnode::constant(8, 8)];
+        vec![op(0, PcodeOpcode::IntAdd, Some(param()), terms)]
+    };
+    let pcode = function(vec![
+        (
+            0x1000,
+            vec![1, 4],
+            vec![save_param(), goto_if_zero(param(), 0x5000)],
+        ),
+        (
+            0x2000,
+            vec![2, 3],
+            vec![goto_if_zero(low_half(saved()), 0x4000)],
+        ),
+        (0x3000, vec![3], vec![advance()]),
+        (
+            0x4000,
+            vec![3, 4],
+            vec![advance(), goto_if_zero(low_half(param()), 0x4000)],
+        ),
+        (0x5000, vec![], vec![call(), add(rax(), param(), 1), ret()]),
+    ]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.build_hir("fixture", 0x1000).expect("body");
+    let mut copies = builder.join_web.stale_reads.copies();
+    assert!(copies.all(|copy| copy.block != 0));
+}
+
+/// `flag = low(param) == 0; param = 0; if (!flag) { call(); param = [param]; }
+/// return param + 1`. What is kept of the parameter for the jump is the part
+/// the comparison reads.
+#[test]
+fn a_kept_part_of_a_parameter_leaves_out_the_rest() {
+    let param = || register(PARAM_REG);
+    let assign = |opcode, inputs| vec![op(0, opcode, Some(param()), inputs)];
+    let zero = vec![low_half(param()), Varnode::constant(0, 4)];
+    let compare = op(0, PcodeOpcode::IntEqual, Some(zero_flag()), zero);
+    let je = op(
+        0,
+        PcodeOpcode::CBranch,
+        None,
+        vec![constant(0x3000), zero_flag()],
+    );
+    let clear = assign(PcodeOpcode::Copy, vec![Varnode::constant(0, 8)]);
+    let load = assign(PcodeOpcode::Load, vec![constant(3), saved()]);
+    let pcode = function(vec![
+        (
+            0x1000,
+            vec![1, 2],
+            vec![save_param(), vec![compare], clear, vec![je]],
+        ),
+        (0x2000, vec![2], vec![call(), load]),
+        (0x3000, vec![], vec![add(rax(), param(), 1), ret()]),
+    ]);
+    assert_built_right(&pcode);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.build_hir("fixture", 0x1000).expect("body");
+    let kept: Vec<_> = (builder.join_web.stale_reads.copies())
+        .filter(|copy| copy.block == 0)
+        .map(|copy| &copy.value)
+        .collect();
+    let half = type_from_size(4, false);
+    assert!(
+        matches!(kept[..], [PreHirExpr::Cast { ty, .. }] if *ty == half),
+        "{kept:?}"
+    );
 }
