@@ -292,7 +292,7 @@ impl<'a> PreviewBuilder<'a> {
                 continue;
             };
             if self
-                .add_carrier(&stale, &mut repairs, names, &bodies)
+                .add_carrier(&stale, (&mut repairs, &mut *names), &bodies)
                 .is_some()
             {
                 repairs.reads.insert(read.clone(), stale);
@@ -634,8 +634,7 @@ impl<'a> PreviewBuilder<'a> {
     fn add_carrier(
         &self,
         stale: &StaleName,
-        repairs: &mut StaleReadRepairs,
-        names: &mut CarrierNames,
+        (repairs, names): (&mut StaleReadRepairs, &mut CarrierNames),
         bodies: &LoweredBodies,
     ) -> Option<PreHirExpr> {
         if let Some(carrier) = repairs.carriers.get(stale) {
@@ -654,7 +653,7 @@ impl<'a> PreviewBuilder<'a> {
                     origin: Origin::Merge(block),
                     ..stale.clone()
                 };
-                let value = self.add_carrier(&followed, repairs, names, bodies)?;
+                let value = self.add_carrier(&followed, (&mut *repairs, &mut *names), bodies)?;
                 vec![(block, CopyPlace::Start, value)]
             }
             Origin::Merge(_) | Origin::Write(..) => self.copies_of_writes(stale, bodies)?,
