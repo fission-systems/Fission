@@ -719,18 +719,18 @@ impl FissionTools {
         }
     }
 
-    fn offered_definitions(&self) -> impl Iterator<Item = &'static Value> + '_ {
-        tool_definitions_cached().iter().filter(|definition| {
-            definition["name"]
-                .as_str()
-                .is_some_and(|name| self.offers(name))
-        })
+    /// The definitions this server lists and describes.
+    fn offered_definitions(&self) -> &'static [Value] {
+        match self.set {
+            McpToolSet::All => tool_definitions_cached(),
+            McpToolSet::Static => static_tool_definitions(),
+        }
     }
 }
 
 impl ToolRunner for FissionTools {
     fn tools(&self) -> Vec<Value> {
-        self.offered_definitions().cloned().collect()
+        self.offered_definitions().to_vec()
     }
 
     fn argv(&self, tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, ArgvError> {
@@ -793,6 +793,7 @@ impl ToolRunner for FissionTools {
         if let Some(name) = uri.strip_prefix("fission://tool/") {
             let Some(tool) = self
                 .offered_definitions()
+                .iter()
                 .find(|t| t["name"].as_str() == Some(name))
             else {
                 return Err(ResourceError::NotFound(uri.to_string()));
@@ -1026,6 +1027,7 @@ impl ToolRunner for FissionTools {
         let candidates: Vec<String> = match (reference, argument.name.as_str()) {
             (CompletionRef::Resource { uri }, "name") if uri == "fission://tool/{name}" => self
                 .offered_definitions()
+                .iter()
                 .filter_map(|t| t["name"].as_str().map(str::to_string))
                 .collect(),
             (CompletionRef::Resource { uri }, "section") if uri == "fission://skill/{section}" => {

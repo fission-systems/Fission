@@ -2600,9 +2600,9 @@ in the table other than `verify`, `call`, `sandbox`, `fuzz` and `patch`, so no t
 runs guest code, not even in the emulator, and none writes a file. Use it where a
 client or its users should not run code from the binaries they open. The server
 treats a left-out tool as unknown (`tools/call` answers `-32602` and starts no
-child), and its instructions and prompts name only the tools it offers. The
-static set is an allow-list, so a tool added later stays out of it until it is
-classified. `--tools all` is the default.
+child), and its instructions, prompts and tool descriptions name only the tools
+it offers. The static set is an allow-list, so a tool added later stays out of it
+until it is classified. `--tools all` is the default.
 
 Not tools, by design: `debug` (native process control and stateful sessions),
 `script` (arbitrary Rhai and host files), `mcp`, `schema`, `skill`,

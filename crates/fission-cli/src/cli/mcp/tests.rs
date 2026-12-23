@@ -1038,7 +1038,8 @@ fn resources_and_prompts_expose_skill_guide_and_workflows() {
 const RUNS_OR_WRITES: [&str; 5] = ["verify", "call", "sandbox", "fuzz", "patch"];
 
 /// The static server lists every other tool, in table order and with the same
-/// definition, and each one it lists declares itself read-only.
+/// definition (but for `decompile`'s description, whose default names
+/// `verify`), and each one it lists declares itself read-only.
 #[test]
 fn the_static_set_is_every_tool_that_neither_runs_code_nor_writes() {
     let listed = reply_from(&STATIC, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)["result"]
@@ -1056,10 +1057,13 @@ fn the_static_set_is_every_tool_that_neither_runs_code_nor_writes() {
     for definition in &listed {
         let name = definition["name"].as_str().unwrap();
         assert_eq!(definition["annotations"]["readOnlyHint"], true, "{name}");
-        let full = tool_definitions()
+        let mut full = tool_definitions()
             .into_iter()
             .find(|t| t["name"] == name)
             .unwrap();
+        if name == "decompile" {
+            full["description"] = definition["description"].clone();
+        }
         assert_eq!(definition, &full, "{name}");
     }
 }
@@ -1102,7 +1106,8 @@ fn a_static_server_refuses_the_tools_it_leaves_out() {
 }
 
 /// Everything the static server tells the agent (its instructions, the
-/// instructions resource and every prompt) names only tools it offers.
+/// instructions resource, every prompt and every tool definition) names only
+/// tools it offers.
 #[test]
 fn a_static_server_never_points_the_agent_at_a_tool_it_left_out() {
     let texts = |runner: &FissionTools| {
@@ -1142,6 +1147,25 @@ fn a_static_server_never_points_the_agent_at_a_tool_it_left_out() {
         "{static_texts:#?}"
     );
     assert!(static_texts[0].contains("fission_cli skill"));
+    // Tool definitions, as `tools/list` and `fission://tool/{name}` give them.
+    // "call" is an English word there ("call cross-references"), so it counts
+    // only when written as a tool name.
+    let definitions: Vec<String> = STATIC
+        .tools()
+        .iter()
+        .flat_map(|tool| {
+            let uri = format!("fission://tool/{}", tool["name"].as_str().unwrap());
+            let resource = STATIC.read_resource(&uri).unwrap();
+            [tool.to_string(), resource[0].text.clone().unwrap()]
+        })
+        .collect();
+    let mut named_in_definitions = named_left_out_tools(&definitions);
+    named_in_definitions.retain(|name| name != "call");
+    assert!(
+        named_in_definitions.is_empty(),
+        "{named_in_definitions:?}: {definitions:#?}"
+    );
+    assert!(definitions.iter().all(|text| !text.contains("`call`")));
     assert_eq!(STATIC.prompts().len(), ALL.prompts().len());
     // The default server names them, so the scan above can find them.
     let mut named = named_left_out_tools(&texts(&ALL));

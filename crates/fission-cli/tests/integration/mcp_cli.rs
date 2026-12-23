@@ -561,6 +561,10 @@ fn a_static_server_offers_only_inspection_and_decompilation() {
             .unwrap()
             .contains("verify")
     );
+    for tool in replies["2"]["result"]["tools"].as_array().unwrap() {
+        let description = tool["description"].as_str().unwrap();
+        assert!(!description.contains("verify"), "{description}");
+    }
 
     let (decompiled, is_error) = envelope(&replies, 3);
     assert!(!is_error, "{decompiled}");
