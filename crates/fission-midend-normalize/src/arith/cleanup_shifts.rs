@@ -397,6 +397,15 @@ pub fn merge_consecutive_shifts(expr: &PreHirExpr) -> Option<PreHirExpr> {
         ) if *bits > 0 && bits == inner_bits => *bits,
         _ => return None,
     };
+    // A wider operand is shifted in its own width, and the nodes' width only
+    // truncates what comes out: neither form below holds then.
+    if let NirType::Int {
+        bits: operand_bits, ..
+    } = expr_type(x)
+        && operand_bits > width
+    {
+        return None;
+    }
     let total = k1.checked_add(*k2)?;
     // Shifting a logical shift by at least the operand width yields zero.
     // The bound is the actual bit width, not a fixed 64.
@@ -743,6 +752,22 @@ mod shift_width_and_identity_tests {
             lhs: Box::new(inner),
             rhs: Box::new(PreHirExpr::Const(amount, int_ty(32, false))),
             ty,
+        }
+    }
+
+    /// A shift over a wider operand is computed in the operand's width, and
+    /// the node's type only truncates what comes out.
+    #[test]
+    fn merge_consecutive_shifts_declines_over_a_wider_operand() {
+        let wide = PreHirExpr::Cast {
+            ty: int_ty(64, false),
+            expr: Box::new(PreHirExpr::Var("x".to_string())),
+        };
+        let narrow = int_ty(32, false);
+        for amount in [20, 4] {
+            let inner = shr(wide.clone(), amount, narrow.clone());
+            let expr = shr(inner, amount, narrow.clone());
+            assert_eq!(merge_consecutive_shifts(&expr), None, "{expr:?}");
         }
     }
 

@@ -269,6 +269,12 @@ pub fn collapse_trivial_pointer_alias_bindings(func: &mut PreHirFunction) -> boo
         .chain(func.locals.iter())
         .map(|binding| binding.name.clone())
         .collect();
+    // Whether `source` still holds what it did when the bindings were made.
+    let holds_still = |source: &str| {
+        declared.contains(source)
+            && !var_is_assigned_in_stmts(&func.body, source)
+            && !pointer_var_is_address_taken(func, source)
+    };
     let mut aliases = HashMap::<String, PreHirExpr>::default();
     for binding in &func.locals {
         if !matches!(binding.ty, NirType::Ptr(_)) {
@@ -301,9 +307,7 @@ pub fn collapse_trivial_pointer_alias_bindings(func: &mut PreHirFunction) -> boo
         // `p` once on entry, ahead of any call that changes it.
         if !binding.name.starts_with("slot_")
             && let Some(source) = pointer_alias_source_var(&replacement)
-            && (!declared.contains(source)
-                || var_is_assigned_in_stmts(&func.body, source)
-                || pointer_var_is_address_taken(func, source))
+            && !holds_still(source)
         {
             continue;
         }
@@ -315,6 +319,23 @@ pub fn collapse_trivial_pointer_alias_bindings(func: &mut PreHirFunction) -> boo
     }
     if aliases.is_empty() {
         return false;
+    }
+
+    // A `slot_N` alias follows its source, so a snapshot taken of one is a
+    // snapshot of that source, which has to hold still all the same.
+    let moving: Vec<String> = aliases
+        .keys()
+        .filter(|name| !name.starts_with("slot_"))
+        .filter(|name| {
+            resolve_pointer_alias_replacement(name, &aliases)
+                .as_ref()
+                .and_then(pointer_alias_source_var)
+                .is_some_and(|source| !holds_still(source))
+        })
+        .cloned()
+        .collect();
+    for name in &moving {
+        aliases.remove(name);
     }
 
     // Resolve alias chains (`q = p; p = base`) to their final stable source
@@ -2268,5 +2289,35 @@ mod pointer_alias_snapshot_tests {
         };
         assert!(!collapse_trivial_pointer_alias_bindings(&mut func));
         assert!(func.locals.iter().any(|b| b.name == "q"));
+    }
+
+    /// `slot_0` follows `p`, but `q = slot_0` still took the value `p` had.
+    #[test]
+    fn does_not_snapshot_a_pointer_through_a_slot_alias() {
+        let returned =
+            || PreHirStmt::Return(Some(PreHirExpr::Var("q".to_string())), Default::default());
+        let mut func = PreHirFunction {
+            name: "slot_snapshot".to_string(),
+            params: vec![binding("p", None), binding("other", None)],
+            locals: vec![
+                binding("slot_0", Some(PreHirExpr::Var("p".to_string()))),
+                binding("q", Some(PreHirExpr::Var("slot_0".to_string()))),
+            ],
+            body: vec![
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("p".to_string()),
+                    rhs: PreHirExpr::Var("other".to_string()),
+                },
+                returned(),
+            ],
+            ..Default::default()
+        };
+        collapse_trivial_pointer_alias_bindings(&mut func);
+        assert_eq!(func.body[1], returned());
+        assert_eq!(
+            func.locals,
+            vec![binding("q", Some(PreHirExpr::Var("p".to_string())))]
+        );
     }
 }

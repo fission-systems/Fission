@@ -34,7 +34,68 @@ pub fn fold_unordered_predicates(func: &mut PreHirFunction) -> bool {
     for stmt in &mut func.body {
         changed |= visit_stmt(stmt, restate_expr);
     }
+    changed |= merge_nested_checks(&mut func.body);
     changed
+}
+
+/// x86 may branch on one flag and then on the other, which nests a test for
+/// unordered-or-equal around one for ordered. With no `else` on either, the two
+/// are one test of their conjunction.
+fn merge_nested_checks(stmts: &mut [PreHirStmt]) -> bool {
+    let mut changed = false;
+    for stmt in stmts {
+        for list in child_lists(stmt) {
+            changed |= merge_nested_checks(list);
+        }
+        if let Some(merged) = merged_check(stmt) {
+            *stmt = merged;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// `stmt` as a single branch, when its two conditions come to one comparison.
+fn merged_check(stmt: &PreHirStmt) -> Option<PreHirStmt> {
+    let PreHirStmt::If {
+        cond: outer,
+        then_body,
+        else_body,
+        origin,
+    } = stmt
+    else {
+        return None;
+    };
+    let [
+        PreHirStmt::If {
+            cond: inner,
+            then_body: body,
+            else_body: inner_else,
+            ..
+        },
+    ] = then_body.as_slice()
+    else {
+        return None;
+    };
+    if !else_body.is_empty() || !inner_else.is_empty() {
+        return None;
+    }
+    let both = PreHirExpr::Binary {
+        op: PreHirBinaryOp::LogicalAnd,
+        lhs: Box::new(outer.clone()),
+        rhs: Box::new(inner.clone()),
+        ty: NirType::Bool,
+    };
+    let cond = restate_predicate(&both).filter(|cond| {
+        matches!(cond, PreHirExpr::Binary { op, .. }
+            if ordered_nan_false(*op) || unordered_nan_true(*op))
+    })?;
+    Some(PreHirStmt::If {
+        cond,
+        then_body: body.clone(),
+        else_body: else_body.clone(),
+        origin: origin.clone(),
+    })
 }
 
 /// x86 keeps a float comparison in flags, and `==` reads two of them: `ZF`
@@ -465,10 +526,11 @@ fn is_number_constant(expr: &PreHirExpr) -> bool {
     }
 }
 
+/// The variable `expr` is, or converts to another float type: it is NaN
+/// exactly when `expr` is.
 fn get_var_name(expr: &PreHirExpr) -> Option<&str> {
-    match expr {
+    match strip_float_casts(expr) {
         PreHirExpr::Var(name) => Some(name),
-        PreHirExpr::Cast { expr: inner, .. } => get_var_name(inner),
         _ => None,
     }
 }
@@ -521,7 +583,7 @@ fn get_negated_isnan_var(expr: &PreHirExpr) -> Option<&str> {
 fn nan_guard_args(expr: &PreHirExpr, out: &mut Vec<PreHirExpr>) -> bool {
     match expr {
         PreHirExpr::Call { target, args, .. } if target == "__isnan" && args.len() == 1 => {
-            out.push(strip_casts(&args[0]).clone());
+            out.push(strip_float_casts(&args[0]).clone());
             true
         }
         PreHirExpr::Binary {
@@ -535,18 +597,11 @@ fn nan_guard_args(expr: &PreHirExpr, out: &mut Vec<PreHirExpr>) -> bool {
     }
 }
 
-fn strip_casts(expr: &PreHirExpr) -> &PreHirExpr {
-    match expr {
-        PreHirExpr::Cast { expr: inner, .. } => strip_casts(inner),
-        _ => expr,
-    }
-}
-
-/// Structural match that ignores the width a cast claims and the type a
+/// Structural match that ignores the width a float cast claims and the type a
 /// constant carries.  `nan(0)` and the `0` in `x f> 0` are the same operand
 /// even though the guard reads it as a double and the compare as a float.
 fn same_operand(a: &PreHirExpr, b: &PreHirExpr) -> bool {
-    match (strip_casts(a), strip_casts(b)) {
+    match (strip_float_casts(a), strip_float_casts(b)) {
         (PreHirExpr::Const(x, _), PreHirExpr::Const(y, _)) => x == y,
         (x, y) => x == y,
     }
@@ -1067,6 +1122,43 @@ mod tests {
         assert_eq!(after, unordered);
     }
 
+    fn against_zero(op: PreHirBinaryOp, ty: NirType) -> PreHirExpr {
+        PreHirExpr::Binary {
+            op,
+            lhs: Box::new(PreHirExpr::Cast {
+                ty: ty.clone(),
+                expr: Box::new(PreHirExpr::Var("x".to_string())),
+            }),
+            rhs: Box::new(PreHirExpr::Const(0, ty)),
+            ty: bool_ty(),
+        }
+    }
+
+    /// `(int)x` is some integer for a NaN `x`, so the guard on `x` still
+    /// decides the answer. A float conversion keeps a NaN a NaN.
+    #[test]
+    fn keeps_a_guard_over_a_converted_operand() {
+        use PreHirBinaryOp::{Eq, LogicalAnd, LogicalOr, Ne, Or};
+        let int = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        for (join, guard, op) in [
+            (LogicalAnd, not_isnan("x"), Eq),
+            (LogicalOr, isnan("x"), Ne),
+            (Or, isnan("x"), Ne),
+        ] {
+            let guarded = logical(join, guard, against_zero(op, int.clone()));
+            let (changed, after) = run_on(guarded.clone());
+            assert!(!changed, "{guarded:?}");
+            assert_eq!(after, guarded);
+        }
+
+        let widened = against_zero(Eq, NirType::Float { bits: 64 });
+        let guarded = logical(LogicalAnd, not_isnan("x"), widened.clone());
+        assert_eq!(run_on(guarded).1, widened);
+    }
+
     #[test]
     fn keeps_guard_when_removal_would_evaluate_a_side_effecting_operand() {
         let call = PreHirExpr::Call {
@@ -1341,7 +1433,7 @@ mod unordered_predicate_tests {
             bin(Or, unordered(), bin(Lt, var("x"), var("z"))),
             bin(
                 Or,
-                call("__isnan", vec![probe()]),
+                bin(LogicalOr, call("__isnan", vec![probe()]), isnan("y")),
                 bin(Lt, probe(), var("y")),
             ),
         ] {
@@ -1441,6 +1533,63 @@ mod unordered_predicate_tests {
         ]);
         fold_unordered_predicates(&mut func);
         assert_eq!(func.body, vec![branch(cmp(Eq))]);
+    }
+
+    fn when(cond: PreHirExpr, then: Vec<PreHirStmt>, other: Vec<PreHirStmt>) -> PreHirStmt {
+        PreHirStmt::If {
+            cond,
+            then_body: std::rc::Rc::new(then),
+            else_body: std::rc::Rc::new(other),
+            origin: Default::default(),
+        }
+    }
+
+    /// `jne` then `jp` tests the flags in turn: unordered-or-equal around
+    /// ordered, which together are `==`.
+    #[test]
+    fn states_nested_flag_branches_as_one_equality() {
+        let ordered = || bin(LogicalAnd, not(isnan("x")), not(isnan("y")));
+        let body = || vec![PreHirStmt::Break];
+        for (outer, inner, expected) in [
+            (flag(Eq), ordered(), cmp(Eq)),
+            (ordered(), flag(Eq), cmp(Eq)),
+            (flag(Lt), ordered(), cmp(Lt)),
+        ] {
+            let both = bin(LogicalAnd, outer.clone(), inner.clone());
+            assert_same_truth_table(&both, &expected);
+            let nested = vec![when(inner, body(), vec![])];
+            let mut func = function(vec![when(outer, nested, vec![])]);
+            assert!(fold_unordered_predicates(&mut func));
+            assert_eq!(func.body, vec![when(expected, body(), vec![])]);
+        }
+    }
+
+    #[test]
+    fn keeps_nested_branches_that_are_not_one_test() {
+        let ordered = || bin(LogicalAnd, not(isnan("x")), not(isnan("y")));
+        let other = || bin(LogicalAnd, not(isnan("x")), not(isnan("z")));
+        let body = || vec![PreHirStmt::Break];
+        let inner = || when(ordered(), body(), vec![]);
+        let outer = |then| when(flag(Eq), then, vec![]);
+        for kept in [
+            when(flag(Eq), vec![inner()], body()),
+            outer(vec![when(ordered(), body(), body())]),
+            outer(vec![assign("x", var("z")), inner()]),
+            outer(vec![inner(), PreHirStmt::Break]),
+            outer(vec![when(other(), body(), vec![])]),
+        ] {
+            let mut func = function(vec![kept]);
+            fold_unordered_predicates(&mut func);
+            let Some(PreHirStmt::If { then_body, .. }) = func.body.first() else {
+                panic!("not a branch: {:?}", func.body);
+            };
+            assert!(
+                then_body
+                    .iter()
+                    .any(|stmt| matches!(stmt, PreHirStmt::If { .. } | PreHirStmt::Assign { .. })),
+                "{then_body:?}"
+            );
+        }
     }
 
     /// The two flags of one comparison may name an operand through different
