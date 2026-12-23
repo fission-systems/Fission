@@ -16,6 +16,7 @@
 //! - [`oracle`]: exhaustive enumeration, independent of the chart (§5.2);
 //! - [`chart`]: Exact, Restricted and Bounded region charts (§5);
 //! - [`emit`]: certificate to statements over opaque host-lowered pieces (§7);
+//! - `loop_form`: which of C's loops a loop is written as;
 //! - [`check`]: the independent local checker (§7);
 //! - [`census`]: every decline reason of a function (diagnostics only);
 //! - [`dispatch`]: the blocks that choose one way by one value (ADR 0036, P2);
@@ -33,6 +34,7 @@ mod check_dispatch;
 pub mod dispatch;
 pub mod emit;
 pub mod host;
+mod loop_form;
 pub mod oracle;
 pub mod partition;
 pub mod rules;

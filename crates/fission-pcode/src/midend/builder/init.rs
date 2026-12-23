@@ -1,4 +1,4 @@
-use super::state::{BuilderCacheMap, BuilderCacheSet};
+use super::state::{BuilderCacheMap, BuilderCacheSet, WholeGraph};
 use super::*;
 use fission_loader::loader::LoadedBinary;
 
@@ -182,6 +182,28 @@ impl<'a> PreviewBuilder<'a> {
         binary: Option<&'a LoadedBinary>,
         type_context: Option<&'a PreviewTypeContext>,
     ) -> Self {
+        Self::on_graph(pcode, options, binary, type_context, WholeGraph::No)
+    }
+
+    /// A builder that computes values on every edge the p-code has. The others
+    /// leave out the edges that make a graph irreducible, and lose the values
+    /// those edges carry.
+    pub(crate) fn on_whole_graph(
+        pcode: &'a PcodeFunction,
+        options: &'a MlilPreviewOptions,
+        binary: Option<&'a LoadedBinary>,
+        type_context: Option<&'a PreviewTypeContext>,
+    ) -> Self {
+        Self::on_graph(pcode, options, binary, type_context, WholeGraph::Wanted)
+    }
+
+    fn on_graph(
+        pcode: &'a PcodeFunction,
+        options: &'a MlilPreviewOptions,
+        binary: Option<&'a LoadedBinary>,
+        type_context: Option<&'a PreviewTypeContext>,
+        whole_graph: WholeGraph,
+    ) -> Self {
         let mut defs = HashMap::default();
         let mut def_sites: HashMap<VarnodeKey, Vec<DefSite<'a>>> = HashMap::default();
         let mut block_defs = Vec::with_capacity(pcode.blocks.len());
@@ -303,7 +325,10 @@ impl<'a> PreviewBuilder<'a> {
         let mut dom_tree = crate::midend::structuring::DomTree::analyze(&successors, &predecessors);
         let cfg_analysis =
             crate::midend::structuring::CfgAnalysis::analyze(&successors, &predecessors);
-        let irreducible_edges = cfg_analysis.irreducible_edges(&dom_tree);
+        let irreducible_edges = match whole_graph {
+            WholeGraph::No => cfg_analysis.irreducible_edges(&dom_tree),
+            WholeGraph::Wanted | WholeGraph::Structured => HashSet::default(),
+        };
 
         let loop_bodies = crate::midend::structuring::loop_analysis::LoopBody::identify_loops(
             &successors,
@@ -440,6 +465,7 @@ impl<'a> PreviewBuilder<'a> {
             cfg_facts,
             dom_tree,
             irreducible_edges,
+            whole_graph,
             virtual_block_map: Vec::new(),
             loop_bodies,
             extra_absorbed_members: Vec::new(),

@@ -11,4 +11,5 @@ pub(crate) use manager::{
 pub(crate) use store::AnalysisStore;
 pub(crate) use structuring::{
     EarlyReturnPass, IrreducibleReductionPass, OrphanGotoRepairPass, SeseStructuringPass,
+    fcs_takes_whole_graphs,
 };

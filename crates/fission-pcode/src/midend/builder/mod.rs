@@ -7,7 +7,7 @@
 pub(super) use super::support::*;
 use super::*;
 use indexmap::IndexMap;
-mod state;
+pub(in crate::midend) mod state;
 pub(super) use state::PreviewBuilder;
 use state::RegisterParamWidthUndo;
 

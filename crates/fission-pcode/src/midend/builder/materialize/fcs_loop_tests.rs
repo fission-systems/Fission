@@ -7,8 +7,9 @@ use super::fcs_host_tests::{PARAM_REG, assert_body_matches_pcode, prepared_any, 
 use super::split_join_tests::{Block, function, goto, rax};
 use super::*;
 use crate::midend::builder::materialize::test_support::{constant, op, test_options, varnode};
+use crate::midend::builder::state::WholeGraph;
 use fission_midend_structuring::fcs::host::{
-    CaptureOrder, HostConfig, HostOutcome, structure_by_fcs_detailed,
+    CaptureOrder, HostConfig, HostDecline, HostOutcome, structure_by_fcs_detailed,
 };
 
 fn rdx() -> Varnode {
@@ -166,6 +167,34 @@ fn one_in_another() -> Vec<Block> {
     ]
 }
 
+/// A cycle entered at two blocks: at its exchange, or behind it when the count
+/// starts at 3.
+fn entered_twice() -> Vec<Block> {
+    vec![
+        (
+            0x1000,
+            vec![1, 2],
+            vec![
+                start(),
+                add(count(), number(1)),
+                jump_on(count(), 3, 0x3000),
+            ],
+        ),
+        (0x2000, vec![2], vec![exchange()]),
+        (
+            0x3000,
+            vec![3, 4],
+            vec![
+                add(rdx(), number(3)),
+                add(count(), number(-1)),
+                jump_on(count(), 0, 0x5000),
+            ],
+        ),
+        (0x4000, vec![1], vec![goto(0x2000)]),
+        (0x5000, vec![], vec![end()]),
+    ]
+}
+
 fn emitted(pcode: &PcodeFunction, order: CaptureOrder) -> Vec<PreHirStmt> {
     let options = test_options();
     let mut builder = prepared_any(pcode, &options);
@@ -183,7 +212,7 @@ fn emitted(pcode: &PcodeFunction, order: CaptureOrder) -> Vec<PreHirStmt> {
 fn count_in(list: &[PreHirStmt], loops: &mut usize, gotos: &mut usize) {
     for stmt in list {
         match stmt {
-            PreHirStmt::While { body, .. } => {
+            PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
                 *loops += 1;
                 count_in(body, loops, gotos);
             }
@@ -269,4 +298,40 @@ fn the_values_a_round_ends_with_matter() {
     assert!(drop_last_assignment(&mut body));
     let run = std::panic::AssertUnwindSafe(|| assert_body_matches_pcode(&pcode, &body));
     assert!(std::panic::catch_unwind(run).is_err(), "{body:#?}");
+}
+
+/// Such a cycle is planned as it is, with one jump and no copied block, by a
+/// host that lowered it on every edge it has.
+#[test]
+fn a_cycle_entered_twice_is_structured_without_splitting_blocks() {
+    let pcode = function(entered_twice());
+    let options = test_options();
+    let mut builder = PreviewBuilder::on_whole_graph(&pcode, &options, None, None);
+    let body = builder.build_hir("f", 0x1000).expect("a body").body;
+    assert_eq!(builder.whole_graph, WholeGraph::Structured);
+    assert!(builder.virtual_block_map.is_empty());
+    assert_body_matches_pcode(&pcode, &body);
+    let (mut loops, mut gotos) = (0, 0);
+    count_in(&body, &mut loops, &mut gotos);
+    assert!(gotos >= 1, "{body:#?}");
+    let exchanges = format!("{body:?}").matches("Const(3,").count();
+    assert_eq!(exchanges, 2, "a test and an addition: {body:#?}");
+}
+
+/// The usual host leaves an edge of such a cycle out and computes values
+/// without it. FCS must not write a body from those.
+#[test]
+fn a_host_that_left_an_edge_out_is_declined() {
+    let pcode = function(entered_twice());
+    let options = test_options();
+    let mut builder = prepared_any(&pcode, &options);
+    assert!(!builder.irreducible_edges.is_empty());
+    let outcome = structure_by_fcs_detailed(&mut builder, &HostConfig::default()).unwrap();
+    assert!(
+        matches!(
+            outcome,
+            HostOutcome::Declined(HostDecline::SuccessorMismatch)
+        ),
+        "{outcome:?}"
+    );
 }

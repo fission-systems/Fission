@@ -16,7 +16,7 @@
 
 use std::rc::Rc;
 
-use fission_midend_core::ir::{MlilPreviewError, NirType, StmtOrigin};
+use fission_midend_core::ir::{MlilPreviewError, StmtOrigin};
 use fission_midend_prehir::{PreHirExpr, PreHirStmt, PreHirSwitchCase, negate_expr};
 
 use super::assemble::structure_parts;
@@ -25,6 +25,7 @@ use super::chart::{Config, Outcome, Plan};
 use super::check::{CheckError, check, check_view};
 use super::dispatch::Original;
 use super::emit::{Case, Stmt, materialize};
+use super::loop_form::repeated;
 use super::partition::partition;
 pub use super::view::{CaptureOrder, HostBody, HostTerm};
 use super::view::{
@@ -257,11 +258,7 @@ fn to_pre_hir(
                 out.push(PreHirStmt::Return(expr.clone(), *origin))
             }
             Stmt::Return(HostTerm::Leave(stmt)) => out.push(stmt.clone()),
-            Stmt::Loop(body) => out.push(PreHirStmt::While {
-                cond: PreHirExpr::Const(1, NirType::Bool),
-                body: nested(body)?,
-                origin: StmtOrigin::NONE,
-            }),
+            Stmt::Loop(body) => out.extend(repeated(to_pre_hir(host, blocks, body)?)),
             Stmt::Break => out.push(PreHirStmt::Break),
             Stmt::Continue => out.push(PreHirStmt::Continue),
             Stmt::Return(HostTerm::Cond(..) | HostTerm::Switch(..)) => {

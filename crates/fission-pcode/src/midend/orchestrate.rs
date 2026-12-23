@@ -9,6 +9,7 @@
 //!
 //! This module must not re-implement owner logic; it only sequences stages.
 
+use super::builder::state::WholeGraph;
 use super::builder::{
     apply_pre_hir_debug_array_hints_with_pointer_size,
     apply_preview_type_hints_with_stack_bias_and_pointer_size,
@@ -207,6 +208,25 @@ thread_local! {
         const { std::cell::Cell::new(false) };
 }
 
+/// Build an irreducible function on its whole graph. `None` when FCS declines
+/// it; the build leaves nothing behind then.
+fn build_on_whole_graph<'a>(
+    pcode: &'a PcodeFunction,
+    name: &str,
+    address: u64,
+    options: &'a MlilPreviewOptions,
+    binary: Option<&'a LoadedBinary>,
+    type_context: Option<&'a PreviewTypeContext>,
+) -> Option<(PreviewBuilder<'a>, super::PreHirFunction)> {
+    super::builder::with_isolated_register_origins(|| {
+        let mut builder = PreviewBuilder::on_whole_graph(pcode, options, binary, type_context);
+        let hir = builder.build_hir(name, address)?;
+        let taken = builder.whole_graph == WholeGraph::Structured;
+        Ok::<_, MlilPreviewError>(taken.then_some((builder, hir)))
+    })
+    .unwrap_or(None)
+}
+
 fn reborrow_decomp_facts<'borrow, 'facts>(
     decomp_facts: &'borrow mut Option<&'facts mut (dyn DecompFacts + 'facts)>,
 ) -> Option<&'borrow mut (dyn DecompFacts + 'borrow)>
@@ -326,7 +346,19 @@ fn render_mlil_preview_with_binary_and_context_output(
     }
     debug_log("build_hir_start");
     let mut builder = PreviewBuilder::new_with_binary(pcode, options, binary, type_context);
-    let mut hir = builder.build_hir(name, address).map_err(|err| {
+    let whole = if builder.irreducible_edges.is_empty() || !super::pass::fcs_takes_whole_graphs() {
+        None
+    } else {
+        build_on_whole_graph(pcode, name, address, options, binary, type_context)
+    };
+    let built = match whole {
+        Some((whole, hir)) => {
+            builder = whole;
+            Ok(hir)
+        }
+        None => builder.build_hir(name, address),
+    };
+    let mut hir = built.map_err(|err| {
         if debug.preview_debug {
             eprintln!("[mlil-preview] stage=build_hir error fn=0x{address:x} err={err}");
         }

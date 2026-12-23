@@ -18,7 +18,7 @@ use super::super::global_opt::{
 use super::super::idioms::{
     apply_branch_prefix_hoist_pass, apply_split_flow_pass, apply_subflow_pruning,
     remove_callee_save_prologue_epilogue, remove_dead_callee_saved_param_loads,
-    remove_entry_register_spills, remove_entry_stack_scaffold_stores,
+    remove_entry_register_spills, remove_entry_stack_scaffold_stores, remove_unread_entry_saves,
 };
 use super::super::memory::{apply_constant_ptr_recovery_pass, apply_ptr_arith_recovery_pass};
 use super::super::recovery::{
@@ -307,6 +307,12 @@ pub fn build_normalize_pipeline() -> Pipeline {
                     "remove_entry_register_spills",
                     concept,
                     remove_entry_register_spills,
+                ))
+                // Saves pushed behind an early exit, whose restores are dead.
+                .pass(fn_pass(
+                    "remove_unread_entry_saves",
+                    concept,
+                    remove_unread_entry_saves,
                 ))
                 // Join-variable coalescing: unify parallel temporaries
                 // assigned in both branches of an if-else (SSA out-of-SSA
