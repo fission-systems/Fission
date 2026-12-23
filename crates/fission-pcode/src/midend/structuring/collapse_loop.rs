@@ -144,7 +144,7 @@ mod tests {
             relocation_names: Default::default(),
             declared_signatures: Default::default(),
             function_type_aliases: Default::default(),
-            calling_convention: Default::default(),
+            calling_convention: crate::midend::support::CallingConvention::WindowsX64,
             language_id: None,
             compiler_spec_id: None,
             userops: Default::default(),

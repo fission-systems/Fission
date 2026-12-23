@@ -1377,6 +1377,9 @@ pub fn seed_whole_program_call_arity_facts(binary: &LoadedBinary, fact_store: &m
     let type_context = build_nir_type_context(binary, fact_store, 0);
     let mut options = crate::seed_nir_render_options(binary);
     apply_spec_overrides(binary, &mut options);
+    options.userops = crate::pipeline::rust_sleigh::language_userops(binary)
+        .as_ref()
+        .clone();
 
     let name_to_addr = unique_call_target_addrs_by_name(&type_context.call_targets);
 
@@ -1767,6 +1770,9 @@ fn cached_preview_render_options_and_namer(
     }
     let mut options = crate::seed_nir_render_options(binary);
     apply_spec_overrides(binary, &mut options);
+    options.userops = crate::pipeline::rust_sleigh::language_userops(binary)
+        .as_ref()
+        .clone();
     options.force_linear_structuring = true;
     options.selection_axis = selection_axis;
     let arc_opts = Arc::new(options);
@@ -5162,6 +5168,105 @@ mod tests {
             })
             .build()
             .expect("build named fixture")
+    }
+
+    /// A RISC-V ELF whose `.text` at 0x1000 holds `words`, with `functions`
+    /// as `(name, address, size)`.
+    fn rv64_binary(
+        words: &[u32],
+        functions: &[(&str, u64, u64)],
+    ) -> fission_loader::loader::LoadedBinary {
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let len = code.len() as u64;
+        let mut builder = LoadedBinaryBuilder::new("rv64.elf".to_string(), DataBuffer::Heap(code))
+            .load_spec(fission_core::architecture::BinaryLoadSpec::new(
+                "ELF",
+                0x1000,
+                "RISCV:LE:64:default",
+                "gcc",
+                "test",
+            ))
+            .format("ELF")
+            .is_64bit(true)
+            .add_section(fission_loader::loader::SectionInfo {
+                name: ".text".to_string(),
+                virtual_address: 0x1000,
+                virtual_size: len,
+                file_offset: 0,
+                file_size: len,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            });
+        for &(name, address, size) in functions {
+            builder = builder.add_function(fission_loader::loader::types::FunctionInfo {
+                name: name.to_string(),
+                address,
+                size,
+                ..Default::default()
+            });
+        }
+        builder.build().expect("build rv64 fixture")
+    }
+
+    /// `fcvt.wu.d` is a user operation in p-code; left a call, it ends the
+    /// argument recovery of the call after it.
+    #[test]
+    fn an_unsigned_float_conversion_does_not_hide_a_callers_arguments() {
+        // caller: li a0,1; li a1,2; fcvt.wu.d a2,fa0,rtz; jal callee; ret
+        // callee: ret
+        let binary = rv64_binary(
+            &[
+                0x0010_0513,
+                0x0020_0593,
+                0xc215_1653,
+                0x0080_00ef,
+                0x0000_8067,
+                0x0000_8067,
+            ],
+            &[("caller", 0x1000, 20), ("callee", 0x1014, 4)],
+        );
+        let mut facts = FactStore::from_binary_without_signature_matches(&binary);
+        super::seed_whole_program_call_arity_facts(&binary, &mut facts);
+        let arity = facts
+            .structuring_hints(0x1014)
+            .map(|hints| hints.param_names.len());
+        assert_eq!(arity, Some(3));
+    }
+
+    /// The same in a callee's typed preview: its pointer parameter is proven
+    /// by the call it makes after the conversion.
+    #[test]
+    fn an_unsigned_float_conversion_does_not_hide_a_callees_pointer_evidence() {
+        // outer: fcvt.wu.d a1,fa0,rtz; jal inner; ret
+        // inner: sd a1,0(a0); ret
+        let binary = rv64_binary(
+            &[
+                0xc215_15d3,
+                0x0080_00ef,
+                0x0000_8067,
+                0x00b5_3023,
+                0x0000_8067,
+            ],
+            &[("outer", 0x1000, 12), ("inner", 0x100c, 8)],
+        );
+        let facts = FactStore::from_binary_without_signature_matches(&binary);
+        let mut context = super::build_nir_type_context(&binary, &facts, 0);
+        let (_, prototype) = super::build_preview_callee_summaries(
+            &binary,
+            0x1000,
+            "outer",
+            &mut context,
+            super::CALLEE_SUMMARY_TRANSITIVE_DEPTH,
+            &mut Vec::new(),
+        )
+        .and_then(|preview| preview.summaries)
+        .expect("a preview of outer");
+        let prototype = prototype.expect("a prototype for outer");
+        assert!(
+            prototype.param_pointer_pointees[0].is_some(),
+            "{prototype:?}"
+        );
     }
 
     /// A function whose body is defined in the binary does not take a library

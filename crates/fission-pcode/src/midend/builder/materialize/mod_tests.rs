@@ -9440,3 +9440,114 @@ fn big_endian_aarch64_wide_assignment_does_not_emit_parent_as_high_lane() {
         "no exact high-half register exists, got {lane_assigns:?}"
     );
 }
+
+#[test]
+fn non_dominating_phi_sibling_reuses_dominating_materialized_name() {
+    // Models two consecutive conditional skips (PPC64 BE `clamp_add` shape):
+    //   block_0: r4 = r4 + r3; r3 = r4 | r4; if (r4 <u 100) goto block_2
+    //   block_1: r3 = 100
+    //   block_2: r4 = 0; if (cond2) goto block_4
+    //   block_3: r4 = r3 | r3
+    //   block_4: return r4
+    // `block_3` reads `r3` at a merged read whose dominating write is
+    // `block_0`'s `r3 = r4 | r4`. `block_1`'s `r3 = 100` must reuse that same
+    // name so the clamped constant `100` is not deleted as dead.
+    let r3 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x18, 8);
+    let r4 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+    let c1 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x100, 1);
+    let c2 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x101, 1);
+
+    let mut b0 = block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntAdd,
+                Some(r4.clone()),
+                vec![r4.clone(), r3.clone()],
+            ),
+            op(
+                1,
+                PcodeOpcode::IntLess,
+                Some(c1.clone()),
+                vec![r4.clone(), constant(100)],
+            ),
+            op(
+                2,
+                PcodeOpcode::IntOr,
+                Some(r3.clone()),
+                vec![r4.clone(), r4.clone()],
+            ),
+            op(3, PcodeOpcode::CBranch, None, vec![constant(0x1020), c1]),
+        ],
+    );
+    b0.successors = vec![1, 2];
+
+    let mut b1 = block_at(
+        0x1010,
+        1,
+        vec![op(
+            4,
+            PcodeOpcode::Copy,
+            Some(r3.clone()),
+            vec![constant(100)],
+        )],
+    );
+    b1.successors = vec![2];
+
+    let mut b2 = block_at(
+        0x1020,
+        2,
+        vec![
+            op(
+                5,
+                PcodeOpcode::IntSLess,
+                Some(c2.clone()),
+                vec![r4.clone(), constant(0)],
+            ),
+            op(6, PcodeOpcode::Copy, Some(r4.clone()), vec![constant(0)]),
+            op(7, PcodeOpcode::CBranch, None, vec![constant(0x1040), c2]),
+        ],
+    );
+    b2.successors = vec![3, 4];
+
+    let mut b3 = block_at(
+        0x1030,
+        3,
+        vec![op(
+            8,
+            PcodeOpcode::IntOr,
+            Some(r4.clone()),
+            vec![r3.clone(), r3.clone()],
+        )],
+    );
+    b3.successors = vec![4];
+
+    let b4 = block_at(0x1040, 4, vec![op(9, PcodeOpcode::Return, None, vec![r4])]);
+
+    let pcode = pcode_function(vec![b0, b1, b2, b3, b4]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.is_64bit = true;
+    options.pointer_size = 8;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let _ = builder.lower_block_stmts(&pcode.blocks[0]).expect("b0");
+    let dom_name = builder
+        .materialized_vns
+        .get(&MaterializedVarnodeKey::new(&r3, &pcode.blocks[0].ops[2]))
+        .cloned();
+    assert_eq!(
+        builder.merge_binding_name_from_dominating_phi_operand(1, 0, &r3),
+        dom_name,
+        "non-dominating sibling write must reuse dominating phi operand's materialized name"
+    );
+    assert!(
+        dom_name.is_some(),
+        "dominating write `block_0:2` should be materialized"
+    );
+    let rendered = render_mlil_preview(&pcode, "clamp_like", 0x1000, &options).expect("render");
+    assert!(
+        rendered.contains("100"),
+        "non-dominating sibling write `r3 = 100` must survive in rendered output:\n{rendered}"
+    );
+}

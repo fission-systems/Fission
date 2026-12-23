@@ -707,6 +707,18 @@ fn prehir_function_fingerprint(func: &PreHirFunction) -> (u64, u64) {
         }
     }
     h.write_bool(func.float_shares_int_slots);
+    let abi = &func.abi_register_names;
+    for list in [
+        &abi.preserved,
+        &abi.stack_pointer,
+        &abi.frame_pointer,
+        &abi.return_values,
+    ] {
+        h.write_usize(list.len());
+        for name in list {
+            h.write_str(name);
+        }
+    }
     h.write_bool(func.is_64bit);
     h.write_bool(func.is_big_endian);
     h.write_bool(func.suppress_entry_register_params);
@@ -841,6 +853,7 @@ pub fn cleanup_func_stmt_list(func: &mut PreHirFunction) {
             include_boundary_labels: true,
             round_limit,
             binding_types: Some(&binding_types),
+            return_values: &func.abi_register_names.return_values,
         },
         &preserved_temps,
         Some(&global_refs),
@@ -1395,6 +1408,7 @@ mod tests {
             float_param_offsets: Vec::new(),
             float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             is_64bit: true,
             is_big_endian: false,
             suppress_entry_register_params: false,
@@ -1892,6 +1906,7 @@ pub fn run_cleanup_family_passes(
                         include_boundary_labels: false,
                         round_limit: budget.round_limit,
                         binding_types: Some(&binding_types),
+                        return_values: &f.abi_register_names.return_values,
                     },
                     &address_taken,
                 );
@@ -2433,6 +2448,9 @@ struct CleanupStmtOptions<'a> {
     /// The function's parameter and local binding types, when the list is a
     /// function body: inlining keeps the extension a binding held.
     binding_types: Option<&'a HashMap<String, NirType>>,
+    /// The convention's return-value registers, when the list is a function
+    /// body; empty when unknown.
+    return_values: &'a [String],
 }
 
 fn binding_type_map(func: &PreHirFunction) -> HashMap<String, NirType> {
@@ -2471,6 +2489,7 @@ fn cleanup_stmt_list(stmts: &mut Vec<PreHirStmt>, func_name: &str, depth: usize)
             include_boundary_labels: true,
             round_limit: 16,
             binding_types: None,
+            return_values: &[],
         },
         &preserved_temps,
         global_refs.as_ref(),
@@ -2651,7 +2670,7 @@ fn cleanup_stmt_list_with_options_and_preserved(
         let mut last_changed_pass = None;
         // Run at every nesting depth so Block-wrapped tails and if-arms also
         // fold `reg = C; return reg` (ABI return regs included).
-        if collapse_trivial_assign_returns(stmts, preserved_temps) {
+        if collapse_trivial_assign_returns(stmts, preserved_temps, options.return_values) {
             changed = true;
             last_changed_pass = Some("collapse_trivial_assign_returns");
         }

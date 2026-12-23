@@ -397,6 +397,9 @@ jobs:
           chmod +x scripts/check/owner_boundaries.sh
           ./scripts/check/owner_boundaries.sh
 
+      - name: x86 register literal ratchet (zero x86 fallback)
+        run: python3 scripts/test/x86_fallback_literals.py
+
       - name: Resource path literal guard (ADR 0022)
         run: bash scripts/test/check_resource_path_literals.sh
 

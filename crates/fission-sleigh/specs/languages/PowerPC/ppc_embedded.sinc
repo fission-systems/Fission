@@ -101,6 +101,12 @@ define pcodeop memoryBarrier;
 	D = SPRVAL;
 }
 
+# XER (SPR 1): SO, OV and CA live in xer_so, xer_ov and xer_ca
+:mfspr D,SPRVAL		is OP=31 & D & BITS_11_20=0x20 & SPRVAL & XOP_1_10=339 & BIT_0=0
+{
+	D = (SPRVAL & 0x1fffffff) | (zext(xer_so) << 31) | (zext(xer_ov) << 30) | (zext(xer_ca) << 29);
+}
+
 #mftb r0,TBLr	0x7c 0c 42 e6
 :mftb D,TBLr		is $(NOTVLE) & OP=31 & D & TBR=392 & TBLr & XOP_1_10=371 & BIT_0=0
 {
@@ -149,6 +155,17 @@ define pcodeop memoryBarrier;
 :mtspr SPRVAL,S		is OP=31 & SPRVAL & S & XOP_1_10=467 & BIT_0=0
 {
 	SPRVAL = S;
+}
+
+# XER (SPR 1): see mfspr
+:mtspr SPRVAL,S		is OP=31 & BITS_11_20=0x20 & SPRVAL & S & XOP_1_10=467 & BIT_0=0
+{
+	SPRVAL = S;
+	xer_so = S[31,1];
+	xer_ov = S[30,1];
+	xer_ca = S[29,1];
+	xer_ov32 = S[19,1];
+	xer_ca32 = S[18,1];
 }
 
 :mtspr SPRVAL,S		is OP=31 & BITS_11_20=0x100 & BITS_21_25=0 & SPRVAL & S & XOP_1_10=467 & BIT_0=0

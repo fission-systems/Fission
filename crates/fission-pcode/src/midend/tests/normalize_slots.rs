@@ -1151,6 +1151,12 @@ fn normalize_hir_function_applies_cheap_slot_surfacing_to_large_body() {
         return_type: uint_ty,
         surface_return_type_name: None,
         body,
+        // The i386 facts: `esp` is the frame a cheap slot hangs off.
+        abi_register_names: fission_midend_core::AbiRegisterNames {
+            stack_pointer: vec!["esp".to_string()],
+            frame_pointer: vec!["ebp".to_string()],
+            ..Default::default()
+        },
         ..Default::default()
     };
 
