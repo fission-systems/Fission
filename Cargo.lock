@@ -787,7 +787,7 @@ dependencies = [
 [[package]]
 name = "fission-kb"
 version = "0.1.0"
-source = "git+https://github.com/fission-systems/fission-data?rev=865fc5f788ca703ad105cfd3f799603b186a3461#865fc5f788ca703ad105cfd3f799603b186a3461"
+source = "git+https://github.com/fission-systems/fission-data?rev=c43f79fb38b07dde2d051a6635e4ac6b0f24d145#c43f79fb38b07dde2d051a6635e4ac6b0f24d145"
 dependencies = [
  "flate2",
  "miniz_oxide 0.9.1",
