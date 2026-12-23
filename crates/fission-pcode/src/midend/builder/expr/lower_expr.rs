@@ -33,6 +33,32 @@ use fission_midend_core::ir::{SsaUseSite, SsaValueDefinition, is_string_literal_
 /// there anyway.
 const VARNODE_LOWERING_EXPR_NODE_CAP: usize = 256;
 
+/// The value of the p-code constant `vn`.
+///
+/// A p-code constant is an unsigned 64-bit number that a wider varnode
+/// zero-extends, but the IR holds a constant in an `i64` and reads a wider type
+/// as its sign extension (`~0` folds to `-1`). One with bit 63 set is therefore
+/// spelled as the zero extension of a 64-bit constant.
+pub(super) fn constant_value(vn: &Varnode) -> PreHirExpr {
+    if vn.size <= 8 || vn.constant_val >= 0 {
+        return PreHirExpr::Const(vn.constant_val, type_from_size(vn.size, false));
+    }
+    let wide = match vn.size {
+        16 => NirType::Int {
+            bits: 128,
+            signed: false,
+        },
+        size => NirType::Aggregate {
+            size,
+            fields: vec![],
+        },
+    };
+    PreHirExpr::Cast {
+        ty: wide,
+        expr: Box::new(PreHirExpr::Const(vn.constant_val, type_from_size(8, false))),
+    }
+}
+
 /// Whether `e` has more than `cap` nodes, counted with an early exit so the
 /// check costs O(cap) rather than O(size of e).
 fn expr_exceeds_node_cap(e: &PreHirExpr, cap: usize) -> bool {
@@ -1232,10 +1258,7 @@ impl<'a> PreviewBuilder<'a> {
                 self.record_string_literal_address(&literal, address);
                 return Ok(PreHirExpr::AddressOfGlobal(literal));
             }
-            return Ok(PreHirExpr::Const(
-                vn.constant_val,
-                type_from_size(vn.size, false),
-            ));
+            return Ok(constant_value(vn));
         }
 
         // A pointer can be materialized as arithmetic over a literal's base

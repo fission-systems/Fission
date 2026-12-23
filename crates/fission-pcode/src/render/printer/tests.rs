@@ -1747,3 +1747,53 @@ fn signed_compare_casts_nothing_when_the_comparison_width_is_unknown() {
         "{printed}"
     );
 }
+
+/// `(unsigned __int128)-1` is all 128 bits; the constant widened here is the
+/// low 64.
+#[test]
+fn a_widened_unsigned_constant_is_not_spelled_as_a_negative_number() {
+    let u128 = NirType::Int {
+        bits: 128,
+        signed: false,
+    };
+    let cast = |to: &NirType| HirExpr::Cast {
+        ty: to.clone(),
+        expr: Box::new(HirExpr::Const(-1, u64_ty())),
+    };
+    let hir = HirFunction::default();
+    let ctx = PrintCtx::build(&hir);
+    for (ty, expected) in [
+        (u128, "(unsigned __int128)0xffffffffffffffffULL"),
+        (
+            NirType::Aggregate {
+                size: 32,
+                fields: Vec::new(),
+            },
+            "(undefined32)0xffffffffffffffffULL",
+        ),
+    ] {
+        let expr = cast(&ty);
+        assert_eq!(print_expr_prec(&expr, 0, 0), expected);
+        assert_eq!(print_expr_prec_ctx(&expr, 0, 0, &ctx), expected);
+    }
+    assert_eq!(print_expr(&cast(&u64_ty())), "(unsigned long long)-1");
+}
+
+#[test]
+fn a_shifted_wide_constant_keeps_its_width() {
+    let u128 = NirType::Int {
+        bits: 128,
+        signed: false,
+    };
+    let count = NirType::Int {
+        bits: 8,
+        signed: false,
+    };
+    let shift = HirExpr::Binary {
+        op: HirBinaryOp::Shl,
+        lhs: Box::new(HirExpr::Const(0xffff_ffff, u128.clone())),
+        rhs: Box::new(HirExpr::Const(64, count)),
+        ty: u128,
+    };
+    assert_eq!(print_expr(&shift), "(unsigned __int128)4294967295 << 64");
+}

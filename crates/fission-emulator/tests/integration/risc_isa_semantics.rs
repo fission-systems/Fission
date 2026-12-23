@@ -5,7 +5,8 @@
 //! `apply_riscv_float_moves_rounding_bitmanip.py`, `apply_loongarch_fma_sc_bytepick.py`,
 //! `apply_ppc_reservation_xer_byte_reverse.py`, `apply_mips_word_count_and_fcc.py`,
 //! `apply_fused_multiply_add_and_rounding.py`, `apply_hexagon_lane_operations.py`,
-//! `apply_powerpc_altivec_operations.py`, `apply_powerpc_vsx_operations.py`) or pins a neighbouring value of the same instruction. The code bytes come from `llvm-mc`; the expected
+//! `apply_powerpc_altivec_operations.py`, `apply_powerpc_vsx_operations.py`,
+//! `apply_loongarch_vector_operations.py`) or pins a neighbouring value of the same instruction. The code bytes come from `llvm-mc`; the expected
 //! values follow the architecture manuals those scripts cite and were checked against
 //! `qemu-{sparc64,riscv64,loongarch64,ppc64le,mips64,hexagon}` 8.2.2. Hexagon's are worked out by
 //! hand from the V68 instruction names and have QEMU as their only reference.
@@ -148,6 +149,11 @@ const LOONG: Isa = Isa {
     cases: LOONG_CASES,
 };
 
+const LOONG_VECTOR: Isa = Isa {
+    cases: LOONG_VECTOR_CASES,
+    ..LOONG
+};
+
 const PPC: Isa = Isa {
     language: "PowerPC:LE:64:default",
     big_endian: false,
@@ -194,6 +200,11 @@ fn riscv_float_moves_conversions_and_bitmanip() {
 #[test]
 fn loongarch_fused_multiply_store_conditional_and_byte_pick() {
     check(&LOONG);
+}
+
+#[test]
+fn loongarch_vectors_out_of_extended_operations() {
+    check(&LOONG_VECTOR);
 }
 
 #[test]
@@ -2225,5 +2236,290 @@ const PPC_VECTOR_CASES: &[Case] = &[
         ],
         mem: 0x1122334455667788,
         out: ("r3", 0xed2222222222220f),
+    },
+];
+
+/// LSX, LASX and the scalar instructions `apply_loongarch_vector_operations.py` corrects.
+const LOONG_VECTOR_CASES: &[Case] = &[
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vsadd.b $vr5, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vsadd_b_saturates_each_byte",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72450c4670a4f0ef72",
+        regs: &[
+            ("a0", 0x7f807f8001ff10f0),
+            ("a1", 0x0),
+            ("a2", 0x17f80ff01ff2020),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x7fffff8002fe3010),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vmuh.hu $vr5, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vmuh_hu_keeps_the_upper_halves",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72458c8870a4f0ef72",
+        regs: &[
+            ("a0", 0xffff800000020010),
+            ("a1", 0x0),
+            ("a2", 0xffff000280001000),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0xfffe000100010001),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vdiv.w $vr5, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vdiv_w_wraps_and_gives_zero_for_zero",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72450ce170a4f0ef72",
+        regs: &[
+            ("a0", 0x80000000fffffff9),
+            ("a1", 0x0),
+            ("a2", 0xffffffff00000002),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x80000000fffffffd),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vmod.du $vr5, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vmod_du_by_zero_is_zero",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72458ce770a4f0ef72",
+        regs: &[("a0", 0x7), ("a1", 0x0), ("a2", 0x0), ("a3", 0x0)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x0),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vsrlrni.b.h $vr3, $vr2, 4; vpickve2gr.d $a0, $vr3, 0
+    Case {
+        name: "vsrlrni_b_h_rounds_and_keeps_the_old_half",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb724350447364f0ef72",
+        regs: &[
+            ("a0", 0x18001701000ff8),
+            ("a1", 0x0),
+            ("a2", 0x0),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x2011000),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vssran.bu.h $vr5, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vssran_bu_h_saturates_to_unsigned",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72458c0671a4f0ef72",
+        regs: &[
+            ("a0", 0x7fffffff010000ff),
+            ("a1", 0x0),
+            ("a2", 0x0),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0xff00ffff),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vpackev.h $vr5, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vpackev_h_takes_even_elements",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72458c1671a4f0ef72",
+        regs: &[
+            ("a0", 0x1111222233334444),
+            ("a1", 0x0),
+            ("a2", 0x5555666677778888),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x2222666644448888),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vshuf4i.w $vr5, $vr2, 0x1b; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vshuf4i_w_reverses_words",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72456c9873a4f0ef72",
+        regs: &[
+            ("a0", 0x1111111122222222),
+            ("a1", 0x3333333344444444),
+            ("a2", 0x0),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x4444444433333333),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vor.v $vr5, $vr3, $vr3; vfrstp.b $vr5, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vfrstp_b_places_the_first_negative_index",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72658c2671450c2b71a4f0ef72",
+        regs: &[
+            ("a0", 0x800000000000),
+            ("a1", 0x0),
+            ("a2", 0x2),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x50002),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vmskltz.h $vr5, $vr2; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vmskltz_h_packs_the_signs",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb7245449c72a4f0ef72",
+        regs: &[
+            ("a0", 0x8000000080000001),
+            ("a1", 0xffff000000000000),
+            ("a2", 0x0),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x8a),
+    },
+    // vldi $vr5, -3675; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vldi_mode_1_shifts_the_byte_up",
+        code: "a534e273a4f0ef72",
+        regs: &[],
+        mem: 0x1122334455667788,
+        out: ("a0", 0xa5000000a500),
+    },
+    // vldi $vr5, -912; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vldi_mode_12_is_a_double",
+        code: "058ee373a4f0ef72",
+        regs: &[],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x3ff0000000000000),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vfmax.s $vr5, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vfmax_s_prefers_the_number",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72458c3c71a4f0ef72",
+        regs: &[
+            ("a0", 0x800000007fc00000),
+            ("a1", 0x0),
+            ("a2", 0x3fc00000),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x3fc00000),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vftintrne.w.s $vr5, $vr2; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vftintrne_w_s_rounds_half_to_even_and_saturates",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb7245509e72a4f0ef72",
+        regs: &[
+            ("a0", 0x4f32d05e40200000),
+            ("a1", 0x0),
+            ("a2", 0x0),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x7fffffff00000002),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vfcmp.cne.s $vr5, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vfcmp_cne_s_is_false_for_a_nan",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72450c580ca4f0ef72",
+        regs: &[
+            ("a0", 0x3f8000007fc00000),
+            ("a1", 0x0),
+            ("a2", 0x400000003f800000),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0xffffffff00000000),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vfmadd.s $vr5, $vr2, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vfmadd_s_reads_the_fourth_register",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb7245881109a4f0ef72",
+        regs: &[
+            ("a0", 0x4040000040000000),
+            ("a1", 0x0),
+            ("a2", 0x3f0000003f800000),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x4118000040a00000),
+    },
+    // xvreplgr2vr.d $xr2, $a0; xvadd.d $xr5, $xr2, $xr2; xvpickve2gr.d $a0, $xr5, 3
+    Case {
+        name: "xvadd_d_reaches_the_upper_half",
+        code: "820c9f7645880b74a4ecef76",
+        regs: &[("a0", 0x21)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x42),
+    },
+    // xvinsgr2vr.d $xr2, $a0, 2; xvinsgr2vr.d $xr3, $a1, 2; xvilvl.d $xr5, $xr2, $xr3; xvpickve2gr.d $a0, $xr5, 3
+    Case {
+        name: "xvilvl_d_works_on_each_half",
+        code: "82e8eb76a3e8eb76458c1b75a4ecef76",
+        regs: &[("a0", 0x1234), ("a1", 0x5678)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x1234),
+    },
+    // xvinsgr2vr.d $xr2, $a0, 0; xvpermi.q $xr5, $xr2, 0x01; xvpickve2gr.d $a0, $xr5, 2
+    Case {
+        name: "xvpermi_q_swaps_the_halves",
+        code: "82e0eb764504ec77a4e8ef76",
+        regs: &[("a0", 0x1234)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x1234),
+    },
+    // vldrepl.w $vr5, $a4, 4; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vldrepl_w_scales_its_offset",
+        code: "05052030a4f0ef72",
+        regs: &[("a4", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x1122334411223344),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vstelm.h $vr2, $a4, 2, 3; ld.d $a0, $a4, 0
+    Case {
+        name: "vstelm_h_stores_one_element",
+        code: "82f0eb7202054c310401c028",
+        regs: &[("a0", 0xabcd000000000000), ("a4", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x11223344abcd7788),
+    },
+    // movgr2fr.w $fa1, $a0; movgr2fr.w $fa2, $a1; fmax.s $fa0, $fa1, $fa2; movfr2gr.s $a0, $fa0
+    Case {
+        name: "fmax_s_prefers_the_number",
+        code: "81a41401a2a414012088080104b41401",
+        regs: &[("a0", 0x3fc00000), ("a1", 0x7fc00000)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x3fc00000),
+    },
+    // movgr2fr.w $fa1, $a0; movgr2fr.w $fa2, $a1; fcmp.cne.s $fcc0, $fa1, $fa2; movcf2gr $a0, $fcc0
+    Case {
+        name: "fcmp_cne_s_is_false_for_a_nan",
+        code: "81a41401a2a414012008180c04dc1401",
+        regs: &[("a0", 0x3fc00000), ("a1", 0x7fc00000)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x0),
+    },
+    // movgr2fr.d $fa1, $a0; fclass.d $fa0, $fa1; movfr2gr.d $a0, $fa0
+    Case {
+        name: "fclass_d_of_a_negative_subnormal",
+        code: "81a814012038140104b81401",
+        regs: &[("a0", 0x8000000000000001)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x10),
+    },
+    // movgr2fr.w $fa1, $a0; flogb.s $fa0, $fa1; movfr2gr.s $a0, $fa0
+    Case {
+        name: "flogb_s_of_a_subnormal",
+        code: "81a414012024140104b41401",
+        regs: &[("a0", 0x1)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0xffffffffc3150000),
+    },
+    // ldle.d $a0, $a4, $a4
+    Case {
+        name: "ldle_d_loads_a_doubleword",
+        code: "04a17b38",
+        regs: &[("a0", 0x0), ("a4", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x1122334455667788),
+    },
+    // movgr2cf $fcc1, $a1; movcf2gr $a0, $fcc1
+    Case {
+        name: "movcf2gr_clears_the_other_bits",
+        code: "a1d8140124dc1401",
+        regs: &[("a0", 0xffff), ("a1", 0x1)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x1),
     },
 ];

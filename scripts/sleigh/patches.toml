@@ -256,3 +256,8 @@ args = ["PowerPC"]
 id = "powerpc_vsx_operations"
 form = "in-place"
 args = ["PowerPC"]
+
+[[patch]]
+id = "loongarch_vector_operations"
+form = "in-place"
+args = ["Loongarch"]

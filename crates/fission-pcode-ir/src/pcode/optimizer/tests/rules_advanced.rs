@@ -430,6 +430,50 @@ fn test_ptr_arith() {
     assert_eq!(ops[1].inputs[1].constant_val, 30);
 }
 
+/// `(x + 0xffff_ffff_ffff_ffff) + 1` at 16 bytes adds 2^64, which no constant
+/// holds: the two additions stay.
+#[test]
+fn wide_constants_are_not_combined_past_bit_63() {
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction};
+
+    let vn = |offset| Varnode {
+        space_id: 1,
+        offset,
+        size: 16,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let add = |seq_num, output, lhs, constant| PcodeOp {
+        seq_num,
+        opcode: PcodeOpcode::IntAdd,
+        address: 0x1000,
+        output: Some(output),
+        inputs: vec![lhs, Varnode::constant(constant, 16)],
+        asm_mnemonic: None,
+    };
+    let fold_second = |first: i64| {
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    add(0, vn(0x200), vn(0x100), first),
+                    add(1, vn(0x300), vn(0x200), 1),
+                ],
+            }],
+        };
+        let mut tracker = DefUseTracker::new();
+        tracker.build(&func);
+        OptimizationRules::new().try_optimize_with_tracker(&func.blocks[0].ops[1], &tracker, &func)
+    };
+
+    assert!(fold_second(-1).is_none());
+    // Control: a sum that fits is still combined.
+    let combined = fold_second(2).expect("(x + 2) + 1 => x + 3");
+    assert_eq!(combined.inputs[1].constant_val, 3);
+}
+
 #[test]
 fn test_pull_sub_indirect() {
     let mut optimizer = PcodeOptimizer::new(PcodeOptimizerConfig {

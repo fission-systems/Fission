@@ -51,14 +51,14 @@ def statements(line):
     return [statement.strip() for statement in found]
 
 
-def hoist(lines, size):
+def hoist(lines, size, name="t"):
     """Give each operand that is itself an operation a temporary: SLEIGH cannot size it."""
     out, count = [], 0
     for statement in (s for line in lines for s in statements(line)):
         while span := innermost(statement):
             start, end = span
-            out.append(f"local t{count}:{size} = {statement[start:end]};")
-            statement = f"{statement[:start]}t{count}{statement[end:]}"
+            out.append(f"local {name}{count}:{size} = {statement[start:end]};")
+            statement = f"{statement[:start]}{name}{count}{statement[end:]}"
             count += 1
         out.append(statement)
     return out
