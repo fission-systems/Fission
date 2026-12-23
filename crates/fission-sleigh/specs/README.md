@@ -161,6 +161,8 @@ and logged here.
 | 2026-12-23 | `s390x/s390x` | The vector fused multiply-add and subtract take the third operand before the second, as the scalar forms do, so the right NaN is passed on; control: no other digest moved | `apply_s390x_operations.py` |
 | 2026-12-23 | `Hexagon/hexagon` | 360 of HVX's 512 user operations, every integer, move, compare, shift, multiply and predicate form, compute with the extended p-code operations; vector alignment, `if (Ps) vcombine`, the carry forms, `vlut16`, `vshuffe` and others are fixed; control: no other digest moved | `apply_hexagon_hvx_operations.py` |
 | 2026-12-23 | `Hexagon/hexagon` | a `.cur` or `.tmp` vector is a source of its packet's other vector instructions, and a `.new` store can write a `.tmp` one: a packet's vector work runs at its end, between the new sections FORWARD and RESTORE; control: no other digest moved | `apply_hexagon_hvx_forwarding.py` |
+| 2026-12-23 | `x86/x86`, `x86/x86-64` | Decode gaps found against iced-x86 (`scripts/sleigh/apply_x86_decode_gaps.py`): `PREFETCHh` no longer shadowed by the reserved NOP, a REX before a REX is ignored, `x86-64` gains AMD FMA4 (`fma.sinc`), EVEX `VPBROADCAST{B,W,D,Q}` from a general register gets its source and semantics (`avx512.sinc`); unchanged source reproduced both pinned streams first. `x86/x86` moves only for the `ia.sinc` edits (it does not include `fma.sinc`) | #2592 |
+| 2026-12-23 | `x86/x86`, `x86/x86-64` | Scalar VEX instructions ignore VEX.L (`VEX.LIG`, `avx.sinc`); AMD XOP vector instructions and the general-register XOP forms (TBM, `BEXTR` imm, LWP) (`8F` prefix in `ia.sinc`, new `xop.sinc` included by `x86-64.slaspec`, `scripts/sleigh/apply_x86_xop.py`). `x86/x86` moves only for the `ia.sinc`/`avx.sinc` edits (it does not include `xop.sinc`); the previous streams were reproduced before modification | #2592 |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -220,6 +222,27 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   build a new flag table, `thSBIT_SCZN`, whose `s` form also does `CY = shift_carry`, so the
   forms without S keep upstream's p-code exactly. Re-apply with
   `scripts/sleigh/apply_thumb2_logical_carry.py`. Upstream: NationalSecurityAgency/ghidra#10274.
+- `x86/ia.sinc`, `x86/fma.sinc`, `x86/avx512.sinc` (and the two compiled `x86*.sla`): four decode gaps found by
+  decoding system x86-64 libraries with Fission and iced-x86 side by side (about 2.5M instructions; lengths agreed
+  on every compiler-emitted instruction). `PREFETCHNTA/T0/T1/T2` (`0F 18 /0..3`) were shadowed by the reserved
+  `NOP rm32`; a REX followed by a REX failed to decode; AMD FMA4 was missing; and EVEX `VPBROADCAST{B,W,D,Q}` from a
+  general register had no source operand and an empty pcodeop. Re-apply with
+  `scripts/sleigh/apply_x86_decode_gaps.py`. Encodings are checked against GNU as/objdump and iced-x86; the FMA4
+  semantics (scalar forms clear the destination above the result) follow the AMD APM and GCC's `fma4i_vmfmadd` and
+  were not run on FMA4 hardware. Scalar VEX instructions (`VADDSD`, `VSQRTSS`, `VCOMISD`, `VCVTSI2SD`, ...) now ignore VEX.L, as the SDM's VEX.LIG
+  says, through `avx.sinc` (same script). AMD XOP's vector instructions are new: the `8F` prefix goes in `ia.sinc`, the
+  instructions in the generated `xop.sinc` (`scripts/sleigh/apply_x86_xop.py`; the encoding table is iced-x86's opcode
+  info, checked against GNU as/objdump, because Ghidra has no XOP). `VPCMOV`, `VPROT*`/`VPSHL*`/`VPSHA*`, `VPCOM*`,
+  `VPHADD*`/`VPHSUB*` and the lane-wise `VPMACSWW`/`VPMACSDD` have explicit p-code; `VPPERM`, `VFRCZ*` and the
+  saturating or lane-selecting `VPMACS*`/`VPMADCS*` are opaque user ops that take every input. `VPCOM*` takes its
+  predicate from imm8[2:0] (AMD APM Vol. 4); the upper bits are ignored, as Bochs does. The general-register
+  XOP forms are explicit too: the nine TBM instructions (`BLCFILL`...`BLCI`; CF is the carry/borrow of the +1/-1 in
+  the formula, ZF/SF from the result, OF cleared, taken from the AMD APM and not run on TBM hardware) and `BEXTR` with an
+  immediate. LWP (`LLWPCB`, `SLWPCB`, `LWPINS`, `LWPVAL`) is opaque: the control block is machine state this spec
+  does not model. The `8F` prefix sets `vexMode=3`, so a VEX `C4` prefix with the reserved maps 8-10 selects no XOP
+  constructor. FMA4 and XOP p-code was not run on hardware; FMA4, like the FMA3 macros, rounds the product and the sum
+  separately (#1809).
+  Tests: `crates/fission-sleigh/tests/integration/x86_decode_gaps.rs`.
 - `x86/x86-64-swift.cspec` and its `<compiler id="swift">` entry in `x86/x86.ldefs`:
   Ghidra 12.2 removed them (Swift moved to cspec extensions under
   `Ghidra/Features/Swift/data/extensions`). They are kept from 12.0.4 so Swift x86-64

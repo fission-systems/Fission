@@ -3,5 +3,6 @@
 with : lockprefx=0 {
 @include "sgx.sinc"
 @include "fma.sinc"
+@include "xop.sinc"
 @include "cmpccxadd.sinc"
 }
