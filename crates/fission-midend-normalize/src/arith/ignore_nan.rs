@@ -1,5 +1,9 @@
-use crate::HashSet;
+use crate::cleanup::utils::{
+    count_uses_in_stmt_list, count_var_uses, expr_has_side_effects, replace_var_in_expr,
+    replace_var_in_stmt,
+};
 use crate::prelude::*;
+use crate::{HashMap, HashSet};
 
 /// Simplifies floating-point comparison expressions by removing NaN guards
 /// only when the guarded comparison already has the same NaN behavior.
@@ -24,12 +28,189 @@ pub fn apply_ignore_nan_pass(func: &mut PreHirFunction) -> bool {
 /// Run this after the last pass that moves a `!` into a comparison.
 /// `!(x >= y)` is not `x < y` when an operand is NaN, and the integer rules in
 /// boolean normalization would say it is.
-pub fn fold_unordered_predicates(body: &mut [PreHirStmt]) -> bool {
-    let mut changed = false;
-    for stmt in body {
+pub fn fold_unordered_predicates(func: &mut PreHirFunction) -> bool {
+    let mut changed = rejoin_nan_flags(func);
+    for stmt in &mut func.body {
         changed |= visit_stmt(stmt, restate_expr);
     }
     changed
+}
+
+/// x86 keeps a float comparison in flags, and `==` reads two of them: `ZF`
+/// (unordered or equal) and not `PF` (unordered). Each holds its own NaN test,
+/// so a flag that is read once goes back to where it is read, for one truth
+/// table to cover both.
+fn rejoin_nan_flags(func: &mut PreHirFunction) -> bool {
+    let mut names = Vec::new();
+    collect_nan_flags(&mut func.body, &mut names);
+    // Only a local: writing a global is a store.
+    let read_once: HashSet<String> = names
+        .into_iter()
+        .filter(|name| func.locals.iter().any(|local| local.name == *name))
+        .filter(|name| count_uses_in_stmt_list(&func.body, name) == 1)
+        .collect();
+    if read_once.is_empty() {
+        return false;
+    }
+    let types = func
+        .params
+        .iter()
+        .chain(&func.locals)
+        .map(|binding| (binding.name.as_str(), &binding.ty))
+        .collect();
+    move_nan_flags(&mut func.body, &read_once, &types)
+}
+
+/// The variable and value of a statement that stores a NaN test.
+fn nan_flag(stmt: &PreHirStmt) -> Option<(&str, &PreHirExpr)> {
+    match stmt {
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name),
+            rhs,
+            ..
+        } if tests_nan(rhs) && is_nan_fold_effect_free(rhs) => Some((name, rhs)),
+        _ => None,
+    }
+}
+
+fn tests_nan(expr: &PreHirExpr) -> bool {
+    match expr {
+        PreHirExpr::Call { target, .. } => target == "__isnan",
+        PreHirExpr::Cast { expr, .. } | PreHirExpr::Unary { expr, .. } => tests_nan(expr),
+        PreHirExpr::Binary { lhs, rhs, .. } => tests_nan(lhs) || tests_nan(rhs),
+        _ => false,
+    }
+}
+
+fn collect_nan_flags(stmts: &mut Vec<PreHirStmt>, names: &mut Vec<String>) {
+    for stmt in stmts {
+        names.extend(nan_flag(stmt).map(|(name, _)| name.to_string()));
+        for list in child_lists(stmt) {
+            collect_nan_flags(list, names);
+        }
+    }
+}
+
+/// `value` read through the plain copies made just before it: the two flags of
+/// one comparison may name an operand through different copies.
+fn read_through_copies(
+    before: &[PreHirStmt],
+    value: &mut PreHirExpr,
+    types: &HashMap<&str, &NirType>,
+) {
+    let mut written = HashSet::<&str>::default();
+    for stmt in before.iter().rev() {
+        let PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(to),
+            rhs,
+            ..
+        } = stmt
+        else {
+            return;
+        };
+        if expr_has_side_effects(rhs) {
+            return;
+        }
+        // A copy between types converts, and a source written since no
+        // longer holds the copied value.
+        if let PreHirExpr::Var(from) = rhs
+            && !written.contains(to.as_str())
+            && !written.contains(from.as_str())
+            && types.get(to.as_str()).is_some()
+            && types.get(to.as_str()) == types.get(from.as_str())
+        {
+            replace_var_in_expr(value, to, rhs);
+        }
+        written.insert(to);
+    }
+}
+
+fn move_nan_flags(
+    stmts: &mut Vec<PreHirStmt>,
+    read_once: &HashSet<String>,
+    types: &HashMap<&str, &NirType>,
+) -> bool {
+    let mut changed = false;
+    let mut at = 0;
+    while at < stmts.len() {
+        let moved = nan_flag(&stmts[at])
+            .filter(|(name, _)| read_once.contains(*name))
+            .and_then(|(name, value)| {
+                let mut value = value.clone();
+                read_through_copies(&stmts[..at], &mut value, types);
+                let reader = flag_reader(&stmts[at + 1..], name, &value)?;
+                Some((at + 1 + reader, name.to_string(), value))
+            });
+        if let Some((reader, name, value)) = moved {
+            replace_var_in_stmt(&mut stmts[reader], &name, &value);
+            stmts.remove(at);
+            changed = true;
+            continue;
+        }
+        for list in child_lists(&mut stmts[at]) {
+            changed |= move_nan_flags(list, read_once, types);
+        }
+        at += 1;
+    }
+    changed
+}
+
+/// The statement of `rest` that reads the flag `name`, when `value` still
+/// means there what it meant where it was stored. Only assignments of
+/// effect-free values to other variables that `value` does not read may lie
+/// between.
+fn flag_reader(rest: &[PreHirStmt], name: &str, value: &PreHirExpr) -> Option<usize> {
+    for (index, stmt) in rest.iter().enumerate() {
+        // What the statement evaluates before it does anything else.
+        let first = match stmt {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(_),
+                rhs,
+                ..
+            } => rhs,
+            PreHirStmt::If { cond, .. } => cond,
+            PreHirStmt::Return(Some(expr), _) => expr,
+            _ => return None,
+        };
+        if expr_has_side_effects(first) {
+            return None;
+        }
+        if count_var_uses(first, name) == 1 {
+            // `&name` counts as a use, and has no value to put in its place.
+            let mut probe = first.clone();
+            replace_var_in_expr(&mut probe, name, value);
+            return (count_var_uses(&probe, name) == 0).then_some(index);
+        }
+        match stmt {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(written),
+                ..
+            } if written != name && count_var_uses(value, written) == 0 => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn child_lists(stmt: &mut PreHirStmt) -> Vec<&mut Vec<PreHirStmt>> {
+    use std::rc::Rc;
+    match stmt {
+        PreHirStmt::Block(body)
+        | PreHirStmt::While { body, .. }
+        | PreHirStmt::DoWhile { body, .. }
+        | PreHirStmt::For { body, .. } => vec![Rc::make_mut(body)],
+        PreHirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => vec![Rc::make_mut(then_body), Rc::make_mut(else_body)],
+        PreHirStmt::Switch { cases, default, .. } => cases
+            .iter_mut()
+            .map(|case| Rc::make_mut(&mut case.body))
+            .chain([Rc::make_mut(default)])
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 // The outcomes of comparing `x` with `y`; exactly one of them holds.
@@ -229,12 +410,16 @@ fn restate_predicate(expr: &PreHirExpr) -> Option<PreHirExpr> {
         _ => return None,
     };
     let restated = pair.state(outcomes & ORDERED, unordered)?;
+    // A comparison is an `int` 0 or 1. Only a type whose arithmetic differs
+    // from `int`'s has to be said.
     Some(match ty {
-        NirType::Bool => restated,
-        _ => PreHirExpr::Cast {
-            ty: ty.clone(),
-            expr: Box::new(restated),
-        },
+        NirType::Int { bits, signed } if *bits > 32 || (*bits == 32 && !signed) => {
+            PreHirExpr::Cast {
+                ty: ty.clone(),
+                expr: Box::new(restated),
+            }
+        }
+        _ => restated,
     })
 }
 
@@ -987,10 +1172,46 @@ mod unordered_predicate_tests {
         }
     }
 
+    fn ret(expr: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::Return(Some(expr), Default::default())
+    }
+
+    fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name.to_string()),
+            rhs,
+            origin: Default::default(),
+        }
+    }
+
+    /// A function of two floats `x` and `y`, with the flags `pf` and `zf`,
+    /// their user `r` and a float `a` as locals.
+    fn function(body: Vec<PreHirStmt>) -> PreHirFunction {
+        let binding = |name: &str, ty: NirType| PreHirBinding {
+            name: name.to_string(),
+            ty,
+            surface_type_name: None,
+            origin: None,
+            initializer: None,
+        };
+        let float = || NirType::Float { bits: 32 };
+        PreHirFunction {
+            params: vec![binding("x", float()), binding("y", float())],
+            locals: vec![
+                binding("pf", NirType::Bool),
+                binding("zf", NirType::Bool),
+                binding("r", NirType::Bool),
+                binding("a", float()),
+            ],
+            body,
+            ..Default::default()
+        }
+    }
+
     fn run(expr: PreHirExpr) -> PreHirExpr {
-        let mut body = vec![PreHirStmt::Return(Some(expr), Default::default())];
-        fold_unordered_predicates(&mut body);
-        match body.pop() {
+        let mut func = function(vec![ret(expr)]);
+        fold_unordered_predicates(&mut func);
+        match func.body.pop() {
             Some(PreHirStmt::Return(Some(expr), _)) => expr,
             other => panic!("return was rewritten into {other:?}"),
         }
@@ -1114,6 +1335,29 @@ mod unordered_predicate_tests {
         }
     }
 
+    /// A flag is a byte to the builder. `int` holds its value, so only a type
+    /// that computes unlike `int` keeps a cast.
+    #[test]
+    fn casts_only_where_the_node_type_computes_unlike_int() {
+        let typed = |ty| PreHirExpr::Binary {
+            op: Or,
+            lhs: Box::new(unordered()),
+            rhs: Box::new(cmp(Lt)),
+            ty,
+        };
+        let int = |bits, signed| NirType::Int { bits, signed };
+        for ty in [int(8, false), int(8, true), int(16, false), int(32, true)] {
+            assert_eq!(run(typed(ty.clone())), not(cmp(Ge)), "{ty:?}");
+        }
+        for ty in [int(32, false), int(64, false), int(64, true)] {
+            let cast = PreHirExpr::Cast {
+                ty: ty.clone(),
+                expr: Box::new(not(cmp(Ge))),
+            };
+            assert_eq!(run(typed(ty)), cast);
+        }
+    }
+
     #[test]
     fn reaches_nested_predicates_and_keeps_a_wider_type() {
         let wide = NirType::Int {
@@ -1142,10 +1386,10 @@ mod unordered_predicate_tests {
                 origin: Default::default(),
             }]
         };
-        let mut body = looped(flag(Lt), typed);
-        assert!(fold_unordered_predicates(&mut body));
+        let mut func = function(looped(flag(Lt), typed));
+        assert!(fold_unordered_predicates(&mut func));
         assert_eq!(
-            body,
+            func.body,
             looped(
                 not(cmp(Ge)),
                 PreHirExpr::Cast {
@@ -1154,5 +1398,87 @@ mod unordered_predicate_tests {
                 }
             )
         );
+    }
+
+    /// `ZF && !PF` is how x86 spells `==`.
+    #[test]
+    fn rejoins_the_zero_and_parity_flags_into_equality() {
+        let read = || bin(LogicalAnd, var("zf"), not(var("pf")));
+        let nest = |stmts| vec![PreHirStmt::Block(std::rc::Rc::new(stmts))];
+        let mut func = function(nest(vec![
+            assign("pf", unordered()),
+            assign("zf", flag(Eq)),
+            assign("r", read()),
+            ret(var("r")),
+        ]));
+        assert!(fold_unordered_predicates(&mut func));
+        assert_eq!(func.body, nest(vec![assign("r", cmp(Eq)), ret(var("r"))]));
+
+        let branch = |cond| PreHirStmt::If {
+            cond,
+            then_body: std::rc::Rc::new(vec![PreHirStmt::Break]),
+            else_body: std::rc::Rc::new(vec![]),
+            origin: Default::default(),
+        };
+        let mut func = function(vec![
+            assign("pf", unordered()),
+            assign("zf", flag(Eq)),
+            branch(read()),
+        ]);
+        fold_unordered_predicates(&mut func);
+        assert_eq!(func.body, vec![branch(cmp(Eq))]);
+    }
+
+    /// The two flags of one comparison may name an operand through different
+    /// copies of it.
+    #[test]
+    fn rejoins_flags_that_name_an_operand_through_a_copy() {
+        let zf = || {
+            let nan = bin(LogicalOr, isnan("a"), isnan("y"));
+            assign("zf", bin(Or, nan, bin(Eq, var("a"), var("y"))))
+        };
+        let pf = || assign("pf", unordered());
+        let read = || assign("r", bin(LogicalAnd, var("zf"), not(var("pf"))));
+        let copy = || assign("a", var("x"));
+
+        let mut func = function(vec![copy(), pf(), zf(), read()]);
+        fold_unordered_predicates(&mut func);
+        assert_eq!(func.body, vec![copy(), assign("r", cmp(Eq))]);
+
+        // `a` no longer says what `x` holds.
+        let overwrite = || assign("x", var("z"));
+        let mut func = function(vec![copy(), overwrite(), pf(), zf(), read()]);
+        fold_unordered_predicates(&mut func);
+        assert_ne!(func.body.last(), Some(&assign("r", cmp(Eq))));
+    }
+
+    #[test]
+    fn leaves_a_flag_where_its_value_could_change() {
+        let pf = || assign("pf", unordered());
+        let read = || assign("r", bin(LogicalAnd, var("zf"), not(var("pf"))));
+        let probe = || call("probe", vec![]);
+        for between in [
+            // an operand is written
+            assign("x", var("z")),
+            // the flag is written again
+            assign("pf", var("z")),
+            // a call can write an operand that is a global
+            assign("z", probe()),
+            PreHirStmt::Expr(probe(), Default::default()),
+            // the flag is read a second time
+            assign("z", var("pf")),
+            // control leaves the straight line
+            PreHirStmt::Label("join".to_string()),
+        ] {
+            let mut func = function(vec![pf(), between.clone(), assign("zf", flag(Eq)), read()]);
+            fold_unordered_predicates(&mut func);
+            assert_eq!(func.body.first(), Some(&pf()), "{between:?}");
+        }
+
+        // A name that is not a local is a global, and writing it is a store.
+        let stored = || assign("DAT_1", unordered());
+        let mut func = function(vec![stored(), ret(not(var("DAT_1")))]);
+        fold_unordered_predicates(&mut func);
+        assert_eq!(func.body.first(), Some(&stored()));
     }
 }
