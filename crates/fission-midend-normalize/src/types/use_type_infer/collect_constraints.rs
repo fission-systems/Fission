@@ -177,7 +177,14 @@ fn collect_constraints_cast_source(
             // The variable is being cast; constrain it to the source type of the
             // cast.
             match ty {
-                NirType::Int { .. } | NirType::Bool => {
+                // An integer cast of a float converts its value, so it says
+                // nothing about the variable's type.
+                NirType::Int { .. } | NirType::Bool
+                    if !matches!(
+                        known_binding_types.get(name),
+                        Some(NirType::Float { .. })
+                    ) =>
+                {
                     push_constraint(out, name, UseConstraint::Exact(ty.clone()));
                 }
                 NirType::Ptr(pointee) => {

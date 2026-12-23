@@ -326,8 +326,12 @@ impl<'a> PreviewBuilder<'a> {
                     self.lower_varnode(&op.inputs[0], visiting)?,
                     &op.inputs[0],
                 );
+                self.note_operand_metatypes(op.opcode, &[&expr]);
+                // `cfg::with_unsigned_float_truncs` labels the unsigned ones.
+                let signed = op.asm_mnemonic.as_deref()
+                    != Some(crate::midend::cfg::UNSIGNED_FLOAT_TRUNC_LABEL);
                 Ok(PreHirExpr::Cast {
-                    ty: type_from_size(output.size, true),
+                    ty: type_from_size(output.size, signed),
                     expr: Box::new(expr),
                 })
             }
