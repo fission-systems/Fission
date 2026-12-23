@@ -1261,6 +1261,19 @@ mod unordered_predicate_tests {
         }
     }
 
+    /// `pair`, its negation, and `pair` joined with each flag either way.
+    fn variants(pair: &PreHirExpr, flags: &[PreHirExpr]) -> Vec<PreHirExpr> {
+        let joined = [LogicalAnd, Or].into_iter().flat_map(|op| {
+            flags
+                .iter()
+                .map(move |flag| bin(op, flag.clone(), pair.clone()))
+        });
+        [pair.clone(), not(pair.clone())]
+            .into_iter()
+            .chain(joined)
+            .collect()
+    }
+
     /// Every conjunction and disjunction of the atoms and their negations,
     /// and each of those against a flag: folded or not, NaN on either side
     /// must answer as before.
@@ -1284,25 +1297,16 @@ mod unordered_predicate_tests {
             .chain(atoms.iter().cloned().map(not))
             .collect();
         let flags = [flag(Lt), flag(Eq), not(flag(Lt)), not(flag(Eq))];
+        let pairs = leaves.iter().flat_map(|a| {
+            leaves
+                .iter()
+                .flat_map(move |b| [LogicalAnd, LogicalOr].map(|op| bin(op, a.clone(), b.clone())))
+        });
         let mut folded = 0usize;
-        for a in &leaves {
-            for b in &leaves {
-                for op in [LogicalAnd, LogicalOr] {
-                    let pair = bin(op, a.clone(), b.clone());
-                    let with_flags = flags
-                        .iter()
-                        .map(|flag| bin(LogicalAnd, flag.clone(), pair.clone()))
-                        .chain(flags.iter().map(|flag| bin(Or, flag.clone(), pair.clone())));
-                    for before in [pair.clone(), not(pair.clone())]
-                        .into_iter()
-                        .chain(with_flags)
-                    {
-                        let after = run(before.clone());
-                        folded += usize::from(after != before);
-                        assert_same_truth_table(&before, &after);
-                    }
-                }
-            }
+        for before in pairs.flat_map(|pair| variants(&pair, &flags)) {
+            let after = run(before.clone());
+            folded += usize::from(after != before);
+            assert_same_truth_table(&before, &after);
         }
         assert!(folded > 1000, "only {folded} predicates were restated");
     }
