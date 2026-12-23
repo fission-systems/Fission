@@ -17,8 +17,29 @@ stacked PRs the base is the parent branch named in the event. For a merge group
 it is the queue's base and synthetic head. Each main push keeps its own run.
 Superseded updates to the same PR can still cancel older PR runs.
 
-Changes to CI definitions run actionlint, the CI tool tests, affected Rust tests
-and a CLI smoke run. A change to a lane's own definition also runs that lane:
+Linux core tests run as two jobs whenever `fission-cli` is selected, whose
+integration suites take most of the time, as three when at least 10 packages
+are selected, and as one job otherwise (`scripts/ci/select_affected_crates.py`).
+Two jobs build the same packages and run half of the tests each. Three jobs each
+build and run their own packages (`scripts/ci/split_packages.py`), which keeps
+packages that turn on each other's features in one job.
+
+CodeQL is not a required check. Pull requests analyse the workflows only; the
+Rust analysis runs on main pushes and weekly, so its findings appear after the
+merge. Dispatch `codeql.yml` on a branch to get them earlier.
+
+Changes to CI definitions run actionlint and the CI tool tests, and only the Rust
+lanes made of the changed file: `TEST_LANE`, `CLI_SMOKE` and `WASM` in
+`scripts/ci/change_plan.py` list them, and `test_change_plan.py` follows `ci.yml`
+and fails when a lane uses a file its list does not name. A script under
+`scripts/ci/` that no Rust lane runs selects only `xtask`, whose tests read it.
+A change to only `.rs` files under a crate's `tests/` or `benches/` tests that
+crate and not its dependents, and skips the lanes that only run a built program
+(WebAssembly, replay, fixtures, verify gate, single binary, base-vs-head output);
+lanes that run the crate's own tests still run. Fixtures and examples are not
+included, because other crates read them. A change to the Lean proofs in `formal/`
+runs Script Checks and `xtask`'s tests, which load its Python; the proofs
+themselves are checked by `formal.yml`. A change to a lane's own definition also runs that lane:
 editing `reusable-premerge.yml`, its smoke script, `scripts/macos/` or the
 checked-in fixtures runs every pre-merge lane, and editing the FreshBench sweep
 (workflow, `scripts/ci/freshbench_sweep.py` or `freshbench_corpus.py`, which
@@ -26,6 +47,29 @@ pins the corpus and scorer) runs the nightly workflow on one binary, which fails
 unless decompilation, GED and type scoring all produced data and no tool call
 failed. Enabled nextest suites fail if they discover no tests. An
 enabled lane whose job is skipped, cancelled or failed makes `CI Summary` fail.
+
+### Incremental gate registry
+
+`scripts/ci/gate_registry.py` defines the Fast Gate path/event predicates,
+package-triggered selectors, direct required job IDs and subcheck parents.
+`change_plan.py` computes path facts, while `select_affected_crates.py` retains
+Cargo reverse-dependency closure and derives feature flags from the registry.
+The existing key-value output used by Actions and xtask preflight is unchanged.
+
+For a local list of changed paths (one repository-relative path per line), use:
+
+```sh
+python3 scripts/ci/change_plan.py --classify changed-paths.txt --event merge_group --explain
+```
+
+This emits versioned JSON with the path/event reasons, affected packages,
+package-triggered reasons, partition count, and direct required jobs. It
+resolves Cargo metadata only when the test lane is selected. It is a
+selection-only diagnostic, not a result, provenance record or authorization
+to reuse checks. The workflow still owns scheduling, compound producer
+conditions, and CI Summary enforcement; the registry tests check the direct
+flag-to-job contract against that workflow. In particular, a gate not selected
+by the planner is not proven safe to reuse across commits.
 
 The native debugger lane exercises Linux, Windows and macOS processes on hosted
 runners. The macOS job enables Developer Tools and signs the test executable.
@@ -72,6 +116,37 @@ schemas. MkDocs diagnostics are compared with the event base. A newly broken loc
 fails the required check, including on a merge candidate. See the
 [fixture replay guide](VERIFY_REPLAY.md) for the separate native comparison job.
 
+### Merge queue evidence shadow observation
+
+The manual **Merge queue evidence shadow** workflow runs only on main, outside
+the required Fast Gate dependency graph. It uses a read-only token and queries
+at most 50 recent pull-request runs and 50 merge-group runs from the last seven
+days, with first-attempt job listings and Git commit tree IDs. Its JSON
+snapshots and report are retained for 14 days for replay. The collection
+reports API errors and truncation; it is not an exhaustive population.
+
+A source proxy match requires the same repository, Fast Gate workflow ID,
+PR association, reported Git tree and a uniquely named successful prior job
+with matching runner labels and ordered step names. The prior completed run
+must predate the merge-group run and have passed both control checks. A more
+recent comparable failed run is not replaced by an older successful one.
+The actual merge-group job still executes; failed or timed-out matches are
+counterexamples, not savings. The report counts non-control observed jobs
+(including advisory jobs) and job occupancy, not critical-path or billing savings.
+
+The API run head is **not** verified checkout provenance, particularly for
+pull-request merge refs. A full tracked-tree match is only a conservative
+source comparison; external resources, toolchain, runner, event/base context,
+affected test population and transitive inputs are not proven identical.
+A missing source, incomplete observation or ambiguous job is not a match.
+The report deliberately authorizes **zero** reuse for all outcomes.
+
+Before a real reuse policy can be considered, require independently verified
+checkout and gate-input fingerprints, trusted execution provenance, complete
+test-population identity, dependency and external-resource invalidation, and
+a validated fail-closed policy. Do not turn the shadow report into a required
+check or replace any actual Fast Gate result with its output.
+
 ## What a required check may depend on
 
 [ADR 0016](adr/0016-ci-signal-integrity.md) holds the reasoning and the
@@ -109,8 +184,8 @@ still serves later steps; it runs when the setup or `ci.yml` changes.
 
 ## Checks on the checks
 
-- Speed: a PR that changes the decompiler, or carries the `type:performance`
-  label when pushed, counts instructions executed by its base and head CLIs
+- Speed: a PR that changes the decompiler and is not a draft, or carries the
+  `type:performance` label when pushed (drafts included), counts instructions executed by its base and head CLIs
   after its Linux tests pass
   on six fixed FreshBench M1 binaries (valgrind cachegrind; wall time on shared
   runners is too noisy; no per-function time limit, so the count does not
@@ -118,7 +193,7 @@ still serves later steps; it runs when the setup or `ci.yml` changes.
   in its summary; nightly `speed.yml`
   compares main with the last good night and fails at +3%. Dispatch it with
   `accept_baseline` to accept a slowdown that is worth it.
-- Decompiler changes: a PR that can move output gets an output diff on a
+- Decompiler changes: the same run gives a PR that can move output an output diff on a
   fixed FreshBench M1 sample (about 3,000 functions) in its job summary: the
   `freshbench sweep diff` of base and head, functions whose text changed first,
   then scores gained and lost on those. Report-only; open the changed functions
@@ -401,7 +476,9 @@ reads it, so a stale file costs time, never rows). A build whose estimate
 would hold up the night is split into pieces: disjoint sets of its binaries,
 balanced over the two binaries `sweep run` decompiles at once, until one
 binary is the limit. Pieces of one architecture are packed into shards
-(`--shards`, 56 by default), longest first, all started together. A shard
+(`--shards`, 56 by default), longest first. The nightly starts them all
+together; a dispatched sweep runs at most 24 at a time, so that it leaves
+runners for pull requests (the cap is per run, not across branches). A shard
 stages a corpus view for each piece: hard links to the store and a
 `targets.json` cut to the piece's binaries, so the pinned `freshbench` sweeps
 and scores exactly those. The report job joins the pieces back into one run

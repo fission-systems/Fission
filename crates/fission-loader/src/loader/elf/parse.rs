@@ -8,7 +8,7 @@ use super::headers::{
 use super::relocations::{
     link_plt_stubs_to_local_definitions, parse_elf_iat_symbols_32, parse_elf_iat_symbols_64,
     parse_relocation_symbols_32, parse_relocation_symbols_64, parse_relocations_32,
-    parse_relocations_64, resolve_elf_plt_stub_imports,
+    parse_relocations_64, plt_instruction_endian, resolve_elf_plt_stub_imports,
 };
 use super::symbols::distinct_function_aliases;
 use super::versions::{
@@ -225,8 +225,13 @@ impl ElfLoader {
                 header.machine,
                 &mut iat_symbols,
             );
-            let plt_stubs =
-                resolve_elf_plt_stub_imports(bytes, &sections_info, header.machine, &iat_symbols);
+            let plt_stubs = resolve_elf_plt_stub_imports(
+                bytes,
+                &sections_info,
+                header.machine,
+                plt_instruction_endian(header.machine, header.flags, endian),
+                &iat_symbols,
+            );
             functions_info.extend(link_plt_stubs_to_local_definitions(
                 plt_stubs,
                 &functions_info,
@@ -253,6 +258,17 @@ impl ElfLoader {
             } else {
                 None
             };
+            let patches_aarch64 = if is_relocatable && header.machine == EM_AARCH64 {
+                Some(aarch64_relocation_patches_64(
+                    bytes,
+                    &shdrs,
+                    &section_addresses,
+                    endian,
+                    &external_slots,
+                )?)
+            } else {
+                None
+            };
             let patches_x86 = if is_relocatable && header.machine == EM_X86_64 {
                 Some(x86_64_relocation_patches_64(
                     bytes,
@@ -270,6 +286,10 @@ impl ElfLoader {
             }
             if let Some(patches) = patches_loong {
                 apply_u32_relocation_patches(&mut data, patches, endian);
+            }
+            if let Some((patches_64, patches_32)) = patches_aarch64 {
+                apply_u64_relocation_patches(&mut data, patches_64, endian);
+                apply_u32_relocation_patches(&mut data, patches_32, endian);
             }
             if let Some((patches_64, patches_32)) = patches_x86 {
                 apply_u64_relocation_patches(&mut data, patches_64, endian);
@@ -563,8 +583,13 @@ impl ElfLoader {
                 header.machine,
                 &mut iat_symbols,
             );
-            let plt_stubs =
-                resolve_elf_plt_stub_imports(bytes, &sections_info, header.machine, &iat_symbols);
+            let plt_stubs = resolve_elf_plt_stub_imports(
+                bytes,
+                &sections_info,
+                header.machine,
+                plt_instruction_endian(header.machine, header.flags, endian),
+                &iat_symbols,
+            );
             functions_info.extend(link_plt_stubs_to_local_definitions(
                 plt_stubs,
                 &functions_info,

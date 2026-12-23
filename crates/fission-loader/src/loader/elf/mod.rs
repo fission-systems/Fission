@@ -17,10 +17,11 @@ mod packed_relocs;
 mod plt;
 mod relocation_patches;
 use relocation_patches::{
-    ExternalSlots, apply_u32_relocation_patches, apply_u64_relocation_patches,
-    arm_relocation_patches_32, loongarch_relocation_patches_32, loongarch_relocation_patches_64,
-    ppc64_function_descriptor_map_64, ppc64_linked_function_descriptor_map_64,
-    riscv_relocation_patches_64, x86_64_relocation_patches_64,
+    ExternalSlots, aarch64_relocation_patches_64, apply_u32_relocation_patches,
+    apply_u64_relocation_patches, arm_relocation_patches_32, loongarch_relocation_patches_32,
+    loongarch_relocation_patches_64, ppc64_function_descriptor_map_64,
+    ppc64_linked_function_descriptor_map_64, riscv_relocation_patches_64,
+    x86_64_relocation_patches_64,
 };
 #[cfg(test)]
 use relocation_patches::{
@@ -78,13 +79,15 @@ const STT_FUNC: u8 = 2;
 const STB_LOCAL: u8 = 0;
 const STB_GLOBAL: u8 = 1;
 const STB_WEAK: u8 = 2;
+const EM_MIPS: u16 = 8;
+const EM_PPC: u16 = 20;
 const EM_PPC64: u16 = 21;
+const EM_S390: u16 = 22;
 const EM_ARM: u16 = 40;
 const EM_RISCV: u16 = 243;
 const EM_LOONGARCH: u16 = 258;
 const EM_386: u16 = 3;
 const EM_X86_64: u16 = 62;
-const EM_PPC: u16 = 20;
 const EM_AARCH64: u16 = 183;
 const R_X86_64_64: u32 = 1;
 const R_X86_64_PC32: u32 = 2;
@@ -97,6 +100,18 @@ const R_X86_64_32: u32 = 10;
 const R_X86_64_32S: u32 = 11;
 // i386 uses the same type ids as x86_64 for GLOB_DAT/JMP_SLOT (6/7).
 // AArch64 dynamic import slots
+const R_AARCH64_ABS64: u32 = 257;
+const R_AARCH64_ABS32: u32 = 258;
+const R_AARCH64_PREL32: u32 = 261;
+const R_AARCH64_ADR_PREL_PG_HI21: u32 = 275;
+const R_AARCH64_ADD_ABS_LO12_NC: u32 = 277;
+const R_AARCH64_LDST8_ABS_LO12_NC: u32 = 278;
+const R_AARCH64_JUMP26: u32 = 282;
+const R_AARCH64_CALL26: u32 = 283;
+const R_AARCH64_LDST16_ABS_LO12_NC: u32 = 284;
+const R_AARCH64_LDST32_ABS_LO12_NC: u32 = 285;
+const R_AARCH64_LDST64_ABS_LO12_NC: u32 = 286;
+const R_AARCH64_LDST128_ABS_LO12_NC: u32 = 299;
 const R_AARCH64_GLOB_DAT: u32 = 1025;
 const R_AARCH64_JUMP_SLOT: u32 = 1026;
 const R_386_GLOB_DAT: u32 = 6;
@@ -107,6 +122,13 @@ const R_PPC_GLOB_DAT: u32 = 20;
 const R_PPC_JMP_SLOT: u32 = 21;
 const R_RISCV_JUMP_SLOT: u32 = 5;
 const R_LARCH_JUMP_SLOT: u32 = 5;
+const R_MIPS_GLOB_DAT: u32 = 51;
+const R_MIPS_JUMP_SLOT: u32 = 127;
+const R_390_GLOB_DAT: u32 = 10;
+const R_390_JMP_SLOT: u32 = 11;
+/// `e_flags` bit of an ARM image whose instructions are little-endian although
+/// its data (`EI_DATA`) is big-endian (BE8).
+const EF_ARM_BE8: u32 = 0x0080_0000;
 const R_ARM_PC24: u32 = 1;
 const R_ARM_ABS32: u32 = 2;
 const R_ARM_CALL: u32 = 28;

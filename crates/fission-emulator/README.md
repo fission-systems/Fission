@@ -49,8 +49,8 @@ The crate root re-exports the types most callers need:
 
 Used by `fission-cli` (`sandbox`, `debug` and the dynamic commands),
 `fission-dir` (`verify`'s ground-truth tier), `fission-dynamic` (the emulator
-debug backend), `fission-fuzz`, `fission-causal`, `fission-quotient`,
-`fission-sym` and `fission-analysis-kernel`.
+debug backend), `fission-fuzz`, `fission-causal`, `fission-sym`
+and `fission-analysis-kernel`.
 
 ## Migrating from `fission_emulator::sym`
 

@@ -2,6 +2,7 @@ use super::header_types::generate_elf_header_types;
 use super::headers::resolve_extended_numbers_64;
 use super::relocations::{
     is_elf_import_reloc_type, parse_relocation_symbols_32, parse_relocation_symbols_64,
+    plt_instruction_endian, resolve_elf_plt_stub_imports,
 };
 use super::symbols::{
     elf32_symbol_entry_address, entry_offset, ppc64_local_entry_offset, symbol_string_table_32,
@@ -763,6 +764,74 @@ fn arm_jump_slot_relocations_are_import_slots() {
     }
 }
 
+/// `fixtures/s390x_dyn_plt.elf` (`readelf -r`: `R_390_JMP_SLOT` slots at
+/// 0x1002840/48/50): the s390 import slot types are 10 and 11, so every
+/// PLT stub the s390x decoder finds can be named, and a call through it
+/// resolves to the import instead of a generic `sub_<addr>`.
+#[test]
+fn s390x_jump_slot_relocations_name_plt_stubs() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/s390x_dyn_plt.elf");
+    let bin = LoadedBinary::from_file(&path).expect("load s390x dynamic ELF");
+    for (slot, name) in [(0x1002848, "puts"), (0x1002850, "system")] {
+        let named = bin.inner().iat_symbols.get(&slot).map(String::as_str);
+        assert!(
+            named.is_some_and(|n| n.starts_with(name)),
+            "slot {slot:#x}: {named:?} in {:?}",
+            bin.inner().iat_symbols
+        );
+    }
+    for name in ["puts", "system"] {
+        let stub = bin
+            .inner()
+            .functions
+            .iter()
+            .find(|f| {
+                f.is_import
+                    && f.name.starts_with(name)
+                    && f.origin.as_deref() == Some("elf-plt-stub")
+            })
+            .unwrap_or_else(|| panic!("no PLT stub named {name}"));
+        // `.plt` is 0x1001670..0x16f0; PLT0 is the resolver, not an import.
+        assert!((0x1001670..0x10016f0).contains(&stub.address), "{stub:?}");
+    }
+}
+
+/// An ARM BE8 image stores its data big-endian but its instructions
+/// little-endian, so its `.plt` must be decoded little-endian even though
+/// `EI_DATA` says big-endian.
+#[test]
+fn arm_be8_plt_stubs_are_decoded_in_instruction_byte_order() {
+    let code: Vec<u8> = [0xe28f_c600u32, 0xe28c_ca01, 0xe28c_ca02, 0xe53c_f010]
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
+    let plt = SectionInfo {
+        name: ".plt".to_string(),
+        virtual_address: 0x4000,
+        virtual_size: code.len() as u64,
+        file_offset: 0,
+        file_size: code.len() as u64,
+        is_executable: true,
+        is_readable: true,
+        is_writable: false,
+    };
+    let slots = HashMap::from([(0x6ff8u64, "puts".to_string())]);
+    let stubs = |e_flags: u32| {
+        resolve_elf_plt_stub_imports(
+            &code,
+            std::slice::from_ref(&plt),
+            EM_ARM,
+            plt_instruction_endian(EM_ARM, e_flags, Endian::Big),
+            &slots,
+        )
+    };
+    let be8 = stubs(EF_ARM_BE8);
+    assert_eq!(be8.len(), 1, "{be8:?}");
+    assert_eq!((be8[0].name.as_str(), be8[0].address), ("puts", 0x4000));
+    // Plain big-endian ARM (BE32) reads the same bytes big-endian: no stub.
+    assert!(stubs(0).is_empty());
+}
+
 /// Relocation type numbers belong to their machine: x86's `JUMP_SLOT` (7)
 /// is RISC-V's `TLS_DTPMOD64`, and ARM's `JUMP_SLOT` (22) means nothing
 /// to x86.
@@ -778,6 +847,13 @@ fn import_slot_relocation_types_are_read_per_machine() {
     assert!(!is_elf_import_reloc_type(EM_ARM, 7));
     assert!(!is_elf_import_reloc_type(EM_X86_64, R_ARM_JUMP_SLOT));
     assert!(!is_elf_import_reloc_type(0xffff, R_X86_64_JUMP_SLOT));
+    // `elf.h`: these two machines' slots; each is its own machine's number.
+    assert!(is_elf_import_reloc_type(EM_S390, R_390_JMP_SLOT));
+    assert!(is_elf_import_reloc_type(EM_S390, R_390_GLOB_DAT));
+    assert!(is_elf_import_reloc_type(EM_MIPS, R_MIPS_JUMP_SLOT));
+    assert!(is_elf_import_reloc_type(EM_MIPS, R_MIPS_GLOB_DAT));
+    assert!(!is_elf_import_reloc_type(EM_S390, R_MIPS_JUMP_SLOT));
+    assert!(!is_elf_import_reloc_type(EM_MIPS, R_390_JMP_SLOT));
 }
 
 /// `fixtures/self_plt.c`: the library calls its own export through the

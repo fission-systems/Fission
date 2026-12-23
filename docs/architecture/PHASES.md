@@ -27,7 +27,7 @@ The paths and symbols this file names are checked against the code: see
 | P1 | Binary loading and metadata | `fission-loader` (`loader/`), `fission-analysis-db` | `LoaderPipeline::load` (`crates/fission-loader/src/loader/pipeline.rs`) | bytes → `LoadedBinary`; `ProgramSnapshot` |
 | P2 | Instruction decoding and lifting | `fission-sleigh` (`runtime/`), orchestrated by `fission-decompiler` (`pipeline/rust_sleigh/`) | `decode_rust_sleigh_pcode` (`crates/fission-decompiler/src/pipeline/rust_sleigh/decode.rs`) | `LoadedBinary` + address → `PcodeFunction` (`fission-pcode-ir`) |
 | P3 | CFG and data-flow facts | `fission-midend-structuring` (`cfg_analysis/`), cached by `AnalysisStore` (`crates/fission-pcode/src/midend/pass/store.rs`) | `CfgFactCache::analyze` | successor/predecessor lists → dominators, postdominators, frontiers, SCCs, loops |
-| P4 | SSA and def-use | `fission-pcode` (`midend/builder/scalar_ssa.rs`, `ssa_emission.rs`) | `build_scalar_ssa_with_dominators` | `PcodeFunction` + CFG → `NirScalarSsa` |
+| P4 | SSA and def-use | `fission-midend-ssa` (`scalar_ssa.rs`; ADR 0035), emitted by `fission-pcode` (`midend/builder/ssa_emission.rs`) | `build_scalar_ssa_with_dominators` | `PcodeFunction` + CFG → `NirScalarSsa` |
 | P5 | Type and variable recovery | `fission-midend-normalize` (`types/`, `recovery/variable_merge/`) | `apply_type_signature_fixed_point`, `run_stage_merge` | `PreHirFunction` → `PreHirFunction` (in place) |
 | P6 | IR normalization and simplification | `fission-midend-normalize` (`pipeline/`) on the `fission-midend-prehir` action-pipeline framework | `run_normalize_pipeline` (`crates/fission-midend-normalize/src/pipeline/groups.rs`) | `PreHirFunction` → `PreHirFunction` (in place) |
 | P7 | Control-flow structuring | `fission-midend-structuring` + the `fission-pcode` host (`midend/structuring/`, `midend/pass/`) | `CollapseDriver::run` (`crates/fission-pcode/src/midend/structuring/collapse_driver.rs`) | `PreviewBuilder` (CFG + lowered blocks) → `Vec<PreHirStmt>` |
@@ -254,7 +254,7 @@ decision; merging one needs its own PR with the usual evidence.
    `CfgAnalysis::analyze` again.
 3. **Three dominator computations.** `DomTree::analyze` (dominator sets),
    `ImmDomTree::compute` (Cooper idoms with a super-root) and the private
-   `Dominance::analyze` in `midend/builder/scalar_ssa.rs`, which carries its own
+   `Dominance::analyze` in `fission-midend-ssa/src/scalar_ssa.rs`, which carries its own
    `compute_rpo` and `cooper_intersect`. The SSA one differs on purpose (single
    root, unreachable blocks left without an idom), so only the helpers are
    shared candidates.
@@ -304,8 +304,8 @@ crates/fission-midend-structuring/src/cfg_analysis/mod.rs CfgFactCache
 crates/fission-midend-structuring/src/cfg_analysis/mod.rs compute_follow_blocks
 crates/fission-pcode/src/midend/pass/store.rs AnalysisStore
 crates/fission-pcode/src/midend/builder/init.rs new_with_binary
-crates/fission-pcode/src/midend/builder/scalar_ssa.rs build_scalar_ssa_with_dominators
-crates/fission-pcode/src/midend/builder/scalar_ssa.rs cooper_intersect
+crates/fission-midend-ssa/src/scalar_ssa.rs build_scalar_ssa_with_dominators
+crates/fission-midend-ssa/src/scalar_ssa.rs cooper_intersect
 crates/fission-pcode/src/midend/builder/ssa_emission.rs prepare_ssa_emission
 crates/fission-midend-normalize/src/pipeline/run.rs apply_type_signature_fixed_point
 crates/fission-midend-normalize/src/pipeline/stages.rs run_stage_merge

@@ -17,6 +17,8 @@ pub(super) fn is_elf_import_reloc_type(machine: u16, r_type: u32) -> bool {
         EM_PPC | EM_PPC64 => matches!(r_type, R_PPC_GLOB_DAT | R_PPC_JMP_SLOT),
         EM_RISCV => r_type == R_RISCV_JUMP_SLOT,
         EM_LOONGARCH => r_type == R_LARCH_JUMP_SLOT,
+        EM_MIPS => matches!(r_type, R_MIPS_GLOB_DAT | R_MIPS_JUMP_SLOT),
+        EM_S390 => matches!(r_type, R_390_GLOB_DAT | R_390_JMP_SLOT),
         _ => false,
     }
 }
@@ -207,12 +209,23 @@ pub(super) fn decode_plt_stub_got_slot(
 /// `close`, `pause` all called through `.plt.sec` stubs, none resolved to a
 /// name; every one of the 106 dynamic imports fell back to `sub_<addr>`.
 ///
-/// Decoded for x86, x86-64, AArch64, ARM and RISC-V (`plt.rs`); other machines'
+/// Decoded for x86, x86-64, AArch64, ARM/Thumb-2, RISC-V, LoongArch, MIPS and s390x (`plt.rs`); other machines'
 /// PLT encodings are not decoded and keep their unnamed stubs.
+/// Byte order of the instructions in `.plt`, which is the image's data order
+/// except for ARM BE8, where code stays little-endian under big-endian data.
+pub(super) fn plt_instruction_endian(machine: u16, e_flags: u32, data_endian: Endian) -> Endian {
+    if machine == EM_ARM && e_flags & EF_ARM_BE8 != 0 {
+        Endian::Little
+    } else {
+        data_endian
+    }
+}
+
 pub(super) fn resolve_elf_plt_stub_imports(
     full_data: &[u8],
     sections: &[SectionInfo],
     machine: u16,
+    endian: Endian,
     iat_symbols: &HashMap<u64, String>,
 ) -> Vec<FunctionInfo> {
     let mut out = Vec::new();
@@ -229,7 +242,13 @@ pub(super) fn resolve_elf_plt_stub_imports(
         let Some(section_bytes) = full_data.get(start..end) else {
             continue;
         };
-        for entry in plt::decode_entries(machine, section.virtual_address, section_bytes, got_plt) {
+        for entry in plt::decode_entries(
+            machine,
+            section.virtual_address,
+            section_bytes,
+            got_plt,
+            endian,
+        ) {
             let Some(name) = iat_symbols.get(&entry.got_slot) else {
                 continue;
             };

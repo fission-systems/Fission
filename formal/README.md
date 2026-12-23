@@ -252,7 +252,11 @@ model checks and assumption rollback. Expected contradictions require
 
 The [AIG model](FissionFormal/Solver/AIG.lean) evaluates a topologically
 ordered arena. `addAnd_sound` covers constant, identity and complement
-folds, unordered pair reuse and fresh gates. The [bit circuits](FissionFormal/Solver/BitBlast.lean)
+folds, unordered pair reuse, one level of absorption or restriction and
+fresh gates. An exact structural match wins over a local rewrite and a
+replacement pair is not rewritten again. `addXor_sound` and `addIte_sound`
+cover phase normalization and constant mux arms. The rewrite counters and
+the node budget stay outside the model. The [bit circuits](FissionFormal/Solver/BitBlast.lean)
 include the seven-AND adder and modular ripple addition of zero-padded
 slices. The [CNF model](FissionFormal/Solver/CNF.lean) compiles signed
 wires and multiple assertions. Its main guarantees are
@@ -305,6 +309,156 @@ Run `lake build` in this directory. From the repository root run
 `cargo xtask formal prove --replay` and
 `cargo test --locked -p fission-solver --test integration -- known_bits:: range:: word_simplify:: dag_lowering_bounds:: dag_lowering_review_fixes::`.
 The Rust tests exercise the implementation separately.
+
+## FVI-15 — P-code execution foundation
+
+Import [Execution](FissionFormal/PCode/Execution.lean) explicitly. The challenge
+root and the existing pure P-code definitions stay unchanged. The execution
+model uses the same `Fission.PCode.add` for modular addition.
+
+A scalar instruction has a single operand width in bytes. Its result has the
+same width, or one byte for the yes-or-no operations that FVI-18 adds. Registers and unique temporaries are byte ranges in
+separate spaces. LOAD and STORE take an already resolved 64-bit RAM address.
+A fixed layout supplies guest byte order and a read/write predicate for
+each byte. The caller supplies all initial byte values.
+
+| Scope (F2, model only) | Guarantee |
+| --- | --- |
+| [Storage](FissionFormal/PCode/Memory.lean), any byte count | `pack_unpack` and `unpack_pack` are inverses. `write_byte` describes aliasing. `read_write` and `read_disjoint` hold for both byte orders. |
+| COPY, INT_ADD, LOAD, STORE, 1–8 bytes | `execute_ok` characterizes success. `execute_value` and `execute_frame` give the destination value and unchanged bytes. `intAdd_value` uses both original operands. |
+| RAM transfer | `round_trip` proves completion and the entire final state of a STORE followed by LOAD under explicit width and access conditions. `store_load` covers any successfully read source. |
+| Finite straight-line lists | `run_fault` and `run_append` preserve the completed prefix and stop at the first error. `run_protected` preserves every write-protected byte, including on early exit. |
+
+Width validation precedes source reads (left to right), then destination
+validation. Each access checks the end-exclusive bound against 2^64 before
+permissions. Denial identifies the requested range by its base and mode.
+A fault commits no part of that instruction. Unsupported instructions stop
+separately. FVI-16 compares this atomic policy with the emulator.
+
+Lazy mapping, shadow state, architecture-specific register effects, wide
+values, intrinsics, traps, decoding and lifting are outside this contract.
+FVI-17 adds control flow, and FVI-18 symbolic runs. FVI-19 is about time travel over any instructions.
+The [examples](Tests/PCodeExecution.lean) exercise the Lean
+model only. The solver registry denominator and F3 population exclude
+these claims.
+
+Run `lake build` here and `cargo xtask formal prove --replay` at the root.
+The strict namespace audit runs during build and live inspection.
+Lean's `leanchecker` rechecks PCode, its execution modules and Replay. The
+independent comparator backends below cover generated challenges only.
+
+## FVI-16 — P-code conformance
+
+[Observe](FissionFormal/PCode/Observe.lean) states what a run exposes: final
+bytes, the number of completed instructions, the stop and the first refused
+byte. All results below are F2.
+
+| Theorem | Guarantee |
+| --- | --- |
+| `refused_spec` | The reported address is in the range, refused, and every earlier byte of the range is allowed. |
+| `check_denied` | A check denies exactly when the range ends by 2^64 and has a refused byte. |
+| `observe_run` | State and stop are those of `run`. |
+| `observe_prefix`, `observe_complete` | The final state is what the completed prefix computes alone. Without a stop every instruction completed. |
+| `observe_refused` | Every denied run reports such an address. |
+
+The [P-code runner](conformance/README.md#p-code-execution-fvi-16-to-fvi-18)
+executes this model and the emulator on the same programs. A passing run on
+a clean revision gives the named claims of
+[their own list](conformance/pcode_claims.json) F3 for the domain listed
+there: nine from FVI-16, six from FVI-17 and six from FVI-18. Nothing here is
+F4: no theorem relates the Rust source to the model.
+
+## FVI-17 — P-code control flow
+
+[Flow](FissionFormal/PCode/Flow.lean) adds BRANCH, CBRANCH, BRANCHIND and
+RETURN to a block of guest instructions. A branch goes a distance within its
+own instruction or leaves the block for a guest address. P-code encodes the
+two differently, so the value never decides which one is meant.
+
+`runInsns` is the reference meaning: each instruction runs alone, and the
+next one starts where the previous one ended. `runBlock` is what the
+interpreter does: it resolves all distances first and runs one flat list.
+Both take a number of steps (fuel), and `none` means that it ran out. All
+results are F2.
+
+| Theorem | Guarantee |
+| --- | --- |
+| `flat_block` | `runBlock` and `runInsns` give the same result for every block, state and fuel. |
+| `resolve_spec`, `act_inside` | A distance resolves exactly to the operation it names or to the end of its instruction, and never leaves the instruction. |
+| `place_addr`, `go_leave` | A guest address is never taken for a distance. Leaving ends the run with the state of that moment. |
+| `act_cond`, `read_zero` | A conditional branch goes on exactly when every byte of its operand is zero, in both byte orders. |
+| `act_jump` | An indirect branch leaves for the zero-extended word it reads. |
+| `act_control` | No branch changes the state. |
+| `go_fuel` | More fuel never changes a finished run. |
+| `countdown_run` | A loop that counts a slot down ends after exactly as many rounds as the slot said. |
+| `go_protected`, `go_refused` | Write-protected bytes survive loops and exits. A denied run names the first refused byte. |
+| `straight_line` | Without branches a block is the FVI-15 and FVI-16 run, however its operations are grouped. |
+
+Calls, CALLOTHER and the interpreter's operation budget are not modeled.
+
+## FVI-18 — Symbolic execution of P-code
+
+The model gains the operations that branch conditions are made of: six
+comparisons, INT_CARRY, INT_SCARRY, INT_SBORROW and the boolean operations.
+`test_value` says that they write one byte, 1 or 0.
+
+[Symbolic](FissionFormal/PCode/Symbolic.lean) runs a block when some bytes of
+the start state depend on an input. A value is a constant or an expression of
+the solver model. A path is the list of decisions at branches whose condition
+is an expression, and the state, step count and exit as expressions. `trace`
+follows one input, and `paths` takes both sides of every such branch. All
+results are F2 and hold for every block, layout, start state, choice of input
+bytes and fuel.
+
+| Theorem | Guarantee |
+| --- | --- |
+| `testExpr_eval` | The solver expression that Rust builds for a comparison, a carry or a boolean operation has the value of the operation, at every width. |
+| `sexecute_at`, `sact_at` | A symbolic step, evaluated at an input, is the concrete step on that input's state, also when it is refused. |
+| `trace_run`, `path_run` | The state, step count and exit of a path, evaluated at an input that takes it, are those of that input's own run. |
+| `paths_exact`, `one_path` | Each input satisfies the conditions of exactly one path. |
+| `same_path` | An input satisfies the conditions of another input's path exactly when both have the same path. |
+| `flip` | An input that makes the decisions before a branch and not that one takes the other side there. |
+
+`flip` is what the explorer uses: it asks the solver for such an input. When
+the fuel runs out, a path has decisions and no final state. The solver itself,
+the explorer in `fission-sym`, floats and expressions as RAM addresses are not
+modeled. The [examples](Tests/PCodeSymbolic.lean) show a fork, a loop and a
+refused access.
+
+## FVI-19 — Snapshots and time travel
+
+A debugger with a recorded run can seek to any step. [Session](FissionFormal/Replay/Session.lean)
+states how `ttd_seek` and the recorder do it: a snapshot holds the counter and
+the registers of its step, and the writes to memory and taint labels since the
+snapshot before it. A seek puts the machine together from those.
+
+[Machine](FissionFormal/Replay/Machine.lean) has the reference meaning, `line`:
+a run from the start that never travels. A change that a user makes by hand
+belongs to its step, and `line` makes it when it gets there. A run that passes
+such a step without a seek leaves the change out, and so do a record and a
+change at an earlier step. All results are F2. They hold for every
+instruction that computes what it writes from the machine, for every start,
+every limit of the recorder and every order of runs, records, changes, seeks
+and evictions.
+
+| Theorem | Guarantee |
+| --- | --- |
+| `travel` | After any actions, the machine is that of `line` at its step. |
+| `untouched` | Without a change by hand, it is that of the program alone. |
+| `seek_lands` | A seek that is not refused arrives at its target, with the machine of `line` there. |
+| `seek_refused` | A seek is refused exactly when every snapshot is after its target. |
+| `seek_back` | After a seek, the way back is never refused and gives the same machine. |
+| `snapshots` | Neighbouring snapshots are in order, and the writes of the later one lead from one memory to the other and back. |
+| `bounded` | The recorder holds at most as many snapshots as its limit, when that is one or more. |
+| `undo_split`, `redo_split` | Rust's two lists, of memory and of labels, act like one. |
+| `checkpoints` | A checkpoint of the whole machine, as symbolic exploration loads it, brings back exactly the effects before it. |
+
+The [runner](conformance/README.md#time-travel-fvi-19) compares the emulator
+with this model. A pass on a clean revision gives the claims of
+[their list](conformance/replay_claims.json) F3 for the domain stated there.
+Files, input, signals, changes of the memory map, self-modifying code and
+reverse search are not modeled. The [examples](Tests/Replay.lean) work through
+seeks, changes and evictions.
 
 ## Rust integration tests
 

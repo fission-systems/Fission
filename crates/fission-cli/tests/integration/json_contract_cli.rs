@@ -52,7 +52,6 @@ const CONCOLIC: &str = "crates/fission-emulator/fixtures/x64_concolic_branch_sys
 const DWARF5: &str = "crates/fission-loader/fixtures/x64_dwarf5_strx.elf";
 const PDB_EXE: &str = "crates/fission-loader/fixtures/x64_pdb_struct_test.exe";
 const WIN_EXE: &str = "crates/fission-emulator/fixtures/win_x64_write.exe";
-const QUOTIENT: &str = "crates/fission-quotient/fixtures/quotient_fixture.elf";
 
 fn repo_root() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -671,10 +670,6 @@ contract!(
         "5",
         "--json"
     ]
-);
-contract!(
-    quotient,
-    ["quotient", QUOTIENT, "--name", "auth_step", "--json"]
 );
 contract!(
     call_stubbed,

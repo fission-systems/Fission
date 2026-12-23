@@ -916,19 +916,12 @@ impl NirRenderOptions {
             } else {
                 CallingConvention::X86_32
             }
-        } else if lang_upper.starts_with("HEXAGON:")
-            || fission_core::architecture::is_promoted_imported_language(sleigh_language)
-        {
-            // The imported processors promoted out of compile-only and
-            // Hexagon have no ABI table of their own here and rely on their
-            // `.cspec`. Every other language without a table above (SPARC, ...)
-            // keeps the format's x86-64 fallback it had before them; moving
-            // those needs a before/after `decomp`/`verify` measurement of its own.
-            CallingConvention::Generic
-        } else if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
-            CallingConvention::SystemVAmd64
         } else {
-            CallingConvention::WindowsX64
+            // Non-x86 architectures without a dedicated CallingConvention arm
+            // (SPARC, 68000, SuperH, PA-RISC, AVR, Z80, Hexagon, promoted
+            // imported processors, ...) rely on their own `.cspec` and `.sla`
+            // instead of silently inheriting an x86-64 ABI table.
+            CallingConvention::Generic
         };
 
         let pointer_size = if binary.is_64bit {
@@ -1799,17 +1792,18 @@ mod resource_limits_tests {
             CallingConvention::RiscV32
         );
 
-        // Languages without a dedicated ABI table above (and not promoted
-        // imported processors) keep the format's fallback.
+        // Languages without a dedicated ABI table above no longer fall back to
+        // x86-64; they use `Generic` so their own `.cspec` and `.sla` govern.
         for (lang_id, is_64bit, is_be) in [
             ("sparc:BE:64:default", true, true),
-            // Siblings of a promoted entry that no oracle has run.
             ("sh2:BE:32:default", false, true),
+            ("68000:BE:32:default", false, true),
+            ("pa-risc:BE:32:default", false, true),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(
                 options.calling_convention,
-                CallingConvention::SystemVAmd64,
+                CallingConvention::Generic,
                 "{lang_id}"
             );
         }
