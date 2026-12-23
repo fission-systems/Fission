@@ -3304,6 +3304,31 @@ mod tests {
         );
     }
 
+    /// A shared library has no ABI tag note; the glibc versions it references are
+    /// what show that it targets Linux.
+    #[test]
+    fn fkb_knowledge_restores_a_function_in_a_shared_library() {
+        let code = mini_function([0x2A, 0x00, 0x00, 0x00]);
+        let mut binary = synthetic_linux_elf(&code, "fkb-shared.so");
+        binary
+            .sections
+            .retain(|section| section.name != ".note.ABI-tag");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-knowledge/tests/fixtures/mini-generation");
+        let knowledge = FissionKnowledge::open(&fixture).expect("mini FKB generation");
+
+        let mut store = FactStore::default();
+        store.ingest_fkb_matches_with_knowledge(&binary, &knowledge);
+        assert_eq!(store.resolved_name(0x401100), None, "no Linux evidence");
+
+        binary
+            .symbol_version_names
+            .insert("memcpy".to_owned(), "GLIBC_2.14".to_owned());
+        let mut store = FactStore::default();
+        store.ingest_fkb_matches_with_knowledge(&binary, &knowledge);
+        assert_eq!(store.resolved_name(0x401100), Some("restored_fkb_name"));
+    }
+
     #[test]
     fn fkb_duplicate_function_address_uses_first_entry() {
         let code = mini_function([0x2A, 0x00, 0x00, 0x00]);

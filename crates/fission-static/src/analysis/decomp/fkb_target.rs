@@ -47,7 +47,11 @@ pub fn fkb_consumer_context(binary: &LoadedBinary) -> Option<ConsumerContext> {
     let inner = binary.inner();
     let note = elf_note_abi_tag(binary);
     let os = if inner.format.trim().to_ascii_uppercase().starts_with("ELF") {
-        elf_linux_os(inner.data.as_slice(), note)
+        elf_linux_os(
+            inner.data.as_slice(),
+            note,
+            inner.symbol_version_names.values().map(String::as_str),
+        )
     } else {
         None
     };
